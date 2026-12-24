@@ -7,7 +7,7 @@
           let got; try { got = await Promise.all([api('GET', '/playlists'), mine ? [] : api('GET', '/smart').catch(() => []), mine ? api('GET', '/me/homeserver').catch(() => null) : null]); } catch (e) { if (stale()) return; throw e; }
           const [lists, smarts, hs] = got;
           if (state.view !== 'playlists' || stale()) return;
-          state.playlists = lists; state.playlistsFailed = false; state.plShown = plDraw;
+          setPlaylists(lists); state.plShown = plDraw;
           // Drawn again where it stands (the library changed, an import or a new playlist came in):
           // what is typed in the name and link boxes and its caret, the scroll and the focus stay.
           // Opening the page draws it from the start.
@@ -202,7 +202,7 @@
           bindSongRows($('#shsongs'), songs, {});
           $('#shplay').onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget);
           if (playable.length) stickyHead(sp.summary.name, (el) => playSongs(playable, 0, 'replace', null, el));
-          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/playlists/${a.id}/copy`); state.plPf = null; if (state.playlists.length && d.summary) state.playlists = [d.summary, ...state.playlists.filter((p) => p.id !== d.summary.id)]; toast(`Saved “${d.summary.name}” to your collections`); const v = state.viewArg || {}; if (state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
+          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/playlists/${a.id}/copy`); state.plPf = null; if (state.playlists.length && d.summary) setPlaylists([d.summary, ...state.playlists.filter((p) => p.id !== d.summary.id)]); else { await readPlaylists(true); if (!state.playlists.length && d.summary) setPlaylists([d.summary]); } toast(`Saved “${d.summary.name}” to your collections`); const v = state.viewArg || {}; if (state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
           $('#shlink').onclick = async () => { try { await navigator.clipboard.writeText(sp.summary.link); toast('Link copied'); } catch { toast(sp.summary.link); } };
           const sha = $('#shauthor'); if (sha) sha.onclick = inAppClick(() => setView('person', a.user));
           break;
@@ -452,7 +452,7 @@
           // (after a change's hold this read ended: the read again takes its focus on)
           if (pfReadAgain && !plHolds.has(plId)) { holdForReread(plSettle(heldFocus) || focusWas); heldFocus = null; }
           // Playlist rows can also be removed together (highest index first, so positions hold)
-          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), remove: (idx, tf) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, 'songs')}`); } finally { state.plPf = null; } }, null, tf) });
+          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), remove: (idx, tf, noun) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, noun || 'songs')}`); } finally { state.plPf = null; } }, null, tf) });
           // (a song on this node only that is identified joins the Songs card with the next read, so the songs
           // after it move up a place: no change by place until then, plWrite. The focus follows the song)
           const identifyLocal = async (k) => {
@@ -511,7 +511,7 @@
                 if (key === 'name' && !text) { toast('Give the collection a name', 'error'); focusField(); return false; }
                 await api('PUT', `/playlists/${d.summary.id}`, { [key]: text });
                 // (in the kept list too: Add to collection… names it right, also when the list can't be read again)
-                state.playlists = state.playlists.map((p) => (p.id === d.summary.id ? { ...p, [key]: text } : p));
+                setPlaylists(state.playlists.map((p) => (p.id === d.summary.id ? { ...p, [key]: text } : p)));
                 saved = true; toast(key === 'name' ? `Renamed to “${text}”` : 'Description saved');
                 if (closed) await refresh(); // (cancelled while it was saved)
               },
@@ -522,7 +522,7 @@
           const deleteCollection = async () => {
             try {
               await api('DELETE', `/playlists/${d.summary.id}`);
-              state.playlists = state.playlists.filter((p) => p.id !== d.summary.id); // (Add to collection… lists these)
+              setPlaylists(state.playlists.filter((p) => p.id !== d.summary.id)); // (Add to collection… lists these)
               toast('Collection deleted');
               if (state.view === 'playlist' && state.viewArg === plId) setView('playlists'); else if (state.view === 'playlists') render();
               return true;

@@ -29,12 +29,16 @@
   // MusicBrainz asks for the node's email or website: Settings › Discover keeps it (Get started on
   // Home can be hidden or done), and its field takes the keyboard, ready to type
   const openContact = () => setView('settings', 'discover').then(() => { const c = state.view === 'settings' && $('#contact'); if (c) c.focus(); });
-  const whichSong = async (t) => {
+  const whichSong = async (t, stillOpen) => {
+    const gen = navGen;
+    const still = stillOpen || (() => navGen === gen);
+    if (!still()) return null;
     const who = artists(t);
     // (said only when it takes a moment: a quick answer opens its dialog with no flash of words first)
-    const looking = `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => toast(looking), 400);
-    let c; try { c = await api('GET', `/library/tracks/${t.id}/candidates`); } catch (e) { toast(e.message, 'error'); return null; } finally { clearTimeout(slow); }
+    const looking = `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => { if (still()) toast(looking); }, 400);
+    let c; try { c = await api('GET', `/library/tracks/${t.id}/candidates`); } catch (e) { if (still()) toast(e.message, 'error'); return null; } finally { clearTimeout(slow); }
     toastDone(looking);
+    if (!still()) return null;
     const about = `“${songTitle(t)}”${who ? ` by ${who}` : ''}`;
     if (c.needs_contact) {
       const go = await choiceDialog({ title: 'Which song is this?', text: `Collections and bookmarks name each song the way other apps understand, by its entry in MusicBrainz (the open music encyclopedia). To look ${about} up there, the node first needs your email or website.`, choices: [{ label: 'Add it', value: 'contact', primary: true }] });
@@ -271,7 +275,7 @@
       if (act === 'play') playTracks(tracksFrom(list, tracks, i), true);
       else if (act === 'next') playTracks([tracks[i]], false, 'next');
       else if (act === 'add') playTracks([tracks[i]], false, 'end');
-      else if (act === 'more') trackMenu(btn, [tracks[i]]);
+      else if (act === 'more') trackMenu(btn, [tracks[i]], { live: () => (btn.isConnected ? btn : null) });
       else if (act === 'fav') {
         const on = btn.classList.contains('on');
         try { if (await setFavourite({ track_id: tracks[i].id }, !on)) setHeart(btn, !on, tracks[i].title); }
@@ -708,34 +712,60 @@
     const m = $('[data-htag-match]', box); if (m) bindHeroMatch(m, ht);
   };
   // Match on a song's page asks "Which song is this?" here, as the song's row does; the page drawn again
-  // meanwhile shows the same wait. Then the focus goes to the song's tags; stopped, back to Match
+  // meanwhile (or left and opened again while the ask is still out) shows the same wait. Then the focus
+  // goes to the song's tags; stopped, back to Match
+  const sameItemPage = (pageKey) => () => state.view === 'item' && !!state.viewArg && `${state.viewArg.kind}:${state.viewArg.id}` === pageKey;
+  const runMatchTrack = (tid, fallback, pageKey, onDone) => {
+    const existing = pageKey ? heroMatching.get(pageKey) : null;
+    if (existing) return existing.p;
+    const gen = navGen;
+    const still = pageKey ? sameItemPage(pageKey) : (() => navGen === gen);
+    const mark = { gen };
+    mark.p = (async () => {
+      let done = null;
+      try {
+        done = await whichSong(state.trackCache.get('track:' + tid) || await api('GET', `/library/tracks/${encodeURIComponent(tid)}`).catch(() => fallback), still);
+        if (done) toast(`Identified: ${songTitle(done)}`);
+      } finally {
+        if (pageKey && heroMatching.get(pageKey) === mark) heroMatching.delete(pageKey);
+      }
+      if (onDone) await onDone(done, gen);
+      return done;
+    })();
+    if (pageKey) heroMatching.set(pageKey, mark);
+    return mark.p;
+  };
+  const identifySongTrack = (tid, song) => {
+    const fallback = { id: tid, title: song.title, artists: song.artist ? [{ name: song.artist }] : [], duration_ms: song.duration_ms || 0 };
+    const onSongPage = state.view === 'item' && state.viewArg && state.viewArg.kind === 'song' && state.viewArg.id === `lib-${tid}`;
+    const pageKey = onSongPage ? `song:lib-${tid}` : null;
+    return runMatchTrack(tid, fallback, pageKey, (done, gen) => {
+      if (!done) return;
+      if (pageKey ? sameItemPage(pageKey)() : gen === navGen) render().catch(() => {});
+    });
+  };
   const bindHeroMatch = (b, ht) => {
-    const waiting = () => { const m = heroMatching.get(ht.page); return m && m.gen === navGen ? m.p : null; };
+    const waiting = () => { const m = heroMatching.get(ht.page); return m ? m.p : null; };
     const on = waiting(); if (on) busy(b, () => on);
     b.onclick = () => {
       if (ht.match.trackId == null) return setView('identify', { tracks: ht.match.tracks });
       const now = waiting(); if (now) return now;
-      const tid = ht.match.trackId; const gen = navGen; const mark = { gen };
       const had = document.activeElement === b; const act = watchAct(had, 'dialog, [data-htag-match]');
-      mark.p = (async () => {
+      const same = sameItemPage(ht.page);
+      return runMatchTrack(ht.match.trackId, ht.match.track, ht.page, async (done, gen) => {
         try {
-          const done = await whichSong(state.trackCache.get('track:' + tid) || await api('GET', `/library/tracks/${encodeURIComponent(tid)}`).catch(() => ht.match.track));
-          if (done) toast(`Identified: ${songTitle(done)}`);
           if (gen !== navGen) {
             // (left and opened again meanwhile: that page may have been read before the match)
-            const same = () => state.view === 'item' && !!state.viewArg && `${state.viewArg.kind}:${state.viewArg.id}` === ht.page;
             if (done && same()) { if (lastDrawing && lastDrawing.on) await lastDrawing.done; if (same()) render().catch(() => {}); }
             return;
           }
           if (done) { render().catch(() => {}); await latestDraw(gen); }
-        } finally { if (heroMatching.get(ht.page) === mark) heroMatching.delete(ht.page); act.stop(); }
+        } finally { act.stop(); }
         if (!had || act.acted() || gen !== navGen || !lostFocus()) return;
         const nb = $('#htags'); const m = firstShown('[data-htag-match]', main);
         const to = (!m && nb && heroAddFocus(nb, 'song')) || m || firstShown('#iplay', main) || firstShown('[data-failed] [data-retry]', main) || firstShown('[data-back]', main);
         if (to) to.focus({ preventScroll: true });
-      })();
-      heroMatching.set(ht.page, mark);
-      return mark.p;
+      });
     };
   };
   // The faces come with the people's names and pictures once their profiles are read

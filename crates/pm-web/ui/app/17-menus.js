@@ -492,7 +492,7 @@
     return on === '' ? 'Untitled' : `Untitled on ${on || 'another service'}`;
   };
   // Describe music URLs that are not in the library (favourites, playlists, history).
-  const describe = async (uris) => { if (!uris.length) return []; try { return await api('POST', '/discover/describe', { uris }); } catch { return uris.map((u) => ({ uri: u, page: u, title: null, site: null, also_on: [], kind: 'other' })); } };
+  const describe = async (uris) => { if (!uris.length) return []; try { return await api('POST', '/discover/describe', { uris }); } catch { return uris.map((u) => ({ uri: u, page: u, title: null, site: null, also_on: [], kind: discoverLinkKind(u) })); } };
   // A source's state for its tab's dot: connected, not set up, an error, or switched off.
   const srcState = (x) => {
     if (!x.enabled) return { cls: 'off', label: 'Turned off', long: 'Turned off.' };

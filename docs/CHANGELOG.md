@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **On an unmatched song's page, its ⋯ menu offers *Which song is this?…* instead of *Wrong match?…*,** and pressing *Match* after leaving and reopening the song joins the lookup already running instead of asking twice or opening the question over another page. Selecting links in a collection counts them as items instead of songs, *Save a copy* updates *Add to collection* even before your collections have loaded, and on a phone without a node a bookmarked album link opens its album page. Tests: `tools/ui-song-menus.js`, `tools/ui-phone-select-targets.js`, `tools/ui-phone-shared-copy.js`, `tools/ui-phone-song-match-and-tag-focus.js`, `tools/ui-phone-shared-discovery.js`.
 - **On a phone, a long press on a link in a collection selects it,** or opens its ⋯ menu where nothing can be selected. Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - **In *Add to collection*, the down arrow goes to the list right away.** Test: `tools/ui-phone-card-longpress-and-picker.js`.
 - ***Play on…* in a collection remembers the device you picked,** as it does on a song's page. *Play all* is off in a genre without songs. Test: `tools/ui-phone-card-longpress-and-picker.js`.
