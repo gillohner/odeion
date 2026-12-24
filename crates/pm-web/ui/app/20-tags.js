@@ -24,6 +24,29 @@
 
   const tagNoticeHtml = () => (hasSeenTagNotice() ? '' : '<p class="muted small tag-d1" role="note">Tags are public on Pubky so others can find your picks. Nothing is added until you tap one.</p>');
 
+  // Keeps a pressed control's busy() mark across redraws while its async change is in flight.
+  const trackBusyJob = (jobs, key, sel, ev, fn, extra = null) => {
+    if (!key) return fn();
+    let done;
+    const p = new Promise((res) => { done = res; });
+    const job = { ...(extra || {}), sel, p, ev: ev || { type: 'saving' } };
+    jobs.set(key, job);
+    let out;
+    try { out = fn(); } catch (e) { if (jobs.get(key) === job) jobs.delete(key); done(); throw e; }
+    return Promise.resolve(out).finally(() => {
+      if (jobs.get(key) === job) jobs.delete(key);
+      done();
+    });
+  };
+  const reapplyBusyJobs = (root, jobs, match = null) => {
+    if (!root) return;
+    for (const job of jobs.values()) {
+      if (!job.sel || !job.p || (match && !match(job))) continue;
+      const el = $(job.sel, root);
+      if (el && !BUSY.has(el)) busy(el, () => job.p, job.ev);
+    }
+  };
+
   // Suggestions without the tags already there (`own`: their labels, in any case)
   const newTagsOnly = (sug, own) => {
     if (!sug) return sug;
@@ -49,10 +72,10 @@
   const bindTagSuggestions = (box, onPick) => {
     $$('[data-tsugg]', box).forEach((b) => {
       b.onkeydown = heldKey; // (held down, Enter would send a refused tag again and again)
-      b.onclick = async () => {
+      b.onclick = async (e) => {
         // (busy() in 01-toast-busy-api.js marks it during the request; marks set here as well would stay after a failure)
         try {
-          await onPick(b.dataset.tsugg, b);
+          await onPick(b.dataset.tsugg, b, e);
         } catch (er) {
           toast(er.message, 'error');
         }
@@ -134,6 +157,7 @@
     d.addEventListener('cancel', (e) => { e.preventDefault(); finish(); });
 
     let applied = null; let sugg = null; let hsState = null; let blocked = false; let dlgGen = 0; let sugGen = 0;
+    const saving = new Map();
     // What a change came to: in the dialog, or as a toast once it is closed (nothing is lost unsaid)
     const say = (text, bad = false) => { const msg = $('#tdmsg', d); if (!closed && msg) msg.textContent = text; else toast(text, bad ? 'error' : undefined); };
     const landed = () => {
@@ -165,24 +189,28 @@
         if (dc) dc.onclick = async () => { if (await homeserverDialog(!!(hsState && hsState.lost))) loadDlg(); };
         $$('[data-tdopen]', body).forEach((b) => b.onclick = () => { const lbl = b.dataset.tdopen; finish(); setView('tag', lbl); });
         $$('[data-tdrm]', body).forEach((b) => {
-          b.onclick = async () => {
+          b.onclick = (e) => {
             // (busy() in 01-toast-busy-api.js sets aria-disabled/aria-busy during the request)
-            const lbl = b.dataset.tdrm; $('#tdmsg', d).textContent = '';
-            const rmBtns = $$('[data-tdrm]', body);
-            const idx = rmBtns.indexOf(b);
-            const nextFocus = rmBtns[idx + 1]?.dataset?.tdrm || rmBtns[idx - 1]?.dataset?.tdrm || '';
-            try {
-              await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
-              dlgGen++; // (a read from before this has the tag still)
-              applied = applied.filter((t) => t.label !== lbl);
-              if (closed) say(`Removed #${lbl}`);
-              const stillOn = document.activeElement === b || (!b.isConnected && document.activeElement?.dataset?.tdrm === lbl);
-              paint(stillOn || !d.contains(document.activeElement) ? nextFocus : null);
-              landed();
-              loadSugg();
-            } catch (er) {
-              say(er.message, true);
-            }
+            const lbl = b.dataset.tdrm;
+            const sel = `[data-tdrm="${CSS.escape(lbl)}"]`;
+            return trackBusyJob(saving, sel, sel, e, async () => {
+              $('#tdmsg', d).textContent = '';
+              const rmBtns = $$('[data-tdrm]', body);
+              const idx = rmBtns.indexOf(b);
+              const nextFocus = rmBtns[idx + 1]?.dataset?.tdrm || rmBtns[idx - 1]?.dataset?.tdrm || '';
+              try {
+                await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
+                dlgGen++; // (a read from before this has the tag still)
+                applied = applied.filter((t) => t.label !== lbl);
+                if (closed) say(`Removed #${lbl}`);
+                const stillOn = document.activeElement === b || (!b.isConnected && document.activeElement?.dataset?.tdrm === lbl);
+                paint(stillOn || !d.contains(document.activeElement) ? nextFocus : null);
+                landed();
+                loadSugg();
+              } catch (er) {
+                say(er.message, true);
+              }
+            });
           };
         });
       }
@@ -190,6 +218,7 @@
       const suggBox = $('#tdsugg', d);
       suggBox.innerHTML = blocked ? '' : tagSuggestionsHtml(sugg);
       bindTagSuggestions(suggBox, applyLabel);
+      reapplyBusyJobs(d, saving);
       const at = document.activeElement;
       if (had && (!at || at === document.body || !d.contains(at) || at === d)) {
         const next = (refocus && ($(`[data-tdrm="${CSS.escape(refocus)}"]`, d) || $(`[data-tsugg="${CSS.escape(refocus)}"]`, d))) || (keepSel && $(keepSel, d));
@@ -198,7 +227,9 @@
       }
     };
 
-    const applyLabel = async (raw, from) => {
+    const applyLabel = (raw, from, ev) => {
+      const sel = from ? `[data-tsugg="${CSS.escape(raw)}"]` : null;
+      return trackBusyJob(saving, sel, sel, ev, async () => {
       const label = cleanTag(raw);
       if (!label) return;
       if (!closed) $('#tdmsg', d).textContent = '';
@@ -233,6 +264,7 @@
       paint(at < 0 || !onIt ? null : all[at + 1] || all[at - 1] || '');
       if (!closed && (!applied || (hsState && (!hsState.connected || hsState.lost)))) loadDlg(); // (connected on the way: the note goes)
       landed();
+      });
     };
 
     // (held down, or ending a word of an input method: Enter doesn't send)

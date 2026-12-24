@@ -698,25 +698,33 @@
     $$('[data-np-tag]', box).forEach((x) => x.onclick = () => setView('tag', x.dataset.npTag));
     $$('[data-nptagrm]', box).forEach((b, idx) => {
       b.onkeydown = noRepeat;
-      b.onclick = async () => {
+      b.onclick = (e) => {
         if (!target) return;
         const lbl = b.dataset.nptagrm;
+        const jobKey = `${song}|rm:${lbl}`;
+        if (npTagJobs.has(jobKey)) return;
         const had = document.activeElement === b;
         const wa = had ? watchAct(true, b) : null;
-        try {
-          await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
-          invalidateTagCaches();
-          if (npTagSong === song) await fillNpPubky(it, npGen, had ? { focus: { kind: 'rm', label: lbl, idx }, acted: () => wa.acted(), stopAct: () => wa.stop() } : {});
-        } catch (er) {
-          toast(er.message, 'error');
-          if (b.isConnected) {
-            if (had && !wa.acted() && (lostFocus() || box.contains(document.activeElement))) b.focus({ preventScroll: true });
-          } else if (npTagSong === song && had && !wa.acted()) {
-            await fillNpPubky(it, npGen, { focus: { kind: 'rm', label: lbl, idx }, acted: () => wa.acted(), stopAct: () => wa.stop() });
-          }
-        } finally { if (wa) wa.stop(); }
+        return trackBusyJob(npTagJobs, jobKey, `[data-nptagrm="${CSS.escape(lbl)}"]`, e, async () => {
+          try {
+            await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
+            invalidateTagCaches();
+            if (npTagJobs.get(jobKey)?.song === song) npTagJobs.delete(jobKey);
+            if (npTagSong === song) await fillNpPubky(it, npGen, had ? { focus: { kind: 'rm', label: lbl, idx }, acted: () => wa.acted(), stopAct: () => wa.stop() } : {});
+          } catch (er) {
+            toast(er.message, 'error');
+            const curBtn = b.isConnected ? b : $(`[data-nptagrm="${CSS.escape(lbl)}"]`, overlay);
+            if (curBtn) {
+              if (had && !wa.acted() && (lostFocus() || $('#nppubky', overlay)?.contains(document.activeElement))) curBtn.focus({ preventScroll: true });
+            } else if (npTagSong === song && had && !wa.acted()) {
+              if (npTagJobs.get(jobKey)?.song === song) npTagJobs.delete(jobKey);
+              await fillNpPubky(it, npGen, { focus: { kind: 'rm', label: lbl, idx }, acted: () => wa.acted(), stopAct: () => wa.stop() });
+            }
+          } finally { if (wa) wa.stop(); }
+        }, { song, label: lbl, form: false });
       };
     });
+    reapplyBusyJobs(box, npTagJobs, (j) => j.song === song);
     const saveNpTag = async (label, nextOpts) => {
       const clean = cleanTag(label);
       if (!clean || !target) return;
@@ -734,7 +742,7 @@
     const besideField = () => (shellMode() !== 'phone' || keyedLast ? $('#nptagadd', overlay) : $('[data-np-tag]', overlay) || $('#nptagbtn', overlay));
     const sugBox = $('#nptagsugg', box);
     if (sugBox && !tagsErr) {
-      const pickSug = async (lbl, btn) => {
+      const pickSug = (lbl, btn, ev) => {
         const clean = cleanTag(lbl);
         if (!clean || !target) return;
         const jobKey = `${song}|${clean}`;
@@ -742,20 +750,22 @@
         const idx = Math.max(0, $$('[data-tsugg]', sugBox).indexOf(btn));
         const had = document.activeElement === btn;
         const wa = had ? watchAct(true, btn) : null;
-        const job = { song, label: clean, form: false };
-        npTagJobs.set(jobKey, job);
-        try {
-          await saveNpTag(clean, had ? { focus: { kind: 'sugg', label: clean, idx }, acted: () => wa.acted(), stopAct: () => wa.stop() } : {});
-        } catch (er) {
-          if (npTagJobs.get(jobKey) === job) npTagJobs.delete(jobKey);
-          if (!btn.isConnected && npTagSong === song && had && !wa.acted() && (lostFocus() || $('#nppubky', overlay)?.contains(document.activeElement))) {
-            const to = $(`[data-tsugg="${CSS.escape(lbl)}"]`, overlay) || $('[data-tsugg]', overlay) || besideField();
-            if (to) to.focus({ preventScroll: true });
-          }
-          throw er;
-        } finally { if (npTagJobs.get(jobKey) === job) npTagJobs.delete(jobKey); if (wa) wa.stop(); }
+        return trackBusyJob(npTagJobs, jobKey, `[data-tsugg="${CSS.escape(lbl)}"]`, ev, async () => {
+          try {
+            await saveNpTag(clean, had ? { focus: { kind: 'sugg', label: clean, idx }, acted: () => wa.acted(), stopAct: () => wa.stop() } : {});
+          } catch (er) {
+            if (!btn.isConnected && npTagSong === song && had && !wa.acted() && (lostFocus() || $('#nppubky', overlay)?.contains(document.activeElement))) {
+              const to = $(`[data-tsugg="${CSS.escape(lbl)}"]`, overlay) || $('[data-tsugg]', overlay) || besideField();
+              if (to) to.focus({ preventScroll: true });
+            }
+            throw er;
+          } finally { if (wa) wa.stop(); }
+        }, { song, label: clean, form: false });
       };
-      const bindNpSugg = () => bindTagSuggestions(sugBox, pickSug);
+      const bindNpSugg = () => {
+        bindTagSuggestions(sugBox, pickSug);
+        reapplyBusyJobs(sugBox, npTagJobs, (j) => j.song === song);
+      };
       bindNpSugg();
       if (sugAsk) sugAsk.then((sug) => {
         if (!live() || !sugBox.isConnected || !sug) return;
