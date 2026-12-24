@@ -221,8 +221,7 @@ const STATES = [
     await page.locator('#status .scanning').waitFor();
     await page.evaluate(() => { window.__scanNode = document.querySelector('#status .scanning'); });
     const startPolls = infoPolls;
-    await page.waitForFunction(() => !!window.__scanNode);
-    for (let i = 0; i < 60 && infoPolls < startPolls + 2; i++) await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 200 && infoPolls < startPolls + 2; i++) await new Promise((r) => setTimeout(r, 100));
     const kept = await page.evaluate(() => ({
       sameNode: document.querySelector('#status .scanning') === window.__scanNode,
       count: document.querySelectorAll('#status .scanning').length,

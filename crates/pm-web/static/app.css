@@ -643,9 +643,11 @@ html[data-shell="phone"] .btn.sm.again { min-height: 44px; }
 /* A card's or note's sentence, then its button (My music's Sign in, the homeserver notes): not touching */
 .card > p + .btn, .notice > p + .btn { margin-top: var(--sp-2h); }
 /* A line's one way on that is not a Try again (.lineact: Comments', Home's and Search's Add it, Comments' Open
-   Settings › Discover, homeserver's Open in Pubky Ring): the same full target on a phone as the Try again beside it */
+   Settings › Discover, the homeserver dialog's Open in Pubky Ring): the same full target on a phone as the Try again beside it */
 html[data-shell="phone"] .btn.lineact,
 html[data-shell="phone"] .btn.sm.lineact { min-height: 44px; max-width: 100%; white-space: normal; text-align: center; }
+/* (in a source's note the words wrap, not its two-word button) */
+html[data-shell="phone"] .snote .btn.sm.lineact { flex: none; white-space: nowrap; }
 /* The Android app on an old System WebView (index.html's script): only CSS such a WebView knows, so no
    gap, inset or :is() here */
 .webview-note { margin: var(--sp-3) var(--sp-4) 0; font-size: var(--fs-sm); }

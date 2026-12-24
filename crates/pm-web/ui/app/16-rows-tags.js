@@ -336,17 +336,21 @@
       if (had && lostFocus()) { const to = $('.qrbox .btn', body) || againBtn; if (to) to.focus({ preventScroll: true }); }
     };
     const start = async () => {
+      const asked = Date.now(); let why = '';
       try {
         const f = await api('POST', '/me/homeserver/connect');
         if (ended) return;
         setBody(`<div class="notice qrbox">${f.qr_svg ? `<div class="qr" role="img" aria-label="QR code to scan with Pubky Ring">${f.qr_svg}</div>` : ''}<div><p>Scan with Pubky Ring, or open the link on this device and approve.</p><a class="btn primary lineact" href="${esc(ringOpenUrl(f.url))}">Open in Pubky Ring</a></div></div>`);
         const poll = async () => {
           if (ended) return;
-          let p; try { p = await api('GET', `/me/homeserver/connect/poll?id=${encodeURIComponent(f.id)}`); } catch { timer = setTimeout(poll, 3000); return; }
+          let p; try { p = await api('GET', `/me/homeserver/connect/poll?id=${encodeURIComponent(f.id)}`); } catch (e) { why = e.status === 502 ? e.message : why; timer = setTimeout(poll, 3000); return; } // (a failed approval is said once, then it has ended)
           if (ended) return;
-          if (p.state === 'pending') { timer = setTimeout(poll, 2000); return; }
+          if (p.state === 'pending') { why = ''; timer = setTimeout(poll, 2000); return; }
           if (p.state === 'ok') { toast('Your homeserver is connected: your bookmarks, collections and tags are kept there'); done(false, true); return; }
           if (p.state === 'denied') { setBody(`<p class="notice warn" role="alert">Not kept: ${esc(p.reason || 'Pubky Ring didn’t approve it')}. Approve it with your own identity, for every folder it asks.</p><button class="btn sm again" type="button" data-hsagain>Try again</button>`); return; }
+          // (ended long before its 10 minutes: asked again in another tab, or the node started again. Asking by
+          // itself here would end that tab's request, and that tab this one's, for as long as both are open)
+          if (why || Date.now() - asked < 9 * 60 * 1000) { setBody(`<p class="muted">${why ? `Not kept: ${esc(why)}` : 'This request has ended. You may have started another one in a second window.'}</p><button class="btn sm again" type="button" data-hsagain>Try again</button>`); return; }
           start(); // the approval expired: a fresh one
         };
         timer = setTimeout(poll, 2000);

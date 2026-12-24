@@ -10,6 +10,8 @@
 //   5. GET /tags failure renders #nptagretry ("Try again", >= 44 px on phone and Layout > Phone),
 //      which stays focusable while retrying and hands focus to the loaded tag or #nptagadd.
 //   6. #nptagadd preserves caret selection across renderNowPlaying() redraws.
+//   7. After a tap on a touch phone the focus doesn't go to #nptagadd (its keyboard would come up);
+//      a tag's button that had the focus doesn't hand it to the next song's button of the same tag.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-phone-np-tags.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -82,6 +84,7 @@ const CONFIGS = [
         '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', state: 'ok' }] },
         '/library/tracks/2': { body: track2 },
         '/library/tracks/1/lyrics': { body: null },
+        ...Object.fromEntries([1, 2].map((id) => [`/item/song/lib-${id}`, { body: { kind: 'song', id: `lib-${id}`, target: { track_id: id }, source: 'Your library', section: 'albums', songs: [], albums: [], versions: [], about: [], open_on: [], also_on: [{ source: 'library', label: 'The other file', uri: 'track:9', url: '' }] } }])),
       };
 
       const { context, page, state } = await fx.create(browser, cfg.w, {
@@ -152,6 +155,12 @@ const CONFIGS = [
         await page.waitForSelector('#nptagsugg .tag-sugg');
       };
       await openSheet();
+      // The node says something new about the song: Now playing is drawn again (a new #nppubky, its tags read)
+      const redraw = async (seq, now) => {
+        await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
+        wsRef.send(JSON.stringify({ type: 'snapshot', seq, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...now } }] }));
+        await page.waitForFunction(() => { const b = document.querySelector('#nppubky'); return b && !b.dataset.before && b.querySelector('#nptagadd, #nptagretry'); });
+      };
 
       // 1. Input attributes & filtered suggestions
       const init = await page.evaluate(() => ({
@@ -222,14 +231,14 @@ const CONFIGS = [
       // Tap remaining two suggestions -> tapping the final suggestion moves focus to #nptagadd
       await page.keyboard.press('Enter');
       await until(() => page.evaluate(() => !!document.querySelector('#nppubky [data-np-tag="live"]')));
-      await page.locator('#nptagsugg [data-tsugg="Hardstyle"]').focus();
-      await page.keyboard.press('Enter');
+      const lastSugg = page.locator('#nptagsugg [data-tsugg="Hardstyle"]');
+      if (cfg.touch) await lastSugg.tap(); else { await lastSugg.focus(); await page.keyboard.press('Enter'); }
       const afterLastSugg = await until(() => page.evaluate(() => (
         document.querySelector('#nppubky [data-np-tag="hardstyle"]') && document.querySelectorAll('#nptagsugg [data-tsugg]').length === 0
-          ? document.activeElement?.id || null
+          ? document.activeElement?.id || (document.activeElement?.dataset?.npTag ? 'tag' : 'none')
           : null
       )));
-      check(afterLastSugg === 'nptagadd', `${at}: tapping final suggestion moves focus to #nptagadd (${afterLastSugg})`);
+      check(afterLastSugg === (cfg.touch ? 'tag' : 'nptagadd'), `${at}: the final suggestion ${cfg.touch ? 'tapped moves focus to a tag, not into the field' : 'pressed moves focus to #nptagadd'} (${afterLastSugg})`);
       for (const rm of ['live', 'hardstyle']) {
         await page.click(`#nppubky [data-nptagrm="${rm}"]`);
         await until(() => page.evaluate((l) => !document.querySelector(`#nppubky [data-np-tag="${l}"]`), rm));
@@ -258,10 +267,7 @@ const CONFIGS = [
       // 5. #nptagadd caret selection preserved across renderNowPlaying() redraw (snapshot stream_title update)
       await page.fill('#nptagadd', 'abcd');
       await page.evaluate(() => { const el = document.getElementById('nptagadd'); el.focus(); el.setSelectionRange(1, 3); });
-      if (wsRef) {
-        const z2 = { ...zoneBase, now_playing: { ...zoneBase.now_playing, stream_title: 'Live mix' } };
-        wsRef.send(JSON.stringify({ type: 'snapshot', seq: 1, boot: 'fixture-boot', library_rev: 0, zones: [z2] }));
-      }
+      await redraw(1, { stream_title: 'Live mix' });
       const caretKept = await until(() => page.evaluate(() => {
         const el = document.getElementById('nptagadd');
         return el && document.activeElement === el && el.value === 'abcd' ? [el.selectionStart, el.selectionEnd] : null;
@@ -275,21 +281,18 @@ const CONFIGS = [
       await page.keyboard.press('Enter');
       await until(() => page.evaluate(() => document.querySelector('#nptagbtn')?.getAttribute('aria-busy') === 'true'));
       await page.click('.np-sheet-tabs [aria-selected="true"]');
+      await page.evaluate(() => document.activeElement.blur()); // (on nothing now: only what the person did says to leave it)
       const go2 = await until(() => releasePut); releasePut = null; if (go2) go2();
       await until(() => page.evaluate(() => !!document.querySelector('#nppubky [data-np-tag="late"]')));
-      const awayFocus = await page.evaluate(() => document.activeElement?.getAttribute('role') === 'tab' ? document.activeElement.id : null);
-      check(awayFocus === (cfg.phoneShell ? 'nptab-more' : 'nptab-tags'), `${at}: moving focus outside #nppubky during save prevents focus theft (${awayFocus})`);
+      const awayFocus = await page.evaluate(() => document.activeElement === document.body ? 'page' : document.activeElement.id || document.activeElement.className);
+      check(awayFocus === 'page', `${at}: a press outside #nppubky during the save keeps the focus from coming back (${awayFocus})`);
 
       // 6b. Failed suggestion PUT across redraw leaves #nptagadd editable; failed form PUT after song change doesn't steal focus
       holdPut = true; putMode = 'fail';
       await page.locator('#nptagsugg [data-tsugg="ambient"]').focus();
       await page.keyboard.press('Enter');
       const go2b = await until(() => releasePut); releasePut = null;
-      if (wsRef) {
-        const z2b = { ...zoneBase, now_playing: { ...zoneBase.now_playing, stream_title: 'After sug redraw' } };
-        wsRef.send(JSON.stringify({ type: 'snapshot', seq: 11, boot: 'fixture-boot', library_rev: 0, zones: [z2b] }));
-        await page.waitForTimeout(100);
-      }
+      await redraw(11, { stream_title: 'After sug redraw' });
       if (go2b) go2b();
       const sugFailForm = await until(() => page.evaluate(() => {
         const inp = document.querySelector('#nptagadd');
@@ -300,17 +303,40 @@ const CONFIGS = [
       check(sugFailForm && !sugFailForm.ro && !sugFailForm.dis, `${at}: failed suggestion tap across redraw keeps form editable (${JSON.stringify(sugFailForm)})`);
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
 
+      // (refused with no redraw meanwhile: the same suggestion can be pressed again)
+      holdPut = false; putMode = 'fail';
+      const again = page.locator('#nptagsugg [data-tsugg="ambient"]');
+      const refused = [];
+      for (let i = 0; i < 2; i++) {
+        const before = putCalls;
+        await again.focus();
+        await page.keyboard.press('Enter');
+        const said = await until(() => page.evaluate(() => (document.querySelector('#toast')?.textContent || '').includes('rejected')), 3000);
+        const free = await until(() => page.evaluate(() => { const b = document.querySelector('#nptagsugg [data-tsugg="ambient"]'); return !!b && !b.hasAttribute('aria-busy') && !b.hasAttribute('aria-disabled'); }), 3000);
+        refused.push(`${putCalls - before} sent, ${said ? 'said' : 'not said'}, ${free ? 'free' : 'busy'}`);
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      }
+      check(refused.every((x) => x === '1 sent, said, free'), `${at}: a refused suggestion can be pressed again (${refused.join(' / ')})`);
+      // (Enter held down on it is one press)
+      await page.evaluate(() => { window.__sugPresses = 0; document.querySelector('#nptagsugg').addEventListener('click', () => { window.__sugPresses++; }, true); });
+      await again.focus();
+      await page.keyboard.down('Enter');
+      await until(() => page.evaluate(() => (document.querySelector('#toast')?.textContent || '').includes('rejected') && !document.querySelector('#nptagsugg [aria-busy]')));
+      await page.keyboard.down('Enter');
+      await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+      const held = await page.evaluate(() => window.__sugPresses);
+      check(held === 1, `${at}: Enter held down on a refused suggestion presses it once (${held})`);
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+
       await page.fill('#nptagadd', 'stale');
       holdPut = true; putMode = 'fail';
       await page.focus('#nptagbtn');
       await page.keyboard.press('Enter');
       const go2c = await until(() => releasePut); releasePut = null;
-      if (wsRef) {
-        const z2c = { ...zoneBase, queue_index: 0, now_playing: { item: { id: 2, uri: `track:${track2.id}`, title: track2.title, artist: 'Sefa, Dr. Peacock', album: track2.album.title, album_id: track2.album.id, duration_ms: track2.duration_ms }, position_ms: 0, duration_ms: track2.duration_ms } };
-        wsRef.send(JSON.stringify({ type: 'snapshot', seq: 12, boot: 'fixture-boot', library_rev: 0, zones: [z2c] }));
-        await until(() => page.evaluate(() => document.querySelector('#nowplaying h1')?.textContent.includes(track2.title) && !!document.querySelector('#nppubky #nptagadd')));
-      }
-      const awayId = cfg.phoneShell ? 'npgrab' : 'npclose';
+      const second = { item: { id: 2, uri: `track:${track2.id}`, title: track2.title, artist: 'Sefa, Dr. Peacock', album: track2.album.title, album_id: track2.album.id, duration_ms: track2.duration_ms }, position_ms: 0, duration_ms: track2.duration_ms };
+      await redraw(12, second);
+      const awayId = 'nptagadd'; // (the new song's own field)
       await page.focus('#' + awayId);
       if (go2c) go2c();
       await until(() => page.evaluate(() => (document.querySelector('#toast')?.textContent || '').includes('rejected')));
@@ -322,13 +348,30 @@ const CONFIGS = [
       // 7. GET /tags failure -> #nptagretry (44 px on phone / Layout > Phone), focusable retry, moves focus on success
       getFail = true;
       tags = [{ label: 'ambient', synced: true }];
-      if (wsRef) {
-        const z3 = { ...zoneBase, queue_index: 0, now_playing: { item: { id: 2, uri: `track:${track2.id}`, title: track2.title, artist: 'Sefa, Dr. Peacock', album: track2.album.title, album_id: track2.album.id, duration_ms: track2.duration_ms }, position_ms: 0, duration_ms: track2.duration_ms } };
-        wsRef.send(JSON.stringify({ type: 'snapshot', seq: 2, boot: 'fixture-boot', library_rev: 0, zones: [z3] }));
-      }
+      // (a tag both songs have: the focus on its remove button doesn't go to the other song's)
+      getFail = false; tags = [{ label: 'ambient', synced: true }];
+      await redraw(13, { ...second, stream_title: 'Tags read' });
+      await page.locator('#nppubky [data-nptagrm="ambient"]').focus();
+      await redraw(14, {});
+      await page.waitForSelector('#nppubky [data-nptagrm="ambient"]');
+      const otherSong = await page.evaluate(() => document.activeElement?.dataset?.nptagrm || '');
+      check(!otherSong, `${at}: another song's button for the same tag doesn't take the focus (${otherSong || 'none'})`);
+      // (the same song with its suggestions first: they go when its tags can't be read)
+      await redraw(15, { ...second, stream_title: 'Tags read again' });
+      await page.waitForSelector('#nptagsugg [data-tsugg]');
+      getFail = true;
+      await redraw(16, { ...second, stream_title: 'Tags unread' });
       await page.waitForSelector('#nptagretry');
       const errSugg = await page.locator('#nptagsugg [data-tsugg]').count();
       check(errSugg === 0, `${at}: GET /tags error hides #nptagsugg suggestions (${errSugg})`);
+      // (Try again belongs to its song: the next song's doesn't take the focus)
+      await page.focus('#nptagretry');
+      await redraw(17, {});
+      await page.waitForSelector('#nptagretry');
+      const otherRetry = await page.evaluate(() => document.activeElement?.id || '');
+      check(otherRetry !== 'nptagretry', `${at}: another song's Try again doesn't take the focus (${otherRetry || 'none'})`);
+      await redraw(18, { ...second, stream_title: 'Tags unread' });
+      await page.waitForSelector('#nptagretry');
       const retryBox = await page.locator('#nptagretry').boundingBox();
       if (cfg.phoneShell) check(retryBox && retryBox.height >= 44, `${at}: #nptagretry height >= 44 px (${retryBox && retryBox.height})`);
       getFail = false; holdGet = true;
@@ -347,6 +390,19 @@ const CONFIGS = [
       )));
       check(retryDone && retryDone.open === 'ambient', `${at}: successful #nptagretry moves focus to loaded tag (${JSON.stringify(retryDone)})`);
 
+      // (Play from here belongs to its song too)
+      holdGet = false;
+      if (!cfg.phoneShell) {
+        await page.click('.np-sheet-tabs [data-npsheet="sources"]');
+        await page.locator('[data-npswitch="0"]').focus();
+        await page.evaluate(() => { document.querySelector('[data-npswitch="0"]').dataset.before = '1'; });
+        wsRef.send(JSON.stringify({ type: 'snapshot', seq: 19, boot: 'fixture-boot', library_rev: 0, zones: [zoneBase] }));
+        await page.waitForSelector('[data-npswitch="0"]:not([data-before])');
+        const src = await page.evaluate(() => document.activeElement?.dataset?.npswitch || '');
+        check(!src, `${at}: another song's Play from here doesn't take the focus (${src || 'none'})`);
+        await page.click('.np-sheet-tabs [data-npsheet="tags"]');
+        await page.waitForSelector('#nppubky #nptagadd');
+      }
       if (cfg.phoneShell) {
         await page.locator('#nptagadd').scrollIntoViewIfNeeded();
         await page.screenshot({ path: path.join(SHOTS, `after-${at}-np-tags.png`) });

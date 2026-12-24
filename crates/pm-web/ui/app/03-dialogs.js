@@ -31,8 +31,8 @@
     });
     dialogActionObserver.observe(dialog); dialogActionObserver.observe(footer);
   });
-  // (a key held down presses a dialog's button once, not again after each error)
-  const heldKey = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('button')) e.preventDefault(); };
+  // (a key held down presses a dialog's button or link once, not again after each error)
+  const heldKey = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('button, a[href]')) e.preventDefault(); };
   // Opens a dialog that has text fields, with its first focus. On a phone the heading takes it,
   // not `field`: a phone browser would raise its keyboard over the dialog, and the Android app's
   // WebView shows the field focused with no keyboard (as Search did). A tap on a field opens the

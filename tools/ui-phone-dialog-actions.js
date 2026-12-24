@@ -319,7 +319,10 @@ async function auditHomeserverAndDrive(browser) {
       if (hsCalls <= 2) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Pubky Ring unavailable' }) });
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'hs1', url: 'pubkyring://auth?id=1', qr_svg: '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>' }) });
     });
-    await hs.page.route('**/v1/me/homeserver/connect/poll?*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: pollState, reason: pollState === 'denied' ? 'Denied in Pubky Ring' : undefined }) }));
+    await hs.page.route('**/v1/me/homeserver/connect/poll?*', (r) => {
+      if (pollState === 'failed') { pollState = 'expired'; return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'the relay took too long' }) }); } // (said once, as the node does)
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: pollState, reason: pollState === 'denied' ? 'Denied in Pubky Ring' : undefined }) });
+    });
 
     await fx.go(hs.page, '/favourites');
     await hs.page.locator('[data-hsconnect]').tap();
@@ -357,6 +360,21 @@ async function auditHomeserverAndDrive(browser) {
     await hs.page.locator('dialog[open] [data-hsagain]').waitFor();
     const deniedH = await hs.page.locator('dialog[open] [data-hsagain]').evaluate((b) => b.getBoundingClientRect().height);
     check(deniedH >= 44, `360-android Connect homeserver (denied): Try again >= 44 px (${deniedH.toFixed(1)})`);
+
+    // Ended long before its 10 minutes (another tab asked again): it says so and asks nothing by itself
+    pollState = 'pending';
+    await hs.page.locator('dialog[open] [data-hsagain]').tap();
+    await hs.page.locator('dialog[open] .qrbox .btn').waitFor();
+    const asks = hsCalls; pollState = 'expired';
+    const ended = await hs.page.locator('dialog[open] [data-hsagain]').waitFor({ timeout: 8000 }).then(() => hs.page.textContent('dialog[open] #hsbody'), () => '');
+    check(/has ended/.test(ended) && hsCalls === asks, `360-android Connect homeserver: a request that ended early isn't asked again by itself (${hsCalls - asks} more, "${ended}")`);
+    // A failure the node says once: its reason is shown, not the second window
+    pollState = 'pending';
+    await hs.page.locator('dialog[open] [data-hsagain]').tap();
+    await hs.page.locator('dialog[open] .qrbox .btn').waitFor();
+    pollState = 'failed';
+    const why = await hs.page.locator('dialog[open] [data-hsagain]').waitFor({ timeout: 12000 }).then(() => hs.page.textContent('dialog[open] #hsbody'), () => '');
+    check(/relay took too long/i.test(why), `360-android Connect homeserver: a failed approval says why ("${why}")`);
     await tapEdge(hs.page, 'dialog[open] [data-hsclose]');
     await closed(hs.page);
   } finally { await hs.context.close(); }

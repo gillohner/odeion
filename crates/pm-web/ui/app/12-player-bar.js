@@ -652,7 +652,7 @@
     }
     const box = $('#nppubky', overlay); if (!box || !live()) { if (opts.stopAct) opts.stopAct(); return; }
     // (the suggestions on screen stay until the new ones come, filtered against tags already on the song)
-    const sugWas = !tagsErr && npTagSug && npTagSug.song === song ? tagSuggestionsHtml(newTagsOnly(npTagSug.sug, tags.map((x) => x.label))) : (!tagsErr && $('#nptagsugg', box) && box.dataset.for === song ? $('#nptagsugg', box).innerHTML : ''); box.dataset.for = song;
+    const sugWas = !tagsErr && npTagSug && npTagSug.song === song ? tagSuggestionsHtml(newTagsOnly(npTagSug.sug, tags.map((x) => x.label))) : '';
     const curTa = $('#nptagadd', box);
     const act = document.activeElement;
     const focusInfo = (opts.focus && !(opts.acted && opts.acted())) ? opts.focus
@@ -729,6 +729,8 @@
       if (dr && dr.song === song && cleanTag(dr.value) === clean) state.npTagDraft = null;
       if (npTagSong === song) await fillNpPubky(it, npGen, nextOpts || {});
     };
+    // (after a tap on a phone not the field: that would bring the keyboard up over the player, as in the Tag dialog)
+    const besideField = () => (shellMode() !== 'phone' || keyedLast ? $('#nptagadd', overlay) : $('[data-np-tag]', overlay) || $('#nptagbtn', overlay));
     const sugBox = $('#nptagsugg', box);
     if (sugBox && !tagsErr) {
       const pickSug = async (lbl, btn) => {
@@ -746,13 +748,13 @@
         } catch (er) {
           if (npTagJobs.get(jobKey) === job) npTagJobs.delete(jobKey);
           if (!btn.isConnected && npTagSong === song && had && !wa.acted() && (lostFocus() || $('#nppubky', overlay)?.contains(document.activeElement))) {
-            const to = $(`[data-tsugg="${CSS.escape(lbl)}"]`, overlay) || $('[data-tsugg]', overlay) || $('#nptagadd', overlay);
+            const to = $(`[data-tsugg="${CSS.escape(lbl)}"]`, overlay) || $('[data-tsugg]', overlay) || besideField();
             if (to) to.focus({ preventScroll: true });
           }
           throw er;
         } finally { if (npTagJobs.get(jobKey) === job) npTagJobs.delete(jobKey); if (wa) wa.stop(); }
       };
-      const bindNpSugg = () => { bindTagSuggestions(sugBox, pickSug); $$('[data-tsugg]', sugBox).forEach((b) => { b.onkeydown = noRepeat; }); };
+      const bindNpSugg = () => bindTagSuggestions(sugBox, pickSug);
       bindNpSugg();
       if (sugAsk) sugAsk.then((sug) => {
         if (!live() || !sugBox.isConnected || !sug) return;
@@ -763,7 +765,7 @@
         sugBox.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, tags.map((x) => x.label))); bindNpSugg();
         if (on != null) {
           const rest = $$('[data-tsugg]', sugBox);
-          const to = $(`[data-tsugg="${CSS.escape(on)}"]`, sugBox) || (onIdx >= 0 && rest.length ? rest[Math.min(onIdx, rest.length - 1)] : rest[0]) || $('#nptagadd', box);
+          const to = $(`[data-tsugg="${CSS.escape(on)}"]`, sugBox) || (onIdx >= 0 && rest.length ? rest[Math.min(onIdx, rest.length - 1)] : rest[0]) || besideField();
           if (to) to.focus({ preventScroll: true });
         }
         npRestore();
@@ -774,9 +776,9 @@
       if (state.npTagDraft && state.npTagDraft.song === song) ta.value = state.npTagDraft.value;
       ta.oninput = () => { state.npTagDraft = { song, value: ta.value }; };
       npRestore();
-      if (state.npWant && state.npWant.gen === gen && state.npWant.focus === '#nptagretry' && !$('#nptagretry', box) && !tagsErr && lostFocus()) {
+      if (state.npWant && state.npWant.gen === gen && state.npWant.focus === '#nptagretry' && Date.now() - state.npWant.at <= 3000 && !$('#nptagretry', box) && !tagsErr && lostFocus()) {
         state.npWant.focus = null;
-        const to = $('[data-np-tag]', box) || ta;
+        const to = $('[data-np-tag]', box) || besideField();
         if (to) to.focus({ preventScroll: true });
       }
       if (focusInfo && (lostFocus() || box.contains(document.activeElement))) {
@@ -788,14 +790,14 @@
           const rmRest = $$('[data-nptagrm]', box);
           const sugRest = $$('[data-tsugg]', box);
           const to = focusInfo.kind === 'rm'
-            ? $(`[data-nptagrm="${escVal(focusInfo.label)}"]`, box) || (focusInfo.idx != null && rmRest.length ? rmRest[Math.min(focusInfo.idx, rmRest.length - 1)] : rmRest[0]) || ta
+            ? $(`[data-nptagrm="${escVal(focusInfo.label)}"]`, box) || (focusInfo.idx != null && rmRest.length ? rmRest[Math.min(focusInfo.idx, rmRest.length - 1)] : rmRest[0]) || besideField()
             : focusInfo.kind === 'sugg'
-              ? $(`[data-tsugg="${escVal(focusInfo.label)}"]`, box) || (focusInfo.idx != null && sugRest.length ? sugRest[Math.min(focusInfo.idx, sugRest.length - 1)] : sugRest[0]) || ta
+              ? $(`[data-tsugg="${escVal(focusInfo.label)}"]`, box) || (focusInfo.idx != null && sugRest.length ? sugRest[Math.min(focusInfo.idx, sugRest.length - 1)] : sugRest[0]) || besideField()
               : focusInfo.kind === 'open'
-                ? $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || $('[data-np-tag]', box) || ta
+                ? $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || $('[data-np-tag]', box) || besideField()
                 : focusInfo.kind === 'retry'
-                  ? $('#nptagretry', box) || $('[data-np-tag]', box) || ta
-                  : $('#nptagbtn', box) || ta;
+                  ? $('#nptagretry', box) || $('[data-np-tag]', box) || besideField()
+                  : $('#nptagbtn', box) || besideField();
           if (to) to.focus({ preventScroll: true });
         }
       }
@@ -804,13 +806,15 @@
       ta.onkeydown = (e) => { if (e.key === 'Enter' && (e.repeat || e.isComposing || e.keyCode === 229)) e.preventDefault(); };
       const btn = $('#nptagbtn', tf);
       if (btn) btn.onkeydown = noRepeat;
-      tf.onsubmit = async (e) => {
+      tf.onsubmit = (e) => {
         e.preventDefault();
-        if (npFormSaving(song)) return;
+        if (npFormSaving(song) || ta.readOnly) return undefined; // (read only: saved, and not drawn again yet)
         const clean = cleanTag(ta.value);
-        if (!clean) { toast('Enter a tag'); ta.focus({ preventScroll: true }); return; }
+        if (!clean) { toast('Enter a tag', 'error'); ta.focus({ preventScroll: true }); return undefined; }
+        return npTagJobs.has(`${song}|${clean}`) ? undefined : addTyped(clean);
+      };
+      const addTyped = async (clean) => {
         const jobKey = `${song}|${clean}`;
-        if (npTagJobs.has(jobKey)) return;
         const at = document.activeElement; const wasBtn = at === btn; const had = at === ta || wasBtn;
         const sel = at === ta ? [ta.selectionStart, ta.selectionEnd, ta.selectionDirection || 'none'] : null;
         const wa = had ? watchAct(true, at) : null;

@@ -267,6 +267,15 @@ async function connectEdges(browser, width) {
     check(onlyTrack1 && !sent5.some((h) => /spotify/.test(h.v)) && /1 song only on Spotify left out/.test(told6), `${tag}: ${label} with library-only first row queues only track 1 and notes left out (${told6}; ${q5 ? `${q5.v} ${q5.body}` : 'none'})`);
   }
 
+  // 7. Row Play on a song only known by its page (lib-11, first row): that song is looked up, not the next one played
+  await fx.go(page, '/album/lib-11');
+  await page.waitForSelector('#isongs [data-srow="0"]');
+  m = state.hits.length;
+  await page.click('#isongs [data-splay="0"]', { force: true });
+  for (let i = 0; i < 100 && !state.hits.slice(m).some((h) => /discover\/play|spotify\/play/.test(h.v)); i++) await page.waitForTimeout(50);
+  const sent7 = state.hits.slice(m).filter((h) => /discover\/play|spotify\/play/.test(h.v));
+  check(sent7.length === 1 && /discover\/play/.test(sent7[0].v), `${tag}: row Play on a page-only song looks that song up (${sent7.map((h) => h.v).join(', ') || 'none'})`);
+
   check(state.errors.length === 0, `${tag}: no page errors ${state.errors.join('; ')}`);
   await context.close();
 }

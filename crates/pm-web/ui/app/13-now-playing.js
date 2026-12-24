@@ -463,12 +463,15 @@
       return transport({ action: 'play', index: at }).then(() => { setTimeout(() => { if (!overlay.hidden) renderNowPlaying(); }, 500); });
     });
     const qf = $('#npqfull'); if (qf) qf.onclick = () => setView('queue');
+    // (a tag's button, its Try again and a source's Play from here belong to their song: another song's don't take the focus)
+    const ofSong = (sel0) => (overlay.dataset.npuri !== (it.uri || '') && /#nptagretry|\[data-(nptagrm|np-tag|tsugg|npswitch)=/.test(sel0 || '') ? null : sel0);
+    keep.focus = ofSong(keep.focus); if (state.npWant) state.npWant.focus = ofSong(state.npWant.focus);
     overlay.dataset.sheet = sheet || ''; overlay.dataset.npuri = it.uri || ''; npDrawn = { zone: z.id, id: it.id, uri: it.uri || '' }; overlay.dataset.layout = `${shellMode()}-${npCompact()}`; delete overlay.dataset.npidle;
     // (a song starting: a focus on a control only "Nothing playing" had (Queue, a phone's Sound) goes to Close, not to the page)
-    const pendingWant = !wasIdle && !keep.focus && (!document.activeElement || document.activeElement === document.body) && state.npWant && state.npWant.focus && Date.now() - state.npWant.at <= 3000 ? state.npWant : null;
+    const pendingWant = !wasIdle && !keep.focus && !keep.inside && (!document.activeElement || document.activeElement === document.body) && state.npWant && state.npWant.focus && Date.now() - state.npWant.at <= 3000 ? state.npWant : null;
     const focus = wasIdle && keep.focus && !$(keep.focus, overlay) ? '#npclose' : (keep.focus || (pendingWant && pendingWant.focus) || null);
     const sel = keep.focus ? (keep.sel || null) : (pendingWant && pendingWant.sel) || null;
-    state.npWant = { gen, at: Date.now(), scroll: sheet && keep.sheet === sheet ? keep.scroll : null, lyric: sheet === 'lyrics' && keep.sheet === 'lyrics' ? keep.lyric : null, focus, sel };
+    state.npWant = { gen, at: pendingWant ? pendingWant.at : Date.now(), scroll: sheet && keep.sheet === sheet ? keep.scroll : null, lyric: sheet === 'lyrics' && keep.sheet === 'lyrics' ? keep.lyric : null, focus, sel };
     npRestore();
     if ((sheet === 'sources' || (one && sheet === 'more')) && songPage) fillNpSources(songPage, gen);
     // Back closes an open sheet first: its layer is registered whenever one shows (a resize into the

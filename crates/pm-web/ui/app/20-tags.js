@@ -48,17 +48,13 @@
 
   const bindTagSuggestions = (box, onPick) => {
     $$('[data-tsugg]', box).forEach((b) => {
+      b.onkeydown = heldKey; // (held down, Enter would send a refused tag again and again)
       b.onclick = async () => {
-        // (not `disabled`: that would take the keyboard's focus away before the answer)
-        if (b.getAttribute('aria-disabled')) return;
-        const label = b.dataset.tsugg;
-        b.setAttribute('aria-disabled', 'true'); b.setAttribute('aria-busy', 'true');
+        // (busy() in 01-toast-busy-api.js marks it during the request; marks set here as well would stay after a failure)
         try {
-          await onPick(label, b);
+          await onPick(b.dataset.tsugg, b);
         } catch (er) {
           toast(er.message, 'error');
-        } finally {
-          if (b.isConnected) { b.removeAttribute('aria-disabled'); b.removeAttribute('aria-busy'); }
         }
       };
     });
