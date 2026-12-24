@@ -2588,6 +2588,27 @@ pub(crate) const STREAM_CACHE_BYTES: usize = 256 * 1024 * 1024;
 const STREAM_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 const STREAM_MAX_BYTES: usize = 300 * 1024 * 1024;
 
+/// How long a segmented track's segments are asked for their sizes. The track comes meanwhile; a
+/// player that needs its length waits for the whole track after that.
+const LENGTH_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A segmented full track's length, from its segments' sizes, asked while it is downloaded.
+fn segments_total(id: &str, urls: &[String], download: &pm_sources::readahead::Control) -> Option<u64> {
+    let since = std::time::Instant::now();
+    let total = pm_sources::readahead::total_size(urls, download, LENGTH_WITHIN);
+    let (segments, ms) = (urls.len(), since.elapsed().as_millis() as u64);
+    match &total {
+        Ok(bytes) => {
+            tracing::info!(track = %id, segments, bytes, ms, "TIDAL full track: its length is known")
+        }
+        Err(e) => {
+            tracing::info!(track = %id, segments, ms, "TIDAL full track: its length is not known ({e})")
+        }
+    }
+    // (one too big to hold breaks off at the limit, as without a length)
+    total.ok().filter(|n| *n <= STREAM_MAX_BYTES as u64)
+}
+
 /// Keep a fetched track in `cache` (replacing one of the same key), dropping the oldest until
 /// there are at most [`STREAM_CACHE_ENTRIES`] of at most [`STREAM_CACHE_BYTES`] together. A
 /// track bigger than that on its own is served but not kept.
@@ -2740,6 +2761,10 @@ async fn stream_with_query(
                 }
                 f.set_mime(full.mime);
                 f.set_total(full.length);
+                if let (None, Some(segments)) = (full.length, &full.segments) {
+                    let (urls, download, id) = (segments.urls(), full.control.clone(), id2.clone());
+                    f.offer_total(move || segments_total(&id, &urls, &download));
+                }
                 let mut buf = vec![0u8; 256 << 10];
                 let mut n = 0usize;
                 loop {

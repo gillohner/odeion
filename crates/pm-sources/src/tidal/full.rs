@@ -370,7 +370,8 @@ pub struct FullStream {
     pub control: crate::readahead::Control,
     /// The account gate's name for the sign-in it plays with ([`gate_account`]).
     pub account: String,
-    /// The track's length in bytes, when its one file says (BTS; segments don't).
+    /// The track's length in bytes, when its one file says (BTS). Segments don't: whoever needs it
+    /// has their sizes asked ([`crate::readahead::total_size`]).
     pub length: Option<u64>,
     /// A segmented (DASH) stream's segments, so a zone can seek in it; `reader` reads them all.
     pub segments: Option<crate::segmented::Segments>,

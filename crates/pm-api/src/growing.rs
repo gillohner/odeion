@@ -5,7 +5,9 @@
 //! before the first sound of a big hi-res file. Now the fetch runs on its own, one per track and
 //! person however many asks join it, and an ask that waited `WHOLE_WITHIN` for it to finish is
 //! answered from the start as it comes (no length: that one play can't seek; the next, from the
-//! whole track, can).
+//! whole track, can). Where the service says no length (TIDAL's segments), an ask that can't be
+//! answered without one (Safari's first, `bytes=0-1`) has it found meanwhile
+//! (`Fetch::offer_total`). A length once said holds, or the answers end as broken off.
 //!
 //! A track is in memory while it is fetched and until its last answer is sent, so each takes a
 //! place ([`Streams`]): `PLACES_EACH` for one person, `PLACES` for the node. A device needs two
@@ -230,9 +232,18 @@ pub(crate) struct Fetch {
     /// Until when a closed range (`Range: bytes=0-1`, etc., ending before the end) keeps the fetch
     /// alive between the range closing and a follow-up range.
     probe_hold: Mutex<Option<std::time::Instant>>,
-    /// The whole track's length, when the service says (then an ask answered as it comes has a
-    /// length and ranges: the player seeks, and starts where a song was, on its first play).
+    /// The whole track's length, when the service says or it was found (then an ask answered as it
+    /// comes has a length and ranges: the player seeks, and starts where a song was, on its first
+    /// play).
     total: Mutex<Option<u64>>,
+    /// How that length is found when the service doesn't say it.
+    finding: Mutex<Finding>,
+    /// `total` was found, not said by the service: no ask is told with it that it is past the end (a
+    /// 416 can't be taken back).
+    found: std::sync::atomic::AtomicBool,
+    /// The bytes were not as many as `total` said.
+    wrong_total: std::sync::atomic::AtomicBool,
+    me: Weak<Fetch>,
     /// Asked ahead of time (the app player's next song): it may wait for the account's download
     /// under way however long that takes, so no first-byte limit.
     ahead: bool,
@@ -240,6 +251,21 @@ pub(crate) struct Fetch {
     /// them ends it only when no other is among them: another device may be listening too.
     players: Mutex<std::collections::HashSet<Option<String>>>,
 }
+
+/// Finding a track's length, which takes asks of its own: only once someone can't do without it.
+#[derive(Default)]
+struct Finding {
+    wanted: bool,
+    /// The length found for this track before was wrong: none is found again.
+    off: bool,
+    find: Option<Box<dyn FnOnce() -> Option<u64> + Send>>,
+}
+
+/// How a fetch ends whose bytes were not as many as its length said.
+const WRONG_TOTAL: &str = "the song is not as long as the service said";
+
+/// How many tracks with a wrong length are remembered.
+const WRONG_KEPT: usize = 64;
 
 /// How many players' newest choices are remembered.
 const PLAYERS_KEPT: usize = 1024;
@@ -369,23 +395,85 @@ impl Fetch {
         self.bytes.lock().expect("fetch bytes").1.clone()
     }
 
-    fn finish(&self) -> bytes::Bytes {
+    /// The bytes are the whole track; `None` when they are not as many as was said.
+    fn finish(&self) -> Option<bytes::Bytes> {
         let mut b = self.bytes.lock().expect("fetch bytes");
+        if self.total().is_some_and(|t| t != b.0.len() as u64) {
+            self.wrong_total.store(true, std::sync::atomic::Ordering::SeqCst);
+            return None;
+        }
         let v = std::mem::take(&mut b.0);
         let whole = bytes::Bytes::from(v);
         b.1 = Some(whole.clone());
-        whole
+        Some(whole)
     }
 
     /// The whole track's length in bytes, once the fetch knows it (before its first bytes); room
     /// for it is made at once (no doubling while it comes), up to `RESERVE_MAX`.
     pub(crate) fn set_total(&self, total: Option<u64>) {
+        let mut b = self.bytes.lock().expect("fetch bytes");
+        self.total_is(&mut b.0, total);
+    }
+
+    fn total_is(&self, bytes: &mut Vec<u8>, total: Option<u64>) {
         if let Some(t) = total.filter(|t| *t <= RESERVE_MAX) {
-            let mut b = self.bytes.lock().expect("fetch bytes");
-            let have = b.0.len();
-            b.0.reserve_exact((t as usize).saturating_sub(have));
+            bytes.reserve_exact((t as usize).saturating_sub(bytes.len()));
         }
         *self.total.lock().expect("fetch total") = total;
+    }
+
+    /// The service doesn't say the length, but `find` can find it: blocking, with asks of its own,
+    /// until the fetch is given up ([`pm_sources::readahead::set_cancel`]). It runs beside the
+    /// fetch, once at most, and only when an ask needs the length ([`Fetch::want_total`]).
+    pub(crate) fn offer_total(&self, find: impl FnOnce() -> Option<u64> + Send + 'static) {
+        self.finding.lock().expect("fetch finding").find = Some(Box::new(find));
+        self.find_total();
+    }
+
+    /// An ask needs the length to be answered before the track is whole.
+    fn want_total(&self) {
+        self.finding.lock().expect("fetch finding").wanted = true;
+        self.find_total();
+    }
+
+    fn find_total(&self) {
+        let find = {
+            let mut finding = self.finding.lock().expect("fetch finding");
+            if !finding.wanted || finding.off {
+                return;
+            }
+            finding.find.take()
+        };
+        let Some(find) = find else { return };
+        let (me, cancel) = (self.me.clone(), self.cancel.clone());
+        // (no thread to be had: the ask waits for the whole track)
+        let _ = std::thread::Builder::new()
+            .name("track-length".into())
+            .spawn(move || {
+                let total = pm_sources::readahead::with_context(Some(cancel), false, find);
+                if let (Some(total), Some(f)) = (total, me.upgrade()) {
+                    f.total_found(total);
+                }
+            });
+    }
+
+    /// The length, found while the track comes: those who wait look again.
+    fn total_found(&self, total: u64) {
+        {
+            let mut b = self.bytes.lock().expect("fetch bytes");
+            // (whole meanwhile, or longer already: said to nobody)
+            if b.1.is_some() || self.given_up() || total == 0 || b.0.len() as u64 > total {
+                return;
+            }
+            self.found.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.total_is(&mut b.0, Some(total));
+        }
+        self.progress.send_modify(|_| {});
+    }
+
+    /// Whether an ask from `start` can be told now that it is past the track's end.
+    fn past_end(&self, start: u64, total: u64) -> bool {
+        (total == 0 || start >= total) && !self.found.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn total(&self) -> Option<u64> {
@@ -442,6 +530,9 @@ pub struct Streams {
     taken: Arc<Mutex<Taken>>,
     /// By person and player: the newest choice heard, and when.
     player_seq: Mutex<HashMap<(String, String), (u64, std::time::Instant)>>,
+    /// The fetches (by key) whose bytes were not as many as was said, the last [`WRONG_KEPT`]: no
+    /// length is found for them again, so an ask that needs one waits for the whole track.
+    wrong_total: Arc<Mutex<std::collections::VecDeque<String>>>,
 }
 
 /// An ask's wait for a place: since it began, or since it ended another fetch for it.
@@ -660,7 +751,9 @@ impl Streams {
     ) -> (Arc<Fetch>, tokio::sync::watch::Receiver<Progress>) {
         let (tx, rx) = tokio::sync::watch::channel(Progress::Running(0));
         let ahead = ask.ahead;
-        let f = Arc::new(Fetch {
+        let wrong = self.wrong_total.clone();
+        let off = wrong.lock().expect("wrong totals").iter().any(|k| k == ask.key);
+        let f = Arc::new_cyclic(|me| Fetch {
             bytes: Mutex::new((Vec::new(), None)),
             progress: tx,
             mime: Mutex::new(ask.mime.to_string()),
@@ -670,6 +763,13 @@ impl Streams {
             place,
             probe_hold: Mutex::new(None),
             total: Mutex::new(None),
+            finding: Mutex::new(Finding {
+                off,
+                ..Default::default()
+            }),
+            found: Default::default(),
+            wrong_total: Default::default(),
+            me: me.clone(),
             ahead,
             players: Mutex::new([ask.player.map(str::to_string)].into()),
         });
@@ -701,7 +801,7 @@ impl Streams {
             // once nobody waits for it. (One that panics ends as failed: its place goes back too)
             let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 pm_sources::readahead::with_context(Some(f2.cancel.clone()), ahead, || start(&f2))?;
-                let whole = f2.finish();
+                let whole = f2.finish().ok_or(WRONG_TOTAL)?;
                 // (given up: there may be a newer fetch of the track, which keeps its own)
                 if !f2.given_up() {
                     keep(whole, f2.mime());
@@ -712,6 +812,16 @@ impl Streams {
                 pm_sources::readahead::with_context(None, false, || ());
                 Err("the fetch broke off".into())
             });
+            if f2.wrong_total.load(std::sync::atomic::Ordering::SeqCst) && !f2.given_up() {
+                tracing::warn!("a song was not as long as was said: its answers end as broken off");
+                let mut wrong = wrong.lock().expect("wrong totals");
+                if !wrong.contains(&key2) {
+                    wrong.push_back(key2.clone());
+                }
+                if wrong.len() > WRONG_KEPT {
+                    wrong.pop_front();
+                }
+            }
             // Off the map with its end said: an ask from now on reads the whole track, from the
             // stream cache or from what is still being sent
             let mut all = all.lock().expect("fetches");
@@ -827,13 +937,18 @@ fn parse_range_spec(headers: &axum::http::HeaderMap) -> RangeSpec {
 /// Wait for `f`: with the track's length known, answer immediately once the requested bytes are
 /// available (including `Range: bytes=0-1` probes and closed middle ranges with `206 Partial Content`);
 /// when length is unknown, wait up to [`whole_within`] so fast tracks stay seekable, then answer
-/// un-ranged or `bytes=0-` requests as bytes arrive while closed ranges wait for completion.
+/// un-ranged or `bytes=0-` requests as bytes arrive while other ranges have the length looked for
+/// ([`Fetch::offer_total`]) and wait for completion if it isn't found.
 pub(crate) async fn answer(
     f: Arc<Fetch>,
     mut rx: tokio::sync::watch::Receiver<Progress>,
     headers: &axum::http::HeaderMap,
 ) -> Answer {
     let spec = parse_range_spec(headers);
+    // (a play from the start needs none: it is answered as it comes)
+    if matches!(spec, RangeSpec::Closed(..) | RangeSpec::From(1..)) {
+        f.want_total();
+    }
     let deadline = tokio::time::sleep(whole_within());
     tokio::pin!(deadline);
     // A track that never starts coming is said, not waited for
@@ -867,21 +982,22 @@ pub(crate) async fn answer(
                         RangeSpec::From(s) | RangeSpec::Closed(s, _) => s,
                         _ => unreachable!(),
                     };
-                    if total == 0 || start >= total {
+                    if f.past_end(start, total) {
                         return Answer::Now(range_not_satisfiable(total));
                     }
                 }
             }
             Progress::Running(n) if n > 0 => {
                 let n = n as u64;
-                if let Some(total) = f.total() {
+                // (more bytes than its length: that is wrong, as the end will say)
+                if let Some(total) = f.total().filter(|t| n <= *t) {
                     match spec {
                         RangeSpec::All => {
                             f.clear_probe_grace();
                             return Answer::Now(following(f, rx, 0, Some(total), false));
                         }
                         RangeSpec::From(start) => {
-                            if total == 0 || start >= total {
+                            if f.past_end(start, total) {
                                 return Answer::Now(range_not_satisfiable(total));
                             }
                             if n > start {
@@ -890,7 +1006,7 @@ pub(crate) async fn answer(
                             }
                         }
                         RangeSpec::Closed(start, req_end) => {
-                            if total == 0 || start >= total {
+                            if f.past_end(start, total) {
                                 return Answer::Now(range_not_satisfiable(total));
                             }
                             let end = req_end.min(total - 1);
@@ -980,7 +1096,9 @@ fn partial_slice(
 }
 
 /// The track from byte `start` as it comes, to its end (or an error, so the player knows it broke
-/// off rather than ended); with `total`, its length and range said as for a file.
+/// off rather than ended); with `total`, its length and range said as for a file. The last byte then
+/// waits until the track is whole and as long as that: an answer of all the bytes it said is a
+/// complete one to the player, whatever comes after.
 fn following(
     f: Arc<Fetch>,
     rx: tokio::sync::watch::Receiver<Progress>,
@@ -991,12 +1109,16 @@ fn following(
     let mime = f.mime.lock().expect("fetch mime").clone();
     let body = futures_util::stream::unfold(
         (f, rx, start as usize, false),
-        |(f, mut rx, at, ended)| async move {
+        move |(f, mut rx, at, ended)| async move {
             if ended {
                 return None;
             }
             loop {
-                let chunk = f.slice(at, 256 << 10);
+                let until = match total {
+                    Some(t) if f.whole().is_none() => (t as usize).saturating_sub(1),
+                    _ => usize::MAX,
+                };
+                let chunk = f.slice(at, until.saturating_sub(at).min(256 << 10));
                 if !chunk.is_empty() {
                     let next = at + chunk.len();
                     let chunk = placed(chunk, f.clone());
@@ -1004,12 +1126,15 @@ fn following(
                 }
                 let p = rx.borrow_and_update().clone();
                 match p {
-                    Progress::Done => {
+                    // (a wrong length was said to others, not here: all the bytes are the track)
+                    Progress::Failed(m) if total.is_some() || m != WRONG_TOTAL => {
+                        return Some((Err(std::io::Error::other(m)), (f, rx, at, true)))
+                    }
+                    Progress::Done | Progress::Failed(_) => {
                         let rest = f.slice(at, usize::MAX);
                         return (!rest.is_empty())
                             .then(|| (Ok(placed(rest, f.clone())), (f.clone(), rx, at, true)));
                     }
-                    Progress::Failed(m) => return Some((Err(std::io::Error::other(m)), (f, rx, at, true))),
                     Progress::Running(_) => {
                         if rx.changed().await.is_err() {
                             // Ended meanwhile: one more look at the bytes, then the progress
@@ -1043,7 +1168,7 @@ fn following(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("private, no-store"),
     );
-    // Ranges are taken (answered once the track is whole): a player that seeks, or starts where
+    // Ranges are taken (answered once their bytes are there, or the whole track): a player that seeks, or starts where
     // the song was (moved here, restored), asks for one instead of playing on from 0:00
     r.headers_mut().insert(
         header::ACCEPT_RANGES,
@@ -1995,6 +2120,238 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 1);
         assert_eq!(streams.places_taken(), 1);
         go_tail.store(true, Ordering::SeqCst);
+    }
+
+    /// What a song is made of in the tests of found lengths: first bytes, then the rest at `go`.
+    /// `finds` counts how often its length was looked for, `kept` how often it was kept.
+    #[derive(Clone, Default)]
+    struct Found {
+        go: Arc<std::sync::atomic::AtomicBool>,
+        finds: Arc<AtomicUsize>,
+        kept: Arc<AtomicUsize>,
+    }
+
+    impl Found {
+        /// 4000 bytes in all, 1000 of them at once; its length is found as `says`.
+        async fn ask(&self, streams: &Streams, says: Option<u64>) -> Got {
+            let (me, kept) = (self.clone(), self.kept.clone());
+            let start = move |f: &Fetch| {
+                let finds = me.finds.clone();
+                f.offer_total(move || {
+                    finds.fetch_add(1, Ordering::SeqCst);
+                    says
+                });
+                f.push(&[0; 1000]);
+                while !me.go.load(Ordering::SeqCst) {
+                    if f.given_up() {
+                        return Err("given up".into());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                for i in 1..4u8 {
+                    if !f.push(&[i; 1000]) {
+                        return Err("stopped".into());
+                    }
+                }
+                Ok(())
+            };
+            let keep = move |_, _| {
+                kept.fetch_add(1, Ordering::SeqCst);
+            };
+            streams.join_or_start(ask("ann", "ann/found"), start, keep).await
+        }
+
+        /// Its length has been looked for `n` times, soon.
+        async fn looked_for(&self, n: usize) {
+            let since = std::time::Instant::now();
+            while self.finds.load(Ordering::SeqCst) < n {
+                assert!(since.elapsed() < std::time::Duration::from_secs(20), "looked for");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+    }
+
+    fn range(r: &str) -> axum::http::HeaderMap {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(header::RANGE, r.parse().unwrap());
+        h
+    }
+
+    /// Whatever is read of `r`'s body, and whether it broke off.
+    async fn read_out(r: Response) -> (Vec<u8>, bool) {
+        let (mut body, mut got) = (r.into_body(), Vec::new());
+        while let Some(frame) = body.frame().await {
+            match frame {
+                Ok(f) => got.extend_from_slice(f.data_ref().unwrap()),
+                Err(_) => return (got, true),
+            }
+        }
+        (got, false)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_length_is_found_only_for_an_ask_that_needs_one() {
+        let _whole = WholeWithinReset::set(60_000).await;
+        let (streams, song) = (Streams::default(), Found::default());
+        let _release = Release(song.go.clone());
+        // Plays from the start don't have it looked for
+        let (f, rx) = song.ask(&streams, Some(4000)).await.unwrap();
+        for h in [axum::http::HeaderMap::new(), range("bytes=0-")] {
+            let asked = answer(f.clone(), rx.clone(), &h);
+            let waited = tokio::time::timeout(std::time::Duration::from_millis(200), asked).await;
+            assert!(waited.is_err(), "no length: it waits as before");
+        }
+        assert_eq!(song.finds.load(Ordering::SeqCst), 0);
+        // Safari's first one does, once however many ask, and it is answered while the rest is held
+        for _ in 0..2 {
+            let Answer::Now(r) = timed_answer(f.clone(), rx.clone(), &range("bytes=0-1")).await else {
+                panic!("waited for the whole song");
+            };
+            assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 0-1/4000");
+            assert_eq!(read_out(r).await, (vec![0, 0], false));
+        }
+        assert_eq!(song.finds.load(Ordering::SeqCst), 1);
+        // The others hear it too, and the whole song comes with it
+        let Answer::Now(r) = timed_answer(f.clone(), rx.clone(), &range("bytes=0-")).await else {
+            panic!("not as it comes");
+        };
+        assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 0-3999/4000");
+        song.go.store(true, Ordering::SeqCst);
+        let (got, broke) = read_out(r).await;
+        assert!(!broke && got.len() == 4000 && got[3999] == 3);
+        assert_eq!(song.kept.load(Ordering::SeqCst), 1);
+        assert!(streams.wrong_total.lock().unwrap().is_empty());
+        // A seek needs it too
+        let (streams, song) = (Streams::default(), Found::default());
+        let _release = Release(song.go.clone());
+        let (f, rx) = song.ask(&streams, Some(4000)).await.unwrap();
+        let Answer::Now(r) = timed_answer(f, rx, &range("bytes=500-")).await else {
+            panic!("waited for the whole song");
+        };
+        assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 500-3999/4000");
+    }
+
+    /// The length found was wrong, too long or too short: no answer that said it ends as a complete
+    /// song, nothing is kept, and the next time none is looked for (it waits for the whole song).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_song_not_as_long_as_was_said_ends_as_broken_off() {
+        for says in [4001, 3999, 4500, 1000] {
+            let (streams, song) = (Streams::default(), Found::default());
+            let _release = Release(song.go.clone());
+            let (f, rx) = song.ask(&streams, Some(says)).await.unwrap();
+            let Answer::Now(first) = timed_answer(f.clone(), rx.clone(), &range("bytes=0-1")).await else {
+                panic!("waited for the whole song");
+            };
+            assert_eq!(
+                first.headers()[header::CONTENT_RANGE],
+                format!("bytes 0-1/{says}")
+            );
+            let Answer::Now(r) = timed_answer(f.clone(), rx.clone(), &range("bytes=0-")).await else {
+                panic!("not as it comes");
+            };
+            song.go.store(true, Ordering::SeqCst);
+            let (got, broke) = tokio::time::timeout(std::time::Duration::from_secs(5), read_out(r))
+                .await
+                .expect("it ends");
+            assert!(broke, "said {says}: broken off");
+            assert!((got.len() as u64) < says, "said {says}: {} bytes sent", got.len());
+            assert_eq!(song.kept.load(Ordering::SeqCst), 0, "said {says}: not kept");
+            drop((first, f));
+            // Asked for again: as a song whose length nobody knows
+            song.go.store(false, Ordering::SeqCst);
+            let (f, rx) = song.ask(&streams, Some(says)).await.unwrap();
+            let asked = tokio::spawn(answer_owned(f, rx, "bytes=0-1"));
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert!(!asked.is_finished(), "said {says}: it waits for the whole song");
+            song.go.store(true, Ordering::SeqCst);
+            let Answer::Whole(b, _) = asked.await.unwrap() else {
+                panic!("said {says}: not whole");
+            };
+            assert_eq!(b.len(), 4000);
+            assert_eq!(song.finds.load(Ordering::SeqCst), 1, "said {says}");
+            assert_eq!(song.kept.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// A player that was told no length (it began before one was found) gets the song to its end,
+    /// also when the length found meanwhile for another one is wrong.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_play_without_a_length_is_not_broken_off_by_a_wrong_one() {
+        let _whole = WholeWithinReset::set(20).await;
+        let (streams, song) = (Streams::default(), Found::default());
+        let _release = Release(song.go.clone());
+        let (f, rx) = song.ask(&streams, Some(4001)).await.unwrap();
+        let plain = timed_answer(f.clone(), rx.clone(), &axum::http::HeaderMap::new()).await;
+        let Answer::Now(plain) = plain else {
+            panic!("not as it comes");
+        };
+        assert!(!plain.headers().contains_key(header::CONTENT_LENGTH));
+        let Answer::Now(told) = timed_answer(f, rx, &range("bytes=1-")).await else {
+            panic!("waited for the whole song");
+        };
+        assert_eq!(told.headers()[header::CONTENT_RANGE], "bytes 1-4000/4001");
+        song.go.store(true, Ordering::SeqCst);
+        let (got, broke) = read_out(plain).await;
+        assert_eq!((got.len(), broke), (4000, false));
+        assert!(read_out(told).await.1, "that one breaks off");
+    }
+
+    /// An ask past the end of a found length isn't told so before the song is whole: that can't be
+    /// taken back, and the length may be wrong.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_found_length_ends_no_ask_past_it_before_the_song_is_whole() {
+        for (says, r) in [
+            (1500, "bytes=2000-"),
+            (1500, "bytes=2000-2100"),
+            (4000, "bytes=5000-"),
+        ] {
+            let (streams, song) = (Streams::default(), Found::default());
+            let _release = Release(song.go.clone());
+            let (f, rx) = song.ask(&streams, Some(says)).await.unwrap();
+            let asked = tokio::spawn(answer_owned(f.clone(), rx, r));
+            let since = std::time::Instant::now();
+            while f.total().is_none() {
+                assert!(since.elapsed() < std::time::Duration::from_secs(20), "found");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert!(!asked.is_finished(), "{says} {r}: not before the song is whole");
+            song.go.store(true, Ordering::SeqCst);
+            match asked.await.unwrap() {
+                Answer::Failed(m) if says == 1500 => assert_eq!(m, WRONG_TOTAL),
+                Answer::Now(r) if says == 4000 => {
+                    assert_eq!(r.status(), axum::http::StatusCode::RANGE_NOT_SATISFIABLE);
+                }
+                _ => panic!("{says} {r}"),
+            }
+        }
+    }
+
+    /// A length found too late (more has come already) is said to nobody: the song is answered whole
+    /// and kept, as one whose length nobody knows.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_length_shorter_than_what_has_come_is_not_said() {
+        let (streams, song) = (Streams::default(), Found::default());
+        let _release = Release(song.go.clone());
+        let (f, mut rx) = song.ask(&streams, Some(999)).await.unwrap();
+        rx.wait_for(|p| *p == Progress::Running(1000)).await.unwrap();
+        let asked = tokio::spawn(answer_owned(f, rx, "bytes=0-1"));
+        song.looked_for(1).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!asked.is_finished(), "it waits for the whole song");
+        song.go.store(true, Ordering::SeqCst);
+        let Answer::Whole(b, _) = asked.await.unwrap() else {
+            panic!("not whole");
+        };
+        assert_eq!((b.len(), song.kept.load(Ordering::SeqCst)), (4000, 1));
+    }
+
+    async fn answer_owned(
+        f: Arc<Fetch>,
+        rx: tokio::sync::watch::Receiver<Progress>,
+        r: &'static str,
+    ) -> Answer {
+        timed_answer(f, rx, &range(r)).await
     }
 
     #[tokio::test(flavor = "multi_thread")]
