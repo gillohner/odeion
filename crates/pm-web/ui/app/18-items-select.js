@@ -460,7 +460,7 @@
     if (live && live.closest('[inert]')) return;
     const can = (el) => !!el && el.getClientRects().length > 0 && !el.closest('[hidden], [inert]') && getComputedStyle(el).visibility !== 'hidden';
     if (live && !live.closest('[hidden]')) {
-      const to = ['[data-selstart]', '[data-splay], [data-act="play"], [data-smore], [data-cmore], [data-act="more"]']
+      const to = ['[data-selstart]', '[data-smore], [data-cmore], [data-act="more"]', '[data-splay], [data-act="play"]']
         .map((q) => $$(q, live).find(can))
         .find(Boolean);
       if (to) { to.focus({ preventScroll: true }); return; }

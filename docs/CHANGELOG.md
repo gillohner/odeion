@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-24
 
+- **Tagging songs, managing *Your tags*, and editing smart collections keep keyboard focus and scroll in place.** Adding or removing a tag in the *Tag* dialog keeps the box usable without stealing focus and warns on a blank submit; renaming, merging, or deleting a tag on *Your tags* moves focus cleanly to the changed or next tag and keeps checked boxes if a merge fails; editing a smart collection keeps scroll position, and an unplayable smart collection explains on hover why *Play* is off; closing *Select* on a one-song list focuses its row menu. Test: `tools/ui-phone-tags-smart-select-focus.js`.
+
 - **The page no longer stops for a moment every 10 seconds while a long list is open.** With 2 000 folders in *Copy to your homeserver*, a tick could take 0.3 s when it met the connection line's update. Test: `tools/ui-copy-library.js`.
 - **The installed web app opens *Your tags* while the node is away,** like its other pages. Test: `tools/pwa-check.js`.
 - **Enter in *Add to collection* only takes a collection you typed in full.** Part of a name moves to the first match, so you can pick it or make a new collection. A collection with exactly that name is taken, also when others hold the same words. Test: `tools/ui-hero-tags-picker-focus.js`.

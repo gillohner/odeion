@@ -109,7 +109,7 @@
       : (d.tracks || []).map((t) => (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null)));
     const smartWhat = smartSummary(d.playlist);
     main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}
-        <div class="actions" style="margin-top:12px"><button class="btn primary" id="smplay" ${playable.length ? '' : 'disabled'}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="smshuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn ghost" id="smedit">${icon('settings')} Edit</button></div></div></div>`
+        <div class="actions" style="margin-top:12px"><button class="btn primary" id="smplay" ${playable.length ? '' : `disabled title="${esc(songs.length ? 'None of these songs is on your services' : 'Nothing to play yet')}"`}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="smshuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn ghost" id="smedit">${icon('settings')} Edit</button></div></div></div>`
       + `<section class="section" id="smsongs"><div class="section-head"><h3>Songs</h3></div>${songs.length ? songRows(songs, { numbers: 'index', under: smartRowUnder }) : '<p class="muted small">No song matches these rules right now.</p>'}</section>`;
     $('[data-back]', main).onclick = () => goBack('playlists');
     $$('[data-smtaggo]', main).forEach((b) => b.onclick = () => setView('tag', b.dataset.smtaggo));
@@ -138,7 +138,7 @@
     if (!Array.isArray(cur.tags)) cur.tags = [];
     cur.reach = cur.reach || 'me';
     cur.match = cur.match || 'any';
-    let prevGen = 0; let t = null; let prevAbort = null; let busyEdit = false; let moreOpen = null; const nav = navGen;
+    let prevGen = 0; let t = null; let prevAbort = null; let busyEdit = false; let moreOpen = null; let drawn = false; const nav = navGen;
 
     const usesDetailedRules = () => {
       const ex = cur.exclude || {};
@@ -154,10 +154,12 @@
     };
 
     const draw = (focusSel = null) => {
+      const keep = drawn ? keepPlace(!!focusSel) : null;
+      drawn = true;
       const openMore = moreOpen !== null ? moreOpen : usesDetailedRules();
       const reach = cur.reach || 'me';
       const tags = cur.tags || [];
-      const tagDraft = focusSel === '#smtagq' ? '' : ($('#smtagq', main)?.value || '');
+      const tagDraft = $('#smtagq', main)?.value || '';
       main.innerHTML = backBtn('playlists', 'Collections') + pageHead(sid === 'new' ? 'New smart collection' : 'Edit smart collection')
         + `<div class="smartedit"><label class="field"><span>Name</span><input class="input" id="smname" value="${esc(cur.name)}" placeholder="Late-night ambient"></label>
           <div class="field"><span>Songs tagged</span>
@@ -245,6 +247,7 @@
           return false;
         }
         cur.tags = [...cur.tags, ...fresh];
+        const tb = $('#smtagq', main); if (tb) tb.value = '';
         draw('#smtagq');
         preview();
         return true;
@@ -260,6 +263,7 @@
       const tagBox = $('#smtagq', main);
       const tagHits = $('#smtaghits', main);
       if (tagBox) {
+        tagBox.enterKeyHint = 'done';
         tagBox.onkeydown = (e) => {
           if (e.isComposing || e.keyCode === 229) return; // (Enter ends a word of an input method)
           if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag(tagBox.value); }
@@ -285,14 +289,18 @@
           }, 180);
         };
       }
+      const warnOverTags = () => {
+        const maxTags = cur.reach !== 'me' ? (cur.match === 'all' ? 3 : 5) : 20;
+        if ((cur.tags || []).length > maxTags) toast(`Up to ${maxTags} tags${cur.reach !== 'me' && cur.match === 'all' ? ' when matching all' : ''}`, 'error');
+      };
       $$('[data-smreach]', main).forEach((b, k, all) => {
-        b.onclick = () => { sync(); cur.reach = b.dataset.smreach; draw(`[data-smreach="${b.dataset.smreach}"]`); preview(); };
+        b.onclick = () => { sync(); cur.reach = b.dataset.smreach; warnOverTags(); draw(`[data-smreach="${b.dataset.smreach}"]`); preview(); };
         b.onkeydown = (e) => {
           const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
           if (!step) return;
           e.preventDefault();
           const next = all[(k + step + all.length) % all.length];
-          sync(); cur.reach = next.dataset.smreach; draw(`[data-smreach="${cur.reach}"]`); preview();
+          sync(); cur.reach = next.dataset.smreach; warnOverTags(); draw(`[data-smreach="${cur.reach}"]`); preview();
         };
       });
 
@@ -362,6 +370,7 @@
       main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit') && e.target.id !== 'smtagq') preview(); };
       main.onchange = (e) => {
         if (state.view !== 'smart-edit') { main.onchange = null; return; }
+        if (e.target.id === 'smtagmatch') { sync(); warnOverTags(); }
         if (e.target.dataset && e.target.dataset.k === 'field') {
           sync();
           const i = Number(e.target.closest('[data-smrule]').dataset.smrule);
@@ -380,7 +389,12 @@
       $('#smsave').onclick = async () => {
         if (busyEdit) return;
         // A tag typed and not yet added is meant too
-        if ($('#smtagq').value.trim()) { if (addTag($('#smtagq').value) === false) return; $('#smsave').focus({ preventScroll: true }); }
+        if ($('#smtagq').value.trim()) {
+          const added = addTag($('#smtagq').value);
+          if (added === false) { $('#smtagq').focus(); return; }
+          if (added === undefined) $('#smtagq').value = '';
+          $('#smsave').focus({ preventScroll: true });
+        }
         sync();
         if (!cur.name.trim()) { toast('Give it a name', 'error'); $('#smname').focus(); return; }
         const had = document.activeElement === $('#smsave');
@@ -404,6 +418,7 @@
         };
       }
       preview();
+      if (keep) keep();
       if (focusSel) { const to = $(focusSel, main); if (to) to.focus({ preventScroll: true }); }
     };
     draw();

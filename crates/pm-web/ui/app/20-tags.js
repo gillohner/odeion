@@ -110,7 +110,7 @@
       <div id="tdbody">${multi ? '<p class="muted small">Tap a suggested tag below or type one.</p>' : '<p class="muted small"><span class="spin"></span> Loading tags…</p>'}</div>
       <div id="tdnotice">${tagNoticeHtml()}</div>
       <div id="tdsugg"></div>
-      <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" placeholder="New tag…" maxlength="20" autocomplete="off" aria-label="Add a new tag"><button class="btn primary" type="submit" id="tdadd">${multi ? 'Tag songs' : 'Add tag'}</button></form>
+      <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" placeholder="New tag…" maxlength="20" autocomplete="off" enterkeyhint="done" aria-label="Add a new tag"><button class="btn primary" type="submit" id="tdadd">${multi ? 'Tag songs' : 'Add tag'}</button></form>
       <p class="muted small" id="tdmsg" role="status"></p>`;
     document.body.appendChild(d);
 
@@ -139,7 +139,14 @@
     };
     const paint = (refocus = null) => {
       if (closed) return;
-      const had = refocus !== null || d.contains(document.activeElement);
+      const curAct = document.activeElement;
+      const had = refocus !== null || d.contains(curAct);
+      const keepSel = refocus !== null ? null
+        : curAct?.dataset?.tdrm ? `[data-tdrm="${CSS.escape(curAct.dataset.tdrm)}"]`
+          : curAct?.dataset?.tdopen ? `[data-tdopen="${CSS.escape(curAct.dataset.tdopen)}"]`
+            : curAct?.dataset?.tsugg ? `[data-tsugg="${CSS.escape(curAct.dataset.tsugg)}"]`
+              : curAct?.hasAttribute?.('data-tdconnect') ? '[data-tdconnect]'
+                : null;
       $('#tdnotice', d).innerHTML = tagNoticeHtml();
       if (!multi && applied) {
         const body = $('#tdbody', d);
@@ -155,20 +162,23 @@
         $$('[data-tdopen]', body).forEach((b) => b.onclick = () => { const lbl = b.dataset.tdopen; finish(); setView('tag', lbl); });
         $$('[data-tdrm]', body).forEach((b) => {
           b.onclick = async () => {
+            // (busy() in 01-toast-busy-api.js sets aria-disabled/aria-busy during the request)
             const lbl = b.dataset.tdrm;
             const rmBtns = $$('[data-tdrm]', body);
             const idx = rmBtns.indexOf(b);
             const nextFocus = rmBtns[idx + 1]?.dataset?.tdrm || rmBtns[idx - 1]?.dataset?.tdrm || '';
-            b.disabled = true;
             try {
               await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
               dlgGen++; // (a read from before this has the tag still)
               applied = applied.filter((t) => t.label !== lbl);
               if (closed) say(`Removed #${lbl}`);
-              paint(nextFocus);
+              const stillOn = document.activeElement === b || (!b.isConnected && document.activeElement?.dataset?.tdrm === lbl);
+              paint(stillOn || !d.contains(document.activeElement) ? nextFocus : null);
               landed();
               loadSugg();
-            } catch (er) { if (b.isConnected) b.disabled = false; say(er.message, true); }
+            } catch (er) {
+              say(er.message, true);
+            }
           };
         });
       }
@@ -178,7 +188,7 @@
       bindTagSuggestions(suggBox, applyLabel);
       const at = document.activeElement;
       if (had && (!at || at === document.body || !d.contains(at) || at === d)) {
-        const next = refocus && ($(`[data-tdrm="${CSS.escape(refocus)}"]`, d) || $(`[data-tsugg="${CSS.escape(refocus)}"]`, d));
+        const next = (refocus && ($(`[data-tdrm="${CSS.escape(refocus)}"]`, d) || $(`[data-tsugg="${CSS.escape(refocus)}"]`, d))) || (keepSel && $(keepSel, d));
         const to = next || $('[data-tsugg]', d) || (keyedLast && !blocked ? $('#tdinput', d) : null) || $('#tdclose', d);
         if (to) to.focus({ preventScroll: true });
       }
@@ -229,15 +239,22 @@
     $('#tdform', d).onsubmit = async (e) => {
       e.preventDefault();
       const inp = $('#tdinput', d); const btn = $('#tdadd', d);
-      const val = inp.value.trim(); if (!val) { inp.focus(); return; }
-      inp.disabled = true; btn.disabled = true;
+      if (inp.readOnly) return;
+      // (busy() in 01-toast-busy-api.js sets aria-disabled/aria-busy on btn during the request)
+      const val = cleanTag(inp.value); if (!val) { say('Enter a tag', true); inp.focus(); return; }
+      const was = document.activeElement === inp || document.activeElement === btn;
+      inp.readOnly = true;
       try {
         await applyLabel(val);
         inp.value = '';
       } catch (er) {
         say(er.message, true);
       } finally {
-        if (!closed) { inp.disabled = false; btn.disabled = false; inp.focus(); }
+        if (!closed) {
+          inp.readOnly = false;
+          const cur = document.activeElement;
+          if (was && (cur === inp || cur === btn || !cur || cur === document.body || !d.contains(cur) || cur === d)) inp.focus({ preventScroll: true });
+        }
       }
     };
 
@@ -274,12 +291,15 @@
   });
 
   // "Your tags" management page (/tags): counts, filter, rename, merge, remove (owner & listener).
-  let yourTagsGen = 0;
+  let yourTagsGen = 0; let ytPendingFocus = null;
   const renderYourTagsPage = async (apiFn) => {
     const mine = ++yourTagsGen;
     const live = () => state.view === 'tags' && mine === yourTagsGen;
     const again = redrawing('tags');
     const keep = again ? keepPlace(main) : null;
+    const pendingFocus = ytPendingFocus && ytPendingFocus.gen === navGen ? ytPendingFocus.focus : null;
+    ytPendingFocus = null;
+    const act = watchAct(!!pendingFocus);
     const prevFilter = again ? ($('#filter', main)?.value || '') : '';
     const prevAct = again && main.contains(document.activeElement) ? document.activeElement : null;
     const prevFocusKey = prevAct?.dataset?.ytrename ? ['rename', prevAct.dataset.ytrename]
@@ -287,7 +307,8 @@
         : prevAct?.dataset?.ytpick ? ['pick', prevAct.dataset.ytpick]
           : prevAct?.dataset?.ytopen ? ['open', prevAct.dataset.ytopen]
             : prevAct?.id === 'filter' ? ['filter', '']
-              : prevAct?.id === 'ytmerge' ? ['merge', ''] : null;
+              : prevAct?.id === 'ytagain' ? ['again', '']
+                : prevAct?.id === 'ytmerge' ? ['merge', ''] : null;
     if (!again) loading();
     const hsNoteOf = (hs) => {
       if (!hs) return '';
@@ -302,13 +323,14 @@
     try {
       data = await apiFn('GET', '/tags?include_pending=1');
     } catch (e) {
+      act.stop();
       if (!live()) return;
       main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags') + failedHtml(e);
       $('[data-back]', main).onclick = () => goBack('genres');
       retryOn(main, () => render());
       return;
     }
-    if (!live()) return;
+    if (!live()) { act.stop(); return; }
 
     const byLabel = new Map();
     for (const row of (data.tags || [])) {
@@ -318,7 +340,22 @@
       byLabel.set(row.label, cur);
     }
     const entries = [...byLabel.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-    const selected = new Set();
+    const selected = new Set(); let ytBusy = false;
+    const trackDialogAct = (btn) => {
+      const had = document.activeElement === btn; const gen = navGen; let acted = false;
+      const ctl = new AbortController();
+      if (had) {
+        if (navCtl) navCtl.signal.addEventListener('abort', () => ctl.abort(), { once: true, signal: ctl.signal });
+        const mark = (ev) => { if (!ev.repeat && !(ev.target && ev.target.closest && ev.target.closest('dialog[open]'))) acted = true; };
+        for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
+      }
+      return {
+        canFocus: () => had && !acted && gen === navGen && live(),
+        restore: () => { ctl.abort(); if (had && !acted && gen === navGen && live() && lostFocus() && btn.isConnected && !btn.disabled) btn.focus({ preventScroll: true }); },
+        stop: () => ctl.abort(),
+        gen,
+      };
+    };
     const partial = !!(data.homeserver && data.homeserver.stale);
     const most = 20; // (the node merges up to this many at once)
     const mergeBtn = () => { const m = $('#ytmerge', main); if (m) { m.disabled = selected.size < 2 || selected.size > most; m.textContent = selected.size > most ? `Merge up to ${most} tags` : selected.size >= 2 ? `Merge ${selected.size} tags…` : 'Merge…'; } };
@@ -356,49 +393,65 @@
       });
       $$('[data-ytopen]', list).forEach((b) => b.onclick = () => setView('tag', b.dataset.ytopen));
       $$('[data-ytrename]', list).forEach((b) => b.onclick = async () => {
+        if (ytBusy) return;
         const from = b.dataset.ytrename;
-        const r = await choiceDialog({
-          title: `Rename #${from}`,
-          text: 'All items with this tag get the new tag before the old tag is removed.',
-          field: { label: 'New tag name', value: from },
-          choices: [{ label: 'Rename', value: true, primary: true }],
-        });
-        if (!r || !r.text) return;
-        const to = cleanTag(r.text);
-        if (!to || to === from) return;
-        // A tag you have already: the two become one, and which items had which can't be told after
-        const there = entries.find((x) => x.label === to);
-        if (there && !await choiceDialog({
-          title: `Merge #${from} into #${to}?`,
-          text: `You already use #${to} on ${countOf(there.count, 'items')}. The two become one tag, and this can’t be undone.`,
-          choices: [{ label: 'Merge', value: true, primary: true }],
-        })) return;
+        const tr = trackDialogAct(b);
         try {
-          const rep = await apiFn('POST', '/tags/rename', { from, to });
-          saidEdit(there ? `Merged #${from} into #${rep.to}` : `Renamed #${from} to #${rep.to}`, rep);
-        } catch (er) {
-          toast(er.message, 'error');
-        }
-        invalidateTagCaches();
-        if (live()) render();
+          const r = await choiceDialog({
+            title: `Rename #${from}`,
+            text: 'All items with this tag get the new tag before the old tag is removed.',
+            field: { label: 'New tag name', value: from },
+            choices: [{ label: 'Rename', value: true, primary: true }],
+          });
+          const to = r && r.text ? cleanTag(r.text) : '';
+          if (!r || !to || to === from) { tr.restore(); return; }
+          // A tag you have already: the two become one, and which items had which can't be told after
+          const there = entries.find((x) => x.label === to);
+          if (there && !await choiceDialog({
+            title: `Merge #${from} into #${to}?`,
+            text: `You already use #${to} on ${countOf(there.count, 'items')}. The two become one tag, and this can’t be undone.`,
+            choices: [{ label: 'Merge', value: true, primary: true }],
+          })) { tr.restore(); return; }
+          ytBusy = true;
+          try {
+            const rep = await apiFn('POST', '/tags/rename', { from, to });
+            saidEdit(there ? `Merged #${from} into #${rep.to}` : `Renamed #${from} to #${rep.to}`, rep);
+            if (tr.canFocus()) ytPendingFocus = { gen: tr.gen, focus: ['rename', rep.to || to] };
+            invalidateTagCaches();
+            if (live()) render();
+          } catch (er) {
+            toast(er.message, 'error');
+            tr.restore();
+          } finally { ytBusy = false; }
+        } finally { tr.stop(); }
       });
       $$('[data-ytdel]', list).forEach((b) => b.onclick = async () => {
+        if (ytBusy) return;
         const lbl = b.dataset.ytdel;
         const item = entries.find((x) => x.label === lbl);
-        const ok = await choiceDialog({
-          title: `Remove #${lbl}?`,
-          text: partial ? `Deletes the public tag #${lbl} from every item that has it.` : `Deletes the public tag #${lbl} from ${countOf(item ? item.count : 1, 'items')}.`,
-          choices: [{ label: 'Remove', value: true, primary: true, danger: true }],
-        });
-        if (!ok) return;
+        const visLabels = $$('[data-ytdel]', list).map((x) => x.dataset.ytdel);
+        const idx = visLabels.indexOf(lbl);
+        const nextDel = (idx >= 0 && (visLabels[idx + 1] || visLabels[idx - 1])) || '';
+        const tr = trackDialogAct(b);
         try {
-          await apiFn('DELETE', `/tags?label=${encodeURIComponent(lbl)}`);
-          toast(`Removed #${lbl}`);
-        } catch (er) {
-          toast(er.message, 'error');
-        }
-        invalidateTagCaches();
-        if (live()) render();
+          const ok = await choiceDialog({
+            title: `Remove #${lbl}?`,
+            text: partial ? `Deletes the public tag #${lbl} from every item that has it.` : `Deletes the public tag #${lbl} from ${countOf(item ? item.count : 1, 'items')}.`,
+            choices: [{ label: 'Remove', value: true, primary: true, danger: true }],
+          });
+          if (!ok) { tr.restore(); return; }
+          ytBusy = true;
+          try {
+            await apiFn('DELETE', `/tags?label=${encodeURIComponent(lbl)}`);
+            toast(`Removed #${lbl}`);
+            if (tr.canFocus()) ytPendingFocus = { gen: tr.gen, focus: nextDel ? ['del', nextDel] : ['empty', ''] };
+            invalidateTagCaches();
+            if (live()) render();
+          } catch (er) {
+            toast(er.message, 'error');
+            tr.restore();
+          } finally { ytBusy = false; }
+        } finally { tr.stop(); }
       });
     };
 
@@ -412,42 +465,55 @@
     if (f) {
       if (prevFilter) f.value = prevFilter;
       f.oninput = drawList;
-      f.onkeydown = (e) => { if (e.key === 'Escape') { f.value = ''; drawList(); f.blur(); } };
+      f.onkeydown = (e) => { if (e.key === 'Escape') { if (f.value) { f.value = ''; drawList(); } else f.blur(); } };
     }
     const mb = $('#ytmerge', main);
     if (mb) {
       mb.onclick = async () => {
+        if (ytBusy) return;
         const sources = [...selected];
         if (sources.length < 2 || sources.length > most) return;
-        const r = await choiceDialog({
-          title: `Merge ${sources.length} tags`,
-          text: `Combining ${sources.map((s) => `#${s}`).join(', ')}. Every item gets the tag you keep before the others are removed. This can’t be undone.`,
-          field: { label: 'Keep or enter target tag name', value: sources[0] },
-          choices: [{ label: 'Merge tags', value: true, primary: true }],
-        });
-        if (!r || !cleanTag(r.text)) return;
+        const tr = trackDialogAct(mb);
         try {
-          const rep = await apiFn('POST', '/tags/merge', { sources, to: cleanTag(r.text) });
-          saidEdit(`Merged into #${rep.to}`, rep);
-        } catch (er) {
-          toast(er.message, 'error');
-        }
-        invalidateTagCaches();
-        if (live()) render();
+          const r = await choiceDialog({
+            title: `Merge ${sources.length} tags`,
+            text: `Combining ${sources.map((s) => `#${s}`).join(', ')}. Every item gets the tag you keep before the others are removed. This can’t be undone.`,
+            field: { label: 'Keep or enter target tag name', value: sources[0] },
+            choices: [{ label: 'Merge tags', value: true, primary: true }],
+          });
+          const to = r ? cleanTag(r.text) : '';
+          if (!r || !to) { tr.restore(); return; }
+          ytBusy = true;
+          try {
+            const rep = await apiFn('POST', '/tags/merge', { sources, to });
+            saidEdit(`Merged into #${rep.to}`, rep);
+            if (tr.canFocus()) ytPendingFocus = { gen: tr.gen, focus: ['rename', rep.to || to] };
+            invalidateTagCaches();
+            if (live()) render();
+          } catch (er) {
+            toast(er.message, 'error');
+            tr.restore();
+          } finally { ytBusy = false; }
+        } finally { tr.stop(); }
       };
     }
     drawList();
     if (keep) keep();
-    if (prevFocusKey && (!document.activeElement || document.activeElement === document.body)) {
-      const [kind, k] = prevFocusKey;
+    const fKey = (!act.acted() && pendingFocus) || prevFocusKey;
+    act.stop();
+    if (fKey && lostFocus()) {
+      const [kind, k] = fKey;
       const escK = k ? CSS.escape(k) : '';
       const to = kind === 'filter' ? $('#filter', main)
-        : kind === 'merge' ? $('#ytmerge', main)
-          : kind === 'rename' ? $(`[data-ytrename="${escK}"]`, main) || $('[data-ytrename]', main)
-            : kind === 'del' ? $(`[data-ytdel="${escK}"]`, main) || $('[data-ytdel]', main)
-              : kind === 'pick' ? $(`[data-ytpick="${escK}"]`, main) || $('[data-ytpick]', main)
-                : $(`[data-ytopen="${escK}"]`, main) || $('[data-ytopen]', main);
-      if (to) to.focus({ preventScroll: true });
+        : kind === 'again' ? ($('#ytagain', main) || $('[data-ytrename]', main))
+          : kind === 'merge' ? $('#ytmerge', main)
+            : kind === 'rename' ? $(`[data-ytrename="${escK}"]`, main) || $('[data-ytrename]', main)
+              : kind === 'del' ? $(`[data-ytdel="${escK}"]`, main) || $('[data-ytdel]', main)
+                : kind === 'pick' ? $(`[data-ytpick="${escK}"]`, main) || $('[data-ytpick]', main)
+                  : kind === 'open' ? $(`[data-ytopen="${escK}"]`, main) || $('[data-ytopen]', main)
+                    : null;
+      if (to && !to.disabled) to.focus({ preventScroll: true });
+      else focusPage($('.page-head h2', main));
     }
     state.drawnPage = 'tags';
   };
