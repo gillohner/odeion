@@ -360,24 +360,47 @@ async function failedFavourites(browser, width, late = false) {
     assert.equal(await again.count(), 1, `${width}: one Try again`);
     if (width === 1280 && !late) { await fx.cleanCopy(page); await page.screenshot({ path: path.join(shots, `after-albums-fav-failed-${width}.png`) }); }
     if (late) { assert.deepEqual(state.errors, [], 'no page errors'); console.log(`PASS failed Bookmarks ${at}: on their way, then says they couldn't be read`); return; }
-    // Still failing: Try again asks again and comes back to the same note (not "No favourite
-    // albums"), with the keyboard still on Try again
+    // Still failing: Try again asks again, stays busy/responsive (not disabled) with single-flight,
+    // and returns focus to Try again once settled
     const asked = () => state.hits.filter((h) => h.v === '/favourites' && h.m === 'GET').length;
     const before = asked();
+    state.delay = (v) => (v === '/favourites' ? 250 : 0);
     await again.focus(); await page.keyboard.press('Enter');
-    await page.waitForFunction(() => { const b = document.querySelector('#albumsfavretry'); return b && !b.disabled && document.activeElement === b; }, null, { timeout: 6000 })
+    await page.waitForFunction(() => document.querySelector('#albumsfavretry')?.getAttribute('aria-busy') === 'true', null, { timeout: 4000 });
+    assert.equal(await page.locator('#albumsfavretry').evaluate((b) => b.disabled), false, `${width}: Try again keeps native disabled=false while busy`);
+    await page.click('#albumsfavretry', { force: true });
+    await page.waitForFunction(() => { const b = document.querySelector('#albumsfavretry'); return b && b.getAttribute('aria-busy') !== 'true' && document.activeElement === b; }, null, { timeout: 6000 })
       .catch(() => assert.fail(`${width}: after a failed Try again, Try again is back and keeps the keyboard`));
-    assert.ok(asked() > before, `${width}: Try again asks for the bookmarks again`);
+    assert.equal(asked(), before + 1, `${width}: Try again deduplicates overlapping presses and asks once`);
     assert.equal(await page.locator('.empty h3').innerText(), 'Couldn’t get your bookmarks', `${width}: still failing, still says so`);
     assert.equal(await page.locator('.page-head .count').count(), 0, `${width}: still no count`);
-    // Readable again: Try again lists them, with the count
+    // Moving focus away while retry is in flight is respected (focus is not stolen back)
+    await page.locator('#albumsfavretry').focus(); await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#albumsfavretry')?.getAttribute('aria-busy') === 'true', null, { timeout: 4000 });
+    await page.locator('[data-lfav]').focus();
+    await page.waitForFunction(() => document.querySelector('#albumsfavretry')?.getAttribute('aria-busy') !== 'true', null, { timeout: 6000 });
+    assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute('data-lfav')), true, `${width}: retry does not steal focus when user moved away`);
+    state.delay = null;
+    // Readable again via keyboard: Try again lists them and moves focus to the first tile
     delete state.fixtures['/favourites'];
-    await page.getByRole('button', { name: 'Try again' }).click();
+    await page.getByRole('button', { name: 'Try again' }).focus();
+    await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelectorAll('#albumgrid .tile').length === 1, null, { timeout: 6000 })
       .catch(() => assert.fail(`${width}: Try again lists the bookmarks once they can be read`));
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.album), '3', `${width}: focus moves to the first recovered album tile`);
     assert.deepEqual(await page.locator('#albumgrid .tile').evaluateAll((els) => els.map((e) => Number(e.getAttribute('data-album')))), [3]);
     assert.equal(await page.locator('.empty').count(), 0);
     assert.equal(await page.locator('.page-head .count').innerText(), '1 of 45', `${width}: the count is back once they are in`);
+    // Recovering with 0 bookmarked albums moves focus to the Bookmarks filter chip
+    state.fixtures['/favourites'] = { status: 503, body: { error: 'The homeserver did not answer' } };
+    state.favs = [];
+    await page.reload();
+    await page.waitForSelector('#albumsfavretry');
+    delete state.fixtures['/favourites'];
+    await page.locator('#albumsfavretry').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('.empty h3')?.textContent === 'No bookmarked albums', null, { timeout: 6000 });
+    assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute('data-lfav')), true, `${width}: empty recovery moves focus to Bookmarks chip`);
     assert.deepEqual(state.errors, [], 'no page errors');
     console.log(`PASS failed Bookmarks ${width}: says so with Try again, no count; lists them once they can be read`);
   } finally { await context.close(); }

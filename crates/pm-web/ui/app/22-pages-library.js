@@ -449,9 +449,20 @@
           $$('[data-focus]', main).forEach((b) => b.onclick = () => { state.focus = b.dataset.focus; return renderSortedList(b, `[data-focus="${b.dataset.focus}"]`); });
           const ls = $('[data-lsort]', main); if (ls) ls.onchange = () => { setListPref('albums', { ...lp, sort: ls.value }); return renderSortedList(ls); };
           const lf = $('[data-lfav]', main); if (lf) lf.onclick = () => { setListPref('albums', { ...lp, fav: !lp.fav }); return renderSortedList(lf, '[data-lfav]'); };
-          // (failing again, the keyboard stays on Try again)
-          const refocus = favRetryFocus; favRetryFocus = false;
-          const fr = $('#albumsfavretry', main); if (fr) { if (refocus) fr.focus(); fr.onclick = () => { favRetryFocus = document.activeElement === fr; fr.disabled = true; loadFavourites().catch(() => {}); render(); }; }
+          // (Try again waits for the bookmarks, also when the page is drawn again meanwhile. Then the focus goes
+          // to the first album, or to the Bookmarks filter when none is there; failing again, back on Try again)
+          const fr = $('#albumsfavretry', main);
+          if (fr) {
+            const waiting = () => (favRetrying && favRetrying.gen === navGen ? favRetrying.p : null);
+            const on = waiting(); if (on) busy(fr, () => on);
+            fr.onclick = () => {
+              const now = waiting(); if (now) return now;
+              const job = favRetrying = { gen: navGen };
+              job.p = retryPage(async () => { try { await loadFavourites().catch(() => {}); } finally { if (favRetrying === job) favRetrying = null; } if (job.gen === navGen) await render(); },
+                () => ['#albumsfavretry', '#albumgrid .tile', '[data-lfav]'].map((q) => firstShown(q, main)).find(Boolean));
+              return job.p;
+            };
+          }
           const grid = $('#albumgrid');
           if (grid) {
             let stop = () => {};

@@ -402,7 +402,7 @@
             state.bulkTagBusy = true;
             const bo0 = $('#bulkout', main); if (bo0) bo0.textContent = '';
             try {
-              const r = await api('POST', '/tags/bulk', { label });
+              const r = await api('POST', '/tags/bulk', { label }); invalidateTagCaches();
               const bo = state.view === 'library' && (!state.viewArg || state.viewArg === 'mine') && $('#bulkout', main);
               const said = `#${r.label}: ${countOf(r.tagged, 'songs')} tagged, ${fmtCount(r.already)} already had it, ${fmtCount(r.skipped_no_identity)} skipped (no MusicBrainz id or ISRC). Sync with Pubky to publish.`;
               if (bo) bo.textContent = said; else toast(said);

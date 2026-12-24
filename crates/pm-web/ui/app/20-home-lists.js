@@ -466,7 +466,7 @@
   // every Remove on that page goes by a song's place in the list.
   let plGen = 0;
   // The latest favourites load, so a page that lists favourites can wait for it on a cold start
-  let favLoad = null; let favRedraw = null; let favRetryFocus = false;
+  let favLoad = null; let favRedraw = null; let favRetrying = null;
   // Songs: each draw's number and the newest one shown (an older draw's answer is not put in over
   // a newer one's), and the read under way while the page is drawn again where it stands
   let songsDraw = 0; let songsShown = 0; let songsReading = null;
