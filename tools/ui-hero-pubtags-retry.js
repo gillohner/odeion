@@ -276,6 +276,29 @@ async function runListener(browser, width) {
   await c2.context.close();
 }
 
+// A draft input open in the group hides `+`: when Pubky Try again is pressed via keyboard and
+// disappears, focus must land on the newly loaded tag (or on the visible draft input when no tags
+// came back), never on the hidden `+`.
+async function runDraftPubRetry(browser, width) {
+  for (const [label, pubTags, expectSel] of [
+    ['empty', [], `${GROUP} input[data-htag-add="song"]`],
+    ['loaded', [['jazz', 3]], `${GROUP} [data-htag-open="jazz"]`],
+  ]) {
+    const where = `song ${width}px, draft + pubretry (${label})`;
+    const ctx = await setup(browser, width, 'song', 'lib-1', { pubTags });
+    const { page, state } = ctx;
+    await page.click(`${GROUP} [data-htag-plus]`);
+    await page.fill(`${GROUP} input[data-htag-add="song"]`, 'chill');
+    ctx.pub = 200;
+    await page.focus(PUB);
+    await page.keyboard.press('Enter');
+    check(await focusOn(page, expectSel), `${where}: focus lands on ${expectSel} (got ${(await groupState(page))?.focus})`);
+    check(await page.evaluate((sel) => document.querySelector(`${sel} input[data-htag-add="song"]`)?.value === 'chill', GROUP), `${where}: open draft text stays`);
+    check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
+    await ctx.context.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -288,6 +311,7 @@ async function runListener(browser, width) {
     await runSending(browser, 1280);
     await runSending(browser, 768);
     await runSending(browser, 1280, 200);
+    await runDraftPubRetry(browser, 1280);
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');
   process.exit(failed ? 1 : 0);

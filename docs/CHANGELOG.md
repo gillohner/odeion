@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-24
+
+- **Artist releases, song matching, and hero tags keep your keyboard place.** On an artist page or its View all releases page, Try again leaves the focus on Try again when it fails again or on the releases when they arrive. Matching a song from its row moves focus to that song's link once Match disappears, and keeps focus on Match if you cancel. Choosing “Which song is this?…” from a row's `⋯` menu returns focus to the row's link or `⋯` button (staying on `⋯` on phones and in Queue). Trying hero tags again while an Add a tag box is open lands on the loaded tag or the visible input instead of a hidden `+` button. Tests: `tools/ui-hero-pubtags-retry.js`, `tools/ui-hero-tags-retry.js`, `tools/ui-item-match-and-relretry-focus.js`.
+
 ### 2026-12-23
 
 - **Clicking through TIDAL and Qobuz songs quickly plays the last one you chose.** The songs you clicked past stop loading at once, and those still waiting are never asked for. A song or album you are saving as a file goes on. The next song goes on loading while you skip about in the one that plays, and a song that plays on another of your devices too is not cut off there.

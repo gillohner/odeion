@@ -238,7 +238,28 @@
       // The owner's library: edit tags on the node (Your library › Node library); taking the song out is last
       ...(single && single.id != null && isOwner() && offers('library-admin') ? [{ label: 'Edit tags…', icon: 'notes', run: () => editTrackTags(single.id) }] : []),
       // Phones hide the "Match" chip in song rows (no room), so matching is offered here too
-      ...(single && single.id != null && !trackHasId(single) && isOwner() && offers('library-admin') ? [{ label: 'Which song is this?…', icon: 'search', run: async () => { const done = await whichSong(single); if (done) { toast(`Identified: ${songTitle(done)}`); render(); } } }] : []),
+      ...(single && single.id != null && !trackHasId(single) && isOwner() && offers('library-admin') ? [{ label: 'Which song is this?…', icon: 'search', run: async () => {
+        const a = menuAnchor || anchor;
+        const row0 = a && a.closest ? a.closest('.track') : null;
+        const qrow0 = a && a.closest ? a.closest('.list-row[data-qrow]') : null;
+        const tid = CSS.escape(String(single.id));
+        const idx = row0 ? row0.dataset.i : null;
+        const qidx = qrow0 ? qrow0.dataset.qrow : (a && a.dataset ? a.dataset.qmore : null);
+        const had = !!(keyedLast || (a && document.activeElement === a));
+        const { done, keepFocus } = await runIdentify(had, async () => {
+          const res = await whichSong(single);
+          if (res) { toast(`Identified: ${songTitle(res)}`); await Promise.resolve(render()).catch(() => {}); }
+          return res;
+        });
+        if (!keepFocus || !lostFocus()) return;
+        const row = trackRowFor(tid, idx);
+        const qmore = qidx != null ? document.querySelector(`.list-row[data-qrow="${CSS.escape(String(qidx))}"] [data-qmore], [data-qmore="${CSS.escape(String(qidx))}"]`) : null;
+        const candidates = done
+          ? [row && row.querySelector('[data-act="song"]'), row && row.querySelector('[data-act="more"]'), qmore]
+          : [a, row && row.querySelector('[data-act="more"]'), qmore];
+        const to = candidates.find(focusableEl);
+        if (to) to.focus({ preventScroll: true });
+      } }] : []),
       ...(single && offers('library-admin') && canFixMatch(single) ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: [single.id] }) }] : []),
       ...(single ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('item', { kind: 'song', id: trackPageId(single) })) }] : []),
       ...(tracks.length && tracks.every((t) => t && trackHasId(t)) && state.pubkyUser ? [{ label: tracks.length === 1 ? 'Copy to my homeserver' : `Copy ${countOf(tracks.length, 'songs')} to my homeserver`, icon: 'upload', run: () => startUpload({ track_ids: tracks.map((t) => t.id) }) }] : []),
