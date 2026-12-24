@@ -92,11 +92,12 @@ async function setup(browser, width, kind, id, tagsStatus, opts = {}) {
   if (opts.reviews) await ctx.context.route(/\/v1\/reviews/, (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(r.request().method() === 'GET' ? { reviews: [] } : {}) }));
   // GET /v1/tags?<item> (the owner's tags of one item): ctx.tagsStatus, 200 once set to it; the plain
   // /tags (all of them) answers as the fixture does
-  ctx.tagsStatus = tagsStatus; ctx.asks = 0; let pubAsks = 0;
+  ctx.tagsStatus = tagsStatus; ctx.ownTags = opts.ownTags || []; ctx.asks = 0; let pubAsks = 0;
   await ctx.context.route(/\/v1\/tags\?/, (r) => {
+    if (r.request().method() === 'DELETE') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
     if (r.request().method() !== 'GET') return r.fallback();
     ctx.asks++;
-    return ctx.tagsStatus === 200 ? r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tags: [], uri: fx.SONG }) })
+    return ctx.tagsStatus === 200 ? r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tags: ctx.ownTags, uri: fx.SONG }) })
       : r.fulfill({ status: ctx.tagsStatus, contentType: 'application/json', body: JSON.stringify({ error: ctx.tagsStatus >= 500 ? 'database is locked' : 'not a link tags can go on' }) });
   });
   ctx.pubHolds = opts.pubHold ? { 1: opts.pubHold } : {}; // (Pubky's ask n waits for ctx.pubHolds[n] too, when there is one)
@@ -171,7 +172,8 @@ async function run(browser, width, kind, id) {
   check(!!s && /data-htag-plus/.test(s.focus), `${where}: the focus stays on the + after Pubky's answer (${s && s.focus})`);
   await page.screenshot({ path: path.join(SHOTS, `read-${kind}-${width}.png`) });
   // If the item read itself fails while Enter is still held on Try again (#htags goes away), the key's
-  // repeats don't count as going elsewhere: the focus is on the page's Try again
+  // repeats don't count as going elsewhere: the focus is on the page's Try again. And when a tag edit
+  // (removing or adding a tag) hits a 404 redraw (item gone), focus moves to [data-back].
   if (kind === 'song' && width === 1280) {
     ctx.tagsStatus = 500;
     await fx.go(page, `/${kind}/${id}`);
@@ -184,6 +186,28 @@ async function run(browser, width, kind, id) {
     failHold.go();
     await page.keyboard.up('Enter');
     check(await focusOn(page, '[data-failed] [data-retry]'), `${where}: held Enter during failing item redraw moves focus to [data-failed] [data-retry]`);
+
+    ctx.itemStatus = 200; ctx.tagsStatus = 200; ctx.ownTags = [{ label: 'ambient', synced: true }];
+    await fx.go(page, `/${kind}/${id}`);
+    await page.waitForSelector(`${GROUP} [data-htag-del="song"]`);
+    await page.focus(`${GROUP} [data-htag-del="song"]`);
+    const goneDelHold = gate(); ctx.holds[ctx.items + 1] = goneDelHold.p; ctx.itemStatus = 404;
+    await page.keyboard.press('Enter');
+    goneDelHold.go();
+    check(await focusOn(page, '[data-back]') && await page.locator('[data-gone]').count() === 1, `${where}: tag remove hitting 404 redraw moves focus to [data-back]`);
+
+    ctx.itemStatus = 200; ctx.tagsStatus = 200; ctx.ownTags = [];
+    await ctx.context.route(/\/v1\/tags$/, (r) => (r.request().method() === 'PUT' ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) }) : r.fallback()));
+    await fx.go(page, `/${kind}/${id}`);
+    await page.waitForSelector(`${GROUP} [data-htag-plus="song"]`);
+    await page.focus(`${GROUP} [data-htag-plus="song"]`);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector(`${GROUP} input[data-htag-add="song"]`);
+    await page.fill(`${GROUP} input[data-htag-add="song"]`, 'ambient');
+    const goneAddHold = gate(); ctx.holds[ctx.items + 1] = goneAddHold.p; ctx.itemStatus = 404;
+    await page.keyboard.press('Enter');
+    goneAddHold.go();
+    check(await focusOn(page, '[data-back]') && await page.locator('[data-gone]').count() === 1, `${where}: tag add hitting 404 redraw moves focus to [data-back]`);
     ctx.itemStatus = 200;
   }
   check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);

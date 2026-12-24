@@ -768,13 +768,48 @@ async function runClockCases(browser) {
     try {
       await fx.go(page, '/library');
       await page.waitForSelector('#jobchip:not([hidden])', { timeout: 15000 });
+      await page.click('#jobchip');
+      await page.waitForSelector('#jobpop:not([hidden])', { timeout: 5000 });
+      check(await page.evaluate(() => !!(history.state && history.state.transient)), 'clock signout: #jobpop pushes transient history state');
       refuseJobs = true;
       await page.clock.fastForward(2500);
       check(await until(async () => await page.isVisible('#loginpage')), 'clock signout: Log in screen opens');
+      check(await until(async () => { await page.clock.fastForward(100); return page.evaluate(() => !(history.state && history.state.transient)); }), 'clock signout: stopJobs pops transient history state when hiding #jobpop');
       const atLogin = jobsCalls;
       for (let i = 0; i < 3; i++) { await page.clock.fastForward(4500); await page.waitForTimeout(50); }
       check(jobsCalls === atLogin, `clock signout: /jobs polling stops on Log in screen (${atLogin} -> ${jobsCalls})`);
       check(state.errors.length === 0, `clock signout: no page errors (${state.errors.join('; ')})`);
+    } finally { await context.close(); }
+  }
+
+  // 2b. Tokenized sessionEnded (401) awaits popPending before reloading when #jobpop is open
+  {
+    let refuseJobs = false;
+    const job = { id: 'j1', kind: 'copy', state: 'running', total: 20, done: 1, failed: 0, skipped: 0, bytes_total: 6e8, bytes_done: 1e8, errors: [], errors_count: 0 };
+    const { context, page, state } = await fx.create(browser, 1280, { token: '', tracks: [fx.track] });
+    await context.addInitScript(() => { if (!sessionStorage.getItem('pm.loginWhy')) localStorage.setItem('pm.token', 'fixture-owner'); });
+    page.setDefaultNavigationTimeout(20000);
+    await page.route('**/v1/auth/pubky/start', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'a1', url: 'pubkyring://x', owner: KEY, owner_face: { id: KEY, name: 'Owner' } }) }));
+    await page.route('**/v1/auth/pubky/poll*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'pending' }) }));
+    await page.route('**/v1/pubky/files/jobs', (r) => {
+      if (refuseJobs) return r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'missing or wrong bearer token' }) });
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ current: job, queued: [], last: null }) });
+    });
+    try {
+      await fx.go(page, '/library');
+      await page.waitForSelector('#jobchip:not([hidden])', { timeout: 15000 });
+      await page.click('#np');
+      await page.waitForSelector('#nowplaying:not([hidden])', { timeout: 5000 });
+      await page.click('#jobchip');
+      await page.waitForSelector('#jobpop:not([hidden])', { timeout: 5000 });
+      check(await page.evaluate(() => !!(history.state && history.state.transient)), 'sessionEnded reload: #nowplaying + #jobpop push transient history state');
+      refuseJobs = true;
+      const reloaded = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 15000 });
+      await page.click('#jobpop [data-jact="pause"]');
+      await reloaded;
+      await page.waitForSelector('#loginpage:not([hidden])', { timeout: 15000 });
+      check(await page.evaluate(() => !(history.state && history.state.transient)), 'sessionEnded reload: pops transient history state before reloading');
+      check(state.errors.length === 0, `sessionEnded reload: no page errors (${state.errors.join('; ')})`);
     } finally { await context.close(); }
   }
 }

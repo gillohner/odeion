@@ -586,7 +586,7 @@
     clearTimeout(jobs.hideAt); jobs.hideAt = null;
     jobs.cur = null; jobs.queued = []; jobs.last = null; jobs.watch = null; jobs.lookFails = 0;
     jobs.actFocus = null; jobs.showErrors = false; jobs.busy.clear(); jobs.bringing.clear();
-    const jp = jobPop(); if (jp && !jp.hidden) { jp.hidden = true; $('#scrim').hidden = true; }
+    const jp = jobPop(); if (jp && !jp.hidden) { jp.hidden = true; $('#scrim').hidden = true; popTransient(); }
     hideJobChip();
   };
   // An error line, as the node sends it: text, or {path, reason}

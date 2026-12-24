@@ -25,6 +25,7 @@ const json = (r, body, status = 200) => r.fulfill({ status, contentType: 'applic
 
 const PK1 = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
 const PK2 = 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o';
+const PK3 = 'a'.repeat(52);
 const SH1 = '0035WKVKQDHSP';
 const SH2 = '0035WKVKQDHSR';
 
@@ -38,8 +39,8 @@ const makePerson = (id, name, following) => ({
   followers: following ? 13 : 12,
   following_count: 5,
   bio: 'Listener of synth and classical.',
-  profile_url: `https://pubky.app/profile/${id}`,
-  links: [],
+  profile_url: id === PK3 ? 'javascript:alert(1)' : `https://pubky.app/profile/${id}`,
+  links: id === PK3 ? [{ title: 'Good', url: 'https://example.org/ok' }, { title: 'Bad', url: 'javascript:alert(1)' }, { title: 'Empty', url: '' }] : [],
   tags: [['ambient', 4], ['techno', 2]],
   tagged: Array.from({ length: 12 }, (_, k) => ({ kind: 'song', id: 'lib-1', title: `Tagged song ${k + 1}`, subtitle: 'Sefa' })),
 });
@@ -92,7 +93,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         const id = new URL(r.request().url()).pathname.split('/').pop();
         if (id === PK1 && followRefetchGate) await followRefetchGate;
         if (id === PK1 && profileStatus !== 200) return json(r, { error: 'profile server error' }, profileStatus);
-        const name = id === PK1 ? 'Ada Lovelace' : 'Grace Hopper';
+        const name = id === PK1 ? 'Ada Lovelace' : id === PK3 ? 'Bad Links' : 'Grace Hopper';
         return json(r, makePerson(id, name, id === PK1 ? following : false));
       });
       await page.route(/\/v1\/profiles\/[^/]+\/follow$/, async (r) => {
@@ -330,6 +331,14 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         const toVisRetry = await until(() => page.evaluate(() => document.activeElement?.matches('[data-failed] [data-retry]')));
         check(!!toVisRetry, `${tag}: failed visibility redraw moves focus to Try again`);
         plFail = false;
+
+        // Invalid/empty profile_url and links on Person omit broken href="" links
+        if (w === 1280) {
+          await fx.go(page, `/person/${PK3}`);
+          await page.waitForSelector('.hero.person h1');
+          const badHrefs = await page.evaluate(() => [...document.querySelectorAll('.hero.person a')].map((a) => a.getAttribute('href')));
+          check(badHrefs.length === 1 && badHrefs[0] === 'https://example.org/ok', `${tag}: Person profile omits invalid/empty profile_url and links (${JSON.stringify(badHrefs)})`);
+        }
 
         check(!state.errors.length, `${tag}: no page errors ${state.errors.join('; ')}`);
       } finally {

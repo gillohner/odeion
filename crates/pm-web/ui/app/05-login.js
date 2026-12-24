@@ -210,13 +210,18 @@
   // Return from Ring on Android via x-cancel / x-error: only re-show a wait this page opened.
   // (nothing waits in Ring any more, so the page loaded again doesn't say so either)
   for (const back of ['pmdesktop:ring-cancel', 'pmdesktop:ring-error']) window.addEventListener(back, () => { if (!signedOut() || !lg.flow || !lg.openedRing) return; lg.openedRing = false; clearPending(lg.flow.id); if (!lg.flow.pendingOnly) drawLoginFlow(); });
+  const closeTransients = () => {
+    for (const t of [...transients].reverse()) if (t && t.open()) t.close(true);
+    for (const d of document.querySelectorAll('dialog[open]')) d.close();
+    popTransient();
+  };
   const showLogin = (why) => {
     if (signedOut()) return;
     dropSocket(); clearTimeout(link.retry); link.retry = null;
     document.body.classList.add('signedout');
-    stopJobs();
+    closeTransients();
     endSelect();
-    for (const d of document.querySelectorAll('dialog[open]')) d.close();
+    stopJobs();
     $('#loginpage').hidden = false;
     const w = $('#loginwhy'); w.hidden = !LOGIN_WHY[why]; w.textContent = LOGIN_WHY[why] || '';
     $('#tok').value = ''; $('#logintoken').open = false;
@@ -229,11 +234,13 @@
   // The node refused this browser's token (401): the session ended (or there was none). Start
   // over from a fresh page, so nothing of the old session lingers; it says why.
   const signedOut = () => document.body.classList.contains('signedout');
-  const sessionEnded = (sent = state.token) => {
+  const sessionEnded = async (sent = state.token) => {
     if (sent !== state.token) return; // an answer to an older token: this one may be fine
     if (!state.token) { let why; try { why = sessionStorage.getItem('pm.loginWhy'); sessionStorage.removeItem('pm.loginWhy'); } catch { /* no reason */ } showLogin(why); return; }
+    closeTransients();
     forgetAccount();
     try { sessionStorage.setItem('pm.loginWhy', 'ended'); } catch { /* the screen just doesn't say why */ }
+    if (popPending) await popPending;
     location.reload();
   };
   // Log out: the node ends this browser's session (an owner's or a listener's; a pasted API

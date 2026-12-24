@@ -191,9 +191,19 @@ const fixtures = {
           const maxRight = m.getBoundingClientRect().right - parseFloat(mcs.paddingRight);
           const h1 = document.querySelector('.hero h1');
           const r = h1.getBoundingClientRect();
-          return { overflow: document.documentElement.scrollWidth > innerWidth, fits: r.right <= maxRight + 1 && h1.scrollWidth <= h1.clientWidth + 1, right: r.right, maxRight };
+          const code = document.querySelector('.hero .eyebrow code');
+          const cr = code ? code.getBoundingClientRect() : null;
+          return {
+            overflow: document.documentElement.scrollWidth > innerWidth,
+            fits: r.right <= maxRight + 1 && h1.scrollWidth <= h1.clientWidth + 1,
+            right: r.right,
+            maxRight,
+            codeOk: !!code && code.getClientRects().length === 1 && cr.right <= maxRight + 1 && code.scrollWidth <= code.clientWidth + 1,
+            codeRects: code ? code.getClientRects().length : 0,
+            codeRight: cr ? cr.right : 0,
+          };
         });
-        check(!sh.overflow && sh.fits, `${at} Shared: unspaced collection title wraps inside screen (${sh.right.toFixed(0)}/${sh.maxRight.toFixed(0)})`);
+        check(!sh.overflow && sh.fits && sh.codeOk, `${at} Shared: unspaced collection title and author key fit on screen (title ${sh.right.toFixed(0)}/${sh.maxRight.toFixed(0)}, key rects=${sh.codeRects}, keyRight=${sh.codeRight.toFixed(0)}/${sh.maxRight.toFixed(0)})`);
 
         // Settings › Display (.layoutswitch / .themeswitch) 6 px gap: no overlap or midpoint capture
         await fx.go(page, '/settings/appearance');

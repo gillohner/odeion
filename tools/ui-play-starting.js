@@ -131,32 +131,37 @@ async function runPhoneTagSlow(browser) {
   const albumUri = 'https://musicbrainz.org/release-group/11111111-1111-4111-8111-111111111111';
   // 1) Browser phone viewport (390 px) -> discoverPlay
   {
+    let relDiscover; const discoverHeld = new Promise((r) => { relDiscover = r; });
     const { context, page, state } = await fx.create(browser, 390, {
       mobile: true,
       fixtures: {
         '/home/tag': { body: { items: [{ kind: 'album', title: 'Phone Tag Album', artist: 'Sefa', uri: albumUri, page: albumUri }], tags: [] } },
         '/discover/play': { body: { uri: albumUri, plays_from: { service: 'library', label: 'Your library' }, items: [], track_ids: [1], connect: [] } },
       },
-      delay: (v) => (v === '/discover/play' ? 1700 : 0),
     });
     try {
+      let answered = false;
+      await page.route('**/v1/discover/play*', async (r) => { await discoverHeld; answered = true; return r.fallback(); });
       await fx.go(page, '/tag/ambient');
       const b = page.locator('[data-hgrid] [data-tileplay]').first();
       await b.waitFor({ state: 'attached', timeout: 15000 });
       await page.waitForTimeout(200);
       await b.click({ force: true });
-      const spunEarly = await page.waitForFunction(() => !!document.querySelector('[data-hgrid] [data-tileplay].starting'), null, { timeout: 1500 }).then(() => true, () => false);
+      const spunEarly = await page.waitForFunction(() => !!document.querySelector('[data-hgrid] [data-tileplay].starting'), null, { timeout: 4000 }).then(() => true, () => false);
+      const beforeRelease = !answered;
+      relDiscover();
       const playedAfter = await page.waitForFunction(() => {
         const el = document.querySelector('[data-hgrid] [data-tileplay]');
         const src = (document.querySelector('audio') || {}).getAttribute?.('src') || '';
         return !!el && el.classList.contains('starting') && /\/library\/tracks\/1\//.test(src);
-      }, null, { timeout: 3500 }).then(() => true, () => false);
-      check(spunEarly && playedAfter, `390 Browser phone Tag page album tile: spins during 1.7 s fetch and until playback starts (early=${spunEarly}, after=${playedAfter})`);
+      }, null, { timeout: 8000 }).then(() => true, () => false);
+      check(spunEarly && beforeRelease && playedAfter, `390 Browser phone Tag page album tile: spins during held fetch and until playback starts (early=${spunEarly}, before=${beforeRelease}, after=${playedAfter})`);
       check(!state.errors.length, `390 Browser phone Tag page album tile: no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   }
   // 2) Phone mode (/v1/info mode: 'phone') -> Home album tile uses playItemPage
   {
+    let relItem; const itemHeld = new Promise((r) => { relItem = r; });
     const { context, page, state } = await fx.create(browser, 390, {
       mobile: true,
       fixtures: {
@@ -164,21 +169,24 @@ async function runPhoneTagSlow(browser) {
         '/home/trending-albums': { body: { section: 'trending-albums', items: [{ kind: 'album', title: 'Phone Home Album', artist: 'Sefa', uri: albumUri, page: albumUri }], tags: [] } },
         [`/item/album/${albumId}`]: { body: { kind: 'album', id: albumId, title: 'Phone Home Album', artist: { name: 'Sefa' }, plays_from: { service: 'library', label: 'Your library' }, songs: [{ no: 1, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000 }] } },
       },
-      delay: (v) => (v === `/item/album/${albumId}` ? 1700 : 0),
     });
     try {
+      let answered = false;
+      await page.route(`**/v1/item/album/${albumId}*`, async (r) => { await itemHeld; answered = true; return r.fallback(); });
       await fx.go(page, '/');
       const b = page.locator('#h-trending-albums [data-hgrid] [data-tileplay]').first();
       await b.waitFor({ state: 'attached', timeout: 15000 });
       await page.waitForTimeout(200);
       await b.click({ force: true });
-      const spunEarly = await page.waitForFunction(() => !!document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay].starting'), null, { timeout: 1500 }).then(() => true, () => false);
+      const spunEarly = await page.waitForFunction(() => !!document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay].starting'), null, { timeout: 4000 }).then(() => true, () => false);
+      const beforeRelease = !answered;
+      relItem();
       const playedAfter = await page.waitForFunction(() => {
         const el = document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay]');
         const src = (document.querySelector('audio') || {}).getAttribute?.('src') || '';
         return !!el && el.classList.contains('starting') && /\/library\/tracks\/1\//.test(src);
-      }, null, { timeout: 3500 }).then(() => true, () => false);
-      check(spunEarly && playedAfter, `390 Phone-mode Home album tile: spins during 1.7 s fetch and until playback starts (early=${spunEarly}, after=${playedAfter})`);
+      }, null, { timeout: 8000 }).then(() => true, () => false);
+      check(spunEarly && beforeRelease && playedAfter, `390 Phone-mode Home album tile: spins during held fetch and until playback starts (early=${spunEarly}, before=${beforeRelease}, after=${playedAfter})`);
       check(!state.errors.length, `390 Phone-mode Home album tile: no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   }

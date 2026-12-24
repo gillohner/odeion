@@ -4,6 +4,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+- **Keyboard focus moves to Back when an item disappears after a tag edit, invalid person profile links are omitted, and signing out clears an open copy popover cleanly.** When a song or album is removed from your library while you add, remove or move a tag on it, the keyboard lands on *Back* instead of leaving the page; a Pubky profile's non-web or empty links no longer render broken self-links; and signing out while the copy progress card is open leaves no dead Back step behind. Tests: `tools/ui-hero-tags-retry.js`, `tools/ui-person-shared-focus.js`, `tools/ui-copy-jobs-retry.js`.
+
 ### 2026-12-24
 
 - **Posting or deleting a comment keeps the keyboard's place.** After a comment it is in the comment box again (on a phone, after a tap, on the heading, so the keyboard stays down). After deleting, it is on the next comment, or in the box when none is left, and *No comments yet* or *No replies yet* comes back. If the comments can't be read again, it is on Try again. Test: `tools/ui-comments-focus.js`.
