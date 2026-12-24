@@ -162,7 +162,7 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       assert.ok(await inSong.evaluate((e) => e === document.activeElement), 'the input takes the focus');
       assert.ok(await inSong.evaluate((e) => e.list && [...e.list.options].some((o) => o.value === 'link-only')), 'suggestions from labels in use');
       await inSong.fill('Gabber'); await inSong.press('Enter'); await sleep(500);
-      assert.deepEqual(writes.at(-1), { m: 'PUT', k: CANON, label: 'Gabber' });
+      assert.deepEqual(writes.at(-1), { m: 'PUT', k: CANON, label: 'gabber' }); // (small letters, as the node keeps every tag)
       await group('link').locator('[data-htag-plus]').focus(); await page.keyboard.press('Enter');
       const inLink = group('link').locator('input[data-htag-add]');
       await inLink.fill('rawstyle'); await inLink.press('Enter'); await sleep(500);

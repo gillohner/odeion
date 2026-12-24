@@ -92,7 +92,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       const albumSong = page.waitForRequest((q) => /\/v1\/library\/history$/.test(q.url()) && /"track_id":70\b/.test(q.postData() || ''), { timeout: 5000 });
       await page.locator('[data-plplay]').first().click();
       await albumSong;
-      mine[0].items.pop();
+      mine[0].items = [SONG]; // (a song in it: an empty collection has nothing to add to another one)
 
       // ---- her collection's page: hers to change and share, nothing of the owner's ----
       await page.locator('[data-pl] .name').first().click();
