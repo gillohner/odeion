@@ -99,6 +99,17 @@ async function runSlowFetches(browser, width) {
         return !!el && el.classList.contains('starting') && !!w && /Starting/.test(w.textContent || '');
       }, sel, { timeout: 1500 }).then(() => true, () => false);
       check(spunEarly, `${width} ${what}: spins and shows "Starting…" while ${slowPath} is in flight`);
+      if (sel.includes('[data-tileplay]')) {
+        await page.mouse.move(0, 0);
+        await page.evaluate(() => document.activeElement && document.activeElement.blur());
+        await page.waitForTimeout(250);
+        const vis = await page.evaluate((s) => {
+          const el = document.querySelector(s); if (!el) return null;
+          const cs = getComputedStyle(el); const aft = getComputedStyle(el, '::after');
+          return { op: cs.opacity, bg: cs.backgroundColor, fg: cs.color, top: aft.borderTopColor };
+        }, sel);
+        check(!!vis && vis.op === '1' && vis.top !== vis.bg && vis.top === vis.fg, `${width} ${what}: tile spinner stays visible off-hover with contrasting arc (${JSON.stringify(vis)})`);
+      }
       const playedAfter = await page.waitForFunction((s) => {
         const el = document.querySelector(s);
         const src = (document.querySelector('audio') || {}).getAttribute?.('src') || '';
@@ -149,6 +160,12 @@ async function runPhoneTagSlow(browser) {
       await b.click({ force: true });
       const spunEarly = await page.waitForFunction(() => !!document.querySelector('[data-hgrid] [data-tileplay].starting'), null, { timeout: 4000 }).then(() => true, () => false);
       const beforeRelease = !answered;
+      const vis = spunEarly ? await page.evaluate(() => {
+        const el = document.querySelector('[data-hgrid] [data-tileplay]'); if (!el) return null;
+        const cs = getComputedStyle(el); const aft = getComputedStyle(el, '::after');
+        return { op: cs.opacity, bg: cs.backgroundColor, fg: cs.color, top: aft.borderTopColor };
+      }) : null;
+      check(!!vis && vis.op === '1' && vis.top !== vis.bg && vis.top === vis.fg, `390 Browser phone Tag page album tile: spinner visible with contrasting arc (${JSON.stringify(vis)})`);
       relDiscover();
       const playedAfter = await page.waitForFunction(() => {
         const el = document.querySelector('[data-hgrid] [data-tileplay]');
@@ -424,6 +441,101 @@ async function runNodeZoneStaleAndSwitch(browser) {
       for (let k = 0; k < 200 && !asked(); k++) await page.waitForTimeout(50);
       check(asked() === 1, `1280 Search Top result (Spotify Connect): then Spotify plays it (${asked()})`);
       check(!state.errors.length, `1280 Search Top result (Spotify Connect): no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+  // Track row .rowplay stays visible off-hover with contrasting arc while starting
+  {
+    const { context, page, state } = await fx.create(browser, 1280, {
+      tracks: [s1], zone: 'kitchen',
+      fixtures: {
+        '/zones': { body: [kitchen] },
+        '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+        '/zones/kitchen/queue': { body: { items: [], index: 0, version: 1 } },
+      },
+      delay: (v) => (v === '/zones/kitchen/queue' ? 1200 : 0),
+    });
+    await kitchenEvents(context);
+    try {
+      await fx.go(page, '/tracks');
+      const rp = page.locator('#tracklist .track .rowplay').first();
+      await rp.waitFor({ state: 'attached', timeout: 15000 });
+      await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 15000 });
+      await page.locator('#tracklist .track').first().hover();
+      await rp.click({ force: true });
+      await page.waitForFunction(() => !!document.querySelector('#tracklist .track .rowplay.starting'), null, { timeout: 1000 });
+      await page.mouse.move(0, 0);
+      await page.evaluate(() => document.activeElement && document.activeElement.blur());
+      await page.waitForTimeout(250);
+      const vis = await page.evaluate(() => {
+        const el = document.querySelector('#tracklist .track .rowplay'); if (!el) return null;
+        const cs = getComputedStyle(el); const aft = getComputedStyle(el, '::after');
+        return { op: cs.opacity, bg: cs.backgroundColor, fg: cs.color, top: aft.borderTopColor };
+      });
+      check(!!vis && vis.op === '1' && vis.top !== vis.bg && vis.top === vis.fg, `1280 Songs track rowplay: stays visible off-hover with contrasting arc (${JSON.stringify(vis)})`);
+      const numOp = await page.evaluate(() => getComputedStyle(document.querySelector('#tracklist .track .num')).opacity);
+      check(numOp === '0', `1280 Songs track rowplay: track number stays hidden while starting (opacity=${numOp})`);
+      check(!state.errors.length, `1280 Songs track rowplay: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+  // Local-library and source-coloured bar & Now playing Play buttons keep contrasting spinner arc (1280, 768, 390)
+  for (const [kind, itemUri] of [['Local-library', 'track:1'], ['Source-coloured', 'tidal:track:1']]) {
+    const song = { id: 9, uri: itemUri, title: `${kind} Song`, artist: 'Sefa', duration_ms: 240000 };
+    const kSong = { ...kitchen, transport: 'paused', queue: [song], now_playing: { item: song, index: 0, position_ms: 0, duration_ms: 240000 } };
+    const { context, page, state } = await fx.create(browser, 1280, {
+      zone: 'kitchen', tracks: [s1],
+      fixtures: {
+        '/zones': { body: [kSong] },
+        '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+        '/zones/kitchen/queue': { body: [song] },
+        '/zones/kitchen/transport': { body: kSong },
+      },
+      delay: (v) => (v === '/zones/kitchen/transport' ? 1200 : 0),
+    });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kSong] }));
+    });
+    const waitReady = () => (kind === 'Source-coloured'
+      ? page.waitForFunction(() => document.documentElement.dataset.src === 'tidal', null, { timeout: 15000 })
+      : page.waitForFunction(() => !document.documentElement.dataset.src && /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 15000 }));
+    try {
+      await fx.go(page, '/');
+      await waitReady();
+      await page.click('#toggle');
+      await page.waitForFunction(() => document.querySelector('#toggle')?.classList.contains('starting'), null, { timeout: 1000 });
+      const barVis = await page.evaluate(() => {
+        const el = document.querySelector('#toggle'); if (!el) return null;
+        const cs = getComputedStyle(el); const aft = getComputedStyle(el, '::after');
+        return { bg: cs.backgroundColor, fg: cs.color, top: aft.borderTopColor };
+      });
+      check(!!barVis && barVis.top !== barVis.bg && barVis.top === barVis.fg, `1280 ${kind} bar Play: spinner arc contrasts with button (${JSON.stringify(barVis)})`);
+      await page.setViewportSize({ width: 768, height: 800 });
+      await fx.go(page, '/');
+      await waitReady();
+      await page.click('#npart');
+      const npBtn = page.locator('#nowplaying .np-transport [data-npt="toggle"]').first();
+      await npBtn.waitFor({ state: 'visible', timeout: 5000 });
+      await npBtn.click();
+      await page.waitForFunction(() => document.querySelector('#nowplaying .np-transport [data-npt="toggle"]')?.classList.contains('starting'), null, { timeout: 1000 });
+      const npVis = await page.evaluate(() => {
+        const el = document.querySelector('#nowplaying .np-transport [data-npt="toggle"]'); if (!el) return null;
+        const cs = getComputedStyle(el); const aft = getComputedStyle(el, '::after');
+        return { bg: cs.backgroundColor, fg: cs.color, top: aft.borderTopColor };
+      });
+      check(!!npVis && npVis.top !== npVis.bg && npVis.top === npVis.fg, `768 ${kind} Now playing Play: spinner arc contrasts with button (${JSON.stringify(npVis)})`);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await fx.go(page, '/');
+      await waitReady();
+      await page.click('#toggle');
+      await page.waitForFunction(() => document.querySelector('#toggle')?.classList.contains('starting'), null, { timeout: 1000 });
+      const phoneVis = await page.evaluate(() => {
+        const el = document.querySelector('#toggle'); if (!el) return null;
+        const cs = getComputedStyle(el); const aft = getComputedStyle(el, '::after');
+        const plBg = getComputedStyle(document.querySelector('.player')).backgroundColor;
+        return { bg: cs.backgroundColor, plBg, fg: cs.color, top: aft.borderTopColor };
+      });
+      check(!!phoneVis && phoneVis.top !== phoneVis.plBg && phoneVis.top !== phoneVis.bg && phoneVis.top === phoneVis.fg, `390 ${kind} phone mini-player Play: spinner arc contrasts with bar (${JSON.stringify(phoneVis)})`);
+      check(!state.errors.length, `${kind} Play spinners: no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   }
 }

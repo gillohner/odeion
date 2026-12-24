@@ -695,7 +695,7 @@ html[data-shell="phone"] #sresults [data-skind]:has(~ [data-skind="song"]) > :is
   background: var(--accent); color: var(--on-accent); display: flex; align-items: center; justify-content: center;
   opacity: 0; transform: translateY(6px); transition: opacity var(--dur-base) var(--ease), transform var(--dur-base) var(--ease); box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4); cursor: pointer;
 }
-.tile:hover .tile-play, .tile:focus-within .tile-play { opacity: 1; transform: none; }
+.tile:hover .tile-play, .tile:focus-within .tile-play, .tile-play:is(.starting, .is-spinning) { opacity: 1; transform: none; }
 .tile-play:hover { background: var(--accent-strong); }
 .tile-play .ic { width: 20px; height: 20px; }
 /* A touch screen has no hover, and Layout > Phone mirrors phone touch behaviour on any screen:
@@ -746,8 +746,8 @@ html[data-shell="phone"] .tile-play { opacity: 1; transform: none; width: 44px; 
 .track .no { position: relative; display: flex; align-items: center; justify-content: center; color: var(--muted); font-variant-numeric: tabular-nums; font-size: var(--fs-sm); }
 .track .no .num { transition: opacity var(--dur-fast); }
 .track .no .rowplay { position: absolute; inset: 0; margin: auto; width: 32px; height: 32px; border-radius: 50%; border: 0; background: var(--fg); color: var(--bg); display: flex; align-items: center; justify-content: center; opacity: 0; cursor: pointer; }
-.track:hover .num, .track:focus-within .num { opacity: 0; }
-.track:hover .rowplay, .track:focus-within .rowplay { opacity: 1; }
+.track:hover .num, .track:focus-within .num, .track .no:has(> .rowplay:is(.starting, .is-spinning)) > .num { opacity: 0; }
+.track:hover .rowplay, .track:focus-within .rowplay, .track .no .rowplay:is(.starting, .is-spinning) { opacity: 1; }
 .track .rowplay .ic { width: 16px; height: 16px; }
 .track .main-col { min-width: 0; }
 .track .title { font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2983,9 +2983,9 @@ html[data-shell="desktop"] .quality.idle .qshort .qidle { display: inline; }
 .starting::after, .is-spinning::after { content: ''; display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: spin 0.9s linear infinite; }
 /* (in a button with words, as big as the icon it stands for: the button keeps its width) */
 .btn.starting::after, .btn.is-spinning::after { width: 14px; height: 14px; }
-/* (on a filled button its turning part is in the button's text colour: in the accent it vanished on the accent,
-   leaving a faint ring, which is all a words-only Play showed while the music started) */
-.btn.primary:is(.starting, .is-spinning)::after { border-color: color-mix(in srgb, var(--on-accent) 35%, transparent); border-top-color: var(--on-accent); }
+/* (on a filled or icon Play button its turning part is in the button's text colour: in the accent it
+   vanished on the accent, leaving a faint ring, which is all a words-only Play showed while the music started) */
+:is(.btn.primary, .tile-play, .rowplay, .icon-btn.play):is(.starting, .is-spinning)::after { border-color: color-mix(in srgb, currentColor 35%, transparent); border-top-color: currentColor; }
 /* (a switch's spinner is its knob turning where it stands, so a switch saving "on" stays on: the turn
    took the place of the knob's slide, and it swung from on to off every turn) */
 .switch.is-spinning::after { box-sizing: border-box; width: 14px; height: 14px; background: transparent; border: 2px solid color-mix(in srgb, var(--fg-2) 35%, transparent); border-top-color: var(--fg-2); }
@@ -3976,7 +3976,7 @@ html[data-shell="phone"] :is(#plname, #plshared) { flex-basis: max(160px, 18ch);
   .jobbar span, .sprog > span, .dash-progress span, .mini-prog span { background: Highlight; forced-color-adjust: none; }
   /* (a spinner: its ring was one colour all round, so it showed no turning; now its turning part is Highlight.
      Each of the spinners' own selectors, so this wins over theirs.) */
-  .spin, .chip.scope .spin, .srcchip .spin, .toast.wait::before, .starting::after, .is-spinning::after, .btn.primary:is(.starting, .is-spinning)::after, .np-qitem.is-spinning > :last-child::after { forced-color-adjust: none; border-color: GrayText; border-top-color: Highlight; }
+  .spin, .chip.scope .spin, .srcchip .spin, .toast.wait::before, .starting::after, .is-spinning::after, :is(.btn.primary, .tile-play, .rowplay, .icon-btn.play):is(.starting, .is-spinning)::after, .np-qitem.is-spinning > :last-child::after { forced-color-adjust: none; border-color: GrayText; border-top-color: Highlight; }
   /* (Play and Shuffle while they spin: the system painted the words that wait unseen under the spinner of a
      button showing only its words; the button now keeps the system's button colours itself, so they stay unseen,
      at once: no fade from the page's own colours. Its keyboard ring is Highlight, as the system draws every other one) */
