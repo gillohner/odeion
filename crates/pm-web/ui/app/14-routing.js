@@ -121,14 +121,15 @@
     dac: { tab: 'device' },
     node: { tab: 'node' },
     about: { tab: 'node' },
-    people: { tab: 'node' },
+    people: { tab: 'node', jump: 'people' },
     nodehome: { tab: 'node', adv: true, jump: 'nodehome' },
-    remote: { tab: 'node' },
-    discover: { tab: 'node' },
-    homeserver: { tab: 'node' },
+    remote: { tab: 'node', jump: 'remote' },
+    discover: { tab: 'node', jump: 'discover' },
+    homeserver: { tab: 'node', jump: 'homeserver' },
     backup: { tab: 'node', adv: true, jump: 'restore' },
     usage: { tab: 'node', adv: true, jump: 'usage' },
   };
+  const SETTINGS_JUMPS = new Set(['home', 'privacy', 'apps', 'people', 'nodehome', 'remote', 'discover', 'homeserver', 'restore', 'usage']);
   const resolveSettingsArg = (raw, owner = true) => {
     if (raw && typeof raw === 'object') {
       const k = raw.tab || (raw.source ? 'services' : '');
@@ -189,8 +190,16 @@
     if (v === 'home') return '/';
     if (v === 'settings') {
       const tab = typeof arg === 'string' ? arg : (arg && arg.tab);
-      if (tab === 'services' && arg && arg.source) return `/settings/services?source=${encodeURIComponent(arg.source)}`;
-      if (tab && SETTINGS_TABS.some(([k]) => k === tab)) return `/settings/${tab}`;
+      if (tab && SETTINGS_TABS.some(([k]) => k === tab)) {
+        const sp = new URLSearchParams();
+        if (tab === 'services' && arg && arg.source) sp.set('source', arg.source);
+        if (arg && typeof arg === 'object') {
+          if (arg.adv) sp.set('adv', '1');
+          if (arg.jump && SETTINGS_JUMPS.has(arg.jump)) sp.set('jump', arg.jump);
+        }
+        const qs = sp.toString();
+        return `/settings/${tab}${qs ? '?' + qs : ''}`;
+      }
     }
     return NAV_VIEWS.includes(v) ? '/' + v : null;
   };
@@ -209,7 +218,13 @@
     if (st && SETTINGS_ALIAS[st[1]]) {
       const sp = new URLSearchParams(location.search);
       const src = sp.get('source');
-      const resolved = resolveSettingsArg(src && SETTINGS_ALIAS[st[1]].tab === 'services' ? { tab: 'services', source: src } : st[1], true);
+      const adv = sp.get('adv') === '1';
+      const jump = sp.get('jump');
+      const base = src && SETTINGS_ALIAS[st[1]].tab === 'services' ? { tab: 'services', source: src } : st[1];
+      const withExtra = adv || (jump && SETTINGS_JUMPS.has(jump))
+        ? { ...(typeof base === 'string' ? { tab: base } : base), ...(adv ? { adv: true } : {}), ...(jump && SETTINGS_JUMPS.has(jump) ? { jump } : {}) }
+        : base;
+      const resolved = resolveSettingsArg(withExtra, true);
       return { v: 'settings', arg: resolved };
     }
     // (an item id as pathFor wrote it, encoded; one that doesn't decode is no page)
@@ -289,7 +304,7 @@
         // (an id with `/`, `../` or `%` in it stays one segment of the address: its page, not another)
         ['item', { kind: 'album', id: 'mb-x/../../playlists' }], ['item', { kind: 'song', id: 'mb-100%/x' }], ['releases', { id: 'mb-x/../../y', section: 'albums' }],
         ['home-section', { section: 'trending-songs' }], ['home-section', { section: 'trending-albums', window: '30d' }], ['tag', 'hip-hop,german'],
-        ['playlist', 'abc123'], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o' }], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o', id: '0035WKVKQDHSM' }], ['genre', 4], ['settings', { tab: 'services', source: 'tidal' }], ['search', { q: 'queen' }], ['search', { q: 'queen', in: 'tidal' }]];
+        ['playlist', 'abc123'], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o' }], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o', id: '0035WKVKQDHSM' }], ['genre', 4], ['settings', { tab: 'services', source: 'tidal' }], ['settings', { tab: 'accounts', adv: true, jump: 'privacy' }], ['settings', { tab: 'node', jump: 'people' }], ['settings', { tab: 'node', adv: true, jump: 'restore' }], ['search', { q: 'queen' }], ['search', { q: 'queen', in: 'tidal' }]];
       const saved = location.pathname + location.search;
       const out = cases.map(([v, arg]) => {
         const path = pathFor(v, arg); if (!path) return `FAIL ${v}: no path`;

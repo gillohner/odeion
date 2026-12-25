@@ -676,7 +676,7 @@
   // is read, the open service with it, then the scroll and the focus are put back (keepPlace).
   // `onDrawn`: the list asked for by an address is on screen (until then a redraw still opens it)
   const mountMusicServices = async (host, opts = {}) => {
-    const { api, listener = false, phoneOnly = false, apps = null, openAdv = false, jumpApps = false, onSetTab = null, onDrawn = null, sameSettings = state.drawnPage === 'settings' } = opts;
+    const { api, listener = false, phoneOnly = false, apps = null, openAdv = false, askedAdv = false, jumpApps = false, onSetTab = null, onDrawn = null, sameSettings = state.drawnPage === 'settings' } = opts;
     let { askedSource = null } = opts;
     if (!host || !host.isConnected) return;
     const mine = host.mountNo = (host.mountNo || 0) + 1; const live = () => host.isConnected && host.mountNo === mine;
@@ -688,8 +688,8 @@
     const dropAsked = () => {
       askedSource = null; state.openSvc = null;
       if (state.view !== 'settings' || state.settingsTab !== 'services') return;
-      state.viewArg = openAdv ? { tab: 'services', adv: true } : 'services';
-      try { history.replaceState({ ...(history.state || {}), arg: state.viewArg }, '', '/settings/services'); } catch { /* sandboxed */ }
+      state.viewArg = openAdv ? { tab: 'services', adv: true, ...(jumpApps ? { jump: 'apps' } : {}) } : 'services';
+      try { history.replaceState({ ...(history.state || {}), arg: state.viewArg }, '', pathFor('settings', state.viewArg)); } catch { /* sandboxed */ }
     };
     const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
     const row = (label, h, ctl, cls = '') => `<div class="set-row ${cls}"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
@@ -718,7 +718,7 @@
       $$('details[data-svc][open]', host).forEach(drawSvc);
       wireSvcDetails(host, drawSvc);
       if (place) place();
-      if (onDrawn) onDrawn();
+      if (onDrawn) onDrawn(!!svcs);
       if (askedSource) { const t = $(`details[data-svc="${CSS.escape(askedSource)}"]`, host); if (t) t.scrollIntoView({ block: 'start', behavior: 'instant' }); }
       return;
     }
@@ -753,7 +753,9 @@
     const appAdvanced = (a) => !ownAppForm(a) ? '' : `<details class="small app-adv"><summary>Use your own app</summary><form class="toolbar" data-appform="${esc(a.id)}">${(a.fields || []).map((f) => `<label class="sr-only" for="app-${esc(a.id)}-${esc(f.name)}">${esc(a.name)} ${esc(f.label)}</label><input id="app-${esc(a.id)}-${esc(f.name)}" name="${esc(f.name)}" class="input" type="${f.secret ? 'password' : 'text'}" autocomplete="off" spellcheck="false" placeholder="${esc(f.label)}${f.optional ? ' (if your app has one)' : ''}" ${f.optional ? '' : 'required'}>`).join('')}<button class="btn primary">Save</button></form>${(a.redirects || []).length ? `<p class="muted small">Your app lists ${a.redirects.length > 1 ? 'one of these redirect addresses (the second only with a secret)' : 'this redirect address'}:</p><ul class="app-redirects">${a.redirects.map((r) => `<li><code class="path">${esc(r)}</code></li>`).join('')}</ul>` : ''}${webUrl(a.get_one) ? `<p class="muted small"><a href="${esc(webUrl(a.get_one))}" target="_blank" rel="noopener">${icon('external')} Where to make one</a></p>` : ''}</details>`;
     const appGo = (a) => a.page === 'library:node' ? ' <button class="btn ghost" data-applib="node" data-view-go="library" data-view-arg="node">Open Node library</button>' : '';
     const appRow = (a) => `<div class="set-row"><div class="set-label"><div class="set-name">${esc(a.name)}</div>${help([appFrom(a), a.note ? esc(a.note) : ''].filter(Boolean).join(' · '))}${a.limits ? (() => { const [x, y] = splitNote(a.limits); return help(esc(x)) + (y ? `<details class="small morenote"><summary>More</summary><p class="set-help">${esc(y)}</p></details>` : ''); })() : ''}${appAdvanced(a)}</div><div class="set-ctl">${a.configured ? `<span class="pill ok">${a.from === 'builtin' ? 'Built in' : 'Set'}</span>` : '<span class="pill">Not set up</span>'}${a.from === 'settings' && a.set && (a.fields || []).length ? ` <button class="btn ghost sm" data-appreset="${esc(a.id)}">${a.builtin ? 'Use built-in' : 'Remove'}</button>` : ''}${appGo(a)}</div></div>`;
-    const oldAdv = again() ? $('details.set-adv[data-adv="services"]', host) : null; const advOpen = openAdv || !!(oldAdv && oldAdv.open);
+    const oldAdv = again() ? $('details.set-adv[data-adv="services"]', host) : null;
+    const advWanted = (askedAdv && state.askedAdvGen !== navGen) || (openAdv && !askedAdv);
+    const advOpen = advWanted || !!(oldAdv && oldAdv.open);
     const advHtml = phoneOnly || listener ? '' : `<details class="set-adv" id="svcadv" data-adv="services" ${advOpen ? 'open' : ''}><summary>Advanced</summary>`
       + group('Service apps', row('Whose music services listeners play with', 'This node’s TIDAL, Qobuz and Spotify sign-ins or their own.', '<button class="btn ghost" data-settab="node">Open This node</button>')
         + (apps && apps.length ? apps.filter(appShown).map(appRow).join('') : block('', 'No list from this node.', '')))
@@ -778,7 +780,8 @@
     if (place) place(); // (before the service is read: a read that needs no answer draws, and keeps the place, at once)
     $$('details[data-svc][open]', host).forEach(openDetail);
     wireSvcDetails(host, openDetail);
-    if (onDrawn && !listFailed) onDrawn();
+    const shouldJumpApps = jumpApps && state.argJumpGen !== navGen && !phoneOnly && !listener;
+    if (onDrawn) onDrawn(!listFailed);
     if (askedSource) {
       const target = $(`details[data-svc="${CSS.escape(askedSource)}"]`, host);
       if (target) {
@@ -789,7 +792,7 @@
         const p = openPromises.get(target);
         if (p) p.then(snap, () => {});
       }
-    } else if (jumpApps && !phoneOnly && !listener) {
+    } else if (shouldJumpApps) {
       const adv = $('details.set-adv[data-adv="services"]', host);
       if (adv) adv.scrollIntoView({ block: 'start', behavior: 'instant' });
     }
