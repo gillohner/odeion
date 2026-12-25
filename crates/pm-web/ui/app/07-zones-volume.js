@@ -752,8 +752,8 @@
       for (const t of $$(`[data-vollevel="${cssStr(z.id)}"]`)) t.textContent = now;
     };
     const done = () => { delete el.dataset.dragging; touchDrag = null; };
-    const guardFarTouch = () => el.id === 'npvol' || el.id === 'volpopvol';
-    const guardScrollTouch = () => el.hasAttribute('data-zvol');
+    const guardFarTouch = () => el.id === 'npvol' || el.id === 'volpopvol' || !!el.closest('#volpop');
+    const guardScrollTouch = () => !guardFarTouch() && el.hasAttribute('data-zvol');
     const farFromThumb = (clientX) => {
       const min = Number(el.min); const max = Number(el.max); const step = Number(el.step) || 1;
       const rect = el.getBoundingClientRect();
