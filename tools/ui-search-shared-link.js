@@ -566,7 +566,7 @@ async function runSearchTagsAndRowRepeat(browser) {
       check(state.errors.length === 0, `${tag}: no page errors (${state.errors.join('; ')})`);
     } finally { await context.close(); }
   }
-  // When Pubky is not offered (phone mode without a node), a Pubky profile URL does not open /song/u-...
+  // On a phone without a node a Pubky profile URL opens the person too (never /song/u-...)
   {
     const { context, page, state } = await fx.create(browser, 360, {
       mobile: true,
@@ -575,8 +575,8 @@ async function runSearchTagsAndRowRepeat(browser) {
     try {
       await fx.go(page, '/search'); await page.locator('#search').waitFor();
       await paste(page, `https://pubky.app/profile/${KEY}`);
-      check(await until(() => where(page) === '/search' && searchedFor(state, `https://pubky.app/profile/${KEY}`) === 1), `360 phone-mode (no pubky): Pubky profile link searches instead of opening /song/ (at ${where(page)})`);
-      check(state.errors.length === 0, `360 phone-mode (no pubky): no page errors (${state.errors.join('; ')})`);
+      check(await until(() => where(page) === `/person/${KEY}`) && searchedFor(state, `https://pubky.app/profile/${KEY}`) === 0, `360 phone without a node: Pubky profile link opens the person, not /song/ or a search (at ${where(page)})`);
+      check(state.errors.length === 0, `360 phone without a node: no page errors (${state.errors.join('; ')})`);
     } finally { await context.close(); }
   }
 }

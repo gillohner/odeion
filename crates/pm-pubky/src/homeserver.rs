@@ -110,6 +110,24 @@ impl HomeserverError {
     pub fn is_not_found(&self) -> bool {
         matches!(self, HomeserverError::Pubky(e) if is_not_found(e))
     }
+
+    /// The homeserver refused access (401): no session or expired session.
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(
+            self,
+            HomeserverError::Pubky(pubky::Error::Request(pubky::errors::RequestError::Server { status, .. }))
+                if *status == reqwest::StatusCode::UNAUTHORIZED
+        )
+    }
+
+    /// The homeserver refused access (403): an older session lacks permission for this path.
+    pub fn is_forbidden(&self) -> bool {
+        matches!(
+            self,
+            HomeserverError::Pubky(pubky::Error::Request(pubky::errors::RequestError::Server { status, .. }))
+                if *status == reqwest::StatusCode::FORBIDDEN
+        )
+    }
 }
 
 /// Reads in flight at once during a sync.
@@ -827,7 +845,29 @@ impl NodeHomeserver {
         session: Option<&PubkySession>,
         bounds: ListBounds,
     ) -> Result<(std::collections::BTreeMap<String, crate::v1::Head>, bool), HomeserverError> {
-        v1_heads_with(root, namespace, |dir| async move {
+        let (heads, _, complete) = self
+            .v1_heads_with_deleted(user_z32, root, namespace, session, bounds)
+            .await?;
+        Ok((heads, complete))
+    }
+
+    /// Like [`Self::v1_heads`], also returning private deletion mark IDs (`/priv/social/v1/posts/{id}/deleted.json`).
+    pub async fn v1_heads_with_deleted(
+        &self,
+        user_z32: &str,
+        root: crate::v1::Root,
+        namespace: &str,
+        session: Option<&PubkySession>,
+        bounds: ListBounds,
+    ) -> Result<
+        (
+            std::collections::BTreeMap<String, crate::v1::Head>,
+            std::collections::HashSet<String>,
+            bool,
+        ),
+        HomeserverError,
+    > {
+        v1_heads_and_deleted_with(root, namespace, |dir| async move {
             self.list_tree_dir(user_z32, &dir, root, session, bounds).await
         })
         .await
@@ -872,15 +912,17 @@ impl NodeHomeserver {
     /// The same, without downloading the bookmarks the caller already knows: `known` maps a
     /// bookmark's file name to its URI and time, and a listed file of that name is taken
     /// from it. A sync then costs a listing, not one request per bookmark.
-    pub async fn read_v1_bookmarks_except(
+    /// Like [`Self::read_v1_bookmarks_except`], also returning whether the `/priv/social/v1/bookmarks/`
+    /// directory listing was complete (`ListBounds::OWNER`).
+    pub async fn read_v1_bookmarks_except_checked(
         &self,
         session: &PubkySession,
         known: &std::collections::HashMap<String, (String, i64)>,
-    ) -> Result<Vec<(String, String, i64)>, HomeserverError> {
+    ) -> Result<(Vec<(String, String, i64)>, bool), HomeserverError> {
         let user = session.public_key();
         let mut out = Vec::new();
         let mut unknown = Vec::new();
-        for path in self
+        let listing = self
             .list_dir(
                 &user,
                 &crate::v1::bookmarks_dir(),
@@ -888,9 +930,8 @@ impl NodeHomeserver {
                 Some(session),
                 ListBounds::OWNER,
             )
-            .await?
-            .entries
-        {
+            .await?;
+        for path in listing.entries {
             match known.get(file_name(&path)) {
                 Some((uri, created_at)) => out.push((path, uri.clone(), *created_at)),
                 None => unknown.push(path),
@@ -905,7 +946,15 @@ impl NodeHomeserver {
                 out.push((path, uri, created_at));
             }
         }
-        Ok(out)
+        Ok((out, listing.complete))
+    }
+
+    pub async fn read_v1_bookmarks_except(
+        &self,
+        session: &PubkySession,
+        known: &std::collections::HashMap<String, (String, i64)>,
+    ) -> Result<Vec<(String, String, i64)>, HomeserverError> {
+        Ok(self.read_v1_bookmarks_except_checked(session, known).await?.0)
     }
 
     /// Fetch many paths [`FETCH_AT_ONCE`] at a time, results in the order of `paths`: a sync of
@@ -1278,6 +1327,52 @@ impl NodeHomeserver {
     pub async fn delete(&self, session: &PubkySession, path: &str) -> Result<(), HomeserverError> {
         session.storage().delete(path).await?;
         Ok(())
+    }
+
+    /// Write or delete a follow record in both `/pub/social/v1/follows/<id>.json` and
+    /// `/pub/pubky.app/follows/<id>` (so Nexus sees the follow today).
+    ///
+    /// Returns `Ok(true)` when both v1 and `pubky.app` succeeded, `Ok(false)` when only v1 was
+    /// written/deleted because the `pubky.app` write was refused for lacking permissions (`v1 only`).
+    pub async fn write_follow(
+        &self,
+        session: &PubkySession,
+        id: &str,
+        on: bool,
+    ) -> Result<bool, HomeserverError> {
+        use pubky_social_specs::traits::HasIdPath;
+        Self::parse_key(id)?;
+        let v1_path = pubky_social_specs::PubkySocialFollow::create_path(id);
+        let legacy_path = format!("/pub/pubky.app/follows/{id}");
+        if on {
+            self.write_object(session, &v1_path, &pubky_social_specs::PubkySocialFollow::new())
+                .await?;
+            match self
+                .write_object(session, &legacy_path, &pubky_app_specs::PubkyAppFollow::new())
+                .await
+            {
+                Ok(()) => Ok(true),
+                Err(e) if is_capability_error(&e.to_string()) => {
+                    tracing::warn!(%legacy_path, error = %e, "followed on v1 only");
+                    Ok(false)
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            let gone = |r: Result<(), HomeserverError>| match r {
+                Err(e) if e.is_not_found() => Ok(()),
+                r => r,
+            };
+            gone(self.delete(session, &v1_path).await)?;
+            match gone(self.delete(session, &legacy_path).await) {
+                Ok(()) => Ok(true),
+                Err(e) if is_capability_error(&e.to_string()) => {
+                    tracing::warn!(%legacy_path, error = %e, "unfollowed on v1 only");
+                    Ok(false)
+                }
+                Err(e) => Err(e),
+            }
+        }
     }
 
     // ---- private files (audio the user keeps on their homeserver) ----
@@ -1697,9 +1792,11 @@ pub const LOGIN_CAPABILITIES: &str = "/priv/pubky.music/vault/:rw,/priv/pubky.mu
 
 /// What the app asks for in phone mode (no node): the sources vault (named on its own, as
 /// `crates/pm-appdata/VAULT.md` requires), the shared preferences, the files folder, the node's
-/// record (read only: whether the homeserver is a node's own), and the social and music posts
-/// (Collections, Bookmarks, listens, reviews). Never `/priv/pubky.music/` as a whole.
-pub const PHONE_CAPABILITIES: &str = "/priv/pubky.music/vault/:rw,/priv/pubky.music/prefs.json:rw,/priv/pubky.music/files/:rw,/priv/pubky.music/node.json:r,/priv/pubky.music/settings.json:r,/pub/social/v1/:rw,/priv/social/v1/:rw,/pub/music/v1/:rw,/priv/music/v1/:rw";
+/// record (read only: whether the homeserver is a node's own), the social and music posts
+/// (Collections, Bookmarks, listens, reviews, tags, v1 follows), and ONLY `/pub/pubky.app/follows/`
+/// so follows made on a phone are indexed by today's Nexus without opening `/pub/pubky.app/`.
+/// Never `/priv/pubky.music/` as a whole.
+pub const PHONE_CAPABILITIES: &str = "/priv/pubky.music/vault/:rw,/priv/pubky.music/prefs.json:rw,/priv/pubky.music/home.json:rw,/priv/pubky.music/files/:rw,/priv/pubky.music/node.json:r,/priv/pubky.music/settings.json:r,/pub/social/v1/:rw,/priv/social/v1/:rw,/pub/music/v1/:rw,/priv/music/v1/:rw,/pub/pubky.app/follows/:rw";
 
 /// The capabilities in `wanted` (a list like [`LOGIN_CAPABILITIES`]) that `granted` does not
 /// cover. A granted `scope:actions` covers a wanted one when its scope is the same folder or a
@@ -1885,6 +1982,19 @@ mod capability_tests {
         // homeserver that normalises can't drop the vault or anything else
         let caps: pubky::Capabilities = LOGIN_CAPABILITIES.parse().unwrap();
         assert_eq!(caps.normalize().to_string(), LOGIN_CAPABILITIES);
+        let phone_caps: pubky::Capabilities = PHONE_CAPABILITIES.parse().unwrap();
+        let phone_str = phone_caps.normalize().to_string();
+        assert_eq!(phone_str, PHONE_CAPABILITIES);
+        assert!(
+            phone_str.contains("/pub/pubky.app/follows/:rw"),
+            "phone mode asks for legacy follows folder"
+        );
+        assert!(
+            !PHONE_CAPABILITIES
+                .split(',')
+                .any(|c| c == "/pub/pubky.app/:rw" || c == "/priv/pubky.music/:rw"),
+            "phone mode never asks for whole /pub/pubky.app/ or /priv/pubky.music/"
+        );
         assert_eq!(
             missing_capabilities(&["/pub/social/v1/:r"], "/pub/social/v1/:rw"),
             vec!["/pub/social/v1/:rw".to_string()],
@@ -2525,9 +2635,35 @@ where
     L: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<Listing, HomeserverError>>,
 {
+    let (heads, _, complete) = v1_heads_and_deleted_with(root, namespace, list_tree).await?;
+    Ok((heads, complete))
+}
+
+/// Shared v1 heads + private deletion marks listing over an abstract tree lister.
+pub async fn v1_heads_and_deleted_with<L, Fut>(
+    root: crate::v1::Root,
+    namespace: &str,
+    list_tree: L,
+) -> Result<
+    (
+        std::collections::BTreeMap<String, crate::v1::Head>,
+        std::collections::HashSet<String>,
+        bool,
+    ),
+    HomeserverError,
+>
+where
+    L: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Listing, HomeserverError>>,
+{
     let dir = crate::v1::posts_dir(root, namespace);
     let listing = list_tree(dir).await?;
-    Ok((crate::v1::heads(listing.entries), listing.complete))
+    let deleted = if root == crate::v1::Root::Priv && namespace == crate::v1::SOCIAL_NAMESPACE {
+        crate::v1::deleted_marks(listing.entries.iter().cloned())
+    } else {
+        std::collections::HashSet::new()
+    };
+    Ok((crate::v1::heads(listing.entries), deleted, listing.complete))
 }
 
 /// Shared `has_public_post` check over a shallow directory lister.
@@ -2581,7 +2717,7 @@ where
     (ok, first_err)
 }
 
-async fn fetch_partial_tags_with<F, Fut>(
+pub async fn fetch_partial_tags_with<F, Fut>(
     paths: Vec<String>,
     fetch: F,
 ) -> (Vec<(String, Vec<u8>)>, Vec<String>, Option<HomeserverError>)

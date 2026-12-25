@@ -119,6 +119,8 @@ const TAGGED_COL = {
         // (a tag has 20 characters at most: at 320 px its note goes under it, the tag itself isn't broken in two)
         const pickBox = await page.locator(`[data-smtagpick="${WIDE_TAG}"]`).boundingBox();
         check(!!pickBox && pickBox.height >= 44, `${at}: smart-edit tag suggestion chip >= 44 px (${pickBox && pickBox.height})`);
+        const off = await page.evaluate(() => { const c = document.querySelector('[data-smtagpick="chill"]'); const w = document.createRange(); w.selectNode(c.firstChild); const mid = (r) => r.top + r.height / 2; return Math.round((mid(w.getBoundingClientRect()) - mid(c.getBoundingClientRect())) * 10) / 10; });
+        check(Math.abs(off) <= 3, `${at}: a tag suggestion's words are in the middle of its chip (${off} px off)`);
         await page.setViewportSize({ width: 320, height: 700 });
         const ovChip = await page.evaluate((tag) => {
           const c = document.querySelector(`[data-smtagpick="${tag}"]`); const box = document.querySelector('#smtaghits');

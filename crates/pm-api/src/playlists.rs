@@ -230,6 +230,28 @@ fn local_key(id: &str) -> String {
     format!("playlist.local.{id}")
 }
 
+fn base_key(id: &str) -> String {
+    format!("playlist.base.{id}")
+}
+
+/// Edit id of the private version this node last wrote or pulled for `id`.
+pub(crate) fn base_id(lib: &Library, id: &str) -> Option<String> {
+    lib.get_setting(&base_key(id))
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn set_base_id(lib: &Library, id: &str, edit_id: Option<&str>) -> Result<(), ApiError> {
+    match edit_id.filter(|s| !s.is_empty()) {
+        Some(eid) => lib.set_setting(&base_key(id), eid)?,
+        None => {
+            lib.delete_setting(&base_key(id))?;
+        }
+    }
+    Ok(())
+}
+
 /// A playlist's node-only songs (library ids), in order.
 pub(crate) fn local_ids(lib: &Library, id: &str) -> Vec<i64> {
     lib.get_setting(&local_key(id))
@@ -287,31 +309,12 @@ fn local_tracks(lib: &Library, id: &str) -> Vec<Track> {
 
 /// Items from URIs: music URLs, links to public Pubky posts, or web links.
 pub(crate) fn parse_uris(uris: &[String]) -> Result<Vec<PlaylistItem>, ApiError> {
-    uris.iter()
-        .map(|u| {
-            let uri = pm_pubky::schemas::item_uri(u).map_err(|e| {
-                ApiError::bad_request(format!(
-                    "{u}: not a music link, a public Pubky post or a web link ({e})"
-                ))
-            })?;
-            Ok(PlaylistItem::of(uri))
-        })
-        .collect()
+    pm_pubky::collections_util::parse_item_uris(uris).map_err(ApiError::bad_request)
 }
 
 /// A layout as given: `list`, `grid` or `visual`; empty means the default list.
 pub(crate) fn checked_layout(layout: &str) -> Result<Option<String>, ApiError> {
-    let l = layout.trim().to_ascii_lowercase();
-    if l.is_empty() {
-        return Ok(None);
-    }
-    if !pm_pubky::schemas::LAYOUTS.contains(&l.as_str()) {
-        return Err(ApiError::bad_request(format!(
-            "layout must be one of {}",
-            pm_pubky::schemas::LAYOUTS.join(", ")
-        )));
-    }
-    Ok(Some(l))
+    pm_pubky::collections_util::checked_layout(layout).map_err(ApiError::bad_request)
 }
 
 /// The library track for a playlist item, if any.
@@ -460,6 +463,10 @@ pub(crate) async fn create(
     };
     store(&lib, &post, &id, visibility)?;
     set_local_ids(&lib, &id, &local)?;
+    if visibility == Visibility::Public {
+        let owner = owner_z32(&s, &lib);
+        set_share_pending(&lib, owner.as_deref(), &id, true)?;
+    }
     let (row, p) = load(&lib, &id)?;
     let d = detail(&lib, &row, &p);
     drop(lib);
@@ -590,19 +597,7 @@ pub(crate) async fn update(
         p.layout = checked_layout(&l)?;
     }
     if let Some(uris) = body.uris {
-        // Keep `added_at` and the pin for items that stay (each copy keeps its own).
-        let mut old = p.items.clone();
-        p.items = parse_uris(&uris)?
-            .into_iter()
-            .map(|mut it| {
-                if let Some(k) = old.iter().position(|o| o.uri == it.uri) {
-                    let prev = old.remove(k);
-                    it.added_at = prev.added_at;
-                    it.source = prev.source;
-                }
-                it
-            })
-            .collect();
+        p.items = pm_pubky::collections_util::replace_items_preserving(&p.items, parse_uris(&uris)?);
     }
     let d = save_edit(&lib, &id, p, &row)?;
     drop(lib);
@@ -708,15 +703,17 @@ pub(crate) fn owner_z32(s: &NodeState, lib: &Library) -> Option<String> {
 
 pub(crate) const CLOSED_DELETED_KEY: &str = "pubky.closed_deleted_collections";
 const UNPUBLISH_PENDING_KEY: &str = "pubky.unpublish_pending_collections";
+const SHARE_PENDING_KEY: &str = "pubky.share_pending_collections";
 
-pub(crate) fn set_unpublish_pending(
+fn set_collection_flag(
     lib: &Library,
+    key: &str,
     owner_z32: Option<&str>,
     id: &str,
     pending: bool,
 ) -> Result<(), ApiError> {
     let mut set: std::collections::HashSet<String> = lib
-        .get_setting(UNPUBLISH_PENDING_KEY)
+        .get_setting(key)
         .ok()
         .flatten()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -741,22 +738,22 @@ pub(crate) fn set_unpublish_pending(
     }
     if changed {
         if set.is_empty() {
-            let _ = lib.delete_setting(UNPUBLISH_PENDING_KEY);
+            let _ = lib.delete_setting(key);
         } else {
             let mut sorted: Vec<String> = set.into_iter().collect();
             sorted.sort();
             lib.set_setting(
-                UNPUBLISH_PENDING_KEY,
-                &serde_json::to_string(&sorted).expect("unpublish_pending serialize"),
+                key,
+                &serde_json::to_string(&sorted).expect("collection flag serialize"),
             )?;
         }
     }
     Ok(())
 }
 
-pub(crate) fn is_unpublish_pending(lib: &Library, id: &str) -> bool {
+fn is_collection_flag(lib: &Library, key: &str, id: &str) -> bool {
     let set: std::collections::HashSet<String> = lib
-        .get_setting(UNPUBLISH_PENDING_KEY)
+        .get_setting(key)
         .ok()
         .flatten()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -765,11 +762,38 @@ pub(crate) fn is_unpublish_pending(lib: &Library, id: &str) -> bool {
     set.contains(id) || set.iter().any(|u| u.ends_with(&suffix))
 }
 
+pub(crate) fn set_unpublish_pending(
+    lib: &Library,
+    owner_z32: Option<&str>,
+    id: &str,
+    pending: bool,
+) -> Result<(), ApiError> {
+    set_collection_flag(lib, UNPUBLISH_PENDING_KEY, owner_z32, id, pending)
+}
+
+pub(crate) fn is_unpublish_pending(lib: &Library, id: &str) -> bool {
+    is_collection_flag(lib, UNPUBLISH_PENDING_KEY, id)
+}
+
+pub(crate) fn set_share_pending(
+    lib: &Library,
+    owner_z32: Option<&str>,
+    id: &str,
+    pending: bool,
+) -> Result<(), ApiError> {
+    set_collection_flag(lib, SHARE_PENDING_KEY, owner_z32, id, pending)
+}
+
+pub(crate) fn is_share_pending(lib: &Library, id: &str) -> bool {
+    is_collection_flag(lib, SHARE_PENDING_KEY, id)
+}
+
 /// Mark a playlist closed locally (from `set_visibility(false)` or Subsonic `public=false`)
 /// so its address is on the closed list for tag cleanup.
 pub(crate) fn note_closed_private(s: &NodeState, lib: &Library, id: &str) -> Result<(), ApiError> {
     let owner = owner_z32(s, lib);
     add_closed_deleted(lib, owner.as_deref(), id)?;
+    set_share_pending(lib, owner.as_deref(), id, false)?;
     set_unpublish_pending(lib, owner.as_deref(), id, true)
 }
 
@@ -779,11 +803,13 @@ pub(crate) fn delete_local(s: &NodeState, lib: &Library, id: &str) -> Result<(),
     let (row, _) = load(lib, id)?;
     let owner = owner_z32(s, lib);
     add_closed_deleted(lib, owner.as_deref(), id)?;
+    set_share_pending(lib, owner.as_deref(), id, false)?;
     if row.visibility == "public" {
         set_unpublish_pending(lib, owner.as_deref(), id, true)?;
     }
     lib.delete_music_post(id, now_micros())?;
     set_local_ids(lib, id, &[])?;
+    set_base_id(lib, id, None)?;
     Ok(())
 }
 
@@ -936,8 +962,10 @@ pub(crate) async fn set_visibility(
         if body.public {
             clear_closed_deleted_id(&lib, owner.as_deref(), &id)?;
             set_unpublish_pending(&lib, owner.as_deref(), &id, false)?;
+            set_share_pending(&lib, owner.as_deref(), &id, true)?;
         } else {
             add_closed_deleted(&lib, owner.as_deref(), &id)?;
+            set_share_pending(&lib, owner.as_deref(), &id, false)?;
             if was_public {
                 set_unpublish_pending(&lib, owner.as_deref(), &id, true)?;
             }

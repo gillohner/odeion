@@ -349,6 +349,10 @@
     const act = watchAct(!!pendingFocus);
     if (!again) loading();
     const hsNoteOf = (hs) => {
+      if (phoneMode()) {
+        const serr = state.info && state.info.sync_error;
+        return serr ? `<p class="muted small" id="hsnote" role="alert">Sync paused: ${esc(serr)}</p>` : '';
+      }
       if (!hs) return '';
       if (!hs.connected) return '<div class="notice" id="hsnote"><p>Your tags live on your own homeserver. Connect it once to keep your tags synced.</p><button class="btn primary" data-hsconnect>Connect your homeserver</button></div>';
       if (hs.lost) return '<div class="notice warn" role="alert" id="hsnote"><p>Your homeserver no longer lets this node in. Reconnect to edit your tags.</p><button class="btn" data-hsconnect>Approve again</button></div>';
@@ -375,15 +379,20 @@
       }, ms);
     };
 
+    const backTo = phoneMode() || !offers('genres') ? ['playlists', 'Collections'] : ['genres', 'Genres'];
     let data;
     try {
-      data = await apiFn('GET', '/tags?include_pending=1');
+      const [tagData] = await Promise.all([
+        apiFn('GET', '/tags?include_pending=1'),
+        phoneMode() ? apiFn('GET', '/info').then((i) => (state.info = i)).catch(() => null) : Promise.resolve(null),
+      ]);
+      data = tagData;
     } catch (e) {
       act.stop();
       if (!live()) return;
       if (autoSync && again && $('#yourtags', main)) { scheduleYtSync(); return; } // (keep list shown and retry when a background sync poll fails)
-      main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags') + failedHtml(e);
-      $('[data-back]', main).onclick = () => goBack('genres');
+      main.innerHTML = backBtn(backTo[0], backTo[1]) + pageHead('Your tags') + failedHtml(e);
+      $('[data-back]', main).onclick = () => goBack(backTo[0]);
       retryOn(main, () => render());
       const rb = pendingFocus && !act.acted() && lostFocus() && $('[data-failed] [data-retry]', main); if (rb) rb.focus({ preventScroll: true });
       return;
@@ -416,14 +425,18 @@
 
     const byLabel = new Map();
     for (const row of (data.tags || [])) {
-      const cur = byLabel.get(row.label) || { label: row.label, count: 0, pending: 0, removable: 0, keptUris: new Set() };
+      const cur = byLabel.get(row.label) || { label: row.label, count: 0, pending: 0, removable: 0, keptUris: new Set(), editable: 0, readOnlyCount: 0 };
       cur.count++;
       if (row.pending) cur.pending++;
       if (row.stays) cur.keptUris.add(row.uri);
       else cur.removable++;
+      if (row.read_only) cur.readOnlyCount++;
+      else cur.editable++;
       byLabel.set(row.label, cur);
     }
-    const entries = [...byLabel.values()].map((e) => ({ ...e, kept: e.keptUris.size })).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+    const entries = [...byLabel.values()]
+      .map((e) => ({ ...e, kept: e.keptUris.size, readOnly: e.editable === 0 && e.readOnlyCount > 0 }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
     const selected = new Set(ytTicks && ytTicks.gen === navGen ? [...ytTicks.set].filter((l) => byLabel.has(l)) : []); ytTicks = { gen: navGen, set: selected };
     const oneAtATime = () => { if (ytBusy) toast('The last change is still being saved'); return ytBusy; };
     // (a change's end reads the tags again whichever draw it began in: the page may have been drawn, or left and opened, since)
@@ -456,12 +469,9 @@
         list.innerHTML = entries.length ? '<p class="muted small">No matching tags.</p>' : emptyState('tag', 'No tags yet', 'Tap any song, album or artist to add your first public tag.');
       } else {
         list.innerHTML = shown.map((t) => `<div class="list-row yourtag-row" data-ytrow="${esc(t.label)}">
-          <label class="yourtag-sel"><input type="checkbox" data-ytpick="${esc(t.label)}" ${selected.has(t.label) ? 'checked' : ''} aria-label="Select #${esc(t.label)}"></label>
-          <button type="button" class="lnk yourtag-open grow" data-ytopen="${esc(t.label)}" title="Open #${esc(t.label)}"><span class="name">#${esc(t.label)}</span><span class="sub">${countOf(t.count, 'items')}${t.pending ? ` · ${t.pending} waiting for match` : ''}</span></button>
-          <div class="row-actions yourtag-acts">
-            <button type="button" class="btn sm ghost" data-ytrename="${esc(t.label)}">Rename</button>
-            <button type="button" class="btn sm ghost danger-text" data-ytdel="${esc(t.label)}">Remove</button>
-          </div>
+          ${t.readOnly ? '<span class="yourtag-sel" aria-hidden="true"></span>' : `<label class="yourtag-sel"><input type="checkbox" data-ytpick="${esc(t.label)}" ${selected.has(t.label) ? 'checked' : ''} aria-label="Select #${esc(t.label)}"></label>`}
+          <button type="button" class="lnk yourtag-open grow" data-ytopen="${esc(t.label)}" title="Open #${esc(t.label)}"><span class="name">#${esc(t.label)}</span><span class="sub">${countOf(t.count, 'items')}${t.pending ? ` · ${t.pending} waiting for match` : ''}${t.readOnly ? ' · Older format (remove on a node or pubky.app)' : ''}</span></button>
+          ${t.readOnly ? '' : `<div class="row-actions yourtag-acts"><button type="button" class="btn sm ghost" data-ytrename="${esc(t.label)}">Rename</button><button type="button" class="btn sm ghost danger-text" data-ytdel="${esc(t.label)}">Remove</button></div>`}
         </div>`).join('');
       }
       mergeBtn();
@@ -561,9 +571,10 @@
       });
     };
 
-    const controls = `${entries.length > 6 ? filterBox('Filter your tags') : ''}${entries.length >= 2 ? '<button type="button" class="btn sm" id="ytmerge" disabled>Merge…</button>' : ''}`;
-    main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags', entries.length, controls) + hsNoteOf(data.homeserver) + '<div class="list" id="yourtags"></div>';
-    $('[data-back]', main).onclick = () => goBack('genres');
+    const editableCount = entries.filter((x) => !x.readOnly).length;
+    const controls = `${entries.length > 6 ? filterBox('Filter your tags') : ''}${editableCount >= 2 ? '<button type="button" class="btn sm" id="ytmerge" disabled>Merge…</button>' : ''}`;
+    main.innerHTML = backBtn(backTo[0], backTo[1]) + pageHead('Your tags', entries.length, controls) + hsNoteOf(data.homeserver) + '<div class="list" id="yourtags"></div>';
+    $('[data-back]', main).onclick = () => goBack(backTo[0]);
     const hc = $('[data-hsconnect]', main);
     if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(data.homeserver && data.homeserver.lost))) render(); };
     const ya = $('#ytagain', main);

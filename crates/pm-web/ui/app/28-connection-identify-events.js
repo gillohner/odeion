@@ -658,7 +658,7 @@
         setConn(true, state.info.name || 'This phone');
         search.placeholder = 'Search your music services'; search.setAttribute('aria-label', search.placeholder);
         try { state.me = await api('GET', '/me'); } catch { state.me = { role: 'owner' }; }
-        state.zones = {}; markZonesSeen(); state.zone = BROWSER; state.pubkyUser = null; state.favUris = new Set();
+        state.zones = {}; markZonesSeen(); state.zone = BROWSER; state.pubkyUser = (state.me && state.me.pubky) || null; state.favUris = new Set();
         if (offers('sources')) api('GET', '/sources').then((l) => { state.sources = l; applySourcesOff(); }).catch(() => {}); else state.sources = [];
         if (offers('bookmarks')) loadFavourites().catch(() => {});
         dlLoad(); renderZoneName(); renderBar(); refreshQueue(false);

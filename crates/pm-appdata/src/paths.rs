@@ -12,6 +12,9 @@ pub const NODE_RECORD_PATH: &str = "/priv/pubky.music/node.json";
 pub const NODE_SETTINGS_PATH: &str = "/priv/pubky.music/settings.json";
 /// The person's own preferences ("You" in Settings: Home layout, quality, appearance).
 pub const PREFS_PATH: &str = "/priv/pubky.music/prefs.json";
+/// Phone mode's homeserver marker (`{"version": 1, "id": "<timestamp id>"}`) so a phone can
+/// tell an emptied or new homeserver apart from the same one; unused by the node.
+pub const HOME_PATH: &str = "/priv/pubky.music/home.json";
 /// The person's own music files (uploads, copies, imports).
 pub const FILES_DIR: &str = "/priv/pubky.music/files/";
 /// The sources vault (VAULT.md).
@@ -30,6 +33,7 @@ pub const ALL: &[&str] = &[
     NODE_RECORD_PATH,
     NODE_SETTINGS_PATH,
     PREFS_PATH,
+    HOME_PATH,
     FILES_DIR,
     VAULT_DIR,
     VAULT_INDEX_PATH,

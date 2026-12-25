@@ -102,11 +102,15 @@
             // Phone mode: four Settings pages (Account, Music services when offered, Playback, This device); no mention
             // of nodes anywhere except the single "Connect to a node" row on This device.
             const pm = (state.me || {}).pubky; const pk = typeof pm === 'string' ? pm : pm && (pm.key || pm.public_key);
-            if (!state.outputs && window.pmDesktop) {
-              await loadOutputs().catch(() => []);
-              if (state.view !== 'settings') return;
-              if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; }
-            }
+            const [inf] = await Promise.all([
+              api('GET', '/info').then((i) => { if (i) state.info = i; return i; }).catch(() => null),
+              !state.outputs && window.pmDesktop ? loadOutputs().catch(() => []) : Promise.resolve([]),
+            ]);
+            if (state.view !== 'settings') return;
+            if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; }
+            const infoObj = inf || state.info || {};
+            const missingCaps = Array.isArray(infoObj.missing_capabilities) ? infoObj.missing_capabilities : [];
+            const phoneSyncErr = infoObj.sync_error || '';
             const hasPhoneSources = offers('sources');
             const tabs = sideTabs({ view: 'settings', title: 'Settings', tabs: settingsTabs({ owner: false, services: hasPhoneSources }), prefix: 'set', remembered: state.settingsTab });
             const { active } = tabs;
@@ -114,6 +118,8 @@
             const panel = (k, html) => tabs.panel(k, html);
             const { myOut: phoneOut, html: phoneDac } = renderDac();
             const phoneAcc = group('Pubky account', (pk ? row('Signed in', keyHtml(pk), '') : row('Pubky Ring', 'Signed in on this phone with Pubky Ring.', ''))
+              + (missingCaps.length ? '<div class="notice warn" id="phonemissingcaps" role="alert"><p>Sign in with Pubky again to allow updating follows from this phone.</p></div>' : '')
+              + (phoneSyncErr ? `<div class="notice warn" id="phonesyncerr" role="alert"><p>Sync paused: ${esc(phoneSyncErr)}</p></div>` : '')
               + (offers('homeserver-files') ? '<div id="phonestore"></div>' : ''));
             const phonePlay = group('', block('Where songs play from', 'Which service plays first when a song is on more than one.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:100px"></div></div></div>'));
             const phoneDev = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + phoneDac + diagGroup()

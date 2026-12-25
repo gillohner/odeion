@@ -269,6 +269,9 @@ struct Kept {
     /// The exact version being sent. Retrying an interrupted write uses the same path/body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     writing: Option<Writing>,
+    /// Set when `observe` empties `head` after a remote wipe without a mark (`b 2`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    was_on_homeserver: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -437,6 +440,7 @@ fn replace(sh: &mut Shelf, k: Kept) -> Result<(), ApiError> {
 struct Remote {
     private: Option<v1::Head>,
     public: Option<v1::Head>,
+    has_deleted_mark: bool,
 }
 
 impl Remote {
@@ -539,6 +543,69 @@ fn prepare(key: &str, k: &mut Kept) -> Result<Prepared, PersonalError> {
     ))
 }
 
+struct ListenerDeleteIo<'a, 'w> {
+    s: &'a NodeState,
+    b: &'a dyn PersonalHomeserver,
+    key: &'a str,
+    sh: &'a mut Shelf,
+    k: &'a mut Kept,
+    work: &'a mut Work<'w>,
+}
+
+enum ListenerDeleteErr {
+    Access(ApiError),
+    Personal(PersonalError),
+}
+
+impl pm_pubky::collections_util::CollectionDeleteIo for ListenerDeleteIo<'_, '_> {
+    type Error = ListenerDeleteErr;
+
+    fn delete_path(&mut self, path: String) -> futures_util::future::BoxFuture<'_, Result<(), Self::Error>> {
+        Box::pin(async move {
+            if !crate::people::may_use_music(self.s, self.key) {
+                return Err(ListenerDeleteErr::Personal(PersonalError::NoGrant));
+            }
+            match self.work.call(self.b.remove(self.key, &path)).await {
+                Ok(Ok(())) => {
+                    self.k.versions.retain(|p| p != &path);
+                    replace(self.sh, self.k.clone()).map_err(ListenerDeleteErr::Access)?;
+                    save(self.s, self.key, self.sh, self.work.started)
+                        .await
+                        .map_err(ListenerDeleteErr::Access)?;
+                    Ok(())
+                }
+                Ok(Err(e)) => Err(ListenerDeleteErr::Personal(e)),
+                Err(e) => Err(ListenerDeleteErr::Access(e)),
+            }
+        })
+    }
+
+    fn write_mark(
+        &mut self,
+        path: String,
+        body: serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), Self::Error>> {
+        Box::pin(async move {
+            if !crate::people::may_use_music(self.s, self.key) {
+                return Err(ListenerDeleteErr::Personal(PersonalError::NoGrant));
+            }
+            match self.work.call(self.b.write(self.key, &path, &body)).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(ListenerDeleteErr::Personal(e)),
+                Err(e) => Err(ListenerDeleteErr::Access(e)),
+            }
+        })
+    }
+
+    fn is_full(&self, err: &Self::Error) -> bool {
+        matches!(
+            err,
+            ListenerDeleteErr::Personal(PersonalError::Unreachable(m))
+                if m.contains("507") || m.to_ascii_lowercase().contains("insufficient storage")
+        )
+    }
+}
+
 /// Durable intent precedes I/O. Each returned success is checkpointed before the next await;
 /// a cancelled/expired write is retried at its reserved path, and removals are idempotent.
 async fn push(
@@ -561,7 +628,7 @@ async fn push(
         return Ok(Pushed::Waiting(PersonalError::NoGrant));
     }
     // A collection never written has no version another app could have changed meanwhile.
-    let fresh = k.head.is_empty() && remote.heads().next().is_none();
+    let fresh = k.head.is_empty() && remote.heads().next().is_none() && !remote.has_deleted_mark;
     let prepared = if !k.deleted && held.is_none() {
         let prepared = match prepare(key, &mut k) {
             Ok(p) => p,
@@ -603,18 +670,30 @@ async fn push(
             Err(e) => return Ok(Pushed::Waiting(unlisted(e))),
         }
     }
-    for path in removals {
-        if !crate::people::may_use_music(s, key) {
-            return Ok(Pushed::Waiting(PersonalError::NoGrant));
-        }
-        if let Err(e) = work.call(b.remove(key, &path)).await? {
-            return Ok(Pushed::Waiting(e));
-        }
-        k.versions.retain(|p| p != &path);
-        replace(sh, k.clone())?;
-        save(s, key, sh, work.started).await?;
-    }
     if k.deleted {
+        let pub_paths: Vec<String> = remote
+            .public
+            .iter()
+            .flat_map(|h| h.versions.iter().cloned())
+            .collect();
+        let priv_paths: Vec<String> = remote
+            .private
+            .iter()
+            .flat_map(|h| h.versions.iter().cloned())
+            .collect();
+        let mut del_io = ListenerDeleteIo {
+            s,
+            b,
+            key,
+            sh,
+            k: &mut k,
+            work,
+        };
+        match pm_pubky::collections_util::delete_collection(&mut del_io, id, pub_paths, priv_paths).await {
+            Ok(()) => {}
+            Err(ListenerDeleteErr::Access(e)) => return Err(e),
+            Err(ListenerDeleteErr::Personal(e)) => return Ok(Pushed::Waiting(e)),
+        }
         // Gone only when listing it again finds no version: one written meanwhile goes next time.
         if !fresh {
             match list_one(b, key, id, (false, false), work).await? {
@@ -628,6 +707,17 @@ async fn push(
             .insert(crate::playlists::closed_post_uri(key, id));
         save(s, key, sh, work.started).await?;
         return Ok(Pushed::Done);
+    }
+    for path in removals {
+        if !crate::people::may_use_music(s, key) {
+            return Ok(Pushed::Waiting(PersonalError::NoGrant));
+        }
+        if let Err(e) = work.call(b.remove(key, &path)).await? {
+            return Ok(Pushed::Waiting(e));
+        }
+        k.versions.retain(|p| p != &path);
+        replace(sh, k.clone())?;
+        save(s, key, sh, work.started).await?;
     }
     if held.is_some() {
         return Ok(Pushed::Held);
@@ -675,6 +765,7 @@ async fn push(
     k.pending = false;
     k.unshare = false;
     k.writing = None;
+    k.was_on_homeserver = false;
     replace(sh, k)?;
     save(s, key, sh, work.started).await?;
     Ok(Pushed::Done)
@@ -730,13 +821,43 @@ async fn observe(
     if old.as_ref().is_some_and(|k| k.deleted) {
         return Ok(caught);
     }
-    if remote.private.is_none() && remote.public.is_none() {
-        if old.as_ref().is_some_and(|k| !k.pending) {
-            sh.items.retain(|k| k.id != id);
+    if remote.has_deleted_mark {
+        let mut all_removed = true;
+        for path in remote.versions() {
+            if work.call(b.remove(key, &path)).await?.is_err() {
+                all_removed = false;
+                caught.stale = true;
+                break;
+            }
+        }
+        if !all_removed {
+            return Ok(caught);
+        }
+        if old.as_ref().is_some_and(|k| !k.deleted) {
+            caught.closed_newly = true;
             sh.closed_deleted
                 .insert(crate::playlists::closed_post_uri(key, id));
-            if old.as_ref().is_some_and(|k| !k.deleted) {
+        }
+        sh.items.retain(|k| k.id != id);
+        return Ok(caught);
+    }
+    if remote.private.is_none() && remote.public.is_none() {
+        if let Some(mut k) = old.filter(|k| !k.deleted && (!k.pending || !k.head.is_empty() || k.public)) {
+            if k.public && !k.head.is_empty() {
                 caught.closed_newly = true;
+                sh.closed_deleted
+                    .insert(crate::playlists::closed_post_uri(key, id));
+            }
+            if !k.head.is_empty() || !k.pending {
+                if !k.head.is_empty() {
+                    k.was_on_homeserver = true;
+                }
+                k.public = false;
+                k.head.clear();
+                k.versions.clear();
+                k.writing = None;
+                k.pending = true;
+                let _ = replace(sh, k);
             }
         }
         return Ok(caught);
@@ -829,6 +950,7 @@ async fn observe(
             deleted: false,
             unshare: false,
             writing: None,
+            was_on_homeserver: false,
         };
         let mut trial = sh.clone();
         if replace(&mut trial, remote_k.clone()).is_err() {
@@ -897,15 +1019,22 @@ async fn list_one(
     work: &mut Work<'_>,
 ) -> Result<Result<Remote, PersonalError>, ApiError> {
     let dir = |root| format!("{}{id}/", v1::posts_dir(root, v1::SOCIAL_NAMESPACE));
-    let private = match work.call(b.list(key, &dir(v1::Root::Priv), expected.0)).await? {
-        Ok(paths) => v1::heads(paths).remove(id),
+    let (private, has_deleted_mark) = match work.call(b.list(key, &dir(v1::Root::Priv), expected.0)).await? {
+        Ok(paths) => {
+            let deleted = v1::deleted_marks(paths.iter().cloned()).contains(id);
+            (v1::heads(paths).remove(id), deleted)
+        }
         Err(e) => return Ok(Err(e)),
     };
     let public = match work.call(b.list(key, &dir(v1::Root::Pub), expected.1)).await? {
         Ok(paths) => v1::heads(paths).remove(id),
         Err(e) => return Ok(Err(e)),
     };
-    Ok(Ok(Remote { private, public }))
+    Ok(Ok(Remote {
+        private,
+        public,
+        has_deleted_mark,
+    }))
 }
 
 async fn catch_up_one(
@@ -936,8 +1065,14 @@ async fn catch_up_one(
 fn discard_rejected(sh: &mut Shelf, id: &str) {
     if let Some(k) = sh.items.iter_mut().find(|k| k.id == id) {
         // A reserved path is not proof that a draft landed. For an existing collection,
-        // re-read its actual remote state; a rejected never-written new one is dropped.
-        if k.head.is_empty() {
+        // re-read its actual remote state; one that had lived on a homeserver keeps its
+        // place as unsynced (`b 2`). A rejected never-written new one is dropped.
+        if k.head.is_empty() && k.was_on_homeserver {
+            k.pending = true;
+            k.writing = None;
+            k.unshare = false;
+            k.public = false;
+        } else if k.head.is_empty() {
             sh.items.retain(|k| k.id != id);
         } else {
             k.pending = false;
@@ -996,11 +1131,14 @@ async fn refresh(
 ) -> Result<(Caught, HashMap<String, Remote>), ApiError> {
     let had = sh.items.iter().any(|k| !k.pending && has_drafts(k));
     let had_public = sh.items.iter().any(|k| !k.pending && k.public);
-    let private = match work
+    let (private, deleted_marks) = match work
         .call(b.list(key, &v1::posts_dir(v1::Root::Priv, v1::SOCIAL_NAMESPACE), had))
         .await?
     {
-        Ok(paths) => v1::heads(paths),
+        Ok(paths) => {
+            let marks = v1::deleted_marks(paths.iter().cloned());
+            (v1::heads(paths), marks)
+        }
         Err(e) => {
             return Ok((
                 Caught::stale(read_outcome(s, key, e, work.started).await?),
@@ -1033,7 +1171,12 @@ async fn refresh(
     sh.too_big.retain(|t| heads.contains(t.path.as_str()));
     // A collection with only a public copy left (another app removed its drafts) is found too;
     // it goes through the same reads, checks and holds as any other version.
-    let mut ids: Vec<String> = private.keys().chain(public.keys()).cloned().collect();
+    let mut ids: Vec<String> = private
+        .keys()
+        .chain(public.keys())
+        .chain(deleted_marks.iter())
+        .cloned()
+        .collect();
     ids.extend(sh.items.iter().map(|k| k.id.clone()));
     ids.sort();
     ids.dedup();
@@ -1078,6 +1221,7 @@ async fn refresh(
         let remote = Remote {
             private: private.get(&id).cloned(),
             public: public.get(&id).cloned(),
+            has_deleted_mark: deleted_marks.contains(&id),
         };
         if pending.contains_key(&id) {
             rotate_pending(s, key, sh, &id, work.started).await?;
@@ -1560,6 +1704,7 @@ pub(crate) async fn create(
             deleted: false,
             unshare: false,
             writing: None,
+            was_on_homeserver: false,
         })
     })
     .await

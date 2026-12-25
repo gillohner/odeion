@@ -41,11 +41,12 @@
           $$('.nav-item').forEach((b) => { const on = b.dataset.view === itemTab; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
           const fallback = { artist: pg.artist && pg.artist.name, album: kind === 'album' ? pg.title : '', image: pg.image };
           const songs = pg.songs || [];
-          const target = pg.target;
+          const rawTarget = pg.target && (pg.target.uri || pg.target.track_id != null || pg.target.album_id != null || pg.target.artist_id != null) ? pg.target : {};
+          const target = rawTarget;
           // What comments are about: the song's own link, else this item's (a web link only). The
           // section is drawn, and the comments asked for, only for who may comment: can('owner_music')
           const commentUri = offers('pubky') ? [pg.song_uri, target && target.uri, pg.link].find((u) => /^https?:\/\//.test(u || '')) || '' : '';
-          const qs = new URLSearchParams(Object.entries(target).map(([k, v]) => [k, String(v)])).toString();
+          const qs = Object.keys(target).length ? new URLSearchParams(Object.entries(target).map(([k, v]) => [k, String(v)])).toString() : '';
           // Tags go on the song (every source) or on exactly this source's link (STEWARD-UX-INSTANCES 3),
           // each on its own URI: without a MusicBrainz identity there is only the link, never a guess
           const localRef = target.track_id != null || target.album_id != null || target.artist_id != null;
@@ -60,7 +61,7 @@
           const reviewRead = isListener() || !offers('reviews') ? 0 : nextReviewRead();
           const [songOwn, linkOwn, myReview] = await Promise.all([
             ownTags(songRef), ownTags(linkRef),
-            !reviewRead ? Promise.resolve(undefined) : api('GET', `/reviews?${qs}`).then((r) => (r.needs_match ? undefined : (r.reviews || [])[0] || null)).catch(() => undefined),
+            !qs || !reviewRead ? Promise.resolve(undefined) : api('GET', `/reviews?${qs}`).then((r) => (r.needs_match ? undefined : (r.reviews || [])[0] || null)).catch(() => undefined),
           ]);
           if (!live()) return;
           // The hero's tag groups. Public tags and people come from Pubky for each group's own URI: for a

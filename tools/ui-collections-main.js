@@ -300,7 +300,8 @@ const ZONES = [{
       const zBeforeSmart = zoneLoadPayloads.length;
       await sPlayBtn.click();
       await sPlayBtn.click({ force: true });
-      await page.waitForTimeout(450);
+      for (let i = 0; i < 400 && zoneLoadPayloads.length === zBeforeSmart; i++) await page.waitForTimeout(20);
+      await page.waitForTimeout(450); // (a second one would be here by now)
       smartPlayDelayMs = 0;
       check(zoneLoadPayloads.length === zBeforeSmart + 1 && zoneLoadPayloads[zBeforeSmart]?.shuffle === false, `${at}: smart collection tile Play loads zone once (shuffle=false)`);
 
@@ -427,7 +428,8 @@ const ZONES = [{
       const loadWas = zoneLoadPayloads.length;
       await fPlayBtn.click();
       await fPlayBtn.click({ force: true });
-      await page.waitForTimeout(450);
+      for (let i = 0; i < 400 && zoneLoadPayloads.length === loadWas; i++) await page.waitForTimeout(20);
+      await page.waitForTimeout(450); // (a second one would be here by now)
       sharedPlayDelayMs = 0;
       check(zoneLoadPayloads.length === loadWas + 1 && zoneLoadPayloads[loadWas]?.shuffle === undefined, `${at}: Following tile Play loads shared playlist into zone once (never forces shuffle=false)`);
 
@@ -762,7 +764,7 @@ const ZONES = [{
       await page.locator('.qmore').nth(1).click();
       await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Add to collection' }).click();
       await page.locator('#pplist .list-row, #pplist button', { hasText: 'Midnight Ambient' }).first().click();
-      await page.waitForTimeout(150);
+      for (let i = 0; i < 400 && addedToCol.length === qBefore; i++) await page.waitForTimeout(20);
       check(addedToCol.length === qBefore + 1 && Array.isArray(addedToCol[qBefore]?.uris) && addedToCol[qBefore].uris.length === 1, `${at}: Add to collection… from streamed Queue row sends uri (${JSON.stringify(addedToCol[qBefore])})`);
 
       await page.locator('.qmore').nth(2).click();
@@ -987,6 +989,92 @@ const ZONES = [{
       const pickerNames = await page.locator('dialog[open] #pplist .name').allTextContents();
       check(delDone && !pickerNames.includes('Drop While Busy') && pickerNames.includes('Race New'), `delete during New collection list fetch does not revive deleted collection (${pickerNames.join(' | ')})`);
       check(rState.errors.length === 0, `np/delete race: no page errors (${JSON.stringify(rState.errors)})`);
+      await context.close();
+    }
+
+    // Layout > Phone with a mouse: Play sits in the cover's corner at its full 44 px, on your own covers as on smart and followed ones
+    for (const width of [360, 412, 1280]) {
+      const at = `phone layout with a mouse, ${width}px`;
+      const { page, context } = await fx.create(browser, width, {
+        role: 'owner',
+        fixtures: {
+          '/shared/following': { body: [{ link: SHARED_LINK, user: KEY, id: SHARED_ID, name: 'Late Night Dubs', by: 'Rhea', items: 1, covers: [] }] },
+          '/smart': { body: [{ id: 's1', name: '#ambient', reach: 'all', tags: ['ambient'], rules: [], matches: 'all', sort: 'random', limit: 50 }] },
+        },
+        collections: [{ ...fx.summary, id: 'own1', name: 'Own One' }],
+      });
+      await context.addInitScript(() => localStorage.setItem('pm.layout', 'phone'));
+      await fx.go(page, '/playlists');
+      const plays = ['[data-plplay]', '[data-splay]', '[data-fplay]'];
+      for (const sel of plays) await page.locator(`#main .tile ${sel}`).first().waitFor(); // (all three lists are drawn)
+      for (const sel of plays) {
+        const b = page.locator(`#main .tile ${sel}`).first();
+        const m = await b.evaluate((el) => { const p = el.getBoundingClientRect(); const c = el.closest('.art').getBoundingClientRect(); return [c.right - p.right, c.bottom - p.bottom, p.width, p.height].map((v) => Math.round(v)).join(); });
+        check(m === '8,8,44,44', `${at}: Play ${sel} is 8 px from the cover's corner and 44 px (right, bottom, width, height: ${m})`);
+      }
+      await context.close();
+    }
+
+    // New › Empty collection… and From the queue…: the new collection is in Add to collection… at once, the list isn't read for it
+    {
+      const { page, context, state: kState } = await fx.create(browser, 1280, {
+        role: 'owner',
+        zone: 'kitchen',
+        fixtures: { '/zones': { body: ZONES }, '/zones/kitchen/queue': { body: ZONES[0].queue }, '/shared/following': { body: [] } },
+        collections: [{ ...fx.summary, id: 'own1', name: 'Own One' }],
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch { /* not for us */ } });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: ZONES }));
+      });
+      const kept = (id, name) => ({ ...fx.summary, id, name, items: 0 });
+      for (const [id, name] of [['k1', 'Kept empty'], ['k2', 'Kept queue']]) await context.route(`**/v1/playlists/${id}`, (r) => r.fulfill({ json: { summary: kept(id, name), playlist: { name, items: [], created_at: 1, updated_at: 2 }, tracks: [], entries: [], local_tracks: [] } }));
+      await context.route('**/v1/playlists', (r) => (r.request().method() === 'POST' ? r.fulfill({ json: { summary: kept('k1', 'Kept empty') } }) : r.fallback()));
+      await context.route('**/v1/playlists/from-queue', (r) => r.fulfill({ json: { skipped: [], playlist: { summary: kept('k2', 'Kept queue') } } }));
+      for (const [item, name, id] of [['Empty collection', 'Kept empty', 'k1'], ['From the queue', 'Kept queue', 'k2']]) {
+        await fx.go(page, '/playlists');
+        await page.locator('#pllist .tile[data-pl="own1"]').waitFor();
+        await page.locator('#plnew').click();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: item }).click();
+        await page.locator('dialog.dialog input').fill(name);
+        await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
+        await page.waitForFunction((at) => location.pathname === at, `/playlist/${id}`);
+        await page.locator('#np .np-art').click();
+        await page.locator('#nowplaying:not([hidden])').waitFor();
+        await page.locator('#npmore').click();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Add to collection' }).click();
+        await page.locator('dialog[open] #pplist [data-ppi]').first().waitFor();
+        const names = await page.locator('dialog[open] #pplist .name').allTextContents();
+        check(names.includes(name) && names.includes('Own One'), `${item}…: the new collection is in Add to collection… at once (${names.join(' | ')})`);
+      }
+      check(kState.errors.length === 0, `kept collections: no page errors (${JSON.stringify(kState.errors)})`);
+      await context.close();
+    }
+
+    // New › From the queue… while the chosen speaker isn't there: said at once, with the speakers to pick from, no name asked for
+    {
+      const { page, context, state: qState } = await fx.create(browser, 412, {
+        mobile: true,
+        role: 'owner',
+        zone: 'attic',
+        fixtures: { '/zones': { body: ZONES }, '/zones/kitchen/queue': { body: ZONES[0].queue }, '/shared/following': { body: [] } },
+        collections: [{ ...fx.summary, id: 'own1', name: 'Own One' }],
+      });
+      await context.addInitScript(() => localStorage.setItem('pm.zoneName', 'Attic'));
+      const saves = [];
+      await context.route('**/v1/playlists/from-queue', (r) => { saves.push(1); return r.fulfill({ json: { skipped: [], playlist: { summary: { ...fx.summary, id: 'q1', name: 'From queue' } } } }); });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch { /* not for us */ } });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: ZONES }));
+      });
+      await fx.go(page, '/playlists');
+      await page.locator('#zonebtn', { hasText: 'unavailable' }).waitFor({ state: 'attached' });
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From the queue' }).click();
+      const what = await page.waitForFunction(() => (document.querySelector('dialog[open]') ? 'dialog' : document.querySelector('#zonepop:not([hidden]) [data-zone="kitchen"]') ? 'speakers' : null)).then((h) => h.jsonValue());
+      check(what === 'speakers' && saves.length === 0, `From the queue… with the speaker gone opens the speakers, no name dialog (${what})`);
+      check(/isn’t available right now/.test(await page.locator('#toast').innerText()), 'From the queue… with the speaker gone says so');
+      check(qState.errors.length === 0, `From the queue…, speaker gone: no page errors (${JSON.stringify(qState.errors)})`);
       await context.close();
     }
   } finally {

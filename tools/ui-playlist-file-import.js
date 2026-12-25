@@ -116,10 +116,16 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
           await until(() => page.evaluate((q) => { const i = document.querySelector(q); const l = i?.closest('label'); return !!i && (l ? l.getAttribute('aria-busy') == null : i.getAttribute('aria-disabled') == null); }, pl.input));
           // 3b. A network drop says "Can’t reach the node." instead of a raw browser error and stays ready.
-          net.abort = true; net.wait = 100;
+          net.abort = true; hold();
           await page.locator(pl.input).setInputFiles(FILE);
+          const toastNow = () => page.evaluate(() => { const t = document.querySelector('#toast'); return t && t.classList.contains('show') ? `${t.textContent}${t.classList.contains('wait') ? ' (waits)' : ''}` : ''; });
+          await page.evaluate((q) => document.querySelector(q).click(), pl.input);
+          const still = await until(async () => /^Still importing trip\.m3u… \(waits\)$/.test(await toastNow()), 3000);
+          check(still, `${tag}: a press while it imports says so for as long as it does (${await toastNow()})`);
+          answer();
           const netMsg = await until(() => page.evaluate((at) => /Can’t reach the node\. Collections shows whether it is in\./.test((at === '/library/import' ? document.querySelector('#libplout')?.textContent : document.querySelector('#toast')?.textContent) || ''), pl.at), 4000);
           check(netMsg, `${tag}: network drop shows "Can’t reach the node."`);
+          check(await until(async () => !/Still importing/.test(await toastNow()), 2000), `${tag}: "Still importing" goes with the import's end (${await toastNow()})`);
           net.abort = false;
           // 3c. A file moved or deleted since it was chosen can't be read: said as such, and nothing is sent.
           if (pl.at === '/library/import') {

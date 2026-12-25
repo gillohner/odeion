@@ -1172,6 +1172,7 @@ html[data-shell="phone"] #notesmore::before { content: ''; position: absolute; i
 :is(.chips, .sbar) .chip:hover { border-color: var(--line-strong); color: var(--fg); }
 .chips .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
 .chips .chip .count { margin-left: var(--sp-1); color: var(--muted); font-size: var(--fs-xs); }
+.smtaghits .chip { align-items: baseline; align-content: center; }
 .list.compact { margin-top: var(--sp-2); }
 .list.compact .list-row { padding: var(--sp-1h) var(--sp-2h); min-height: 0; }
 /* Phones: a song page's "Play this version" (Versions) and an album's Play (On the album) are a
@@ -2309,7 +2310,7 @@ html[data-shell="phone"] .track .row-actions .icon-btn { width: 40px; height: 40
 html[data-shell="phone"] .q-actions .icon-btn { width: 40px; height: 40px; }
 html[data-shell="phone"] .srow .q-actions { gap: var(--sp-2); }
 html[data-shell="phone"] .chips.win .chip { min-width: 40px; justify-content: center; }
-html[data-shell="phone"] :is(.srow > .icon-btn, [data-plplay]) { width: 40px; height: 40px; }
+html[data-shell="phone"] .srow > .icon-btn { width: 40px; height: 40px; }
 html[data-shell="phone"] .btn.sm { min-height: 40px; }
 html[data-shell="phone"] #upbox .btn.sm { min-height: 44px; }
 html[data-shell="phone"] :is(.comment, .comment-form) .btn.sm { min-height: 44px; min-width: 44px; }
@@ -2711,7 +2712,7 @@ html[data-shell="phone"] .smmore > summary { padding-block: var(--sp-3h); }
 .smtaghits { min-width: 0; max-width: 100%; }
 .smtaghits .chips { margin-bottom: var(--sp-1); max-width: 100%; }
 .smtaghits .chip { max-width: 100%; flex-wrap: wrap; text-align: left; overflow-wrap: anywhere; }
-.smtaghits .chip .count { margin-left: 0; }
+.smtaghits .chip .count { margin: 0; }
 html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
 #smtagq { flex: 1 1 160px; min-width: 0; max-width: 100%; }
 #smseedq { flex: 1 1 220px; min-width: 0; max-width: 100%; }
@@ -2742,14 +2743,17 @@ html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
 .yourtag-open { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-0h); background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: var(--sp-1) 0; min-width: 0; }
 .yourtag-open .name { font-weight: var(--fw-medium); max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .yourtag-open .sub { max-width: 100%; overflow-wrap: anywhere; }
-.yourtag-acts { display: flex; gap: var(--sp-1); flex: none; }
+.yourtag-acts { display: flex; gap: var(--sp-1); flex: none; position: relative; z-index: var(--z-above); }
 .danger-text { color: var(--danger, #e05252); }
 html[data-shell="phone"] :is(.chip.tag-sugg, .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn, .np-pubky .btn.sm) { min-height: 44px; }
 html[data-shell="phone"] .np-tagform .btn { min-width: 44px; justify-content: center; }
 html[data-shell="phone"] .yourtag-sel { min-width: 44px; }
 html[data-shell="phone"] #ytagain { min-height: 44px; }
+html[data-shell="phone"] .yourtag-open { position: relative; min-height: 44px; justify-content: center; }
 @media (max-width: 720px) {
-  .yourtag-row { flex-wrap: wrap; }
+  .yourtag-row { flex-wrap: wrap; row-gap: var(--sp-1); }
+  .yourtag-open, html[data-shell="phone"] .yourtag-open { padding-block: 0; min-height: 0; }
+  html[data-shell="phone"] .yourtag-open::before { content: ""; position: absolute; inset: calc(-1 * var(--sp-1h)) 0 calc(-1 * var(--sp-0h)); min-height: 44px; }
   .yourtag-acts { width: 100%; justify-content: flex-end; }
 }
 /* The castable now-playing dashboard (/now-playing): the whole screen */
@@ -3067,7 +3071,6 @@ html[data-shell="phone"] :is(#hson, #hsoff, [data-hsconnect]) { min-height: 44px
 /* The Playlists page's own controls (a listener has the page too): 44 px on phones, like the page's
    other buttons, and 40 px on any other touch screen */
 html[data-shell="phone"] :is(#plcreate, #plname, #plshared) { min-height: 44px; }
-html[data-shell="phone"] [data-plplay] { min-height: 40px; min-width: 40px; }
 #plshared { flex: 1; min-width: 240px; }
 #rq { width: 360px; }
 /* On a phone each box shares its row with its button (name + Create, link + Open, station search),
@@ -3079,7 +3082,7 @@ html[data-shell="phone"] [data-st-row] { gap: var(--sp-2h); padding-inline: var(
 html[data-shell="phone"] [data-st-row] :is(.name, .sub) { overflow-wrap: anywhere; }
 html[data-shell="phone"] [data-st-row] .name { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 html[data-shell="phone"] [data-st-row] .sub { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
-@media (pointer: coarse) { :is(#plcreate, #plname) { min-height: 40px; } [data-plplay] { min-height: 40px; min-width: 40px; } }
+@media (pointer: coarse) { :is(#plcreate, #plname) { min-height: 40px; } }
 /* Offline (the app's local server): only what this device keeps (STEWARD-DOWNLOADS.md) */
 .nav-item.nav-offline { display: none; }
 body.offline .nav-item.nav-offline { display: flex; }
@@ -3104,12 +3107,13 @@ body.offline .bottomnav { grid-template-columns: 1fr; }
 /* Phone mode (the app's own backend, no node): only what the phone lists (app.js PHONE_CAPS; a
    body.no-<capability> class for each one it doesn't), never a greyed-out teaser */
 body.phone .nav-label, body.phone .nav-item[data-view="zones"],
-body.phone :is([data-bnav="zones"], #zonebtn, #jobchip, #upstreams, #npzone, #izone),
+body.phone :is([data-bnav="zones"], #zonebtn, #jobchip, #upstreams, #npzone, #izone, #plzone),
 body.no-home :is(.nav-item[data-view="home"], [data-bnav="home"]),
 body.no-search :is(.topbar .search, .nav-item[data-view="search"], [data-bnav="search"]),
 body.no-library.no-songs :is(.nav-item[data-view="library"], [data-bnav="library"]),
 body.no-bookmarks :is(#ifav, #npheart, [data-sfav], .track [data-act="fav"]),
 body.no-collections :is(.nav-item[data-view="playlists"], [data-bnav="playlists"], .selbar [data-sel="playlist"]), body.no-tags .selbar [data-sel="tag"] { display: none; }
+body.phone #main > .hero .actions > #plshare { margin-left: auto; }
 /* The source line on item pages (STEWARD-UX-PLAYER-SOURCES §1): small, one line, no pills */
 .srcline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-0h) var(--sp-2h); margin-top: var(--sp-2); font-size: var(--fs-sm); color: var(--muted); min-width: 0; }
 .srcline .src, .srcline .srcrest { display: inline-flex; align-items: center; gap: var(--sp-1); min-width: 0; }
@@ -3461,8 +3465,8 @@ html[data-shell="phone"] input[type=range] { height: 44px; margin-top: -13px; ma
    section-head sm buttons, row actions, and zone card transport/mute/Play to the same >= 44 px hit area
    without enlarging what is drawn (avoiding areas owned by open PRs). */
 @media not all and (pointer: coarse) {
-  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm, .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > :is(.icon-btn, .btn.sm), .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, [data-plplay], .zone-card .zc-controls .icon-btn, .zone-card .zc-now > [data-zsel], .tagdlg-head .icon-btn) { position: relative; isolation: isolate; }
-  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm:not(.selstart), .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > .btn.sm, .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, [data-plplay], .zone-card .zc-now > [data-zsel])::before { content: ''; position: absolute; inset: -4px -2px; z-index: var(--z-below); }
+  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm, .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > :is(.icon-btn, .btn.sm), .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, .zone-card .zc-controls .icon-btn, .zone-card .zc-now > [data-zsel], .tagdlg-head .icon-btn) { position: relative; isolation: isolate; }
+  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm:not(.selstart), .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > .btn.sm, .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, .zone-card .zc-now > [data-zsel])::before { content: ''; position: absolute; inset: -4px -2px; z-index: var(--z-below); }
   html[data-shell="phone"] :is(.list-row:not([data-st-row]) > .icon-btn, .tagdlg-head .icon-btn)::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
   /* (Now playing's buttons stay above the taller volume slider under them, as on touch: in a low window
      it reached over Play's bottom edge) */
@@ -4007,7 +4011,6 @@ html[data-shell="phone"] .list-row[data-smart] {
 html[data-shell="phone"] .list-row:is([data-pl], [data-smart]) > .art { grid-area: art; }
 html[data-shell="phone"] .list-row:is([data-pl], [data-smart]) > .grow { grid-area: text; }
 html[data-shell="phone"] .list-row:is([data-pl], [data-smart]) > .pill { grid-area: pill; justify-self: start; }
-html[data-shell="phone"] .list-row[data-pl] > [data-plplay] { grid-area: play; }
 html[data-shell="phone"] .list-row:is([data-pl], [data-smart], [data-pshared], [data-shpl]) .name { white-space: normal; }
 html[data-shell="phone"] .list-row:is([data-pl], [data-smart], [data-pshared], [data-shpl]) :is(.name, .sub) { overflow-wrap: anywhere; }
 /* At 100% zoom 18ch < 160px so Create/Open keep their row at 320-412 px; with larger Android text

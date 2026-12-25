@@ -240,7 +240,7 @@
     } catch (er) {
       const o = out(); if (o && !o.classList.contains('sr-only')) o.innerHTML = `<span class="warn-text">${esc(er.message)}</span>`; else { if (o) o.textContent = ''; toast(er.message, 'error'); }
     } finally {
-      clearTimeout(cut); plImport = null; plImportLook(); input.value = '';
+      clearTimeout(cut); toastDone(`Still importing ${f.name}…`); plImport = null; plImportLook(); input.value = '';
       // (the keyboard goes back to the button, the one drawn now if the page was drawn again)
       if (focused && location.pathname === from && (document.activeElement === input || document.activeElement === document.body)) { const now = document.getElementById(input.id); if (now) now.focus(); }
     }
@@ -248,7 +248,7 @@
   // The two file inputs: no picker while a file goes up (a click or Enter on the button is dropped)
   const bindPlaylistFile = (input, outId) => {
     if (!input) return;
-    input.addEventListener('click', (e) => { if (plImport) { e.preventDefault(); toast(`Still importing ${plImport.name}…`); } });
+    input.addEventListener('click', (e) => { if (plImport) { e.preventDefault(); toast(`Still importing ${plImport.name}…`, 'wait'); } });
     input.onchange = () => importPlaylistFile(input, outId);
     plImportLook();
   };

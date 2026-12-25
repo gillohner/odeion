@@ -674,6 +674,7 @@
   const pubkyHeard = () => { if (state.pubkyUser === undefined) return; const w = pubkyWaiting; pubkyWaiting = []; w.forEach((x) => x.res()); };
   const forgetPubkyUser = () => { state.pubkyUser = undefined; pubkyAsking = null; pubkyForgot++; };
   const pubkyUser = async () => {
+    if (phoneMode()) return (state.pubkyUser = (state.me && state.me.pubky) || null);
     if (isListener() || !offers('pubky')) return null;
     if (state.pubkyUser === undefined) {
       if (!pubkyAsking) {

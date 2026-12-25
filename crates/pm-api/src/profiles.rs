@@ -970,52 +970,19 @@ async fn set_follow(s: &NodeState, id: &str, on: bool) -> ApiResult<Followed> {
     if sync.z32() == id {
         return Err(ApiError::bad_request("that's you"));
     }
-    use pubky_social_specs::traits::HasIdPath;
-    let v1_path = pubky_social_specs::PubkySocialFollow::create_path(id);
-    let legacy_path = format!("/pub/pubky.app/follows/{id}");
     let hs = sync.homeserver();
-    let r = if on {
-        match hs
-            .write_object(
-                sync.session(),
-                &v1_path,
-                &pubky_social_specs::PubkySocialFollow::new(),
-            )
-            .await
-        {
-            // The v1 follow is the follow; the older copy only helps today's Nexus
-            Ok(()) => {
-                if let Err(e) = hs
-                    .write_object(
-                        sync.session(),
-                        &legacy_path,
-                        &pubky_app_specs::PubkyAppFollow::new(),
-                    )
-                    .await
-                {
-                    tracing::warn!(%legacy_path, error = %e, "followed on v1 only");
-                }
-                Ok(())
-            }
-            e => e,
-        }
-    } else {
-        // Either may be missing (followed before v1, or from another app)
-        let gone = |r: Result<(), pm_pubky::homeserver::HomeserverError>| match r {
-            Err(e) if e.to_string().contains("404") => Ok(()),
-            r => r,
-        };
-        match gone(hs.delete(sync.session(), &v1_path).await) {
-            Ok(()) => gone(hs.delete(sync.session(), &legacy_path).await),
-            e => e,
-        }
-    };
-    r.map_err(|e| {
+    let both_ok = hs.write_follow(sync.session(), id, on).await.map_err(|e| {
         ApiError::new(
             StatusCode::BAD_GATEWAY,
             format!("Your homeserver didn't take it: {e}"),
         )
     })?;
+    if !on && !both_ok {
+        return Err(ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "Your homeserver didn't take the public unfollow; sign in again with updated permissions",
+        ));
+    }
     let owner_key = crate::sync::raw_key(sync.z32());
     {
         let lib = s.library.lock().expect("library poisoned");
