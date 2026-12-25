@@ -3390,6 +3390,9 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      source-note buttons so stacked Retry/Add it rows never steal taps from each other. */
   html[data-shell="phone"] .facets .chip::before { inset: -4px -2px; }
   html[data-shell="phone"] .snote :is(.again, .lineact)::before { content: none; }
+  /* Your tags' Rename and Remove already reach 44 px on phones; drop .btn.sm's extra -8px/-4px
+     touch reach so adjacent buttons and rows never overlap. */
+  html[data-shell="phone"] .yourtag-acts .btn.sm::before { content: none; }
   /* A zone card's Previous, Play and Next sit 6 px apart: 6 px round gave each gap to the later
      button (a tap just right of Previous played or paused, just right of Play skipped). The gaps
      are shared half and half instead; the outer edges keep their 6 px (45/46/45 px wide) */
@@ -3454,6 +3457,8 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
    coarse-touch phones and Layout › Phone: the line and its knob stay in the middle, and the extra
    13 px above and below are taken back from its margins, so nothing around it moves. */
 html[data-shell="phone"] input[type=range] { height: 44px; margin-top: -13px; margin-bottom: -13px; vertical-align: -13px; }
+/* Keep an 8 px gap between Your tags' Rename and Remove on phones (both touch and Layout > Phone). */
+html[data-shell="phone"] .list-row > .row-actions.yourtag-acts { gap: var(--sp-2); }
 /* Layout › Phone on fine-pointer screens (tablets/desktops): give chips, source chips, link-row Open,
    section-head sm buttons, row actions, and zone card transport/mute/Play to the same >= 44 px hit area
    without enlarging what is drawn (avoiding areas owned by open PRs). */
