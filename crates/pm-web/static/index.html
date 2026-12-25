@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <script>try { var t = localStorage.getItem('pm.theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) { /* no storage */ }
-(function () { var l = 'auto'; try { l = localStorage.getItem('pm.layout') || 'auto'; } catch (e) { /* no storage */ } l = { compact: 'phone', comfortable: 'auto' }[l] || l; document.documentElement.dataset.shell = l === 'phone' || window.innerWidth < (l === 'desktop' ? 480 : 600) ? 'phone' : 'desktop'; try { if (localStorage.getItem('pm.dense') === '1') document.documentElement.dataset.dense = '1'; } catch (e) { /* no storage */ } })();</script>
+(function () { var l = 'auto'; try { l = localStorage.getItem('pm.layout') || 'auto'; } catch (e) { /* no storage */ } l = { compact: 'phone', comfortable: 'auto' }[l] || l; var w = window.innerWidth, h = window.innerHeight || w, c = !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches), sm = typeof screen === 'undefined' || !screen || !screen.width || !screen.height || Math.min(screen.width, screen.height) < 600; document.documentElement.dataset.shell = l === 'phone' || w < (l === 'desktop' ? 480 : 600) || (l !== 'desktop' && c && sm && w > h && w >= 660 && w < 1000 && h <= 440) ? 'phone' : 'desktop'; try { if (localStorage.getItem('pm.dense') === '1') document.documentElement.dataset.dense = '1'; } catch (e) { /* no storage */ } })();</script>
 <title>Odeion</title>
 <meta name="theme-color" content="#0f1014" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#f5f5f8" media="(prefers-color-scheme: light)">
@@ -75,7 +75,7 @@
       <div class="transport">
         <button class="icon-btn mode-btn" id="shufflebtn" data-repeat aria-label="Shuffle: off" aria-pressed="false" title="Shuffle: off"><svg class="ic"><use href="#i-shuffle"/></svg></button>
         <button class="icon-btn" id="prev" aria-label="Previous" title="Previous (←)"><svg class="ic"><use href="#i-prev"/></svg></button>
-        <button class="icon-btn play" id="toggle" aria-label="Play" title="Play or pause (Space)"><svg class="ic"><use href="#i-play"/></svg></button>
+        <button class="icon-btn play" id="toggle" data-repeat aria-label="Play" title="Play or pause (Space)"><svg class="ic"><use href="#i-play"/></svg></button>
         <button class="icon-btn" id="next" aria-label="Next" title="Next (→)"><svg class="ic"><use href="#i-next"/></svg></button>
         <button class="icon-btn mode-btn" id="repeatbtn" data-repeat aria-label="Repeat: off" aria-pressed="false" title="Repeat: off"><svg class="ic"><use href="#i-repeat"/></svg></button>
       </div>
@@ -97,7 +97,7 @@
       <button class="zone-btn" id="zonebtn" aria-haspopup="dialog" aria-controls="zonepop" aria-expanded="false"><svg class="ic"><use href="#i-zone"/></svg><span id="zonename">Zone</span><svg class="ic chev"><use href="#i-chevron"/></svg></button>
     </div>
   </footer>
-  <script>try { var k = JSON.parse(localStorage.getItem('pm.bar') || 'null'); if (k) { var pl = document.querySelector('.player'); if (pl) pl.dataset.stale = '1'; if (k.zone) document.getElementById('zonename').textContent = k.zone; if (k.title) { var t = document.querySelector('#np .np-title'); t.textContent = k.title; t.classList.remove('muted'); document.querySelector('#np .np-sub').textContent = (k.sub ? k.sub + ' · ' : '') + 'Last known · checking…'; } if (k.transport === 'playing') { var tg = document.getElementById('toggle'); if (tg) { tg.setAttribute('aria-label', 'Pause'); var u = tg.querySelector('use'); if (u) u.setAttribute('href', '#i-pause'); } } } } catch (e) { /* nothing kept */ }</script>
+  <script>try { var k = JSON.parse(localStorage.getItem('pm.bar') || 'null'); if (k) { var pl = document.querySelector('.player'); if (pl) pl.dataset.stale = '1'; if (k.zone) document.getElementById('zonename').textContent = k.zone; if (k.title) { var t = document.querySelector('#np .np-title'); t.textContent = k.title; t.classList.remove('muted'); document.querySelector('#np .np-sub').textContent = (k.sub ? k.sub + ' · ' : '') + 'Last known · checking…'; } var bz = ''; try { bz = localStorage.getItem('pm.zone') || ''; } catch (e) {} if (k.transport === 'playing' && bz !== 'browser' && k.zone !== 'This browser' && k.zone !== 'This phone' && k.zone !== 'This computer') { var tg = document.getElementById('toggle'); if (tg) { tg.setAttribute('aria-label', 'Pause'); var u = tg.querySelector('use'); if (u) u.setAttribute('href', '#i-pause'); } } } } catch (e) { /* nothing kept */ }</script>
   <nav class="bottomnav" id="bottomnav" aria-label="Main">
     <button class="bnav" data-bnav="home"><svg class="ic"><use href="#i-home"/></svg><span>Home</span></button>
     <button class="bnav" data-bnav="search"><svg class="ic"><use href="#i-compass"/></svg><span>Discover</span></button>
