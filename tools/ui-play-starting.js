@@ -728,6 +728,37 @@ async function runNodeZoneStaleAndSwitch(browser) {
       check(!state.errors.length, `1280 Two slow collection Plays: no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   }
+  // Slow collection Play overtaken by silent Bookmarks Play clears "Finding where these songs play…" when it settles
+  {
+    let goPf1;
+    const held1 = new Promise((r) => { goPf1 = r; });
+    const { context, page, state } = await fx.create(browser, 1280, {
+      tracks: [s1, s2],
+      favs: [fx.SONG2],
+      collections: [fx.summary],
+      fixtures: {
+        ...FIXTURES,
+        '/favourites': { body: { uris: [fx.SONG2], tracks: [s2], albums: [], artists: [], other: [] } },
+        '/playlists/c1': fx.twoSongs['/playlists/c1'],
+        '/playlists/c1/play-from': fx.twoSongs['/playlists/c1/play-from'],
+      },
+    });
+    await page.route('**/v1/playlists/c1/play-from', async (r) => { await Promise.race([held1, new Promise((res) => setTimeout(res, 10000))]); return r.fallback(); });
+    try {
+      await fx.go(page, '/playlists');
+      await page.locator('[data-plplay="c1"]').waitFor({ timeout: 15000 });
+      await page.click('[data-plplay="c1"]');
+      await page.waitForFunction(() => /Finding where these songs play/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#toast').classList.contains('show'), null, { timeout: 10000 });
+      await page.click('.sidebar .nav-item[data-view="library"]');
+      await page.locator('#main .libnav [data-libnav="favourites"]').click();
+      await page.locator('#favplay').click();
+      await page.waitForFunction(() => /\/library\/tracks\/2\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 10000 });
+      await fx.landed(page, /\/playlists\/c1\/play-from$/, goPf1);
+      const staleToast = await page.evaluate(() => document.querySelector('#toast').classList.contains('show') && /Finding where these songs play/.test(document.querySelector('#toast')?.textContent || ''));
+      check(!staleToast, '1280 Overtaken slow collection Play: silent Bookmarks Play takeover clears "Finding where these songs play…" when collection settles');
+      check(!state.errors.length, `1280 Overtaken slow collection Play: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
   // A big collection: the node looks its songs up in one read, which can take longer than the 20 s a start has
   {
     let goPf; const heldPf = new Promise((r) => { goPf = r; });

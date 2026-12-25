@@ -342,7 +342,17 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
       // Narrowing non-empty results down to 0 via facets shows "Nothing matches these filters" + Clear filters
       if (w === 360 || w === 1280) {
         const pubCol = { kind: 'playlist', id: 'pl-pub-1', title: 'Alice Rock Picks', subtitle: 'Alice · 4 items', keys: ['pubky:pl1'] };
-        const run = await open('journey', 'library,pubky', [line('library', [songs[0]]), line('pubky', [pubCol])], w === 360 ? { '/search/tags': { body: { mine: [], others: ['ambient'] } } } : undefined);
+        let releaseTags = null;
+        const run = await fx.create(browser, w, { mobile: phone, tracks });
+        await streamed(run.context, 'library,pubky', [line('library', [songs[0]]), line('pubky', [pubCol])]);
+        await run.page.route('**/v1/search/tags?*', async (r) => {
+          await Promise.race([
+            new Promise((res) => { releaseTags = res; }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('search/tags read timed out')), 15000)),
+          ]);
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ mine: [], others: ['ambient'] }) });
+        });
+        await fx.go(run.page, '/search?q=journey');
         await settle(run.page, '#sresults [data-skind="song"] .srow');
         const fb = run.page.locator('#sbar > [data-sfilters]');
         if (await fb.count() && (await fb.getAttribute('aria-expanded')) !== 'true') await fb.click();
@@ -351,17 +361,25 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         await run.page.waitForSelector('#sclearfacets', { timeout: 6000 });
         const emptyInfo = await run.page.evaluate(() => {
           const emp = document.querySelector('#sresults .empty');
-          const stags = document.querySelector('#stags');
           return {
             title: emp?.querySelector('h3')?.textContent?.trim() || '',
             clear: document.querySelector('#sclearfacets')?.textContent?.trim() || '',
-            tags: document.querySelectorAll('#stags [data-stag]').length,
-            gap: emp && stags ? Math.round(stags.getBoundingClientRect().top - emp.getBoundingClientRect().bottom) : null,
             over: document.documentElement.scrollWidth - innerWidth,
           };
         });
-        check(emptyInfo.title === 'Nothing matches these filters' && emptyInfo.clear === 'Clear filters' && (!phone || (emptyInfo.tags === 1 && emptyInfo.gap >= 28)) && emptyInfo.over <= 0, `${at} empty facet intersection: shows "Nothing matches these filters" with Clear filters (${JSON.stringify(emptyInfo)})`);
+        check(emptyInfo.title === 'Nothing matches these filters' && emptyInfo.clear === 'Clear filters' && emptyInfo.over <= 0, `${at} empty facet intersection: shows "Nothing matches these filters" with Clear filters (${JSON.stringify(emptyInfo)})`);
         await run.page.locator('#sclearfacets').focus();
+        await fx.landed(run.page, /\/v1\/search\/tags$/, () => releaseTags());
+        const keptClearFocus = await run.page.evaluate(() => ({
+          id: document.activeElement?.id || '',
+          tags: document.querySelectorAll('#stags [data-stag]').length,
+          gap: (() => {
+            const emp = document.querySelector('#sresults .empty');
+            const stags = document.querySelector('#stags');
+            return emp && stags ? Math.round(stags.getBoundingClientRect().top - emp.getBoundingClientRect().bottom) : null;
+          })(),
+        }));
+        check(keptClearFocus.id === 'sclearfacets' && keptClearFocus.tags === 1 && (!phone || keptClearFocus.gap >= 28), `${at} Clear filters keeps focus across late /search/tags redraw (${JSON.stringify(keptClearFocus)})`);
         await run.page.keyboard.press('Enter');
         await run.page.waitForSelector('#sresults [data-skind="playlist"]', { timeout: 6000 });
         const afterClear = await run.page.evaluate(() => ({
@@ -370,14 +388,30 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
           focused: !!document.activeElement?.matches('#sresults [data-facet]'),
         }));
         check(afterClear.songs === 1 && afterClear.playlists === 1 && afterClear.focused, `${at} Clear filters restores all results and moves focus cleanly (${JSON.stringify(afterClear)})`);
+        // Late source bringing a match while Clear filters is focused (including with Filters collapsed on phone)
+        await run.page.locator('#sresults [data-facet="kind:song"]').click();
+        await run.page.locator('#sresults [data-facet="service:pubky"]').click();
+        await run.page.waitForSelector('#sclearfacets', { timeout: 6000 });
+        if (phone) await fb.click();
+        await run.page.locator('#sclearfacets').focus();
+        await run.page.evaluate((l) => { window.pmPush(l); window.pmEnd(); }, line('pubky', [pubCol, { ...songs[1], id: 'pub-s-2', keys: ['pubky:s2'] }]));
+        await run.page.waitForFunction(() => !document.querySelector('#sclearfacets'), null, { timeout: 6000 });
+        const lateMatchFocus = await run.page.evaluate(() => ({
+          tag: document.activeElement?.tagName || '',
+          isFacet: !!document.activeElement?.matches('#sresults [data-facet]'),
+          isFilters: !!document.activeElement?.matches('#sbar > [data-sfilters]'),
+          notBody: document.activeElement !== document.body,
+        }));
+        check(lateMatchFocus.notBody && (phone ? lateMatchFocus.isFilters : lateMatchFocus.isFacet), `${at} Clear filters moves focus cleanly when a late source resolves the empty intersection (${JSON.stringify(lateMatchFocus)})`);
         if (phone) {
-          await run.page.locator('#sresults [data-facet="kind:song"]').click();
-          await run.page.locator('#sresults [data-facet="service:pubky"]').click();
+          await fb.click();
+          await run.page.locator('#sresults [data-facet="kind:playlist"]').click();
+          await run.page.locator('#sresults [data-facet="service:library"]').click();
           await run.page.waitForSelector('#sclearfacets', { timeout: 6000 });
           await fb.click();
           await run.page.locator('#sclearfacets').focus();
           await run.page.keyboard.press('Enter');
-          await run.page.waitForSelector('#sresults [data-skind="playlist"]', { timeout: 6000 });
+          await run.page.waitForSelector('#sresults [data-skind="song"] .srow', { timeout: 6000 });
           const fbFocused = await run.page.evaluate(() => !!document.activeElement?.matches('#sbar > [data-sfilters]'));
           check(fbFocused, `${at} Clear filters with collapsed Filters focuses Filters button`);
         }

@@ -650,7 +650,7 @@
       if (state.bumpZonesSeq) state.bumpZonesSeq();
       renderBar();
     }
-    if (action.action === 'play') startedNow();
+    if (action.action === 'play' || ((action.action === 'next' || action.action === 'previous') && zt.transport !== 'playing')) startedNow();
     if (action.action === 'play' && !optimisticPlay && zt.queue && zt.queue.length) startWait('play', zid, zt.now_playing ? zt.now_playing.item.title || '' : '');
     const ev0 = evOf(zid);
     const seq0 = (transportAsk.get(zid) || 0) + 1;
@@ -731,6 +731,7 @@
     for (const p of from) { const name = p ? `${SERVICE_NAMES[p.service] || srcName(p.service)}${p.mode === 'connect' ? ' Connect' : ''}` : ''; n.set(name, (n.get(name) || 0) + 1); }
     return [...n].map(([name, k]) => `${countOf(k, 'songs')} ${k === 1 ? 'plays' : 'play'} ${name ? `only through ${name}` : 'nowhere you are connected'}`).join('; ');
   };
+  let findingAsk = null;
   const playPlaylist = async (id) => {
     const title = (state.playlists.find((x) => x.id === id) || {}).name || (state.view === 'playlist' && state.viewArg === id ? state.itemTitle : '') || '';
     if (isBrowser()) {
@@ -753,14 +754,14 @@
       const finding = 'Finding where these songs play…';
       await readAndPlay(title, async (signal, ask) => {
         let showed = false;
-        const slow = setTimeout(() => { if (lastAsked(BROWSER, ask)) { showed = true; toast(finding); } }, 800);
+        const slow = setTimeout(() => { if (lastAsked(BROWSER, ask)) { showed = true; findingAsk = ask; toast(finding); } }, 800);
         const opts = signal ? { signal } : undefined;
         try {
           return await Promise.all([
             api('GET', `/playlists/${encodeURIComponent(id)}`, undefined, opts),
             api('GET', `/playlists/${encodeURIComponent(id)}/play-from`, undefined, opts),
           ]);
-        } finally { clearTimeout(slow); if (showed && lastAsked(BROWSER, ask)) toastDone(finding); }
+        } finally { clearTimeout(slow); if (showed && (lastAsked(BROWSER, ask) || findingAsk === ask)) { if (findingAsk === ask) findingAsk = null; toastDone(finding); } }
       }, async ([d, pf], ask, turn) => {
         rememberTracks(d.tracks); rememberTracks(d.local_tracks);
         const elsewhere = [];

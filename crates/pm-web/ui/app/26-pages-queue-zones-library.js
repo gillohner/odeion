@@ -370,7 +370,7 @@
             if (zid === BROWSER) { const keep = state.zone; state.zone = BROWSER; try { await transport({ action }); } finally { state.zone = keep; } return; }
             if (['toggle', 'next', 'previous'].includes(action) && zoneEmpty(state.zones[zid])) { emptyQueue(zid); return; }
             if (action === 'toggle') action = (state.zones[zid] || {}).transport === 'playing' ? 'pause' : 'play';
-            if (action === 'play') startedNow();
+            if (action === 'play' || ((action === 'next' || action === 'previous') && (state.zones[zid] || {}).transport !== 'playing')) startedNow();
             try { const zs2 = await api('POST', `/zones/${encodeURIComponent(zid)}/transport`, { action }, { repeat: action === 'next' || action === 'previous' }); state.zones[zs2.id] = zs2; render(); } catch (e) { toast(e.message, 'error'); }
           };
           $$('[data-zcard]', main).forEach((card) => {
