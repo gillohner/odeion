@@ -260,7 +260,7 @@ html[data-shell="phone"] body.np-open .connbar.embed-left:not(.low) { left: 16px
 }
 .search:focus-within { border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-soft); outline: 2px solid transparent; }
 .search .ic { color: var(--muted); width: 18px; height: 18px; }
-.search input { flex: 1; min-width: 0; background: none; border: 0; color: var(--fg); font: inherit; outline: none; }
+.search input { flex: 1; min-width: 0; background: none; border: 0; color: var(--fg); font: inherit; outline: none; text-overflow: ellipsis; }
 .search input::placeholder { color: var(--muted); }
 .search input::-webkit-search-cancel-button { appearance: none; }
 .search kbd { font: var(--fs-xs) ui-monospace, monospace; color: var(--muted); border: 1px solid var(--line-strong); border-radius: var(--r-sm); padding: 1px var(--sp-1h); }
@@ -1518,10 +1518,17 @@ html[data-shell="phone"] .popover:not([hidden]):not(.menu), .popover.menu.sheet:
 /* A phone: the Top result's Play goes under its words, as on an item page's top, so the title has the
    card's width beside the cover (beside Play it had 100-120 px at 360 px: a three-word song took
    three lines) */
+html[data-shell="phone"] #stop { container: toprow / inline-size; }
 html[data-shell="phone"] .toprow { display: grid; grid-template-columns: 88px minmax(0, 1fr); column-gap: var(--sp-4); row-gap: var(--sp-2); align-content: center; }
 html[data-shell="phone"] .toprow > .art { grid-row: 1 / span 2; align-self: center; }
 html[data-shell="phone"] .toprow > .grow { grid-column: 2; align-self: end; }
 html[data-shell="phone"] .toprow > [data-splaytop] { grid-column: 2; justify-self: start; align-self: start; }
+@container toprow (width < calc(134px + 13.5ch)) {
+  html[data-shell="phone"] .toprow { grid-template-columns: minmax(0, 1fr); }
+  html[data-shell="phone"] .toprow > .art { grid-row: 1; justify-self: start; }
+  html[data-shell="phone"] .toprow > .grow { grid-column: 1; grid-row: 2; align-self: start; }
+  html[data-shell="phone"] .toprow > [data-splaytop] { grid-column: 1; grid-row: 3; }
+}
 .list-row .src-badges { margin-right: var(--sp-1h); }
 /* Search facets: one row of small chips under the scope chips; the row or tile the keyboard is on */
 .facets { margin: var(--sp-0h) 0 var(--sp-3h); gap: var(--sp-1h) var(--sp-3h); align-items: center; }
@@ -1542,7 +1549,11 @@ html[data-shell="phone"] .btn.sm[data-sallsongs] { min-height: 44px; }
 html[data-shell="phone"] .snotes { gap: var(--sp-2); }
 .sfilters { margin: 0 0 var(--sp-3); }
 .snote { font-size: var(--fs-xs); color: var(--muted); display: inline-flex; align-items: center; gap: var(--sp-1h); }
-.snote .src-badge.ico { width: 18px; height: 18px; }
+.snote-main { display: inline-flex; align-items: center; gap: var(--sp-1h); min-width: 0; }
+.snote-text { min-width: 0; overflow-wrap: anywhere; }
+.snote .src-badge.ico { width: 18px; height: 18px; flex: none; }
+html[data-shell="phone"] .snote { flex-wrap: wrap; row-gap: var(--sp-1h); max-width: 100%; }
+html[data-shell="phone"] .snote-main { flex: 1 1 auto; }
 .chips.win { display: inline-flex; gap: var(--sp-1); margin-left: var(--sp-2h); }
 .chips.win .chip { padding: var(--sp-0h) var(--sp-2h); font-size: var(--fs-xs); }
 .chips.win .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
