@@ -178,6 +178,276 @@ async function checkDesktop(browser) {
   }
 }
 
+async function checkPhoneSyncAndItems(browser, { width, android = false }) {
+  const at = `${width}${android ? '-android' : ''}-phone-sync`;
+  const TIDAL_URI = 'https://tidal.com/track/12345';
+  let syncError = null;
+  let synced = false;
+  let pub = true;
+  let pfGate = null;
+  let pfReturnEmpty = false;
+  let pfReturnBlank = false;
+  let syncGate = null;
+  let syncHits = 0;
+  let infoFail = false;
+  let cSyncGets = 0;
+
+  const { page, context, state } = await fx.create(browser, width, {
+    mobile: true,
+    touch: true,
+    tracks: [fx.track],
+    fixtures: {
+      '/pubky': { body: { user: { pubky: PK1.slice(3), name: 'Ana Collector' } } },
+    },
+  });
+  if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+  await page.route('**/v1/info', (r) => (infoFail
+    ? r.fulfill({ status: 503, json: { error: 'busy' } })
+    : r.fulfill({
+      json: {
+        mode: 'phone',
+        capabilities: ['search', 'items', 'sources', 'songs', 'bookmarks', 'collections', 'tags', 'home'],
+        sync_error: syncError,
+      },
+    })));
+  await page.route('**/v1/playlists/c_tidal', (r) => r.fulfill({
+    json: {
+      summary: { id: 'c_tidal', name: 'Phone Tidal Mix', items: 1, covers: [], visibility: 'private', synced: true, layout: 'list' },
+      playlist: { id: 'c_tidal', name: 'Phone Tidal Mix', items: [{ uri: TIDAL_URI }], updated_at: 10 },
+      tracks: [{ title: 'Cached Tidal Track', artist: 'Tidal Artist', image: 'https://example.com/cover.jpg', duration_ms: 190000 }],
+      entries: [{ index: 0, uri: TIDAL_URI, kind: 'track' }],
+      local_tracks: [],
+    },
+  }));
+  await page.route('**/v1/playlists/c_tidal/play-from', async (r) => {
+    if (pfGate) await pfGate;
+    return r.fulfill({
+      json: pfReturnEmpty
+        ? { order: { order: ['tidal'], services: [] }, own_order: false, items: [] }
+        : { order: { order: ['tidal'], services: [] }, own_order: false, items: [{ index: 0, uri: TIDAL_URI, ...(pfReturnBlank ? {} : { title: 'Cached Tidal Track', artist: 'Tidal Artist' }), plays_from: null, reason: 'Not on your connected services' }] },
+    });
+  });
+  await page.route('**/v1/item/song/tidal-12345*', (r) => r.fulfill({
+    json: { kind: 'song', id: 'tidal-12345', source: 'TIDAL', source_id: 'tidal', title: 'Cached Tidal Track', uri: TIDAL_URI, song_uri: TIDAL_URI, link: TIDAL_URI, songs: [], albums: [], versions: [], also_on: [], about: [], open_on: [], connect: [] },
+  }));
+  await page.route('**/v1/playlists/c_sync', (r) => {
+    if (r.request().method() === 'GET') cSyncGets++;
+    return r.fulfill({
+      json: {
+        summary: { id: 'c_sync', name: 'Syncing Mix', items: 0, covers: [], visibility: pub ? 'public' : 'private', synced, layout: 'list' },
+        playlist: { id: 'c_sync', name: 'Syncing Mix', items: [], updated_at: 10 },
+        tracks: [],
+        entries: [],
+        local_tracks: [],
+      },
+    });
+  });
+  await page.route('**/v1/playlists/c_sync/play-from', (r) => r.fulfill({ json: { order: { order: [], services: [] }, own_order: false, items: [] } }));
+  await page.route('**/v1/pubky/sync', async (r) => {
+    syncHits++;
+    if (syncGate) await syncGate;
+    return r.fulfill({ json: { ok: true } });
+  });
+
+  try {
+    // 1. Cached TIDAL song without t.id keeps /song/tidal-12345 href while play-from is pending and when play-from has no item
+    let freePf;
+    pfGate = new Promise((res) => { freePf = res; });
+    await fx.go(page, '/playlist/c_tidal');
+    await page.locator('#plsongs [data-ssong="0"]').waitFor({ timeout: 5000 });
+    const pendingRow = await page.evaluate(() => ({
+      href: document.querySelector('#plsongs [data-ssong="0"]')?.getAttribute('href'),
+      text: document.querySelector('#plsongs [data-srow="0"]')?.innerText || '',
+      hasImg: !!document.querySelector('#plsongs [data-srow="0"] img.thumb'),
+    }));
+    check(pendingRow.href === '/song/tidal-12345' && pendingRow.text.includes('Tidal Artist') && pendingRow.hasImg, `${at}: cached TIDAL song without t.id keeps /song/tidal-12345, artist, and cover while pending (${JSON.stringify(pendingRow)})`);
+    await page.locator('#plsongs [data-smore="0"]').click();
+    const goItem = page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Go to song page' });
+    await goItem.waitFor({ timeout: 3000 });
+    await goItem.click();
+    await page.waitForURL('**/song/tidal-12345', { timeout: 5000 });
+    check(new URL(page.url()).pathname === '/song/tidal-12345', `${at}: row menu Go to song page opens /song/tidal-12345 (${new URL(page.url()).pathname})`);
+
+    pfReturnEmpty = true;
+    pfGate = null;
+    freePf();
+    await fx.go(page, '/playlist/c_tidal');
+    await page.locator('#plsongs [data-ssong="0"]').waitFor({ timeout: 5000 });
+    await page.waitForTimeout(150);
+    const emptyPfRow = await page.evaluate(() => ({
+      href: document.querySelector('#plsongs [data-ssong="0"]')?.getAttribute('href'),
+      text: document.querySelector('#plsongs [data-srow="0"]')?.innerText || '',
+      hasImg: !!document.querySelector('#plsongs [data-srow="0"] img.thumb'),
+    }));
+    check(emptyPfRow.href === '/song/tidal-12345' && emptyPfRow.text.includes('Tidal Artist') && emptyPfRow.hasImg, `${at}: cached TIDAL song without t.id keeps /song/tidal-12345, artist, and cover when play-from has no item (${JSON.stringify(emptyPfRow)})`);
+
+    pfReturnEmpty = false;
+    pfReturnBlank = true;
+    await fx.go(page, '/playlist/c_tidal');
+    await page.locator('#plsongs [data-ssong="0"]').waitFor({ timeout: 5000 });
+    await page.waitForTimeout(150);
+    const blankPfRow = await page.evaluate(() => ({
+      href: document.querySelector('#plsongs [data-ssong="0"]')?.getAttribute('href'),
+      text: document.querySelector('#plsongs [data-srow="0"]')?.innerText || '',
+      hasImg: !!document.querySelector('#plsongs [data-srow="0"] img.thumb'),
+    }));
+    check(blankPfRow.href === '/song/tidal-12345' && blankPfRow.text.includes('Cached Tidal Track') && blankPfRow.text.includes('Tidal Artist') && blankPfRow.hasImg, `${at}: cached TIDAL song without t.id falls back to cached t title/artist/cover when play-from item lacks metadata (${JSON.stringify(blankPfRow)})`);
+    pfReturnBlank = false;
+
+    // 2. #plsyncretry keeps focus via viaBusy (not disabled), ignores repeat Enter, has >= 44 px phone touch target, and moves focus to #plshare when cleared
+    syncError = 'Network offline';
+    synced = false;
+    await fx.go(page, '/playlist/c_sync');
+    await page.locator('#plsyncretry').waitFor({ timeout: 5000 });
+    const retryHit = await page.locator('#plsyncretry').evaluate((el) => {
+      el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const b = el.getBoundingClientRect();
+      const cx = b.left + b.width / 2;
+      const cy = b.top + b.height / 2;
+      const on = (x, y) => { const t = document.elementFromPoint(x, y); return !!t && (t === el || el.contains(t)); };
+      const out = (dx, dy) => { let d = 0; while (d < 40 && on(cx + dx * (d + 0.5), cy + dy * (d + 0.5))) d += 0.5; return d; };
+      const acts = document.querySelector('#main > .hero .actions')?.getBoundingClientRect();
+      const tags = document.querySelector('#pltags')?.getBoundingClientRect();
+      const topHit = cy - out(0, -1);
+      const botHit = cy + out(0, 1);
+      return {
+        hitW: out(-1, 0) + out(1, 0),
+        hitH: out(0, -1) + out(0, 1),
+        clearActs: !acts || topHit >= acts.bottom - 0.5,
+        clearTags: !tags || botHit <= tags.top + 0.5,
+      };
+    });
+    check(retryHit.hitW >= 43.5 && retryHit.hitH >= 43.5 && retryHit.clearActs && retryHit.clearTags, `${at}: #plsyncretry reaches >= 44 px without overlapping actions/tags (${JSON.stringify(retryHit)})`);
+    let freeSync;
+    syncGate = new Promise((res) => { freeSync = res; });
+    await page.locator('#plsyncretry').focus();
+    await page.keyboard.press('Enter');
+    for (let i = 0; i < 100 && syncHits < 1; i++) await page.waitForTimeout(20);
+    await page.keyboard.press('Enter');
+    check(syncHits === 1, `${at}: #plsyncretry sends /pubky/sync once while busy (${syncHits})`);
+    const retryMid = await page.evaluate(() => {
+      const b = document.querySelector('#plsyncretry');
+      return b ? { focused: document.activeElement === b, disabled: b.disabled, busy: b.getAttribute('aria-busy'), ariaDis: b.getAttribute('aria-disabled') } : null;
+    });
+    check(!!retryMid && retryMid.focused && !retryMid.disabled && retryMid.busy === 'true' && retryMid.ariaDis === 'true', `${at}: #plsyncretry stays focused and busy without disabled (${JSON.stringify(retryMid)})`);
+    syncError = null;
+    syncGate = null;
+    freeSync();
+    await page.waitForFunction(() => !document.querySelector('#plsyncretry'), null, { timeout: 5000 });
+    const afterRetryId = await page.evaluate(() => document.activeElement?.id || null);
+    check(afterRetryId === 'plshare', `${at}: clearing #plsyncretry moves focus to #plshare (${afterRetryId})`);
+
+    // 3. pollSync ignores failed GET /info while paused, and defers redraw while #plmore menu is open or while a button has keyboard focus
+    syncError = '507 storage full';
+    synced = false;
+    await fx.go(page, '/playlist/c_sync');
+    await page.locator('#plsyncretry').waitFor({ timeout: 5000 });
+    await page.evaluate(() => { window.__syncNoteNode = document.querySelector('#plsyncnote'); });
+    const getsBeforeFail = cSyncGets;
+    infoFail = true;
+    await page.waitForTimeout(2300);
+    const sameAfterFail = await page.evaluate(() => document.querySelector('#plsyncnote') === window.__syncNoteNode && /507 storage full/.test(document.querySelector('#plsyncnote')?.textContent || ''));
+    check(sameAfterFail && cSyncGets === getsBeforeFail + 1, `${at}: pollSync skips redraw when GET /info fails (sameNode=${sameAfterFail}, gets=${cSyncGets - getsBeforeFail})`);
+    infoFail = false;
+    await page.locator('#plmore').click();
+    await page.locator('.popover.menu:not([hidden])').waitFor({ timeout: 3000 });
+    syncError = null;
+    synced = true;
+    await page.waitForTimeout(2500);
+    const menuKept = await page.evaluate(() => !document.querySelector('.popover.menu')?.hidden && /Sync paused/.test(document.querySelector('#plsyncnote')?.textContent || ''));
+    check(menuKept, `${at}: pollSync defers redraw while #plmore menu is open`);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('.popover.menu')?.hidden === true, null, { timeout: 3000 });
+    await page.locator('#plmore').focus();
+    await page.waitForTimeout(800);
+    const focusKept = await page.evaluate(() => document.activeElement?.id === 'plmore' && /Sync paused/.test(document.querySelector('#plsyncnote')?.textContent || ''));
+    check(focusKept, `${at}: pollSync defers redraw while #plmore holds keyboard focus`);
+    // Click neutral empty space in #main to clear keyboard focus hold
+    await page.locator('#main .hero .art').click();
+    await page.waitForFunction(() => !/Sync paused/.test(document.querySelector('#plsyncnote')?.textContent || ''), null, { timeout: 5000 });
+    check(/Public on Pubky/.test(await page.locator('#plsyncnote').innerText()), `${at}: pollSync applies pending redraw once menu closes and focus leaves (${await page.locator('#plsyncnote').innerText()})`);
+    check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkPhoneAskPlaylistsTimeout(browser) {
+  const { page, context, state } = await fx.create(browser, 360, { mobile: true, touch: true, tracks: [fx.track] });
+  await context.route('**/v1/info', (r) => r.fulfill({
+    json: { mode: 'phone', capabilities: ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'tags', 'home'] },
+  }));
+  let asks = 0;
+  await page.route('**/v1/playlists', (r) => {
+    if (r.request().method() === 'GET') { asks++; return; }
+    return r.fallback();
+  });
+  try {
+    await fx.go(page, '/song/lib-1');
+    await page.locator('#imore').waitFor({ timeout: 5000 });
+    await page.clock.install();
+    await page.locator('[data-bnav="playlists"]').click();
+    for (let i = 0; i < 40 && asks === 0; i++) await page.clock.fastForward(100);
+    await page.clock.fastForward(15500);
+    await page.locator('#main [data-failed]').waitFor({ timeout: 5000 });
+    const failText = await page.locator('#main [data-failed]').innerText();
+    check(asks >= 1 && /this phone didn’t answer in time/i.test(failText), `360-phone askPlaylists timeout says "this phone" (${failText.trim()})`);
+    check(!state.errors.length, `360-phone askPlaylists timeout: no page errors`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkPhonePlWriteTimeout(browser) {
+  const { page, context, state } = await fx.create(browser, 360, { mobile: true, touch: true, tracks: [fx.track] });
+  await context.route('**/v1/info', (r) => r.fulfill({
+    json: { mode: 'phone', capabilities: ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'tags', 'home'] },
+  }));
+  let rmHits = 0;
+  let hangColRead = false;
+  await page.route('**/v1/playlists/c_write', (r) => {
+    if (hangColRead) return;
+    return r.fulfill({
+      json: {
+        summary: { id: 'c_write', name: 'Write Timeout Mix', items: 1, covers: [], visibility: 'private', synced: true, layout: 'list' },
+        playlist: { id: 'c_write', name: 'Write Timeout Mix', items: [{ uri: 'https://tidal.com/track/999' }], updated_at: 10 },
+        tracks: [{ title: 'Track One', artist: 'Artist One', duration_ms: 180000 }],
+        entries: [{ index: 0, uri: 'https://tidal.com/track/999', kind: 'track' }],
+        local_tracks: [],
+      },
+    });
+  });
+  await page.route('**/v1/playlists/c_write/play-from', (r) => r.fulfill({ json: { order: { order: [], services: [] }, own_order: false, items: [] } }));
+  await page.route('**/v1/playlists/c_write/items/0', (r) => {
+    if (r.request().method() === 'DELETE') { rmHits++; return; }
+    return r.fallback();
+  });
+  try {
+    await fx.go(page, '/playlist/c_write');
+    await page.locator('#plsongs [data-smore="0"]').waitFor({ timeout: 5000 });
+    await page.locator('#plsongs [data-smore="0"]').click();
+    const rmItem = page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from collection' });
+    await rmItem.waitFor({ timeout: 5000 });
+    await page.clock.install();
+    hangColRead = true;
+    await rmItem.click();
+    for (let i = 0; i < 40 && rmHits === 0; i++) await page.clock.fastForward(100);
+    await page.clock.fastForward(29500);
+    await page.clock.fastForward(1000);
+    const toastLoc = page.locator('.toast', { hasText: /didn’t answer in time/i }).last();
+    await toastLoc.waitFor({ timeout: 5000 });
+    const writeToast = await toastLoc.innerText();
+    check(rmHits === 1 && /this phone didn’t answer in time/i.test(writeToast), `360-phone plWrite timeout says "this phone" (${writeToast.trim()})`);
+    await page.clock.fastForward(15500);
+    await page.locator('#main [data-failed]').waitFor({ timeout: 5000 });
+    const colReadFail = await page.locator('#main [data-failed]').innerText();
+    check(/Couldn’t load this collection: this phone didn’t answer in time/i.test(colReadFail), `360-phone plCut reload timeout says "this phone" (${colReadFail.trim()})`);
+    check(!state.errors.length, `360-phone plWrite timeout: no page errors`);
+  } finally {
+    await context.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({ args: ZOOM_ARGS });
   try {
@@ -189,6 +459,10 @@ async function checkDesktop(browser) {
     await checkPhone(browser, { width: 360, zoom: 1.7 });
     await checkPhone(browser, { width: 800, layout: 'phone' });
     await checkDesktop(browser);
+    await checkPhoneSyncAndItems(browser, { width: 360 });
+    await checkPhoneSyncAndItems(browser, { width: 412, android: true });
+    await checkPhoneAskPlaylistsTimeout(browser);
+    await checkPhonePlWriteTimeout(browser);
   } finally {
     await browser.close();
   }

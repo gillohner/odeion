@@ -149,7 +149,7 @@
   let playlistsAsked = 0; let playlistsKept = 0; let playlistsChanged = 0;
   const askPlaylists = async () => {
     const seq = ++playlistsAsked; const cut = new AbortController();
-    const why = cut.signal.why = new Error('Couldn’t load your collections: the node didn’t answer in time.');
+    const why = cut.signal.why = new Error(`Couldn’t load your collections: ${phoneMode() ? 'this phone' : 'the node'} didn’t answer in time.`);
     // (15 s without an answer. One that has begun gets a minute more: a long list on a slow line isn't cut off)
     let limit = setTimeout(() => cut.abort(why), PL_READ_MS); const begun = () => { clearTimeout(limit); limit = setTimeout(() => cut.abort(why), 60000); };
     let list; try { list = await api('GET', '/playlists', undefined, { signal: cut.signal, onHeaders: begun }); } finally { clearTimeout(limit); }
@@ -563,7 +563,7 @@
     if (plHeld(id)) { if (tf) tf.stop(); return false; }
     // (`from`: the song pressed, whose row decides whether the song the focus goes on to is scrolled into sight)
     const hold = { id, after: Infinity, focus: plFocusOf(document.activeElement) || (tf && tf.ok() ? { box: 'plsongs', sel: '[data-selstart]', i: 0, alt: PL_MORE, after: true, tf } : null) }; hold.from = hold.focus; plHolds.set(id, hold); plHoldShow();
-    const cut = new AbortController(); const limit = setTimeout(() => { cut.signal.why = new Error('The node didn’t answer in time; the collection updates once it does'); cut.abort(); }, PL_HOLD_MS);
+    const cut = new AbortController(); const limit = setTimeout(() => { cut.signal.why = new Error(`${phoneMode() ? 'This phone' : 'The node'} didn’t answer in time; the collection updates once it does`); cut.abort(); }, PL_HOLD_MS);
     let ok = false;
     try { await run(cut.signal); ok = true; if (focus) hold.focus = focus; } catch (e) { toast(e.message, 'error'); } finally { clearTimeout(limit); }
     if (plHolds.get(id) === hold) { if (cut.signal.aborted) hold.cut = true; else hold.after = plDraws + 1; setTimeout(() => plHoldEnd(hold), PL_HOLD_MS); }
