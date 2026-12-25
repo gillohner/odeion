@@ -24,16 +24,16 @@ const MBID = '5ba4c4b7-1d1e-4a3d-9f36-2d4a9d4c0a11';
 const WIKI = 'https://en.wikipedia.org/wiki/Calvin_Russell';
 const TEXT = 'Calvin Russell was an American singer-songwriter from Austin, Texas, whose gravelly roots rock found its audience in France and Switzerland before it did at home. He recorded more than a dozen albums over three decades, touring Europe most years. ';
 const about_text = { text: TEXT.repeat(4), lang: 'en', source: 'Wikipedia', url: WIKI, licence: 'CC BY-SA 4.0', licence_url: 'https://creativecommons.org/licenses/by-sa/4.0/' };
-const image_credit = { author: 'Someone', licence: 'FAL', licence_url: 'https://artlibre.org/licence/lal/en/', file_page: 'https://commons.wikimedia.org/wiki/File:Calvin_Russell.jpg', source: 'Wikimedia Commons' };
+const image_credit = { author: 'SomeoneWithAnUnbrokenWikimediaAttributionHandleExceedingPhoneWidth_1234567890', licence: 'FAL', licence_url: 'https://artlibre.org/licence/lal/en/', file_page: 'https://commons.wikimedia.org/wiki/File:Calvin_Russell.jpg', source: 'Wikimedia Commons' };
 const ref = (label, value, href) => ({ label, value, href, kind: 'ref' });
 const fact = (label, value) => ({ label, value, kind: 'fact' });
 const artistAbout = [ref('MusicBrainz', MBID, `https://musicbrainz.org/artist/${MBID}`), fact('In your library', '8 albums · 91 songs'), fact('Origin', 'Austin, Texas, United States'), fact('Active', '1978–2011'), fact('Genres', 'roots rock, blues rock'), ref('Wikipedia', WIKI, WIKI), ref('Wikidata', 'https://www.wikidata.org/wiki/Q490290', 'https://www.wikidata.org/wiki/Q490290')];
 const songs = Array.from({ length: 8 }, (_, i) => ({ no: i + 1, title: `Song ${i + 1}`, artist: 'Calvin Russell', artist_id: 'lib-31', duration_ms: 200000 + i * 5000, uri: null, track_id: 100 + i, id: `lib-${100 + i}`, page: `lib-${100 + i}` }));
 const base = { uri: null, source: 'library', source_id: '31', plays_from: { service: 'library', label: 'Your library' }, connect: [], reading: false, pending: false, albums: [], versions: [], also_on: [], open_on: [], related: [], concerts: [], about_pending: false, section: 'library', image: null, tags: [] };
 const pages = {
-  artist: { ...base, kind: 'artist', id: 'lib-31', target: { artist_id: 31 }, title: 'Calvin Russell', artist: null, album: null, year: null, songs, about: artistAbout, about_text, image_credit, albums: [{ id: 'lib-7', title: 'Crossroad', artist: 'Calvin Russell', year: 1997, image: null }] },
-  album: { ...base, kind: 'album', id: 'lib-7', target: { album_id: 7 }, title: 'Crossroad', artist: { name: 'Calvin Russell', id: 'lib-31' }, album: null, year: 1997, songs, about: [ref('MusicBrainz', MBID, `https://musicbrainz.org/release-group/${MBID}`), fact('Released', '1997-03-01'), fact('Label', 'SPV'), ref('Wikipedia', WIKI, WIKI)], about_text, image_credit: null },
-  song: { ...base, kind: 'song', id: 'lib-100', target: { track_id: 100 }, title: 'Song 1', artist: { name: 'Calvin Russell', id: 'lib-31' }, album: { title: 'Crossroad', id: 'lib-7' }, year: 1997, songs: [], albums: [{ id: 'lib-7', title: 'Crossroad', artist: 'Calvin Russell', year: 1997, image: null }], about: [ref('Format', 'FLAC'), ref('File', '/music/calvin/song1.flac'), ref('MusicBrainz', MBID, `https://musicbrainz.org/recording/${MBID}`), ref('Identified by', 'tags')], about_text, image_credit: null },
+  artist: { ...base, kind: 'artist', id: 'lib-31', target: { artist_id: 31 }, title: 'Calvin Russell', artist: null, album: null, year: null, total_ms: 4200000, songs, about: artistAbout, about_text, image_credit, albums: [{ id: 'lib-7', title: 'Crossroad', artist: 'Calvin Russell', year: 1997, image: null }] },
+  album: { ...base, kind: 'album', id: 'lib-7', target: { album_id: 7 }, title: 'Crossroad', artist: { name: 'Calvin Russell', id: 'lib-31' }, album: null, year: 1997, total_ms: 4200000, songs, about: [ref('MusicBrainz', MBID, `https://musicbrainz.org/release-group/${MBID}`), fact('Released', '1997-03-01'), fact('Label', 'SPV'), ref('Wikipedia', WIKI, WIKI), ref('Source link', 'https://example.org/release/VeryLongUnbrokenReleaseSlugExceeding390pxPhoneWidth_1234567890', 'https://example.org/release/crossroad')], about_text, image_credit: null },
+  song: { ...base, kind: 'song', id: 'lib-100', target: { track_id: 100 }, title: 'Song 1', artist: { name: 'Calvin Russell', id: 'lib-31' }, album: { title: 'Crossroad', id: 'lib-7' }, year: 1997, songs: [], albums: [{ id: 'lib-7', title: 'Crossroad', artist: 'Calvin Russell', year: 1997, image: null }], about: [ref('Format', 'FLAC'), ref('File', '/music/calvin/VeryLongUnbrokenDirectoryNameWithoutSpaces/Calvin_Russell_Song_1_24bit_96kHz_VeryLongUnbrokenMasterRecordingFilenameExceedingPhoneWidth.flac'), ref('MusicBrainz', MBID, `https://musicbrainz.org/recording/${MBID}`), ref('Identified by', 'tags')], about_text, image_credit: null },
   short: { ...base, kind: 'artist', id: 'lib-33', target: { artist_id: 33 }, title: 'Short Facts', artist: null, album: null, year: null, songs, about: [fact('In your library', '1 album · 8 songs'), fact('Origin', 'Austin'), fact('Active', '1978–2011')], about_text, image_credit: null },
   plain: { ...base, kind: 'artist', id: 'lib-32', target: { artist_id: 32 }, title: 'No Article', artist: null, album: null, year: null, songs, about: [ref('MusicBrainz', MBID, `https://musicbrainz.org/artist/${MBID}`), fact('In your library', '1 album · 8 songs')], about_text: null, image_credit: null, blurb: null },
 };
@@ -78,6 +78,12 @@ const RAW = new RegExp(`https?://|${MBID}|/music/calvin`);
         await page.touchscreen.tap(detPt.x, detPt.y); await sleep(150);
         const detNow = await page.evaluate(() => document.querySelector('#idetails').open);
         check(detNow === true, `${at}: tapping Details summary edge opens Details`);
+        const detBox = await page.evaluate(() => {
+          const main = document.querySelector('#main'); const mr = main.getBoundingClientRect();
+          const dds = [...document.querySelectorAll('#idetails dd, #idetails .credit')].map((el) => Math.round(el.getBoundingClientRect().right - mr.right));
+          return { mainOv: main.scrollWidth - main.clientWidth, docOv: document.documentElement.scrollWidth - document.documentElement.clientWidth, maxDdOver: Math.max(0, ...dds) };
+        });
+        check(detBox.mainOv <= 0 && detBox.docOv <= 0 && detBox.maxDdOver <= 1, `${at}: open Details keeps long UUIDs, paths, and links inside the phone width (${JSON.stringify(detBox)})`);
         await page.touchscreen.tap(detPt.x, detPt.y); await sleep(100);
       } else {
         check(detSummaryH < 44, `${at}: desktop Details summary stays compact (${detSummaryH.toFixed(1)} px)`);
@@ -96,6 +102,53 @@ const RAW = new RegExp(`https?://|${MBID}|/music/calvin`);
       await context.close();
     }
   }
+  // Open Details and #isongs Select section head on phones across narrow/zoomed widths (320 and 360 px)
+  const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
+  try {
+    for (const [w, pct] of [[320, 100], [360, 100], [360, 120], [360, 200], [320, 200]]) {
+      for (const key of ['song', 'album', 'artist']) {
+        const p = pages[key];
+        const { page, context, state } = await fx.create(zoomed, w, { fixtures, mobile: true, touch: true });
+        if (pct > 100) await context.addInitScript((z) => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.webkitTextSizeAdjust = z + '%'; document.documentElement.style.textSizeAdjust = z + '%'; }), pct);
+        await page.setViewportSize({ width: w, height: 800 });
+        await fx.go(page, `/${p.kind}/${p.id}`); await page.waitForSelector('#idetails'); await sleep(350);
+        await page.locator('#idetails > summary').click(); await sleep(150);
+        const at = `${key} ${w} zoom ${pct}%`;
+        const res = await page.evaluate(() => {
+          const main = document.querySelector('#main'); const mr = main.getBoundingClientRect();
+          const dds = [...document.querySelectorAll('#idetails dd, #idetails .credit')].map((el) => Math.round(el.getBoundingClientRect().right - mr.right));
+          const sh = document.querySelector('#isongs .section-head');
+          const h3 = sh && sh.querySelector('h3'); const mut = sh && sh.querySelector('h3 + .muted'); const sel = sh && sh.querySelector('.selstart');
+          return {
+            mainOv: main.scrollWidth - main.clientWidth,
+            docOv: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            maxDdOver: Math.max(0, ...dds),
+            sh: sh ? {
+              h3Top: Math.round(h3.getBoundingClientRect().top),
+              h3Right: Math.round(h3.getBoundingClientRect().right),
+              mutTop: Math.round(mut.getBoundingClientRect().top),
+              mutLeft: Math.round(mut.getBoundingClientRect().left),
+              mutWidth: Math.round(mut.getBoundingClientRect().width),
+              selTop: Math.round(sel.getBoundingClientRect().top),
+              selBottom: Math.round(sel.getBoundingClientRect().bottom),
+              shWidth: Math.round(sh.getBoundingClientRect().width),
+              mutLines: Math.round(mut.getBoundingClientRect().height / (parseFloat(getComputedStyle(mut).lineHeight) || parseFloat(getComputedStyle(mut).fontSize) * 1.3)),
+            } : null,
+          };
+        });
+        check(res.mainOv <= 0 && res.docOv <= 0 && res.maxDdOver <= 1, `${at}: open Details keeps long UUIDs, filenames, credits, and links inside #main (${JSON.stringify({ mainOv: res.mainOv, docOv: res.docOv, maxDdOver: res.maxDdOver })})`);
+        if (res.sh) {
+          if (pct === 100 && w >= 360) {
+            check(Math.abs(res.sh.mutTop - res.sh.h3Top) <= 8 && Math.abs(res.sh.selTop - res.sh.h3Top) <= 24 && Math.abs((res.sh.mutLeft - res.sh.h3Right) - 12) <= 2, `${at}: #isongs heading, count and Select stay on one row with normal gap (${JSON.stringify(res.sh)})`);
+          } else {
+            check(res.sh.mutTop >= res.sh.selBottom + 2 && res.sh.mutWidth >= res.sh.shWidth * 0.7 && res.sh.mutLines <= 2, `${at}: #isongs count wraps cleanly below Select onto full width (${JSON.stringify(res.sh)})`);
+          }
+        }
+        check(!state.errors.length, `${at}: no page errors`);
+        await context.close();
+      }
+    }
+  } finally { await zoomed.close(); }
   // No article: About stays whole, at the end
   {
     const p = pages.plain;

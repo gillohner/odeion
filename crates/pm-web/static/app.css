@@ -522,6 +522,12 @@ html[data-shell="phone"] .section-head:has(> h3 + .muted):not(:where(#genreshead
 /* Shared collection Songs head keeps Songs + Select on row 1 and wraps its subtitle clear of Select's -12 px bottom margin on phone. */
 html[data-shell="phone"] #shsongs .section-head:has(> .selstart) { flex-wrap: wrap; gap: var(--sp-4) var(--sp-3); }
 html[data-shell="phone"] #shsongs .section-head:has(> .selstart) > h3 + .muted { order: 3; flex-basis: 100%; margin: 0; }
+/* Song lists on Album, Artist, and Search stay one row on standard phones and wrap cleanly below Select when narrow or text-zoomed. */
+html[data-shell="phone"] :is(#isongs, [data-skind="song"]) { container: sechead / inline-size; }
+@container sechead (width < calc(150px + 20ch)) {
+  html[data-shell="phone"] :is(#isongs, [data-skind="song"]) .section-head:has(> .selstart) { flex-wrap: wrap; gap: var(--sp-4) var(--sp-3); }
+  html[data-shell="phone"] :is(#isongs, [data-skind="song"]) .section-head:has(> .selstart) > h3 + .muted { order: 3; flex-basis: 100%; margin: 0; }
+}
 /* A text button inside a sentence (a playlist's "Couldn’t find where these songs play. Try again",
    forget beside a saved speaker address, an artist page's in your library) reads as a link, like
    Restore from a backup, and keeps a native button's height; a section head's text button keeps its
@@ -853,8 +859,8 @@ html[data-shell="phone"] .hero.person .actions > .btn > .ic { flex: none; }
 .chip.on { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent); font-weight: var(--fw-semibold); }
 button.chip { cursor: pointer; font: inherit; }
 button.chip:hover { border-color: var(--line-strong); color: var(--fg); }
-.kv { display: grid; grid-template-columns: 160px 1fr; gap: var(--sp-2) var(--sp-4); font-size: var(--fs-sm); }
-.kv dt { color: var(--muted); }
+.kv { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: var(--sp-2) var(--sp-4); font-size: var(--fs-sm); }
+.kv dt { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 /* Item pages: comments (social v1 notes on the item) */
 .comments-body { display: grid; gap: var(--sp-2h); max-width: 72ch; }
 .comments { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-3); }
@@ -865,7 +871,7 @@ button.chip:hover { border-color: var(--line-strong); color: var(--fg); }
 .comment-replies { display: grid; gap: var(--sp-2); }
 .comment-form { display: flex; gap: var(--sp-2); align-items: flex-end; }
 .comment-form textarea { flex: 1; min-width: 0; resize: vertical; }
-.kv dd { margin: 0; }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 18px; }
 .card h3 { margin-bottom: var(--sp-2h); }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: var(--sp-4); }
@@ -1011,7 +1017,7 @@ html[data-shell="phone"] .zone-card .zc-now > [data-zsel], html[data-shell="phon
   .track .row-actions:has(.heart.on) .icon-btn:not(.heart) { opacity: 1; }
   .track.compact { grid-template-columns: 26px minmax(0, 1fr) minmax(38px, max-content) 32px; grid-template-columns: max(26px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content) 32px; }
   .np-page { padding: var(--sp-4); }
-  .kv { grid-template-columns: 1fr; }
+  .kv { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-fast: 0ms; --dur-base: 0ms; --dur-slow: 0ms; --dur-step: 0ms; }
@@ -1567,7 +1573,7 @@ html[data-shell="phone"] .section-head > .chips.win { order: 1; flex: 1 0 100%; 
 :is(#tagbody, .hbody, #hsfull) > :is(.list, [data-hgrid]) + :is(.list, [data-hgrid]) { margin-top: var(--sp-4); }
 .blurb { max-width: 72ch; line-height: 1.6; color: var(--fg-2); margin: 0 0 var(--sp-3); }
 /* Where the About text and picture come from, and their licences */
-.credit { max-width: 72ch; line-height: 1.5; margin: -4px 0 var(--sp-3); }
+.credit { max-width: 72ch; line-height: 1.5; margin: -4px 0 var(--sp-3); overflow-wrap: anywhere; }
 /* About under the header (F6): a few lines of the article, then More; the credits small */
 /* The music first (owner, 2026-11-05): under the hero the blurb, a small Wikipedia link, one facts line
    without labels, the library line; the ids, links and credits in Details at the foot */
@@ -2964,8 +2970,13 @@ html:not([data-shell="desktop"]) .pagebar .crumbs { display: none; }
 .stickyhead[hidden] { display: none; }
 /* The bar takes no room in the flow (its margins cancel its height), so the page starts where it would without it */
 .main > .stickyhead + * { margin-top: 0; }
-.stickyhead strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 720px) { .stickyhead { height: 46px; margin: -18px -14px -28px; padding: 0 var(--sp-3h); top: -18px; } }
+.stickyhead strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-shell="phone"] .stickyhead { height: auto; min-height: 52px; }
+html[data-shell="phone"] .stickyhead [data-sticky-play] { min-height: 44px; flex: none; }
+@media (max-width: 720px) {
+  .stickyhead { height: 46px; margin: -18px -14px -28px; padding: 0 var(--sp-3h); top: -18px; }
+  html[data-shell="phone"] .stickyhead { height: auto; min-height: 46px; }
+}
 @media (max-width: 720px) { .main:has(> .stickyhead) { scroll-padding-top: 54px; } }
 /* A song title that is a link (matched or not) is a flex row whose link cuts itself with "…": a link
    running on past the title's "…" lost the right side of its keyboard focus ring */

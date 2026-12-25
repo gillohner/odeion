@@ -185,6 +185,48 @@ const fmt = (m) => `box ${m.search && m.search.bottom}, heading ${m.head && `${m
         check(!run.state.errors.length, `land-740: no page errors (${run.state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+    // Songs section head in Search with a Pubky count + Select keeps 1 line at 360 px 100% and wraps
+    // its count cleanly below Select onto full width when narrow or text-zoomed (320 and 360 px).
+    const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
+    try {
+      for (const [w, pct] of [[320, 100], [360, 100], [360, 120], [360, 200], [320, 200]]) {
+        const at = `songs-head-${w}-z${pct}`;
+        const run = await fx.create(zoomed, w, { mobile: true, touch: true });
+        const { page, context } = run;
+        if (pct > 100) await context.addInitScript((z) => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.webkitTextSizeAdjust = z + '%'; document.documentElement.style.textSizeAdjust = z + '%'; }), pct);
+        await page.route('**/v1/search*', (r) => r.fulfill({
+          headers: { 'content-type': 'application/x-ndjson', 'x-pm-sources': 'library,pubky' },
+          body: JSON.stringify({ source: 'library', status: 'ok', hits: searchHits.slice(0, 2), counts: [['song', 40]] }) + '\n',
+        }));
+        try {
+          await page.setViewportSize({ width: w, height: 800 });
+          await fx.go(page, '/search?q=journey');
+          await page.waitForSelector('[data-skind="song"] .section-head .selstart');
+          await page.waitForTimeout(200);
+          const sh = await page.evaluate(() => {
+            const head = document.querySelector('[data-skind="song"] .section-head');
+            const h3 = head.querySelector('h3'); const mut = head.querySelector('h3 + .muted'); const sel = head.querySelector('.selstart');
+            return {
+              ov: document.documentElement.scrollWidth - innerWidth,
+              h3Top: Math.round(h3.getBoundingClientRect().top),
+              h3Right: Math.round(h3.getBoundingClientRect().right),
+              mutTop: Math.round(mut.getBoundingClientRect().top),
+              mutLeft: Math.round(mut.getBoundingClientRect().left),
+              mutWidth: Math.round(mut.getBoundingClientRect().width),
+              headWidth: Math.round(head.getBoundingClientRect().width),
+              selBottom: Math.round(sel.getBoundingClientRect().bottom),
+              mutLines: Math.round(mut.getBoundingClientRect().height / (parseFloat(getComputedStyle(mut).lineHeight) || parseFloat(getComputedStyle(mut).fontSize) * 1.3)),
+            };
+          });
+          check(sh.ov <= 0, `${at}: no horizontal overflow (${sh.ov})`);
+          if (pct === 100 && w >= 360) {
+            check(Math.abs(sh.mutTop - sh.h3Top) <= 8 && Math.abs((sh.mutLeft - sh.h3Right) - 12) <= 2, `${at}: Search Songs count stays on one row with heading (${JSON.stringify(sh)})`);
+          } else {
+            check(sh.mutTop >= sh.selBottom + 2 && sh.mutWidth >= sh.headWidth * 0.7 && sh.mutLines <= 2, `${at}: Search Songs count wraps cleanly below Select onto full width (${JSON.stringify(sh)})`);
+          }
+        } finally { await context.close(); }
+      }
+    } finally { await zoomed.close(); }
   } finally { await browser.close(); }
   console.log(`\n${passed} passed; ${failed} failed`);
   if (failed) process.exitCode = 1;
