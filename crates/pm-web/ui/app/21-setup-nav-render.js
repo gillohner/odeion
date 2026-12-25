@@ -18,6 +18,31 @@
   // owner for everyone (kept on the node; Settings › Home for everyone shows it again), by a
   // listener in their browser.
   const setupHiddenHere = () => { try { return localStorage.getItem('pm.setupHidden') === '1'; } catch { return false; } };
+  const setupPlayTarget = () => {
+    const z = currentZone();
+    if (z) return z.id === BROWSER ? { where: `It plays ${hereIn()}`, room: false } : { where: `It plays on ${z.name}`, room: true };
+    if (state.zonesSeen && !isBrowser()) {
+      if (state.zoneChoice && state.zoneChoice.gone) return { where: 'Pick a zone first', room: false, gone: true };
+      return { where: `It plays on ${(state.zoneChoice && state.zoneChoice.name) || 'that zone'} once it is back`, room: true };
+    }
+    const kept = (!isBrowser() && state.zoneChoice && state.zoneChoice.name) || (!state.zonesSeen && !state.zonePicked && barKept().zone) || '';
+    if (kept && !isHereLabel(kept)) return { where: `It plays on ${kept}`, room: true };
+    return { where: `It plays ${hereIn()}`, room: false };
+  };
+  const setupPlaySub = (tracks, musicTodo) => {
+    if (musicTodo) return 'Once your music is in.';
+    const { where, room, gone } = setupPlayTarget();
+    const pick = shellMode() === 'phone' ? 'pick one in Zones, or its name at the top of Now playing' : 'use the zone button at the bottom right';
+    if (tracks) return `${where}${gone ? ': ' : `. ${room ? 'To play on another device' : 'To play on speakers or another device'}, `}${pick}.`;
+    return `Search for a song, or browse your services in Settings › Music services. ${where}${gone ? ': ' : `, or to play on ${room ? 'another' : 'a'} speaker, `}${pick}.`;
+  };
+  updateSetupPlayWhere = () => {
+    const box = $('#h-setup');
+    if (!box || !box.setupPlayState) return;
+    const sub = $('.setup-step[data-step="play"] .sub', box);
+    if (!sub) return;
+    wordsIn(sub, setupPlaySub(box.setupPlayState.tracks, box.setupPlayState.musicTodo));
+  };
   const renderSetup = async () => {
     const box = $('#h-setup'); if (!box) return;
     const owner = isOwner();
@@ -63,7 +88,7 @@
       token_config: () => ['Change the password for apps', 'The password for apps (the API token) was in a saved queue’s links, where everyone who could use that zone could read it. It is set in the node’s config (<code>[api] token</code> in node.toml, <code>PM_TOKEN</code> in Docker): change it there and restart the node. Every app then needs the new one.', `<a class="btn sm primary" href="${TOKEN_GUIDE}" target="_blank" rel="noopener">${icon('external')} How to change it</a>`],
       token: () => ['Make a new password for apps', 'The password for apps (the API token) was in a saved queue’s links, where everyone who could use that zone could read it. Make a new password in Settings › This node: every app then needs the new one, and your other browsers log in again.', '<a class="btn sm primary" href="/settings/node" data-setup-settings>Open This node</a>'],
       music: () => ['Connect your music', has.music ? `${countOf(n(info.library.tracks), 'songs')}${info.library.albums ? ` · ${countOf(n(info.library.albums), 'albums')}` : ''}. More folders: Library › Node library.` : 'Sign in to a streaming service or add a music folder from this node.', musicBody],
-      play: () => ['Play something', tracks ? `It plays ${hereIn()}. To play on speakers or another device, ${shellMode() === 'phone' ? 'pick one in Zones, or its name at the top of Now playing' : 'use the zone button at the bottom right'}.` : musicTodo ? 'Once your music is in.' : `Search for a song, or browse your services in Settings › Music services. It plays ${hereIn()}, or on a speaker from the zone button.`, tracks ? `<button class="btn sm primary" id="setupplay">${icon('play')} Shuffle my music</button>` : musicTodo ? '' : '<button class="btn sm" data-setup-sources>Music services</button>'],
+      play: () => ['Play something', esc(setupPlaySub(tracks, musicTodo)), tracks ? `<button class="btn sm primary" id="setupplay">${icon('play')} Shuffle my music</button>` : musicTodo ? '' : '<button class="btn sm" data-setup-sources>Music services</button>'],
       contact: () => ['See what people on Pubky play', has.contact ? 'Trending songs, tags and friends\' picks show on Home.' : 'The music index (Pinakes), MusicBrainz and Wikipedia ask each app for a way to reach whoever runs it: an email or a website. It goes only to them.', '<div class="toolbar"><input class="input" id="setupcontact" placeholder="you@example.org or https://your.site" aria-label="Your email or website"><button class="btn" id="setupcontactsave">Save</button></div>'],
       speakers: () => ['Play on your speakers (optional)', 'No speaker found yet. Speakers and streamers on your network show up by themselves; Snapcast and MPD need a line in the node’s config.', `<div class="toolbar"><button class="btn sm" id="setupspeakers">Look for speakers</button><a class="lnk small" href="${SPEAKERS_GUIDE}" target="_blank" rel="noopener">Which speakers work</a></div>`],
       pubky: () => (hsHere && !has.pubky
@@ -88,13 +113,14 @@
         + '</ol></div></section>';
     } else {
       box.innerHTML = '';
+      box.setupPlayState = null;
       return;
     }
     const again = () => { clearTimeout(state.setupTimer); state.setupTimer = setTimeout(() => { if (state.view === 'home') renderSetup(); }, 1500); };
     // While the files are read only the count changes: the card stays, with the focus and what is typed in it
     const count = () => { const c = $('[role="status"]', box); if (c) wordsIn(c, reading); };
     if (info.scanning && box.firstElementChild && box.setupHtml === html) { count(); state.setupScanning = true; again(); return; }
-    box.innerHTML = html; box.setupHtml = html; count();
+    box.innerHTML = html; box.setupHtml = html; box.setupPlayState = !noMusicYet && nextSteps.some((x) => x.id === 'play') ? { tracks, musicTodo } : null; count();
     { const nc = $('#h-needcontact'); if (nc && nextSteps.some((x) => x.id === 'contact')) nc.hidden = true; } // (Home's own line asks for it too: once is enough)
     const addFolder = async (path) => {
       if (!path) return;

@@ -791,6 +791,139 @@ function createLocalNode() {
       check(!!blobReadyForEarly && !!earlyErrHttp,
         `Part 2 [${ENGINE}]: Play on broken blob before audio.error populates falls back to HTTP on NotSupportedError (blob=${!!blobReadyForEarly}, http=${!!earlyErrHttp})`);
 
+      // Pause-race in browserResume: if Pause runs between play() rejecting with NotSupportedError and catch running, stay paused
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
+        { id: 404, uri: 'track:4', track_id: 4, title: 'Track Four Pause Race', duration_ms: 5000 },
+      ]);
+      const blobReadyResumeRace = await until(() => page.evaluate(() => window.pmPlayer.now().index === 1 && String(document.querySelector('#browser').getAttribute('src') || '').startsWith('blob:')), 8000);
+      await page.click('#np');
+      await page.waitForSelector('#nowplaying:not([hidden]) [data-npt="toggle"]');
+      await page.click('#nowplaying [data-npt="toggle"]'); // Pause on active blob
+      await page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        window.__origAudioPlayRace = a.play.bind(a);
+        window.__playEvents = [];
+        let raceOnce = true;
+        a.play = () => {
+          if (raceOnce && String(a.getAttribute('src') || '').startsWith('blob:')) {
+            raceOnce = false;
+            Object.defineProperty(a, 'paused', { get: () => false, configurable: true });
+            queueMicrotask(() => {
+              document.querySelector('#toggle')?.click();
+              delete a.paused;
+              a.dispatchEvent(new Event('pause'));
+            });
+            return Promise.reject(new DOMException('cannot decode yet', 'NotSupportedError'));
+          }
+          return window.__origAudioPlayRace();
+        };
+      });
+      let resumeRaceStayedPaused = false;
+      try {
+        await page.click('#nowplaying [data-npt="toggle"]');
+        await sleep(180);
+        resumeRaceStayedPaused = await page.evaluate(() => {
+          const a = document.querySelector('#browser');
+          delete a.paused;
+          return !!(a && a.paused && String(a.getAttribute('src') || '').startsWith('blob:') && !window.__playEvents.some((e) => /\/v1\/library\/tracks\/4\/file/.test(e.src)));
+        });
+      } finally {
+        await page.evaluate(() => {
+          const a = document.querySelector('#browser');
+          delete a.paused;
+          if (window.__origAudioPlayRace) { a.play = window.__origAudioPlayRace; window.__origAudioPlayRace = null; }
+        });
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('#nowplaying', { state: 'hidden' });
+      }
+      check(!!blobReadyResumeRace && resumeRaceStayedPaused,
+        `Part 2 [${ENGINE}]: Pause between NotSupportedError and browserResume catch stays paused without HTTP fallback (blob=${!!blobReadyResumeRace}, stayedPaused=${resumeRaceStayedPaused})`);
+
+      // Pause-race in browserPlay (usedBlob): if Pause runs between blob play() rejecting with NotSupportedError and catch running, stay paused
+      const blobsBeforeUsedRace = await page.evaluate(() => window.__blobUrlsCreated.length);
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
+        { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two Pause Race', duration_ms: 800 },
+      ]);
+      const usedBlobReady = await until(() => page.evaluate((n) => window.__blobUrlsCreated.length > n, blobsBeforeUsedRace), 5000);
+      const t2HitsBeforeUsedRace = srv.hits.filter((h) => h.path === '/v1/library/tracks/2/file' && h.ahead !== '1').length;
+      await page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        window.__origAudioPlayUsedRace = a.play.bind(a);
+        window.__playEvents = [];
+        let raceOnce = true;
+        a.play = () => {
+          if (raceOnce && String(a.getAttribute('src') || '').startsWith('blob:')) {
+            raceOnce = false;
+            Object.defineProperty(a, 'paused', { get: () => false, configurable: true });
+            queueMicrotask(() => {
+              document.querySelector('#toggle')?.click();
+              delete a.paused;
+              a.dispatchEvent(new Event('pause'));
+            });
+            return Promise.reject(new DOMException('cannot decode blob', 'NotSupportedError'));
+          }
+          return window.__origAudioPlayUsedRace();
+        };
+        a.dispatchEvent(new Event('ended'));
+      });
+      let usedRaceStayedPaused = false;
+      try {
+        await sleep(180);
+        usedRaceStayedPaused = await page.evaluate(() => {
+          const a = document.querySelector('#browser');
+          delete a.paused;
+          return !!(a && a.paused && window.pmPlayer.now().index === 1 && !document.querySelector('#playspin') && !window.__playEvents.some((e) => /\/v1\/library\/tracks\/2\/file/.test(e.src)));
+        });
+      } finally {
+        await page.evaluate(() => {
+          const a = document.querySelector('#browser');
+          if (window.__origAudioPlayUsedRace) { a.play = window.__origAudioPlayUsedRace; window.__origAudioPlayUsedRace = null; }
+        });
+      }
+      const t2HitsAfterUsedRace = srv.hits.filter((h) => h.path === '/v1/library/tracks/2/file' && h.ahead !== '1').length;
+      check(!!usedBlobReady && usedRaceStayedPaused && t2HitsAfterUsedRace === t2HitsBeforeUsedRace,
+        `Part 2 [${ENGINE}]: Pause between NotSupportedError and browserPlay usedBlob catch stays paused without HTTP fallback (blob=${!!usedBlobReady}, stayedPaused=${usedRaceStayedPaused}, liveHits=${t2HitsBeforeUsedRace}->${t2HitsAfterUsedRace})`);
+
+      // Pause while playing, then immediately resume on active blob before queued 'pause' event fires -> NotSupportedError still falls back to HTTP
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
+        { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two PauseThenPlay', duration_ms: 800 },
+      ]);
+      const ptpBlobReady = await until(() => page.evaluate(() => window.pmPlayer.now().index === 1 && String(document.querySelector('#browser').getAttribute('src') || '').startsWith('blob:') && !document.querySelector('#browser').paused), 8000);
+      await page.click('#np');
+      await page.waitForSelector('#nowplaying:not([hidden]) [data-npt="toggle"]');
+      await page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        const origPlay = a.play.bind(a);
+        window.__origAudioPlayPtp = origPlay;
+        window.__playEvents = [];
+        let rejectOnce = true;
+        // Pause via Now playing while playing (queues async 'pause' task), then immediately Play via bar #toggle (browserResume)
+        document.querySelector('#nowplaying [data-npt="toggle"]')?.click();
+        a.play = () => {
+          if (rejectOnce && String(a.getAttribute('src') || '').startsWith('blob:')) {
+            rejectOnce = false;
+            return new Promise((_, rej) => setTimeout(() => rej(new DOMException('cannot decode blob', 'NotSupportedError')), 60));
+          }
+          return origPlay();
+        };
+        document.querySelector('#toggle')?.click();
+      });
+      const ptpRecoveredHttp = await until(() => page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        return !!(a && /\/v1\/library\/tracks\/2\/file/.test(a.getAttribute('src') || '') && window.__playEvents.some((e) => /\/v1\/library\/tracks\/2\/file/.test(e.src)));
+      }), 4000);
+      await page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        if (window.__origAudioPlayPtp) { a.play = window.__origAudioPlayPtp; window.__origAudioPlayPtp = null; }
+      });
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('#nowplaying', { state: 'hidden' });
+      check(!!ptpBlobReady && !!ptpRecoveredHttp,
+        `Part 2 [${ENGINE}]: Pause then immediate Play before async pause event still falls back to HTTP on NotSupportedError (blob=${!!ptpBlobReady}, http=${!!ptpRecoveredHttp})`);
+
       // c3 + d4: 5 s Track 4 first -> preloaded 5 s Track 4 (id: 402) breaks mid-song -> picks up from HTTP URL, and browserSeek during due pickup also switches off blob: to HTTP URL
       await page.evaluate((q) => window.pmPlayer.play(q), [
         { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Long', duration_ms: 5000 },
@@ -1037,6 +1170,33 @@ function createLocalNode() {
       await sleep(80);
       check(!abortedInsideBuf && !!abortedOutsideBuf && t2AheadCountSeek === 1,
         `Part 2 [${ENGINE}]: seek inside buffered [2..5s] keeps preload (aborted=${abortedInsideBuf}), seek before buffered cancels preload (aborted=${!!abortedOutsideBuf}, ahead=${t2AheadCountSeek})`);
+
+      // Unified buffer tail check: buffered [0..4.55s] on 5s song reaches end target (4.5s) and preloads; seeking to 4.85s in the tail keeps preload instead of revoking it
+      srv.abortedPreloads.length = 0;
+      const hitsBeforeTailSeek = srv.hits.length;
+      await page.evaluate(() => {
+        const a = document.querySelector('#browser');
+        Object.defineProperty(a, 'buffered', { get: () => ({ length: 1, start: () => 0.0, end: () => 4.55 }), configurable: true });
+      });
+      await page.evaluate((q) => window.pmPlayer.play(q), [
+        { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Tail', duration_ms: 5000 },
+        { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two Tail', duration_ms: 800 },
+      ]);
+      await until(() => srv.hits.slice(hitsBeforeTailSeek).some((h) => h.path === '/v1/library/tracks/2/file' && h.ahead === '1'), 4000);
+      await page.click('#np');
+      await page.waitForSelector('#nowplaying:not([hidden]) #npseek');
+      const seekBoxTail = await page.locator('#npseek').boundingBox();
+      await page.mouse.click(seekBoxTail.x + seekBoxTail.width * 0.97, seekBoxTail.y + seekBoxTail.height / 2); // ~4.85 s (in buffered tail)
+      await sleep(120);
+      const abortedTailBuf = srv.abortedPreloads.includes(2);
+      await page.click('#nowplaying [data-npt="toggle"]');
+      await page.waitForFunction(() => document.querySelector('#browser')?.paused === true);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('#nowplaying', { state: 'hidden' });
+      await page.evaluate(() => { delete document.querySelector('#browser').buffered; });
+      await sleep(80);
+      check(!abortedTailBuf,
+        `Part 2 [${ENGINE}]: seek into buffered tail [4.85s when buffered 0..4.55s] keeps preload (aborted=${abortedTailBuf})`);
 
       // 3) Zone switch mid-preload (navigate to Zones first so clicking [data-zsel="z1"] hits directly without navigation delay)
       await page.click('.bnav[data-bnav="zones"]');

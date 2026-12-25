@@ -109,6 +109,73 @@ const measure = () => {
           check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
       }
+      // Get started › Play something names the active room/zone and updates in place when it changes
+      {
+        const Z = (id, name) => ({ id, name, output: `upnp:${id}`, transport: 'stopped', queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 25, muted: false }, now_playing: null });
+        const zones = [Z('z1', 'Kitchen'), Z('z2', 'Study')];
+        const { context, page, state } = await fx.create(browser, width, {
+          mobile: phone,
+          zone: 'z1',
+          fixtures: {
+            ...fixturesFor(false, 'play'),
+            '/zones': { body: zones },
+          },
+        });
+        try {
+          await context.routeWebSocket(/\/v1\/events/, (ws) => {
+            ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+            ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
+          });
+          await fx.go(page, '/');
+          await page.locator('[data-step="play"] #setupplay').waitFor({ timeout: 8000 });
+          await page.waitForFunction(() => /Kitchen/.test(document.querySelector('#zonename')?.textContent || ''), null, { timeout: 8000 });
+          const subKitchen = await page.locator('[data-step="play"] .sub').textContent();
+          check(/It plays on Kitchen\./.test(subKitchen) && !/in this browser/.test(subKitchen), `${width}px: Play something names Kitchen when Kitchen is selected ("${subKitchen}")`);
+          await page.evaluate(() => { window.__setupBtn0 = document.querySelector('#setupplay'); });
+          const pickZone = async (zid) => {
+            if (phone) {
+              await page.click('#np');
+              await page.locator('#npzone').waitFor({ state: 'visible', timeout: 8000 });
+              await page.click('#npzone');
+              await page.locator(`#zonepop [data-zone="${zid}"]`).click();
+              await page.click('#npclose');
+              await page.locator('#nowplaying').waitFor({ state: 'hidden', timeout: 8000 });
+            } else {
+              await page.click('#zonebtn');
+              await page.locator(`#zonepop [data-zone="${zid}"]`).click();
+            }
+          };
+          await pickZone('browser');
+          await page.waitForFunction(() => /This browser/.test(document.querySelector('#zonename')?.textContent || ''), null, { timeout: 8000 });
+          const subBrowser = await page.locator('[data-step="play"] .sub').textContent();
+          const sameBtn = await page.evaluate(() => document.querySelector('#setupplay') === window.__setupBtn0);
+          check(/It plays in this browser\./.test(subBrowser) && sameBtn, `${width}px: switching to This browser updates Play something in place ("${subBrowser}", sameBtn=${sameBtn})`);
+          await pickZone('z2');
+          await page.waitForFunction(() => /Study/.test(document.querySelector('#zonename')?.textContent || ''), null, { timeout: 8000 });
+          const subStudy = await page.locator('[data-step="play"] .sub').textContent();
+          check(/It plays on Study\./.test(subStudy) && !/in this browser/.test(subStudy), `${width}px: switching to Study updates Play something in place ("${subStudy}")`);
+          check(!state.errors.length, `${width}px: zone switch on Get started has no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
+      if (phone) {
+        const { context, page, state } = await fx.create(browser, width, {
+          mobile: true,
+          tracks: [],
+          fixtures: {
+            ...fixturesFor(false, 'play'),
+            '/info': { body: { name: 'Fixture node', offline: false, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } },
+            '/library/tracks': { body: { tracks: [], next: null } },
+            '/library/home': { body: { recently_played: [], recently_added: [], forgotten: [] } },
+          },
+        });
+        try {
+          await fx.go(page, '/');
+          await page.locator('[data-step="play"] [data-setup-sources]').waitFor({ timeout: 8000 });
+          const subNoTracks = await page.locator('[data-step="play"] .sub').textContent();
+          check(!/zone button/.test(subNoTracks) && /Zones/.test(subNoTracks), `${width}px: Play something without local tracks points to Zones on phone ("${subNoTracks}")`);
+          check(!state.errors.length, `${width}px: no-tracks Play something has no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
     }
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');
