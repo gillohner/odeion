@@ -369,6 +369,54 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
         check(state.errors.length === 0, `expired token: no page errors${state.errors.length ? ` (${state.errors[0]})` : ''}`);
       } finally { await context.close(); }
     }
+    // Navigating away while selection bar Add to collection… awaits GET /playlists opens no stale picker
+    {
+      const { context, page, state } = await fx.create(browser, 1280, { fixtures, tracks, collections: [] });
+      let relPlaylists = null;
+      let playlistsSeen = null;
+      const seenWait = new Promise((res) => { playlistsSeen = res; });
+      const plGate = new Promise((res) => { relPlaylists = res; });
+      try {
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#isongs [data-selstart]');
+        await page.click('#isongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.locator('.selbox input').first().check();
+        await page.route('**/v1/playlists', async (r) => {
+          if (r.request().method() === 'GET') {
+            playlistsSeen();
+            await plGate;
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([fx.summary]) });
+          }
+          return r.fallback();
+        });
+        await page.click('.selbar [data-sel="playlist"]');
+        await Promise.race([seenWait, sleep(10000).then(() => { throw new Error('GET /playlists was not sent'); })]);
+        await page.click('.nav-item[data-view="playlists"]');
+        await page.waitForFunction(() => location.pathname === '/playlists' && !document.querySelector('.selbar'), null, { timeout: 10000 });
+        await fx.landed(page, /\/v1\/playlists$/, relPlaylists);
+        const dialogs = await page.locator('dialog[open]').count();
+        // (Select closed on the same page while the list is read: no picker either)
+        // (loaded anew: with the collections known the picker opens at once)
+        await page.unroute('**/v1/playlists');
+        let relAgain; const againGate = new Promise((res) => { relAgain = res; }); let againSeen = false;
+        await page.route('**/v1/playlists', async (r) => { if (r.request().method() !== 'GET') return r.fallback(); againSeen = true; await againGate; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([fx.summary]) }); });
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#isongs [data-selstart]');
+        await page.click('#isongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.locator('.selbox input').first().check();
+        await page.click('.selbar [data-sel="playlist"]');
+        for (let k = 0; k < 200 && !againSeen; k++) await sleep(50);
+        await page.click('.selbar [data-sel="cancel"]');
+        await page.waitForSelector('.selbar', { state: 'detached' });
+        await fx.landed(page, /\/v1\/playlists$/, relAgain);
+        const afterCancel = await page.locator('dialog[open]').count();
+        check(againSeen && afterCancel === 0, `Select closed while Add to collection… reads /playlists opens no picker (${againSeen}, ${afterCancel})`);
+        check(dialogs === 0, `navigating away while Add to collection… reads /playlists opens no stale picker (${dialogs})`);
+        check(state.errors.length === 0, `Add to collection… nav guard: no page errors${state.errors.length ? ` (${state.errors[0]})` : ''}`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`\n${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);

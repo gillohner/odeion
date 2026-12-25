@@ -610,6 +610,92 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         putGate = null; relHoldStar();
         await quiet();
 
+        // 3h2. Older /reviews read after a newer note save still shows saved notes and resets Cancel to them (both non-empty and cleared)
+        for (const [caseName, startText, saveText] of [
+          ['non-empty after empty read', '', 'Newest saved note'],
+          ['updated over older text', 'Old note', 'Replaced saved note'],
+          ['cleared after older text', 'Old note', ''],
+        ]) {
+          review = { rating: 6, text: startText };
+          await fx.go(page, '/album/lib-7');
+          await page.waitForSelector('#notesbtn');
+          await page.click('#notesbtn');
+          await page.fill('#notestext', saveText);
+          let relSaveNote; putGate = new Promise((res) => { relSaveNote = res; });
+          const putsBefore = putCalls;
+          await page.click('#notessave');
+          await until(() => putCalls === putsBefore + 1);
+          await page.evaluate(() => document.querySelector('.nav-item[data-view="playlists"]').click());
+          await until(() => page.evaluate(() => location.pathname === '/playlists' && !document.querySelector('#stars')));
+          let relOlderReviews; reviewsGate = new Promise((res) => { relOlderReviews = res; }); reviewsRead = 0;
+          await page.goBack();
+          await until(() => reviewsRead >= 1); reviewsGate = null;
+          await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+          putGate = null; relSaveNote();
+          await page.waitForFunction(() => /Review saved/.test((document.querySelector('#toast') || {}).textContent || ''));
+          let relHoldCatch; const holdCatch = new Promise((res) => { relHoldCatch = res; });
+          itemGate = holdCatch;
+          relOlderReviews();
+          await page.waitForSelector('#stars [data-rate="6"]');
+          const olderDraw = await page.evaluate(() => ({
+            btn: document.getElementById('notesbtn')?.textContent?.trim(),
+            notes: document.getElementById('notes')?.textContent || null,
+            val: document.getElementById('notestext')?.value,
+          }));
+          check(olderDraw.btn === (saveText ? 'Edit notes' : 'Add notes') && olderDraw.notes === (saveText || null) && olderDraw.val === saveText,
+            `${tag}: older /reviews read (${caseName}) keeps saved notes (${JSON.stringify(olderDraw)})`);
+          await page.click('#notesbtn');
+          await page.fill('#notestext', 'Discarded edit');
+          await page.click('#notescancel');
+          const afterCancel = await page.evaluate(() => ({
+            hidden: document.getElementById('notesedit')?.hidden,
+            btn: document.getElementById('notesbtn')?.textContent?.trim(),
+            notes: document.getElementById('notes')?.textContent || null,
+            notesHidden: document.getElementById('notes')?.hidden ?? null,
+            val: document.getElementById('notestext')?.value,
+          }));
+          check(afterCancel.hidden && afterCancel.btn === (saveText ? 'Edit notes' : 'Add notes') && afterCancel.notes === (saveText || null) && afterCancel.val === saveText && (!saveText || afterCancel.notesHidden === false),
+            `${tag}: older /reviews read (${caseName}) Cancel restores saved notes (${JSON.stringify(afterCancel)})`);
+          itemGate = null; relHoldCatch();
+          await quiet();
+        }
+
+        // 3h3. A note changed on after Save keeps its words over that older read, and Cancel gives the saved note; a note
+        // written on another device meanwhile shows with the next read
+        const leave = async () => { await page.evaluate(() => document.querySelector('.nav-item[data-view="playlists"]').click()); await until(() => page.evaluate(() => location.pathname === '/playlists' && !document.querySelector('#stars'))); };
+        review = { rating: 6, text: 'Old note' };
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#notesbtn');
+        await page.click('#notesbtn');
+        await page.fill('#notestext', 'Saved words');
+        let relOn; putGate = new Promise((res) => { relOn = res; });
+        const putsBeforeOn = putCalls;
+        await page.click('#notessave');
+        await until(() => putCalls === putsBeforeOn + 1);
+        await page.fill('#notestext', 'Saved words and more');
+        await leave();
+        let relOlderOn; reviewsGate = new Promise((res) => { relOlderOn = res; }); reviewsRead = 0;
+        await page.goBack();
+        await until(() => reviewsRead >= 1); reviewsGate = null;
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        putGate = null; relOn();
+        await page.waitForFunction(() => /Review saved/.test((document.querySelector('#toast') || {}).textContent || ''));
+        let relCatchOn; itemGate = new Promise((res) => { relCatchOn = res; });
+        relOlderOn();
+        await page.waitForSelector('#stars [data-rate="6"]');
+        const typedOn = await page.evaluate(() => ({ open: !document.getElementById('notesedit').hidden, val: document.getElementById('notestext').value }));
+        await page.click('#notescancel');
+        const cancelOn = await page.evaluate(() => document.getElementById('notestext').value);
+        check(typedOn.open && typedOn.val === 'Saved words and more' && cancelOn === 'Saved words', `${tag}: words typed after Save stay over an older read, Cancel gives the saved note (${JSON.stringify(typedOn)}, ${cancelOn})`);
+        itemGate = null; relCatchOn();
+        await quiet();
+        await leave();
+        review = { rating: 6, text: 'From the other device' };
+        await page.goBack();
+        await page.waitForSelector('#notes');
+        const other = await page.evaluate(() => ({ notes: document.getElementById('notes').textContent, val: document.getElementById('notestext').value }));
+        check(other.notes === 'From the other device' && other.val === 'From the other device', `${tag}: a note from another device shows with a read after the save (${JSON.stringify(other)})`);
+
         // 3i. Star/note save when item becomes 404 gone meanwhile moves focus to [data-back] (even if focus fell off #stars before redraw)
         let relGonePut; putGate = new Promise((res) => { relGonePut = res; });
         const putsBeforeGone = putCalls;

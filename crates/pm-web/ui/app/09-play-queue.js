@@ -903,9 +903,12 @@
   // that play was asked for, while it isn't playing, starts that speaker's queue, so it calls the play off
   // too. The node starts nothing for Previous past 3 s or on the first song (only back to its start), nor for Next
   // on the last one, unless repeat all goes round or its radio goes on (from a library, TIDAL or Qobuz song, repeat off))
-  const queueAsks = new Map(); let lastStart = 0; let lastStartZone = null;
+  // (`queueStarts`: each zone's last one that was no add, for `overtaken`: a Play's own words, what it left out say, come
+  // only while no newer Play was asked for that zone; an add behind it doesn't call it off. On This browser it does, as in
+  // playTracks)
+  const queueAsks = new Map(); const queueStarts = new Map(); let lastStart = 0; let lastStartZone = null;
   let askSeq = 0;
-  const askQueue = (zid, add = false) => { const n = ++askSeq; queueAsks.set(zid, n); if (!add) { lastStart = n; lastStartZone = zid; } return { zid, n }; };
+  const askQueue = (zid, add = false) => { const n = ++askSeq; queueAsks.set(zid, n); if (!add) { lastStart = n; lastStartZone = zid; queueStarts.set(zid, n); } return { zid, n }; };
   const startedNow = () => { lastStart = ++askSeq; };
   const stepStarts = (zid, action) => {
     const z = state.zones[zid]; if (!z || zid !== lastStartZone || z.transport === 'playing') return false;
@@ -915,6 +918,7 @@
     return action === 'previous' && !!z.now_playing && !(z.now_playing.position_ms > 3000) && at != null && (at > 0 || all);
   };
   const lastAsked = (zid, a) => !!a && a.zid === zid && (queueAsks.get(zid) || 0) === a.n;
+  const overtaken = (a) => !!a && (a.zid === BROWSER ? !lastAsked(BROWSER, a) : (queueStarts.get(a.zid) || 0) > a.n);
   // (songs pressed on another zone that land on This browser, the zone in use having changed while they
   // were fetched: when This browser was asked anything after that press, they are not the last word
   // there, so they get a number of This browser's that is never the last (n 0) and a new queue of

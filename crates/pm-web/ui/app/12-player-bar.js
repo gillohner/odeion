@@ -628,12 +628,23 @@
   // (its own count: a tag saved draws only the Tags box again, not what loads beside it)
   let npTagGen = 0;
   let npTagSug = null;
+  let npTagWait = null;
+  const clearNpTagWait = () => { if (!npTagWait) return; const w = npTagWait; npTagWait = null; if (w.stopAct) w.stopAct(); };
+  const stopIfUnused = (stopAct) => { if (stopAct && (!npTagWait || npTagWait.stopAct !== stopAct)) stopAct(); };
+  const TAG_WANT_SEL = /^#(nptagadd|nptagbtn|nptagretry)$|\[data-(nptagrm|np-tag|tsugg|hsconnect)/;
   const npTagJobs = new Map();
   const npFormSaving = (song) => { for (const j of npTagJobs.values()) if (j.song === song && j.form) return true; return false; };
   const fillNpPubky = async (it, gen = npGen, opts = {}) => {
     const tagGen = ++npTagGen;
     const live = () => gen === npGen && tagGen === npTagGen;
     const song = `${it.id}|${it.track_id}|${it.uri}`; npTagSong = song;
+    if (opts.focus) {
+      if (npTagWait && npTagWait.stopAct && npTagWait.stopAct !== opts.stopAct) npTagWait.stopAct();
+      npTagWait = { song, at: Date.now(), focus: opts.focus, acted: opts.acted, stopAct: opts.stopAct };
+    } else if (npTagWait && (npTagWait.song !== song || Date.now() - npTagWait.at > 3000 || (npTagWait.acted && npTagWait.acted()))) {
+      if (npTagWait.song === song && npTagWait.acted && npTagWait.acted() && state.npWant && state.npWant.gen === gen && !state.npWant.kept && TAG_WANT_SEL.test(state.npWant.focus || '')) state.npWant.focus = null;
+      clearNpTagWait();
+    }
     const tid = it.track_id ?? (/^track:(\d+)$/.exec(it.uri || '') || [])[1];
     const songPage = npPageId(it.uri);
     const pageUri = songPage && !/^lib-/.test(songPage) ? uriOf('song', songPage) : null;
@@ -653,8 +664,8 @@
     };
     drawHeart();
     npHeartPaint = () => { if (!live()) return; const on = favNow(); if (on !== fav) { fav = on; drawHeart(); } };
-    if (tid != null) { try { t = await api('GET', `/library/tracks/${tid}`); } catch { t = null; } if (!live()) { if (opts.stopAct) opts.stopAct(); return; } if (t) { fav = isFav(t); drawHeart(); } }
-    if (!$('#nppubky', overlay)) { if (opts.stopAct) opts.stopAct(); return; }
+    if (tid != null) { try { t = await api('GET', `/library/tracks/${tid}`); } catch { t = null; } if (!live()) { if (npTagSong !== song && npTagWait && npTagWait.song === song) clearNpTagWait(); return; } if (t) { fav = isFav(t); drawHeart(); } }
+    if (!$('#nppubky', overlay)) { clearNpTagWait(); return; }
     const target = t ? { track_id: Number(tid) } : pageUri ? { uri: pageUri } : null;
     const pageRow = songPage && !$('.np-bsheet', overlay) ? `<div class="np-pubky-row"><button class="btn ghost sm" id="nppage">${icon('compass')} Go to song page</button></div>` : '';
     let tags = []; let hs = null; let needsMatch = false; let sugAsk = null; let tagsErr = null;
@@ -668,19 +679,24 @@
       needsMatch = !!(tr && tr.needs_match) && isListener(); // (the owner's tags wait for the match)
       hs = (tr && tr.homeserver) || null;
     }
-    const box = $('#nppubky', overlay); if (!box || !live()) { if (opts.stopAct) opts.stopAct(); return; }
+    const box = $('#nppubky', overlay);
+    if (!box) { clearNpTagWait(); return; }
+    if (!live()) { if (npTagSong !== song && npTagWait && npTagWait.song === song) clearNpTagWait(); return; }
+    const wait = npTagWait && npTagWait.song === song && Date.now() - npTagWait.at <= 3000 ? npTagWait : null;
+    if (npTagWait) { if (wait) npTagWait = null; else clearNpTagWait(); }
     // (the suggestions on screen stay until the new ones come, filtered against tags already on the song)
     const sugWas = !tagsErr && npTagSug && npTagSug.song === song ? tagSuggestionsHtml(newTagsOnly(npTagSug.sug, tags.map((x) => x.label))) : '';
     const curTa = $('#nptagadd', box);
     const act = document.activeElement;
-    const focusInfo = (opts.focus && !(opts.acted && opts.acted())) ? opts.focus
-      : !act || !box.contains(act) ? null
+    const waitFocus = wait && !(wait.acted && wait.acted()) ? wait.focus : null;
+    const focusInfo = waitFocus
+      || (!act || !box.contains(act) ? null
         : act === curTa ? { kind: 'input', sel: [curTa.selectionStart, curTa.selectionEnd, curTa.selectionDirection || 'none'] }
           : act.id === 'nptagbtn' ? { kind: 'btn' }
             : act.id === 'nptagretry' ? { kind: 'retry' }
               : act.dataset.nptagrm ? { kind: 'rm', label: act.dataset.nptagrm, idx: Math.max(0, $$('[data-nptagrm]', box).indexOf(act)) }
                 : act.dataset.tsugg ? { kind: 'sugg', label: act.dataset.tsugg, idx: Math.max(0, $$('[data-tsugg]', box).indexOf(act)) }
-                  : act.dataset.npTag ? { kind: 'open', label: act.dataset.npTag } : null;
+                  : act.dataset.npTag ? { kind: 'open', label: act.dataset.npTag } : null);
     const hsNote = hs && (!hs.connected || hs.lost)
       ? `<p class="muted small warn-text">${hs.lost ? 'Approve this node again in Ring to keep saving your tags.' : 'Connect your homeserver to keep your own tags.'} <button type="button" class="btn sm ghost" data-hsconnect>${hs.lost ? 'Approve again' : 'Connect'}</button></p>`
       : '';
@@ -708,7 +724,8 @@
         if (rt.getAttribute('aria-disabled')) return;
         const had = document.activeElement === rt;
         const wa = had ? watchAct(true, rt) : null;
-        return Promise.resolve(fillNpPubky(it, npGen, had ? { focus: { kind: 'retry' }, acted: () => wa.acted(), stopAct: () => wa.stop() } : {})).finally(() => { if (wa) wa.stop(); });
+        const stopAct = wa ? () => wa.stop() : null;
+        return Promise.resolve(fillNpPubky(it, npGen, had ? { focus: { kind: 'retry' }, acted: () => wa.acted(), stopAct } : {})).finally(() => stopIfUnused(stopAct));
       };
     }
     const pb = $('#nppage', box); if (pb) pb.onclick = () => setView('item', { kind: 'song', id: songPage });
@@ -722,12 +739,18 @@
         if (npTagJobs.has(jobKey)) return;
         const had = document.activeElement === b;
         const wa = had ? watchAct(true, b) : null;
+        const stopAct = wa ? () => wa.stop() : null;
+        // (saved, its read still on the way: once taken off it can be added again. Looked at now and once it is off, for
+        // one saved only meanwhile; one typed since goes out after the removal, so it isn't saved then and stays)
+        const addDone = () => { const k = `${song}|${cleanTag(lbl)}`; if (npTagJobs.get(k)?.saved) npTagJobs.delete(k); };
+        addDone();
         return trackBusyJob(npTagJobs, jobKey, `[data-nptagrm="${CSS.escape(lbl)}"]`, e, async () => {
           try {
             await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
             invalidateTagCaches();
             if (npTagJobs.get(jobKey)?.song === song) npTagJobs.delete(jobKey);
-            if (npTagSong === song) await fillNpPubky(it, npGen, had ? { focus: { kind: 'rm', label: lbl, idx }, acted: () => wa.acted(), stopAct: () => wa.stop() } : {});
+            addDone();
+            if (npTagSong === song) await fillNpPubky(it, npGen, had ? { focus: { kind: 'rm', label: lbl, idx }, acted: () => wa.acted(), stopAct } : {});
           } catch (er) {
             toast(er.message, 'error');
             const curBtn = b.isConnected ? b : npTagSong === song ? $(`[data-nptagrm="${CSS.escape(lbl)}"]`, overlay) : null;
@@ -735,9 +758,9 @@
               if (had && !wa.acted() && (lostFocus() || $('#nppubky', overlay)?.contains(document.activeElement))) curBtn.focus({ preventScroll: true });
             } else if (npTagSong === song && had && !wa.acted()) {
               if (npTagJobs.get(jobKey)?.song === song) npTagJobs.delete(jobKey);
-              await fillNpPubky(it, npGen, { focus: { kind: 'rm', label: lbl, idx }, acted: () => wa.acted(), stopAct: () => wa.stop() });
+              await fillNpPubky(it, npGen, { focus: { kind: 'rm', label: lbl, idx }, acted: () => wa.acted(), stopAct });
             }
-          } finally { if (wa) wa.stop(); }
+          } finally { stopIfUnused(stopAct); }
         }, { song, label: lbl, form: false });
       };
     });
@@ -749,7 +772,7 @@
       markTagNoticeSeen();
       invalidateTagCaches();
       const job = npTagJobs.get(`${song}|${clean}`);
-      if (job) npTagJobs.delete(`${song}|${clean}`);
+      if (job) { job.form = false; job.saved = true; }
       toast(`Tagged #${clean}`);
       const dr = state.npTagDraft;
       if (dr && dr.song === song && cleanTag(dr.value) === clean) state.npTagDraft = null;
@@ -767,16 +790,17 @@
         const idx = Math.max(0, $$('[data-tsugg]', sugBox).indexOf(btn));
         const had = document.activeElement === btn;
         const wa = had ? watchAct(true, btn) : null;
+        const stopAct = wa ? () => wa.stop() : null;
         return trackBusyJob(npTagJobs, jobKey, `[data-tsugg="${CSS.escape(lbl)}"]`, ev, async () => {
           try {
-            await saveNpTag(clean, had ? { focus: { kind: 'sugg', label: clean, idx }, acted: () => wa.acted(), stopAct: () => wa.stop() } : {});
+            await saveNpTag(clean, had ? { focus: { kind: 'sugg', label: clean, idx }, acted: () => wa.acted(), stopAct } : {});
           } catch (er) {
             if (!btn.isConnected && npTagSong === song && had && !wa.acted() && (lostFocus() || $('#nppubky', overlay)?.contains(document.activeElement))) {
               const to = $(`[data-tsugg="${CSS.escape(lbl)}"]`, overlay) || $('[data-tsugg]', overlay) || besideField();
               if (to) to.focus({ preventScroll: true });
             }
             throw er;
-          } finally { if (wa) wa.stop(); }
+          } finally { stopIfUnused(stopAct); }
         }, { song, label: clean, form: false });
       };
       const bindNpSugg = () => {
@@ -796,6 +820,7 @@
           const to = $(`[data-tsugg="${CSS.escape(on)}"]`, sugBox) || (onIdx >= 0 && rest.length ? rest[Math.min(onIdx, rest.length - 1)] : rest[0]) || besideField();
           if (to) to.focus({ preventScroll: true });
         }
+        if (wait && state.npWant && state.npWant.gen === gen && !state.npWant.kept && TAG_WANT_SEL.test(state.npWant.focus || '')) state.npWant.focus = null;
         npRestore();
       });
     }
@@ -803,6 +828,7 @@
     if (ta && tf) {
       if (state.npTagDraft && state.npTagDraft.song === song) ta.value = state.npTagDraft.value;
       ta.oninput = () => { state.npTagDraft = { song, value: ta.value }; };
+      if (wait && state.npWant && state.npWant.gen === gen && !state.npWant.kept && TAG_WANT_SEL.test(state.npWant.focus || '')) state.npWant.focus = null;
       npRestore();
       if (state.npWant && state.npWant.gen === gen && state.npWant.focus === '#nptagretry' && Date.now() - state.npWant.at <= 3000 && !$('#nptagretry', box) && !tagsErr && lostFocus()) {
         state.npWant.focus = null;
@@ -829,7 +855,7 @@
           if (to) to.focus({ preventScroll: true });
         }
       }
-      if (opts.stopAct) opts.stopAct();
+      if (wait && wait.stopAct) wait.stopAct();
       // (held down, or typing an accented letter: Enter doesn't send, or a refused tag goes again and again)
       ta.onkeydown = (e) => { if (e.key === 'Enter' && (e.repeat || e.isComposing || e.keyCode === 229)) e.preventDefault(); };
       const btn = $('#nptagbtn', tf);
@@ -846,10 +872,11 @@
         const at = document.activeElement; const wasBtn = at === btn; const had = at === ta || wasBtn;
         const sel = at === ta ? [ta.selectionStart, ta.selectionEnd, ta.selectionDirection || 'none'] : null;
         const wa = had ? watchAct(true, at) : null;
+        const stopAct = wa ? () => wa.stop() : null;
         const job = { song, label: clean, form: true };
         npTagJobs.set(jobKey, job); setFormBusy(true, btn);
         try {
-          await saveNpTag(clean, had ? { focus: wasBtn ? { kind: 'btn' } : { kind: 'input', sel }, acted: () => wa.acted(), stopAct: () => wa.stop() } : {});
+          await saveNpTag(clean, had ? { focus: wasBtn ? { kind: 'btn' } : { kind: 'input', sel }, acted: () => wa.acted(), stopAct } : {});
         } catch (er) {
           if (npTagJobs.get(jobKey) === job) npTagJobs.delete(jobKey);
           toast(er.message, 'error');
@@ -860,8 +887,9 @@
               if (to) to.focus({ preventScroll: true });
             }
           }
-        } finally { if (npTagJobs.get(jobKey) === job) npTagJobs.delete(jobKey); if (wa) wa.stop(); }
+        } finally { if (npTagJobs.get(jobKey) === job) npTagJobs.delete(jobKey); stopIfUnused(stopAct); }
       };
-    } else if (opts.stopAct) opts.stopAct();
+    } else if (wait && wait.stopAct) wait.stopAct();
+    if (state.npWant && state.npWant.gen === gen && TAG_WANT_SEL.test(state.npWant.focus || '')) state.npWant.focus = null;
   };
   const np2Stream = (it) => !!(it && it.album === 'Internet radio');

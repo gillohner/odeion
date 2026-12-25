@@ -114,9 +114,17 @@ const library = { '/library/folders': { body: [['/srv/music', true]] }, '/librar
 // An artist whose releases didn't arrive (item.rs: albums empty, the catalogue's error), and another
 // whose page can't be read at all (its View all page says so)
 const artistPage = (id, extra) => ({ kind: 'artist', id, uri: null, target: { uri: `https://example.invalid/${id}` }, title: 'Synthetic artist', artist: null, album: null, year: null, image: null, source: 'TIDAL', source_id: 'tidal', section: 'artists', plays_from: { service: 'tidal', kind: 'artist', id, label: 'TIDAL', mode: 'full' }, connect: [], reading: false, pending: false, songs: [], total_ms: 0, albums: [], versions: [], also_on: [], about: [], open_on: [], related: [], concerts: [], ...extra });
+const pagedAlbums = Array.from({ length: 60 }, (_, i) => ({
+  id: `alb-${i + 1}`, title: `Release ${i + 1}`, artist: 'Synthetic paged artist', year: 2024 - (i % 10),
+  kind: 'album', release_type: 'album', compilation: false, section: 'albums', source: 'TIDAL', source_id: 'tidal', image: null,
+}));
 const artists = {
   '/item/artist/tidal-1': { body: artistPage('tidal-1', { catalogue: { source: 'tidal', complete: false, error: 'tidal answered 502 Bad Gateway' } }) },
   '/item/artist/tidal-2': { status: 502, body: { error: 'TIDAL answered 502 Bad Gateway' } },
+  '/item/artist/tidal-paged': { body: artistPage('tidal-paged', { title: 'Synthetic paged artist', albums: pagedAlbums }) },
+  '/item/artist/tidal-404': { status: 404, body: { error: 'not found' } },
+  '/item/artist/lib-11': { status: 404, body: { error: 'not found' } },
+  '/item/artist/lib-12': { body: artistPage('lib-12', { title: 'Library paged artist', source: 'Library', source_id: 'library', plays_from: { service: 'library', kind: 'artist', id: 'lib-12', label: 'Library', mode: 'full' }, albums: pagedAlbums }) },
 };
 // People & access with its people, its own sign-ins and the apps' passwords failing to read
 const people = { '/people': { status: 500, body: { error: 'the people list can’t be read' } }, '/me/sign-ins': { status: 500, body: { error: 'the sign-ins could not be read' } }, '/node/app-passwords': { status: 500, body: { error: 'the apps could not be read' } } };
@@ -230,6 +238,114 @@ const base = {
         await page.screenshot({ path: path.join(SHOTS, `people-${width}.png`), fullPage: true }).catch(() => {});
         const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
         check(wide <= 0, `${at}: People & access is no wider than the screen (${wide} px over)`);
+      } finally { await context.close(); }
+    }
+    // View all releases pager: >= 44 px on phone (both coarse pointer at 360 and Layout > Phone at
+    // 800 with fine pointer), desktop size at 1280; Enter on Next/Previous lands focus on the new
+    // heading at the top of the page instead of document.body, never steals focus moved while the
+    // page is loading, and a 404 on a library artist shows a gone notice with focus on Back.
+    const pagerCfgs = [
+      { width: 360, mobile: true, phone: true, layoutPhone: false, label: '360' },
+      { width: 800, mobile: false, phone: true, layoutPhone: true, label: '800-layout-phone' },
+      { width: 1280, mobile: false, phone: false, layoutPhone: false, label: '1280' },
+    ];
+    for (const cfg of pagerCfgs) {
+      const { width, mobile, phone, layoutPhone, label } = cfg;
+      const { context, page } = await fx.create(browser, width, { mobile, fixtures: { ...base } });
+      if (layoutPhone) await context.addInitScript(() => localStorage.setItem('pm.layout', 'phone'));
+      try {
+        await fx.go(page, '/artist/tidal-paged/releases/albums');
+        await page.locator('.pager [data-relpage="next"]').waitFor({ timeout: 8000 }).catch(() => {});
+        const pager = await page.evaluate(() => {
+          const prev = document.querySelector('.pager [data-relpage="prev"]');
+          const next = document.querySelector('.pager [data-relpage="next"]');
+          return {
+            shell: document.documentElement.dataset.shell || '',
+            prevH: prev ? Math.round(prev.getBoundingClientRect().height * 10) / 10 : null,
+            nextH: next ? Math.round(next.getBoundingClientRect().height * 10) / 10 : null,
+            over: document.documentElement.scrollWidth - innerWidth,
+          };
+        });
+        check(pager.over <= 0, `${label}: View all releases pager has no horizontal overflow (${pager.over} px)`);
+        for (const [name, h] of [['Previous', pager.prevH], ['Next', pager.nextH]]) {
+          if (phone) check(h !== null && h >= 44, `${label}: pager ${name} is >= 44 px in phone shell (${h} px, shell ${pager.shell})`);
+          else check(h !== null && h < 44, `${label}: pager ${name} keeps desktop size (${h} px)`);
+        }
+        await page.locator('.pager').scrollIntoViewIfNeeded().catch(() => {});
+        if (layoutPhone || width === 360) await page.screenshot({ path: path.join(SHOTS, `after-${label}-releases-pager.png`) }).catch(() => {});
+        // Scroll down and activate Next via Enter: focus must move to H1 (data-navfocus), not body
+        await page.locator('.pager [data-relpage="next"]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => /Page 2 of 2/.test(document.querySelector('.pager .pageinfo')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
+        const p2 = await page.evaluate(() => {
+          const a = document.activeElement;
+          const m = document.getElementById('main');
+          return { tag: a ? a.tagName : null, navfocus: a ? a.hasAttribute('data-navfocus') : false, scrollTop: m ? m.scrollTop : -1, info: document.querySelector('.pager .pageinfo')?.textContent?.trim() || '' };
+        });
+        check(/Page 2 of 2/.test(p2.info), `${label}: Enter on Next advances to Page 2 (${p2.info})`);
+        check(p2.tag === 'H1' && p2.navfocus, `${label}: paging to Page 2 moves focus to H1[data-navfocus] (${p2.tag}, navfocus=${p2.navfocus})`);
+        check(p2.scrollTop >= 0 && p2.scrollTop < 2, `${label}: paging to Page 2 scrolls #main to top (scrollTop=${p2.scrollTop})`);
+        // Enter on Previous back to Page 1 also restores focus to H1[data-navfocus]
+        await page.locator('.pager [data-relpage="prev"]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => /Page 1 of 2/.test(document.querySelector('.pager .pageinfo')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
+        const p1 = await page.evaluate(() => {
+          const a = document.activeElement;
+          return { tag: a ? a.tagName : null, navfocus: a ? a.hasAttribute('data-navfocus') : false, info: document.querySelector('.pager .pageinfo')?.textContent?.trim() || '' };
+        });
+        check(/Page 1 of 2/.test(p1.info), `${label}: Enter on Previous returns to Page 1 (${p1.info})`);
+        check(p1.tag === 'H1' && p1.navfocus, `${label}: paging back to Page 1 moves focus to H1[data-navfocus] (${p1.tag}, navfocus=${p1.navfocus})`);
+        // Focus moved elsewhere while Page 2 fetch is in flight is not stolen
+        let releaseFetch;
+        const holdFetch = new Promise((r) => { releaseFetch = r; });
+        const holdHandler = async (route) => {
+          await holdFetch;
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(artists['/item/artist/tidal-paged'].body) });
+        };
+        await page.route('**/v1/item/artist/tidal-paged*', holdHandler);
+        await page.locator('.pager [data-relpage="next"]').focus();
+        await page.keyboard.press('Enter');
+        const keepSel = phone ? '[data-bnav="library"]' : '#search';
+        await page.locator(keepSel).focus();
+        releaseFetch();
+        await page.waitForFunction(() => /Page 2 of 2/.test(document.querySelector('.pager .pageinfo')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
+        const kept = await page.evaluate((s) => document.activeElement === document.querySelector(s) && /Page 2 of 2/.test(document.querySelector('.pager .pageinfo')?.textContent || ''), keepSel);
+        check(kept, `${label}: focus moved to ${keepSel} during slow page load is preserved`);
+        await page.unroute('**/v1/item/artist/tidal-paged*', holdHandler);
+        // 404 on a library artist renders gone notice without Try again, and moves focus to Back on paging
+        await fx.go(page, '/artist/lib-11/releases/albums');
+        await page.locator('#main [data-gone]').waitFor({ timeout: 8000 }).catch(() => {});
+        const gone = await page.evaluate(() => ({ hasGone: !!document.querySelector('#main [data-gone]'), hasRetry: !!document.querySelector('#main #irelretry') }));
+        check(gone.hasGone && !gone.hasRetry, `${label}: 404 on library artist releases shows [data-gone] without #irelretry`);
+        // (a service's 404 may only mean signed out, or not read yet: Try again, not gone)
+        await fx.go(page, '/artist/tidal-404/releases/albums');
+        await page.locator('#main :is([data-gone], #irelretry)').first().waitFor({ timeout: 8000 }).catch(() => {});
+        const svc404 = await page.evaluate(() => ({ gone: !!document.querySelector('#main [data-gone]'), retry: !!document.querySelector('#main #irelretry') }));
+        check(!svc404.gone && svc404.retry, `${label}: a 404 for a service's artist keeps Try again (${JSON.stringify(svc404)})`);
+        await fx.go(page, '/artist/lib-12/releases/albums');
+        await page.locator('.pager [data-relpage="next"]').waitFor({ timeout: 8000 }).catch(() => {});
+        const failHandler = (route) => route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'not found' }) });
+        await page.route('**/v1/item/artist/lib-12*', failHandler);
+        await page.locator('.pager [data-relpage="next"]').focus();
+        await page.keyboard.press('Enter');
+        await page.locator('#main [data-gone]').waitFor({ timeout: 8000 }).catch(() => {});
+        const goneFocus = await page.evaluate(() => {
+          const a = document.activeElement;
+          return { hasGone: !!document.querySelector('#main [data-gone]'), hasRetry: !!document.querySelector('#main #irelretry'), onBack: !!(a && a.matches('[data-back]')) };
+        });
+        check(goneFocus.hasGone && !goneFocus.hasRetry && goneFocus.onBack, `${label}: 404 reached via pager moves focus to [data-back]`);
+        await page.unroute('**/v1/item/artist/lib-12*', failHandler);
+        // 502 reached via pager renders #irelretry and moves focus onto it
+        await fx.go(page, '/artist/tidal-paged/releases/albums');
+        await page.locator('.pager [data-relpage="next"]').waitFor({ timeout: 8000 }).catch(() => {});
+        const badHandler = (route) => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'TIDAL answered 502 Bad Gateway' }) });
+        await page.route('**/v1/item/artist/tidal-paged*', badHandler);
+        await page.locator('.pager [data-relpage="next"]').focus();
+        await page.keyboard.press('Enter');
+        await page.locator('#main #irelretry').waitFor({ timeout: 8000 }).catch(() => {});
+        const retryFocus = await page.evaluate(() => document.activeElement === document.querySelector('#main #irelretry'));
+        check(retryFocus, `${label}: 502 reached via pager moves focus to #irelretry`);
+        await page.unroute('**/v1/item/artist/tidal-paged*', badHandler);
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }

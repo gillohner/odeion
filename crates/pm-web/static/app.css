@@ -618,6 +618,20 @@ html[data-shell="phone"] #main > .hero .actions > #plzone { margin-left: auto; }
 /* (a playlist's sharing note, a person's follower line: a little air under the buttons; on desktop
    they touched them) */
 #main > .hero .actions + p.muted { margin-top: var(--sp-2); }
+/* Shared collections (phones): match the compact 112 px hero used on item and personal collection
+   pages so the title sits beside the cover and the first songs show on the first screen. */
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) { grid-template-columns: 112px minmax(0, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--sp-1) var(--sp-4); align-items: start; }
+html[data-shell="phone"] .main > .back + .hero:has(> div > .actions > #shplay) { margin-top: var(--sp-2); }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > .art { width: 112px; grid-row: 1 / span 4; align-self: start; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) { display: contents; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 2; margin-top: 0; min-width: 0; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > :is(.eyebrow:not(:has(#shauthor)), h1, .sub) { margin-bottom: 0; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > .actions { grid-column: 1 / -1; margin-top: var(--sp-3) !important; gap: var(--sp-2); flex-wrap: wrap; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .sub { font-size: var(--fs-md); }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow { font-size: var(--fs-2xs); }
+/* (the author's short key goes on in a second line with large text; cut off, it can't be told from another) */
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow code { white-space: normal; overflow-wrap: anywhere; }
 /* Touch screens in the desktop layout (tablets): 40 px targets */
 @media (pointer: coarse) {
   .actions > .btn { min-height: 40px; }
@@ -3370,6 +3384,7 @@ html[data-shell="phone"] .tokplaces a.lnk { display: inline-flex; align-items: c
 .relempty { margin: 0; }
 .relskel { height: 12px; width: 70%; margin-top: var(--sp-2); }
 .pager { display: flex; align-items: center; justify-content: center; gap: var(--sp-3); flex-wrap: wrap; margin: 20px 0 var(--sp-2); }
+html[data-shell="phone"] .pager .btn.sm { min-height: 44px; }
 .pageinfo { text-align: center; }
 .relsecs .art.skeleton { aspect-ratio: 1; }
 
@@ -3397,6 +3412,9 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      source-note buttons so stacked Retry/Add it rows never steal taps from each other. */
   html[data-shell="phone"] .facets .chip::before { inset: -4px -2px; }
   html[data-shell="phone"] .snote :is(.again, .lineact)::before { content: none; }
+  /* Your tags' Rename and Remove already reach 44 px on phones; drop .btn.sm's extra -8px/-4px
+     touch reach so adjacent buttons and rows never overlap. */
+  html[data-shell="phone"] .yourtag-acts .btn.sm::before { content: none; }
   /* A zone card's Previous, Play and Next sit 6 px apart: 6 px round gave each gap to the later
      button (a tap just right of Previous played or paused, just right of Play skipped). The gaps
      are shared half and half instead; the outer edges keep their 6 px (45/46/45 px wide) */
@@ -3461,13 +3479,15 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
    coarse-touch phones and Layout › Phone: the line and its knob stay in the middle, and the extra
    13 px above and below are taken back from its margins, so nothing around it moves. */
 html[data-shell="phone"] input[type=range] { height: 44px; margin-top: -13px; margin-bottom: -13px; vertical-align: -13px; }
+/* Keep an 8 px gap between Your tags' Rename and Remove on phones (both touch and Layout > Phone). */
+html[data-shell="phone"] .list-row > .row-actions.yourtag-acts { gap: var(--sp-2); }
 /* Layout › Phone on fine-pointer screens (tablets/desktops): give chips, source chips, link-row Open,
    section-head sm buttons, row actions, and zone card transport/mute/Play to the same >= 44 px hit area
    without enlarging what is drawn (avoiding areas owned by open PRs). */
 @media not all and (pointer: coarse) {
-  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm, .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > :is(.icon-btn, .btn.sm), .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, .zone-card .zc-controls .icon-btn, .zone-card .zc-now > [data-zsel], .tagdlg-head .icon-btn) { position: relative; isolation: isolate; }
+  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm, .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > :is(.icon-btn:not([data-smore], [data-cmore]), .btn.sm), .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, .zone-card .zc-controls .icon-btn, .zone-card .zc-now > [data-zsel], .tagdlg-head .icon-btn) { position: relative; isolation: isolate; }
   html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm:not(.selstart), .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > .btn.sm, .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, .zone-card .zc-now > [data-zsel])::before { content: ''; position: absolute; inset: -4px -2px; z-index: var(--z-below); }
-  html[data-shell="phone"] :is(.list-row:not([data-st-row]) > .icon-btn, .tagdlg-head .icon-btn)::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
+  html[data-shell="phone"] :is(.list-row:not([data-st-row]) > .icon-btn:not(:where([data-smore], [data-cmore])), .tagdlg-head .icon-btn)::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
   /* (Now playing's buttons stay above the taller volume slider under them, as on touch: in a low window
      it reached over Play's bottom edge) */
   html[data-shell="phone"] .np-transport .icon-btn { position: relative; }
@@ -3838,6 +3858,9 @@ html[data-shell="phone"] .track .main-col .lnk { pointer-events: none; }
   html[data-shell="phone"] .track.seq:not(.selecting *):has(> .no .rowplay:is(:focus-visible, .starting, .is-spinning)) { padding-left: 48px; }
 }
 @media (pointer: coarse) { .section-head > .btn.selstart { line-height: 40px; margin-top: -4px; margin-bottom: -4px; } }
+/* Layout › Phone on > 720 px screens keeps the hover/focus row Play button in numbered song lists
+   (Songs, Bookmarks, Genre); expand its hit area to 44 x 44 px without enlarging the icon. */
+html[data-shell="phone"] .track .no .rowplay::before { content: ''; position: absolute; inset: -6px; }
 
 /* (review round 1) A desktop window up to 720 px wide: the old one-screen minimum height goes, and the
    sheet ends above the player bar */

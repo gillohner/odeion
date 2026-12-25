@@ -37,11 +37,11 @@
   const qOf = (t, fallback = {}) => ({ uri: t.track_id != null ? 'track:' + t.track_id : nodeRel(t.uri), track_id: t.track_id, artists: t.artists, title: t.title, artist: t.artist || fallback.artist || '', album: t.album || fallback.album || '', duration_ms: t.duration_ms || null, image: nodeRel(t.image || fallback.image || null) });
   // Library tracks by id, in order and with duplicates: the ones a page already loaded come
   // from the track cache, the rest are read four at a time (not one request per song at once).
-  // (`onRead`: after each song read)
+  // (`onRead`: after each song read; null in place of one that is no longer in the library, 404. Any other error ends the read)
   const readTracks = async (ids, signal, onRead) => {
     const out = ids.map((id) => state.trackCache.get('track:' + id) || null);
     const need = [...new Set(ids.filter((id, k) => !out[k]))]; const got = new Map();
-    const worker = async () => { while (need.length) { const id = need.shift(); got.set(id, await api('GET', `/library/tracks/${id}`, undefined, { signal })); if (onRead) onRead(); } };
+    const worker = async () => { while (need.length) { const id = need.shift(); got.set(id, await api('GET', `/library/tracks/${id}`, undefined, { signal }).catch((e) => (e && e.status === 404 ? null : Promise.reject(e)))); if (onRead) onRead(); } };
     await Promise.all(Array.from({ length: Math.min(4, need.length) }, worker));
     rememberTracks([...got.values()]);
     return ids.map((id, k) => out[k] || got.get(id));
@@ -97,7 +97,6 @@
     let addedCount = list.length;
     let ok = false;
     if (list.every((t) => t.track_id != null)) {
-      const callOpt = add && leftParts.length ? { ...o, quiet: true } : o;
       // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
       // no song under "Starting on…": a random one starts, not the first)
       const reads = how === 'replace' && list.some((t) => !state.trackCache.has('track:' + t.track_id));
@@ -106,7 +105,17 @@
       if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
       const rw = reads ? readWait(zoneOf(o), o.shuffle ? '' : list[0].title || '', o.turn && o.turn.signal) : null;
       try {
-        const tr = await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null);
+        const tr = (await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null)).filter((t) => t && t.id != null);
+        // (songs removed from the library since the page was read are passed over, and said. The very song that was
+        // pressed gone: nothing starts, never the next one in its place)
+        const pressedGone = o.row && first === list[0] && !(tr.length && String(tr[0].id) === String(first.track_id));
+        if (!tr.length || pressedGone) {
+          if (add || !overtaken(o.ask)) toast(pressedGone || list.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
+          return false;
+        }
+        addedCount = tr.length;
+        if (tr.length < list.length) leftParts.push(`${countOf(list.length - tr.length, 'songs')} no longer in the library`);
+        const callOpt = add && leftParts.length ? { ...o, quiet: true } : o;
         if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep();
         ok = await (how === 'replace' ? playTracks(tr, true, 'end', callOpt) : playTracks(tr, false, how, callOpt));
       } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
@@ -125,7 +134,7 @@
       ok = await (how === 'replace' ? playSourceItems(items, true, 'end', callOpt) : playSourceItems(items, false, how, callOpt));
     }
     const leftMsg = leftParts.length ? `${leftParts.join(', ')} left out` : '';
-    if (ok && leftMsg) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
+    if (ok && leftMsg && (add || !overtaken(o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
     return ok;
   };
   const copyLink = async (path) => { const u = location.origin + path; try { await navigator.clipboard.writeText(u); toast('Link copied'); } catch { toast(u); } };
@@ -683,8 +692,9 @@
           return runSel('playlist', e, async (job) => {
             const col = collectionItems(picked);
             if (!col.added) { const n = rowsNoun(picked); toast(`Nothing here can be added to a collection: ${picked.length === 1 ? `this ${n.slice(0, -1)} has` : `these ${n} have`} no address yet`); return; }
+            const gen = navGen;
             await readPlaylists();
-            if (signedOut() || accountForgotten) return;
+            if (gen !== navGen || !selOn() || selNow.page !== job.page || selNow.where !== job.where || signedOut() || accountForgotten) return;
             const add = async (pl) => { try { await addCollectionItems(pl, col, true); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
             return playlistPicker(add, 'New collection', async (name) => { try { await createCollectionWith(name, col); closeSame(job); } catch (er) { toast(er.message, 'error'); } });
           }, false);
