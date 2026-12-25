@@ -407,7 +407,238 @@ async fn change(s: &Arc<NodeState>, c: &Caller, r: &ItemRef, on: bool) -> Result
         let uri = listener_uri(&s.library.lock().expect("library poisoned"), r)?;
         return crate::personal::set_bookmark(s, key, uri, on, r.at).await;
     }
-    let (uri, on) = set_at(&s.library.lock().expect("library poisoned"), r, on, r.at)?;
+    let (uri, on) = {
+        let lib = s.library.lock().expect("library poisoned");
+        let res = set_at(&lib, r, on, r.at)?;
+        if res.1 {
+            if let Some(post) = pm_pubky::schemas::post_uri(&res.0) {
+                let _ = clear_not_collection(&lib, &post);
+            }
+        }
+        res
+    };
+    crate::shared::invalidate_following_cache(s, None);
+    crate::home::invalidate_caller(s, None, &["following"]);
     s.notify_library();
     Ok(Json(BookmarkChanged::new(uri, on)).into_response())
+}
+
+const KNOWN_COLLECTIONS_KEY: &str = "bookmarks.known_collections";
+const NOT_COLLECTIONS_KEY: &str = "bookmarks.not_collections";
+const KNOWN_RECENT_KEY: &str = "bookmarks.known_recent";
+const UNKNOWN_TRIED_KEY: &str = "bookmarks.unknown_tried";
+const RECENT_GRACE_SECS: i64 = 300;
+const DAY_SECS: i64 = 86_400;
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum StoredNotCols {
+    Timed(std::collections::HashMap<String, i64>),
+    Legacy(Vec<String>),
+}
+
+fn load_not_collections_map(lib: &pm_library::Library) -> std::collections::HashMap<String, i64> {
+    let now = pm_library::db::now_unix();
+    match lib
+        .get_setting(NOT_COLLECTIONS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<StoredNotCols>(&s).ok())
+    {
+        Some(StoredNotCols::Timed(m)) => m,
+        Some(StoredNotCols::Legacy(v)) => {
+            let map: std::collections::HashMap<String, i64> =
+                v.into_iter().map(|u| (u, now + DAY_SECS)).collect();
+            let _ = save_not_collections_map(lib, &map);
+            map
+        }
+        None => Default::default(),
+    }
+}
+
+pub(crate) fn clear_not_collection(lib: &pm_library::Library, uri: &str) -> Result<(), ApiError> {
+    let mut map = load_not_collections_map(lib);
+    if map.remove(uri).is_some() {
+        save_not_collections_map(lib, &map)?;
+    }
+    Ok(())
+}
+
+fn save_not_collections_map(
+    lib: &pm_library::Library,
+    map: &std::collections::HashMap<String, i64>,
+) -> Result<(), ApiError> {
+    if map.is_empty() {
+        let _ = lib.delete_setting(NOT_COLLECTIONS_KEY);
+    } else {
+        lib.set_setting(
+            NOT_COLLECTIONS_KEY,
+            &serde_json::to_string(map).expect("not_collections serialize"),
+        )?;
+    }
+    Ok(())
+}
+
+fn load_time_map(lib: &pm_library::Library, key: &str) -> std::collections::HashMap<String, i64> {
+    lib.get_setting(key)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_time_map(
+    lib: &pm_library::Library,
+    key: &str,
+    map: &std::collections::HashMap<String, i64>,
+) -> Result<(), ApiError> {
+    if map.is_empty() {
+        let _ = lib.delete_setting(key);
+    } else {
+        lib.set_setting(key, &serde_json::to_string(map).expect("time map serialize"))?;
+    }
+    Ok(())
+}
+
+/// Public post URIs that this node has confirmed (by reading them) to be music collections.
+pub(crate) fn known_collections(lib: &pm_library::Library) -> std::collections::HashSet<String> {
+    lib.get_setting(KNOWN_COLLECTIONS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Public post URIs confirmed NOT to be music collections (or temporarily skipped after 404/unreadable)
+/// whose retry deadline has not yet passed (`s M6` / `l L4`).
+pub(crate) fn not_collections(lib: &pm_library::Library) -> std::collections::HashSet<String> {
+    let now = pm_library::db::now_unix();
+    load_not_collections_map(lib)
+        .into_iter()
+        .filter_map(|(u, until)| (until > now).then_some(u))
+        .collect()
+}
+
+pub(crate) fn unknown_tried(lib: &pm_library::Library) -> std::collections::HashMap<String, i64> {
+    load_time_map(lib, UNKNOWN_TRIED_KEY)
+}
+
+pub(crate) fn record_unknown_tried(
+    lib: &pm_library::Library,
+    tried: &[String],
+    active_bookmarks: Option<&std::collections::HashSet<String>>,
+) -> Result<(), ApiError> {
+    let now = pm_library::db::now_unix();
+    let mut map = load_time_map(lib, UNKNOWN_TRIED_KEY);
+    let before = map.len();
+    for u in tried {
+        map.insert(u.clone(), now);
+    }
+    if let Some(active) = active_bookmarks {
+        map.retain(|u, _| active.contains(u));
+    }
+    if !tried.is_empty() || map.len() != before {
+        save_time_map(lib, UNKNOWN_TRIED_KEY, &map)?;
+    }
+    Ok(())
+}
+
+fn save_uri_set(
+    lib: &pm_library::Library,
+    key: &str,
+    set: &std::collections::HashSet<String>,
+) -> Result<(), ApiError> {
+    if set.is_empty() {
+        let _ = lib.delete_setting(key);
+    } else {
+        let mut list: Vec<&String> = set.iter().collect();
+        list.sort();
+        lib.set_setting(key, &serde_json::to_string(&list).expect("uri set serialize"))?;
+    }
+    Ok(())
+}
+
+/// Record newly confirmed public collection post URIs on the owner's node, optionally pruning
+/// any entries no longer in `active_bookmarks` (keeping recent confirmations for 5 min so an
+/// overlapping bookmark sync cannot erase them before Follow lands).
+pub(crate) fn mark_known_collections(
+    lib: &pm_library::Library,
+    add: &[String],
+    active_bookmarks: Option<&std::collections::HashSet<String>>,
+) -> Result<(), ApiError> {
+    let now = pm_library::db::now_unix();
+    let mut set = known_collections(lib);
+    let mut recent = load_time_map(lib, KNOWN_RECENT_KEY);
+    let recent_before = recent.len();
+    recent.retain(|_, until| *until > now);
+    let mut changed = false;
+    for u in add {
+        if set.insert(u.clone()) {
+            changed = true;
+        }
+        recent.insert(u.clone(), now + RECENT_GRACE_SECS);
+    }
+    if let Some(active) = active_bookmarks {
+        let before = set.len();
+        set.retain(|u| active.contains(u) || recent.get(u).is_some_and(|until| *until > now));
+        if set.len() != before {
+            changed = true;
+        }
+    }
+    if !add.is_empty() || recent.len() != recent_before {
+        save_time_map(lib, KNOWN_RECENT_KEY, &recent)?;
+    }
+    if changed {
+        save_uri_set(lib, KNOWN_COLLECTIONS_KEY, &set)?;
+    }
+    if !add.is_empty() || active_bookmarks.is_some() {
+        let mut not_cols = load_not_collections_map(lib);
+        let before = not_cols.len();
+        for u in add {
+            not_cols.remove(u);
+        }
+        if let Some(active) = active_bookmarks {
+            not_cols.retain(|u, until| active.contains(u) && *until > now);
+        }
+        if not_cols.len() != before {
+            save_not_collections_map(lib, &not_cols)?;
+        }
+    }
+    Ok(())
+}
+
+/// Record bookmarked posts temporarily skipped by `/shared/following` with their retry timestamp
+/// (7 days for another post kind, 1 day for unreadable/404; nothing for timeouts/5xx, `s M6`).
+pub(crate) fn mark_not_collections_timed(
+    lib: &pm_library::Library,
+    add: &[(String, i64)],
+    active_bookmarks: Option<&std::collections::HashSet<String>>,
+) -> Result<(), ApiError> {
+    if add.is_empty() && active_bookmarks.is_none() {
+        return Ok(());
+    }
+    let now = pm_library::db::now_unix();
+    let known = known_collections(lib);
+    let mut not_cols = load_not_collections_map(lib);
+    let before = not_cols.len();
+    not_cols.retain(|_, until| *until > now);
+    let mut updated = not_cols.len() != before;
+    for (u, ttl_secs) in add {
+        if !known.contains(u) {
+            let until = now + (*ttl_secs).max(0);
+            if not_cols.get(u).copied() != Some(until) {
+                not_cols.insert(u.clone(), until);
+                updated = true;
+            }
+        }
+    }
+    if let Some(active) = active_bookmarks {
+        let n = not_cols.len();
+        not_cols.retain(|u, until| active.contains(u) && *until > now);
+        updated |= not_cols.len() != n;
+    }
+    if updated {
+        save_not_collections_map(lib, &not_cols)?;
+    }
+    Ok(())
 }

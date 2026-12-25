@@ -26,6 +26,8 @@ const TICK: Duration = Duration::from_secs(10);
 const QUIET: Duration = Duration::from_secs(20);
 /// Changes waiting longer than this are saved even while more keep coming.
 const AT_MOST: Duration = Duration::from_secs(120);
+/// Longest backoff wait between zero-progress passes (`s M3`, matching `finish_later`).
+const LONGEST_BACKOFF: Duration = Duration::from_secs(300);
 /// Written once and deleted at once; inside the files folder because the node only ever writes
 /// there, and not audio, so no scan picks it up.
 const PROBE: &str = pm_appdata::paths::FILES_LAYOUT_PROBE;
@@ -37,8 +39,60 @@ pub struct SaveState {
     pub error: Option<String>,
     /// When the pending count was first seen above zero, and its last value.
     since: Option<(Instant, usize, Instant)>,
+    /// Backoff after a pass made no progress: `(step, pending_at_end, retry_at)`.
+    backoff: Option<(u32, usize, Instant)>,
     /// The homeserver's files folder was checked: `Some(true)` plain paths, `Some(false)` not.
     pub layout_ok: Option<bool>,
+}
+
+impl SaveState {
+    /// Returns whether an auto-save pass is due at `now` for `n` pending changes (`s M3`).
+    pub(crate) fn check_due(&mut self, n: usize, now: Instant) -> bool {
+        if n == 0 {
+            self.since = None;
+            self.backoff = None;
+            return false;
+        }
+        if let Some((_, last_n, until)) = self.backoff {
+            if n != last_n {
+                self.backoff = None;
+                self.since = Some((now, n, now));
+                return false;
+            }
+            return now >= until;
+        }
+        match self.since {
+            None => {
+                self.since = Some((now, n, now));
+                false
+            }
+            Some((first, last_n, changed)) => {
+                let changed = if n != last_n { now } else { changed };
+                self.since = Some((first, n, changed));
+                now.saturating_duration_since(changed) >= QUIET
+                    || now.saturating_duration_since(first) >= AT_MOST
+            }
+        }
+    }
+
+    /// Updates `since` and `backoff` after an auto-save pass that saw `before_n` and ended with
+    /// `after_n` pending changes (`s M3`).
+    pub(crate) fn record_pass(&mut self, before_n: usize, after_n: usize, now: Instant) -> Duration {
+        self.since = None;
+        if after_n == 0 {
+            self.backoff = None;
+            return Duration::ZERO;
+        }
+        if after_n < before_n {
+            self.backoff = None;
+            self.since = Some((now, after_n, now));
+            return QUIET;
+        }
+        let step = self.backoff.map_or(1, |(k, _, _)| (k + 1).min(5));
+        let wait = (QUIET * 2u32.pow(step.min(5))).min(LONGEST_BACKOFF);
+        self.backoff = Some((step, after_n, now + wait));
+        wait
+    }
 }
 
 fn now() -> i64 {
@@ -48,12 +102,14 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Changes not on the homeserver yet: music posts, bookmarks and tags.
+/// Changes not on the homeserver yet: music posts, bookmarks, tags, and unresolved closed
+/// collection clean-ups.
 pub fn pending(s: &NodeState) -> usize {
     let lib = s.library.lock().expect("library poisoned");
     lib.unsynced_music_posts().map(|v| v.len()).unwrap_or(0)
         + lib.unsynced_bookmarks().map(|v| v.len()).unwrap_or(0)
         + lib.unsynced_tags().map(|v| v.len()).unwrap_or(0)
+        + crate::sync::unfinished_closed_count(s, &lib)
 }
 
 /// The owner's music folder inside the bundled homeserver's files folder.
@@ -163,7 +219,7 @@ fn complete_save(
     };
     match result {
         Ok(report) => {
-            if report.pulled > 0 {
+            if report.pulled > 0 || report.pushed > 0 || report.deleted > 0 {
                 s.notify_library();
             }
             sync.carry_on(s, &report);
@@ -206,27 +262,14 @@ pub fn spawn_autosave(s: &Arc<NodeState>) {
             }
             ensure_homeserver_folder(&s, false).await;
             let n = pending(&s);
-            let due = {
-                let mut st = s.storage_save.lock().expect("save");
-                match (n, st.since) {
-                    (0, _) => {
-                        st.since = None;
-                        false
-                    }
-                    (n, None) => {
-                        st.since = Some((Instant::now(), n, Instant::now()));
-                        false
-                    }
-                    (n, Some((first, last_n, changed))) => {
-                        let changed = if n != last_n { Instant::now() } else { changed };
-                        st.since = Some((first, n, changed));
-                        changed.elapsed() >= QUIET || first.elapsed() >= AT_MOST
-                    }
-                }
-            };
+            let due = s.storage_save.lock().expect("save").check_due(n, Instant::now());
             if due {
                 let _ = save_now(&s).await;
-                s.storage_save.lock().expect("save").since = None;
+                let after = pending(&s);
+                s.storage_save
+                    .lock()
+                    .expect("save")
+                    .record_pass(n, after, Instant::now());
             }
         }
     });
@@ -487,4 +530,43 @@ pub(crate) async fn save(State(s): State<Arc<NodeState>>) -> ApiResult<StorageSt
         .await
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))?;
     status(State(s)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SaveState, AT_MOST, LONGEST_BACKOFF, QUIET};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn auto_save_backoff_doubles_to_five_minutes_and_resets_on_user_change() {
+        let mut st = SaveState::default();
+        let t0 = Instant::now();
+        assert!(!st.check_due(2, t0));
+        assert!(!st.check_due(2, t0 + QUIET - Duration::from_secs(1)));
+        assert!(st.check_due(2, t0 + QUIET));
+
+        // 1st zero-progress pass -> 40s (2 * QUIET)
+        let w1 = st.record_pass(2, 2, t0 + QUIET);
+        assert_eq!(w1, QUIET * 2);
+        let t1 = t0 + QUIET;
+        assert!(!st.check_due(2, t1 + w1 - Duration::from_secs(1)));
+        assert!(st.check_due(2, t1 + w1));
+
+        // 2nd -> 80s, 3rd -> 160s, 4th -> 300s (LONGEST_BACKOFF), 5th stays capped at 300s
+        assert_eq!(st.record_pass(2, 2, t1 + w1), QUIET * 4);
+        assert_eq!(st.record_pass(2, 2, t1 + w1), QUIET * 8);
+        let t4 = t1 + Duration::from_secs(300);
+        let w4 = st.record_pass(2, 2, t4);
+        assert_eq!(w4, LONGEST_BACKOFF);
+        assert!(!st.check_due(2, t4 + Duration::from_secs(299)));
+        assert!(st.check_due(2, t4 + Duration::from_secs(300)));
+        assert_eq!(st.record_pass(2, 2, t4 + LONGEST_BACKOFF), LONGEST_BACKOFF);
+
+        // User adds another change (pending 2 -> 3) -> resets backoff to short wait (QUIET)
+        let tu = t4 + LONGEST_BACKOFF + Duration::from_secs(5);
+        assert!(!st.check_due(3, tu));
+        assert!(!st.check_due(3, tu + QUIET - Duration::from_secs(1)));
+        assert!(st.check_due(3, tu + QUIET));
+        assert_eq!(AT_MOST, Duration::from_secs(120));
+    }
 }

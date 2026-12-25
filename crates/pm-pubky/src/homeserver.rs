@@ -23,7 +23,7 @@ pub use pubky::PublicKey;
 use serde::Serialize;
 
 /// The homeserver answers 404 for a directory nobody has written to yet.
-pub(crate) fn is_not_found(e: &pubky::Error) -> bool {
+pub fn is_not_found(e: &pubky::Error) -> bool {
     matches!(
         e,
         pubky::Error::Request(pubky::errors::RequestError::Server { status, .. })
@@ -110,6 +110,24 @@ impl HomeserverError {
     pub fn is_not_found(&self) -> bool {
         matches!(self, HomeserverError::Pubky(e) if is_not_found(e))
     }
+
+    /// The homeserver refused access (401): no session or expired session.
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(
+            self,
+            HomeserverError::Pubky(pubky::Error::Request(pubky::errors::RequestError::Server { status, .. }))
+                if *status == reqwest::StatusCode::UNAUTHORIZED
+        )
+    }
+
+    /// The homeserver refused access (403): an older session lacks permission for this path.
+    pub fn is_forbidden(&self) -> bool {
+        matches!(
+            self,
+            HomeserverError::Pubky(pubky::Error::Request(pubky::errors::RequestError::Server { status, .. }))
+                if *status == reqwest::StatusCode::FORBIDDEN
+        )
+    }
 }
 
 /// Reads in flight at once during a sync.
@@ -181,11 +199,38 @@ pub struct RemoteTag {
 }
 
 /// What [`NodeHomeserver::read_music_tags_in`] found.
+/// Whether an own post currently has a public copy on the caller's homeserver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublicPostState {
+    Yes,
+    No,
+    Unknown,
+}
+
+impl PublicPostState {
+    /// Decide from a directory listing result (`None` when the listing failed/timed out).
+    pub fn from_listing_result<E>(res: Result<(&[String], bool), E>) -> Self {
+        match res {
+            Ok((entries, _)) if !entries.is_empty() => Self::Yes,
+            Ok((_, true)) => Self::No,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RemoteTags {
     pub tags: Vec<RemoteTag>,
-    /// Ids of social v1 tags that are not on music (another app's): skip them next time.
+    /// Ids of social v1 tags that are not music or posts (another app's): skip them next time.
     pub not_music: Vec<String>,
+    /// Tags on public post URIs not currently in `known_posts`: `(tag_id, post_uri)`.
+    pub skipped_posts: Vec<(String, String)>,
+    /// All tag ids currently listed in `/pub/social/v1/tags/` on the homeserver.
+    pub v1_listed_ids: std::collections::HashSet<String>,
+    /// True when at least one tag file failed to read so healthy tags were kept partially (s L2).
+    pub incomplete: bool,
+    /// First file-read error encountered when `incomplete` is true.
+    pub first_error: Option<String>,
 }
 
 /// Default page size for listings; the homeserver may cap it.
@@ -759,6 +804,21 @@ impl NodeHomeserver {
             .await
     }
 
+    /// Direct entry paths under `dir` for `user_z32` (public or private with session), with
+    /// completion tracking (`bounds`).
+    pub async fn list_entries(
+        &self,
+        user_z32: &str,
+        dir: &str,
+        visibility: Visibility,
+        session: Option<&PubkySession>,
+        bounds: ListBounds,
+    ) -> Result<Listing, HomeserverError> {
+        let user = Self::parse_key(user_z32)?;
+        self.list_paths(&user, dir, visibility, session, true, bounds)
+            .await
+    }
+
     /// The file paths under `dir` at any depth (a v1 post tree is `{id}/{editId}.json`), within
     /// `bounds`.
     pub async fn list_tree(
@@ -785,15 +845,47 @@ impl NodeHomeserver {
         session: Option<&PubkySession>,
         bounds: ListBounds,
     ) -> Result<(std::collections::BTreeMap<String, crate::v1::Head>, bool), HomeserverError> {
+        let (heads, _, complete) = self
+            .v1_heads_with_deleted(user_z32, root, namespace, session, bounds)
+            .await?;
+        Ok((heads, complete))
+    }
+
+    /// Like [`Self::v1_heads`], also returning private deletion mark IDs (`/priv/social/v1/posts/{id}/deleted.json`).
+    pub async fn v1_heads_with_deleted(
+        &self,
+        user_z32: &str,
+        root: crate::v1::Root,
+        namespace: &str,
+        session: Option<&PubkySession>,
+        bounds: ListBounds,
+    ) -> Result<
+        (
+            std::collections::BTreeMap<String, crate::v1::Head>,
+            std::collections::HashSet<String>,
+            bool,
+        ),
+        HomeserverError,
+    > {
+        v1_heads_and_deleted_with(root, namespace, |dir| async move {
+            self.list_tree_dir(user_z32, &dir, root, session, bounds).await
+        })
+        .await
+    }
+
+    async fn list_tree_dir(
+        &self,
+        user_z32: &str,
+        dir: &str,
+        root: crate::v1::Root,
+        session: Option<&PubkySession>,
+        bounds: ListBounds,
+    ) -> Result<Listing, HomeserverError> {
         let visibility = match root {
             crate::v1::Root::Pub => Visibility::Public,
             crate::v1::Root::Priv => Visibility::Private,
         };
-        let dir = crate::v1::posts_dir(root, namespace);
-        let listing = self
-            .list_tree(user_z32, &dir, visibility, session, bounds)
-            .await?;
-        Ok((crate::v1::heads(listing.entries), listing.complete))
+        self.list_tree(user_z32, dir, visibility, session, bounds).await
     }
 
     /// The body at `path` of a user's storage.
@@ -820,15 +912,17 @@ impl NodeHomeserver {
     /// The same, without downloading the bookmarks the caller already knows: `known` maps a
     /// bookmark's file name to its URI and time, and a listed file of that name is taken
     /// from it. A sync then costs a listing, not one request per bookmark.
-    pub async fn read_v1_bookmarks_except(
+    /// Like [`Self::read_v1_bookmarks_except`], also returning whether the `/priv/social/v1/bookmarks/`
+    /// directory listing was complete (`ListBounds::OWNER`).
+    pub async fn read_v1_bookmarks_except_checked(
         &self,
         session: &PubkySession,
         known: &std::collections::HashMap<String, (String, i64)>,
-    ) -> Result<Vec<(String, String, i64)>, HomeserverError> {
+    ) -> Result<(Vec<(String, String, i64)>, bool), HomeserverError> {
         let user = session.public_key();
         let mut out = Vec::new();
         let mut unknown = Vec::new();
-        for path in self
+        let listing = self
             .list_dir(
                 &user,
                 &crate::v1::bookmarks_dir(),
@@ -836,9 +930,8 @@ impl NodeHomeserver {
                 Some(session),
                 ListBounds::OWNER,
             )
-            .await?
-            .entries
-        {
+            .await?;
+        for path in listing.entries {
             match known.get(file_name(&path)) {
                 Some((uri, created_at)) => out.push((path, uri.clone(), *created_at)),
                 None => unknown.push(path),
@@ -853,7 +946,15 @@ impl NodeHomeserver {
                 out.push((path, uri, created_at));
             }
         }
-        Ok(out)
+        Ok((out, listing.complete))
+    }
+
+    pub async fn read_v1_bookmarks_except(
+        &self,
+        session: &PubkySession,
+        known: &std::collections::HashMap<String, (String, i64)>,
+    ) -> Result<Vec<(String, String, i64)>, HomeserverError> {
+        Ok(self.read_v1_bookmarks_except_checked(session, known).await?.0)
     }
 
     /// Fetch many paths [`FETCH_AT_ONCE`] at a time, results in the order of `paths`: a sync of
@@ -1098,79 +1199,38 @@ impl NodeHomeserver {
         app_dir: bool,
         legacy_dir: bool,
     ) -> Result<RemoteTags, HomeserverError> {
+        self.read_music_tags_in_known(user_z32, known, app_dir, legacy_dir, &Default::default())
+            .await
+    }
+
+    /// Like [`Self::read_music_tags_in`], taking post tags only when their target is in `known_posts`.
+    pub async fn read_music_tags_in_known(
+        &self,
+        user_z32: &str,
+        known: &std::collections::HashSet<String>,
+        app_dir: bool,
+        legacy_dir: bool,
+        known_posts: &std::collections::HashSet<String>,
+    ) -> Result<RemoteTags, HomeserverError> {
         let user = Self::parse_key(user_z32)?;
-        let mut out = RemoteTags::default();
-        let v1_paths: Vec<String> = self
-            .list_dir(
-                &user,
-                &crate::v1::tags_dir(),
-                Visibility::Public,
-                None,
-                ListBounds::OWNER,
-            )
-            .await?
-            .entries
-            .into_iter()
-            .filter(|p| crate::v1::tag_id_of(p).is_some_and(|id| !known.contains(id)))
-            .collect();
-        for (path, bytes) in self.fetch_many(&user, v1_paths, Visibility::Public, None).await? {
-            match crate::v1::music_tag_from(&path, &bytes) {
-                Some((id, t)) => out.tags.push(RemoteTag {
-                    path,
-                    id,
-                    uri: t.uri,
-                    label: t.label,
-                    created_at: t.created_at,
-                }),
-                // Another app's tag (on a post, a link): never fetched again
-                None => out
-                    .not_music
-                    .extend(crate::v1::tag_id_of(&path).map(str::to_string)),
-            }
-        }
-        let mut old = Vec::new();
-        if app_dir {
-            old.extend(
-                self.list_dir(
-                    &user,
-                    crate::schemas::TAG_DIR,
-                    Visibility::Public,
-                    None,
-                    ListBounds::OWNER,
-                )
-                .await
-                .map(|l| l.entries)
-                .unwrap_or_default(),
-            );
-        }
-        if legacy_dir {
-            old.extend(
-                self.list_dir(
-                    &user,
-                    crate::schemas::LEGACY_TAG_DIR,
-                    Visibility::Public,
-                    None,
-                    ListBounds::OWNER,
-                )
-                .await?
-                .entries,
-            );
-        }
-        old.retain(|p| !known.contains(file_name(p)));
-        for (path, bytes) in self.fetch_many(&user, old, Visibility::Public, None).await? {
-            match serde_json::from_slice::<pubky_app_specs::PubkyAppTag>(&bytes) {
-                Ok(t) if pm_model::MusicUri::parse(&t.uri).is_ok() => out.tags.push(RemoteTag {
-                    id: file_name(&path).to_string(),
-                    path,
-                    uri: t.uri,
-                    label: t.label,
-                    created_at: t.created_at,
-                }),
-                Ok(_) => {}
-                Err(e) => tracing::warn!(%path, error = %e, "skipping invalid tag"),
-            }
-        }
-        Ok(out)
+        read_music_tags_in_known_with(
+            known,
+            app_dir,
+            legacy_dir,
+            known_posts,
+            |dir| {
+                let user = user.clone();
+                async move {
+                    self.list_dir(&user, &dir, Visibility::Public, None, ListBounds::OWNER)
+                        .await
+                }
+            },
+            |path| {
+                let user = user.clone();
+                async move { self.fetch(&user, &path, Visibility::Public, None).await }
+            },
+        )
+        .await
     }
 
     /// The public paths under `dir` of the owner (`/pub/...`), e.g. to check where tags live
@@ -1181,6 +1241,29 @@ impl NodeHomeserver {
             .list_dir(&user, dir, Visibility::Public, None, ListBounds::OWNER)
             .await?
             .entries)
+    }
+
+    /// Ask the owner's homeserver right now whether `/pub/social/v1/posts/{post_id}/` holds any
+    /// file (never parses file bodies). Error, timeout, or cut empty listing -> `Unknown`.
+    pub async fn has_public_post(&self, session: &PubkySession, post_id: &str) -> PublicPostState {
+        let bounds = ListBounds {
+            max_entries: 1,
+            max_pages: 1,
+            whole: false,
+            deadline: std::time::Duration::from_secs(6),
+            ..ListBounds::OWNER
+        };
+        has_public_post_with(post_id, |dir| async move {
+            self.list_dir(
+                &session.public_key(),
+                &dir,
+                Visibility::Public,
+                Some(session),
+                bounds,
+            )
+            .await
+        })
+        .await
     }
 
     /// Move the user's tags on external links out of `dir` (an older folder of `PubkyAppTag`s:
@@ -1244,6 +1327,52 @@ impl NodeHomeserver {
     pub async fn delete(&self, session: &PubkySession, path: &str) -> Result<(), HomeserverError> {
         session.storage().delete(path).await?;
         Ok(())
+    }
+
+    /// Write or delete a follow record in both `/pub/social/v1/follows/<id>.json` and
+    /// `/pub/pubky.app/follows/<id>` (so Nexus sees the follow today).
+    ///
+    /// Returns `Ok(true)` when both v1 and `pubky.app` succeeded, `Ok(false)` when only v1 was
+    /// written/deleted because the `pubky.app` write was refused for lacking permissions (`v1 only`).
+    pub async fn write_follow(
+        &self,
+        session: &PubkySession,
+        id: &str,
+        on: bool,
+    ) -> Result<bool, HomeserverError> {
+        use pubky_social_specs::traits::HasIdPath;
+        Self::parse_key(id)?;
+        let v1_path = pubky_social_specs::PubkySocialFollow::create_path(id);
+        let legacy_path = format!("/pub/pubky.app/follows/{id}");
+        if on {
+            self.write_object(session, &v1_path, &pubky_social_specs::PubkySocialFollow::new())
+                .await?;
+            match self
+                .write_object(session, &legacy_path, &pubky_app_specs::PubkyAppFollow::new())
+                .await
+            {
+                Ok(()) => Ok(true),
+                Err(e) if is_capability_error(&e.to_string()) => {
+                    tracing::warn!(%legacy_path, error = %e, "followed on v1 only");
+                    Ok(false)
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            let gone = |r: Result<(), HomeserverError>| match r {
+                Err(e) if e.is_not_found() => Ok(()),
+                r => r,
+            };
+            gone(self.delete(session, &v1_path).await)?;
+            match gone(self.delete(session, &legacy_path).await) {
+                Ok(()) => Ok(true),
+                Err(e) if is_capability_error(&e.to_string()) => {
+                    tracing::warn!(%legacy_path, error = %e, "unfollowed on v1 only");
+                    Ok(false)
+                }
+                Err(e) => Err(e),
+            }
+        }
     }
 
     // ---- private files (audio the user keeps on their homeserver) ----
@@ -1663,9 +1792,11 @@ pub const LOGIN_CAPABILITIES: &str = "/priv/pubky.music/vault/:rw,/priv/pubky.mu
 
 /// What the app asks for in phone mode (no node): the sources vault (named on its own, as
 /// `crates/pm-appdata/VAULT.md` requires), the shared preferences, the files folder, the node's
-/// record (read only: whether the homeserver is a node's own), and the social and music posts
-/// (Collections, Bookmarks, listens, reviews). Never `/priv/pubky.music/` as a whole.
-pub const PHONE_CAPABILITIES: &str = "/priv/pubky.music/vault/:rw,/priv/pubky.music/prefs.json:rw,/priv/pubky.music/files/:rw,/priv/pubky.music/node.json:r,/priv/pubky.music/settings.json:r,/pub/social/v1/:rw,/priv/social/v1/:rw,/pub/music/v1/:rw,/priv/music/v1/:rw";
+/// record (read only: whether the homeserver is a node's own), the social and music posts
+/// (Collections, Bookmarks, listens, reviews, tags, v1 follows), and ONLY `/pub/pubky.app/follows/`
+/// so follows made on a phone are indexed by today's Nexus without opening `/pub/pubky.app/`.
+/// Never `/priv/pubky.music/` as a whole.
+pub const PHONE_CAPABILITIES: &str = "/priv/pubky.music/vault/:rw,/priv/pubky.music/prefs.json:rw,/priv/pubky.music/home.json:rw,/priv/pubky.music/files/:rw,/priv/pubky.music/node.json:r,/priv/pubky.music/settings.json:r,/pub/social/v1/:rw,/priv/social/v1/:rw,/pub/music/v1/:rw,/priv/music/v1/:rw,/pub/pubky.app/follows/:rw";
 
 /// The capabilities in `wanted` (a list like [`LOGIN_CAPABILITIES`]) that `granted` does not
 /// cover. A granted `scope:actions` covers a wanted one when its scope is the same folder or a
@@ -1851,6 +1982,19 @@ mod capability_tests {
         // homeserver that normalises can't drop the vault or anything else
         let caps: pubky::Capabilities = LOGIN_CAPABILITIES.parse().unwrap();
         assert_eq!(caps.normalize().to_string(), LOGIN_CAPABILITIES);
+        let phone_caps: pubky::Capabilities = PHONE_CAPABILITIES.parse().unwrap();
+        let phone_str = phone_caps.normalize().to_string();
+        assert_eq!(phone_str, PHONE_CAPABILITIES);
+        assert!(
+            phone_str.contains("/pub/pubky.app/follows/:rw"),
+            "phone mode asks for legacy follows folder"
+        );
+        assert!(
+            !PHONE_CAPABILITIES
+                .split(',')
+                .any(|c| c == "/pub/pubky.app/:rw" || c == "/priv/pubky.music/:rw"),
+            "phone mode never asks for whole /pub/pubky.app/ or /priv/pubky.music/"
+        );
         assert_eq!(
             missing_capabilities(&["/pub/social/v1/:r"], "/pub/social/v1/:rw"),
             vec!["/pub/social/v1/:rw".to_string()],
@@ -2481,6 +2625,234 @@ async fn new_download_file(dest: &std::path::Path) -> std::io::Result<tokio::fs:
         .await
 }
 
+/// Shared v1 heads listing over an abstract tree lister (`Homeserver` and sync test stand-ins).
+pub async fn v1_heads_with<L, Fut>(
+    root: crate::v1::Root,
+    namespace: &str,
+    list_tree: L,
+) -> Result<(std::collections::BTreeMap<String, crate::v1::Head>, bool), HomeserverError>
+where
+    L: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Listing, HomeserverError>>,
+{
+    let (heads, _, complete) = v1_heads_and_deleted_with(root, namespace, list_tree).await?;
+    Ok((heads, complete))
+}
+
+/// Shared v1 heads + private deletion marks listing over an abstract tree lister.
+pub async fn v1_heads_and_deleted_with<L, Fut>(
+    root: crate::v1::Root,
+    namespace: &str,
+    list_tree: L,
+) -> Result<
+    (
+        std::collections::BTreeMap<String, crate::v1::Head>,
+        std::collections::HashSet<String>,
+        bool,
+    ),
+    HomeserverError,
+>
+where
+    L: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Listing, HomeserverError>>,
+{
+    let dir = crate::v1::posts_dir(root, namespace);
+    let listing = list_tree(dir).await?;
+    let deleted = if root == crate::v1::Root::Priv && namespace == crate::v1::SOCIAL_NAMESPACE {
+        crate::v1::deleted_marks(listing.entries.iter().cloned())
+    } else {
+        std::collections::HashSet::new()
+    };
+    Ok((crate::v1::heads(listing.entries), deleted, listing.complete))
+}
+
+/// Shared `has_public_post` check over a shallow directory lister.
+pub async fn has_public_post_with<L, Fut>(post_id: &str, list_one: L) -> PublicPostState
+where
+    L: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Listing, HomeserverError>>,
+{
+    if crate::v1::micros_of(post_id).is_none() {
+        return PublicPostState::No;
+    }
+    let dir = format!(
+        "{}{post_id}/",
+        crate::v1::posts_dir(crate::v1::Root::Pub, crate::v1::SOCIAL_NAMESPACE)
+    );
+    let res = list_one(dir).await;
+    PublicPostState::from_listing_result(res.as_ref().map(|l| (l.entries.as_slice(), l.complete)))
+}
+
+/// Bounded concurrent fetch returning every file that succeeded alongside the first non-404 error.
+pub async fn fetch_partial_with<F, Fut>(
+    paths: Vec<String>,
+    fetch: F,
+) -> (Vec<(String, Vec<u8>)>, Option<HomeserverError>)
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, HomeserverError>>,
+{
+    use futures_util::StreamExt;
+    let results: Vec<(String, Result<Vec<u8>, HomeserverError>)> = futures_util::stream::iter(paths)
+        .map(|path| {
+            let fut = fetch(path.clone());
+            async move { (path, fut.await) }
+        })
+        .buffered(FETCH_AT_ONCE)
+        .collect()
+        .await;
+    let mut ok = Vec::with_capacity(results.len());
+    let mut first_err = None;
+    for (p, r) in results {
+        match r {
+            Ok(b) => ok.push((p, b)),
+            Err(HomeserverError::Pubky(e)) if is_not_found(&e) => {}
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    (ok, first_err)
+}
+
+pub async fn fetch_partial_tags_with<F, Fut>(
+    paths: Vec<String>,
+    fetch: F,
+) -> (Vec<(String, Vec<u8>)>, Vec<String>, Option<HomeserverError>)
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, HomeserverError>>,
+{
+    use futures_util::StreamExt;
+    let results: Vec<(String, Result<Vec<u8>, HomeserverError>)> = futures_util::stream::iter(paths)
+        .map(|path| {
+            let fut = fetch(path.clone());
+            async move { (path, fut.await) }
+        })
+        .buffered(FETCH_AT_ONCE)
+        .collect()
+        .await;
+    let mut ok = Vec::with_capacity(results.len());
+    let mut too_large = Vec::new();
+    let mut first_err = None;
+    for (p, r) in results {
+        match r {
+            Ok(b) => ok.push((p, b)),
+            Err(HomeserverError::Pubky(e)) if is_not_found(&e) => {}
+            Err(HomeserverError::TooLarge { .. }) => too_large.push(p),
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    (ok, too_large, first_err)
+}
+
+/// Shared known-post-filtered music tag reader used by both `Homeserver` and sync traits (`s M7`).
+pub async fn read_music_tags_in_known_with<L, Lfut, G, Gfut>(
+    known: &std::collections::HashSet<String>,
+    app_dir: bool,
+    legacy_dir: bool,
+    known_posts: &std::collections::HashSet<String>,
+    list_dir: L,
+    get_bytes: G,
+) -> Result<RemoteTags, HomeserverError>
+where
+    L: Fn(String) -> Lfut,
+    Lfut: std::future::Future<Output = Result<Listing, HomeserverError>>,
+    G: Fn(String) -> Gfut,
+    Gfut: std::future::Future<Output = Result<Vec<u8>, HomeserverError>>,
+{
+    let mut out = RemoteTags::default();
+    let listed = list_dir(crate::v1::tags_dir()).await?;
+    if !listed.complete {
+        out.incomplete = true;
+    }
+    let mut v1_paths = Vec::new();
+    for p in listed.entries {
+        if let Some(id) = crate::v1::tag_id_of(&p) {
+            out.v1_listed_ids.insert(id.to_string());
+            if !known.contains(id) {
+                v1_paths.push(p);
+            }
+        }
+    }
+    let (v1_files, v1_too_large, v1_err) = fetch_partial_tags_with(v1_paths, &get_bytes).await;
+    for path in v1_too_large {
+        out.not_music
+            .extend(crate::v1::tag_id_of(&path).map(str::to_string));
+    }
+    if let Some(e) = v1_err {
+        out.incomplete = true;
+        if out.first_error.is_none() {
+            out.first_error = Some(e.to_string());
+        }
+    }
+    for (path, bytes) in v1_files {
+        match crate::v1::classify_node_tag_known(&path, &bytes, known_posts) {
+            Some(crate::v1::KnownTagOutcome::Music(id, t)) => out.tags.push(RemoteTag {
+                path,
+                id,
+                uri: t.uri,
+                label: t.label,
+                created_at: t.created_at,
+            }),
+            Some(crate::v1::KnownTagOutcome::SkippedPost { id, post_uri }) => {
+                out.skipped_posts.push((id, post_uri));
+            }
+            Some(crate::v1::KnownTagOutcome::Other(id)) => out.not_music.push(id),
+            None => out
+                .not_music
+                .extend(crate::v1::tag_id_of(&path).map(str::to_string)),
+        }
+    }
+    let mut old = Vec::new();
+    if app_dir {
+        if let Ok(l) = list_dir(crate::schemas::TAG_DIR.to_string()).await {
+            if !l.complete {
+                out.incomplete = true;
+            }
+            old.extend(l.entries);
+        }
+    }
+    if legacy_dir {
+        let l = list_dir(crate::schemas::LEGACY_TAG_DIR.to_string()).await?;
+        if !l.complete {
+            out.incomplete = true;
+        }
+        old.extend(l.entries);
+    }
+    old.retain(|p| !known.contains(file_name(p)));
+    let (old_files, old_too_large, old_err) = fetch_partial_tags_with(old, &get_bytes).await;
+    for path in old_too_large {
+        out.not_music.push(file_name(&path).to_string());
+    }
+    if let Some(e) = old_err {
+        out.incomplete = true;
+        if out.first_error.is_none() {
+            out.first_error = Some(e.to_string());
+        }
+    }
+    for (path, bytes) in old_files {
+        match serde_json::from_slice::<pubky_app_specs::PubkyAppTag>(&bytes) {
+            Ok(t) if pm_model::MusicUri::parse(&t.uri).is_ok() => out.tags.push(RemoteTag {
+                id: file_name(&path).to_string(),
+                path,
+                uri: t.uri,
+                label: t.label,
+                created_at: t.created_at,
+            }),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(%path, error = %e, "skipping invalid tag"),
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod download_file_tests {
     use super::new_download_file;
@@ -2530,5 +2902,46 @@ mod transient_tests {
         assert!(!answered(408).is_transient());
         assert!(!HomeserverError::Timeout.is_transient());
         assert!(!HomeserverError::Transport("x".into()).is_server_error());
+    }
+
+    #[tokio::test]
+    async fn read_music_tags_in_known_too_large_skipped_without_error() {
+        let big_id = crate::ids::timestamp_id(1_792_555_000_000_000);
+        let big_path = format!("{}{big_id}.json", crate::v1::tags_dir());
+        let known = std::collections::HashSet::new();
+        let known_posts = std::collections::HashSet::new();
+        let out = super::read_music_tags_in_known_with(
+            &known,
+            false,
+            false,
+            &known_posts,
+            |dir| {
+                let big_path = big_path.clone();
+                async move {
+                    let entries = if dir == crate::v1::tags_dir() {
+                        vec![big_path]
+                    } else {
+                        Vec::new()
+                    };
+                    Ok(super::Listing {
+                        entries,
+                        complete: true,
+                    })
+                }
+            },
+            |_path| async {
+                Err(HomeserverError::TooLarge {
+                    max: super::OBJECT_MAX,
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!out.incomplete, "TooLarge >1 MiB must not mark read incomplete");
+        assert!(out.first_error.is_none(), "TooLarge >1 MiB is not a read error");
+        assert!(
+            out.not_music.contains(&big_id),
+            "TooLarge >1 MiB recorded in not_music"
+        );
     }
 }

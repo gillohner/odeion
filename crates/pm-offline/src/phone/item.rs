@@ -58,6 +58,152 @@ pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<Sou
     }
 }
 
+pub(crate) type SvcTrackMeta = (String, Option<String>, Option<String>, Option<u64>);
+
+enum CachedTrack {
+    Ok(std::time::Instant, SvcTrackMeta),
+    Err(std::time::Instant),
+}
+
+fn track_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, CachedTrack>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, CachedTrack>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Synchronous cache-only lookup for a TIDAL or Qobuz track (no network call).
+pub(crate) fn cached_service_track_now(svc: &str, sid: &str) -> Option<SvcTrackMeta> {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
+    let key = format!("{svc}:{sid}");
+    match track_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        Some(CachedTrack::Ok(at, meta)) if at.elapsed() < TTL => Some(meta.clone()),
+        _ => None,
+    }
+}
+
+/// Whether this track's lookup failed within the last minute (negative cache).
+pub(crate) fn recently_failed_service_track(svc: &str, sid: &str) -> bool {
+    const FAIL_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+    let key = format!("{svc}:{sid}");
+    matches!(
+        track_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key),
+        Some(CachedTrack::Err(at)) if at.elapsed() < FAIL_TTL
+    )
+}
+
+/// Cached lookup for a single TIDAL or Qobuz track's `(title, artist, image, duration_ms)` so
+/// collection views and smart collection previews show real names and art (`REVIEW-phase5-c.md` 1).
+/// Running lookups for the same track are shared, and failed lookups are remembered for a minute.
+pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -> Option<SvcTrackMeta> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    const TTL: Duration = Duration::from_secs(86_400);
+    const FAIL_TTL: Duration = Duration::from_secs(60);
+    type Inflight = Mutex<HashMap<String, tokio::sync::watch::Sender<Option<Option<SvcTrackMeta>>>>>;
+    static INFLIGHT: OnceLock<Inflight> = OnceLock::new();
+
+    let key = format!("{svc}:{sid}");
+    {
+        let guard = track_cache().lock().unwrap_or_else(|e| e.into_inner());
+        match guard.get(&key) {
+            Some(CachedTrack::Ok(at, meta)) if at.elapsed() < TTL => return Some(meta.clone()),
+            Some(CachedTrack::Err(at)) if at.elapsed() < FAIL_TTL => return None,
+            _ => {}
+        }
+    }
+
+    let ok = (svc == "tidal" && tidal::streams(p)) || (svc == "qobuz" && qobuz::streams(p));
+    if !ok {
+        return None;
+    }
+
+    enum Role {
+        Leader(tokio::sync::watch::Sender<Option<Option<SvcTrackMeta>>>),
+        Follower(tokio::sync::watch::Receiver<Option<Option<SvcTrackMeta>>>),
+    }
+
+    let role = {
+        let mut inflight = INFLIGHT
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(tx) = inflight.get(&key) {
+            Role::Follower(tx.subscribe())
+        } else {
+            let (tx, _) = tokio::sync::watch::channel(None);
+            inflight.insert(key.clone(), tx.clone());
+            Role::Leader(tx)
+        }
+    };
+
+    let tx = match role {
+        Role::Follower(mut rx) => {
+            let _ = rx.wait_for(|v| v.is_some()).await;
+            if let Some(res) = rx.borrow().clone() {
+                return res;
+            }
+            return cached_service_track_now(svc, sid);
+        }
+        Role::Leader(tx) => tx,
+    };
+
+    struct FinishGuard {
+        key: String,
+        inflight: &'static Inflight,
+        tx: tokio::sync::watch::Sender<Option<Option<SvcTrackMeta>>>,
+        result: Option<Option<SvcTrackMeta>>,
+    }
+
+    impl Drop for FinishGuard {
+        fn drop(&mut self) {
+            self.inflight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.key);
+            let _ = self.tx.send(Some(self.result.take().flatten()));
+        }
+    }
+
+    let mut guard = FinishGuard {
+        key: key.clone(),
+        inflight: INFLIGHT.get_or_init(Default::default),
+        tx,
+        result: None,
+    };
+
+    let fetched = tokio::time::timeout(Duration::from_secs(3), read_item(p, svc, &format!("track:{sid}")))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|it| {
+            let duration_ms = it.tracks.first().and_then(|t| t.duration_ms).filter(|&d| d > 0);
+            let artist = it.tracks.first().and_then(|t| t.artist.clone()).or(it.creator);
+            (it.title, artist, it.image, duration_ms)
+        });
+
+    {
+        let mut cache = track_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() > 500 {
+            cache.retain(|_, v| match v {
+                CachedTrack::Ok(at, _) => at.elapsed() < TTL,
+                CachedTrack::Err(at) => at.elapsed() < FAIL_TTL,
+            });
+        }
+        match &fetched {
+            Some(meta) => {
+                cache.insert(key, CachedTrack::Ok(Instant::now(), meta.clone()));
+            }
+            None => {
+                cache.insert(key, CachedTrack::Err(Instant::now()));
+            }
+        }
+    }
+    guard.result = Some(fetched.clone());
+    fetched
+}
+
 async fn read_artist(p: &Arc<Phone>, svc: &str, id: &str) -> Result<SourceArtist, SourceError> {
     match svc {
         "tidal" => {

@@ -181,15 +181,26 @@
   // file is done with: chosen again, it is a new import
   const importIds = new Map();
   const importId = (f) => { const k = upKey(f); if (!importIds.has(k)) importIds.set(k, [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')); return importIds.get(k); };
-  const plImportLook = () => PL_FILES.forEach((id) => {
-    const input = document.getElementById(id); const lab = input && input.closest('label'); if (!lab) return;
-    const word = [...lab.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+  const plImportLook = () => {
     const on = !!plImport;
-    if (on && lab.dataset.word == null && word) { lab.dataset.word = word.textContent; word.textContent = ' Importing…'; }
-    if (!on && lab.dataset.word != null) { if (word) word.textContent = lab.dataset.word; delete lab.dataset.word; }
-    lab.classList.toggle('is-busy', on); lab.classList.toggle('is-spinning', on && !!plImport.spin);
-    if (on) { lab.setAttribute('aria-busy', 'true'); input.setAttribute('aria-disabled', 'true'); } else { lab.removeAttribute('aria-busy'); input.removeAttribute('aria-disabled'); }
-  });
+    PL_FILES.forEach((id) => {
+      const input = document.getElementById(id); if (!input) return;
+      if (on) input.setAttribute('aria-disabled', 'true'); else input.removeAttribute('aria-disabled');
+      const lab = input.closest('label'); if (!lab) return;
+      const word = [...lab.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+      if (on && lab.dataset.word == null && word) { lab.dataset.word = word.textContent; word.textContent = ' Importing…'; }
+      if (!on && lab.dataset.word != null) { if (word) word.textContent = lab.dataset.word; delete lab.dataset.word; }
+      lab.classList.toggle('is-busy', on); lab.classList.toggle('is-spinning', on && !!plImport.spin);
+      if (on) lab.setAttribute('aria-busy', 'true'); else lab.removeAttribute('aria-busy');
+    });
+    const plNew = document.getElementById('plnew');
+    if (plNew) {
+      if (on && plNew.dataset.word == null) { plNew.dataset.word = plNew.innerHTML; plNew.innerHTML = `${icon('upload')} Importing…`; }
+      if (!on && plNew.dataset.word != null) { plNew.innerHTML = plNew.dataset.word; delete plNew.dataset.word; }
+      plNew.classList.toggle('is-busy', on); plNew.classList.toggle('is-spinning', on && !!plImport.spin);
+      if (on) plNew.setAttribute('aria-busy', 'true'); else plNew.removeAttribute('aria-busy');
+    }
+  };
   const importPlaylistFile = async (input, outId) => {
     const f = input.files[0]; if (!f || plImport) { input.value = ''; return; }
     const from = location.pathname; const focused = document.activeElement === input; const started = pageWork.started[from] || 0;
@@ -215,8 +226,8 @@
         const a = document.activeElement;
         const typing = a && a.matches('input:not([type="file"], [type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="color"]), textarea, [contenteditable="true"]');
         // (the import button itself, or its copy on a page drawn again, and the body don't count)
-        const other = a && a !== document.body && a.id !== input.id && main.contains(a) && a.matches('input, select, textarea, button, a[href], summary, [tabindex]:not([tabindex="-1"])');
-        const left = ['plname', 'plshared', 'filter'].some((id) => { const e = document.getElementById(id); return !!e && !!e.value.trim(); });
+        const other = a && a !== document.body && a.id !== input.id && !(input.id === 'plimport' && a.id === 'plnew') && main.contains(a) && a.matches('input, select, textarea, button, a[href], summary, [tabindex]:not([tabindex="-1"])');
+        const left = ['filter'].some((id) => { const e = document.getElementById(id); return !!e && !!e.value.trim(); });
         return location.pathname === from && !transients.some((t) => t.open()) && !document.querySelector('dialog[open]') && !typing && !other && !left
           && (pageWork.started[from] || 0) === started && !pageWork.busy[from];
       };
@@ -229,7 +240,7 @@
     } catch (er) {
       const o = out(); if (o && !o.classList.contains('sr-only')) o.innerHTML = `<span class="warn-text">${esc(er.message)}</span>`; else { if (o) o.textContent = ''; toast(er.message, 'error'); }
     } finally {
-      clearTimeout(cut); plImport = null; plImportLook(); input.value = '';
+      clearTimeout(cut); toastDone(`Still importing ${f.name}…`); plImport = null; plImportLook(); input.value = '';
       // (the keyboard goes back to the button, the one drawn now if the page was drawn again)
       if (focused && location.pathname === from && (document.activeElement === input || document.activeElement === document.body)) { const now = document.getElementById(input.id); if (now) now.focus(); }
     }
@@ -237,7 +248,7 @@
   // The two file inputs: no picker while a file goes up (a click or Enter on the button is dropped)
   const bindPlaylistFile = (input, outId) => {
     if (!input) return;
-    input.addEventListener('click', (e) => { if (plImport) e.preventDefault(); });
+    input.addEventListener('click', (e) => { if (plImport) { e.preventDefault(); toast(`Still importing ${plImport.name}…`, 'wait'); } });
     input.onchange = () => importPlaylistFile(input, outId);
     plImportLook();
   };

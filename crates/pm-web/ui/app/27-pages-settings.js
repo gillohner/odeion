@@ -102,11 +102,15 @@
             // Phone mode: four Settings pages (Account, Music services when offered, Playback, This device); no mention
             // of nodes anywhere except the single "Connect to a node" row on This device.
             const pm = (state.me || {}).pubky; const pk = typeof pm === 'string' ? pm : pm && (pm.key || pm.public_key);
-            if (!state.outputs && window.pmDesktop) {
-              await loadOutputs().catch(() => []);
-              if (state.view !== 'settings') return;
-              if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; }
-            }
+            const [inf] = await Promise.all([
+              api('GET', '/info').then((i) => { if (i) state.info = i; return i; }).catch(() => null),
+              !state.outputs && window.pmDesktop ? loadOutputs().catch(() => []) : Promise.resolve([]),
+            ]);
+            if (state.view !== 'settings') return;
+            if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; }
+            const infoObj = inf || state.info || {};
+            const missingCaps = Array.isArray(infoObj.missing_capabilities) ? infoObj.missing_capabilities : [];
+            const phoneSyncErr = infoObj.sync_error || '';
             const hasPhoneSources = offers('sources');
             const tabs = sideTabs({ view: 'settings', title: 'Settings', tabs: settingsTabs({ owner: false, services: hasPhoneSources }), prefix: 'set', remembered: state.settingsTab });
             const { active } = tabs;
@@ -114,6 +118,8 @@
             const panel = (k, html) => tabs.panel(k, html);
             const { myOut: phoneOut, html: phoneDac } = renderDac();
             const phoneAcc = group('Pubky account', (pk ? row('Signed in', keyHtml(pk), '') : row('Pubky Ring', 'Signed in on this phone with Pubky Ring.', ''))
+              + (missingCaps.length ? '<div class="notice warn" id="phonemissingcaps" role="alert"><p>Sign in with Pubky again to allow updating follows from this phone.</p></div>' : '')
+              + (phoneSyncErr ? `<div class="notice warn" id="phonesyncerr" role="alert"><p>Sync paused: ${esc(phoneSyncErr)}</p></div>` : '')
               + (offers('homeserver-files') ? '<div id="phonestore"></div>' : ''));
             const phonePlay = group('', block('Where songs play from', 'Which service plays first when a song is on more than one.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:100px"></div></div></div>'));
             const phoneDev = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + phoneDac + diagGroup()
@@ -187,7 +193,7 @@
             mountSignIns($('#mysignins', main), { kept: keptSignIns() });
             mountMusicServices($('#servicesbox', main), { api, listener: true, askedSource, sameSettings, onDrawn: () => markConsumed(true) });
             const hon = $('#hson'); if (hon) hon.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) { loadFavourites().catch(() => {}); render(); } };
-            const hoff = $('#hsoff'); if (hoff) hoff.onclick = async () => { hoff.disabled = true; try { await api('DELETE', '/me/homeserver'); toast('Disconnected: your homeserver keeps your bookmarks'); clearFavourites(); render(); } catch (e) { hoff.disabled = false; toast(e.message, 'error'); } };
+            const hoff = $('#hsoff'); if (hoff) hoff.onclick = async () => { hoff.disabled = true; try { await api('DELETE', '/me/homeserver'); state.followedCache = null; state.followedUnchecked = 0; state.followedReq = null; state.followedGen = (state.followedGen || 0) + 1; toast('Disconnected: your homeserver keeps your bookmarks'); clearFavourites(); render(); } catch (e) { hoff.disabled = false; toast(e.message, 'error'); } };
             break;
           }
           const info = await api('GET', '/info'); state.info = info;
@@ -974,7 +980,7 @@
               $('#pkurl').innerHTML = `<div class="notice qrbox" style="margin-top:12px">${r.qr_svg ? `<div class="qr">${r.qr_svg}</div>` : ''}<div><p>Scan with Pubky Ring, or open the link on this device and approve${what}. This page updates by itself.</p><p class="muted small">Pubky Ring is the free app (iPhone and Android, from your app store) that holds your Pubky identity; this node never sees your keys.</p><a class="btn sm" href="${esc(ringOpenUrl(r.url))}">Open in Pubky Ring</a> <button class="btn sm ghost" id="pkcopy">Copy link</button></div></div>`;
               $('#pkurl').scrollIntoView({ behavior: glide(), block: 'center' }); // the QR, not below the fold
               const pc = $('#pkcopy'); if (pc) pc.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(r.url).then(() => toast('Link copied')).catch(() => toast(r.url)); };
-              const t = setInterval(async () => { try { const st = await api('GET', '/pubky/login'); if (st.status === 'signed_in') { clearInterval(t); forgetPubkyUser(); toast('Signed in as ' + shortKey(st.user)); render(); } } catch (e) { clearInterval(t); toast(e.message, 'error'); } }, 2000);
+              const t = setInterval(async () => { try { const st = await api('GET', '/pubky/login'); if (st.status === 'signed_in') { clearInterval(t); forgetPubkyUser(); homeCache.clear(); toast('Signed in as ' + shortKey(st.user)); render(); } } catch (e) { clearInterval(t); toast(e.message, 'error'); } }, 2000);
             } catch (e) { toast(e.message, 'error'); }
           };
           const pl = $('#pklogin'); if (pl) pl.onclick = () => ringFlow('/pubky/login', '');

@@ -18,7 +18,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The rows the phone has.
-pub const SECTIONS: [&str; 4] = ["trending-songs", "trending-albums", "trending-artists", "new"];
+pub const SECTIONS: [&str; 5] = [
+    "trending-songs",
+    "trending-albums",
+    "trending-artists",
+    "new",
+    "tag",
+];
 
 /// How long a row is kept.
 const TTL: Duration = Duration::from_secs(5 * 60);
@@ -27,6 +33,7 @@ const TTL: Duration = Duration::from_secs(5 * 60);
 pub(crate) struct HomeQuery {
     window: Option<String>,
     limit: Option<usize>,
+    labels: Option<String>,
 }
 
 fn client() -> Option<&'static PinakesClient> {
@@ -117,6 +124,71 @@ pub(crate) async fn section(
         .window
         .filter(|w| ["24h", "7d", "30d"].contains(&w.as_str()))
         .unwrap_or_else(|| "7d".into());
+    if name == "tag" {
+        let labels = q.labels.unwrap_or_default();
+        if labels.trim().is_empty() {
+            return Json(json!({ "section": "tag", "items": [], "tags": [], "note": "No tag given." }))
+                .into_response();
+        }
+        let key = format!("tag|{labels}|{limit}|{tidal_on}|{qobuz_on}|{}", order.join(","));
+        if let Some((at, v)) = kept().lock().expect("home kept").get(&key) {
+            if at.elapsed() < TTL {
+                return Json(v.clone()).into_response();
+            }
+        }
+        let Some(c) = client() else {
+            return Json(json!({
+                "section": "tag",
+                "items": [],
+                "tags": [],
+                "error": "Pinakes can't be reached from this phone"
+            }))
+            .into_response();
+        };
+        let query = SearchQuery {
+            tags: Some(labels),
+            match_: Some("all".into()),
+            facet: Some("tags".into()),
+            collapse: Some("group".into()),
+            limit: Some(limit * 3),
+            ..Default::default()
+        };
+        let v = match c.search(&query).await {
+            Ok(page) => {
+                let tags: Vec<(String, i64)> = page
+                    .facets
+                    .as_ref()
+                    .map(|f| f.tags.iter().map(|t| (t.label.clone(), t.count)).collect())
+                    .unwrap_or_default();
+                let items: Vec<Value> = page
+                    .items
+                    .iter()
+                    .filter(|c| c.is_ok())
+                    .filter_map(|c| item_of(c, &order, tidal_on, qobuz_on))
+                    .take(limit)
+                    .collect();
+                let note = if items.is_empty() {
+                    if page.items.is_empty() {
+                        Some("Nothing carries all of these tags yet.")
+                    } else {
+                        Some("None of these play on your connected services here.")
+                    }
+                } else {
+                    None
+                };
+                json!({ "section": "tag", "items": items, "tags": tags, "note": note })
+            }
+            Err(e) => {
+                return Json(json!({ "section": "tag", "items": [], "tags": [], "error": e.to_string() }))
+                    .into_response();
+            }
+        };
+        kept()
+            .lock()
+            .expect("home kept")
+            .insert(key, (Instant::now(), v.clone()));
+        return Json(v).into_response();
+    }
     let key = format!(
         "{name}|{window}|{limit}|{tidal_on}|{qobuz_on}|{}",
         order.join(",")

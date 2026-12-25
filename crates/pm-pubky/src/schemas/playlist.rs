@@ -48,25 +48,37 @@ pub fn web_link(raw: &str) -> Option<String> {
     (u.starts_with("https://") || u.starts_with("http://")).then_some(u)
 }
 
-/// A public Pubky post as a collection item, in its canonical `pubky://` form: any social v1
-/// post (`/pub/social/v1/posts/<id>`), a music post (`/pub/music/v1/posts/<id>`) or an older
-/// `pubky.app` post. The versionless reference, never one stored version. `None` otherwise: a
-/// private post is nobody else's to read, and a collection item must stay readable.
-pub fn post_uri(raw: &str) -> Option<String> {
+/// Owner key (z32) and post id of any public Pubky post URI (`/pub/social/v1/posts/<id>`,
+/// `/pub/music/v1/posts/<id>`, or `/pub/pubky.app/posts/<id>`).
+pub fn post_key_and_id(raw: &str) -> Option<(String, String)> {
     use pubky_social_specs::{ParsedUri, Resource, Visibility};
     let uri = pubky_social_specs::canonicalize_pubky_uri(raw.trim()).ok()?;
     let parsed = ParsedUri::try_from(uri.as_str()).ok()?;
     if parsed.visibility != Visibility::Public {
         return None;
     }
-    let is_post = match &parsed.resource {
-        Resource::Post { version: None, .. } => true,
-        Resource::Foreign { rest, .. } => {
-            rest.len() == 2 && rest[0] == "posts" && validate_timestamp_id(&rest[1]).is_ok()
+    let id = match &parsed.resource {
+        Resource::Post {
+            id, version: None, ..
+        } => id.clone(),
+        Resource::Foreign { rest, .. }
+            if rest.len() == 2 && rest[0] == "posts" && validate_timestamp_id(&rest[1]).is_ok() =>
+        {
+            rest[1].clone()
         }
-        _ => false,
+        _ => return None,
     };
-    is_post.then_some(uri)
+    let key = uri.strip_prefix("pubky://")?.split('/').next()?.to_string();
+    Some((key, id))
+}
+
+/// A public Pubky post as a collection item, in its canonical `pubky://` form: any social v1
+/// post (`/pub/social/v1/posts/<id>`), a music post (`/pub/music/v1/posts/<id>`) or an older
+/// `pubky.app` post. The versionless reference, never one stored version. `None` otherwise: a
+/// private post is nobody else's to read, and a collection item must stay readable.
+pub fn post_uri(raw: &str) -> Option<String> {
+    let uri = pubky_social_specs::canonicalize_pubky_uri(raw.trim()).ok()?;
+    post_key_and_id(&uri).map(|_| uri)
 }
 
 /// An item URI in its stored form: the canonical music URL, the canonical post URI, or the

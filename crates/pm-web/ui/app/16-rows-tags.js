@@ -364,9 +364,17 @@
   // People on Pubky (STEWARD-UX-PEOPLE.md): profiles from Nexus via the node, cached here too.
   const profileCache = new Map();
   const loadProfiles = async (ids) => {
+    const fresh = new Map();
     const want = [...new Set(ids)].filter((x) => !profileCache.has(x)).slice(0, 50);
-    if (want.length) { try { (await api('GET', `/profiles?ids=${want.join(',')}`)).forEach((c) => profileCache.set(c.id, c)); } catch { /* names wait */ } }
-    return [...new Set(ids)].map((x) => profileCache.get(x)).filter(Boolean);
+    if (want.length) {
+      try {
+        (await api('GET', `/profiles?ids=${want.join(',')}`)).forEach((c) => {
+          fresh.set(c.id, c);
+          if (c.follow_known !== false) profileCache.set(c.id, c);
+        });
+      } catch { /* names wait */ }
+    }
+    return [...new Set(ids)].map((x) => profileCache.get(x) || fresh.get(x)).filter(Boolean);
   };
   const face = (c, size = 'sm') => (c.avatar ? `<span class="facewrap ${size}"><span class="face-bg ${size} mono" aria-hidden="true" style="background:hsl(${hue(c.id)} 35% 34%)">${esc(initials(c.name))}</span><img class="face ${size}" src="${esc(imgSrc(c.avatar))}" alt="" loading="lazy" data-err="remove"></span>` : `<span class="face ${size} mono" style="background:hsl(${hue(c.id)} 35% 34%)">${esc(initials(c.name))}</span>`);
   const peopleMenu = (anchor, title, cards, more = 0) => showMenu(anchor, [{ title }, ...cards.map((c) => ({ label: c.you ? `${c.name} (you)` : c.name, note: c.following ? 'you follow' : (c.known ? null : 'not on Pubky search yet'), face: c, run: () => setView('person', c.id) })), ...(more > 0 ? [{ title: `and ${more} more on Pubky` }] : [])]);
@@ -415,7 +423,7 @@
           let p; try { p = await api('GET', `/me/homeserver/connect/poll?id=${encodeURIComponent(f.id)}`); } catch (e) { why = e.status === 502 ? e.message : why; timer = setTimeout(poll, 3000); return; } // (a failed approval is said once, then it has ended)
           if (ended) return;
           if (p.state === 'pending') { why = ''; timer = setTimeout(poll, 2000); return; }
-          if (p.state === 'ok') { toast('Your homeserver is connected: your bookmarks, collections and tags are kept there'); done(false, true); return; }
+          if (p.state === 'ok') { state.followedCache = null; state.followedUnchecked = 0; state.followedReq = null; state.followedGen = (state.followedGen || 0) + 1; toast('Your homeserver is connected: your bookmarks, collections and tags are kept there'); done(false, true); return; }
           if (p.state === 'denied') { setBody(`<p class="notice warn" role="alert">Not kept: ${esc(p.reason || 'Pubky Ring didn’t approve it')}. Approve it with your own identity, for every folder it asks.</p><button class="btn sm again" type="button" data-hsagain>Try again</button>`); return; }
           // (ended long before its 10 minutes: asked again in another tab, or the node started again. Asking by
           // itself here would end that tab's request, and that tab this one's, for as long as both are open)
@@ -861,9 +869,11 @@
   const fillHeroFaces = async (box, ht) => {
     const ids = ht.groups.flatMap((g) => Object.values(g.pub.faces || {}).flat());
     if (!ids.length || ids.every((x) => profileCache.has(x))) return;
-    await loadProfiles(ids);
+    const cards = await loadProfiles(ids);
     if (!box.isConnected || box.dataset.for !== ht.key) return;
-    $$('[data-htag-faces]', box).forEach((b) => { const g = ht.groups.find((x) => x.scope === b.dataset.htagFaces); const fids = facesOf(g.pub, b.dataset.label); b.innerHTML = tagFaces(fids.map(cardOf), new Map(g.pub.tags || []).get(b.dataset.label) || fids.length); });
+    const got = new Map(cards.map((c) => [c.id, c]));
+    const pick = (id) => got.get(id) || cardOf(id);
+    $$('[data-htag-faces]', box).forEach((b) => { const g = ht.groups.find((x) => x.scope === b.dataset.htagFaces); const fids = facesOf(g.pub, b.dataset.label); b.innerHTML = tagFaces(fids.map(pick), new Map(g.pub.tags || []).get(b.dataset.label) || fids.length); });
   };
   let heroTagsRo = null;
   // A redraw held while a typed tag is sent (ht.held): it settles once the tags are drawn again (the

@@ -442,6 +442,9 @@ pub struct TagEntry {
     /// On a song not matched yet: published the moment it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
+    /// On a post in Following that isn't a known collection: bulk Remove/Rename/Merge leave it untouched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stays: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -464,6 +467,12 @@ pub struct TagChanged {
     pub uri: String,
     pub label: String,
     pub tagged: bool,
+    /// Removed everywhere (`DELETE /v1/tags?label=…`): how many items lost the tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<usize>,
+    /// Removed everywhere: how many items kept the tag (public posts not confirmed as collections).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub kept: usize,
 }
 
 /// `POST /v1/tags/tracks`: one label on the songs picked.
@@ -764,6 +773,9 @@ pub struct PlaylistSummary {
     pub visibility: String,
     /// Pushed to the homeserver since the last edit.
     pub synced: bool,
+    /// Made private here, while a public copy on the homeserver could not be removed yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public_kept: bool,
     /// Up to four distinct album covers of its songs in the library: the playlist's mosaic.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<String>,
@@ -1555,6 +1567,12 @@ pub struct DiscoverItem {
     /// Other listings of the same song merged into this one (two Pinakes groups, a remaster).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub versions: u32,
+    /// Why this item appears here (e.g. `"tagged #dub by Ana"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Person who tagged or shared it, when attributed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<crate::profiles::PersonCard>,
 }
 
 /// `POST /v1/discover/describe`.

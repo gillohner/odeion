@@ -90,7 +90,7 @@ async function runWidth(browser, width, android) {
         play_from: { items: [{ index: 0, uri: SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', reason: 'Not on your services', plays_from: null }] },
       });
     }
-    if (p === `/shared/${PK2}/playlists/${SH1}/copy` && r.request().method() === 'POST') {
+    if (p === `/shared/${PK2}/collections/${SH1}/duplicate` && r.request().method() === 'POST') {
       if (!playlists.some((x) => x.id === copiedSummary.id)) playlists = [...playlists, copiedSummary];
       return json(r, copiedDetail);
     }
@@ -99,9 +99,12 @@ async function runWidth(browser, width, android) {
   try {
     // 1. In-app navigation from /playlists (primes state.playlists) -> open shared collection -> Save a copy
     await fx.go(page, '/playlists');
-    await page.waitForSelector('#plshared');
-    await page.fill('#plshared', `pubky://${PK2}/pub/social/v1/posts/${SH1}`);
-    await page.click('#plopenshared');
+    await page.waitForSelector('#plnew');
+    await page.click('#plnew');
+    await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Open shared link' }).click();
+    await page.locator('dialog.dialog input').waitFor();
+    await page.fill('dialog.dialog input', `pubky://${PK2}/pub/social/v1/posts/${SH1}`);
+    await page.click('dialog.dialog button.primary');
     await page.waitForSelector('#shcopy');
     await page.click('#shcopy');
     await page.waitForFunction(() => location.pathname === '/playlist/c-copied', null, { timeout: 5000 });
@@ -193,7 +196,7 @@ async function runEmptyReadRace(browser, mode) {
         play_from: { items: [{ index: 0, uri: SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', track_id: 1, plays_from: { service: 'library', label: 'Your library' } }] },
       });
     }
-    if (p === `/shared/${PK2}/playlists/${SH1}/copy` && r.request().method() === 'POST') {
+    if (p === `/shared/${PK2}/collections/${SH1}/duplicate` && r.request().method() === 'POST') {
       copiedOnServer = true;
       return json(r, copiedDetail);
     }
@@ -253,7 +256,7 @@ async function runOlderCreateRead(browser) {
   await page.route(/\/v1\/shared\//, async (r) => {
     const p = new URL(r.request().url()).pathname.slice(3);
     if (p === `/shared/${PK2}/playlists/${SH1}`) return json(r, { summary: { id: SH1, name: copied.name, description: '', link: `pubky://${PK2}/pub/social/v1/posts/${SH1}` }, entries: [{ kind: 'track', uri: SONG }], play_from: { items: pf.items } });
-    if (p === `/shared/${PK2}/playlists/${SH1}/copy`) { have = [made, copied]; return json(r, detail(copied)); }
+    if (p === `/shared/${PK2}/collections/${SH1}/duplicate`) { have = [made, copied]; return json(r, detail(copied)); }
     return r.fallback();
   });
   const until = async (fn, what) => { const end = Date.now() + 10000; while (Date.now() < end) { if (await fn()) return; await new Promise((r) => setTimeout(r, 20)); } throw new Error(`${tag}: ${what}`); };

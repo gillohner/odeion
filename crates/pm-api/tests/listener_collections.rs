@@ -35,10 +35,17 @@ fn names(v: &serde_json::Value) -> Vec<String> {
     n
 }
 
+/// Private collection version files under `dir` (excludes `deleted.json` tombstones).
+fn draft_versions(fake: &Fake, key: &str, dir: &str) -> Vec<String> {
+    fake.paths(key, dir)
+        .into_iter()
+        .filter(|p| pm_pubky::v1::parse_version(p).is_some())
+        .collect()
+}
+
 /// The newest private version of `id` on `key`'s homeserver: its path and the collection in it.
 fn newest(fake: &Fake, key: &str, id: &str) -> (String, serde_json::Value) {
-    let path = fake
-        .paths(key, &format!("{DRAFTS}{id}/"))
+    let path = draft_versions(fake, key, &format!("{DRAFTS}{id}/"))
         .into_iter()
         .max()
         .unwrap_or_else(|| panic!("no version of {id} for {key}"));
@@ -238,7 +245,8 @@ async fn a_collection_is_changed_published_and_deleted_on_her_homeserver() {
     .await;
     let (st, _) = call(&app, &ann, "DELETE", &at(""), None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert!(fake.paths(ANN, DRAFTS).is_empty() && fake.paths(ANN, PUBLISHED).is_empty());
+    assert!(draft_versions(&fake, ANN, DRAFTS).is_empty() && fake.paths(ANN, PUBLISHED).is_empty());
+    assert!(fake.paths(ANN, &pm_pubky::v1::deleted_mark_path(&id)).len() == 1);
     let (_, v) = call(&app, &ann, "GET", "/v1/collections", None).await;
     assert_eq!(v, serde_json::json!([]));
     assert!(owners_collections(&s).is_empty(), "never the owner's");
@@ -432,13 +440,16 @@ async fn her_other_devices_changes_come_in_and_one_deleted_there_goes() {
     assert!(newest_path > path, "{newest_path} above {path}");
     assert_eq!(content["name"], "From her phone");
 
-    // Deleted there: gone here too
-    fake.files
-        .lock()
-        .unwrap()
-        .get_mut(ANN)
-        .unwrap()
-        .retain(|p, _| !p.contains(&id));
+    // Deleted there: leaves deletion mark, gone here too
+    {
+        let mut files = fake.files.lock().unwrap();
+        let ann_files = files.get_mut(ANN).unwrap();
+        ann_files.retain(|p, _| !p.contains(&id));
+        ann_files.insert(
+            pm_pubky::v1::deleted_mark_path(&id),
+            serde_json::to_vec(&serde_json::json!({"deleted_at": 100})).unwrap(),
+        );
+    }
     let (_, v) = call(&app, &ann, "GET", "/v1/collections", None).await;
     assert_eq!(v, serde_json::json!([]), "{v}");
     assert!(
@@ -684,7 +695,7 @@ async fn a_delete_waiting_removes_every_version_even_another_devices() {
     let (_, v) = call(&app, &ann, "GET", "/v1/collections", None).await;
     assert_eq!(v, serde_json::json!([]), "{v}");
     assert!(
-        fake.paths(ANN, DRAFTS).is_empty() && fake.paths(ANN, PUBLISHED).is_empty(),
+        draft_versions(&fake, ANN, DRAFTS).is_empty() && fake.paths(ANN, PUBLISHED).is_empty(),
         "every version went, the other app's too"
     );
 }
@@ -768,7 +779,7 @@ async fn a_delete_made_at_once_removes_her_other_apps_newer_version() {
     let (st, _) = call(&app, &ann, "DELETE", &format!("/v1/collections/{id}"), None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
     assert!(
-        fake.paths(ANN, DRAFTS).is_empty() && fake.paths(ANN, PUBLISHED).is_empty(),
+        draft_versions(&fake, ANN, DRAFTS).is_empty() && fake.paths(ANN, PUBLISHED).is_empty(),
         "every version went, the other app's newer one too"
     );
     let (_, v) = call(&app, &ann, "GET", "/v1/collections", None).await;
@@ -934,7 +945,7 @@ async fn a_change_waits_when_her_homeserver_cant_be_read_first() {
     let (_, v) = call(&app, &ann, "GET", "/v1/collections", None).await;
     assert_eq!(names(&v), vec!["Mix 2"], "{v}");
     assert!(
-        fake.paths(ANN, &format!("{DRAFTS}{gone}/")).is_empty()
+        draft_versions(&fake, ANN, &format!("{DRAFTS}{gone}/")).is_empty()
             && fake.paths(ANN, &format!("{PUBLISHED}{gone}/")).is_empty(),
         "every version went"
     );
@@ -1003,7 +1014,7 @@ async fn her_other_apps_version_the_node_cant_hold_is_followed_never_written_ove
     let (st, _) = call(&app, &ann, "DELETE", &format!("/v1/collections/{id}"), None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
     assert!(
-        fake.paths(ANN, DRAFTS).is_empty() && fake.paths(ANN, PUBLISHED).is_empty(),
+        draft_versions(&fake, ANN, DRAFTS).is_empty() && fake.paths(ANN, PUBLISHED).is_empty(),
         "every version went, the one it couldn't hold and its public copy too"
     );
 }
@@ -1215,7 +1226,7 @@ async fn changes_go_one_collection_at_a_time_when_all_her_posts_cant_be_listed()
     // And a delete goes, every version
     let (st, _) = call(&app, &ann, "DELETE", &format!("/v1/collections/{id}"), None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert!(fake.paths(ANN, &format!("{DRAFTS}{id}/")).is_empty());
+    assert!(draft_versions(&fake, ANN, &format!("{DRAFTS}{id}/")).is_empty());
 }
 
 #[tokio::test]
@@ -1362,7 +1373,7 @@ async fn a_version_the_node_cant_keep_is_never_written_over() {
     set_ballast(CAP + 100_000);
     let (st, v) = call(&app, &ann, "DELETE", &format!("/v1/collections/{id}"), None).await;
     assert_eq!(st, StatusCode::NO_CONTENT, "{v}");
-    assert!(fake.paths(ANN, &format!("{DRAFTS}{id}/")).is_empty());
+    assert!(draft_versions(&fake, ANN, &format!("{DRAFTS}{id}/")).is_empty());
 }
 
 #[tokio::test]
@@ -1430,7 +1441,7 @@ async fn a_newer_version_the_node_cant_read_is_never_written_over() {
     // A delete still goes, every version
     let (st, _) = call(&app, &ann, "DELETE", &format!("/v1/collections/{other}"), None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert!(fake.paths(ANN, &format!("{DRAFTS}{other}/")).is_empty());
+    assert!(draft_versions(&fake, ANN, &format!("{DRAFTS}{other}/")).is_empty());
 }
 
 #[tokio::test]
@@ -1512,7 +1523,7 @@ async fn a_version_known_unreadable_holds_back_changes_made_while_away_and_waiti
     // A delete still goes
     let (st, _) = call(&app, &ann, "DELETE", &format!("/v1/collections/{id}"), None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert!(fake.paths(ANN, &format!("{DRAFTS}{id}/")).is_empty());
+    assert!(draft_versions(&fake, ANN, &format!("{DRAFTS}{id}/")).is_empty());
 }
 
 #[tokio::test]
@@ -1746,7 +1757,7 @@ async fn private_or_delete_as_the_first_reconnected_request_never_flushes_a_queu
             call(&app, &ann, "GET", "/v1/collections", None).await;
             no_public_writes(&fake);
             if delete {
-                assert!(fake.paths(ANN, &format!("{DRAFTS}{id}/")).is_empty());
+                assert!(draft_versions(&fake, ANN, &format!("{DRAFTS}{id}/")).is_empty());
             }
         }
     }
@@ -1775,7 +1786,11 @@ async fn cancelling_a_privacy_request_after_io_starts_keeps_the_latest_intent() 
         .await;
         fake.down.store(false, Ordering::SeqCst);
         fake.calls.lock().unwrap().clear();
-        let write_hold = fake.gate.write().await;
+        let _write_hold = if !delete {
+            Some(fake.gate.write().await)
+        } else {
+            None
+        };
         let remove_hold = fake.removal_gate.write().await;
         let task = tokio::spawn({
             let app = app.clone();
@@ -1810,7 +1825,7 @@ async fn cancelling_a_privacy_request_after_io_starts_keeps_the_latest_intent() 
         assert!(shelf["items"][0]["public"] == false || shelf["items"][0]["deleted"] == true);
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
-        drop(write_hold);
+        drop(_write_hold);
         drop(remove_hold);
         call(&app, &ann, "GET", "/v1/collections", None).await;
         no_public_writes(&fake);
@@ -3198,7 +3213,7 @@ async fn delete_and_unshare_large_histories_finish_in_bounded_durable_batches() 
                 assert!(fake.calls.lock().unwrap().len() <= 32);
             }
             assert_eq!(pending_count(&s), 0);
-            assert!(fake.paths(ANN, folder).is_empty());
+            assert!(draft_versions(&fake, ANN, folder).is_empty());
             if !delete {
                 assert!(!fake.paths(ANN, DRAFTS).is_empty(), "private content stays");
             }
@@ -3605,7 +3620,10 @@ async fn a_version_her_other_app_writes_meanwhile_keeps_the_change_waiting() {
             match op {
                 "delete" => {
                     assert_eq!(list, serde_json::json!([]), "{case}: nothing comes back");
-                    assert!(fake.paths(ANN, &format!("{DRAFTS}{id}/")).is_empty(), "{case}");
+                    assert!(
+                        draft_versions(&fake, ANN, &format!("{DRAFTS}{id}/")).is_empty(),
+                        "{case}"
+                    );
                 }
                 "unshare" => {
                     assert!(
@@ -3766,4 +3784,153 @@ async fn a_public_post_that_is_no_collection_is_read_once_then_skipped() {
             .any(|p| p == &path),
         "remembered as no collection"
     );
+}
+
+#[tokio::test]
+async fn make_private_beside_an_unreadable_version_does_not_keep_saying_the_copy_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, _) = node(dir.path());
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    let app = router(s.clone());
+    let (_, made) = create(&app, &ann, "Held Shared", &[SONG_A]).await;
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+    let (st_pub, pub_res) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/collections/{id}/visibility"),
+        Some(serde_json::json!({ "public": true })),
+    )
+    .await;
+    assert_eq!(st_pub, StatusCode::OK, "{pub_res}");
+    assert!(!fake.paths(ANN, &format!("{PUBLISHED}{id}/")).is_empty());
+
+    // Another app writes an unreadable private version so `push` finishes Make private with `Pushed::Held`.
+    let phone = another_app_writes(&fake, &id, false, |c| c["name"] = "Other App".into());
+    fake.unreadable.lock().unwrap().insert(phone);
+
+    let (st, v) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/collections/{id}/visibility"),
+        Some(serde_json::json!({ "public": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(
+        fake.paths(ANN, &format!("{PUBLISHED}{id}/")).is_empty(),
+        "public folder removed"
+    );
+    let (st_g, got) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
+    assert_eq!(st_g, StatusCode::OK, "{got}");
+    assert!(
+        !got["summary"]["public_kept"].as_bool().unwrap_or(false),
+        "after /pub/ is gone, public_kept must be false even while Held: {got}"
+    );
+}
+
+#[tokio::test]
+async fn a_rename_after_an_unfinished_make_private_still_says_the_copy_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, _) = node(dir.path());
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    let app = router(s.clone());
+    let (_, made) = create(&app, &ann, "Pending Rename", &[SONG_A]).await;
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+    let (st_pub, pub_res) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/collections/{id}/visibility"),
+        Some(serde_json::json!({ "public": true })),
+    )
+    .await;
+    assert_eq!(st_pub, StatusCode::OK, "{pub_res}");
+
+    // Homeserver goes away before Make private, then collection is renamed while /pub/ is still up.
+    fake.down.store(true, Ordering::SeqCst);
+    let (st_p, priv_res) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/collections/{id}/visibility"),
+        Some(serde_json::json!({ "public": false })),
+    )
+    .await;
+    assert_eq!(st_p, StatusCode::OK, "{priv_res}");
+    assert_eq!(priv_res["summary"]["public_kept"], serde_json::json!(true));
+
+    let (st_r, ren) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/collections/{id}"),
+        Some(serde_json::json!({ "name": "Renamed Still Public" })),
+    )
+    .await;
+    assert_eq!(st_r, StatusCode::OK, "{ren}");
+    assert!(
+        !fake.paths(ANN, &format!("{PUBLISHED}{id}/")).is_empty(),
+        "public copy still on homeserver while down"
+    );
+    let (st_g1, got1) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
+    assert_eq!(st_g1, StatusCode::OK, "{got1}");
+    assert_eq!(
+        got1["summary"]["public_kept"],
+        serde_json::json!(true),
+        "GET while /pub/ is still there keeps public_kept: true: {got1}"
+    );
+
+    // Homeserver returns: /pub/ is removed and GET now reports public_kept: false.
+    fake.down.store(false, Ordering::SeqCst);
+    let (st_g2, got2) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
+    assert_eq!(st_g2, StatusCode::OK, "{got2}");
+    assert!(
+        fake.paths(ANN, &format!("{PUBLISHED}{id}/")).is_empty(),
+        "public copy removed after reconnect"
+    );
+    assert!(
+        !got2["summary"]["public_kept"].as_bool().unwrap_or(false),
+        "GET after /pub/ is removed clears public_kept: {got2}"
+    );
+}
+
+#[tokio::test]
+async fn a_listeners_collection_missing_without_a_mark_is_kept_and_uploaded_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, _) = node(dir.path());
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    let app = router(s.clone());
+    let (_, made) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/collections",
+        Some(serde_json::json!({ "name": "Reset Kept", "uris": [SONG_A], "public": true })),
+    )
+    .await;
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+    assert_eq!(made["summary"]["visibility"], "public");
+    assert!(!fake.paths(ANN, PUBLISHED).is_empty());
+
+    // 1. Homeserver wiped without a mark: kept, uploaded again to /priv/, comes back private.
+    fake.files.lock().unwrap().remove(ANN);
+    let (st, got) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{got}");
+    assert_eq!(got["summary"]["visibility"], "private", "{got}");
+    assert_eq!(got["summary"]["synced"], true, "{got}");
+    assert!(!fake.paths(ANN, DRAFTS).is_empty(), "uploaded again to /priv/");
+    assert!(fake.paths(ANN, PUBLISHED).is_empty(), "stays private after reset");
+
+    // 2. Wiped again without a mark AND new homeserver refuses upload (`b 2`): never dropped!
+    fake.files.lock().unwrap().remove(ANN);
+    fake.rejects.lock().unwrap().insert(ANN.to_string());
+    let (st_l, list) = call(&app, &ann, "GET", "/v1/collections", None).await;
+    assert_eq!(st_l, StatusCode::OK, "{list}");
+    assert_eq!(names(&list), vec!["Reset Kept"], "{list}");
+    assert_eq!(list[0]["synced"], false, "kept as unsynced when refused: {list}");
+    let (st_g, detail) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
+    assert_eq!(st_g, StatusCode::OK, "{detail}");
+    assert_eq!(detail["summary"]["synced"], false, "{detail}");
 }

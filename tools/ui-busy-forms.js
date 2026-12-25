@@ -66,18 +66,23 @@ const busyNow = (page, sel) => page.evaluate((s) => { const b = document.querySe
       const link = `pubky://${KEY}/pub/pubky.app/collections/0035WKVKQDHSM`;
       const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, fixtures: { '/shared/resolve': { status: 404, body: { error: 'no such collection' } } }, delay: (v) => (v === '/shared/resolve' ? SLOW : 0) });
       await fx.go(page, '/playlists');
-      const field = await until(() => page.evaluate(() => !!document.querySelector('#plshared') && !!document.querySelector('#plopenshared')), 8000);
-      check(field, `${at} shared link: the field and Open are on the page`);
-      if (field) {
-        await page.fill('#plshared', link);
-        await page.focus('#plshared'); await page.keyboard.press('Enter'); await sleep(120);
-        const during = await busyNow(page, '#plopenshared');
-        await page.keyboard.press('Enter');
-        check(!!during && during.busy, `${at} shared link: Enter in the field presses Open, busy while the link is looked up (${JSON.stringify(during)})`);
-        await sleep(SLOW + 500);
-        const gets = state.hits.filter((h) => h.v === '/shared/resolve').length;
-        check(gets === 1, `${at} shared link: Enter twice asked once (${gets} requests)`);
-      }
+      await page.locator('#plnew').waitFor();
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Open shared link' }).click();
+      const dlgIn = page.locator('dialog.dialog input');
+      const dlgBtn = page.locator('dialog.dialog button.primary');
+      await dlgIn.waitFor();
+      check(await dlgBtn.isDisabled() && await dlgBtn.getAttribute('title') === 'Type in “Pubky link or key” first', `${at} shared link: Open disabled with prompt when blank`);
+      await dlgIn.fill(link);
+      await dlgIn.focus(); await page.keyboard.press('Enter'); await sleep(120);
+      const during = await busyNow(page, '#plnew');
+      check(!!during && during.busy, `${at} shared link: #plnew is busy while resolving (${JSON.stringify(during)})`);
+      await page.keyboard.press('Enter').catch(() => {});
+      await sleep(SLOW + 500);
+      const gets = state.hits.filter((h) => h.v === '/shared/resolve').length;
+      check(gets === 1, `${at} shared link: Enter twice asked once (${gets} requests)`);
+      const after = await busyNow(page, '#plnew');
+      check(!after || !after.busy, `${at} shared link: #plnew is free again after it (${JSON.stringify(after)})`);
       check(!state.errors.length, `${at} shared link: no page error (${state.errors.join(' | ') || 'none'})`);
       await context.close();
     }

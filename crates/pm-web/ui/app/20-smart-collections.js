@@ -10,6 +10,7 @@
 
   const smartSongsOf = (d) => {
     if (Array.isArray(d.items) && d.items.length) {
+      rememberTracks(d.items.map((r) => r.track).filter((t) => t && t.id != null));
       return d.items.map((r, k) => {
         const t = r.track;
         const lib = !r.plays_from
@@ -54,6 +55,7 @@
         };
       });
     }
+    rememberTracks((d.tracks || []).filter((t) => t && t.id != null));
     return (d.tracks || []).map((t, k) => ({
       no: k + 1,
       title: t.title,
@@ -158,9 +160,11 @@
       clearTimeout(delTimer); delTimer = null;
       const keep = drawn ? keepPlace(true) : null;
       drawn = true;
+      const phone = phoneMode();
       const openMore = moreOpen !== null ? moreOpen : usesDetailedRules();
       const reach = cur.reach || 'me';
       const tags = cur.tags || [];
+      const sorts = phone ? SMART_SORTS.filter(([k]) => !['most_played', 'least_recent'].includes(k) || cur.sort === k) : SMART_SORTS;
       const tagDraft = $('#smtagq', main)?.value || '';
       main.innerHTML = backBtn('playlists', 'Collections') + pageHead(sid === 'new' ? 'New smart collection' : 'Edit smart collection')
         + `<div class="smartedit"><label class="field"><span>Name</span><input class="input" id="smname" value="${esc(cur.name)}" placeholder="Late-night ambient"></label>
@@ -169,17 +173,20 @@
             <div id="smtaghits" class="smtaghits"></div>
           </div>
           <div class="field"><span>Tagged by</span>
-            <div class="reachopts" role="radiogroup" aria-label="Tagged by">${SMART_REACHES.map(([val, lbl, hint]) => `<button type="button" class="reachopt ${reach === val ? 'on' : ''}" role="radio" aria-checked="${reach === val}" data-smreach="${val}"><span class="reach-lbl">${esc(lbl)}</span><span class="reach-hint">${esc(hint)}</span></button>`).join('')}</div>
+            <div class="reachopts" role="radiogroup" aria-label="Tagged by">${SMART_REACHES.map(([val, lbl, hint]) => {
+              const shownHint = (phone && val === 'me') ? 'Your own tags, songs on this phone, and bookmarks' : hint;
+              return `<button type="button" class="reachopt ${reach === val ? 'on' : ''}" role="radio" aria-checked="${reach === val}" data-smreach="${val}"><span class="reach-lbl">${esc(lbl)}</span><span class="reach-hint">${esc(shownHint)}</span></button>`;
+            }).join('')}</div>
           </div>
           <details class="smmore" id="smmore"${openMore ? ' open' : ''}>
-            <summary>More rules <span class="muted small">(genre, year, plays, sort, limit…)</span></summary>
+            <summary>More rules <span class="muted small">${phone ? '(artist, year, bookmark, sort, limit…)' : '(genre, year, plays, sort, limit…)'}</span></summary>
             <div class="smmore-body">
-              <div class="field"><span>Start from</span><div class="chips" id="smseeds">${(cur.seeds || []).map((sd, i) => `<span class="chip">${esc(sd.label || `${sd.kind} ${sd.id}`)} <button class="icon-btn" data-smseedrm="${i}" aria-label="Remove ${esc(sd.label || sd.kind)}" title="Remove">${icon('close')}</button></span>`).join('')}<input class="input sm" id="smseedq" placeholder="a song, artist, album or genre…" autocomplete="off" aria-label="Add a seed"></div><div id="smseedhits" class="list"></div><p class="muted small">With seeds, the collection grows from songs like these (same genres, then the same artists); the rules below then narrow it.</p></div>
+              ${phone ? '' : `<div class="field"><span>Start from</span><div class="chips" id="smseeds">${(cur.seeds || []).map((sd, i) => `<span class="chip">${esc(sd.label || `${sd.kind} ${sd.id}`)} <button class="icon-btn" data-smseedrm="${i}" aria-label="Remove ${esc(sd.label || sd.kind)}" title="Remove">${icon('close')}</button></span>`).join('')}<input class="input sm" id="smseedq" placeholder="a song, artist, album or genre…" autocomplete="off" aria-label="Add a seed"></div><div id="smseedhits" class="list"></div><p class="muted small">With seeds, the collection grows from songs like these (same genres, then the same artists); the rules below then narrow it.</p></div>`}
               <p class="small">Songs that match <select class="input sm" id="smmatch" aria-label="Match"><option value="all" ${cur.matches !== 'any' ? 'selected' : ''}>all</option><option value="any" ${cur.matches === 'any' ? 'selected' : ''}>any</option></select> of these rules:</p>
               <div id="smrules">${cur.rules.map((r, i) => smartRuleRow(r, i)).join('')}</div>
               <button class="btn sm ghost" id="smadd">${icon('plus')} Add a rule</button>
-              <div class="toolbar" style="margin-top:12px"><label class="small">Order <select class="input sm" id="smsort">${SMART_SORTS.map(([k, l]) => `<option value="${k}" ${cur.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="small">At most <input class="input sm" id="smlimit" type="number" min="1" max="1000" value="${cur.limit || 100}" style="width:90px"> songs</label><label class="small">or <input class="input sm" id="smminutes" type="number" min="0" max="6000" value="${cur.minutes || ''}" placeholder="any" style="width:90px"> minutes</label></div>
-              <div class="toolbar"><label class="small">Leave out artists <input class="input sm" id="smexart" value="${esc(((cur.exclude || {}).artists || []).join(', '))}" placeholder="comma-separated" style="width:200px"></label><label class="small">genres <input class="input sm" id="smexgen" value="${esc(((cur.exclude || {}).genres || []).join(', '))}" placeholder="comma-separated" style="width:160px"></label><label class="small">songs played in the last <input class="input sm" id="smexdays" type="number" min="0" value="${(cur.exclude || {}).played_within_days || ''}" placeholder="0" style="width:70px"> days</label></div>
+              <div class="toolbar" style="margin-top:12px"><label class="small">Order <select class="input sm" id="smsort">${sorts.map(([k, l]) => `<option value="${k}" ${cur.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="small">At most <input class="input sm" id="smlimit" type="number" min="1" max="1000" value="${cur.limit || 100}" style="width:90px"> songs</label><label class="small">or <input class="input sm" id="smminutes" type="number" min="0" max="6000" value="${cur.minutes || ''}" placeholder="any" style="width:90px"> minutes</label></div>
+              <div class="toolbar"><label class="small">Leave out artists <input class="input sm" id="smexart" value="${esc(((cur.exclude || {}).artists || []).join(', '))}" placeholder="comma-separated" style="width:200px"></label>${phone ? '' : `<label class="small">genres <input class="input sm" id="smexgen" value="${esc(((cur.exclude || {}).genres || []).join(', '))}" placeholder="comma-separated" style="width:160px"></label><label class="small">songs played in the last <input class="input sm" id="smexdays" type="number" min="0" value="${(cur.exclude || {}).played_within_days || ''}" placeholder="0" style="width:70px"> days</label>`}</div>
             </div>
           </details>
           <div class="toolbar" style="margin-top:12px"><button class="btn primary" id="smsave">${icon('check')} Save</button>${sid !== 'new' ? `<button class="btn danger" id="smdel">${icon('trash')} Delete</button>` : ''}</div></div>
@@ -199,8 +206,9 @@
       });
       const list = (id) => ($(id)?.value || '').split(',').map((x) => x.trim()).filter(Boolean);
       const sync = () => {
-        const days = Number($('#smexdays')?.value) || 0;
         const ex = cur.exclude || {};
+        const days = phone ? (ex.played_within_days || 0) : (Number($('#smexdays')?.value) || 0);
+        const genres = phone ? (ex.genres || []) : list('#smexgen');
         cur = {
           ...cur,
           name: $('#smname').value,
@@ -213,7 +221,7 @@
           minutes: Number($('#smminutes')?.value) || null,
           exclude: {
             artists: list('#smexart'),
-            genres: list('#smexgen'),
+            ...(genres.length ? { genres } : {}),
             ...(ex.tracks && ex.tracks.length ? { tracks: ex.tracks } : {}),
             ...(days ? { played_within_days: days } : {}),
           },
@@ -318,9 +326,10 @@
       });
 
       let st = null;
-      $('#smseedq').oninput = () => {
+      const seedBox = $('#smseedq', main);
+      if (seedBox) seedBox.oninput = () => {
         clearTimeout(st);
-        const q = $('#smseedq').value.trim();
+        const q = seedBox.value.trim();
         const hits = $('#smseedhits');
         if (q.length < 2) { hits.innerHTML = ''; return; }
         st = setTimeout(async () => {
@@ -392,7 +401,7 @@
         }
         preview();
       };
-      $('#smadd').onclick = () => { sync(); cur.rules.push({ field: 'genre', op: 'contains', value: '' }); moreOpen = true; draw(`[data-smrule="${cur.rules.length - 1}"] [data-k="field"]`); };
+      $('#smadd').onclick = () => { sync(); cur.rules.push({ field: phoneMode() ? 'artist' : 'genre', op: 'contains', value: '' }); moreOpen = true; draw(`[data-smrule="${cur.rules.length - 1}"] [data-k="field"]`); };
       $$('[data-smrm]', main).forEach((b) => b.onclick = () => { const i = Number(b.dataset.smrm); sync(); cur.rules.splice(i, 1); draw(cur.rules.length ? `[data-smrule="${Math.min(i, cur.rules.length - 1)}"] [data-smrm]` : '#smadd'); preview(); });
       $('.smartedit', main).onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-smrm], [data-smseedrm], [data-smtagrm], #smadd')) e.preventDefault(); };
       const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };

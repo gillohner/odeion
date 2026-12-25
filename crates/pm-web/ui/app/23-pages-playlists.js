@@ -1,10 +1,13 @@
         case 'playlists': {
-          // A listener's are their own, on their own homeserver (no imports or smart playlists: those are the owner's)
+          // A listener's are their own, on their own homeserver (no imports or smart collections: those are the owner's)
           const mine = isListener();
           // (each draw numbered: one that answers after a newer one was drawn draws nothing, its error
           // neither, so the newer list stays; one that answers first is drawn meanwhile)
-          const plDraw = state.plDraw = (state.plDraw || 0) + 1; const stale = () => plDraw < (state.plShown || 0);
+          const plNavGen = navGen;
+          const plDraw = state.plDraw = (state.plDraw || 0) + 1; const stale = () => plDraw < (state.plShown || 0) || navGen !== plNavGen;
           let got; try { got = await Promise.all([askPlaylists(), mine ? [] : api('GET', '/smart').catch(() => []), mine ? api('GET', '/me/homeserver').catch(() => null) : null]); } catch (e) { if (stale()) return; throw e; }
+          if (!mine && state.pubkyUser === undefined) pubkyKnown(() => stale()).then(() => { if (!stale() && state.view === 'playlists' && Array.isArray(state.playlists) && state.playlists.some((p) => p.synced === false)) render(); });
+          const cachedFol = Array.isArray(state.followedCache) ? state.followedCache : null;
           const [, smarts, hs] = got; // (the list is in state.playlists, with what changed here since)
           if (state.view !== 'playlists' || stale()) return;
           state.plShown = plDraw;
@@ -13,21 +16,50 @@
           // Opening the page draws it from the start.
           const again = redrawing('playlists'); const place = again ? keepPlace() : null;
           const oldNone = again ? ($('.filter-none', main)?.textContent || '') : '';
-          const typed = again ? ['plname', 'plshared', 'filter'].map((id) => document.getElementById(id)).filter((el) => el && main.contains(el)).map((el) => ({ id: el.id, value: el.value, sel: [el.selectionStart, el.selectionEnd, el.selectionDirection || 'none'] })) : [];
+          const typed = again ? ['filter'].map((id) => document.getElementById(id)).filter((el) => el && main.contains(el)).map((el) => ({ id: el.id, value: el.value, sel: [el.selectionStart, el.selectionEnd, el.selectionDirection || 'none'] })) : [];
           const hsNote = !hs ? '' : !hs.connected ? `<div class="notice" id="hsnote"><p>Your collections are kept on your own homeserver. Connect it once (one approval in Pubky Ring), then the ones you make here are yours.</p><button class="btn primary" data-hsconnect>Connect your homeserver</button></div>`
             : hs.lost ? `<div class="notice warn" role="alert" id="hsnote"><p>Your homeserver no longer lets this node in. These are the node’s copy; approve it again to change them.</p><button class="btn" data-hsconnect>Approve again</button></div>`
               : hs.pending ? `<p class="muted small" id="hsnote" role="status">${countOf(hs.pending, 'changes')} ${hs.pending === 1 ? 'waits' : 'wait'} on this node until your homeserver answers.</p>`
                 : hs.stale ? '<p class="muted small" id="hsnote" role="status">The node couldn’t read all of your homeserver just now (it didn’t answer, was slow, or has more posts than the node reads at once): this list is the node’s copy.</p>' : '';
           const hasFilter = state.playlists.length > 12;
-          main.innerHTML = pageHead('Collections', state.playlists.length) + hsNote + `
-            <div class="toolbar"><input class="input" id="plname" aria-label="New collection name" placeholder="New collection name"><button class="btn" id="plcreate">${icon('plus')} Create</button>${mine ? '' : `<label class="btn file-btn">${icon('upload')} Import M3U, CSV or Roon export<input type="file" id="plimport" accept=".m3u,.m3u8,.csv,.xlsx"></label><span id="plimportout" class="sr-only" aria-live="polite"></span>`}</div>
-            <div class="toolbar"><input class="input" id="plshared" aria-label="Shared collection link" placeholder="${shellMode() === 'phone' ? 'Shared collection link' : 'Shared collection: paste its pubky:// link or a Pubky key'}"><button class="btn" id="plopenshared">${icon('external')} Open</button></div>`
-            + (state.playlists.length ? `${hasFilter ? `<section class="section"><div class="section-head" id="plhead"><h3>Your collections</h3><span class="count" data-filtered=""></span>${filterBox('Filter collections')}</div>` : ''}<div class="list" id="pllist">${state.playlists.map((p) => `<div class="list-row clickable" data-pl="${esc(p.id)}" tabindex="0" role="button">${mosaic(p.covers, p.name, 'pl-thumb')}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}${p.description ? ' · ' + esc(p.description) : ''}</div></div><span class="pill ${p.synced ? 'ok' : ''}">${p.synced ? 'synced' : mine ? 'waiting' : 'local'}</span><button class="icon-btn" data-plplay="${esc(p.id)}" title="Play" aria-label="Play ${esc(p.name || 'this collection')}">${icon('play')}</button></div>`).join('')}</div>${hasFilter ? '</section>' : ''}` : hs && !hs.connected ? '' : emptyState('playlist', 'No collections yet', mine ? 'Create one, or add songs from any ⋯\u00a0menu. They’re kept on your own homeserver.' : 'Create one, import a file from another player, or add songs from any list.'))
-            + (mine ? '' : `<section class="section"><div class="section-head"><h3>Smart collections</h3><button class="btn sm" id="smartnew">${icon('plus')} New smart collection</button></div><p class="muted small">Songs picked by rules over your library and your tags; they change as your library does.</p>${smarts.length ? `<div class="list">${smarts.map((x) => `<div class="list-row clickable" data-smart="${esc(x.id)}">${mosaic([], x.name, 'pl-thumb')}<div class="grow"><div class="name">${esc(x.name)}</div>${((what) => (what ? `<div class="sub">${esc(what)}</div>` : ''))(smartSummary(x))}</div><span class="pill">smart</span></div>`).join('')}</div>` : ''}</section>`);
+          const tileArt = (covers, name, pill, playBtn) => mosaic(covers, name).replace(' aria-hidden="true"', '').replace(/<\/div>$/, () => `${pill}${playBtn}</div>`);
+          const plTile = (p) => {
+            const pub = p.visibility === 'public';
+            const pill = `<span class="pill tile-pill${pub ? ' ok' : ''}">${pub ? 'Public' : 'Private'}</span>`;
+            const play = `<span class="tile-play" data-plplay="${esc(p.id)}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(p.name || 'this collection')}">${icon('play')}</span>`;
+            const showWaiting = (mine || !!state.pubkyUser) && p.synced === false;
+            const sub = [plCount(p), showWaiting ? 'waiting' : '', p.description].filter(Boolean).join(' · ');
+            const a11y = [p.name || 'Collection', pub ? 'Public' : 'Private', sub].filter(Boolean).join(', ');
+            return `<div class="tile" data-pl="${esc(p.id)}" tabindex="0" role="button" aria-label="${esc(a11y)}">${tileArt(p.covers, p.name, pill, play)}<div class="t">${esc(p.name)}</div><div class="a">${esc(sub)}</div></div>`;
+          };
+          const folTile = (f, k) => {
+            const unreadable = f.note && /can’t read/i.test(f.note);
+            const stateWord = f.gone ? 'Unavailable' : f.unchecked ? 'Not checked' : unreadable ? 'Can’t be read' : f.note ? 'Offline' : '';
+            const pill = stateWord ? `<span class="pill tile-pill">${stateWord}</span>` : '';
+            const linkAttr = f.link ? ` data-link="${esc(f.link)}"` : '';
+            const play = f.gone ? '' : `<span class="tile-play" data-fplay="${k}"${linkAttr} role="button" tabindex="0" title="Play" aria-label="Play ${esc(f.name || 'this collection')}">${icon('play')}</span>`;
+            const sub = f.gone ? 'Removed by author' : f.unchecked ? `Not checked yet · by ${shortKey(f.user)}` : f.note ? f.note : `${countOf(f.items, 'songs')} · by ${shortKey(f.user)}`;
+            const unfollow = (f.gone || f.note || f.unchecked) && f.link ? `<button type="button" class="btn sm tile-unfollow" data-funfollow="${k}"${linkAttr} aria-label="Unfollow ${esc(f.name || 'this collection')}">Unfollow</button>` : '';
+            const a11y = [f.name || 'Collection', stateWord === 'Not checked' ? 'Not checked yet' : stateWord, sub].filter(Boolean).join(', ');
+            return `<div class="tile" data-followed="${k}"${linkAttr} tabindex="0" role="button" aria-label="${esc(a11y)}">${tileArt(f.covers, f.name, pill, play)}<div class="t">${esc(f.name)}</div><div class="a">${esc(sub)}</div>${unfollow}</div>`;
+          };
+          const smartTile = (x) => {
+            const play = `<span class="tile-play" data-splay="${esc(x.id)}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(x.name || 'this smart collection')}">${icon('play')}</span>`;
+            const what = smartSummary(x);
+            const a11y = [x.name || 'Smart collection', 'Smart', what].filter(Boolean).join(', ');
+            return `<div class="tile" data-smart="${esc(x.id)}" tabindex="0" role="button" aria-label="${esc(a11y)}">${tileArt(x.covers || [], x.name, '<span class="pill tile-pill">Smart</span>', play)}<div class="t">${esc(x.name)}</div>${what ? `<div class="a sub">${esc(what)}</div>` : '<div class="a"></div>'}</div>`;
+          };
+          const newAction = `${phoneMode() && offers('tags') ? `<button class="btn" id="pltagsview">${icon('tag')} Your tags</button>` : ''}<button class="btn primary" id="plnew" aria-haspopup="menu">${icon('plus')} New</button>${mine ? '' : '<input type="file" id="plimport" accept=".m3u,.m3u8,.csv,.xlsx" hidden><span id="plimportout" class="sr-only" aria-live="polite"></span>'}`;
+          const colHeadHtml = hasFilter
+            ? `<div class="section-head" id="plhead"><h3>Your collections</h3><span class="count" data-filtered=""></span>${filterBox('Filter collections')}</div>`
+            : `<div id="plcolhead">${!mine || (cachedFol && cachedFol.length) ? '<div class="section-head"><h3>Your collections</h3></div>' : ''}</div>`;
+          main.innerHTML = pageHead('Collections', state.playlists.length, newAction) + hsNote
+            + (state.playlists.length
+              ? `<section class="section">${colHeadHtml}<div class="grid" id="pllist">${state.playlists.map(plTile).join('')}</div></section>`
+              : hs && !hs.connected ? '' : emptyState('playlist', 'No collections yet', mine ? 'Use New to create one, or add songs from any ⋯\u00a0menu. They’re kept on your own homeserver.' : phoneMode() ? 'Use New to create an empty collection or build one from tags.' : 'Use New to create an empty collection, build one from tags or the queue, or import a file.'))
+            + '<div id="plfollowedBox"></div>'
+            + (mine ? '' : `<section class="section"><div class="section-head"><h3>Smart collections</h3><button class="btn sm" id="smartnew">${icon('plus')} From tags</button></div><p class="muted small plsmart-note">Songs picked by rules over your library and your tags; they change as your library does.</p>${smarts.length ? `<div class="grid" id="plsmart">${smarts.map(smartTile).join('')}</div>` : ''}</section>`);
           typed.forEach((t) => { const el = document.getElementById(t.id); if (el) el.value = t.value; });
-          // Past a dozen collections a filter right above the list (as on Genres, so on a phone it sits
-          // with the rows instead of above the Create/Import toolbars): rows whose name or description has
-          // what is typed show, the count says how many show, a line says when none does, and Escape empties it.
           { const f = $('#filter', main); const listEl = $('#pllist', main); if (f && listEl) {
             const rows = $$('[data-pl]', listEl).map((el, k) => [el, `${state.playlists[k]?.name || ''} ${state.playlists[k]?.description || ''}`.toLowerCase()]);
             const none = filterNone(listEl, 'collection', oldNone);
@@ -36,23 +68,216 @@
             clearOnEsc(f, apply);
             if (f.value.trim()) apply(); else none('', 0);
           } }
+          const tv = $('#pltagsview'); if (tv) tv.onclick = () => setView('tags');
           const hc = $('[data-hsconnect]', main); if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) render(); };
           const sn = $('#smartnew'); if (sn) sn.onclick = () => setView('smart-edit', 'new');
-          $$('[data-smart]', main).forEach((r) => r.onclick = () => setView('smart', r.dataset.smart));
-          // (once made, the box is emptied; pressed from the keyboard, the keyboard goes to it for the next one.
-          // A tap doesn't pull the on-screen keyboard up: the focus goes to the new playlist's row (scrolled
-          // to if need be), not lost on the page when Create goes grey. The rows carry their tabindex in the
-          // markup, so a redraw in place (the node's "library changed" right after) puts the focus back on it.
-          // A filter that would hide the new one is emptied: this page's, with the text it had at the press; not
-          // another page's opened meanwhile, nor what is typed since.)
-          $('#plcreate').onclick = pageAct(async (ev) => { const n = $('#plname').value.trim(); if (!n) { $('#plname').focus(); return; } const typedAt = $('#filter', main)?.value || ''; try { const made = await api('POST', '/playlists', { name: n }); keepMade(made && made.summary); toast(`Created “${n}”`); const box = $('#plname'); const nowhere = () => { const here = document.activeElement; return !here || here === document.body || here === $('#plcreate'); }; const tap = ev.pointerType === 'touch'; if (box) { if (box.value.trim() === n) { box.value = ''; box.dispatchEvent(new Event('input')); } if (!tap && nowhere()) box.focus(); } const f = state.view === 'playlists' ? $('#filter', main) : null; const q = f ? f.value.trim().toLowerCase() : ''; if (q && f.value === typedAt && !n.toLowerCase().includes(q)) f.value = ''; const drawn = render(); const id = made && made.summary && made.summary.id; if (tap && id != null) drawn.then(() => { const row = state.view === 'playlists' && nowhere() && $(`#main [data-pl="${CSS.escape(String(id))}"]`); if (row) row.focus(); }, () => {}); } catch (e) { toast(e.message, 'error'); } });
-          $('#plname').onkeydown = (e) => { if (e.key === 'Enter') $('#plcreate').click(); };
-          needsText($('#plname'), $('#plcreate')); needsText($('#plshared'), $('#plopenshared'));
-          const openShared = pageAct(async () => { try { const t = await api('GET', `/shared/resolve?link=${encodeURIComponent($('#plshared').value)}`); setView('shared', t.id ? { user: t.user, id: t.id } : { user: t.user }); } catch (e) { toast(e.message, 'error'); } });
-          $('#plopenshared').onclick = openShared; $('#plshared').onkeydown = (e) => { if (e.key === 'Enter' && $('#plshared').value.trim()) $('#plopenshared').click(); };
+          const createEmpty = async () => {
+            const r = await choiceDialog({ title: 'New collection', field: { label: 'Name', placeholder: 'e.g. Sunday morning', required: true }, choices: [{ label: 'Create', value: 'create', primary: true }] });
+            if (!r || !r.text) return;
+            const gen = navGen;
+            try {
+              const made = await api('POST', '/playlists', { name: r.text });
+              keepMade(made && made.summary);
+              toast(`Created “${r.text}”`);
+              if (gen !== navGen || state.view !== 'playlists') return;
+              if (made && made.summary && made.summary.id) setView('playlist', made.summary.id);
+              else render();
+            } catch (e) { toast(e.message, 'error'); }
+          };
+          const createFromQueue = async () => {
+            const z = currentZone();
+            const zId = state.zone;
+            if (zId !== BROWSER && !needZone(zId)) return;
+            const browserUris = zId === BROWSER ? state.browserQueue.map((it) => it.uri) : null;
+            if (zId === BROWSER && !browserUris.length) { toast('Nothing in the queue yet', 'error'); return; }
+            const def = zId === BROWSER ? `Queue · ${hereName().toLowerCase()}` : `Queue · ${(z && z.name) || 'zone'}`;
+            const r = await choiceDialog({ title: 'New collection from the queue', field: { label: 'Name', value: def, required: true }, choices: [{ label: 'Create', value: 'create', primary: true }] });
+            if (!r || !r.text) return;
+            const body = zId === BROWSER
+              ? { uris: browserUris, name: r.text }
+              : { zone: zId, name: r.text };
+            const gen = navGen;
+            try {
+              const res = await api('POST', '/playlists/from-queue', body);
+              keepMade(res.playlist && res.playlist.summary);
+              toast(res.skipped && res.skipped.length ? `Saved “${res.playlist.summary.name}”; ${countOf(res.skipped.length, 'songs')} skipped` : `Created “${res.playlist.summary.name}”`);
+              if (gen === navGen && state.view === 'playlists') setView('playlist', res.playlist.summary.id);
+            } catch (e) { toast(e.message, 'error'); }
+          };
+          const openSharedLink = async () => {
+            const r = await choiceDialog({ title: 'Open shared collection', field: { label: 'Pubky link or key', placeholder: 'pubky://… or o3ftkuxj…', required: true }, choices: [{ label: 'Open', value: 'open', primary: true }] });
+            if (!r || !r.text) return;
+            const gen = navGen;
+            try { await busy($('#plnew'), async () => { const t = await api('GET', `/shared/resolve?link=${encodeURIComponent(r.text)}`); if (gen === navGen && state.view === 'playlists') setView('shared', t.id ? { user: t.user, id: t.id } : { user: t.user }); }); } catch (e) { toast(e.message, 'error'); }
+          };
+          const plNew = $('#plnew');
+          if (plNew) plNew.onclick = (e) => showMenu(e.currentTarget, [
+            { label: 'Empty collection…', icon: 'playlist', run: createEmpty },
+            ...(mine ? [] : [
+              { label: 'From tags…', icon: 'tag', run: () => setView('smart-edit', 'new') },
+              { label: 'From the queue…', icon: 'queue', run: createFromQueue },
+              ...(!phoneMode() || offers('library') ? [{ label: 'Import M3U, CSV or Roon…', icon: 'upload', run: () => $('#plimport')?.click() }] : []),
+            ]),
+            { label: 'Open shared link…', icon: 'external', run: openSharedLink },
+          ]);
           bindPlaylistFile($('#plimport'), 'plimportout');
-          $$('[data-pl]', main).forEach((el) => el.onclick = (e) => { if (e.target.closest('[data-plplay]')) return; setView('playlist', el.dataset.pl); });
-          $$('[data-plplay]', main).forEach((b) => b.onclick = () => playPlaylist(b.dataset.plplay));
+          const keyOpen = (el, open) => {
+            el.onkeydown = (e) => {
+              if (e.target !== el || e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
+              if (e.key === 'Enter') { e.preventDefault(); open(); }
+              else if (e.key === ' ' && !(focusByPointer && document.activeElement === el)) { e.preventDefault(); open(); }
+            };
+          };
+          $$('[data-pl]', main).forEach((el) => { const open = () => setView('playlist', el.dataset.pl); el.onclick = (e) => { if (!e.target.closest('[data-plplay]')) open(); }; keyOpen(el, open); });
+          const keyAct = (el, fn) => {
+            el.onkeydown = (e) => {
+              if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
+              if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (fn) fn(e); else el.click(); }
+              else if (e.key === ' ' && !(focusByPointer && document.activeElement === el)) { e.preventDefault(); e.stopPropagation(); if (fn) fn(e); else el.click(); }
+            };
+          };
+          $$('[data-plplay]', main).forEach((b) => { b.onclick = (e) => { e.stopPropagation(); return playPlaylist(b.dataset.plplay); }; keyAct(b); });
+          const followedFocusOf = (box) => {
+            const a = box && document.activeElement;
+            if (!box || !a || !box.contains(a)) return null;
+            if (a.matches('#flretry')) return { kind: 'retry' };
+            const el = a.closest('[data-funfollow], [data-fplay], [data-followed]');
+            if (!el) return null;
+            const kind = el.matches('[data-funfollow]') ? 'unfollow' : el.matches('[data-fplay]') ? 'play' : 'tile';
+            const link = el.dataset.link || el.closest('[data-link]')?.dataset.link || null;
+            return { link, kind };
+          };
+          const renderFollowed = (list, err, hadFocus = null) => {
+            const box = $('#plfollowedBox', main);
+            if (!box || navGen !== plNavGen || state.view !== 'playlists') return;
+            const colHead = $('#plcolhead', main);
+            if (colHead) colHead.innerHTML = !mine || (list && list.length) ? '<div class="section-head"><h3>Your collections</h3></div>' : '';
+            if (err) {
+              delete box.dataset.drawn;
+              box.innerHTML = `<section class="section"><div class="section-head"><h3>Following</h3></div><div class="notice warn small retry" role="status">${esc(err.message)} <button type="button" class="btn sm again" id="flretry">Try again</button></div></section>`;
+              const rt = $('#flretry', box);
+              if (rt) {
+                rt.onclick = () => loadFollowed(true, document.activeElement === rt ? { kind: 'retry' } : null);
+                if (hadFocus && hadFocus.kind === 'retry' && lostFocus()) rt.focus({ preventScroll: true });
+              }
+              return;
+            }
+            if ((!list || !list.length) && !(state.followedUnchecked > 0)) {
+              delete box.dataset.drawn;
+              box.innerHTML = '';
+              if (hadFocus != null && lostFocus()) { const to = $('#plnew', main); if (to) to.focus({ preventScroll: true }); }
+              return;
+            }
+            box.dataset.drawn = JSON.stringify({ list: list || [], unchecked: state.followedUnchecked || 0 });
+            box.innerHTML = `<section class="section"><div class="section-head"><h3>Following</h3>${list && list.length ? `<span class="muted small">${list.length}</span>` : ''}${state.followedUnchecked > 0 ? `<span class="muted small">${list && list.length ? ' · ' : ''}${countOf(state.followedUnchecked, 'bookmarks')} couldn’t be checked yet</span>` : ''}</div>${list && list.length ? `<div class="grid" id="plfollowed">${list.map(folTile).join('')}</div>` : ''}</section>`;
+            if (hadFocus != null && lostFocus()) {
+              let to = null;
+              if (list && list.length) {
+                const j = hadFocus.link ? list.findIndex((x) => x.link === hadFocus.link) : -1;
+                if (j >= 0) {
+                  const sel = hadFocus.kind === 'unfollow' ? `[data-funfollow="${j}"]` : hadFocus.kind === 'play' ? `[data-fplay="${j}"]` : `[data-followed="${j}"]`;
+                  to = $(sel, box) || $(`[data-followed="${j}"]`, box);
+                }
+                if (!to) to = $('[data-followed="0"]', box);
+              }
+              if (!to) to = $('#plnew', main);
+              if (to) to.focus({ preventScroll: true });
+            }
+            $$('[data-followed]', box).forEach((el) => { const f = list[Number(el.dataset.followed)]; const open = () => setView('shared', { user: f.user, id: f.id }); el.onclick = (e) => { if (!e.target.closest('[data-fplay], [data-funfollow]')) open(); }; keyOpen(el, open); });
+            $$('[data-fplay]', box).forEach((b) => {
+              b.onclick = (e) => {
+                e.stopPropagation();
+                const f = list[Number(b.dataset.fplay)];
+                if (f) return playSharedCollection({ user: f.user, id: f.id }, { title: f.name }, b);
+              };
+              keyAct(b);
+            });
+            $$('[data-funfollow]', box).forEach((b) => {
+              b.onclick = async (e) => {
+                e.stopPropagation();
+                const idx = Number(b.dataset.funfollow); const f = list[idx];
+                const link = f && f.link;
+                if (!link) return;
+                const had = document.activeElement === b;
+                try {
+                  await api('DELETE', `/bookmarks?uri=${encodeURIComponent(link)}`);
+                  state.followedGen = (state.followedGen || 0) + 1;
+                  state.followedReq = null;
+                  const cur = Array.isArray(state.followedCache) ? state.followedCache : list;
+                  const next = cur.filter((x) => x.link !== link);
+                  state.followedCache = next;
+                  homeCache.clear();
+                  toast(`Unfollowed “${f.name || 'collection'}”`);
+                  const nextItem = next[Math.min(idx, Math.max(0, next.length - 1))];
+                  renderFollowed(next, null, had ? { link: (nextItem && nextItem.link) || null, kind: 'tile' } : null);
+                } catch (er) {
+                  toast(er.message, 'error');
+                  if (b.isConnected && had && lostFocus()) b.focus({ preventScroll: true });
+                }
+              };
+            });
+          };
+          const loadFollowed = async (fresh, hadFocus = null) => {
+            const box = $('#plfollowedBox', main);
+            if (fresh) {
+              state.followedCache = null;
+              state.followedUnchecked = 0;
+              state.followedReq = null;
+              state.followedGen = (state.followedGen || 0) + 1;
+            }
+            if (box && !fresh && !Array.isArray(state.followedCache)) {
+              delete box.dataset.drawn;
+              box.innerHTML = '<section class="section"><div class="section-head"><h3>Following</h3></div><p class="muted small" id="flloading">Checking following…</p></section>';
+            }
+            const reqGen = state.followedGen || 0;
+            try {
+              let req = state.followedReq;
+              if (!req) {
+                let unchecked = 0;
+                // Do not bind to the current page's abort signal so navigating away and returning
+                // never strands a never-settling promise in `state.followedReq` (`e M1`, `e low 3`).
+                req = api('GET', fresh ? '/shared/following?fresh=1' : '/shared/following', undefined, {
+                  signal: null,
+                  onHeaders: (hdr) => { unchecked = Number(hdr.get('x-unchecked-bookmarks')) || 0; },
+                }).then((rows) => ({ rows, unchecked })).finally(() => { if (state.followedReq === req) state.followedReq = null; });
+                state.followedReq = req;
+              }
+              const res = await req;
+              if (reqGen !== (state.followedGen || 0)) {
+                if (!stale()) loadFollowed(false, hadFocus);
+                return;
+              }
+              state.followedCache = res.rows;
+              state.followedUnchecked = res.unchecked;
+              if (stale()) return;
+              const nextSig = JSON.stringify({ list: res.rows || [], unchecked: res.unchecked || 0 });
+              if (hadFocus == null && box && box.dataset.drawn === nextSig) return;
+              const focused = hadFocus || followedFocusOf(box);
+              const placeFol = box && box.children.length ? keepPlace() : null;
+              renderFollowed(res.rows, null, focused);
+              if (placeFol) placeFol();
+            } catch (err) {
+              if (reqGen !== (state.followedGen || 0) || stale()) return;
+              if (!Array.isArray(state.followedCache)) renderFollowed(null, err, hadFocus);
+            }
+          };
+          if (cachedFol || state.followedUnchecked > 0) {
+            renderFollowed(cachedFol || [], null);
+            loadFollowed(false);
+          } else loadFollowed(false);
+          $$('[data-smart]', main).forEach((el) => { const open = () => setView('smart', el.dataset.smart); el.onclick = (e) => { if (!e.target.closest('[data-splay]')) open(); }; keyOpen(el, open); });
+          $$('[data-splay]', main).forEach((b) => {
+            b.onclick = (e) => {
+              e.stopPropagation();
+              const sid = b.dataset.splay;
+              return readAndPlay('Smart collection', (signal) => api('GET', `/smart/${encodeURIComponent(sid)}/tracks`, undefined, { signal }), async (d, ask, turn) => {
+                const songs = (typeof smartSongsOf === 'function' ? smartSongsOf(d) : []).filter((t) => !t.unavailable && (t.track_id != null || t.uri));
+                if (!songs.length) { toast('Nothing here plays on your services', 'error'); return false; }
+                return playSongs(songs, 0, 'replace', null, b, undefined, { shuffle: false, ask, turn });
+              });
+            };
+            keyAct(b);
+          });
           state.drawnPage = 'playlists'; if (place) place();
           typed.forEach((t) => { const el = document.getElementById(t.id); if (el && document.activeElement === el) { try { el.setSelectionRange(...t.sel); } catch { /* no caret */ } } });
           break;
@@ -78,6 +303,7 @@
           };
           const sh = await readShared();
           if (!live()) return;
+          let curPg = pg;
           state.itemTitle = pg.name;
           const links = (pg.links || []).map((l) => { const u = /^https?:\/\//i.test(l.url || '') ? webUrl(l.url) : ''; return u ? `<a class="chip" href="${esc(u)}" target="_blank" rel="noopener">${icon('external')} ${esc(l.title || l.url.replace(/^https?:\/\//, ''))}</a>` : ''; }).join('');
           const profUrl = webUrl(pg.profile_url);
@@ -95,24 +321,150 @@
           const place = again ? keepPlace() : null;
           // known: false: the node found no profile for this key (not on Nexus, none read from their
           // homeserver, or neither answered); its counts are the node's zeros, so it says so instead
+          const taggedHtml = (page) => {
+            const list = page.tagged || [];
+            if (list.length) {
+              return `<div class="section-head"><h3>Recently tagged</h3></div><div class="list">${list.map((h, k) => { const t = taggedTarget(h); const ext = !t.view; return `<div class="list-row clickable" data-ptagged="${k}" tabindex="0" role="${ext && webUrl(t.url) ? 'link' : 'button'}">${h.image ? `<span class="thumbwrap">${rowMono(h.title, false, h.kind === 'artist')}<img class="thumb${h.kind === 'artist' ? ' round' : ''}" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : svcBadge('pubky')}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc([{ song: 'Song', track: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', Collection: 'Collection', podcast: 'Podcast', concert: 'Concert', other: 'Link' }[h.kind] || h.kind, h.subtitle].filter(Boolean).join(' · '))}</div></div>${ext && webUrl(t.url) ? icon('external') : ''}</div>`; }).join('')}</div>`;
+            }
+            if (page.tagged_error) {
+              const noContact = /contact|settings/i.test(page.tagged_error);
+              const errLine = noContact
+                ? esc(page.tagged_error)
+                : `<span title="${esc(page.tagged_error)}">${isBusyError(page.tagged_error) ? 'Pubky is busy. Wait a minute.' : 'Pubky did not answer.'}</span> <button type="button" class="btn sm again" id="ptagretry">Try again</button>`;
+              return `<div class="section-head"><h3>Recently tagged</h3></div><div class="notice warn small retry" role="status">${errLine}</div>`;
+            }
+            return '<div class="section-head"><h3>Recently tagged</h3></div><p class="muted small">Nothing tagged on Pubky yet.</p>';
+          };
+          const followAreaHtml = (page) => {
+            const noContact = /contact|settings/i.test(page.tagged_error || '');
+            const hideFollowNote = state.pubkyUser === null && noContact;
+            const pUrl = webUrl(page.profile_url || curPg.profile_url);
+            return `<div class="actions" style="margin-top:12px">${page.you || !can('owner_music') ? '' : `<button class="btn ${page.follow_known !== false && page.following ? '' : 'primary'}" id="pfollow" aria-pressed="${page.follow_known !== false && !!page.following}">${page.follow_known !== false && page.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`}${pUrl ? `<a class="btn ghost" href="${esc(pUrl)}" target="_blank" rel="noopener">${icon('external')} Profile on pubky.app</a>` : ''}</div>${!page.you && can('owner_music') && page.follow_known === false && !hideFollowNote ? '<p class="muted small" id="pfollowNote" role="status">Could not check whether you follow them. <button type="button" class="btn sm again" id="pfollowRetry">Try again</button></p>' : ''}`;
+          };
+          let drawTagsSec = () => {};
+          const applyPersonRetry = async (next) => {
+            if (!next) return false;
+            const hasProfile = curPg.known !== false;
+            const poorerHero = (next.known === false && hasProfile)
+              || (next.follow_known === false && hasProfile && (
+                (!next.avatar && !!curPg.avatar)
+                || (Number(next.followers || 0) === 0 && Number(curPg.followers || 0) > 0)
+                || (Number(next.following_count || 0) === 0 && Number(curPg.following_count || 0) > 0)
+                || (!next.bio && !!curPg.bio)
+              ));
+            const betterHero = !poorerHero && (
+              (curPg.known === false && next.known !== false)
+              || (next.name && next.name !== curPg.name)
+              || ((next.avatar || null) !== (curPg.avatar || null))
+              || Number(next.followers || 0) !== Number(curPg.followers || 0)
+              || Number(next.following_count || 0) !== Number(curPg.following_count || 0)
+            );
+            if (betterHero) {
+              await render();
+              return true;
+            }
+            if (next.follow_known !== false || curPg.follow_known === false) {
+              curPg = { ...curPg, following: next.following, follow_known: next.follow_known, profile_url: next.profile_url || curPg.profile_url, name: next.name || curPg.name, you: next.you };
+              drawFollowArea(curPg);
+            }
+            if (!next.tagged_error || !!curPg.tagged_error) {
+              curPg = { ...curPg, tags: next.tags || [], tagged: next.tagged || [], tagged_error: next.tagged_error };
+              drawTagsSec(curPg);
+            }
+            return false;
+          };
+          const drawFollowArea = (page) => {
+            const box = $('#pfollowArea', main);
+            if (!box || !live()) return;
+            if (state.pubkyUser === undefined && !page.you && can('owner_music') && page.follow_known === false && /contact|settings/i.test(page.tagged_error || '')) {
+              pubkyKnown(() => !live()).then(() => { if (live() && curPg.follow_known === false) drawFollowArea(curPg); });
+            }
+            box.innerHTML = followAreaHtml(page);
+            const fb = $('#pfollow', box);
+            if (fb) fb.onclick = async () => {
+              const on = fb.getAttribute('aria-pressed') !== 'true';
+              const who = curPg.name || pg.name || shortKey(pid);
+              try { await api(on ? 'PUT' : 'DELETE', `/profiles/${pid}/follow`); profileCache.delete(pid); homeCache.clear(); toast(on ? `Following ${who}` : `Not following ${who} any more`); if (state.view === 'person' && state.viewArg === pid) await render(); } catch (e) { toast(e.message, 'error'); }
+            };
+            const fr = $('#pfollowRetry', box);
+            if (fr) fr.onclick = async () => {
+              const had = box.contains(document.activeElement);
+              const act = had ? trackAct() : null;
+              let next;
+              try { next = await api('GET', `/profiles/${pid}`); } catch { /* stay unknown */ } finally { if (act) act.stop(); }
+              if (!live() || !box.isConnected) return;
+              const rerendered = next ? await applyPersonRetry(next) : false;
+              if (had && !(act && act.acted()) && lostFocus()) {
+                const to = $('#pfollowRetry', main) || $('#pfollow', main) || (rerendered ? $('[data-back]', main) : null);
+                if (to) to.focus({ preventScroll: true });
+              }
+            };
+          };
           main.innerHTML = backBtn('home', 'Home')
             + `<div class="hero person"><div class="art ${pg.avatar ? 'round' : 'placeholder'} monogram" style="background:linear-gradient(135deg, hsl(${hue(pid)} 35% 34%), hsl(${hue(pid)} 35% 20%));border-radius:50%" aria-hidden="true"><span>${esc(initials(pg.name))}</span>${pg.avatar ? heroImg(pg.avatar, true) : ''}</div><div><div class="eyebrow">${['Person on Pubky', pg.you ? 'you' : '', pg.followed_by ? 'follows you' : ''].filter(Boolean).join(' · ')}</div><h1>${esc(pg.name)}</h1><p class="sub">${keyHtml(pid)}</p>${pg.status ? `<p class="muted">${esc(pg.status)}</p>` : ''}${pg.bio ? `<p class="blurb">${esc(pg.bio)}</p>` : ''}
-              <div class="actions" style="margin-top:12px">${pg.you || !can('owner_music') ? '' : `<button class="btn ${pg.following ? '' : 'primary'}" id="pfollow" aria-pressed="${!!pg.following}">${pg.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`}${profUrl ? `<a class="btn ghost" href="${esc(profUrl)}" target="_blank" rel="noopener">${icon('external')} Profile on pubky.app</a>` : ''}</div>
+              <div id="pfollowArea">${followAreaHtml(pg)}</div>
               ${links ? `<div class="chips" style="margin-top:10px">${links}</div>` : ''}${pg.known === false ? '<p class="muted small">No Pubky profile found.</p>' : `<p class="muted small">${countOf(pg.followers || 0, 'followers')} · ${pg.following_count || 0} following</p>`}</div></div>`
-            + `<section class="section"><div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(pg.tags || []).length ? `<div class="chips">${pg.tags.map(([l, c]) => `<button class="chip" data-ptag="${esc(l)}">#${esc(l)} <span class="muted">${c}</span></button>`).join('')}</div>` : '<p class="muted small">No music tags from them on Pubky yet.</p>'}</section>`
-            + (tagged.length ? `<section class="section"><div class="section-head"><h3>Recently tagged</h3></div><div class="list">${tagged.map((h, k) => { const t = taggedTargets[k]; const ext = !t.view; return `<div class="list-row clickable" data-ptagged="${k}" tabindex="0" role="${ext && webUrl(t.url) ? 'link' : 'button'}">${h.image ? `<span class="thumbwrap">${rowMono(h.title, false, h.kind === 'artist')}<img class="thumb${h.kind === 'artist' ? ' round' : ''}" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : svcBadge('pubky')}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc([{ song: 'Song', track: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', Collection: 'Collection', podcast: 'Podcast', concert: 'Concert', other: 'Link' }[h.kind] || h.kind, h.subtitle].filter(Boolean).join(' · '))}</div></div>${ext && webUrl(t.url) ? icon('external') : ''}</div>`; }).join('')}</div></section>` : '')
-            + `<section class="section" id="pshared">${sharedHtml(sh)}</section>`;
+            + `<section class="section" id="pshared">${sharedHtml(sh)}</section>`
+            + `<section class="section" id="ptags"><div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(pg.tags || []).length ? `<div class="chips">${pg.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-ptag="${esc(l)}"`, title: `#${l} · ${c}` })).join('')}</div>` : pg.tagged_error ? '<p class="muted small">Could not load their tags from Pubky.</p>' : '<p class="muted small">No music tags from them on Pubky yet.</p>'}</section>`
+            + (phoneMode() && !tagged.length && !pg.tagged_error ? '' : `<section class="section" id="ptaggedSec">${taggedHtml(pg)}</section>`);
           $('[data-back]', main).onclick = () => goBack('home');
-          $$('[data-ptag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.ptag }));
-          $$('[data-ptagged]', main).forEach((r) => r.onclick = () => { const t = taggedTargets[Number(r.dataset.ptagged)]; if (t.view) setView(t.view, t.arg); else openWebOrTell(t.url); });
+          const bindTagsAndTagged = (page) => {
+            const list = page.tagged || [];
+            $$('[data-ptag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.ptag }));
+            $$('[data-ptagged]', main).forEach((r) => { const open = () => { const h = list[Number(r.dataset.ptagged)]; const t = taggedTarget(h); if (t.view) setView(t.view, t.arg); else openWebOrTell(t.url); }; r.onclick = open; keyAct(r, open); });
+            const tagRetry = $('#ptagretry', main);
+            if (tagRetry) tagRetry.onclick = async () => {
+              const sec = $('#ptaggedSec', main);
+              const had = sec && sec.contains(document.activeElement);
+              const act = had ? trackAct() : null;
+              let next; let retryErr = null;
+              try { next = await api('GET', `/profiles/${pid}`); } catch (e) { retryErr = e.message; } finally { if (act) act.stop(); }
+              if (!live() || !sec || !sec.isConnected) return;
+              if (next) {
+                const rerendered = await applyPersonRetry(next);
+                if (had && !(act && act.acted()) && lostFocus()) {
+                  const secNow = $('#ptaggedSec', main);
+                  const b = next.tagged_error && secNow && $('#ptagretry', secNow);
+                  if (b) b.focus({ preventScroll: true });
+                  else if (secNow) {
+                    const mark = !secNow.hasAttribute('tabindex');
+                    const unmark = () => { secNow.removeAttribute('tabindex'); delete secNow.dataset.navfocus; };
+                    if (mark) { secNow.setAttribute('tabindex', '-1'); secNow.dataset.navfocus = ''; secNow.addEventListener('blur', unmark, { once: true }); }
+                    secNow.focus({ preventScroll: true });
+                    if (mark && document.activeElement !== secNow) { secNow.removeEventListener('blur', unmark); unmark(); }
+                  } else if (rerendered) {
+                    const back = $('[data-back]', main); if (back) back.focus({ preventScroll: true });
+                  }
+                }
+                return;
+              }
+              curPg = { ...curPg, tagged: [], tagged_error: retryErr || 'Pubky did not answer.' };
+              drawTagsSec(curPg);
+              if (had && !(act && act.acted()) && lostFocus()) {
+                const b = $('#ptagretry', sec);
+                if (b) b.focus({ preventScroll: true });
+              }
+            };
+          };
+          drawTagsSec = (page) => {
+            const tagsSec = $('#ptags', main);
+            if (tagsSec) tagsSec.innerHTML = `<div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(page.tags || []).length ? `<div class="chips">${page.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-ptag="${esc(l)}"`, title: `#${l} · ${c}` })).join('')}</div>` : page.tagged_error ? '<p class="muted small">Could not load their tags from Pubky.</p>' : '<p class="muted small">No music tags from them on Pubky yet.</p>'}`;
+            const sec = $('#ptaggedSec', main);
+            if (sec) {
+              sec.innerHTML = taggedHtml(page);
+              bindTagsAndTagged(page);
+            }
+          };
+          bindTagsAndTagged(pg);
           const trackAct = () => {
             let acted = false; const ctl = new AbortController();
             const mark = (e) => { if (e.repeat) return; acted = true; ctl.abort(); }; // (a key still held is not a new press)
             for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
             return { acted: () => acted, stop: () => ctl.abort() };
           };
+          const personKeyAct = (el, fn) => { el.onkeydown = (e) => { if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); fn(e); } }; };
           const bindShared = (sec) => {
-            $$('[data-pshared]', sec).forEach((r) => r.onclick = () => setView('shared', { user: pid, id: r.dataset.pshared }));
+            $$('[data-pshared]', sec).forEach((r) => { const open = () => setView('shared', { user: pid, id: r.dataset.pshared }); r.onclick = open; personKeyAct(r, open); });
             const retry = $('#pshretry', sec);
             if (retry) retry.onclick = async () => {
               const had = sec.contains(document.activeElement);
@@ -136,12 +488,7 @@
             };
           };
           bindShared($('#pshared', main));
-          const fb = $('#pfollow');
-          if (fb) fb.onclick = async () => {
-            const on = fb.getAttribute('aria-pressed') !== 'true';
-            const who = pg.name || shortKey(pid);
-            try { await api(on ? 'PUT' : 'DELETE', `/profiles/${pid}/follow`); profileCache.delete(pid); toast(on ? `Following ${who}` : `Not following ${who} any more`); if (state.view === 'person' && state.viewArg === pid) await render(); } catch (e) { toast(e.message, 'error'); }
-          };
+          drawFollowArea(pg);
           state.drawnPage = pageKey; if (place) place();
           break;
         }
@@ -161,6 +508,8 @@
             $$('[data-shpl]', main).forEach((r) => r.onclick = () => setView('shared', { user: a.user, id: r.dataset.shpl }));
             break;
           }
+          const canFollow = offers('bookmarks') && !signedOut() && !accountForgotten;
+          const bmP = canFollow ? api('GET', '/bookmarks').catch((err) => ({ _err: err })) : Promise.resolve(null);
           let sp; try { sp = await api('GET', `/shared/${a.user}/playlists/${a.id}`); } catch (e) {
             if (!live()) return;
             // A link pasted into search that names a post but no playlist (a comment, an ordinary post,
@@ -196,27 +545,209 @@
             }
             // One its owner deleted or made private again (an old link or bookmark) says so in words, not
             // "no shared playlist with that id", and offers no Try again: asking again can't bring it
-            // back. A homeserver that doesn't answer keeps its Try again.
-            main.innerHTML = backBtn('playlists', 'Collections') + (e && e.status === 404 ? `<div class="notice" role="status" data-gone>${SHARED_GONE}</div>` : e && e.status === 422 ? `<div class="notice" role="status" data-gone>${SHARED_NONE}</div>` : failedHtml(e)); break;
+            // back. A homeserver that doesn't answer keeps its Try again. Either way, if bookmarked,
+            // offer Unfollow so a dead followed collection does not stay stuck.
+            const shLink = a.user && a.id ? `pubky://${a.user.replace(/^pubky/, '')}/pub/social/v1/posts/${a.id}` : '';
+            const unfollowBox = canFollow && shLink ? '<div class="actions" id="shunfollowBox" style="margin-top:12px"></div>' : '';
+            main.innerHTML = backBtn('playlists', 'Collections') + (e && e.status === 404 ? `<div class="notice" role="status" data-gone>${SHARED_GONE}${unfollowBox}</div>` : e && e.status === 422 ? `<div class="notice" role="status" data-gone>${SHARED_NONE}${unfollowBox}</div>` : failedHtml(e) + unfollowBox);
+            $('[data-back]', main).onclick = () => goBack('playlists');
+            const bindGoneBm = (p) => p.then((bm) => {
+              if (!live()) return;
+              const ubox = $('#shunfollowBox', main);
+              if (!ubox) return;
+              if (bm && bm._err) {
+                ubox.innerHTML = '<span class="muted small">Unfollow unavailable</span> <button type="button" class="btn sm again" id="shunfollowRetry">Try again</button>';
+                const rt = $('#shunfollowRetry', ubox);
+                if (rt) rt.onclick = () => {
+                  const had = document.activeElement === rt;
+                  return bindGoneBm(api('GET', '/bookmarks').catch((er) => ({ _err: er })).then((res) => {
+                    queueMicrotask(() => {
+                      if (!live() || !had || !lostFocus()) return;
+                      const to = $('#shunfollowRetry', main) || $('#shunfollow', main) || $('[data-back]', main);
+                      if (to) to.focus({ preventScroll: true });
+                    });
+                    return res;
+                  }));
+                };
+                return;
+              }
+              const isBm = !!(bm && shLink && (bm.posts || []).includes(shLink));
+              if (!isBm) { ubox.remove(); return; }
+              ubox.innerHTML = '<button type="button" class="btn" id="shunfollow">Unfollow</button>';
+              const shu = $('#shunfollow', ubox);
+              if (shu) shu.onclick = async () => {
+                const had = document.activeElement === shu;
+                try {
+                  await api('DELETE', `/bookmarks?uri=${encodeURIComponent(shLink)}`);
+                  state.followedGen = (state.followedGen || 0) + 1;
+                  state.followedReq = null;
+                  state.followedCache = Array.isArray(state.followedCache) ? state.followedCache.filter((x) => x.link !== shLink) : null;
+                  homeCache.clear();
+                  toast('Unfollowed collection');
+                  ubox.remove();
+                  if (had && lostFocus()) { const back = $('[data-back]', main); if (back) back.focus({ preventScroll: true }); }
+                } catch (er) { toast(er.message, 'error'); }
+              };
+            });
+            if (canFollow && shLink) bindGoneBm(bmP);
+            break;
           }
           if (!live()) return;
           state.itemTitle = sp.summary.name;
-          const songs = sharedSongs(sp);
-          const playable = songs.filter((t) => !t.unavailable && !t.card);
-          const songCount = songs.filter((t) => !t.card).length; const linkCount = songs.length - songCount;
+          let shCurSp = sp;
+          const shHasSongs = (sp.entries || []).some((e) => !e || (e.kind !== 'link' && e.kind !== 'post'));
+          let shPfDone = !phoneMode() || !shHasSongs;
           const chip = (t) => t.unavailable ? `<span class="chip srcchip none" title="${esc(t.unavailable)}">${icon('close')}<span>Unavailable</span></span>` : t.plays ? `<span class="chip srcchip${t.pinned ? ' pinned' : ''}" title="${esc(t.plays.label)}${t.pinned ? ' · the author’s pick' : ''}">${svcBadge(t.plays.service)}<span>${esc(srcName(t.plays.service))}</span>${t.pinned ? icon('pin') : ''}</span>` : '';
           const byAuthor = /^[a-z0-9]{52}$/.test(a.user || '') ? `<a class="lnk" id="shauthor" href="/person/${esc(a.user)}" title="Open profile"><code>${esc(who)}</code></a>` : `<code>${esc(who)}</code>`;
-          main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic((sp.play_from.items || []).map((r) => r.image), sp.summary.name)}<div><div class="eyebrow">Shared collection · by ${byAuthor}</div><h1>${esc(sp.summary.name)}</h1><p class="sub">${countOf(songCount, 'songs')}${linkCount ? ` · ${countOf(linkCount, 'links')}` : ''} · ${playable.length} play here</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${playable.length ? '' : `disabled title="${songCount ? 'None of these songs is on your services' : 'Nothing to play yet'}"`}>${icon('play')} Play</button>${can('owner_music') ? `<button class="btn" id="shcopy">${icon('plus')} Save a copy</button>` : ''}<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button></div></div></div>`
-            + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on your node</span></div>${songs.length ? songRows(songs, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
+          const shTagsP = canTag() && sp.summary.link ? api('GET', `/tags?uri=${encodeURIComponent(sp.summary.link)}`).catch(() => null) : Promise.resolve(null);
+          const shPlayTitle = (curSongs, songCount, pending) => (curSongs.some((t) => !t.unavailable && !t.card) || pending ? '' : `disabled title="${songCount ? 'None of these songs is on your services' : 'Nothing to play yet'}"`);
+          let shPfP = Promise.resolve(null);
+          const playSharedAt = (index, how, anchorEl, opts) => {
+            const spinEl = anchorEl && anchorEl.matches && anchorEl.matches('[data-srow]') ? ($('[data-splay]', anchorEl) || anchorEl) : anchorEl;
+            const wait = !shPfDone;
+            const add = how === 'next' || how === 'end';
+            const ask = (opts && opts.ask) || (wait ? (add ? askQueue(isBrowser() ? BROWSER : state.zone, true) : pressAsk()) : null);
+            const go = async () => {
+              if (wait) await shPfP;
+              const cur = sharedSongs(shCurSp);
+              const curPlayable = cur.filter((t) => !t.unavailable && !t.card);
+              if (!curPlayable.length && (index == null || phoneMode())) {
+                if (ask && lastStart > ask.n) return false;
+                const hasSongs = cur.some((t) => !t.card);
+                return toast(hasSongs ? 'None of these songs is on your services' : 'Nothing to play yet', 'error');
+              }
+              if (index != null) {
+                return playSongs(cur.filter((t) => !t.card), index, how || 'replace', null, anchorEl, undefined, { ...(opts || {}), ...(ask ? { ask } : {}) });
+              }
+              return playSongs(curPlayable, 0, 'replace', null, anchorEl, undefined, ask ? { ask } : {});
+            };
+            return wait ? busy(spinEl, go) : go();
+          };
+          const playSharedRow = (_list, idx, how, _pf, anchorEl, _fb, opts) => playSharedAt(idx, how, anchorEl, opts);
+          const songs0 = sharedSongs(shCurSp);
+          const playable0 = songs0.filter((t) => !t.unavailable && !t.card);
+          const songCount0 = songs0.filter((t) => !t.card).length; const linkCount0 = songs0.length - songCount0;
+          main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic((shCurSp.play_from.items || []).map((r) => r.image), sp.summary.name)}<div><div class="eyebrow">Shared collection · by ${byAuthor}</div><h1>${esc(sp.summary.name)}</h1><p class="sub" id="shsub">${countOf(songCount0, 'songs')}${linkCount0 ? ` · ${countOf(linkCount0, 'links')}` : ''} · ${playable0.length} play here</p>
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${shPlayTitle(songs0, songCount0, !shPfDone)}>${icon('play')} Play</button>${canFollow ? `<button class="btn" id="shfollow" disabled style="visibility:hidden">${icon('plus')} Follow</button>` : ''}${can('owner_music') ? `<button class="btn" id="shcopy">${icon('copy')} Duplicate</button>` : ''}<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button></div>${canTag() ? '<div class="pl-tags" id="shtags"></div>' : ''}</div></div>`
+            + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on ${phoneMode() ? 'this phone' : 'your node'}</span></div>${songs0.length ? songRows(songs0, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
             + (sp.summary.description ? `<section class="section"><div class="section-head"><h3>About</h3></div><p>${esc(sp.summary.description)}</p></section>` : '');
-          bindSongRows($('#shsongs'), songs, {});
-          if (songs.length) enableSelect($('#shsongs'), songs);
-          $('#shplay').onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget);
-          if (playable.length) stickyHead(sp.summary.name, (el) => playSongs(playable, 0, 'replace', null, el));
+          bindSongRows($('#shsongs'), songs0, { play: playSharedRow });
+          if (shPfDone) enableSelect($('#shsongs'), songs0); // (on a phone only once the names are in: the rows are drawn again then)
+          $('#shplay').onclick = (e) => playSharedAt(null, 'replace', e.currentTarget);
+          if (playable0.length || !shPfDone) stickyHead(sp.summary.name, (el) => playSharedAt(null, 'replace', el));
+          if (!shPfDone) {
+            shPfP = api('GET', `/shared/${a.user}/playlists/${a.id}/play-from`, undefined, phoneMode() ? { signal: null } : {}).then((x) => {
+              shPfDone = true;
+              if (x && x.items) shCurSp = { ...sp, play_from: x };
+              if (!live()) return x;
+              if (x && x.items) {
+                const curSongs = sharedSongs(shCurSp);
+                const curPlayable = curSongs.filter((t) => !t.unavailable && !t.card);
+                const curSongCount = curSongs.filter((t) => !t.card).length;
+                const curLinkCount = curSongs.length - curSongCount;
+                const art = $('.hero .mosaic, .hero .pl-cover', main);
+                if (art) art.outerHTML = mosaic((shCurSp.play_from.items || []).map((r) => r.image), sp.summary.name);
+                const sub = $('#shsub', main);
+                if (sub) sub.textContent = `${countOf(curSongCount, 'songs')}${curLinkCount ? ` · ${countOf(curLinkCount, 'links')}` : ''} · ${curPlayable.length} play here`;
+                const sec = $('#shsongs', main);
+                if (sec) {
+                  sec.innerHTML = `<div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on this phone</span></div>${curSongs.length ? songRows(curSongs, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}`;
+                  bindSongRows(sec, curSongs, { play: playSharedRow });
+                }
+              }
+              enableSelect($('#shsongs', main), sharedSongs(shCurSp));
+              const pb = $('#shplay', main);
+              if (pb) {
+                const curSongs = sharedSongs(shCurSp);
+                const curPlayable = curSongs.filter((t) => !t.unavailable && !t.card);
+                const curSongCount = curSongs.filter((t) => !t.card).length;
+                pb.disabled = !curPlayable.length;
+                pb.title = curPlayable.length ? '' : (curSongCount ? 'None of these songs is on your services' : 'Nothing to play yet');
+              }
+              return x;
+            }).catch(() => {
+              shPfDone = true;
+              if (!live()) return null;
+              enableSelect($('#shsongs', main), songs0);
+              const pb = $('#shplay', main);
+              if (pb && !playable0.length) {
+                pb.disabled = true;
+                pb.title = songCount0 ? 'None of these songs is on your services' : 'Nothing to play yet';
+              }
+              return null;
+            });
+          }
           // (no list kept yet: read now, for Add to collection…)
-          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/playlists/${a.id}/copy`); clearPlPf(); editPlaylists((l) => [d.summary, ...l.filter((p) => p.id !== d.summary.id)]); if (!state.playlists.length) readPlaylists(true); toast(`Saved “${d.summary.name}” to your collections`); const v = state.viewArg || {}; if (state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
+          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/collections/${a.id}/duplicate`); clearPlPf(); editPlaylists((l) => [d.summary, ...l.filter((p) => p.id !== d.summary.id)]); if (!state.playlists.length) readPlaylists(true); toast(`Duplicated “${d.summary.name}” to your collections`); const v = state.viewArg || {}; if (state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
           $('#shlink').onclick = async () => { try { await navigator.clipboard.writeText(sp.summary.link); toast('Link copied'); } catch { toast(sp.summary.link); } };
+          const drawFollowSlot = (bm) => {
+            if (!live()) return;
+            const cur = $('#shfollow', main);
+            if (!cur) return;
+            if (!bm || bm._err) {
+              if (bm && bm._err) {
+                cur.outerHTML = '<span class="muted small" id="shfollow">Follow unavailable <button type="button" class="btn sm again" id="shfollowRetry">Try again</button></span>';
+                const rt = $('#shfollowRetry', main);
+                if (rt) rt.onclick = () => {
+                  const had = document.activeElement === rt;
+                  return api('GET', '/bookmarks').catch((er) => ({ _err: er })).then((res) => {
+                    drawFollowSlot(res);
+                    if (had && live() && lostFocus()) {
+                      const to = $('#shfollowRetry', main) || $('#shfollow', main) || $('[data-back]', main);
+                      if (to) to.focus({ preventScroll: true });
+                    }
+                  });
+                };
+              } else {
+                cur.remove();
+              }
+              return;
+            }
+            let isFollowed = !!(sp.summary.link && (bm.posts || []).includes(sp.summary.link));
+            cur.outerHTML = `<button class="btn ${isFollowed ? '' : 'primary'}" id="shfollow" aria-pressed="${isFollowed}">${isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`;
+            const shf = $('#shfollow', main);
+            if (shf) shf.onclick = async () => {
+              if (!sp.summary.link) return;
+              try {
+                const next = !isFollowed;
+                if (next) await api('PUT', '/bookmarks', { uri: sp.summary.link });
+                else await api('DELETE', `/bookmarks?uri=${encodeURIComponent(sp.summary.link)}`);
+                isFollowed = next;
+                state.followedGen = (state.followedGen || 0) + 1;
+                state.followedReq = null;
+                state.followedCache = null;
+                homeCache.clear();
+                shf.setAttribute('aria-pressed', String(isFollowed));
+                shf.className = `btn ${isFollowed ? '' : 'primary'}`;
+                shf.innerHTML = isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`;
+                toast(isFollowed ? `Following “${sp.summary.name}”` : `Unfollowed “${sp.summary.name}”`);
+              } catch (er) { toast(er.message, 'error'); }
+            };
+          };
+          bmP.then(drawFollowSlot);
+          let shTags = [];
+          const drawShTags = () => {
+            const box = $('#shtags', main);
+            if (!box || !live()) return;
+            box.innerHTML = `${shTags.map((t) => `<button class="chip" data-shtag-open="${esc(t.label)}">#${esc(t.label)}</button>`).join('')}${canTag() ? `<button class="chip" id="shtag">${icon('plus')} Tag…</button>` : ''}`;
+            $$('[data-shtag-open]', box).forEach((b) => b.onclick = () => setView('tag', b.dataset.shtagOpen));
+            const tb = $('#shtag', box);
+            if (tb) tb.onclick = () => {
+              openTagDialog({ uri: sp.summary.link }, sp.summary.name, {
+                onDone: async (ch) => {
+                  if (!ch || !live()) return;
+                  const res = await api('GET', `/tags?uri=${encodeURIComponent(sp.summary.link)}`).catch(() => null);
+                  if (live() && res) {
+                    shTags = res.tags || [];
+                    drawShTags();
+                    const nt = $('#shtag', box);
+                    if (nt && lostFocus()) nt.focus({ preventScroll: true });
+                  }
+                },
+              });
+            };
+          };
+          shTagsP.then((res) => { if (!live()) return; shTags = (res && res.tags) || []; drawShTags(); });
           const sha = $('#shauthor'); if (sha) sha.onclick = inAppClick(() => setView('person', a.user));
           break;
         }
@@ -224,6 +755,7 @@
           loadSvcRank(); // for the "Play this song from" menu's order
           // (drawn again where it stands, its sources found, a pin or a move: no skeleton, the
           // scroll and the focus kept, keepPlace)
+          if (state.plSyncTimer) { clearTimeout(state.plSyncTimer); state.plSyncTimer = null; }
           const again = redrawing('playlist'); if (!again) loading();
           const plRead = ++plDraws; // (plWrite: a change's hold ends with a draw that read after it)
           const plId = state.viewArg;
@@ -261,7 +793,7 @@
           const askPf = () => {
             const seq = state.plPfSeq = (state.plPfSeq || 0) + 1;
             const staleAns = () => seq <= (state.plPfAns || 0);
-            return api('GET', `/playlists/${encodeURIComponent(plId)}/play-from`)
+            return api('GET', `/playlists/${encodeURIComponent(plId)}/play-from`, undefined, phoneMode() ? { signal: null } : {})
               .then((x) => { if (!staleAns()) { state.plPfAns = seq; state.plPf = { id: plId, at: Date.now(), data: x, prev: prevPf() }; } return x; })
               .catch(() => { if (seq === state.plPfSeq && !staleAns()) { state.plPfAns = seq; state.plPf = { id: plId, at: Date.now(), data: null, failed: true, prev: prevPf() }; } return null; });
           };
@@ -349,34 +881,38 @@
           // meanwhile, or the node names a song otherwise. Each row takes its own song's answer, by
           // uri and copy as lastByUri, never the one at its place; a song it leaves out keeps the
           // earlier answer's, as a pending draw does)
-          const pfAt = (() => {
-            if (!pf || fitsList(pf)) return (k) => pf && pf.items[k];
+          const songsOf = (pfVal, pendingVal) => {
             const byUriOf = (x) => { const m = new Map(); (x ? x.items : []).forEach((r) => { if (!m.has(r.uri)) m.set(r.uri, []); m.get(r.uri).push(r); }); return m; };
-            const earlier = state.plPf && state.plPf.id === plId && state.plPf.data === pf ? state.plPf.prev : lastPf !== pf ? lastPf : null;
-            const byUri = byUriOf(pf); const byUriWas = byUriOf(earlier);
-            return (k) => { const u = d.playlist.items[k].uri; return (byUri.get(u) || [])[copyNo[k]] || (byUriWas.get(u) || [])[copyNo[k]]; };
-          })();
-          const songs = d.playlist.items.map((it, k) => {
-            // A web page or a post plays nowhere: it shows as its card, in its place (B3)
-            const kind = d.entries && d.entries[k] && d.entries[k].kind;
-            if (kind === 'link' && mbSearchWords(it.uri)) return { no: k + 1, card: true, search: true, title: mbSearchWords(it.uri), page: it.uri };
-            if (kind === 'link' || kind === 'post') return { no: k + 1, card: true, title: (() => { try { return new URL(it.uri).hostname.replace(/^www\./, ''); } catch { return it.uri; } })(), page: it.uri };
-            // A listener's library album shows as itself, in its place; Play and Shuffle play its
-            // songs there (listenerSongs), a row's own play skips it as it does any card
-            const ea = mine && kind === 'album' && d.entries[k].album;
-            if (ea) return { no: k + 1, card: true, canTag: true, title: ea.album_artist ? `${ea.title} · ${ea.album_artist}` : ea.title, page: it.uri };
-            const t = d.tracks[k]; const r = pfAt(k);
-            const base = r ? { plays: r.plays_from, pinned: !!(r.pin && !r.pin_unavailable), pinLost: !!r.pin_unavailable, unavailable: r.plays_from ? null : (r.reason || 'Not on your connected services'), sources: r.sources, connect: r.connect } : {};
-            const lib = r && r.plays_from && r.plays_from.service === 'library';
-            if (t && pfPending) return { pending: true, no: k + 1, title: t.title, artist: artists(t), artists: t.artists, duration_ms: t.duration_ms, track_id: t.id, id: trackPageId(t) };
-            if (t && (!r || lib)) return { ...base, no: k + 1, title: t.title, artist: artists(t), artists: t.artists, artist_id: t.artists && t.artists[0] && t.artists[0].id != null ? 'lib-' + t.artists[0].id : null, album: t.album && t.album.title, album_id: t.album && t.album.id != null ? 'lib-' + t.album.id : null, duration_ms: t.duration_ms, track_id: t.id, id: trackPageId(t) };
-            if (r) return { ...base, no: k + 1, title: itemName({ title: r.title, site: r.site, uri: r.uri || it.uri, plays: r.plays_from }), artist: r.artist, image: r.image, duration_ms: r.duration_ms, track_id: lib ? r.track_id : null, uri: r.stream_uri || null, page: r.page || it.uri, id: idOf(it.uri) };
-            // (a song moved by another device keeps what the earlier answer gave it, its name and its
-            // stream, while it's asked again: it plays and shows as playing meanwhile)
-            const was = pfPending && lastPf && (lastByUri.get(it.uri) || [])[copyNo[k]];
-            if (was) return { no: k + 1, title: itemName({ title: was.title, site: was.site, uri: was.uri || it.uri, plays: was.plays_from }), artist: was.artist, image: was.image, duration_ms: was.duration_ms, uri: was.stream_uri || null, pending: true, page: was.page || it.uri, id: idOf(it.uri) };
-            return { no: k + 1, title: pfPending ? 'Loading…' : itemName({ title: null, site: null, uri: it.uri }), pending: pfPending, page: it.uri, id: idOf(it.uri) };
-          });
+            const pfOk = !!pfVal && fitsList(pfVal);
+            const earlier = pfVal && !pfOk
+              ? (state.plPf && state.plPf.id === plId && state.plPf.data === pfVal ? state.plPf.prev : lastPf !== pfVal ? lastPf : null)
+              : null;
+            const byUri = pfVal && !pfOk ? byUriOf(pfVal) : null;
+            const byUriWas = pfVal && !pfOk ? byUriOf(earlier) : null;
+            const pfAt = (k) => {
+              if (!pfVal) return undefined;
+              if (pfOk) return pfVal.items[k];
+              const u = d.playlist.items[k].uri;
+              return (byUri.get(u) || [])[copyNo[k]] || (byUriWas.get(u) || [])[copyNo[k]];
+            };
+            return d.playlist.items.map((it, k) => {
+              const kind = d.entries && d.entries[k] && d.entries[k].kind;
+              if (kind === 'link' && mbSearchWords(it.uri)) return { no: k + 1, card: true, search: true, title: mbSearchWords(it.uri), page: it.uri };
+              if (kind === 'link' || kind === 'post') return { no: k + 1, card: true, title: (() => { try { return new URL(it.uri).hostname.replace(/^www\./, ''); } catch { return it.uri; } })(), page: it.uri };
+              const ea = mine && kind === 'album' && d.entries[k].album;
+              if (ea) return { no: k + 1, card: true, canTag: true, title: ea.album_artist ? `${ea.title} · ${ea.album_artist}` : ea.title, page: it.uri };
+              const t = d.tracks[k]; const r = pfAt(k);
+              const base = r ? { plays: r.plays_from, pinned: !!(r.pin && !r.pin_unavailable), pinLost: !!r.pin_unavailable, unavailable: r.plays_from ? null : (r.reason || 'Not on your connected services'), sources: r.sources, connect: r.connect } : {};
+              const lib = r && r.plays_from && r.plays_from.service === 'library';
+              if (t && pendingVal) return { pending: true, no: k + 1, title: t.title, artist: artists(t), artists: t.artists, duration_ms: t.duration_ms, track_id: t.id, id: trackPageId(t) };
+              if (t && (!r || lib)) return { ...base, no: k + 1, title: t.title, artist: artists(t), artists: t.artists, artist_id: t.artists && t.artists[0] && t.artists[0].id != null ? 'lib-' + t.artists[0].id : null, album: t.album && t.album.title, album_id: t.album && t.album.id != null ? 'lib-' + t.album.id : null, duration_ms: t.duration_ms, track_id: t.id, id: trackPageId(t) };
+              if (r) return { ...base, no: k + 1, title: itemName({ title: r.title, site: r.site, uri: r.uri || it.uri, plays: r.plays_from }), artist: r.artist, image: r.image, duration_ms: r.duration_ms, track_id: lib ? r.track_id : null, uri: r.stream_uri || null, page: r.page || it.uri, id: idOf(it.uri) };
+              const was = pendingVal && lastPf && (lastByUri.get(it.uri) || [])[copyNo[k]];
+              if (was) return { no: k + 1, title: itemName({ title: was.title, site: was.site, uri: was.uri || it.uri, plays: was.plays_from }), artist: was.artist, image: was.image, duration_ms: was.duration_ms, uri: was.stream_uri || null, pending: true, page: was.page || it.uri, id: idOf(it.uri) };
+              return { no: k + 1, title: pendingVal ? 'Loading…' : itemName({ title: null, site: null, uri: it.uri }), pending: pendingVal, page: it.uri, id: idOf(it.uri) };
+            });
+          };
+          const songs = songsOf(pf, pfPending);
           const localKeys = (d.local_tracks || []).map((t) => String(t.id)); // (each local song's own id, plFocusOf)
           const localSongs = (d.local_tracks || []).map((t, k) => ({ no: k + 1, title: t.title, artist: artists(t), artists: t.artists, artist_id: t.artists && t.artists[0] && t.artists[0].id != null ? 'lib-' + t.artists[0].id : null, album: t.album && t.album.title, album_id: t.album && t.album.id != null ? 'lib-' + t.album.id : null, duration_ms: t.duration_ms, track_id: t.id, id: trackPageId(t) }));
           const total = [...songs, ...localSongs].reduce((a, t) => a + (t.duration_ms || 0), 0);
@@ -403,22 +939,27 @@
           const summaryBar = pfPending && songs.length ? '<div class="chips plsummary" aria-hidden="true"><span class="chip skeleton chip-sk"></span><span class="chip skeleton chip-sk"></span></div>' : pf && songs.length ? `<div class="chips plsummary" role="group" aria-label="Filter by source"><button class="chip ${filt ? '' : 'on'}" data-pfilter="" aria-pressed="${!filt}">${countOf(songCount, 'songs')}</button>${[...counts.entries()].sort((a, b) => (a[0] === 'none') - (b[0] === 'none') || b[1] - a[1]).map(([key, n]) => `<button class="chip ${filt === key ? 'on' : ''} ${key === 'none' ? 'warnchip' : ''}" data-pfilter="${esc(key)}" aria-pressed="${filt === key}">${key === 'none' ? '' : svcBadge(key)}${fmtCount(n)} ${key === 'none' ? 'unavailable' : esc(srcName(key))}</button>`).join('')}</div>` : '';
           const pfNote = !mine && !pf && !pfPending && songs.length ? '<p class="muted small pfnote" role="status">Couldn’t find where these songs play. <button class="link" id="pfretry">Try again</button></p>' : '';
           // Whose homeserver a shared copy is on: the owner's Pubky identity, or the listener's own
-          const sharer = mine ? state.me && state.me.key : state.pubkyUser;
-          const sharingActions = d.summary.visibility === 'public'
-            ? `${sharer ? `<button class="btn hero-zone" id="plcopylink" aria-label="Copy link" title="Copy link">${icon('copy')}<span class="lbl"> Copy link</span></button>` : ''}<button class="btn ghost hero-zone" id="plunshare" aria-label="Make private" title="Make private">${icon('eye-off')}<span class="lbl"> Make private</span></button>`
-            : `<button class="btn hero-zone" id="plshare" aria-label="Share on Pubky" title="Share on Pubky">${icon('upload')}<span class="lbl"> Share on Pubky</span></button>`;
-          const sharingNote = d.summary.visibility === 'public'
-            ? (d.summary.synced ? 'Public on Pubky. Anyone with the link can open it.' : mine ? 'Public copy pending: shared once your homeserver answers.' : 'Public copy pending: shared on the next sync with your homeserver.')
-            : (d.summary.synced ? 'Private on your homeserver.' : mine ? 'Private; it waits on this node until your homeserver answers.' : 'Private on this node; saved to your homeserver on the next sync.');
+          const sharerRaw = mine ? state.me && state.me.key : state.pubkyUser;
+          const sharer = typeof sharerRaw === 'string' ? sharerRaw : (sharerRaw && (sharerRaw.pubky || sharerRaw.key)) || '';
+          const pub = d.summary.visibility === 'public';
+          const postUri = sharer ? `pubky://${sharer.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}` : null;
+          const phoneSyncErr = phoneMode() && d.summary.synced === false && state.info && state.info.sync_error ? state.info.sync_error : null;
+          const shareLbl = phoneMode() && pub && d.summary.synced === false ? 'Sharing…' : (pub ? 'Public' : 'Share');
+          const shareAria = shareLbl === 'Sharing…' ? 'Sharing on Pubky' : pub ? 'Public on Pubky' : 'Share on Pubky';
+          const sharingActions = `<button class="btn ghost hero-zone plshare-btn" id="plshare" aria-pressed="${pub}" aria-haspopup="${pub ? 'menu' : 'dialog'}"${pub ? ' aria-expanded="false"' : ''} aria-label="${shareAria}" title="${shareAria}">${icon('upload')}<span class="lbl"> ${shareLbl}</span></button>`;
+          const sharingNote = phoneMode()
+            ? (phoneSyncErr
+              ? `${d.summary.public_kept ? 'The public copy is still up. ' : ''}Sync paused: ${esc(phoneSyncErr)} <button type="button" class="link" id="plsyncretry">Try again</button>`
+              : pub
+                ? (d.summary.synced ? 'Public on Pubky. Anyone with the link can open it.' : 'Sharing… pushing public copy to your homeserver.')
+                : (d.summary.synced ? 'Private on your homeserver.' : d.summary.public_kept ? 'Private on this phone; the public copy goes on the next sync.' : 'Private on this phone; updating your homeserver…'))
+            : pub
+              ? (d.summary.synced ? 'Public on Pubky. Anyone with the link can open it.' : mine ? 'Public copy pending: shared once your homeserver answers.' : 'Public copy pending: shared on the next sync with your homeserver.')
+              : (d.summary.synced ? 'Private on your homeserver.' : d.summary.public_kept ? (mine ? 'Private on this node; the public copy goes once your homeserver answers.' : 'Private on this node; the public copy goes on the next sync.') : mine ? 'Private; it waits on this node until your homeserver answers.' : 'Private on this node; saved to your homeserver on the next sync.');
           // (a song's control that had focus before this draw: put back on that same song wherever it
           // is now, or passed on, plFocusIn, never by its place in the list (keepPlace's way): another
           // device removing or moving a song above it would put it on another song's ×, Move or row)
           const rowWas = again ? plFocusOf(document.activeElement) : null;
-          // (whether that song's row, or under a change's hold the row pressed (else the one the hold
-          // gives the focus to), was wholly in sight before this draw: only then is the song the focus
-          // goes on to scrolled into sight; one they scrolled away from on purpose stays where it is.
-          // Drawn afresh (Try again), there were no rows to scroll away from: it follows. Looked at
-          // before keepPlace, which ends an earlier redraw's hold: its spacer going can scroll the page)
           const seenWas = (f) => { if (!f || f.song == null) return false; const j = plPlaceOf(plKeysOf(f.box), f.song, f.copy); const row = j < 0 ? null : $(`#${f.box} [data-srow="${j}"]`, main); return !!row && row.getClientRects().length > 0 && inSight(row); };
           const rowSeen = seenWas(rowWas); const heldWas = plHolds.get(plId); const heldSeen = !again || (!!heldWas && seenWas(heldWas.from || heldWas.focus));
           // (a source chip with the focus, the chips being read again: it is kept for the draw that has them)
@@ -432,10 +973,10 @@
           // (the eyebrow is the kind alone: who sees the playlist and where it is kept is the sharing
           // note's sentence under the buttons, said once, at every width)
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(d.summary.covers, d.summary.name)}<div><div class="eyebrow">Collection</div><h1>${esc(d.summary.name)}</h1><p class="sub">${countOf(songCount + localSongs.length, 'songs')}${cardCount ? ` · ${countOf(cardCount, 'links')}` : ''}${total ? ' · ' + mins(total) : ''}${libNote}</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay"${songsHere ? '' : ' disabled title="Nothing to play yet"'}>${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button><button class="btn danger pldel" id="pldel">${icon('trash')} Delete</button></div><p class="muted small" role="status">${sharingNote}</p></div></div>`
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay"${songsHere ? '' : ' disabled title="Nothing to play yet"'}>${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button><button class="btn danger pldel" id="pldel">${icon('trash')} Delete</button></div><p class="muted small" id="plsyncnote" role="status">${sharingNote}</p><div class="pl-tags" id="pltags"><span class="pill ${pub ? 'ok' : ''}" id="plvis">${pub ? 'Public' : 'Private'}</span>${canTag() ? `<button class="chip" id="pltag">${icon('plus')} Tag…</button>` : ''}</div></div></div>`
             // (a collection whose songs are all on this node only lists them below: no Songs card
             // saying "This collection is empty" over them; it stays in the page, hidden, for its bindings)
-            + `<section class="section" id="plsongs"${!songs.length && localSongs.length ? ' hidden' : ''}><div class="section-head"><h3>Songs</h3></div>${summaryBar}${pfNote}${songs.length ? songRows(songs, { numbers: 'index', rowClass: (t) => `${t.unavailable ? 'unavail' : ''}${filt && !t.pending && (t.unavailable ? 'none' : t.plays && t.plays.service) !== filt ? ' filtered' : ''}`, extra: (t, k) => `${sourceChip(t, k)}<span class="row-actions q-actions"><button class="icon-btn" data-pup="${k}" data-wd="up" title="Move up" aria-label="${esc(rowWords.up(t.title))}" ${k === 0 ? 'disabled' : ''}>${icon('chevron', 'ic up')}</button><button class="icon-btn" data-pdown="${k}" data-wd="down" title="Move down" aria-label="${esc(rowWords.down(t.title))}" ${k === songs.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button><button class="icon-btn" data-rm="${k}" data-wd="unlist" title="Remove" aria-label="${esc(rowWords.unlist(t.title))}">${icon('close')}</button></span>` }) : emptyState('playlist', 'This collection is empty', mine ? 'Add songs from any ⋯\u00a0menu.' : 'Add songs from any ⋯\u00a0menu, or import a file.')}</section>`
+            + `<section class="section" id="plsongs"${!songs.length && localSongs.length ? ' hidden' : ''}><div class="section-head"><h3>Songs</h3></div>${summaryBar}${pfNote}${songs.length ? songRows(songs, { numbers: 'index', rowClass: (t) => `${t.unavailable ? 'unavail' : ''}${filt && !t.pending && (t.unavailable ? 'none' : t.plays && t.plays.service) !== filt ? ' filtered' : ''}`, extra: (t, k) => `${sourceChip(t, k)}<span class="row-actions q-actions"><button class="icon-btn" data-pup="${k}" data-wd="up" title="Move up" aria-label="${esc(rowWords.up(t.title))}" ${k === 0 ? 'disabled' : ''}>${icon('chevron', 'ic up')}</button><button class="icon-btn" data-pdown="${k}" data-wd="down" title="Move down" aria-label="${esc(rowWords.down(t.title))}" ${k === songs.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button><button class="icon-btn" data-rm="${k}" data-wd="unlist" title="Remove" aria-label="${esc(rowWords.unlist(t.title))}">${icon('close')}</button></span>` }) : emptyState('playlist', 'This collection is empty', (mine || phoneMode()) ? 'Add songs from any ⋯\u00a0menu.' : 'Add songs from any ⋯\u00a0menu, or import a file.')}</section>`
             + (localSongs.length ? `<section class="section" id="pllocal"><div class="section-head"><h3>On this node only</h3><span class="muted small">${countOf(localSongs.length, 'songs')}</span></div><p class="muted small">Not identified yet, so they stay on this node and aren't synced. Pick which song each one is (the ? in its menu) and it joins the collection on your homeserver.</p>${songRows(localSongs, { numbers: 'index', extra: (t, k) => `<button class="icon-btn" data-lrm="${k}" title="Remove from this collection" aria-label="Remove ${esc(t.title)} from this collection">${icon('close')}</button>` })}</section>` : '')
             // (no description, no Description section: adding one is ⋯ › Add a description…)
             + (d.playlist.description ? `<section class="section" id="pldescsec"><div class="section-head"><h3>Description</h3><button class="link" id="pldesc" aria-label="Edit description">Edit</button></div><p>${esc(d.playlist.description)}</p></section>` : '');
@@ -443,7 +984,18 @@
           // Phones hide a row's Move up / Move down / Remove buttons (no room next to the title):
           // the row's ⋯ menu offers them and presses the same buttons
           const rowActs = (k, row) => (row && $('.q-actions', row) && getComputedStyle($('.q-actions', row)).display === 'none' ? [['pup', 'Move up', 'upload'], ['pdown', 'Move down', 'download'], ['rm', 'Remove from collection', 'trash']].filter(([a]) => { const b = $(`[data-${a}]`, row); return b && !b.disabled; }).map(([a, label, ic]) => ({ label, icon: ic, run: () => $(`[data-${a}]`, row).click() })) : []);
-          bindSongRows($('#plsongs'), songs, { rowExtra: rowActs });
+          const playPlRow = (list, idx, how, pfArg, anchorEl, fallback, opts) => {
+            const spinEl = anchorEl && anchorEl.matches && anchorEl.matches('[data-srow]') ? ($('[data-splay]', anchorEl) || anchorEl) : anchorEl;
+            if (mine || !phoneMode() || !pfPending) return playSongs(list, idx, how, pfArg, anchorEl, fallback, opts);
+            const add = how === 'next' || how === 'end';
+            const ask = (opts && opts.ask) || (add ? askQueue(isBrowser() ? BROWSER : state.zone, true) : pressAsk());
+            return busy(spinEl, async () => {
+              const resolved = await pfP;
+              const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
+              return playSongs(songsOf(usePf, false).filter((t) => !t.card), idx, how, pfArg, anchorEl, fallback, { ...(opts || {}), ask });
+            });
+          };
+          bindSongRows($('#plsongs'), songs, { rowExtra: rowActs, play: playPlRow });
           const pfr = $('#pfretry');
           if (pfr) pfr.onclick = () => {
             const had = document.activeElement === pfr;
@@ -502,10 +1054,24 @@
               if (out) toast(`${countOf(out, 'items')} not in this library; left out of the queue`);
               return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle, ask });
             }
-            const all = [...playable(songs), ...localSongs]; const list = isBrowser() ? all.filter((t) => t.track_id != null || t.uri) : all; const out = all.length - list.length;
-            if (!list.length) return toast(out ? `${countOf(out, 'songs')} ${out === 1 ? 'plays' : 'play'} only elsewhere; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
-            if (out) toast(`${countOf(out, 'songs')} left out of ${hereName().toLowerCase()}'s queue: ${out === 1 ? 'it plays' : 'they play'} only elsewhere`);
-            return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle });
+            const wait = phoneMode() && pfPending;
+            const ask = wait ? pressAsk() : null;
+            const go = async () => {
+              let useSongs = songs;
+              if (wait) {
+                const resolved = await pfP;
+                const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
+                useSongs = songsOf(usePf, false);
+              }
+              const all = [...playable(useSongs), ...localSongs]; const list = isBrowser() ? all.filter((t) => t.track_id != null || t.uri) : all; const out = all.length - list.length;
+              if (!list.length) {
+                if (ask && lastStart > ask.n) return false;
+                return toast(out ? `${countOf(out, 'songs')} ${out === 1 ? 'plays' : 'play'} only elsewhere; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
+              }
+              if (out) toast(`${countOf(out, 'songs')} left out of ${hereName().toLowerCase()}'s queue: ${out === 1 ? 'it plays' : 'they play'} only elsewhere`);
+              return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle, ...(ask ? { ask } : {}) });
+            };
+            return wait ? busy(anchorEl, go) : go();
           };
           $('#plplay').onclick = (e) => (isBrowser() ? playAll(false, e.currentTarget) : playPlaylist(d.summary.id));
           if (songsHere) stickyHead(d.summary.name, (el) => (isBrowser() ? playAll(false, el) : playPlaylist(d.summary.id)));
@@ -539,11 +1105,18 @@
             closed = true; act = watchAct(); if (saved) await refresh();
           };
           const pd = $('#pldesc'); if (pd) pd.onclick = () => editField('description', 'Description', d.playlist.description);
+          const copyLink = async (whoKey = sharer) => {
+            const key = typeof whoKey === 'string' ? whoKey : (whoKey && (whoKey.pubky || whoKey.key)) || '';
+            if (!key) return;
+            const t = `pubky://${key.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
+            try { await navigator.clipboard.writeText(t); toast('Link copied'); } catch { toast(t); }
+          };
           const deleteCollection = async () => {
             try {
-              await api('DELETE', `/playlists/${d.summary.id}`);
+              let kept = false;
+              await api('DELETE', `/playlists/${d.summary.id}`, undefined, { onHeaders: (hdr) => { kept = hdr.get('x-public-kept') === '1'; } });
               editPlaylists((l) => l.filter((p) => p.id !== d.summary.id)); // (Add to collection… lists these)
-              toast('Collection deleted');
+              toast(kept ? (mine ? 'Collection deleted; its public copy goes once your homeserver answers' : 'Collection deleted; its public copy goes on the next sync') : 'Collection deleted');
               if (state.view === 'playlist' && state.viewArg === plId) setView('playlists'); else if (state.view === 'playlists') render();
               return true;
             } catch (er) {
@@ -551,9 +1124,9 @@
               return false;
             }
           };
-          $('#plmore').onclick = (e) => itemMenu(e.currentTarget, { kind: 'playlist', title: d.summary.name, songs, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [{ label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
+          $('#plmore').onclick = (e) => itemMenu(e.currentTarget, { kind: 'playlist', title: d.summary.name, songs, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [...(pub && sharer ? [{ label: 'Copy Pubky link', icon: 'copy', run: () => copyLink() }] : []), { label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
             // Delete is beside Play only in a wide desktop window (CSS, so it follows a resize); else here
-            ...($('#pldel') && $('#pldel').getClientRects().length ? [] : [{ label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => { const ok = await choiceDialog({ title: 'Delete this collection?', text: `“${d.summary.name}” goes from this node and your homeserver. The songs stay where they are.`, choices: [{ label: 'Delete', value: true, primary: true, danger: true }] }); if (ok) await deleteCollection(); } }])] });
+            ...($('#pldel') && $('#pldel').getClientRects().length ? [] : [{ label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => { const ok = await choiceDialog({ title: 'Delete this collection?', text: `“${d.summary.name}” goes from ${phoneMode() ? 'this phone' : 'this node'} and your homeserver. The songs stay where they are.`, choices: [{ label: 'Delete', value: true, primary: true, danger: true }] }); if (ok) await deleteCollection(); } }])] });
           // (a held Enter arms it once: its repeats don't say Really delete? yes)
           const delBtn = $('#pldel');
           if (delBtn) {
@@ -593,37 +1166,169 @@
               ...(t.connect && t.connect.length ? [{ label: `Connect ${t.connect.map((c) => SERVICE_NAMES[c] || c).join(' or ')}`, icon: 'plus', run: () => setView('sources', connectArg(t.connect)) }] : []),
               ...(t.id ? [{ label: 'Find another version', icon: 'disc', run: () => setView('item', { kind: 'song', id: t.id }) }] : [])]);
           });
-          const setVis = async (pub, had = false) => {
-            const was = had || document.activeElement === $(pub ? '#plshare' : '#plunshare', main);
+          const setVis = async (nextPub, had = false) => {
+            const gen = navGen;
+            const was = had || document.activeElement === $('#plshare', main);
             let acted = false; const ctl = was ? new AbortController() : null;
             if (ctl) { const mark = (e) => { if (e.repeat) return; acted = true; ctl.abort(); }; for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal }); }
             try {
-              const r = await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: pub });
-              toast(mine ? (pub ? 'Shared' : 'Private again: the public copy is removed') + (r.summary.synced ? '' : ' once your homeserver answers') : pub ? 'Shared: it goes public on the next sync' : 'Private again: the public copy is removed on the next sync');
-              if (state.view === 'playlist' && state.viewArg === plId) {
+              const r = await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: nextPub });
+              const rSum = (r && r.summary) || {};
+              toast(
+                phoneMode()
+                  ? (nextPub ? 'Sharing on Pubky' : 'Making private')
+                  : nextPub
+                    ? 'Shared' + (rSum.synced ? '' : mine ? ' once your homeserver answers' : ' on the next sync')
+                    : rSum.synced
+                      ? 'Private again: the public copy is removed'
+                      : rSum.public_kept
+                        ? 'Private on this node; the public copy goes ' + (mine ? 'once your homeserver answers' : 'on the next sync')
+                        : 'Private again: the public copy is removed' + (mine ? ' once your homeserver answers' : ' on the next sync'),
+              );
+              if (phoneMode()) {
+                const inf = await api('GET', '/info').catch(() => null);
+                if (inf) state.info = inf;
+              }
+              if (gen === navGen && state.view === 'playlist' && state.viewArg === plId) {
                 await render();
                 if (was && !acted && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
-                  const to = $(pub ? '#plunshare' : '#plshare', main) || $('[data-failed] [data-retry]', main);
+                  const to = $('#plshare', main) || $('[data-failed] [data-retry]', main);
                   if (to) to.focus({ preventScroll: true });
                 }
               }
             } catch (e) { toast(e.message, 'error'); } finally { if (ctl) ctl.abort(); }
           };
-          // Going public asks first, and says what happens without a Pubky sign-in (second review)
-          const sh = $('#plshare'); if (sh) sh.onclick = async () => {
-            const had = document.activeElement === sh;
+          const askShare = async (forTag = false) => {
+            const gen = navGen;
             const who = mine ? sharer : await pubkyUser();
+            if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return null;
             // (no answer in 15 s: whether you're signed in isn't known, so it doesn't say you aren't)
-            if (!mine && state.pubkyUser === undefined) { toast('Couldn’t check your Pubky sign-in: the node didn’t answer. Try again in a moment.', 'error'); return; }
-            const go = await choiceDialog({ title: `Share “${d.summary.name}”?`, text: who
-              ? (mine ? 'A public copy goes to your homeserver' : 'A public copy goes to your homeserver with the next sync (in a few minutes)') + ': the songs and their order, never audio. Anyone with the link can open it, and people on Pubky can find it. You can make it private again at any time.'
-              : 'You aren\'t signed in to Pubky yet, so there is nowhere to share it from. Sign in with Pubky Ring first (Settings › Account); the collection stays on this node until then.',
-              choices: who ? [{ label: 'Share', value: 'share', primary: true }] : [{ label: 'Open Account', value: 'accounts', primary: true }] });
-            if (go === 'share') return setVis(true, had); else if (go === 'accounts') setView('settings', 'accounts');
+            if (!mine && state.pubkyUser === undefined) { toast('Couldn’t check your Pubky sign-in: the node didn’t answer. Try again in a moment.', 'error'); return null; }
+            const go = await choiceDialog({
+              title: forTag ? `Share “${d.summary.name}” to tag it?` : `Share “${d.summary.name}”?`,
+              text: who
+                ? (forTag
+                  ? 'Tags on Pubky are public, so this collection must be public first. You can make it private again at any time.'
+                  : (mine ? 'A public copy goes to your homeserver' : 'A public copy goes to your homeserver with the next sync (in a few minutes)') + ': the songs and their order, never audio. Anyone with the link can open it, and people on Pubky can find it. You can make it private again at any time.')
+                : `You aren't signed in to Pubky yet, so there is nowhere to share it from. Sign in with Pubky Ring first (Settings › Account); the collection stays on this ${phoneMode() ? 'phone' : 'node'} until then.`,
+              choices: who ? [{ label: forTag ? 'Share & tag' : 'Share', value: 'share', primary: true }] : [{ label: 'Open Account', value: 'accounts', primary: true }],
+            });
+            if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return null;
+            if (go === 'accounts') { setView('settings', 'accounts'); return null; }
+            return go === 'share' ? who : null;
           };
-          const us = $('#plunshare'); if (us) us.onclick = () => setVis(false);
-          const cl = $('#plcopylink'); if (cl) cl.onclick = async () => { const t = `pubky://${sharer.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`; try { await navigator.clipboard.writeText(t); toast('Link copied'); } catch { toast(t); } };
+          // One Share button with a plain Private / Public state
+          let shBusy = false;
+          const sh = $('#plshare'); if (sh) sh.onclick = async () => {
+            if (shBusy) return;
+            shBusy = true;
+            try {
+              if (!pub) {
+                const who = await askShare(false);
+                if (who) await setVis(true);
+                return;
+              }
+              showMenu(sh, [
+                { title: 'Public on Pubky' },
+                ...(sharer ? [{ label: 'Copy Pubky link', icon: 'copy', run: () => copyLink() }] : []),
+                { label: 'Make private', icon: 'eye-off', run: () => setVis(false) },
+              ]);
+            } finally { shBusy = false; }
+          };
+          const tagsBox = $('#pltags');
+          let tagBusy = false;
+          const bindTagBtn = () => {
+            const tb = $('#pltag', tagsBox); if (!tb) return;
+            tb.onclick = async () => {
+              if (tagBusy) return;
+              tagBusy = true;
+              const gen = navGen;
+              try {
+                if (pub) {
+                  let targetUri = postUri;
+                  if (!targetUri && !mine) {
+                    const whoRaw = await pubkyUser();
+                    const who = typeof whoRaw === 'string' ? whoRaw : (whoRaw && (whoRaw.pubky || whoRaw.key)) || '';
+                    if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                    if (who) targetUri = `pubky://${who.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
+                  }
+                  if (!targetUri) { toast('Sign in with Pubky Ring first (Settings › Account) to tag collections.', 'error'); return; }
+                  await openTagDialog({ uri: targetUri }, d.summary.name, { onDone: (ch) => { if (ch && gen === navGen && state.view === 'playlist' && state.viewArg === plId) render(); } });
+                  return;
+                }
+                const whoRaw = await askShare(true);
+                const who = typeof whoRaw === 'string' ? whoRaw : (whoRaw && (whoRaw.pubky || whoRaw.key)) || '';
+                if (!who || gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                const res = await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: true });
+                if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                if (!(res && res.summary && res.summary.synced)) {
+                  toast('Shared. You can tag it once your homeserver has it.');
+                  await render();
+                  return;
+                }
+                const newUri = `pubky://${who.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
+                await openTagDialog({ uri: newUri }, d.summary.name, { onDone: () => { if (gen === navGen && state.view === 'playlist' && state.viewArg === plId) render(); } });
+              } catch (e) { toast(e.message, 'error'); } finally { tagBusy = false; }
+            };
+          };
+          bindTagBtn();
+          if (pub && postUri && canTag() && tagsBox) {
+            const tagsGen = navGen;
+            api('GET', `/tags?uri=${encodeURIComponent(postUri)}`).then((tr) => {
+              if (tagsGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId || !tagsBox.isConnected) return;
+              const tags = (tr && tr.tags) || [];
+              if (!tags.length) return;
+              const hadFocus = tagsBox.contains(document.activeElement);
+              tagsBox.innerHTML = `<span class="pill ok" id="plvis">Public</span>${tags.map((t) => `<button class="chip" data-pltag-open="${esc(t.label)}">#${esc(t.label)}</button>`).join('')}${canTag() ? `<button class="chip" id="pltag">${icon('plus')} Tag…</button>` : ''}`;
+              $$('[data-pltag-open]', tagsBox).forEach((b) => b.onclick = () => setView('tag', b.dataset.pltagOpen));
+              bindTagBtn();
+              if (hadFocus) { const nb = $('#pltag', tagsBox); if (nb) nb.focus({ preventScroll: true }); }
+            }).catch(() => {});
+          }
           $$('[data-pfilter]', main).forEach((b) => b.onclick = () => { state.plFilter = b.dataset.pfilter ? { id: plId, key: b.dataset.pfilter } : null; render(); });
+          if (phoneMode() && d.summary.synced === false) {
+            const syncGen = navGen;
+            let tries = 0;
+            const bindSyncRetry = () => {
+              const btn = $('#plsyncretry', main);
+              if (!btn) return;
+              btn.onclick = async () => {
+                btn.disabled = true;
+                await api('POST', '/pubky/sync').catch(() => null);
+                const [inf, cur] = await Promise.all([
+                  api('GET', '/info').catch(() => null),
+                  api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),
+                ]);
+                if (syncGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                if (inf) state.info = inf;
+                if (cur) render();
+                else if (btn.isConnected) btn.disabled = false;
+              };
+            };
+            bindSyncRetry();
+            const pollSync = () => {
+              if (syncGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+              if (state.plSyncTimer) clearTimeout(state.plSyncTimer);
+              const delay = tries < 15 ? 2000 : 15000;
+              state.plSyncTimer = setTimeout(async () => {
+                state.plSyncTimer = null;
+                if (syncGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                const [inf, cur] = await Promise.all([
+                  api('GET', '/info').catch(() => null),
+                  api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),
+                ]);
+                if (syncGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                const prevErr = state.info && state.info.sync_error;
+                if (inf) state.info = inf;
+                if ((cur && cur.summary && cur.summary.synced) || ((inf ? (inf.sync_error || '') : '') !== (prevErr || ''))) {
+                  render();
+                  return;
+                }
+                if (!cur || !cur.summary || !cur.summary.synced) { tries += 1; pollSync(); }
+              }, delay);
+            };
+            pollSync();
+          }
           state.drawnPage = 'playlist'; plShown = { id: plId, uris: d.playlist.items.map((it) => it.uri), local: localKeys }; if (place) place();
           // (after the page's own place: focus they moved elsewhere meanwhile stays there; a song's
           // control goes to that song's row, plFocusOf)

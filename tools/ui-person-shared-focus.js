@@ -77,6 +77,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       let profileCalls = 0;
       let sharedStatus = 502;
       let sharedCalls = 0;
+      let copyCalls = 0;
       let copyGate = null;
       let plPublic = false;
       let plFail = false;
@@ -124,7 +125,8 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         const id = parts[parts.length - 1];
         return json(r, makeShared(id, id === SH1 ? 'Late Night Dub' : 'Older Shared'));
       });
-      await page.route(/\/v1\/shared\/[^/]+\/playlists\/[^/]+\/copy$/, async (r) => {
+      await page.route(/\/v1\/shared\/[^/]+\/collections\/[^/]+\/duplicate$/, async (r) => {
+        copyCalls++;
         if (copyGate) await copyGate;
         return json(r, { summary: { ...fx.summary, id: 'c1', name: 'Late Night Dub' } });
       });
@@ -350,16 +352,18 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
 
         // Save a copy: busy + doesn't hijack SPA navigation if left in flight
         let relCopy; copyGate = new Promise((res) => { relCopy = res; });
+        const copyBefore = copyCalls;
         await page.evaluate(() => { document.querySelector('#main').scrollTop = 0; });
         await page.click('#shcopy');
-        await until(() => page.evaluate(() => document.querySelector('#shcopy')?.getAttribute('aria-busy') === 'true'));
+        const copyBusy = await until(async () => copyCalls === copyBefore + 1 && await page.evaluate(() => document.querySelector('#shcopy')?.getAttribute('aria-busy') === 'true'));
+        check(!!copyBusy, `${tag}: Save a copy calls duplicate endpoint and sets aria-busy`);
         await page.click(homeBtn);
         await until(() => page.evaluate(() => location.pathname === '/'));
         relCopy(); copyGate = null;
         await sleep(250);
         check(await page.evaluate(() => location.pathname === '/'), `${tag}: leaving shared page in-SPA during Save a copy does not hijack navigation`);
 
-        // ---- 3. Playlist visibility toggle keeps keyboard focus across #plshare <-> #plunshare ----
+        // ---- 3. Playlist visibility toggle keeps keyboard focus on #plshare ----
         plPublic = false; plFail = false;
         await fx.go(page, '/playlist/c1');
         await page.waitForSelector('#plshare');
@@ -367,14 +371,16 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await page.keyboard.press('Enter');
         await page.waitForSelector('dialog[open] .choice.primary');
         await page.keyboard.down('Enter');
-        const toUnshare = await until(() => page.evaluate(() => document.activeElement?.id === 'plunshare'));
+        const toPublic = await until(() => page.evaluate(() => document.activeElement?.id === 'plshare' && document.activeElement.getAttribute('aria-pressed') === 'true'));
         for (let i = 0; i < 3; i++) { await page.keyboard.down('Enter'); await sleep(80); }
         await page.keyboard.up('Enter');
         check(plPublic, `${tag}: Enter held on Share does not make the collection private again`);
-        check(!!toUnshare, `${tag}: Share on Pubky via keyboard moves focus to #plunshare (${await page.evaluate(() => document.activeElement?.id)})`);
+        check(!!toPublic, `${tag}: Share on Pubky via keyboard keeps focus on #plshare (${await page.evaluate(() => document.activeElement?.id)} pressed=${await page.evaluate(() => document.activeElement?.getAttribute?.('aria-pressed'))})`);
         await page.keyboard.press('Enter');
-        const toShare = await until(() => page.evaluate(() => document.activeElement?.id === 'plshare'));
-        check(!!toShare, `${tag}: Make private via keyboard moves focus to #plshare (${await page.evaluate(() => document.activeElement?.id)})`);
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Make private' }).focus();
+        await page.keyboard.press('Enter');
+        const toShare = await until(() => page.evaluate(() => document.activeElement?.id === 'plshare' && document.activeElement.getAttribute('aria-pressed') === 'false'));
+        check(!!toShare, `${tag}: Make private via keyboard moves focus back to #plshare (${await page.evaluate(() => document.activeElement?.id)})`);
 
         // Failed redraw after Share on Pubky falls back to Try again
         await page.keyboard.press('Enter');

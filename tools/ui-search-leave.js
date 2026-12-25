@@ -18,6 +18,13 @@ const tracks = Array.from({ length: 80 }, (_, i) => ({ ...fx.track, id: i + 1, t
 let ok = 0; let fail = 0;
 const check = (cond, msg) => { if (cond) { ok++; console.log(`ok   ${msg}`); } else { fail++; console.log(`FAIL ${msg}`); } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const emptyExplore = (section) => ({ body: { section, note: 'Nothing yet.' } });
+const exploreFixtures = {
+  '/discover/explore/tags': emptyExplore('tags'),
+  '/discover/explore/new-collections': emptyExplore('new-collections'),
+  '/discover/explore/following': emptyExplore('following'),
+  '/discover/explore/similar-people': emptyExplore('similar-people'),
+};
 const until = async (fn, ms = 3000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return true; await sleep(50); } return false; };
 const where = (page) => new URL(page.url()).pathname;
 const scrollTop = (page) => page.evaluate(() => document.getElementById('main').scrollTop);
@@ -96,7 +103,7 @@ async function run(browser, width) {
   }
   {
     // Opened straight on a search link: nothing before it, so Home
-    const { context, page } = await fx.create(browser, width, { tracks });
+    const { context, page } = await fx.create(browser, width, { tracks, fixtures: exploreFixtures });
     await fx.go(page, '/search?q=Delta');
     await page.locator('#search').waitFor();
     await until(async () => (await page.inputValue('#search')) === 'Delta');
@@ -108,7 +115,7 @@ async function run(browser, width) {
     // A search opened from another search's row menu (Search “Freddie”): leaving it goes Home with an
     // empty box, as before (Back would put "Delta" back in the box being typed in)
     const searchHits = [{ kind: 'song', id: 'tidal-1', title: 'Bohemian song', subtitle: 'Freddie', artist: 'Freddie', uri: 'https://tidal.com/browse/track/1', sources: ['tidal'] }];
-    const { context, page, state } = await fx.create(browser, width, { tracks, searchHits });
+    const { context, page, state } = await fx.create(browser, width, { tracks, searchHits, fixtures: exploreFixtures });
     const freddie = async () => {
       await fx.go(page, '/tracks'); await page.locator('.tracks .track').first().waitFor();
       await page.click('#search'); await page.keyboard.type('Delta');
@@ -150,7 +157,7 @@ async function run(browser, width) {
     // where the tab doesn't focus the box (a tap on it does).
     for (const [width, android] of [[360, false], [412, false], [360, true]]) {
       const tag = `${width}${android ? ' android' : ''} phone`;
-      const { context, page, state } = await fx.create(browser, width, { tracks, mobile: true });
+      const { context, page, state } = await fx.create(browser, width, { tracks, mobile: true, fixtures: exploreFixtures });
       if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
       await fx.go(page, '/tracks');
       await page.locator('.tracks .track').first().waitFor();
@@ -163,7 +170,10 @@ async function run(browser, width) {
       await page.keyboard.press('Control+A'); await page.keyboard.press('Backspace');
       await sleep(600);
       check(where(page) === '/search' && !new URL(page.url()).searchParams.get('q'), `${tag}: emptying the box stays on Search (at ${where(page)}${new URL(page.url()).search})`);
-      check(await page.locator('#main .empty').filter({ hasText: 'Type in the box above' }).isVisible(), `${tag}: Search shows its empty page`);
+      check(await page.locator('#sexplore').isVisible(), `${tag}: Search shows its empty Discover page`);
+      check(await page.locator('#main p.muted.small').first().isVisible() && /your library, your services and Pubky at once/i.test(await page.locator('#main p.muted.small').first().innerText()), `${tag}: Search hint copy shown above Discover`);
+      check(await page.locator('#ex-tags').getByText('Tags to explore').isVisible(), `${tag}: Discover Tags section rendered inside #sexplore`);
+      check(await page.locator('#ex-new-collections').getByText('Nothing yet.').isVisible(), `${tag}: Discover section renders settled response ('Nothing yet.') inside #sexplore`);
       check(await page.locator('[data-bnav="search"]').getAttribute('aria-current') === 'page', `${tag}: the bottom bar's Search tab stays on`);
       check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'search'), `${tag}: the box keeps the focus to type again`);
       check(await page.evaluate(() => history.length) === depth, `${tag}: no new history entry`);

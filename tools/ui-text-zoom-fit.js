@@ -78,9 +78,9 @@ async function collections(browser, width, k) {
       return { beside: b.top < h.bottom, titleLines: Math.round(h.height / parseFloat(getComputedStyle(document.querySelector('#smartnew').closest('.section-head').querySelector('h3')).lineHeight)), h: b.height };
     });
     // With room (100 %) the button stays on the title's row; without, it goes under a one-line title
-    // With room (100 %, or 412 px at 130 %) the button stays on the title's row; without, it goes under
-    // the title, which keeps one line
-    if (k === 1 || (width >= 412 && k <= 1.3)) check(g.beside && g.titleLines === 1, `${at} Collections: New smart collection stays beside a one-line Smart collections`);
+    // With room (100 %, or 360 px at 130 %, or 412 px up to 150 %) the button stays on the title's row;
+    // without, it goes under the title, which keeps one line
+    if (k === 1 || (width <= 360 && k <= 1.3) || (width >= 412 && k <= 1.5)) check(g.beside && g.titleLines === 1, `${at} Collections: New smart collection stays beside a one-line Smart collections`);
     else check(!g.beside && g.titleLines === 1, `${at} Collections: New smart collection goes under a one-line Smart collections (beside: ${g.beside}, ${g.titleLines} lines)`);
     check(g.h >= 40, `${at} Collections: New smart collection is still a 40 px tap (${g.h.toFixed(0)} px)`);
     await page.screenshot({ path: path.join(SHOTS, `collections-${at.replace(' at ', '-').replace(' %', 'pct')}.png`) });

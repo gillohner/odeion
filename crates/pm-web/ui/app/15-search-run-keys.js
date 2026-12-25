@@ -229,7 +229,7 @@
     if (!q) { if (shellMode() !== 'phone') leaveSearch(); else if (state.view === 'search' && state.viewArg && state.viewArg.q) setView('search'); return; }
     // A pasted Pubky profile link or key (with or without `pk:`, `pubky://`, or `pubky`) opens that person
     const asked = /^(?:https?:\/\/(?:www\.)?pubky\.app\/profile\/([a-z0-9]{52})(?:[/?#]|$)|(?:pk:|pubky:\/\/|pubky)?([a-z0-9]{52})\/?$)/i.exec(q); const pk = asked && keyFrom(asked[1] || asked[2]);
-    if (pk && offers('pubky')) { setView('person', pk, how === 'replace' ? 'replace' : 'push'); return; }
+    if (pk && (offers('pubky') || phoneMode())) { setView('person', pk, how === 'replace' ? 'replace' : 'push'); return; }
     // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…").
     if (!pk && isLink(q)) { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
     let scope = savedScope || (state.viewArg && state.view === 'search' && state.viewArg.in) || state.searchScope || 'everywhere';
@@ -338,6 +338,7 @@
     // Alt, Ctrl or Cmd is the system's: the window menu, the input language, Spotlight)
     const row = e.target.closest && e.target.closest('.clickable[tabindex]');
     if (row && e.target === row && (e.key === 'Enter' || e.code === 'Space')) { if (e.code === 'Space' && (e.altKey || e.ctrlKey || e.metaKey)) return; e.preventDefault(); if (!e.repeat) row.click(); return; }
+    if (e.target.closest && e.target.closest('.tile[tabindex]') && e.code === 'Space' && (e.altKey || e.ctrlKey || e.metaKey)) return;
     // A control reached with the keyboard (or focused by the page) owns Space: it presses it. The one
     // a click left focused doesn't (Space would press it again): Space plays or pauses there. Arrows
     // belong only to controls that move with them (tabs, menu items, sliders). Search, Help and Now

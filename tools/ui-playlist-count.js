@@ -13,15 +13,15 @@ const shots = path.resolve(process.argv[3] || '/tmp/playlist-count-shots');
 fs.mkdirSync(shots, { recursive: true });
 const KEY = 'o1234567890abcdefghijklmnopqrstuvwxyz1234567890abcde'.slice(0, 52);
 assert.match(KEY, /^[a-z0-9]{52}$/);
-const pl = (id, name, items, tracksOnly, t) => ({ id, name, items, covers: [], visibility: 'private', synced: false, layout: 'list', tracks_only: tracksOnly, created_at: 1, updated_at: t });
+const pl = (id, name, items, tracksOnly, t) => ({ id, name, items, covers: [], visibility: 'private', synced: true, layout: 'list', tracks_only: tracksOnly, created_at: 1, updated_at: t });
 const own = [pl('m1', 'Music and notes', 2, false, 30), pl('s3', 'Three songs', 3, true, 20), pl('s1', 'One song', 1, true, 10), pl('e0', 'Empty', 0, true, 5), pl('n1', 'One link', 1, false, 1)];
 const want = { 'Music and notes': '2 items', 'Three songs': '3 songs', 'One song': '1 song', Empty: '0 songs', 'One link': '1 item' };
 const shared = [pl('01ABCDEFGHJKM', 'Shared mix', 4, false, 2), pl('01ABCDEFGHJKN', 'Shared songs', 5, true, 1)];
 const wantShared = { 'Shared mix': '4 items', 'Shared songs': '5 songs' };
 let ok = 0;
 const check = (got, exp, what) => { assert.deepEqual(got, exp, what); ok++; };
-// name -> sub line of each row in a list
-const rows = (page, sel) => page.$$eval(sel, (rs) => Object.fromEntries(rs.map((r) => [r.querySelector('.name')?.textContent.trim(), r.querySelector('.sub')?.textContent.trim()])));
+// name -> sub line of each row or cover tile
+const rows = (page, sel) => page.$$eval(sel, (rs) => Object.fromEntries(rs.map((r) => [r.querySelector('.t, .name')?.textContent.trim(), r.querySelector('.a, .sub')?.textContent.trim()])));
 (async () => {
   const browser = await chromium.launch();
   try {

@@ -192,7 +192,7 @@
   const linkSeg = (kind, uri) => itemSeg(!kind || kind === 'other' ? discoverLinkKind(uri) : kind);
   // The song page for a queue item: a library track, or a service track by its page.
   const npPageId = (uri) => { if (!uri) return null; let m = uri.match(/^track:(\d+)$/); if (m) return 'lib-' + m[1]; m = uri.match(/^(tidal|deezer|jamendo):track:([A-Za-z0-9]+)$/); if (m) return idOf({ tidal: `https://tidal.com/track/${m[2]}`, deezer: `https://www.deezer.com/track/${m[2]}`, jamendo: `https://www.jamendo.com/track/${m[2]}` }[m[1]]); if (/^https?:\/\//.test(uri)) return idOf(uri); return null; };
-  const uriOf = (seg, id) => { if (id.startsWith('mb-')) return `https://musicbrainz.org/${seg === 'artist' ? 'artist' : seg === 'album' ? 'release-group' : 'recording'}/${id.slice(3)}`; if (id.startsWith('isrc-')) return `https://musicbrainz.org/isrc/${id.slice(5)}`; if (id.startsWith('u-')) { try { return unb64u(id.slice(2)); } catch { return null; } } const yv = /^youtube-([A-Za-z0-9_-]{11})$/.exec(id); if (yv) return `https://www.youtube.com/watch?v=${yv[1]}`; const sm = /^(tidal|deezer|spotify)-([A-Za-z0-9]+)$/.exec(id); if (sm) return `${SVC_BASES[sm[1]]}/${seg === 'artist' ? 'artist' : seg === 'album' ? 'album' : 'track'}/${sm[2]}`; return null; };
+  const uriOf = (seg, id) => { if (!id) return null; if (id.startsWith('mb-')) return `https://musicbrainz.org/${seg === 'artist' ? 'artist' : seg === 'album' ? 'release-group' : 'recording'}/${id.slice(3)}`; if (id.startsWith('isrc-')) return `https://musicbrainz.org/isrc/${id.slice(5)}`; if (id.startsWith('u-')) { try { return unb64u(id.slice(2)); } catch { return null; } } const yv = /^youtube-([A-Za-z0-9_-]{11})$/.exec(id); if (yv) return `https://www.youtube.com/watch?v=${yv[1]}`; const sm = /^(tidal|deezer|spotify)-([A-Za-z0-9]+)$/.exec(id); if (sm) return `${SVC_BASES[sm[1]]}/${seg === 'artist' ? 'artist' : seg === 'album' ? 'album' : 'track'}/${sm[2]}`; return null; };
   const pathFor = (v, arg) => {
     // (an item id is one segment of the address, as it is of the node's /v1/item/ ask: an id with a `/`
     // or `../` in it can't make the address another page's, for Reload, Back or a copied link)
@@ -482,13 +482,17 @@
     let going;
     if (st.v === 'search' && st.arg && st.arg.q) { search.value = st.arg.q; startSearch(st.arg.q, st.arg.in || 'everywhere'); going = setView('search', st.arg, 'pop'); }
     else going = setView(st.v, st.arg, 'pop');
-    // Back to where the page was scrolled, once all of it is drawn, and only if nothing newer was opened
-    // meanwhile (this navigation's generation and code, taken before anything else can start)
+    // Back to where the page was scrolled, once all of it is drawn, and only if the reader hasn't
+    // already scrolled or acted meanwhile or opened something newer.
     const gen = navGen; const drawnAll = navRendering;
+    let touched = false;
+    const ac = new AbortController();
+    ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach((ev) => main.addEventListener(ev, (e) => { if (ev === 'keydown' && e.repeat) return; touched = true; ac.abort(); }, { passive: true, signal: ac.signal }));
     await going; await drawnAll;
     // (Bookmarks' From other services, drawn after the rest; a redraw meanwhile starts another)
     while (state.view === 'favourites' && gen === navGen && state.favOther) { const p = state.favOther; await p; if (state.favOther === p) break; }
-    if (st.scroll && gen === navGen) mainTo(st.scroll);
+    ac.abort();
+    if (st.scroll && gen === navGen && !touched) mainTo(st.scroll);
   });
   // The back arrow: one step back when there is in-app history, else the parent page.
   const goBack = (fallback) => { if (navDepth > 0) { overBack = null; overUndo = null; history.back(); } else if (fallback && fallback.startsWith('item:')) { const [, kind, ...id] = fallback.split(':'); setView('item', { kind, id: id.join(':') }); } else setView(fallback || 'home'); };

@@ -44,8 +44,17 @@ impl Account {
 
     /// An account from a session already in hand.
     pub fn of(hs: NodeHomeserver, session: PubkySession) -> Self {
-        let pubky = session.public_key().z32();
+        let key = session.public_key();
+        let pubky = key.z32();
+        hs.set_owner(Some(key.clone()));
         Self { hs, session, pubky }
+    }
+
+    /// Capabilities present in [`pm_pubky::homeserver::PHONE_CAPABILITIES`] that this session
+    /// lacks (e.g. an older sign-in missing `/pub/pubky.app/follows/:rw`).
+    pub fn missing_caps(&self) -> Vec<String> {
+        let granted = pm_pubky::homeserver::session_capabilities(&self.session);
+        pm_pubky::homeserver::missing_capabilities(&granted, pm_pubky::homeserver::PHONE_CAPABILITIES)
     }
 }
 

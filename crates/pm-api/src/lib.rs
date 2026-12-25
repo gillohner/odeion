@@ -445,6 +445,7 @@ fn v1_routes() -> access::Routes {
         )
         .route("/playlists/{id}/items/{index}/source", put(playlists::pin_source))
         .route("/shared/resolve", get(shared::resolve))
+        .route("/shared/following", get(shared::following))
         .route("/shared/{user}/playlists", get(shared::list))
         .route("/shared/{user}/playlists/{id}", get(shared::get))
         .route("/shared/{user}/playlists/{id}/copy", post(shared::duplicate))
@@ -500,6 +501,8 @@ fn v1_routes() -> access::Routes {
         .route("/discover/uri", get(discover::on_pubky))
         .route("/discover/tag/{label}", get(discover::by_tag))
         .route("/discover/friends/{viewer}", get(discover::friends))
+        .route("/discover/explore", get(home::explore))
+        .route("/discover/explore/{section}", get(home::explore_section))
         .route("/sources", get(streaming::list))
         .route("/sources/{source}/search", get(streaming::search))
         .route(
@@ -3934,7 +3937,7 @@ async fn pubky_sync(State(s): State<Arc<NodeState>>) -> ApiResult<SyncReport> {
     };
     let report = sync.sync(&s.library).await.map_err(sync_error)?;
     let _ = sync.backup_settings(&s).await;
-    if report.pulled > 0 {
+    if report.pulled > 0 || report.pushed > 0 || report.deleted > 0 {
         s.notify_library();
     }
     sync.carry_on(&s, &report);
@@ -3972,6 +3975,9 @@ mod tests {
     use pm_zones::outputs::NullOutput;
     use pm_zones::OutputRegistry;
     use tower::ServiceExt;
+
+    pub(crate) static HOME_TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
     fn write_wav(path: &std::path::Path, frames: u32) {
         let spec = hound::WavSpec {

@@ -399,3 +399,6 @@ ui-phone-queue-menu-and-rowplay.js phone-queue-menu-and-rowplay-shots
 ui-services-redraw.js services-redraw-shots
 ui-phone-tagdlg-and-yourtags.js phone-tagdlg-yourtags-shots
 ui-safari-remote.js safari-remote-shots
+ui-collections-main.js collections-main-shots
+ui-phase4-discover-home.js phase4-discover-home-shots
+ui-phase5-phone.js phase5-phone-shots

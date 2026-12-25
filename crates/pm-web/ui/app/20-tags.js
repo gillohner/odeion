@@ -16,7 +16,7 @@
     if (t.track_id != null) return { track_id: Number(t.track_id) };
     if (t.id != null && (typeof t.id === 'number' || /^\d+$/.test(String(t.id)))) return { track_id: Number(t.id) };
     if (t.id && /^lib-\d+$/.test(String(t.id))) return { track_id: Number(String(t.id).slice(4)) };
-    const u = t.page || t.canonical_uri || (t.id && typeof uriOf === 'function' ? uriOf('song', t.id) : null) || (/^https?:\/\//.test(t.uri || '') ? t.uri : null);
+    const u = t.page || t.url || t.canonical_uri || (t.id && typeof uriOf === 'function' ? uriOf('song', t.id) : null) || (/^https?:\/\//.test(t.uri || '') ? t.uri : null);
     return u ? { uri: u } : null;
   };
 
@@ -349,6 +349,10 @@
     const act = watchAct(!!pendingFocus);
     if (!again) loading();
     const hsNoteOf = (hs) => {
+      if (phoneMode()) {
+        const serr = state.info && state.info.sync_error;
+        return serr ? `<p class="muted small" id="hsnote" role="alert">Sync paused: ${esc(serr)}</p>` : '';
+      }
       if (!hs) return '';
       if (!hs.connected) return '<div class="notice" id="hsnote"><p>Your tags live on your own homeserver. Connect it once to keep your tags synced.</p><button class="btn primary" data-hsconnect>Connect your homeserver</button></div>';
       if (hs.lost) return '<div class="notice warn" role="alert" id="hsnote"><p>Your homeserver no longer lets this node in. Reconnect to edit your tags.</p><button class="btn" data-hsconnect>Approve again</button></div>';
@@ -375,15 +379,20 @@
       }, ms);
     };
 
+    const backTo = phoneMode() || !offers('genres') ? ['playlists', 'Collections'] : ['genres', 'Genres'];
     let data;
     try {
-      data = await apiFn('GET', '/tags?include_pending=1');
+      const [tagData] = await Promise.all([
+        apiFn('GET', '/tags?include_pending=1'),
+        phoneMode() ? apiFn('GET', '/info').then((i) => (state.info = i)).catch(() => null) : Promise.resolve(null),
+      ]);
+      data = tagData;
     } catch (e) {
       act.stop();
       if (!live()) return;
       if (autoSync && again && $('#yourtags', main)) { scheduleYtSync(); return; } // (keep list shown and retry when a background sync poll fails)
-      main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags') + failedHtml(e);
-      $('[data-back]', main).onclick = () => goBack('genres');
+      main.innerHTML = backBtn(backTo[0], backTo[1]) + pageHead('Your tags') + failedHtml(e);
+      $('[data-back]', main).onclick = () => goBack(backTo[0]);
       retryOn(main, () => render());
       const rb = pendingFocus && !act.acted() && lostFocus() && $('[data-failed] [data-retry]', main); if (rb) rb.focus({ preventScroll: true });
       return;
@@ -416,12 +425,18 @@
 
     const byLabel = new Map();
     for (const row of (data.tags || [])) {
-      const cur = byLabel.get(row.label) || { label: row.label, count: 0, pending: 0 };
+      const cur = byLabel.get(row.label) || { label: row.label, count: 0, pending: 0, removable: 0, keptUris: new Set(), editable: 0, readOnlyCount: 0 };
       cur.count++;
       if (row.pending) cur.pending++;
+      if (row.stays) cur.keptUris.add(row.uri);
+      else cur.removable++;
+      if (row.read_only) cur.readOnlyCount++;
+      else cur.editable++;
       byLabel.set(row.label, cur);
     }
-    const entries = [...byLabel.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+    const entries = [...byLabel.values()]
+      .map((e) => ({ ...e, kept: e.keptUris.size, readOnly: e.editable === 0 && e.readOnlyCount > 0 }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
     const selected = new Set(ytTicks && ytTicks.gen === navGen ? [...ytTicks.set].filter((l) => byLabel.has(l)) : []); ytTicks = { gen: navGen, set: selected };
     const oneAtATime = () => { if (ytBusy) toast('The last change is still being saved'); return ytBusy; };
     // (a change's end reads the tags again whichever draw it began in: the page may have been drawn, or left and opened, since)
@@ -454,12 +469,9 @@
         list.innerHTML = entries.length ? '<p class="muted small">No matching tags.</p>' : emptyState('tag', 'No tags yet', 'Tap any song, album or artist to add your first public tag.');
       } else {
         list.innerHTML = shown.map((t) => `<div class="list-row yourtag-row" data-ytrow="${esc(t.label)}">
-          <label class="yourtag-sel"><input type="checkbox" data-ytpick="${esc(t.label)}" ${selected.has(t.label) ? 'checked' : ''} aria-label="Select #${esc(t.label)}"></label>
-          <button type="button" class="lnk yourtag-open grow" data-ytopen="${esc(t.label)}" title="Open #${esc(t.label)}"><span class="name">#${esc(t.label)}</span><span class="sub">${countOf(t.count, 'items')}${t.pending ? ` · ${t.pending} waiting for match` : ''}</span></button>
-          <div class="row-actions yourtag-acts">
-            <button type="button" class="btn sm ghost" data-ytrename="${esc(t.label)}">Rename</button>
-            <button type="button" class="btn sm ghost danger-text" data-ytdel="${esc(t.label)}">Remove</button>
-          </div>
+          ${t.readOnly ? '<span class="yourtag-sel" aria-hidden="true"></span>' : `<label class="yourtag-sel"><input type="checkbox" data-ytpick="${esc(t.label)}" ${selected.has(t.label) ? 'checked' : ''} aria-label="Select #${esc(t.label)}"></label>`}
+          <button type="button" class="lnk yourtag-open grow" data-ytopen="${esc(t.label)}" title="Open #${esc(t.label)}"><span class="name">#${esc(t.label)}</span><span class="sub">${countOf(t.count, 'items')}${t.pending ? ` · ${t.pending} waiting for match` : ''}${t.readOnly ? ' · Older format (remove on a node or pubky.app)' : ''}</span></button>
+          ${t.readOnly ? '' : `<div class="row-actions yourtag-acts"><button type="button" class="btn sm ghost" data-ytrename="${esc(t.label)}">Rename</button><button type="button" class="btn sm ghost danger-text" data-ytdel="${esc(t.label)}">Remove</button></div>`}
         </div>`).join('');
       }
       mergeBtn();
@@ -477,10 +489,12 @@
         if (oneAtATime()) return;
         const from = b.dataset.ytrename;
         const tr = ytPress(b);
+        const item = entries.find((x) => x.label === from);
+        const keptNote = item && item.kept > 0 ? ` (${countOf(item.kept, 'items')} on posts outside your collections stay unchanged.)` : '';
         try {
           const r = await choiceDialog({
             title: `Rename #${from}`,
-            text: 'All items with this tag get the new tag before the old tag is removed.',
+            text: `All items with this tag get the new tag before the old tag is removed.${keptNote}`,
             field: { label: 'New tag name', value: from },
             choices: [{ label: 'Rename', value: true, primary: true }],
           });
@@ -490,7 +504,7 @@
           const there = entries.find((x) => x.label === to);
           if (there && !await choiceDialog({
             title: `Merge #${from} into #${to}?`,
-            text: `You already use #${to} on ${countOf(there.count, 'items')}. The two become one tag, and this can’t be undone.`,
+            text: `You already use #${to} on ${countOf(there.count, 'items')}. The two become one tag, and this can’t be undone.${keptNote}`,
             choices: [{ label: 'Merge', value: true, primary: true }],
           })) { tr.restore(); return; }
           ytBusy = true;
@@ -513,17 +527,40 @@
         const idx = visLabels.indexOf(lbl);
         const nextDel = (idx >= 0 && (visLabels[idx + 1] || visLabels[idx - 1])) || '';
         const tr = ytPress(b);
+        const rmCount = item ? item.removable : 0;
+        const keptCount = item ? item.kept : 0;
         try {
+          if (item && rmCount === 0 && keptCount > 0 && !partial) {
+            await choiceDialog({
+              title: `#${lbl}`,
+              text: `Every item with #${lbl} (${countOf(keptCount, 'items')}) is a post outside your collections, so removing it everywhere won’t change anything. Open that post to remove the tag there.`,
+              choices: [],
+              closeLabel: 'OK',
+            });
+            tr.restore();
+            return;
+          }
           const ok = await choiceDialog({
             title: `Remove #${lbl}?`,
-            text: partial ? `Deletes the public tag #${lbl} from every item that has it.` : `Deletes the public tag #${lbl} from ${countOf(item ? item.count : 1, 'items')}.`,
+            text: keptCount > 0
+              ? (partial
+                ? `Deletes the public tag #${lbl} from your tagged items; ${countOf(keptCount, 'items')} on posts outside your collections stay.`
+                : `Deletes the public tag #${lbl} from ${countOf(rmCount, 'items')}; ${countOf(keptCount, 'items')} on posts outside your collections stay.`)
+              : (partial
+                ? `Deletes the public tag #${lbl} from your tagged items (posts outside your collections aren’t changed).`
+                : `Deletes the public tag #${lbl} from ${countOf(item ? rmCount : 1, 'items')} (posts outside your collections aren’t changed).`),
             choices: [{ label: 'Remove', value: true, primary: true, danger: true }],
           });
           if (!ok) { tr.restore(); return; }
           ytBusy = true;
           try {
-            await apiFn('DELETE', `/tags?label=${encodeURIComponent(lbl)}`);
-            toast(`Removed #${lbl}`);
+            const rep = await apiFn('DELETE', `/tags?label=${encodeURIComponent(lbl)}`);
+            const rm = rep && rep.removed != null ? rep.removed : null;
+            const kept = (rep && rep.kept) || 0;
+            if (kept > 0 && rm === 0) toast(`Left #${lbl} on ${countOf(kept, 'items')} (posts outside your collections aren’t changed)`, 'error');
+            else if (kept > 0) toast(`Removed #${lbl} (${countOf(rm || 0, 'items')}) · ${countOf(kept, 'items')} left (posts outside your collections)`);
+            else if (rm != null) toast(`Removed #${lbl} (${countOf(rm, 'items')})`);
+            else toast(`Removed #${lbl}`);
             if (tr.mine()) ytPendingFocus = { gen: tr.gen, focus: nextDel ? ['del', nextDel] : ['empty', ''] };
             invalidateTagCaches();
             if (here()) render();
@@ -534,9 +571,10 @@
       });
     };
 
-    const controls = `${entries.length > 6 ? filterBox('Filter your tags') : ''}${entries.length >= 2 ? '<button type="button" class="btn sm" id="ytmerge" disabled>Merge…</button>' : ''}`;
-    main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags', entries.length, controls) + hsNoteOf(data.homeserver) + '<div class="list" id="yourtags"></div>';
-    $('[data-back]', main).onclick = () => goBack('genres');
+    const editableCount = entries.filter((x) => !x.readOnly).length;
+    const controls = `${entries.length > 6 ? filterBox('Filter your tags') : ''}${editableCount >= 2 ? '<button type="button" class="btn sm" id="ytmerge" disabled>Merge…</button>' : ''}`;
+    main.innerHTML = backBtn(backTo[0], backTo[1]) + pageHead('Your tags', entries.length, controls) + hsNoteOf(data.homeserver) + '<div class="list" id="yourtags"></div>';
+    $('[data-back]', main).onclick = () => goBack(backTo[0]);
     const hc = $('[data-hsconnect]', main);
     if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(data.homeserver && data.homeserver.lost))) render(); };
     const ya = $('#ytagain', main);
@@ -559,10 +597,12 @@
         const sources = [...selected];
         if (sources.length < 2 || sources.length > most) return;
         const tr = ytPress(mb);
+        const keptTotal = sources.reduce((sum, s) => sum + ((entries.find((x) => x.label === s)?.kept) || 0), 0);
+        const keptNote = keptTotal > 0 ? ` Posts outside your collections stay unchanged (${countOf(keptTotal, 'items')}).` : '';
         try {
           const r = await choiceDialog({
             title: `Merge ${sources.length} tags`,
-            text: `Combining ${sources.map((s) => `#${s}`).join(', ')}. Every item gets the tag you keep before the others are removed. This can’t be undone.`,
+            text: `Combining ${sources.map((s) => `#${s}`).join(', ')}. Every item gets the tag you keep before the others are removed. This can’t be undone.${keptNote}`,
             field: { label: 'Keep or enter target tag name', value: sources[0] },
             choices: [{ label: 'Merge tags', value: true, primary: true }],
           });

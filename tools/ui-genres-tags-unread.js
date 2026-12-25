@@ -117,15 +117,27 @@ const genresPage = (page) => page.evaluate(() => {
           check(!state.errors.length, `${what}: no page errors ${state.errors.join('; ')}`);
         } catch (e) { failed++; console.log(`FAIL ${what}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
       }
-      // ---- a listener has tags of their own: a read that failed is said to them too ----
+      // ---- a listener has tags of their own: a read that failed is said, and an empty one reads cleanly ----
       {
-        const what = `${w} listener`;
-        const { page, context, state } = await fx.create(browser, w, { role: 'listener', fixtures: { '/library/genres': GENRES, '/tags': REFUSED } });
+        const what = `${w} listener failed`;
+        const { page, context, state } = await fx.create(browser, w, { role: 'listener', fixtures: { '/library/genres': GENRES, '/tags': BUSY } });
         try {
           await fx.go(page, '/genres');
           const g = await until(() => genresPage(page));
           check(!!g && !!g.failed, `${what}: the failed read is said (${g && JSON.stringify(g.failed)})`);
           check(!!g && !/No tags yet/.test(g.text), `${what}: not taken for having no tags`);
+          check(!!g && g.genres.join() === 'Jazz', `${what}: the genres show`);
+          check(!state.errors.length, `${what}: no page errors ${state.errors.join('; ')}`);
+        } catch (e) { failed++; console.log(`FAIL ${what}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+      }
+      {
+        const what = `${w} listener empty`;
+        const { page, context, state } = await fx.create(browser, w, { role: 'listener', fixtures: { '/library/genres': GENRES, '/tags': { body: { tags: [], homeserver: { connected: true, lost: false, pending: 0, stale: false } } } } });
+        try {
+          await fx.go(page, '/genres');
+          const g = await until(() => genresPage(page));
+          check(!!g && !g.failed, `${what}: no failed notice for a listener (${g && JSON.stringify(g.failed)})`);
+          check(!!g && /No tags yet/.test(g.text), `${what}: Your Pubky tags reads cleanly`);
           check(!!g && g.genres.join() === 'Jazz', `${what}: the genres show`);
           check(!state.errors.length, `${what}: no page errors ${state.errors.join('; ')}`);
         } catch (e) { failed++; console.log(`FAIL ${what}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }

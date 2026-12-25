@@ -1,33 +1,86 @@
   // ---- Home (STEWARD-UX-HOME.md): everything Pinakes knows about music, one section per call ----
-  const HOME_TITLES = { 'trending-songs': 'Trending songs', 'trending-albums': 'Trending albums', 'trending-artists': 'Trending artists', following: 'From people you follow', tags: 'Tags people use for music', concerts: 'Concerts near you', podcasts: 'Podcasts', yours: 'Yours on Pubky', new: 'New on Pubky' };
+  const HOME_TITLES = { 'trending-songs': 'Trending songs', 'trending-albums': 'Trending albums', 'trending-artists': 'Trending artists', following: 'From people you follow', 'new-collections': 'New collections', tags: 'Tags to explore', 'similar-people': 'People with similar taste', concerts: 'Concerts near you', podcasts: 'Podcasts', yours: 'Yours on Pubky', new: 'New on Pubky' };
   const WINDOWS = [['24h', 'Today'], ['7d', 'This week'], ['30d', 'This month']];
+  const keyAct = (el, fn) => { el.onkeydown = (e) => { if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return; if (e.key === 'Enter' || e.key === ' ') { if (e.target !== el && e.target.closest('button, a, input, [role="button"]')) return; e.preventDefault(); e.stopPropagation(); fn(e); } }; };
   const homeKind = (it) => (it.kind === 'track' ? 'song' : it.kind);
   // A Discover item as a shared song row or tile.
-  const asRow = (it) => ({ title: itemName(it), artist: it.artist, album: it.versions ? `${it.versions + 1} versions` : null, id: idOf(it.page || it.uri), page: it.page || it.uri, uri: it.in_library ? null : it.playable, track_id: it.in_library ? it.in_library.id : null, image: it.image });
-  const asTile = (it) => ({ id: idOf(it.page || it.uri), title: itemName(it), image: it.image, year: it.artist || '' });
+  const asRow = (it) => ({ title: itemName(it), artist: it.artist, album: it.versions ? `${it.versions + 1} versions` : null, id: idOf(it.page || it.uri), page: it.page || it.uri, uri: it.in_library ? null : it.playable, track_id: it.in_library ? it.in_library.id : null, image: it.image, reason: it.reason || null, actor: it.actor || null });
+  const asTile = (it) => ({ id: idOf(it.page || it.uri), title: itemName(it), image: it.image, year: [it.artist, it.reason].filter(Boolean).join(' · ') });
+  const reasonLine = (it) => {
+    if (!it.reason) return '';
+    const actor = it.actor && it.actor.id && it.actor.name;
+    if (actor && it.reason.endsWith(actor)) {
+      const head = it.reason.slice(0, it.reason.length - actor.length);
+      return `<div class="sub hreason"><span>${esc(head)}</span><button type="button" class="lnk hactor" data-hperson="${esc(it.actor.id)}">${esc(actor)}</button></div>`;
+    }
+    return `<div class="sub hreason">${esc(it.reason)}</div>`;
+  };
   // A Home row that didn't answer has Try again: it asks for that row again in place, under a
   // placeholder of the row's own height (nothing below moves). A keyboard that pressed it stays
-  // with the row (holdFocus): on its new Try again if it fails again, else on the row itself.
-  const retryOn = (el, again) => { const b = $('[data-hretry]', el); if (b) b.onclick = () => again(document.activeElement === b); };
+  // with the row: on its new Try again if it fails again, else on the row itself.
+  const trackHomeAct = () => {
+    let acted = false; const ctl = new AbortController();
+    const mark = (e) => { if (e.repeat) return; acted = true; ctl.abort(); };
+    for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
+    return { acted: () => acted, stop: () => ctl.abort() };
+  };
+  const retryOn = (el, again) => {
+    const b = $('[data-hretry]', el);
+    if (b) b.onclick = () => {
+      const had = document.activeElement === b;
+      const act = had ? trackHomeAct() : null;
+      return again(had ? { act } : null);
+    };
+  };
   const holdRow = (el) => { el.innerHTML = `<div class="skeleton" style="height:${Math.round(el.offsetHeight)}px"></div>`; };
+  const focusRetry = (el, kept) => {
+    const act = kept && kept.act;
+    const typed = act ? act.acted() : false;
+    if (act) act.stop();
+    if (!kept || !el || !el.isConnected || typed || !lostFocus()) return;
+    const b = $('[data-hretry]', el); if (b) { b.focus({ preventScroll: true }); return; }
+    const row = el.closest('.section') || el;
+    const mark = !row.hasAttribute('tabindex');
+    const unmark = () => { row.removeAttribute('tabindex'); delete row.dataset.navfocus; };
+    if (mark) { row.setAttribute('tabindex', '-1'); row.dataset.navfocus = ''; row.addEventListener('blur', unmark, { once: true }); }
+    row.focus({ preventScroll: true });
+    if (mark && document.activeElement !== row) { row.removeEventListener('blur', unmark); unmark(); }
+  };
   const homeBody = (sec, name, full) => {
     // (the reason is the Pinakes client's own words, a request URL or an HTTP body, the same on
     // every row when Pubky is down: it is the line's tooltip, so each row is one line with Try again;
     // a rate limit says to wait, so Try again isn't pressed over and over)
-    if (sec.error) return `<p class="muted small hfail"><span title="${esc(sec.error)}">${/rate.?limit|too many requests|answered 429/i.test(sec.error) ? 'Pubky is busy. Wait a minute.' : 'Pubky did not answer.'}</span> <button class="btn sm again" type="button" data-hretry>Try again</button></p>`;
+    if (sec.error) return `<p class="muted small hfail"><span title="${esc(sec.error)}">${isBusyError(sec.error) ? 'Pubky is busy. Wait a minute.' : 'Pubky did not answer.'}</span> <button class="btn sm again" type="button" data-hretry>Try again</button></p>`;
     // (the node's note already says "Sign in with Pubky Ring to see …": the button is "Sign in", as My
     // music's card; a full 44 px target on a phone, .lineact, as the Try again on the rows around it)
     if (sec.needs === 'pubky') return `<div class="card small">${esc(sec.note)} <button class="btn sm primary lineact" type="button" data-home-signin>Sign in</button></div>`;
     if (sec.needs === 'location') return `<div class="card small">${esc(sec.note)} <span class="row" style="gap:6px;display:inline-flex"><input class="input" data-city placeholder="Your city" style="width:180px"><button class="btn sm primary" data-city-save>Save</button></span></div>`;
     if (sec.needs === 'contact') return `<p class="muted small">${esc(sec.note)}</p>`;
-    if (name === 'tags') return sec.tags.length ? `<div class="chips">${sec.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-open="${esc(l)}"`, title: `${l}: ${c} ${c === 1 ? 'person' : 'people'}` })).join('')}</div>` : `<p class="muted small">${esc(sec.note || '')}</p>`;
-    if (!sec.items.length) return `<p class="muted small">${esc(sec.note || 'Nothing yet.')}</p>`;
+    const partialLine = (s) => (s.partial ? '<p class="muted small hfail">Some of this could not be loaded. <button class="btn sm again" type="button" data-hretry>Try again</button></p>' : '');
+    if (name === 'tags') return (sec.tags.length ? `<div class="chips">${sec.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-open="${esc(l)}"`, title: `${l}: ${c} ${c === 1 ? 'person' : 'people'}` })).join('')}</div>` : `<p class="muted small">${esc(sec.note || '')}</p>`) + partialLine(sec);
+    const cols = sec.collections || [];
+    const people = sec.people || [];
+    if (!sec.items.length && !cols.length && !people.length) return `<p class="muted small">${esc(sec.note || 'Nothing yet.')}</p>${partialLine(sec)}`;
     const songs = sec.items.filter((it) => it.kind === 'track');
     const tiles = sec.items.filter((it) => TILE_KINDS.includes(it.kind));
     const events = sec.items.filter((it) => it.kind === 'concert' || it.kind === 'other');
-    return (songs.length ? songRows(songs.slice(0, full ? 60 : 6).map(asRow), { numbers: 'index' }) : '')
+    const colHtml = cols.length ? `<div class="grid hcols">${cols.slice(0, full ? 60 : 8).map((c, k) => {
+      const sub = c.reason || `${countOf(c.items, 'songs')} · ${shortKey(c.user)}`;
+      return `<div class="tile" data-hcol="${k}" tabindex="0" role="button" aria-label="${esc([c.name, sub].filter(Boolean).join(', '))}">${mosaic(c.covers || [], c.name)}<div class="t">${esc(c.name)}</div><div class="a">${esc(sub)}</div></div>`;
+    }).join('')}</div>` : '';
+    const peopleHtml = people.length ? `<div class="list hpeople">${people.slice(0, full ? 60 : 8).map((p) => {
+      const chips = (p.tags || []).slice(0, 3).map((l) => tagChip(l, { attrs: `data-tag-open="${esc(l)}"`, title: `#${l}` })).join('');
+      const followLabel = `${p.following ? 'Following' : 'Follow'} ${p.name}`;
+      const rowLabel = [p.name, p.reason].filter(Boolean).join(', ');
+      const followBtn = !p.you && p.follow_known !== false && can('owner_music') ? `<button class="btn sm ${p.following ? '' : 'primary'}" type="button" data-hfollow="${esc(p.id)}" data-hpname="${esc(p.name)}" aria-pressed="${!!p.following}" aria-label="${esc(followLabel)}">${p.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>` : '';
+      return `<div class="list-row clickable hperson-row" data-hperson="${esc(p.id)}" tabindex="0" role="button" aria-label="${esc(rowLabel)}"><div class="avatar hperson-av" style="background:hsl(${hue(p.id)} 35% 28%)">${p.avatar ? `<img src="${esc(imgSrc(p.avatar))}" alt="" loading="lazy" data-err="hide">` : ''}${esc(initials(p.name))}</div><div class="grow"><div class="name">${esc(p.name)}${p.you ? ' <span class="muted small">(you)</span>' : ''}</div><div class="sub">${esc(p.reason || '')}</div>${chips ? `<div class="chips hperson-tags">${chips}</div>` : ''}</div>${followBtn}</div>`;
+    }).join('')}</div>` : '';
+    return (songs.length ? songRows(songs.slice(0, full ? 60 : 6).map(asRow), { numbers: 'index', under: reasonLine }) : '')
       + (tiles.length ? `<div data-hgrid>${itemTileGrid(tiles.slice(0, full ? 60 : 12).map(asTile), 'album')}</div>` : '')
-      + (events.length ? `<div class="list">${events.slice(0, full ? 60 : 6).map((it, k) => `<div class="list-row clickable" data-hopen="${k}" tabindex="0" role="${sharedOf(it) ? 'button' : 'link'}"><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.description, it.site].filter(Boolean).join(' · '))}</div></div>${sharedOf(it) ? icon('chevron', 'ic right') : (webUrl(it.page || it.uri) ? icon('external') : '')}</div>`).join('')}</div>` : '');
+      + colHtml
+      + peopleHtml
+      + (events.length ? `<div class="list">${events.slice(0, full ? 60 : 6).map((it, k) => `<div class="list-row clickable" data-hopen="${k}" tabindex="0" role="${sharedOf(it) ? 'button' : 'link'}"><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.reason, it.description, it.site].filter(Boolean).join(' · '))}</div></div>${sharedOf(it) ? icon('chevron', 'ic right') : (webUrl(it.page || it.uri) ? icon('external') : '')}</div>`).join('')}</div>` : '')
+      + partialLine(sec);
   };
   // Tiles of discovered items (an item page's "Tagged alike on Pubky"), bound to the list they were
   // drawn from: a tile opens the item's page (a song's for a track), a podcast or a playlist its site
@@ -61,12 +114,34 @@
   };
   const bindHome = (el, sec) => {
     const songs = sec.items.filter((it) => it.kind === 'track'); const tiles = sec.items.filter((it) => TILE_KINDS.includes(it.kind)); const events = sec.items.filter((it) => it.kind === 'concert' || it.kind === 'other');
+    const cols = sec.collections || [];
     if (songs.length) bindSongRows(el, songs.map(asRow), {});
     // Only this section's own tiles (an item page has other tile grids with their own handlers)
     $$('[data-hgrid] [data-tile]', el).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = tiles[Number(b.dataset.tile)]; if (it) openDiscovered(it); });
     $$('[data-hgrid] [data-tileplay]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = tiles[Number(b.dataset.tileplay)]; if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
+    $$('[data-hcol]', el).forEach((b) => {
+      const open = () => { const c = cols[Number(b.dataset.hcol)]; if (c) setView('shared', { user: c.user, id: c.id }); };
+      b.onclick = open; keyAct(b, open);
+    });
+    $$('[data-hperson]', el).forEach((b) => {
+      const open = (e) => { if (e && e.target.closest('[data-tag-open],[data-hfollow]')) return; if (e) e.stopPropagation(); setView('person', b.dataset.hperson); };
+      b.onclick = open; if (b.classList.contains('hperson-row')) keyAct(b, () => setView('person', b.dataset.hperson));
+    });
+    $$('[data-hfollow]', el).forEach((b) => b.onclick = async (e) => {
+      e.stopPropagation();
+      const pid = b.dataset.hfollow; const who = b.dataset.hpname || shortKey(pid); const on = b.getAttribute('aria-pressed') !== 'true';
+      try {
+        await api(on ? 'PUT' : 'DELETE', `/profiles/${pid}/follow`);
+        profileCache.delete(pid); homeCache.clear();
+        b.setAttribute('aria-pressed', String(on));
+        b.setAttribute('aria-label', `${on ? 'Following' : 'Follow'} ${who}`);
+        b.classList.toggle('primary', !on);
+        b.innerHTML = on ? `${icon('check')} Following` : `${icon('plus')} Follow`;
+        toast(on ? `Following ${who}` : `Not following ${who} any more`);
+      } catch (er) { toast(er.message, 'error'); }
+    });
     $$('[data-hopen]', el).forEach((r) => r.onclick = () => { const it = events[Number(r.dataset.hopen)]; const shared = sharedOf(it); if (shared) setView('shared', shared); else openWebOrTell(it.page || it.uri); });
-    $$('[data-tag-open]', el).forEach((b) => b.onclick = () => setView('tag', b.dataset.tagOpen));
+    $$('[data-tag-open]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); setView('tag', b.dataset.tagOpen); });
     $$('[data-home-signin]', el).forEach((b) => b.onclick = () => settingsAt('accounts', 'resign'));
     const cs = $('[data-city-save]', el);
     if (cs) {
@@ -90,6 +165,46 @@
       cs.onclick = async () => { const city = ci ? ci.value.trim() : ''; if (!city) return; try { const l = await api('PUT', '/home/location', { city }); cityDraft = null; homeCache.clear(); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
     }
   };
+  const renderExplore = async (box, api) => {
+    if (!box) return;
+    const gen = navGen;
+    const rows = [
+      ['tags', 'Tags to explore'],
+      ['new-collections', 'New collections'],
+      ['following', 'From people you follow'],
+      ['similar-people', 'People with similar taste'],
+    ];
+    const normalizeSec = (key, raw) => {
+      const s = raw || { section: key };
+      s.section = s.section || key;
+      s.items = s.items || [];
+      s.tags = s.tags || [];
+      s.collections = s.collections || [];
+      s.people = s.people || [];
+      return s;
+    };
+    box.innerHTML = rows.map(([key, title]) => `<section class="section" id="ex-${key}"><div class="section-head"><h3>${esc(title)}</h3></div><div class="hbody"><div class="skeleton" style="height:96px"></div></div></section>`).join('');
+    const results = new Map();
+    const loadOne = async (key, kept = false) => {
+      const el = $(`#ex-${key} .hbody`, box);
+      if (!el) return;
+      const sc = await api('GET', `/discover/explore/${key}`)
+        .then((d) => normalizeSec(key, d))
+        .catch((e) => normalizeSec(key, { error: e.message }));
+      if (gen !== navGen || state.view !== 'search' || (state.viewArg && state.viewArg.q) || !box.isConnected || !el.isConnected) return;
+      results.set(key, sc);
+      if (results.size === rows.length && rows.every(([k]) => results.get(k)?.needs === 'contact')) {
+        const note = results.get('tags')?.note || 'Set the upstream contact in Settings to explore tags, collections and people on Pubky.';
+        box.innerHTML = `<section class="section"><div class="section-head"><h3>Discover on Pubky</h3></div><p class="muted small">${esc(note)}</p></section>`;
+        return;
+      }
+      el.innerHTML = homeBody(sc, key, false);
+      bindHome(el, sc);
+      retryOn(el, (had) => { holdRow(el); loadOne(key, had); });
+      focusRetry(el, kept);
+    };
+    await Promise.all(rows.map(([key]) => loadOne(key, false)));
+  };
   const homeCache = new Map(); // section|window → { at, sec }
   let homeCacheGen = 0;
   { const clear = homeCache.clear.bind(homeCache); homeCache.clear = () => { homeCacheGen++; clear(); }; }
@@ -100,7 +215,7 @@
     const sec = await api('GET', `/home/${name}?${new URLSearchParams({ ...(window ? { window } : {}), ...(limit ? { limit } : {}) })}`).catch((e) => ({ section: name, items: [], tags: [], error: e.message }));
     sec.items = sec.items || []; sec.tags = sec.tags || [];
     // "Needs a contact / a sign-in" answers are not kept: they change as soon as the owner acts
-    if (gen === homeCacheGen && !sec.error && !sec.needs) homeCache.set(key, { at: Date.now(), sec });
+    if (gen === homeCacheGen && !sec.error && !sec.needs && !sec.partial) homeCache.set(key, { at: Date.now(), sec });
     return sec;
   };
   const mins = (ms) => { if (ms && ms < 60000) return `${Math.round(ms / 1000)} s`; const m = Math.round((ms || 0) / 60000); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
@@ -559,6 +674,7 @@
   const pubkyHeard = () => { if (state.pubkyUser === undefined) return; const w = pubkyWaiting; pubkyWaiting = []; w.forEach((x) => x.res()); };
   const forgetPubkyUser = () => { state.pubkyUser = undefined; pubkyAsking = null; pubkyForgot++; };
   const pubkyUser = async () => {
+    if (phoneMode()) return (state.pubkyUser = (state.me && state.me.pubky) || null);
     if (isListener() || !offers('pubky')) return null;
     if (state.pubkyUser === undefined) {
       if (!pubkyAsking) {

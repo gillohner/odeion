@@ -47,27 +47,34 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           await fx.go(page, pl.at);
           await page.waitForSelector(pl.input, { state: 'attached', timeout: 8000 });
           const lab = page.locator(`label.file-btn:has(${pl.input})`);
+          const labCount = await lab.count();
           // 1. Choosing a file: the button says Importing… until the node answers, and takes no other file.
           hold();
-          await page.focus(pl.input);
+          if (labCount) await page.focus(pl.input);
           await page.locator(pl.input).setInputFiles(FILE);
           await sleep(300);
-          const busyLook = (q) => page.evaluate((x) => { const i = document.querySelector(x); const l = i && i.closest('label'); const o = document.querySelector(x === '#plimport' ? '#plimportout' : '#libplout'); return l ? { text: l.textContent.trim(), busy: l.getAttribute('aria-busy'), off: i.getAttribute('aria-disabled'), spin: l.classList.contains('is-spinning'), focus: document.activeElement === i, said: o ? o.textContent : '' } : null; }, q);
+          const busyLook = (q) => page.evaluate((x) => { const i = document.querySelector(x); const b = i && (i.closest('label') || (x === '#plimport' ? document.querySelector('#plnew') : null)); const o = document.querySelector(x === '#plimport' ? '#plimportout' : '#libplout'); return { hasBtn: !!b, text: b ? b.textContent.trim() : '', busy: b ? b.getAttribute('aria-busy') : null, off: i ? i.getAttribute('aria-disabled') : null, spin: b ? b.classList.contains('is-spinning') : false, focus: document.activeElement === i, said: o ? o.textContent : '' }; }, q);
           const mid = await busyLook(pl.input);
-          check(!!mid && /^Importing…$/.test(mid.text) && mid.busy === 'true' && mid.off === 'true' && mid.spin, `${tag}: while it imports the button says "${mid && mid.text}" (busy ${mid && mid.busy}, aria-disabled ${mid && mid.off}, spinner ${mid && mid.spin})`);
-          check(!!mid && mid.focus && mid.said === 'Importing trip.m3u…', `${tag}: the keyboard stays on the button (${mid && mid.focus}) and a screen reader hears "${mid && mid.said}"`);
-          const picker = await Promise.all([page.waitForEvent('filechooser', { timeout: 700 }).then(() => true, () => false), lab.click({ force: true }), page.keyboard.press('Enter')]).then(([x]) => x);
-          check(!picker, `${tag}: a click on the busy button opens no file picker`);
+          check(mid && mid.hasBtn && /^Importing…$/.test(mid.text) && mid.busy === 'true' && mid.off === 'true' && mid.spin, `${tag}: while it imports the button says "${mid && mid.text}" (busy ${mid && mid.busy}, aria-disabled ${mid && mid.off}, spinner ${mid && mid.spin})`);
+          check(mid && mid.said === 'Importing trip.m3u…' && (!labCount || mid.focus), `${tag}: screen reader hears "${mid && mid.said}"${labCount ? ` and keyboard stays (${mid && mid.focus})` : ''}`);
+          if (labCount) {
+            const picker = await Promise.all([page.waitForEvent('filechooser', { timeout: 700 }).then(() => true, () => false), lab.click({ force: true }), page.keyboard.press('Enter')]).then(([x]) => x);
+            check(!picker, `${tag}: a click on the busy button opens no file picker`);
+          } else {
+            await page.evaluate(() => document.querySelector('#plimport')?.click());
+            await sleep(100);
+            check(/Still importing trip\.m3u…/.test(await page.evaluate(() => document.querySelector('#toast')?.textContent || '')), `${tag}: a second Import press toasts "Still importing trip.m3u…"`);
+          }
           // A second file given to the busy button is dropped, and the button is emptied again.
           await page.locator(pl.input).setInputFiles(FILE); await sleep(150);
           const second = await page.evaluate((q) => document.querySelector(q).value, pl.input);
           check(sent === 1 && second === '', `${tag}: a second file on the busy button is not sent (${sent} requests, input "${second}")`);
           await page.screenshot({ path: path.join(SHOTS, `importing-${pl.at.replace(/\//g, '_')}-${width}.png`) });
-          // The page drawn again meanwhile (to Library and Back) still shows the import under way.
+          // The page drawn again meanwhile (to Home and Back) still shows the import under way.
           await page.click('.sidebar .nav-item[data-view="home"], [data-bnav="home"]'); await until(() => page.evaluate(() => location.pathname === '/'), 2000);
           await page.goBack(); await page.waitForSelector(pl.input, { state: 'attached' }); await sleep(200);
           const again = await busyLook(pl.input);
-          check(!!again && /^Importing…$/.test(again.text) && again.busy === 'true' && again.off === 'true', `${tag}: the page drawn again meanwhile still says "${again && again.text}" (busy ${again && again.busy})`);
+          check(again && again.hasBtn && /^Importing…$/.test(again.text) && again.busy === 'true' && again.off === 'true', `${tag}: the page drawn again meanwhile still says "${again && again.text}" (busy ${again && again.busy})`);
           await page.locator(pl.input).setInputFiles(FILE); await sleep(150);
           const third = await page.evaluate((q) => document.querySelector(q).value, pl.input);
           check(sent === 1 && third === '', `${tag}: a file on the button drawn again is not sent either (${sent} requests, input "${third}")`);
@@ -90,15 +97,15 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           await page.locator(pl.input).setInputFiles(SAME);
           const said = await until(() => page.evaluate(({ at, why }) => (at === '/library/import' ? document.querySelector('#libplout')?.textContent : document.querySelector('#toast')?.textContent || '').includes(why), { at: pl.at, why: WHY }));
           await sleep(100);
-          const after = await page.evaluate((q) => { const i = document.querySelector(q); const l = i.closest('label'); return { text: l.textContent.trim(), busy: l.getAttribute('aria-busy'), off: i.getAttribute('aria-disabled'), value: i.value, path: location.pathname, focus: document.activeElement === i }; }, pl.input);
+          const after = await page.evaluate((q) => { const i = document.querySelector(q); const l = i.closest('label'); const btn = q === '#plimport' ? document.getElementById('plnew') : null; return { hasLabel: !!l, text: l ? l.textContent.trim() : '', busy: l ? l.getAttribute('aria-busy') : null, btnText: btn ? btn.textContent.trim() : '', btnBusy: btn ? btn.getAttribute('aria-busy') : null, off: i.getAttribute('aria-disabled'), value: i.value, path: location.pathname, focus: document.activeElement === i }; }, pl.input);
           check(said && after.path === pl.at, `${tag}: a failed import says why and stays on the page (${after.path})`);
-          check(after.text === pl.word && after.busy == null && after.off == null && after.value === '' && after.focus, `${tag}: after a failure the button reads "${after.text}" again, takes a file (off ${after.off}, value "${after.value}") and keeps the keyboard (${after.focus})`);
+          check((!after.hasLabel || (after.text === pl.word && after.busy == null && after.focus)) && (pl.input !== '#plimport' || (after.btnText === 'New' && after.btnBusy == null)) && after.off == null && after.value === '', `${tag}: after a failure import resets cleanly (off ${after.off}, value "${after.value}", btn "${after.btnText}")`);
           await page.screenshot({ path: path.join(SHOTS, `failed-${pl.at.replace(/\//g, '_')}-${width}.png`) });
           const was = sent; await page.locator(pl.input).setInputFiles(SAME);
           check(await until(() => sent === was + 1, 3000), `${tag}: the same file can be chosen again right after a failure`);
           // (sent again it has the id it had, so the node makes no second collection if the first got there; once answered, a new one)
           check(ids.length === was + 1 && ids.every((x) => /^[0-9a-f]{32}$/.test(x || '')) && ids[was] === ids[was - 1], `${tag}: a file sent again after a failure keeps its import's id (${ids.join(' ')})`);
-          await until(() => page.evaluate((q) => { const l = document.querySelector(q)?.closest('label'); return !!l && l.getAttribute('aria-busy') == null; }, pl.input));
+          await until(() => page.evaluate((q) => { const i = document.querySelector(q); const l = i?.closest('label'); return !!i && (l ? l.getAttribute('aria-busy') == null : i.getAttribute('aria-disabled') == null); }, pl.input));
           // (the same file, now answered, then chosen once more in the same visit: wanted twice)
           net.status = 200; net.body = ANSWER; net.wait = 100;
           await page.locator(pl.input).setInputFiles(SAME);
@@ -107,12 +114,18 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           await page.locator(pl.input).setInputFiles(SAME);
           check(isIn && await until(() => sent === was + 3) && ids[was + 1] === ids[was] && ids[was + 2] !== ids[was], `${tag}: a file that is in, chosen again, is a new import (${ids.slice(was).join(' ')})`);
           await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
-          await until(() => page.evaluate((q) => { const l = document.querySelector(q)?.closest('label'); return !!l && l.getAttribute('aria-busy') == null; }, pl.input));
+          await until(() => page.evaluate((q) => { const i = document.querySelector(q); const l = i?.closest('label'); return !!i && (l ? l.getAttribute('aria-busy') == null : i.getAttribute('aria-disabled') == null); }, pl.input));
           // 3b. A network drop says "Can’t reach the node." instead of a raw browser error and stays ready.
-          net.abort = true; net.wait = 100;
+          net.abort = true; hold();
           await page.locator(pl.input).setInputFiles(FILE);
+          const toastNow = () => page.evaluate(() => { const t = document.querySelector('#toast'); return t && t.classList.contains('show') ? `${t.textContent}${t.classList.contains('wait') ? ' (waits)' : ''}` : ''; });
+          await page.evaluate((q) => document.querySelector(q).click(), pl.input);
+          const still = await until(async () => /^Still importing trip\.m3u… \(waits\)$/.test(await toastNow()), 3000);
+          check(still, `${tag}: a press while it imports says so for as long as it does (${await toastNow()})`);
+          answer();
           const netMsg = await until(() => page.evaluate((at) => /Can’t reach the node\. Collections shows whether it is in\./.test((at === '/library/import' ? document.querySelector('#libplout')?.textContent : document.querySelector('#toast')?.textContent) || ''), pl.at), 4000);
           check(netMsg, `${tag}: network drop shows "Can’t reach the node."`);
+          check(await until(async () => !/Still importing/.test(await toastNow()), 2000), `${tag}: "Still importing" goes with the import's end (${await toastNow()})`);
           net.abort = false;
           // 3c. A file moved or deleted since it was chosen can't be read: said as such, and nothing is sent.
           if (pl.at === '/library/import') {
@@ -145,29 +158,21 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           // 5. Typing in the page meanwhile (Playlists' name box): stay; the toast offers Open playlist.
           if (pl.at === '/playlists') {
             await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
-            hold(); await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
-            await page.locator('#plname').fill('Road');
-            await page.evaluate(() => { window.__oldPlName = document.querySelector('#plname'); });
-            answer(); await offered();
-            await until(() => page.evaluate(() => { const n = document.querySelector('#plname'); return !!n && n !== window.__oldPlName; }));
-            const typing = await page.evaluate(() => ({ path: location.pathname, name: document.querySelector('#plname')?.value, open: [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent) }));
-            check(typing.path === '/playlists' && typing.name === 'Road' && typing.open.includes('Open collection'), `${tag}: someone typing a name meanwhile stays (${typing.path}, "${typing.name}"), with ${JSON.stringify(typing.open)}`);
-            // 6. A name typed and left (the box lost the keyboard): stay, the name is kept.
+            // 5. Someone opening a dialog on Collections meanwhile: stay, and the toast offers Open collection.
             await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
             hold(); await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
-            await page.locator('#plname').fill('Road'); await page.evaluate(() => { document.activeElement && document.activeElement.blur(); window.__oldPlName = document.querySelector('#plname'); });
-            answer(); await offered();
-            await until(() => page.evaluate(() => { const n = document.querySelector('#plname'); return !!n && n !== window.__oldPlName; }));
-            const leftName = await page.evaluate(() => ({ path: location.pathname, name: document.querySelector('#plname')?.value, focus: document.activeElement === document.body, open: [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent) }));
-            check(leftName.path === '/playlists' && leftName.name === 'Road' && leftName.focus && leftName.open.includes('Open collection'), `${tag}: a name typed and left meanwhile keeps them there (${leftName.path}, "${leftName.name}"), with ${JSON.stringify(leftName.open)}`);
-            // 7. Create pressed meanwhile (the page is drawn again, the box empty): stay; the toast offers Open playlist.
-            await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
-            hold(); await page.locator(pl.input).setInputFiles(FILE); await sleep(200);
-            await page.locator('#plname').fill('Road'); await page.click('#plcreate');
-            await until(() => page.evaluate(() => document.querySelector('#plname')?.value === ''));
+            await page.locator('#plnew').click();
+            await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
             answer(); await offered(); await sleep(100);
-            const created = await page.evaluate(() => ({ path: location.pathname, name: document.querySelector('#plname')?.value, open: [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent) }));
-            check(created.path === '/playlists' && created.name === '' && created.open.includes('Open collection'), `${tag}: Create pressed meanwhile keeps them there (${created.path}, box "${created.name}"), with ${JSON.stringify(created.open)}`);
+            const typing = await page.evaluate(() => ({ path: location.pathname, open: [...document.querySelectorAll('#toast .toast-act')].map((b) => b.textContent) }));
+            check(typing.path === '/playlists' && typing.open.includes('Open collection'), `${tag}: import while creating another stays (${typing.path}), with ${JSON.stringify(typing.open)}`);
+            await page.keyboard.press('Escape');
+            // 6. Opening another view meanwhile keeps them there; with nothing else open it opens the collection
+            await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });
+            hold(); await page.locator(pl.input).setInputFiles(FILE); await sleep(100);
+            await page.evaluate(() => document.activeElement && document.activeElement.blur());
+            answer();
+            check(await until(() => page.evaluate(() => location.pathname === '/playlist/c1')), `${tag}: with nothing else started, the new collection opens`);
           } else {
             // 6. A Move from Roon check started meanwhile: stay, with its results; the toast offers Open playlist.
             await fx.go(page, pl.at); await page.waitForSelector(pl.input, { state: 'attached' });

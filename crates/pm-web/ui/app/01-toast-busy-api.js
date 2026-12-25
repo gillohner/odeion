@@ -344,6 +344,7 @@
   // passes through; raw service answers ("…answered 403 Forbidden: …") are translated, and the raw
   // text stays on the error as `raw` (UX review: wording leaks internals).
   const SVC_WORDS = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', deezer: 'Deezer', jamendo: 'Jamendo', subsonic: 'Subsonic', jellyfin: 'Jellyfin', archive: 'The Internet Archive', audius: 'Audius', radio: 'The radio directory', pubky: 'Your homeserver', homeserver: 'Your homeserver', pinakes: 'Pinakes', listenbrainz: 'ListenBrainz' };
+  const isBusyError = (raw) => /answered 429|\b429\b|rate.?limit|too many|\bis busy\b/i.test(String(raw || ''));
   const humanError = (raw, path = '') => {
     const text = String(raw || '');
     // ("your homeserver: …" is the person's own; "their homeserver: …" is the one of whoever shared it)
@@ -356,7 +357,7 @@
     if (/answered 401|unauthori[sz]ed|invalid[_ ]token|token (has )?expired/i.test(text)) return `${who} wants you to sign in again${where}.`;
     if (/answered 403|forbidden/i.test(text)) return `${who} refused this request (your plan or region may not include it)${where}.`;
     if (/answered 404|not found/i.test(text) && /answered/.test(text)) return `${who} doesn't have this any more.`;
-    if (/answered 429|rate.?limit|too many requests/i.test(text)) return `${who} is busy; try again in a minute.`;
+    if (/answered 429|rate.?limit|too many requests|Pubky is busy \(429\)/i.test(text)) return `${svcKey || !/\bpubky\b/i.test(text) ? who : 'Pubky'} is busy; try again in a minute.`;
     if (/answered 5\d\d|bad gateway|service unavailable/i.test(text)) return `${who} isn't answering right now; try again later.`;
     if (/timed? ?out|deadline/i.test(text)) return `${who} took too long to answer; try again.`;
     if (/error sending request|connection refused|dns error|could not resolve/i.test(text)) return `Couldn't reach ${who.replace(/^(The|Your|Their) /, (w) => w.toLowerCase())}; check the node's internet connection.`;
@@ -379,7 +380,7 @@
     const tagWrite = /^\/tags(\/|$)/.test(path.split('?')[0]); if (tagWrite) forgetHeroPub();
     // A playlist written (made, changed, deleted) or music imported: the kept searches holding the
     // library's answers are out of date once it is answered (libWrote, forgetLibrarySearches)
-    const libWrite = (/^\/playlists(\/|$)/.test(path) && !/\/play(\?|$)/.test(path)) || /\/imports?(\?|$)/.test(path) || /^\/shared\/[^/]+\/playlists\/[^/]+\/copy$/.test(path);
+    const libWrite = (/^\/playlists(\/|$)/.test(path) && !/\/play(\?|$)/.test(path)) || /\/imports?(\?|$)/.test(path) || /^\/shared\/[^/]+\/(playlists\/[^/]+\/copy|collections\/[^/]+\/duplicate)$/.test(path);
     // The body as it is now (a queued change sends what was asked, even if the object changes meanwhile)
     let sent; let snap; try { sent = body === undefined ? '' : JSON.stringify(body); snap = sent ? JSON.parse(sent) : body; } catch { return apiSend(method, path, body, opts); }
     // One line per resource (its path without the query: PUT /favourites and DELETE /favourites?… too)
@@ -433,7 +434,7 @@
     if (r.status === 401 && json && json.error === NODE_REFUSED) { sessionEnded(sent); throw new Error('Log in to use the node.'); }
     // A listener's collections are on their own homeserver: connect it (or approve it again), then the change goes
     // again (sent as it is: this one is still the change on its way, so api() would hand back this very answer)
-    if (r.status === 409 && json && json.needs_connect && /^\/(playlists|collections|tags)\b/.test(path) && await homeserverDialog(!!json.lost)) return apiSend(method, path, body, opts);
+    if (r.status === 409 && json && json.needs_connect && /^\/(playlists|collections|tags|bookmarks)\b/.test(path) && await homeserverDialog(!!json.lost)) return apiSend(method, path, body, opts);
     if (!r.ok) { const hasErr = !!(json && json.error); const raw = hasErr ? json.error : htmlErr ? `The node answered ${r.status}` : `HTTP ${r.status}`; const msg = hasErr ? humanError(raw, path) : raw; if (json && json.detail) console.warn(`${method} ${path}: ${json.detail}`); else if (raw !== msg) console.warn(`${method} ${path}: ${raw}`); const err = new Error(msg); err.raw = raw; err.status = r.status; err.body = json; throw err; }
     return json;
   };
