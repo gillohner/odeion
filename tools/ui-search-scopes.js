@@ -599,6 +599,31 @@ const noOwnerReads = run => {
         await page.locator('#search').press('Enter');
         await page.locator('#scopechips [data-scope-in="qobuz"]').waitFor();
         assert.equal(await page.locator('[data-scope-in="tidal"]').count(), 0, 'stale Search /sources cannot reintroduce disabled TIDAL');
+        // A switch that fails while Search's own read is on its way draws nothing again: Search asks for the list once more,
+        // so the services still come
+        let putGo; const putHeld = new Promise(res => { putGo = res; });
+        await context.route(url => url.pathname === '/v1/sources/tidal/enabled', async route => {
+          await putHeld;
+          return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) });
+        });
+        await page.locator('.nav-item[data-view="settings"]').click();
+        await page.locator('#settab-services').click();
+        const tDet2 = page.locator('#servicesbox details[data-svc="tidal"]');
+        await tDet2.waitFor();
+        if (!(await tDet2.evaluate(el => el.open))) await tDet2.locator('summary').click();
+        await page.locator('[data-src-on="tidal"]').click();
+        await clearSourcesViaQobuz();
+        holdQuota = 1;
+        await page.locator('#search').fill('Third');
+        await page.locator('#search').press('Enter');
+        await page.locator('#sresults .srow').first().waitFor();
+        for (let i = 0; i < 40 && stale.length < 1; i++) await page.waitForTimeout(50);
+        assert.ok(stale.length >= 1, `Search /sources in flight beside the switch (${stale.length})`);
+        await fx.landed(page, /\/v1\/sources\/tidal\/enabled$/, putGo);
+        assert.equal(await page.locator('#scopechips [data-scope-in="qobuz"]').count(), 0, 'the services wait for the list');
+        await fx.landed(page, /\/v1\/sources$/, () => { while (stale.length) stale.shift()(); });
+        await page.locator('#scopechips [data-scope-in="qobuz"]').waitFor({ timeout: 8000 });
+        assert.equal(await page.locator('#scopechips [data-scope-in="tidal"]').count(), 0, 'TIDAL stayed off');
         assert.deepEqual(run.state.errors, []);
       } finally {
         while (stale.length) stale.shift()();
@@ -685,6 +710,35 @@ const noOwnerReads = run => {
         await page.locator('#search').press('Enter');
         await page.locator('#scopechips [data-scope-in="qobuz"]').waitFor();
         assert.equal(await page.locator('[data-scope-in="tidal"]').count(), 0, 'stale Phone Home /sources cannot reintroduce signed-out TIDAL');
+        // A change that failed while Home's own read is on its way draws nothing again: Home asks for the list once
+        // more, and doesn't offer to connect the service that is connected
+        holdPlayOrder = false; while (poHeld.length) poHeld.shift()();
+        await page.locator('.nav-item[data-view="settings"]').click();
+        await page.locator('#settab-services').click();
+        const qDet2 = page.locator('#servicesbox details[data-svc="qobuz"]');
+        await qDet2.waitFor();
+        if (!(await qDet2.evaluate(el => el.open))) await qDet2.locator('summary').click();
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        await page.locator('#qbon').click();
+        await page.locator('.toast').filter({ hasText: 'Qobuz full tracks are' }).waitFor();
+        let putGo; const putHeld = new Promise(res => { putGo = res; });
+        await context.route(url => url.pathname === '/v1/sources/qobuz/unofficial', async route => {
+          if (route.request().method() === 'GET') return route.fallback();
+          await putHeld;
+          return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) });
+        });
+        const putSent = page.waitForRequest(r => r.method() === 'PUT' && /\/qobuz\/unofficial$/.test(new URL(r.url()).pathname));
+        await page.locator('#qbon').click(); await putSent;
+        holdQuota = 1;
+        await page.locator('.nav-item[data-view="home"]').click();
+        for (let i = 0; i < 100 && stale.length < 1; i++) await page.waitForTimeout(50);
+        assert.ok(stale.length >= 1, `Phone Home /sources in flight beside the failed change (${stale.length})`);
+        await fx.landed(page, /\/qobuz\/unofficial$/, putGo);
+        const again = page.waitForResponse(r => new URL(r.url()).pathname === '/v1/sources', { timeout: 8000 }).then(() => page.waitForResponse(r => new URL(r.url()).pathname === '/v1/sources', { timeout: 8000 })).then(() => true, () => false);
+        while (stale.length) stale.shift()();
+        assert.ok(await again, 'Home asks for the services once more');
+        await page.waitForTimeout(300);
+        assert.ok(await page.locator('#h-none').isHidden(), 'no Connect your music with Qobuz connected');
         assert.deepEqual(run.state.errors, []);
       } finally {
         while (stale.length) stale.shift()();

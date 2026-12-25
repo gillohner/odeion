@@ -764,6 +764,26 @@ const K_CAROL = 'c'.repeat(52);
     } finally { await context.close(); }
   });
 
+  // The app's Zones page: Play on This phone's own card leaves the speaker in use, and the bar goes on naming it
+  await check('390 app: Play on the This phone card leaves the bar on the speaker in use', async () => {
+    const { context, page, state } = await fx.create(browser, 390, {
+      mobile: true, touch: true, zone: 'z1',
+      fixtures: { '/zones': { body: [Z1, Z2] }, '/zones/z1': { body: Z1 }, '/zones/z2': { body: Z2 }, '/outputs': { body: outputs }, '/zones/z1/queue': { body: q }, '/presence': { body: [] }, '/me/presence': { body: { visible: 'hidden' } } },
+    });
+    await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [Z1, Z2] })); });
+    try {
+      await fx.go(page, '/zones');
+      await page.waitForSelector('[data-zcard="browser"] [data-zt="toggle"]');
+      const name = () => page.evaluate(() => document.querySelector('#zonename').textContent);
+      assert.ok(await until(async () => await name() === Z1.name), `the bar names ${Z1.name} (${await name()})`);
+      await page.click('[data-zcard="browser"] [data-zt="toggle"]');
+      await sleep(200);
+      assert.equal(await name(), Z1.name, 'after Play on the This phone card');
+      assert.deepEqual(state.errors, [], `no page errors: ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  });
+
   await browser.close();
   console.log(fails ? `${fails} FAIL` : 'all ok');
   process.exit(fails ? 1 : 0);

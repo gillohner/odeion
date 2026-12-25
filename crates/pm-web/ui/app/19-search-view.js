@@ -321,8 +321,9 @@
       const gen = state.svcRankGen || 0; const load = { gen }; state.sourcesLoading = load;
       api('GET', '/sources').then((l) => {
         if (state.sourcesLoading === load) state.sourcesLoading = null;
-        if (gen !== (state.svcRankGen || 0)) return;
-        state.sources = l; applySourcesOff(); renderSearchBody(displayedSearch());
+        // (a service switched meanwhile, or tried: this list is older, the search on screen asks again)
+        if (gen === (state.svcRankGen || 0)) { state.sources = l; applySourcesOff(); }
+        renderSearchBody(displayedSearch());
       }).catch(() => { if (state.sourcesLoading === load) state.sourcesLoading = null; });
     }
     if (phoneMode() && (!state.svcRank || Date.now() - state.svcRank.at > 60000) && !state.svcRankLoading) loadSvcRank().then(() => { if (state.svcRank) renderSearchBody(displayedSearch()); }).catch(() => {});

@@ -824,12 +824,10 @@
     const fallback = { id: tid, title: song.title, artists: song.artist ? [{ name: song.artist }] : [], duration_ms: song.duration_ms || 0 };
     const onSongPage = state.view === 'item' && state.viewArg && state.viewArg.kind === 'song' && state.viewArg.id === `lib-${tid}`;
     const pageKey = onSongPage ? `song:lib-${tid}` : null;
-    return runMatchTrack(tid, fallback, pageKey, async (done, gen) => {
+    // (not waited for: the ⋯ it came from is done once the match is saved, see keepMenuRowFocus)
+    return runMatchTrack(tid, fallback, pageKey, (done, gen) => {
       if (!done) return;
-      if (pageKey ? sameItemPage(pageKey)() : gen === navGen) {
-        if (lastDrawing && lastDrawing.on) await lastDrawing.done;
-        if (pageKey ? sameItemPage(pageKey)() : gen === navGen) await render().catch(() => {});
-      }
+      if (pageKey ? sameItemPage(pageKey)() : gen === navGen) render().catch(() => {});
     });
   };
   const focusHeroMatchDone = () => {
@@ -862,7 +860,7 @@
                 const curGen = navGen;
                 const hadMatch = keyedLast && !!document.activeElement && document.activeElement.matches('[data-htag-match]');
                 const reAct = watchAct(hadMatch, 'dialog, [data-htag-match]');
-                try { await render().catch(() => {}); } finally { reAct.stop(); }
+                render().catch(() => {}); await latestDraw(curGen); reAct.stop();
                 if (hadMatch && !reAct.acted() && curGen === navGen && lostFocus()) focusHeroMatchDone();
               }
             }

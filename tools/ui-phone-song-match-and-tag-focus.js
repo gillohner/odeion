@@ -59,6 +59,7 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       let tagsFail = false;
       let tagsAfterPutFail = false;
       let itemFail = false;
+      let itemGate = null; // (the page's own read, held)
       let linkOnly = false; // (the page has the song's link, its tags none to go on)
       let ownTags = [{ label: 'pendingtag', synced: false, pending: true }];
       let pubExtra = [];
@@ -97,6 +98,7 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
         return r.fulfill({ json: matchedTrack });
       });
       await page.route(/\/v1\/item\/song\/lib-1(\?.*)?$/, async (r) => {
+        if (itemGate) await itemGate;
         if (itemFail) return r.fulfill({ status: 500, json: { error: 'item read failed' } });
         return r.fulfill({
           json: {
@@ -343,6 +345,24 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       await page.locator('#htags [data-htag-plus="song"]').waitFor({ timeout: 8000 });
       await sleep(100);
       check(await page.evaluate(() => document.activeElement?.id === 'ifav'), `${cfg.name}: Match after reopen does not steal focus moved to #ifav (got ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80))})`);
+
+      // 9d. From ⋯, Which song is this?… is done once the match is saved: ⋯ doesn't wait for the page to be read again
+      matched = false;
+      await fx.go(page, '/tracks');
+      await open();
+      await page.locator('#hmatch [data-htag-match]').waitFor({ timeout: 8000 });
+      await page.locator('#imore').click();
+      await page.locator('.popover.menu:not([hidden]) .pop-item').filter({ hasText: 'Which song is this?' }).click();
+      await page.locator('dialog[open] .choice.primary').waitFor({ timeout: 8000 });
+      const wasBusy = await page.locator('#imore').getAttribute('aria-busy');
+      let freeItem; let itemAsked = false; const heldItem = new Promise((r) => { freeItem = r; });
+      itemGate = { then: (...a) => { itemAsked = true; return heldItem.then(...a); } };
+      await page.locator('dialog[open] .choice.primary').click({ timeout: 8000 });
+      for (let k = 0; k < 160 && !itemAsked; k++) await sleep(50);
+      const moreFree = await page.waitForFunction(() => document.querySelector('#imore')?.getAttribute('aria-busy') !== 'true', null, { timeout: 4000 }).then(() => true, () => false);
+      check(wasBusy === 'true' && itemAsked && moreFree && await page.locator('#hmatch [data-htag-match]').count() === 1, `${cfg.name}: a match made from ⋯ gives ⋯ back while the page is still read again (${wasBusy}, ${itemAsked}, ${moreFree})`);
+      itemGate = null; freeItem();
+      await page.locator('[data-htag-match]').waitFor({ state: 'detached', timeout: 8000 });
 
       // 10. Left while MusicBrainz is asked and stayed on another page: dialog does not open over the other page
       matched = false;

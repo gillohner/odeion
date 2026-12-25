@@ -606,15 +606,14 @@
     const shownToggle = $('#toggle');
     const shownLabel = action.action === 'toggle' ? (action.shown || (shownStale && shownToggle ? shownToggle.getAttribute('aria-label') : null)) : null;
     const shownAction = shownLabel === 'Pause' ? 'pause' : shownLabel === 'Play' ? 'play' : null;
-    const appOwnDefault = !!(appPlatform() && (!shownZone || isBrowser()) && !state.zoneChoice.gone && !state.alongPending && (!shownZoneName || isHereLabel(shownZoneName)));
-    if (appOwnDefault) { state.zone = BROWSER; renderZoneName(); }
+    // (the app is a player of its own: with no speaker ever picked it plays at once, before the node's rooms are in)
+    const appOwnDefault = !!(appPlatform() && isBrowser() && !state.zoneChoice.gone && !state.alongPending && (!shownZoneName || isHereLabel(shownZoneName)));
     if (!state.zonesSeen && !isOffline() && !phoneMode() && !appOwnDefault && !(isBrowser() && state.zoneChoice.browserPicked)) {
       const ok = await state.whenZonesReady(5000);
       if (!state.alongPending) ensureZone();
       if (!ok) { toast('Still connecting to the node. Try again in a moment.'); return; }
       const nowZ = currentZone();
-      const expectedZone = shownZone || (appPlatform() ? BROWSER : '');
-      const changed = state.zone !== expectedZone || (shownZoneName && nowZ && nowZ.name !== shownZoneName);
+      const changed = state.zone !== shownZone || (shownZoneName && nowZ && nowZ.name !== shownZoneName);
       if (changed) renderBar();
       if (changed && state.zone) { toast('That zone changed while reconnecting — press again'); return; }
     }
