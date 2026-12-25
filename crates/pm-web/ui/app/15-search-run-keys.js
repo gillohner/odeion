@@ -234,6 +234,7 @@
       if (noPageHere(q)) {
         if (!how) { openWebOrTell(q); return; }
         if (how === 'input') return;
+        setView('search', undefined, how); return; // (a reload or Back: the link stays in the field, Enter opens it)
       } else { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
     }
     let scope = savedScope || (state.viewArg && state.view === 'search' && state.viewArg.in) || state.searchScope || 'everywhere';

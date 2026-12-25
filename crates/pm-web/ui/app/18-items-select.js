@@ -146,7 +146,7 @@
     if (ok && leftMsg && (add || !overtaken(o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
     return ok;
   };
-  const copyLink = async (path) => { const u = location.origin + path; try { await navigator.clipboard.writeText(u); toast('Link copied'); } catch { toast(u); } };
+  const copyLink = async (path) => { const u = location.origin + path; toast(await copyText(u) ? 'Link copied' : u); };
   // Your collections, read when none are known yet (`again`: read even so); a read that fails keeps
   // the list as it was and is remembered (state.playlistsFailed), so the picker can tell it apart
   // from having none
@@ -820,7 +820,7 @@
       e.stopPropagation(); const k = Number(b.dataset.cmore); const t = all[k]; const web = webUrl(t.page);
       const row = b.closest('.srow'); const title = (row && $('.name', row)?.textContent) || t.title;
       showMenu(b, [{ title }, ...(web ? [{ label: 'Open', icon: 'external', run: () => window.open(web, '_blank', 'noopener') }] : []),
-        { label: 'Copy link', icon: 'copy', run: async () => { try { await navigator.clipboard.writeText(t.page); toast('Link copied'); } catch { toast(t.page); } } },
+        { label: 'Copy link', icon: 'copy', run: async () => { toast(await copyText(t.page) ? 'Link copied' : t.page); } },
         ...(ctx.rowExtra ? ctx.rowExtra(k, b.closest('.srow')) : [])]);
     });
     // A song's copies: the default first; picking one plays that copy from this row on (the default stays)

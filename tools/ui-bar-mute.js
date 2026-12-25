@@ -425,7 +425,7 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       await page.click('#barmute');
       await until(async () => (releaseMute ? true : null));
       await until(() => page.evaluate(() => document.querySelector('#barmute')?.getAttribute('aria-pressed') === 'false'));
-      sock.ws.send(JSON.stringify({ type: 'snapshot', seq: 2, boot: 'fixture-boot', library_rev: 0, zones: [kitchen({ volume: { percent: 22, muted: false } })] }));
+      sock.ws.send(JSON.stringify({ type: 'snapshot', seq: 2, boot: 'fixture-boot', library_rev: 0, zones: [kitchen({ volume: { percent: 22, muted: true } })] })); // (the node still has it muted)
       await sleep(100);
       releaseMute();
       const rolledBack = await until(async () => { const v = await speaker(page); return v && v.pressed === 'true' ? v : null; }, 3000);
@@ -439,6 +439,46 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
         level: document.querySelector('#volpop [data-vollevel="kitchen"]')?.textContent?.trim(),
       }));
       check(popMute.pressed === 'true' && popMute.level === 'Muted', `1280→1024: #volpop redrawn from live zone after failed unmute stays Muted (${say(popMute)})`);
+      await context.close();
+    }
+    // 7. While a mute is on its way only the mute is held: a level from elsewhere shows at once. The last of two presses
+    //    decides, a failed one goes back to what the node has, and one without an answer ends
+    {
+      const { context, page, state, sock } = await openKitchen(browser, 1024); const asked = []; let seq = 0;
+      await page.route('**/v1/zones/kitchen/volume', async (r) => {
+        let go; const wait = new Promise((res) => { go = res; }); const mine = { body: JSON.parse(r.request().postData() || '{}').volume, go, fail: false }; asked.push(mine); await wait;
+        return r.fulfill(mine.fail ? { status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Mute rejected' }) } : { status: 200, contentType: 'application/json', body: '{}' }).catch(() => {});
+      });
+      const count = (n) => until(async () => (asked.length >= n ? true : null), 5000);
+      const tell = async (volume) => { sock.ws.send(JSON.stringify({ type: 'zone', seq: ++seq, state: kitchen({ volume }) })); await sleep(120); };
+      const pop = () => page.evaluate(() => { const b = document.querySelector('#volpop [data-volmute="kitchen"]'); const s = document.querySelector('#volpop input[type="range"]'); return { muted: b && b.getAttribute('aria-pressed') === 'true', level: s && Number(s.value) }; });
+      const is = async (muted, level, ms = 3000) => { await until(async () => { const v = await pop(); return v.muted === muted && v.level === level ? true : null; }, ms); const v = await pop(); return [v.muted === muted && v.level === level, say(v)]; };
+      const btn = '#volpop [data-volmute="kitchen"]';
+      await page.click('#volbtn'); await page.waitForSelector(btn);
+      await page.click(btn); await count(1); await tell({ percent: 35, muted: false });
+      let [ok, got] = await is(true, 35);
+      check(ok, `1024: a level set elsewhere while a mute is on its way shows at once, still muted (${got})`);
+      asked[0].go(); await sleep(150); [ok, got] = await is(true, 35);
+      check(ok, `1024: and stays once the mute is answered (${got})`);
+      await page.click(btn); await count(2); asked[1].go(); await is(false, 35);
+      // Mute, then Unmute before the first is answered
+      await page.click(btn); await count(3); await page.click(btn); const [shown] = await is(false, 35);
+      asked[2].go(); await count(4); await sleep(100); [ok, got] = await is(false, 35, 300);
+      check(shown && ok, `1024: Mute and Unmute in a row: the first's answer doesn't bring Mute back (${shown}, ${got})`);
+      asked[3].fail = true; asked[3].go(); [ok, got] = await is(true, 35);
+      check(ok && asked.map((a) => a.body.mute).join() === 'true,false,true,false', `1024: the Unmute failed: back to muted, as the node has it (${got}, ${asked.map((a) => a.body.mute)})`);
+      // A level on its way, muted elsewhere meanwhile: the node's mute shows once the level is answered
+      await page.click(btn); await count(5); asked[4].go(); await is(false, 35);
+      await page.locator('#volpop input[type="range"]').fill('40'); await count(6); await tell({ percent: 40, muted: true });
+      for (let k = 5; k < asked.length; k++) { asked[k].go(); await sleep(250); }
+      [ok, got] = await is(true, 40);
+      check(ok, `1024: muted elsewhere while a level is on its way: shown muted after it (${got})`);
+      // No answer at all: the press ends by itself
+      const n = asked.length; await page.click(btn); await count(n + 1); const [off] = await is(false, 40);
+      [ok, got] = await is(true, 40, 18000); const told = await page.evaluate(() => document.querySelector('#toast')?.textContent || '');
+      check(off && ok && /didn’t answer in time/.test(told), `1024: a mute the node never answers ends, and says so (${off}, ${got}, "${told.trim()}")`);
+      asked[n].go();
+      check(!state.errors.length, `1024 mute and level: no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }
     {

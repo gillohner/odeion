@@ -2008,10 +2008,6 @@ html[data-shell="phone"] .set-row:has(#densepick) { display: none; }
   .set-row:not(:has(> .set-ctl .switch)) { flex-direction: column; align-items: stretch; gap: var(--sp-1h); }
   .set-row:not(:has(> .set-ctl .switch)) > .set-ctl { max-width: none; justify-content: flex-start; text-align: left; }
 }
-@container (width < 26ch) {
-  .set-row:has(> .set-ctl:not(:empty)):not(:has(> .set-ctl > .switch:only-child)) { flex-direction: column; align-items: stretch; gap: var(--sp-1h); }
-  .set-row:has(> .set-ctl:not(:empty)):not(:has(> .set-ctl > .switch:only-child)) > .set-ctl { max-width: none; justify-content: flex-start; }
-}
 .set-block { flex-direction: column; align-items: stretch; gap: var(--sp-2h); }
 .set-body { min-width: 0; }
 .set-body .toolbar { flex-wrap: wrap; }

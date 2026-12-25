@@ -10,7 +10,7 @@
     const f = $('#spotapp'); if (!f) return;
     const save = async (client_id, msg) => { try { await api('PUT', '/sources/spotify/app', { client_id }); const inp = $('#spotid', f); if (inp) inp.defaultValue = inp.value; toast(msg); render(); } catch (e) { toast(e.message, 'error'); } };
     f.onsubmit = (e) => { e.preventDefault(); return save(String(new FormData(f).get('id') || '').trim(), 'Spotify app saved. Now connect Spotify'); };
-    const cp = $('#spotcopy'); if (cp) cp.onclick = () => { const t = f.querySelector('code').textContent; (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Redirect URI copied')).catch(() => toast(t)); };
+    const cp = $('#spotcopy'); if (cp) cp.onclick = () => { const t = f.querySelector('code').textContent; return copyText(t).then((ok) => toast(ok ? 'Redirect URI copied' : t)); };
     const ch = $('#spotappchange'); if (ch) ch.onclick = () => { f.hidden = false; $('#spotid').focus(); };
     const ca = $('#spotappcancel'); if (ca) ca.onclick = () => { f.hidden = true; };
     const fg = $('#spotappforget'); if (fg) fg.onclick = () => save('', 'Spotify app forgotten');
@@ -81,19 +81,23 @@
       && !['checkbox', 'radio', 'range', 'file', 'submit', 'button', 'hidden'].includes(f.type)
       && f.value !== f.defaultValue && f.value !== '');
   };
+  // (a held answer dropped for a newer draw was still the newest one known: an older one that comes later is no longer drawn)
+  const dropHeld = (mem) => { mem.held = null; mem.drawn = Math.max(mem.drawn || 0, mem.heldNo || 0); mem.heldNo = 0; };
   const holdBoxRedraw = (el, mem, src, draw) => {
     mem.held = draw;
     if (el.dataset.sgHold) return;
     el.dataset.sgHold = '1';
     const flush = () => {
       const cur = liveBox(el, src);
-      if (!cur || !cur.isConnected) { mem.held = null; return; }
+      if (!cur || !cur.isConnected) { dropHeld(mem); return; }
       if (boxEditing(cur) || cur.contains(document.activeElement) || cur.querySelector('button[type="submit"][disabled], #qbinerr:not([hidden]), #tbfinisherr:not([hidden]), [data-sg="error"]:not([hidden])')) return;
       const fn = mem.held; mem.held = null;
       if (fn) fn();
     };
     mem.flush = flush;
     el.addEventListener('focusout', () => setTimeout(flush, 80));
+    // (Safari gives a pressed button no focus: the field lost it, and the held redraw took the button away before its click)
+    el.addEventListener('mousedown', (e) => { if (boxEditing(el) && e.target.closest('button, summary, a')) e.preventDefault(); });
   };
   // Each read of a service's sign-in has a number from when it was asked for; an answer older than the one on screen
   // doesn't replace it, however late it comes. Without a number `si` is the one on screen (another way, Change)
@@ -104,10 +108,10 @@
     if (typeof cfg.el !== 'string') cfg.el = el;
     const m = signinMem(cfg.source); const read = !si;
     const showErr = (box, err) => { box.innerHTML = `<div class="notice warn retry" role="alert">${esc(err.message)} <button class="btn sm" type="button" data-sg="retry">Try again</button></div>`; const r = box.querySelector('[data-sg="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(box, () => signinChooser(cfg), '[data-sg="retry"]'), ev); };
-    if (read) { no = signinAsk(cfg.source); try { si = await api('GET', `/sources/${cfg.source}/signin`); } catch (e) { el = liveBox(cfg.el, cfg.source); if (no > (m.drawn || 0) && (!m.heldNo || no >= m.heldNo) && el && el.isConnected) { if (typeof cfg.el !== 'string') cfg.el = el; if (!opts.force && boxEditing(el)) { m.heldNo = no; holdBoxRedraw(el, m, cfg.source, () => { const cur = liveBox(cfg.el, cfg.source); if (no > (m.drawn || 0) && cur && cur.isConnected) { if (typeof cfg.el !== 'string') cfg.el = cur; showErr(cur, e); } }); } else { m.held = null; m.heldNo = 0; showErr(el, e); } } return; } }
+    if (read) { no = signinAsk(cfg.source); try { si = await api('GET', `/sources/${cfg.source}/signin`); } catch (e) { el = liveBox(cfg.el, cfg.source); if (no > (m.drawn || 0) && (!m.heldNo || no >= m.heldNo) && el && el.isConnected) { if (typeof cfg.el !== 'string') cfg.el = el; if (!opts.force && boxEditing(el)) { m.heldNo = no; holdBoxRedraw(el, m, cfg.source, () => { const cur = liveBox(cfg.el, cfg.source); if (no > (m.drawn || 0) && cur && cur.isConnected) { if (typeof cfg.el !== 'string') cfg.el = cur; showErr(cur, e); } }); } else { dropHeld(m); showErr(el, e); } } return; } }
     // (handed in too late, by the service's details drawn again: their box is new and empty, it gets the newer one)
     if (no < (m.drawn || 0)) { if (read) return; si = m.si; }
-    if (m.heldNo && no < m.heldNo) return;
+    if (m.heldNo && no < m.heldNo) { if (read) return; si = m.si || si; no = m.heldNo; }
     el = liveBox(cfg.el, cfg.source); if (!el || !el.isConnected) return;
     if (typeof cfg.el !== 'string') cfg.el = el;
     m.si = si;
@@ -116,7 +120,7 @@
       holdBoxRedraw(el, m, cfg.source, () => signinChooser(cfg, si, Math.max(no || 0, m.drawn || 0), { force: true }));
       return;
     }
-    m.held = null; m.heldNo = 0;
+    dropHeld(m);
     if (no > (m.drawn || 0)) m.drawn = no;
     const wayOf = (id) => si.ways.find((w) => w.id === id) || {};
     const inUse = cfg.inUse ? cfg.inUse(si) : si.in_use;
@@ -154,8 +158,8 @@
       pick: () => pick,
       choose: async (way) => { m.way = way; try { await api('PUT', `/sources/${cfg.source}/signin`, { way }); return true; } catch (e) { toast(e.message, 'error'); return false; } },
       refill: (now, no, ropts) => signinChooser(cfg, now, no, ropts),
-      done: () => { el.querySelectorAll('form').forEach((fm) => fm.reset()); m.held = null; m.heldNo = 0; m.change = false; m.way = null; state.sources = null; render(); },
-      useImport: async (body, what) => { try { const r = await api('POST', `/sources/${cfg.source}/signin/import`, body); el.querySelectorAll('form').forEach((fm) => fm.reset()); toast(`Saved ${r.in_use ? r.in_use.label : what}`); m.held = null; m.heldNo = 0; m.change = false; m.way = null; state.sources = null; render(); } catch (e) { const notice = el.querySelector('[data-sg="error"]'); if (notice) { notice.querySelector('[data-sg="error-text"]').textContent = e.message; notice.hidden = false; } else { toast(e.message, 'error'); if (m.flush) m.flush(); } } },
+      done: () => { el.querySelectorAll('form').forEach((fm) => fm.reset()); dropHeld(m); m.change = false; m.way = null; state.sources = null; render(); },
+      useImport: async (body, what) => { try { const r = await api('POST', `/sources/${cfg.source}/signin/import`, body); el.querySelectorAll('form').forEach((fm) => fm.reset()); toast(`Saved ${r.in_use ? r.in_use.label : what}`); dropHeld(m); m.change = false; m.way = null; state.sources = null; render(); } catch (e) { const notice = el.querySelector('[data-sg="error"]'); if (notice) { notice.querySelector('[data-sg="error-text"]').textContent = e.message; notice.hidden = false; } else { toast(e.message, 'error'); if (m.flush) m.flush(); } } },
       useButton: (w, who) => `<div class="toolbar"><button class="btn primary" data-sg="use">Use ${esc(w.label)}</button><span class="muted small">Already signed in with it${who || ''}.</span></div>`,
       // What other apps on this machine hold (read-only), the file itself, where the node looked
       importArea: (o = {}) => {
@@ -185,7 +189,7 @@
     el.querySelectorAll('[data-sg-way]').forEach((b) => b.onclick = () => { m.way = b.dataset.sgWay; signinChooser(cfg, m.si || si, undefined, { force: true }).then(() => { const a = el.querySelector('[data-sg="action"]'); const f = a && a.querySelector('button, input, textarea, select, a[href]'); if (f) f.focus(); }); });
     const another = el.querySelector('[data-sg="another"]'); if (another) another.onclick = () => { const d = el.querySelector('[data-sg="other"]'); if (d) { d.open = true; const b = d.querySelector('[data-sg-way]'); if (b) b.focus(); } };
     const ch = el.querySelector('[data-sg="change"]'); if (ch) ch.onclick = () => { m.change = !m.change; m.way = null; signinChooser(cfg, m.si || si, undefined, { force: true }).then(() => { const a = m.change && el.querySelector('[data-sg="action"]'); const f = (a && a.querySelector('button, input, textarea, select, a[href]')) || el.querySelector('[data-sg="change"]'); if (f) f.focus(); }); };
-    const out = el.querySelector('[data-sg="out"]'); if (out) out.onclick = async () => { try { if (cfg.signOut) { if ((await cfg.signOut(h)) === false) return; } else await api('DELETE', `/sources/${cfg.source}/signin`); toast(`Signed out of ${cfg.name}`); m.held = null; m.heldNo = 0; m.change = false; m.way = null; state.sources = null; render(); } catch (e) { toast(e.message, 'error'); } };
+    const out = el.querySelector('[data-sg="out"]'); if (out) out.onclick = async () => { try { if (cfg.signOut) { if ((await cfg.signOut(h)) === false) return; } else await api('DELETE', `/sources/${cfg.source}/signin`); toast(`Signed out of ${cfg.name}`); dropHeld(m); m.change = false; m.way = null; state.sources = null; render(); } catch (e) { toast(e.message, 'error'); } };
     if (cfg.after) cfg.after(si, h, el);
   };
   // TIDAL (owner, 2026-11-04 and 11-08): Sign in with TIDAL (the browser sign-in: full tracks,
@@ -320,7 +324,7 @@
       const a2 = $('#tsiapp2'); if (a2) a2.onclick = () => tidalBrowserSignIn(a2);
       // From a code sign-in to the browser one: the chooser opens on it and TIDAL's tab opens
       const ag = $('#tbagain'); if (ag) ag.onclick = () => { h.m.change = true; h.m.way = 'browser'; tidalPkceStart(h, ag); };
-      const out = $('#tfout'); if (out) out.onclick = async () => { try { await api('DELETE', '/sources/tidal/unofficial/login'); toast('Signed out of TIDAL full tracks'); h.m.held = null; h.m.heldNo = 0; h.m.change = false; h.m.codeExpired = false; h.m.browserUrl = null; state.sources = null; render(); } catch (e) { toast(e.message, 'error'); } };
+      const out = $('#tfout'); if (out) out.onclick = async () => { try { await api('DELETE', '/sources/tidal/unofficial/login'); toast('Signed out of TIDAL full tracks'); dropHeld(h.m); h.m.change = false; h.m.codeExpired = false; h.m.browserUrl = null; state.sources = null; render(); } catch (e) { toast(e.message, 'error'); } };
       const minNo = () => Math.max(h.m.drawn || 0, h.m.heldNo || 0);
       const armTidalPoll = (curSi) => {
         clearTimeout(state.tidalFullPoll);

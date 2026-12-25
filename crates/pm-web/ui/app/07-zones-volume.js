@@ -621,11 +621,16 @@
   };
   const VOL_THROTTLE_MS = 150;
   const volQueue = new Map();
-  const mutePending = new Map();
-  let muteSeq = 0;
-  const volPending = (zid) => { const q = volQueue.get(zid); return !!(q && (q.busy || q.pending || q.timer)) || mutePending.has(zid); };
-  const keepVolMute = (vol, mp, liveZ) => (mp ? { ...(vol || {}), muted: mp.m } : liveZ.volume ? { ...(vol || {}), muted: Boolean(liveZ.volume.muted) } : vol);
-  const volRecordSuppressed = (zid, vol) => { const q = volQueue.get(zid); if (q) q.lastSuppressedVol = vol; };
+  const mutePending = new Map(); let muteSeq = 0; const MUTE_MS = 15000;
+  // The volume to show when the node sends a zone's state. While a level set here is on its way the volume stays as it is
+  // (the node's comes once that is done); while only a mute is on its way just the mute stays, the level is the node's
+  const volShown = (zid, prev, next) => {
+    const q = volQueue.get(zid); const mp = mutePending.get(zid);
+    if (mp && next) { mp.was = !!next.muted; mp.none = false; }
+    if (q && (q.busy || q.pending || q.timer)) { q.lastSuppressedVol = next; return prev; }
+    return withMute(zid, next);
+  };
+  const withMute = (zid, vol) => { const mp = mutePending.get(zid); return mp && vol ? { ...vol, muted: mp.m } : vol; };
   const flushZoneVol = async (zid) => {
     const q = volQueue.get(zid);
     if (!q || q.busy || !q.pending) return;
@@ -644,7 +649,7 @@
         q.rollbackVol = undefined;
         if (q.lastSuppressedVol !== undefined) {
           const liveZ = (state.zones && state.zones[zid]) || z;
-          liveZ.volume = keepVolMute(q.lastSuppressedVol, mutePending.get(zid), liveZ);
+          liveZ.volume = withMute(zid, q.lastSuppressedVol);
           q.lastSuppressedVol = undefined;
           syncVolumeSliders(liveZ);
         }
@@ -652,8 +657,9 @@
     } catch (e) {
       if (!q.pending) {
         const liveZ = (state.zones && state.zones[zid]) || z;
-        const restored = q.rollbackVol !== undefined ? q.rollbackVol : q.lastSuppressedVol;
-        if (restored !== undefined) liveZ.volume = keepVolMute(restored, mutePending.get(zid), liveZ);
+        // (only the level goes back: a mute pressed meanwhile is newer than what is kept here)
+        if (q.rollbackVol !== undefined) liveZ.volume = q.rollbackVol && { ...q.rollbackVol, muted: !!(liveZ.volume && liveZ.volume.muted) };
+        else if (q.lastSuppressedVol !== undefined) liveZ.volume = withMute(zid, q.lastSuppressedVol);
         q.rollbackVol = undefined;
         q.lastSuppressedVol = undefined;
         syncVolumeSliders(liveZ);
@@ -730,41 +736,32 @@
       return;
     }
     if (z.id === BROWSER) { audio.muted = m; syncVolumeSliders(z); return; }
-    const live = (state.zones && state.zones[z.id]) || z;
-    const prevPending = mutePending.get(z.id);
-    const rollbackVol = prevPending ? prevPending.rollbackVol : live.volume;
-    const tok = ++muteSeq;
-    mutePending.set(z.id, { tok, m, rollbackVol });
-    live.volume = { ...(live.volume || {}), muted: m };
-    syncVolumeSliders(live);
+    const now = () => (state.zones && state.zones[z.id]) || z;
+    // (`was`: what the node has, for a press that fails. The last press decides what is shown)
+    const before = mutePending.get(z.id); const v0 = now().volume; const tok = ++muteSeq;
+    mutePending.set(z.id, { tok, m, was: before ? before.was : !!(v0 && v0.muted), none: before ? before.none : !v0 });
+    const show = (muted) => {
+      const cur = now(); cur.volume = { ...(cur.volume || {}), muted }; syncVolumeSliders(cur);
+      const q = volQueue.get(z.id); if (q && q.lastSuppressedVol) q.lastSuppressedVol = { ...q.lastSuppressedVol, muted };
+    };
+    show(m);
+    // (without an answer it ends too: until then the node's own mute is not shown)
+    const cut = new AbortController(); const why = cut.signal.why = new Error('The node didn’t answer in time.');
+    const limit = setTimeout(() => cut.abort(why), MUTE_MS);
     try {
       if (state.bumpZonesSeq) state.bumpZonesSeq();
-      await api('POST', `/zones/${encodeURIComponent(z.id)}/volume`, { volume: { mute: m } });
-      const entry = mutePending.get(z.id);
-      const isLatest = !!(entry && entry.tok === tok);
-      if (isLatest) mutePending.delete(z.id);
-      else if (entry) entry.rollbackVol = { ...(entry.rollbackVol || {}), muted: m };
-      const cur = (state.zones && state.zones[z.id]) || live;
-      const wanted = isLatest ? m : (entry ? entry.m : m);
-      if (cur && (!cur.volume || cur.volume.muted !== wanted)) {
-        cur.volume = { ...(cur.volume || {}), muted: wanted };
-        syncVolumeSliders(cur);
-      }
+      await api('POST', `/zones/${encodeURIComponent(z.id)}/volume`, { volume: { mute: m } }, { signal: cut.signal });
+      const mp = mutePending.get(z.id);
+      if (mp && mp.tok !== tok) mp.was = m; else { mutePending.delete(z.id); show(m); }
       if (state.bumpZonesSeq) state.bumpZonesSeq();
     } catch (e) {
-      const entry = mutePending.get(z.id);
-      if (entry && entry.tok === tok) {
-        mutePending.delete(z.id);
-        const cur = (state.zones && state.zones[z.id]) || live;
-        if (cur.volume && (entry.rollbackVol || cur !== live)) {
-          cur.volume = { ...cur.volume, muted: Boolean(entry.rollbackVol && entry.rollbackVol.muted) };
-        } else {
-          cur.volume = entry.rollbackVol;
-        }
-        syncVolumeSliders(cur);
+      const mp = mutePending.get(z.id);
+      if (mp && mp.tok === tok) {
+        mutePending.delete(z.id); show(mp.was);
+        if (mp.none) { const cur = now(); cur.volume = null; syncVolumeSliders(cur); }
       }
       toast(e.message, 'error');
-    }
+    } finally { clearTimeout(limit); }
   };
   // Android's media volume changed (a key, the panel, the slider): every slider of the page's own
   // player follows; it never keeps a gain of its own
@@ -934,7 +931,7 @@
   const volTr = { open: () => !volPop().hidden, close: closeVolPop };
   // Where the bar has no room for the slider: the volume button opens this, the zone's one slider
   // What the open popover shows: its zone and scale (a redraw would drop the slider being moved)
-  const volPopZoneName = (z) => (z ? z.name : (state.zonesSeen && !state.zone ? 'Zone' : (barKept().zone || state.zoneChoice.name || 'Zone')));
+  const volPopZoneName = (z) => (z ? z.name : (!state.zonesSeen && barKept().zone) || (state.zone && state.zoneChoice.name) || 'Zone');
   const volPopKey = () => { const z = currentZone(); const r = zoneVolume(z); const gm = groupMemberZones(z).map((m) => m.id).join(','); return `${z ? `${z.id}|${z.name}` : `:${state.zonesSeen ? 1 : 0}:${state.zone || ''}|${volPopZoneName(z)}`}|${r ? r.kind : ''}|${gm}`; };
   const drawVolPop = () => {
     const vp = volPop(); const z = currentZone(); const r = zoneVolume(z); vp.dataset.drawn = volPopKey();

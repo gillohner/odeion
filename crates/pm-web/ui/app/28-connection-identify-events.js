@@ -190,10 +190,8 @@
     const nextZones = {};
     for (const z of (zones || [])) {
       const prev = oldZones[z.id];
-      const keepVol = prev && typeof volPending === 'function' && volPending(z.id);
-      if (keepVol) volRecordSuppressed(z.id, z.volume);
       const pend = state.pendingTransport && state.pendingTransport.get(z.id);
-      const nextZ = keepVol ? { ...z, volume: prev.volume } : z;
+      const nextZ = prev ? { ...z, volume: volShown(z.id, prev.volume, z.volume) } : z;
       if (pend) {
         pend.real = z.transport;
         if (z.transport === pend.wanted) state.pendingTransport.delete(z.id);
@@ -383,9 +381,7 @@
     const snapZones = {};
     for (const z of ev.zones) {
       const prev = prevZones[z.id];
-      const keepVol = prev && typeof volPending === 'function' && volPending(z.id);
-      if (keepVol) volRecordSuppressed(z.id, z.volume);
-      snapZones[z.id] = keepVol ? { ...z, volume: prev.volume } : z;
+      snapZones[z.id] = prev ? { ...z, volume: volShown(z.id, prev.volume, z.volume) } : z;
       if (state.removedGroups && !groupMemberIds(z).length) state.removedGroups.delete(z.id);
     }
     state.zones = snapZones;
@@ -838,9 +834,8 @@
       if (ev.type === 'zone') {
         lastSocketSeq = ++zonesReadSeq;
         const old = state.zones[ev.state.id];
-        const keepVol = old && typeof volPending === 'function' && volPending(ev.state.id);
-        if (keepVol) volRecordSuppressed(ev.state.id, ev.state.volume);
-        let nextZone = keepVol ? { ...ev.state, volume: old.volume } : ev.state;
+        const vol = old ? volShown(ev.state.id, old.volume, ev.state.volume) : ev.state.volume;
+        let nextZone = vol === ev.state.volume ? ev.state : { ...ev.state, volume: vol };
         const pend = state.pendingTransport && state.pendingTransport.get(ev.state.id);
         if (pend) {
           pend.real = ev.state.transport;

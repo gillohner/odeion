@@ -177,7 +177,7 @@
     const ta = document.createElement('textarea');
     ta.value = v; ta.setAttribute('readonly', '');
     ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
-    document.body.appendChild(ta); ta.select();
+    ((prev && prev.closest('dialog[open]')) || document.body).appendChild(ta); ta.select();
     const ok = !!(document.execCommand && document.execCommand('copy'));
     ta.remove();
     if (prev && prev.focus) prev.focus({ preventScroll: true });

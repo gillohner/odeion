@@ -679,7 +679,7 @@
           }
           // (no list kept yet: read now, for Add to collection…)
           const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/collections/${a.id}/duplicate`); clearPlPf(); editPlaylists((l) => [d.summary, ...l.filter((p) => p.id !== d.summary.id)]); if (!state.playlists.length) readPlaylists(true); toast(`Duplicated “${d.summary.name}” to your collections`); const v = state.viewArg || {}; if (state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
-          $('#shlink').onclick = async () => { try { await navigator.clipboard.writeText(sp.summary.link); toast('Link copied'); } catch { toast(sp.summary.link); } };
+          $('#shlink').onclick = async () => { toast(await copyText(sp.summary.link) ? 'Link copied' : sp.summary.link); };
           const drawFollowSlot = (bm) => {
             if (!live()) return;
             const cur = $('#shfollow', main);
@@ -1109,7 +1109,7 @@
             const key = typeof whoKey === 'string' ? whoKey : (whoKey && (whoKey.pubky || whoKey.key)) || '';
             if (!key) return;
             const t = `pubky://${key.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
-            try { await navigator.clipboard.writeText(t); toast('Link copied'); } catch { toast(t); }
+            toast(await copyText(t) ? 'Link copied' : t);
           };
           const deleteCollection = async () => {
             try {

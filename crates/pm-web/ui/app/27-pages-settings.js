@@ -452,7 +452,7 @@
             box.querySelector('#lbsubmit').onchange = async (e) => { try { await api('PUT', '/listenbrainz', { submit: e.target.checked }); toast(e.target.checked ? 'Plays go to ListenBrainz' : 'Plays stay on this node'); } catch (er) { toast(er.message, 'error'); e.target.checked = !e.target.checked; } };
             box.querySelector('#lbimport').onclick = async (e) => { const place = holdFocus(box); e.currentTarget.disabled = true; try { const r = await api('POST', '/listenbrainz/import'); toast(`${r.imported} listen${r.imported === 1 ? '' : 's'} added to your history${r.skipped ? `, ${r.skipped} without a MusicBrainz id skipped` : ''}`); } catch (er) { toast(er.message, 'error'); } try { await loadLb(); } finally { place('[data-lb="retry"], #lbimport'); } };
             box.querySelector('#lbout').onclick = async () => { const place = holdFocus(box); try { await api('DELETE', '/listenbrainz'); toast('ListenBrainz disconnected'); } catch (er) { toast(er.message, 'error'); place('#lbout'); return; } try { await loadLb(); } finally { place('[data-lb="retry"]'); } };
-            $$('[data-lbpl]', box).forEach((b) => b.onclick = async () => { b.disabled = true; try { const r = await api('POST', `/listenbrainz/playlists/${b.dataset.lbpl}/import`); await collectionMade(r.playlist && r.playlist.summary); toast(`Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}`); } catch (er) { toast(er.message, 'error'); } b.disabled = false; });
+            $$('[data-lbpl]', box).forEach((b) => b.onclick = async () => { b.disabled = true; try { const r = await api('POST', `/listenbrainz/playlists/${b.dataset.lbpl}/import`); collectionMade(r.playlist && r.playlist.summary).catch(() => {}); toast(`Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}`); } catch (er) { toast(er.message, 'error'); } b.disabled = false; });
           };
           loadLb();
           // ---- backup and restore (steward next-4, item 1)
@@ -904,7 +904,7 @@
             const showToken = () => {
               const out = $('#tokenout', box); if (!out || !state.tokenShown) return;
               out.innerHTML = `<p class="small pa-newpass">The new password for apps, shown only now. Copy it into your apps; the page then reloads, so its streams and covers use it too.</p><div class="toolbar"><code class="pa-code">${esc(state.tokenShown)}</code><button class="btn sm primary" id="tokendone">Copy and reload</button></div>`;
-              $('#tokendone', box).onclick = async () => { if (await copyText(state.tokenShown)) location.reload(); else toast('Couldn’t copy to clipboard', 'error'); };
+              $('#tokendone', box).onclick = async (e) => { const b = e.currentTarget; if (b.dataset.byhand || await copyText(state.tokenShown)) { location.reload(); return; } b.dataset.byhand = '1'; b.textContent = 'Reload'; toast('Couldn’t copy: copy it by hand, then press Reload', 'error'); };
               if (tn) tn.disabled = true;
             };
             if (tn) tn.onclick = async () => {

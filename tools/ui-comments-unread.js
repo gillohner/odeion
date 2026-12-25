@@ -111,7 +111,7 @@ const READ = (u) => u.pathname === '/v1/comments' && u.searchParams.has('uri');
               setTimeout(() => res(b.isConnected ? b.getAttribute('aria-busy') : 'gone from the page'), 60);
             }));
             check(busyNow === 'true', `${at}: ${c.button} shows its loader while Settings opens (aria-busy ${busyNow})`);
-            const opened = await page.waitForFunction(() => location.pathname === '/settings/node' && document.activeElement && document.activeElement.id === 'contact', null, { timeout: 8000 }).then(() => true, () => false);
+            const opened = await page.waitForFunction(() => location.pathname === '/settings/discover' && document.activeElement && document.activeElement.id === 'contact', null, { timeout: 8000 }).then(() => true, () => false);
             check(opened, `${at}: ${c.button} opens Settings › Discover with the email or website field focused (${await page.evaluate(() => location.pathname + ' ' + (document.activeElement && document.activeElement.id))})`);
             if (opened) {
               check((await page.locator('#contact').inputValue()) === c.contact, `${at}: the field holds what the node keeps ("${c.contact}")`);

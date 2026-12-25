@@ -182,7 +182,7 @@
   };
   // Play on… on the page of a song, album, artist or collection: the zone in use is marked, the one picked is
   // used from now on and `play` starts there (its promise keeps the button busy). For everyone: a zone can have any name
-  const playOnMenu = (btn, play) => showMenu(btn, [{ title: 'Play on' }, ...zoneList().map((z) => ({ label: z.name, icon: 'zone', on: z.id === state.zone, run: () => { if (z.id !== BROWSER && !needZone(z.id, { opener: btn && btn.id ? `#${CSS.escape(btn.id)}` : undefined })) return; selectZone(z.id, true); renderZoneName(); renderBar(); return play(); } }))], { all: true });
+  const playOnMenu = (btn, play, gen = navGen) => showMenu(btn, [{ title: 'Play on' }, ...zoneList().map((z) => ({ label: z.name, icon: 'zone', on: z.id === state.zone, run: () => { if (z.id !== BROWSER && !needZone(z.id, { gen, opener: btn && btn.id ? `#${CSS.escape(btn.id)}` : undefined })) return; selectZone(z.id, true); renderZoneName(); renderBar(); return play(); } }))], { all: true });
   // Songs not identified yet go in too, kept on this node until they are: the toast says how many
   // of the n songs, after an add to a playlist picked or a new one. A song from a page (itemMenu)
   // comes as { id, local }: its page id says whether it is matched.

@@ -400,8 +400,15 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       await page.waitForTimeout(150);
       const stillTyped = await page.evaluate(() => { const f = document.querySelector('[data-sg="paste"]'); const ta = f?.querySelector('textarea'); const btn = f?.querySelector('button[type="submit"]'); return !!f && f.dataset.before === '1' && ta?.value === 'half-typed-tok' && document.activeElement === btn; });
       check(pollArrived && stillTyped, `${who}: 3 s poll holds redraw while Paste field has text and focus stays inside box`);
+      // A press on a button of the box leaves the focus in the field (Safari gives the button none: the field would lose it, and the redraw take the button away)
+      await page.locator('[data-sg="paste"] textarea').focus();
+      const pressAt = await page.locator('[data-sg="paste"] button[type="submit"]').boundingBox();
+      await page.mouse.move(pressAt.x + pressAt.width / 2, pressAt.y + pressAt.height / 2); await page.mouse.down();
+      const pressed = await page.evaluate(() => { const f = document.querySelector('[data-sg="paste"]'); return !!f && f.dataset.before === '1' && document.activeElement === f.querySelector('textarea'); });
+      await page.mouse.move(1, 1); await page.mouse.up();
+      check(pressed, `${who}: a press on the box's button while a redraw is held keeps the focus in the field`);
       await page.evaluate(() => document.activeElement?.blur());
-      const flushedPaste = await page.waitForFunction(() => { const f = document.querySelector('[data-sg="paste"]'); return !!f && !f.dataset.before; }, null, { timeout: 3000 }).then(() => true, () => false);
+      const flushedPaste = await page.waitForFunction(() => { const f = document.querySelector('[data-sg="paste"]'); return !!f && !f.dataset.before; }, null, { timeout: 1500 }).then(() => true, () => false);
       check(flushedPaste, `${who}: held Paste redraw runs once focus leaves the box`);
       // Held async GET /sources/tidal/signin resolving while typing in Paste holds until focus leaves
       pending = null; await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfin').waitFor();
@@ -417,6 +424,35 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       await page.evaluate(() => document.activeElement?.blur());
       const readFlushed = await page.waitForFunction(() => { const f = document.querySelector('[data-sg="paste"]'); return !!f && !f.dataset.before; }, null, { timeout: 3000 }).then(() => true, () => false);
       check(readFlushed, `${who}: held sign-in read flushes once focus leaves the box`);
+      if (!asListener) {
+        // The list drawn again asked first, the look after it is held for the typed text: the new box is drawn, not left empty.
+        // (which of the two asks first is chance: only a run where the box is still the old one after the second answer counts)
+        let order9 = false; let drawn9 = '';
+        for (let go = 0; go < 10 && !order9; go++) {
+          pending = { ...goodCode, user_code: 'ABCDE' }; await fx.go(page, '/settings/playback'); state.fixtures['/info'] = info(true);
+          await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfcode').waitFor();
+          await mark(page); let free9; signGate = new Promise((res) => { free9 = res; }); const seen9 = within(new Promise((res) => { signAsked = res; })); const n9 = signReads;
+          state.fixtures['/info'] = info(false); await seen9; signGate = null;
+          // (the list is the new one already: the question held back is the list's own)
+          const lists9 = await page.evaluate(() => { const d = document.querySelector('#servicesbox details'); return !!d && !d.dataset.before; });
+          if (!lists9) { free9(); continue; }
+          if (await page.locator('[data-sg-way="paste"]').isHidden()) await page.locator('[data-sg="other"] > summary').click();
+          await page.locator('[data-sg-way="paste"]').click();
+          await page.locator('[data-sg="paste"] textarea').fill('half-typed-list');
+          await page.evaluate(() => { document.querySelector('#tidalsignin').dataset.before = '1'; });
+          if (signReads > n9 + 1) { free9(); continue; } // (the look came before the text was in: it held nothing)
+          for (let i = 0; i < 300 && signReads < n9 + 2; i++) await new Promise((res) => setTimeout(res, 20));
+          await page.waitForTimeout(400);
+          order9 = signReads >= n9 + 2 && await page.locator('#tidalsignin[data-before]').count() === 1;
+          // (looked at in the moment the new box comes: in Chromium the field's own focusout fills it 80 ms later, other browsers send none)
+          await page.evaluate(() => { window.__box9 = null; const mo = new MutationObserver(() => { const b = document.querySelector('#tidalsignin:not([data-before])'); if (b) { mo.disconnect(); window.__box9 = b.textContent.trim().slice(0, 60); } }); mo.observe(document.body, { childList: true, subtree: true }); });
+          free9();
+          if (!order9) continue;
+          await page.waitForFunction(() => window.__box9 !== null, null, { timeout: 6000 }).catch(() => {});
+          drawn9 = await page.evaluate(() => window.__box9 || '');
+        }
+        check(order9 && drawn9.length > 0, `${who}: the list drawn again while a newer look is held for typed text: its box is filled (${order9}, "${drawn9}")`);
+      }
       // Half-typed TIDAL browser redirect address (#tbfinish) holds 3 s poll redraw until focus leaves
       browserWay = true; browserPending = true; pending = { ...goodCode, user_code: 'ABCDE' };
       await fx.go(page, '/settings/playback'); await fx.go(page, '/settings/services?source=tidal');
@@ -430,7 +466,7 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       const addrKept = await page.evaluate(() => { const f = document.querySelector('#tbfinish'); const inp = f?.querySelector('input[name="text"]'); return !!f && f.dataset.before === '1' && inp?.value === 'https://tidal.com/android/login/auth?code=half' && document.activeElement === inp; });
       check(addrPollArrived && addrKept, `${who}: 3 s poll holds redraw while TIDAL address field (#tbfinish) has focus and text`);
       await page.evaluate(() => document.activeElement?.blur());
-      const addrFlushed = await page.waitForFunction(() => { const f = document.querySelector('#tbfinish'); return !!f && !f.dataset.before; }, null, { timeout: 3000 }).then(() => true, () => false);
+      const addrFlushed = await page.waitForFunction(() => { const f = document.querySelector('#tbfinish'); return !!f && !f.dataset.before; }, null, { timeout: 1500 }).then(() => true, () => false);
       check(addrFlushed, `${who}: held TIDAL address redraw runs once focus leaves #tbfinish`);
       // Submitting #tbfinish via Enter while focus stays on input replaces the form with signed-in view immediately
       await page.route('**/v1/sources/tidal/unofficial/browser/finish', (r) => {

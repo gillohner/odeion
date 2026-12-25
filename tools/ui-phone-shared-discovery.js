@@ -696,6 +696,11 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       await page.locator('#search').press('Enter');
       const searchOpened = await until(() => page.evaluate(([s, y]) => window.__opened.filter((u) => u === s).length === 1 && window.__opened.filter((u) => u === y).length === 1, [SPOTIFY_Q, YT_Q]));
       check(!!searchOpened && await page.evaluate(() => location.pathname === '/favourites'), `${label} pasting Spotify/YouTube link in Search opens site once externally without navigating to a broken item page (${await page.evaluate(() => location.pathname)})`);
+      // Such a link in the address (a reload): it stays in the field, no search for its text, nothing opens by itself
+      await page.evaluate(() => { window.__opened = []; });
+      await fx.go(page, `/search?q=${encodeURIComponent(SPOTIFY_Q)}`);
+      const again = await until(() => page.evaluate((q) => (location.pathname === '/search' && !location.search && document.querySelector('#search').value === q ? true : null), SPOTIFY_Q));
+      check(!!again && await page.evaluate(() => (window.__opened || []).length) === 0, `${label} a Spotify link in Search's address stays in the field, without a search for its text (${await page.evaluate(() => location.pathname + location.search)})`);
       check(!state.errors.length, `${label}: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }

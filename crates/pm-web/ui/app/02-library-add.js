@@ -202,6 +202,7 @@
     }
   };
   const madeSummary = (p) => {
+    const had = state.playlists.find((x) => x.id === p.id); if (had) return had; // (the same import sent again)
     const now = Date.now() * 1000;
     return { id: p.id, name: p.name, items: (p.imported || 0) + (p.kept || 0), tracks_only: !p.kept, visibility: 'private', synced: false, covers: [], layout: 'list', created_at: now, updated_at: now };
   };

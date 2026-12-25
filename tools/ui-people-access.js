@@ -722,11 +722,16 @@ const atLoopback = async (context) => {
         });
         assert.equal(tokFail.kept, true, 'refused copy does not reload and discard the one-time password');
         assert.equal(tokFail.err, true);
-        assert.equal(tokFail.toast, 'Couldn’t copy to clipboard');
+        assert.equal(tokFail.toast, 'Couldn’t copy: copy it by hand, then press Reload');
+        assert.equal(await box.locator('#tokendone').innerText(), 'Reload');
         assert.equal(await box.locator('#tokenout code').innerText(), NEW_TOKEN);
         await cleanCopy(page);
         await saidWords(page, 'the owner’s dialogs and toasts', 20);
         assert.deepEqual(state.errors, [], 'no page errors');
+        // (still refused: the button reloads without another try)
+        await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('denied'); } } }); document.execCommand = () => false; });
+        await box.locator('#tokendone').click();
+        await page.waitForFunction(() => window.__noReload === undefined, null, { timeout: 15000 }); // (Reload after a refused copy loads the page again)
         await context.close();
       }
       // ---- the owner, the node's own states ----
