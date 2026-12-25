@@ -568,6 +568,31 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
               `${at}: with a node a library song plays at once while names are on their way`,
             );
             if (relNodePf) relNodePf();
+
+            // with a node a shared song that plays nowhere still opens the menu
+            const UNAVAIL_SH = '0035WKVKQDUNV';
+            const UNAVAIL_SONG = 'https://tidal.com/track/999001';
+            let discoverPlayHits = 0;
+            await nodeCtx.context.route(`**/v1/shared/${BEN}/playlists/${UNAVAIL_SH}`, (r) => r.fulfill({
+              json: {
+                summary: { user: BEN, id: UNAVAIL_SH, link: `pubky://${BEN}/pub/social/v1/posts/${UNAVAIL_SH}`, name: 'Nowhere Mix', items: 1, updated_at: 10, layout: 'list', tracks_only: true },
+                entries: [{ kind: 'track', uri: UNAVAIL_SONG }],
+                play_from: { order: { order: ['library'], services: [] }, own_order: false, items: [{ index: 0, uri: UNAVAIL_SONG, title: 'Unplayable Song', artist: 'Nobody', unavailable: 'Not on your services', plays_from: null, sources: [] }] },
+              },
+            }));
+            await nodeCtx.context.route('**/v1/discover/play*', (r) => {
+              discoverPlayHits += 1;
+              return r.fulfill({ json: { items: [], connect: ['tidal'], preview: null } });
+            });
+            await fx.go(nodeCtx.page, `/shared/${BEN}/${UNAVAIL_SH}`);
+            await nodeCtx.page.locator('#shsongs [data-srow="0"] .name').waitFor();
+            await nodeCtx.page.locator('#shsongs [data-srow="0"] .name').click();
+            await nodeCtx.page.locator('[role="menu"]').waitFor();
+            const menuText = await nodeCtx.page.locator('[role="menu"]').textContent();
+            check(
+              discoverPlayHits >= 1 && /Not on your services/.test(menuText) && /Connect TIDAL/.test(menuText),
+              `${at}: with a node a shared song that plays nowhere still opens the menu`,
+            );
           } finally { await nodeCtx.context.close(); }
         }
 
@@ -591,8 +616,8 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
         await page.locator('#plplay').waitFor();
         await page.locator('#plplay').click();
         await page.waitForFunction(() => /Journey Through Time/.test(document.querySelector('#np')?.textContent || ''));
-        if (relBig3) relBig3();
-        await page.waitForTimeout(150);
+        check(!!relBig3, `${at}: BIG3 play-from was held before landing`);
+        if (relBig3) await fx.landed(page, new RegExp(`/playlists/${BIG3.col.id}/play-from$`), relBig3);
         const newerWon = /Journey Through Time/.test(await page.locator('#np').innerText());
         check(
           playedAfterLeave && newerWon,

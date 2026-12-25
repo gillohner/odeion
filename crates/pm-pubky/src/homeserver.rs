@@ -111,13 +111,21 @@ impl HomeserverError {
         matches!(self, HomeserverError::Pubky(e) if is_not_found(e))
     }
 
-    /// The homeserver refused access (401 or 403): an older session lacks permission for this path.
-    pub fn is_auth_denied(&self) -> bool {
+    /// The homeserver refused access (401): no session or expired session.
+    pub fn is_unauthorized(&self) -> bool {
         matches!(
             self,
             HomeserverError::Pubky(pubky::Error::Request(pubky::errors::RequestError::Server { status, .. }))
                 if *status == reqwest::StatusCode::UNAUTHORIZED
-                    || *status == reqwest::StatusCode::FORBIDDEN
+        )
+    }
+
+    /// The homeserver refused access (403): an older session lacks permission for this path.
+    pub fn is_forbidden(&self) -> bool {
+        matches!(
+            self,
+            HomeserverError::Pubky(pubky::Error::Request(pubky::errors::RequestError::Server { status, .. }))
+                if *status == reqwest::StatusCode::FORBIDDEN
         )
     }
 }

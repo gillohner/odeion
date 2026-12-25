@@ -140,10 +140,19 @@ impl MockHomeserver {
                             return StatusCode::UNAUTHORIZED.into_response();
                         }
                         let cookie = cookie_from_req(&req);
-                        if method == Method::PUT || method == Method::DELETE {
+                        let is_write = method == Method::PUT || method == Method::DELETE;
+                        if path.starts_with("/priv/") {
+                            let has_session = cookie
+                                .as_deref()
+                                .is_some_and(|c| st.sessions.lock().unwrap().contains_key(c));
+                            if !has_session {
+                                return StatusCode::UNAUTHORIZED.into_response();
+                            }
+                        }
+                        if is_write || path.starts_with("/priv/") {
                             if let Some(c) = cookie.as_deref() {
                                 if let Some(caps) = st.session_caps.lock().unwrap().get(c).cloned() {
-                                    if !cap_allows(&caps, &path, true) {
+                                    if !cap_allows(&caps, &path, is_write) {
                                         return (StatusCode::FORBIDDEN, "capability missing").into_response();
                                     }
                                 }
@@ -3764,7 +3773,9 @@ async fn the_last_tag_removed_elsewhere_stays_removed() {
 #[tokio::test]
 async fn a_second_phone_believes_the_homeserver_the_first_one_filled() {
     let hs = MockHomeserver::start().await;
-    let acct1 = hs.full_account().await;
+    let acct1 = hs
+        .account_with_caps("p1-cookie", pm_pubky::homeserver::PHONE_CAPABILITIES)
+        .await;
     let dir1 = tempfile::tempdir().unwrap();
     let p1 = open_phone(dir1.path(), &hs.owner_z32());
     p1.set_homeserver_for_test(acct1.hs.clone());
@@ -3772,12 +3783,9 @@ async fn a_second_phone_believes_the_homeserver_the_first_one_filled() {
     let (a1, s1_srv) = pm_offline::phone::serve(p1.clone()).await.unwrap();
     let b1 = format!("http://{a1}");
 
-    let acct2a = hs.full_account().await;
-    let dir2a = tempfile::tempdir().unwrap();
-    let p2a = open_phone(dir2a.path(), &hs.owner_z32());
-    p2a.set_homeserver_for_test(acct2a.hs.clone());
-
-    let acct2b = hs.full_account().await;
+    let acct2b = hs
+        .account_with_caps("p2b-cookie", pm_pubky::homeserver::PHONE_CAPABILITIES)
+        .await;
     let dir2b = tempfile::tempdir().unwrap();
     let p2b = open_phone(dir2b.path(), &hs.owner_z32());
     p2b.set_homeserver_for_test(acct2b.hs.clone());
@@ -3786,8 +3794,7 @@ async fn a_second_phone_believes_the_homeserver_the_first_one_filled() {
     let b2b = format!("http://{a2b}");
 
     let http = reqwest::Client::new();
-    let t1_song = "https://tidal.com/track/1731";
-    let t2_song = "https://tidal.com/track/1732";
+    let keep_song = "https://tidal.com/track/1731";
     let bm = "https://tidal.com/track/1733";
     let old_song = "https://tidal.com/track/1734";
 
@@ -3797,16 +3804,7 @@ async fn a_second_phone_believes_the_homeserver_the_first_one_filled() {
         &k1,
         Method::PUT,
         "/v1/tags",
-        Some(json!({ "uri": t1_song, "label": "keep" })),
-    )
-    .await;
-    call(
-        &http,
-        &b1,
-        &k1,
-        Method::PUT,
-        "/v1/tags",
-        Some(json!({ "uri": t2_song, "label": "wait" })),
+        Some(json!({ "uri": keep_song, "label": "keep" })),
     )
     .await;
     call(
@@ -3820,8 +3818,7 @@ async fn a_second_phone_believes_the_homeserver_the_first_one_filled() {
     .await;
     data::sync(&p1, &acct1).await;
 
-    // Phone 2a and Phone 2b synced to the first homeserver (2b also had `old` before reset).
-    data::sync(&p2a, &acct2a).await;
+    // Phone 2b synced to the first homeserver and also had its own synced `old` tag before reset.
     data::sync(&p2b, &acct2b).await;
     call(
         &http,
@@ -3834,33 +3831,9 @@ async fn a_second_phone_believes_the_homeserver_the_first_one_filled() {
     .await;
     data::sync(&p2b, &acct2b).await;
 
-    // Homeserver emptied; block `wait` tag so Phone 1 only finishes part of its writes.
+    // Homeserver emptied; Phone 1 fills it again first (queues in pass 1, uploads in pass 2).
     hs.store.files.lock().unwrap().clear();
-    let wait_id = pm_pubky::v1::music_tag(t2_song, "wait", 1).unwrap().1;
-    *hs.store.fail_put_err_sub.lock().unwrap() = Some((wait_id.clone(), StatusCode::INSUFFICIENT_STORAGE));
-
     data::sync(&p1, &acct1).await;
-    data::sync(&p1, &acct1).await;
-    assert!(
-        !hs.store
-            .files
-            .lock()
-            .unwrap()
-            .contains_key(pm_appdata::paths::HOME_PATH),
-        "home.json must not be written while tag writes are still waiting"
-    );
-
-    // While Phone 1 is still writing, Phone 2a sees no home.json and does NOT drop `wait`.
-    data::sync(&p2a, &acct2a).await;
-    let p2a_local: data::Local =
-        serde_json::from_slice(&std::fs::read(dir2a.path().join("data.json")).unwrap()).unwrap();
-    assert!(
-        p2a_local.tags.values().any(|t| t.label == "wait"),
-        "second phone must not drop tags while first phone still writes"
-    );
-
-    // Phone 1 finishes writing; now home.json is written.
-    *hs.store.fail_put_err_sub.lock().unwrap() = None;
     data::sync(&p1, &acct1).await;
     assert!(
         hs.store
@@ -3868,22 +3841,54 @@ async fn a_second_phone_believes_the_homeserver_the_first_one_filled() {
             .lock()
             .unwrap()
             .contains_key(pm_appdata::paths::HOME_PATH),
-        "home.json written once all tag/bookmark writes finish"
+        "first phone writes home.json"
     );
 
-    // Now Phone 2b syncs: sees another id in home.json, takes it, and believes the listings.
+    // Phone 2b's first pass there: sees another id, keeps and queues its own `old` tag, takes home id.
     data::sync(&p2b, &acct2b).await;
-    let (_, p2b_tags) = call(&http, &b2b, &k2b, Method::GET, "/v1/tags", None).await;
-    let labels: Vec<&str> = p2b_tags["tags"]
+    let (_, p2b_tags_after_first) = call(&http, &b2b, &k2b, Method::GET, "/v1/tags", None).await;
+    let labels_first: Vec<&str> = p2b_tags_after_first["tags"]
         .as_array()
         .unwrap()
         .iter()
         .map(|t| t["label"].as_str().unwrap())
         .collect();
-    assert!(labels.contains(&"keep") && labels.contains(&"wait"), "{labels:?}");
     assert!(
-        !labels.contains(&"old"),
-        "second phone believes filled homeserver and drops stale tag: {labels:?}"
+        labels_first.contains(&"keep") && labels_first.contains(&"old"),
+        "second phone keeps its own old tag in first pass there: {labels_first:?}"
+    );
+    // Phone 2b's pending upload (woken by data_soon after first pass) puts `old` onto the homeserver.
+    data::write_pending(&p2b, &acct2b).await;
+    let old_id = pm_pubky::v1::music_tag(old_song, "old", 1).unwrap().1;
+    let old_path = pm_pubky::tags_util::v1_tag_path(&old_id);
+    assert!(
+        hs.store.files.lock().unwrap().contains_key(&old_path),
+        "second phone's old tag is uploaded after its first pass"
+    );
+
+    // From the second pass on, Phone 2b believes the listing: removing `keep` elsewhere drops it on 2b.
+    call(
+        &http,
+        &b1,
+        &k1,
+        Method::DELETE,
+        &format!("/v1/tags?uri={keep_song}&label=keep"),
+        None,
+    )
+    .await;
+    data::sync(&p1, &acct1).await;
+    data::sync(&p2b, &acct2b).await;
+    let (_, p2b_tags_after_second) = call(&http, &b2b, &k2b, Method::GET, "/v1/tags", None).await;
+    let labels_second: Vec<&str> = p2b_tags_after_second["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        labels_second,
+        vec!["old"],
+        "from second pass on, second phone believes the listing: {labels_second:?}"
     );
     s1_srv.abort();
     s2b_srv.abort();
@@ -3982,4 +3987,546 @@ async fn bookmarks_arrive_while_a_tag_file_cannot_be_read() {
         "bookmarks must arrive even while a tag file cannot be read"
     );
     srv.abort();
+}
+
+#[tokio::test]
+async fn an_empty_phone_first_on_a_new_homeserver_costs_nothing() {
+    let hs = MockHomeserver::start().await;
+    let acct_a = hs
+        .account_with_caps("a-cookie", pm_pubky::homeserver::PHONE_CAPABILITIES)
+        .await;
+    let dir_a = tempfile::tempdir().unwrap();
+    let p_a = open_phone(dir_a.path(), &hs.owner_z32());
+    p_a.set_homeserver_for_test(acct_a.hs.clone());
+    let k_a = p_a.key().to_string();
+    let (addr_a, srv_a) = pm_offline::phone::serve(p_a.clone()).await.unwrap();
+    let base_a = format!("http://{addr_a}");
+
+    let acct_c = hs
+        .account_with_caps("c-cookie", pm_pubky::homeserver::PHONE_CAPABILITIES)
+        .await;
+    let dir_c = tempfile::tempdir().unwrap();
+    let p_c = open_phone(dir_c.path(), &hs.owner_z32());
+    p_c.set_homeserver_for_test(acct_c.hs.clone());
+    let k_c = p_c.key().to_string();
+    let (addr_c, srv_c) = pm_offline::phone::serve(p_c.clone()).await.unwrap();
+    let base_c = format!("http://{addr_c}");
+
+    let http = reqwest::Client::new();
+    let s1 = "https://tidal.com/track/1801";
+    let s2 = "https://tidal.com/track/1802";
+    let bm_song = "https://tidal.com/track/1803";
+    let friend = Keypair::random().public_key().z32();
+    let cid = pm_pubky::ids::timestamp_id(1_792_570_000_000_000);
+    let followed_col = format!("pubky://{friend}/pub/social/v1/posts/{cid}");
+
+    call(
+        &http,
+        &base_a,
+        &k_a,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": s1, "label": "dub" })),
+    )
+    .await;
+    call(
+        &http,
+        &base_a,
+        &k_a,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": s2, "label": "roots" })),
+    )
+    .await;
+    call(
+        &http,
+        &base_a,
+        &k_a,
+        Method::PUT,
+        "/v1/favourites",
+        Some(json!({ "uri": bm_song })),
+    )
+    .await;
+    call(
+        &http,
+        &base_a,
+        &k_a,
+        Method::PUT,
+        "/v1/favourites",
+        Some(json!({ "uri": followed_col })),
+    )
+    .await;
+    let (st_sm, _) = call(
+        &http,
+        &base_a,
+        &k_a,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Dub Mix", "tags": ["dub"], "reach": "me" })),
+    )
+    .await;
+    assert_eq!(st_sm, 201);
+    data::sync(&p_a, &acct_a).await;
+
+    // Homeserver is emptied; fresh empty phone C syncs first (writes home.json).
+    hs.store.files.lock().unwrap().clear();
+    data::sync(&p_c, &acct_c).await;
+    assert!(
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .contains_key(pm_appdata::paths::HOME_PATH),
+        "empty phone C writes home.json"
+    );
+
+    // Phone A syncs (queues missing items and takes C's id), then flushes writes.
+    data::sync(&p_a, &acct_a).await;
+    data::sync(&p_a, &acct_a).await;
+
+    let (_, tags_a) = call(&http, &base_a, &k_a, Method::GET, "/v1/tags", None).await;
+    let labels_a: Vec<&str> = tags_a["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert!(
+        labels_a.contains(&"dub") && labels_a.contains(&"roots"),
+        "A keeps all tags: {labels_a:?}"
+    );
+    let (_, favs_a) = call(&http, &base_a, &k_a, Method::GET, "/v1/favourites", None).await;
+    let uris_a: Vec<&str> = favs_a["uris"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u.as_str().unwrap())
+        .collect();
+    assert!(
+        uris_a.contains(&bm_song) && uris_a.contains(&followed_col.as_str()),
+        "A keeps all bookmarks including followed collection: {uris_a:?}"
+    );
+    let (_, smart_a) = call(&http, &base_a, &k_a, Method::GET, "/v1/smart", None).await;
+    assert_eq!(smart_a.as_array().unwrap().len(), 1, "A keeps smart collection");
+
+    {
+        let files = hs.store.files.lock().unwrap();
+        let tag_files = files
+            .keys()
+            .filter(|k| k.starts_with("/pub/social/v1/tags/"))
+            .count();
+        let bm_files = files
+            .keys()
+            .filter(|k| k.starts_with("/priv/social/v1/bookmarks/"))
+            .count();
+        assert_eq!(tag_files, 2, "both tags on homeserver");
+        assert_eq!(bm_files, 2, "both bookmarks on homeserver");
+        let prefs: Value =
+            serde_json::from_slice(files.get(pm_pubky::homeserver::PREFS_PATH).unwrap()).unwrap();
+        assert_eq!(
+            prefs["smart_collections"].as_object().unwrap().len(),
+            1,
+            "smart collection on homeserver: {prefs}"
+        );
+    }
+
+    // C syncs, removes one tag and one bookmark, and syncs again.
+    data::sync(&p_c, &acct_c).await;
+    call(
+        &http,
+        &base_c,
+        &k_c,
+        Method::DELETE,
+        &format!("/v1/tags?uri={s2}&label=roots"),
+        None,
+    )
+    .await;
+    call(
+        &http,
+        &base_c,
+        &k_c,
+        Method::DELETE,
+        &format!("/v1/favourites?uri={bm_song}"),
+        None,
+    )
+    .await;
+    data::sync(&p_c, &acct_c).await;
+
+    // A's next pass believes C's home id and drops the removed tag and bookmark.
+    data::sync(&p_a, &acct_a).await;
+    let (_, tags_a2) = call(&http, &base_a, &k_a, Method::GET, "/v1/tags", None).await;
+    let labels_a2: Vec<&str> = tags_a2["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels_a2, vec!["dub"], "removed tag gone on A: {labels_a2:?}");
+    let (_, favs_a2) = call(&http, &base_a, &k_a, Method::GET, "/v1/favourites", None).await;
+    let uris_a2: Vec<&str> = favs_a2["uris"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        uris_a2,
+        vec![followed_col.as_str()],
+        "removed bookmark gone on A: {uris_a2:?}"
+    );
+
+    srv_a.abort();
+    srv_c.abort();
+}
+
+#[tokio::test]
+async fn a_phone_without_an_id_fills_a_new_homeserver() {
+    let hs = MockHomeserver::start().await;
+    let old_caps = pm_pubky::homeserver::PHONE_CAPABILITIES
+        .split(',')
+        .filter(|c| !c.contains("home.json"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let old_acct = hs.account_with_caps("old-cookie", &old_caps).await;
+    let dir = tempfile::tempdir().unwrap();
+    let p = open_phone(dir.path(), &hs.owner_z32());
+    p.set_homeserver_for_test(old_acct.hs.clone());
+    let key = p.key().to_string();
+    let (addr, srv) = pm_offline::phone::serve(p.clone()).await.unwrap();
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+
+    let s1 = "https://tidal.com/track/1811";
+    let bm = "https://tidal.com/track/1812";
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": s1, "label": "dub" })),
+    )
+    .await;
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/favourites",
+        Some(json!({ "uri": bm })),
+    )
+    .await;
+    call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Old Caps Smart", "tags": ["dub"], "reach": "me" })),
+    )
+    .await;
+
+    // Sync while home.json answers 403 (read and write): data syncs, no home.json written.
+    data::sync(&p, &old_acct).await;
+    assert!(
+        !hs.store
+            .files
+            .lock()
+            .unwrap()
+            .contains_key(pm_appdata::paths::HOME_PATH),
+        "home.json not written under 403"
+    );
+
+    // Homeserver is emptied; user signs in again with the home.json permission.
+    hs.store.files.lock().unwrap().clear();
+    let full_acct = hs.full_account().await;
+    p.set_homeserver_for_test(full_acct.hs.clone());
+
+    data::sync(&p, &full_acct).await;
+    data::sync(&p, &full_acct).await;
+
+    let (_, tags) = call(&http, &base, &key, Method::GET, "/v1/tags", None).await;
+    assert_eq!(tags["tags"].as_array().unwrap().len(), 1, "tag kept: {tags}");
+    let (_, favs) = call(&http, &base, &key, Method::GET, "/v1/favourites", None).await;
+    assert_eq!(favs["uris"].as_array().unwrap().len(), 1, "bookmark kept: {favs}");
+    let (_, smart) = call(&http, &base, &key, Method::GET, "/v1/smart", None).await;
+    assert_eq!(smart.as_array().unwrap().len(), 1, "smart kept: {smart}");
+    let files = hs.store.files.lock().unwrap();
+    assert!(files.contains_key(pm_appdata::paths::HOME_PATH));
+    assert!(files.keys().any(|k| k.starts_with("/pub/social/v1/tags/")));
+    assert!(files.keys().any(|k| k.starts_with("/priv/social/v1/bookmarks/")));
+    srv.abort();
+}
+
+#[tokio::test]
+async fn an_old_sign_in_follows_removals_and_a_lost_one_drops_nothing() {
+    let hs = MockHomeserver::start().await;
+    let old_caps = pm_pubky::homeserver::PHONE_CAPABILITIES
+        .split(',')
+        .filter(|c| !c.contains("home.json"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let old_acct = hs.account_with_caps("old-cookie", &old_caps).await;
+    let full_acct = hs.full_account().await;
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let p_a = open_phone(dir_a.path(), &hs.owner_z32());
+    p_a.set_homeserver_for_test(old_acct.hs.clone());
+    let k_a = p_a.key().to_string();
+    let (addr_a, srv_a) = pm_offline::phone::serve(p_a.clone()).await.unwrap();
+    let base_a = format!("http://{addr_a}");
+
+    let dir_b = tempfile::tempdir().unwrap();
+    let p_b = open_phone(dir_b.path(), &hs.owner_z32());
+    p_b.set_homeserver_for_test(full_acct.hs.clone());
+    let k_b = p_b.key().to_string();
+    let (addr_b, srv_b) = pm_offline::phone::serve(p_b.clone()).await.unwrap();
+    let base_b = format!("http://{addr_b}");
+
+    let http = reqwest::Client::new();
+    let s1 = "https://tidal.com/track/1821";
+    let s2 = "https://tidal.com/track/1822";
+    let bm = "https://tidal.com/track/1823";
+    call(
+        &http,
+        &base_a,
+        &k_a,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": s1, "label": "gone" })),
+    )
+    .await;
+    call(
+        &http,
+        &base_a,
+        &k_a,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": s2, "label": "stay" })),
+    )
+    .await;
+    call(
+        &http,
+        &base_a,
+        &k_a,
+        Method::PUT,
+        "/v1/favourites",
+        Some(json!({ "uri": bm })),
+    )
+    .await;
+    data::sync(&p_a, &old_acct).await;
+
+    // Another device removes `gone` via HTTP route and syncs.
+    data::sync(&p_b, &full_acct).await;
+    call(
+        &http,
+        &base_b,
+        &k_b,
+        Method::DELETE,
+        &format!("/v1/tags?uri={s1}&label=gone"),
+        None,
+    )
+    .await;
+    data::sync(&p_b, &full_acct).await;
+
+    // With 403 on home.json (and whole Bookmarks listing), A drops the tag removed elsewhere.
+    data::sync(&p_a, &old_acct).await;
+    let (_, tags1) = call(&http, &base_a, &k_a, Method::GET, "/v1/tags", None).await;
+    let labels1: Vec<&str> = tags1["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        labels1,
+        vec!["stay"],
+        "with 403, tag removed elsewhere goes: {labels1:?}"
+    );
+
+    // Session lost (401 on /priv) and empty /pub tag listing: nothing goes.
+    hs.store.sessions.lock().unwrap().remove("old-cookie");
+    hs.store
+        .files
+        .lock()
+        .unwrap()
+        .retain(|k, _| !k.starts_with("/pub/social/v1/tags/"));
+    data::sync(&p_a, &old_acct).await;
+
+    let (_, tags2) = call(&http, &base_a, &k_a, Method::GET, "/v1/tags", None).await;
+    let labels2: Vec<&str> = tags2["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        labels2,
+        vec!["stay"],
+        "with 401 on /priv and empty tag listing, nothing goes: {labels2:?}"
+    );
+    let (_, favs2) = call(&http, &base_a, &k_a, Method::GET, "/v1/favourites", None).await;
+    assert_eq!(favs2["uris"].as_array().unwrap().len(), 1);
+
+    srv_a.abort();
+    srv_b.abort();
+}
+
+#[tokio::test]
+async fn smart_collections_go_to_a_new_homeserver() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+
+    let (st1, s1) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Keep Smart", "tags": ["dub"], "reach": "me" })),
+    )
+    .await;
+    assert_eq!(st1, 201);
+    let id1 = s1["id"].as_str().unwrap().to_string();
+    data::sync(&p, &acct).await;
+
+    // Part 1: new/emptied homeserver with NO prefs.json there.
+    hs.store.files.lock().unwrap().clear();
+    data::sync(&p, &acct).await;
+    data::sync(&p, &acct).await;
+    {
+        let files = hs.store.files.lock().unwrap();
+        let prefs: Value =
+            serde_json::from_slice(files.get(pm_pubky::homeserver::PREFS_PATH).unwrap()).unwrap();
+        let sc = prefs["smart_collections"].as_object().unwrap();
+        assert!(
+            sc.contains_key(&id1),
+            "smart collection uploaded without prefs.json: {prefs}"
+        );
+    }
+
+    // Part 2: new/emptied homeserver with a NEWER prefs.json that has no smart_collections.
+    hs.store.files.lock().unwrap().clear();
+    let newer_ms = (pm_pubky::ids::now_micros() / 1000) as u64 + 60_000;
+    hs.store.files.lock().unwrap().insert(
+        pm_pubky::homeserver::PREFS_PATH.to_string(),
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "updated_at": newer_ms,
+            "quality": { "tidal": "high" }
+        }))
+        .unwrap(),
+    );
+    data::sync(&p, &acct).await;
+    data::sync(&p, &acct).await;
+
+    let files = hs.store.files.lock().unwrap();
+    let prefs: Value = serde_json::from_slice(files.get(pm_pubky::homeserver::PREFS_PATH).unwrap()).unwrap();
+    let sc = prefs["smart_collections"].as_object().unwrap();
+    assert!(
+        sc.contains_key(&id1),
+        "smart collection uploaded with newer prefs.json lacking smart: {prefs}"
+    );
+    assert_eq!(prefs["quality"]["tidal"], "high");
+    srv.abort();
+}
+
+#[tokio::test]
+async fn a_removal_elsewhere_during_the_refill_stays() {
+    let hs = MockHomeserver::start().await;
+    let acct_a = hs
+        .account_with_caps("a-cookie", pm_pubky::homeserver::PHONE_CAPABILITIES)
+        .await;
+    let dir_a = tempfile::tempdir().unwrap();
+    let p_a = open_phone(dir_a.path(), &hs.owner_z32());
+    p_a.set_homeserver_for_test(acct_a.hs.clone());
+    let k_a = p_a.key().to_string();
+    let (addr_a, srv_a) = pm_offline::phone::serve(p_a.clone()).await.unwrap();
+    let base_a = format!("http://{addr_a}");
+
+    let acct_b = hs
+        .account_with_caps("b-cookie", pm_pubky::homeserver::PHONE_CAPABILITIES)
+        .await;
+    let dir_b = tempfile::tempdir().unwrap();
+    let p_b = open_phone(dir_b.path(), &hs.owner_z32());
+    p_b.set_homeserver_for_test(acct_b.hs.clone());
+    let k_b = p_b.key().to_string();
+    let (addr_b, srv_b) = pm_offline::phone::serve(p_b.clone()).await.unwrap();
+    let base_b = format!("http://{addr_b}");
+
+    let http = reqwest::Client::new();
+    let full_song = "https://tidal.com/track/1841";
+    let other_song = "https://tidal.com/track/1842";
+    call(
+        &http,
+        &base_a,
+        &k_a,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": full_song, "label": "stuck" })),
+    )
+    .await;
+    call(
+        &http,
+        &base_a,
+        &k_a,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": other_song, "label": "other" })),
+    )
+    .await;
+    data::sync(&p_a, &acct_a).await;
+    data::sync(&p_b, &acct_b).await;
+
+    // Homeserver emptied; `stuck` tag answers 507 on write all the time.
+    hs.store.files.lock().unwrap().clear();
+    let stuck_id = pm_pubky::v1::music_tag(full_song, "stuck", 1).unwrap().1;
+    *hs.store.fail_put_507_sub.lock().unwrap() = Some(stuck_id);
+
+    // Pass 1 queues both tags and writes home.json; Pass 2 uploads `other` while `stuck` keeps failing 507.
+    data::sync(&p_a, &acct_a).await;
+    data::sync(&p_a, &acct_a).await;
+    let other_id = pm_pubky::v1::music_tag(other_song, "other", 1).unwrap().1;
+    let other_path = pm_pubky::tags_util::v1_tag_path(&other_id);
+    assert!(
+        hs.store.files.lock().unwrap().contains_key(&other_path),
+        "other tag refilled while stuck tag gets 507"
+    );
+
+    // Another device removes `other` via HTTP route and syncs.
+    call(
+        &http,
+        &base_b,
+        &k_b,
+        Method::DELETE,
+        &format!("/v1/tags?uri={other_song}&label=other"),
+        None,
+    )
+    .await;
+    data::sync(&p_b, &acct_b).await;
+    assert!(!hs.store.files.lock().unwrap().contains_key(&other_path));
+
+    // Next two passes on A (with 507 still active): `other` stays gone on A and on homeserver.
+    data::sync(&p_a, &acct_a).await;
+    data::sync(&p_a, &acct_a).await;
+
+    let (_, tags_a) = call(&http, &base_a, &k_a, Method::GET, "/v1/tags", None).await;
+    let labels_a: Vec<&str> = tags_a["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        labels_a,
+        vec!["stuck"],
+        "removed tag must not return across next two passes: {labels_a:?}"
+    );
+    assert!(
+        !hs.store.files.lock().unwrap().contains_key(&other_path),
+        "removed tag must not be re-uploaded to homeserver"
+    );
+
+    srv_a.abort();
+    srv_b.abort();
 }

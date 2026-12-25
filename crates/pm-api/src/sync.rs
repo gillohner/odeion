@@ -1605,13 +1605,29 @@ async fn push_one_post(
             }
         };
         if let MusicContent::Playlist(local_pl) = &content {
-            let (local_base, share_pending) = {
+            let (local_base, share_pending, unpublish_pending) = {
                 let lib = checked_lib(io, library)?;
                 (
                     crate::playlists::base_id(&lib, &row.id),
                     crate::playlists::is_share_pending(&lib, &row.id),
+                    crate::playlists::is_unpublish_pending(&lib, &row.id),
                 )
             };
+            if !public && unpublish_pending {
+                for path in heads.take_in(v1::Root::Pub, v1::SOCIAL_NAMESPACE, &row.id) {
+                    if let Err(e) = io.delete_quietly(&path).await {
+                        let msg = format!("unpublish {path}: {e}");
+                        let stop = is_forbidden(&msg);
+                        report.errors.push(namespace_hint(msg));
+                        return Ok(stop);
+                    }
+                }
+                let lib = checked_lib(io, library)?;
+                if lib.music_post_stamp(&row.id)? == Some(orig_stamp) {
+                    let _ =
+                        crate::playlists::set_unpublish_pending(&lib, Some(io.owner_z32()), &row.id, false);
+                }
+            }
             let priv_head = heads
                 .posts
                 .get(&(false, v1::SOCIAL_NAMESPACE))
@@ -1663,8 +1679,19 @@ async fn push_one_post(
                     }
                     let merged =
                         pm_pubky::collections_util::merge_playlists(base.as_ref(), local_pl, &rem_pl);
-                    let remote_has_pub = heads.has_in(v1::Root::Pub, v1::SOCIAL_NAMESPACE, &row.id);
-                    effective_public = public && (share_pending || remote_has_pub);
+                    let pub_head = heads
+                        .posts
+                        .get(&(true, v1::SOCIAL_NAMESPACE))
+                        .and_then(|m| m.get(&row.id));
+                    effective_public = if unpublish_pending {
+                        false
+                    } else if public && share_pending {
+                        true
+                    } else if public {
+                        pub_head.is_some()
+                    } else {
+                        pub_head.is_some_and(|ph| ph.edit_id == rh.edit_id)
+                    };
                     content = MusicContent::Playlist(merged);
                     merged_content = Some(content.clone());
                 }
@@ -1710,6 +1737,13 @@ async fn push_one_post(
                             if let Some(eid) = written_edit_id.as_deref() {
                                 let _ = crate::playlists::set_base_id(&lib, &row.id, Some(eid));
                             }
+                            if effective_public && !public {
+                                let _ = crate::playlists::clear_closed_deleted_id(
+                                    &lib,
+                                    Some(io.owner_z32()),
+                                    &row.id,
+                                );
+                            }
                             if public && !effective_public {
                                 let _ =
                                     crate::playlists::add_closed_deleted(&lib, Some(io.owner_z32()), &row.id);
@@ -1731,6 +1765,10 @@ async fn push_one_post(
                     let stop = is_forbidden(&e);
                     report.errors.push(namespace_hint(e));
                     return Ok(stop);
+                }
+                if !moves && effective_public && matches!(content, MusicContent::Playlist(_)) {
+                    let lib = checked_lib(io, library)?;
+                    let _ = crate::playlists::set_share_pending(&lib, Some(io.owner_z32()), &row.id, false);
                 }
             }
             Err(e) => {
@@ -5374,6 +5412,10 @@ mod tests {
                 .any(|k| k.starts_with(&format!("/pub/social/v1/posts/{id1}/"))),
             "Share pressed while homeserver was away goes out on next pass"
         );
+        assert!(
+            !crate::playlists::is_share_pending(&s.library.lock().unwrap(), &id1),
+            "share_pending cleared after part 1"
+        );
 
         // 2. Private written and public refused with 507 (also when remote writes a newer private version before retry).
         let (st, c2) = call_app(
@@ -5422,6 +5464,10 @@ mod tests {
                 .any(|k| k.starts_with(&format!("/pub/social/v1/posts/{id2}/"))),
             "failed public write goes out on next pass"
         );
+        assert!(
+            !crate::playlists::is_share_pending(&s.library.lock().unwrap(), &id2),
+            "share_pending cleared after part 2"
+        );
 
         // 3. Created as public while homeserver refuses /pub/ with 507.
         let (st, c3) = call_app(
@@ -5452,6 +5498,10 @@ mod tests {
                 .keys()
                 .any(|k| k.starts_with(&format!("/pub/social/v1/posts/{id3}/"))),
             "created-as-public collection goes public on next pass"
+        );
+        assert!(
+            !crate::playlists::is_share_pending(&s.library.lock().unwrap(), &id3),
+            "share_pending cleared after part 3"
         );
     }
 
@@ -5499,6 +5549,10 @@ mod tests {
         .await;
         assert_eq!(st, axum::http::StatusCode::OK);
         assert_eq!(priv_res["summary"]["visibility"], "private");
+        assert!(
+            !crate::playlists::is_share_pending(&s.library.lock().unwrap(), &id),
+            "share_pending cleared on Make private"
+        );
 
         assert!(sync_pass(&io, &s).await.errors.is_empty());
         let (st, got) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
@@ -5743,6 +5797,477 @@ mod tests {
                 "pushed legacy waiting edit gets its base"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_share_on_the_phone_survives_an_edit_on_the_node() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let s1 = "https://tidal.com/track/9101";
+        let s2 = "https://tidal.com/track/9102";
+        let s3 = "https://tidal.com/track/9103";
+        let app = crate::router(s.clone());
+        let (st, created) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Phone Share", "uris": [s1], "public": false })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id = created["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        // Phone writes a newer private version AND a public copy with the same edit id, plus a tag on it.
+        let e1 = crate::playlists::base_id(&s.library.lock().unwrap(), &id).unwrap();
+        let mut pl_phone = read_latest_priv_playlist(&io, &id).await;
+        pl_phone.items.push(pm_pubky::schemas::PlaylistItem::new(
+            &pm_model::MusicUri::parse(s2).unwrap(),
+        ));
+        pl_phone.updated_at = pm_pubky::ids::now_micros();
+        let e2 = write_remote_playlist_version(&io, ME, &id, &e1, &pl_phone, true);
+        let col_uri = format!("pubky://{ME}/pub/social/v1/posts/{id}");
+        let (tag_obj, _, tag_path) = v1::music_tag(&col_uri, "dub", pm_pubky::ids::now_micros()).unwrap();
+        io.write_pub(&tag_path, &serde_json::to_vec(&tag_obj).unwrap());
+
+        // Node adds a song through the HTTP route, then runs a sync pass.
+        let (st, _) = call_app(
+            &app,
+            "POST",
+            &format!("/v1/playlists/{id}/items"),
+            Some(serde_json::json!({ "uris": [s3] })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+
+        let rep = sync_pass(&io, &s).await;
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+
+        let (st, got) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        assert_eq!(got["summary"]["visibility"], "public");
+        let pub_bytes = io
+            .pub_files
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| k.starts_with(&format!("/pub/social/v1/posts/{id}/")))
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(_, v)| v.clone())
+            .expect("public copy present");
+        let pub_post: pubky_social_specs::PubkySocialPost = serde_json::from_slice(&pub_bytes).unwrap();
+        assert!(
+            pub_post.content.contains(s2) && pub_post.content.contains(s3),
+            "public copy holds both changes: {}",
+            pub_post.content
+        );
+        assert!(
+            io.pub_files.lock().unwrap().contains_key(&tag_path),
+            "tag of the person on the collection stays on homeserver"
+        );
+        let (_, tag_res) = call_app(&app, "GET", &format!("/v1/tags?uri={col_uri}"), None).await;
+        assert!(
+            tag_res["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["label"] == "dub"),
+            "tag arrives on node: {tag_res}"
+        );
+
+        // Part 2: Make private pressed on the node while homeserver is away wins over that Share.
+        let mut pl_phone2 = read_latest_priv_playlist(&io, &id).await;
+        pl_phone2.updated_at = pm_pubky::ids::now_micros();
+        let _e3 = write_remote_playlist_version(&io, ME, &id, &e2, &pl_phone2, true);
+        *io.fail_list_sub.lock().unwrap() = Some(format!("/{id}/"));
+        let (st, _) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id}/visibility"),
+            Some(serde_json::json!({ "public": false })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        *io.fail_list_sub.lock().unwrap() = None;
+
+        let rep2 = sync_pass(&io, &s).await;
+        assert!(rep2.errors.is_empty(), "{:?}", rep2.errors);
+        let (_, got2) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        assert_eq!(got2["summary"]["visibility"], "private");
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .all(|k| !k.starts_with(&format!("/pub/social/v1/posts/{id}/"))),
+            "Make private while homeserver was away wins over phone Share"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delete_while_the_homeserver_is_away_goes_out_with_the_next_pass() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let app = crate::router(s.clone());
+        let (st, created) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Away Del", "uris": ["https://tidal.com/track/9201"], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id = created["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        *io.fail_list_sub.lock().unwrap() = Some(format!("/{id}/"));
+        let (st, _) = call_app(&app, "DELETE", &format!("/v1/playlists/{id}"), None).await;
+        assert_eq!(st, axum::http::StatusCode::NO_CONTENT);
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|k| k.starts_with(&format!("/pub/social/v1/posts/{id}/"))),
+            "public copy still up while homeserver was away"
+        );
+        *io.fail_list_sub.lock().unwrap() = None;
+
+        let rep = sync_pass(&io, &s).await;
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert!(
+            io.priv_files
+                .lock()
+                .unwrap()
+                .contains_key(&v1::deleted_mark_path(&id)),
+            "mark written on next pass"
+        );
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .all(|k| !k.starts_with(&format!("/pub/social/v1/posts/{id}/"))),
+            "/pub is empty after next pass"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_newer_version_that_cannot_be_read_writes_nothing() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let s1 = "https://tidal.com/track/9301";
+        let s2 = "https://tidal.com/track/9302";
+        let s3 = "https://tidal.com/track/9303";
+        let app = crate::router(s.clone());
+        let (st, c_bad) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Bad H", "uris": [s1], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id_bad = c_bad["summary"]["id"].as_str().unwrap().to_string();
+
+        let (st, c_good) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Good Col", "uris": [s1], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id_good = c_good["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        let e1_bad = crate::playlists::base_id(&s.library.lock().unwrap(), &id_bad).unwrap();
+        let mut pl_phone = read_latest_priv_playlist(&io, &id_bad).await;
+        pl_phone.items.push(pm_pubky::schemas::PlaylistItem::new(
+            &pm_model::MusicUri::parse(s2).unwrap(),
+        ));
+        pl_phone.updated_at = pm_pubky::ids::now_micros();
+        let e2_bad = write_remote_playlist_version(&io, ME, &id_bad, &e1_bad, &pl_phone, true);
+
+        // Node edits both collections via HTTP routes.
+        call_app(
+            &app,
+            "POST",
+            &format!("/v1/playlists/{id_bad}/items"),
+            Some(serde_json::json!({ "uris": [s3] })),
+        )
+        .await;
+        call_app(
+            &app,
+            "POST",
+            &format!("/v1/playlists/{id_good}/items"),
+            Some(serde_json::json!({ "uris": [s2] })),
+        )
+        .await;
+
+        // 1. Read error on newer remote version H: writes nothing for id_bad, id_good still goes out.
+        *io.fail_get_sub.lock().unwrap() = Some(format!("{e2_bad}.json"));
+        let bad_priv_before: Vec<String> = io
+            .priv_files
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.contains(&id_bad))
+            .cloned()
+            .collect();
+        let bad_pub_before: Vec<String> = io
+            .pub_files
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.contains(&id_bad))
+            .cloned()
+            .collect();
+        let rep1 = sync_pass(&io, &s).await;
+        assert!(!rep1.errors.is_empty(), "read error on H reported");
+        let bad_priv_after: Vec<String> = io
+            .priv_files
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.contains(&id_bad))
+            .cloned()
+            .collect();
+        let bad_pub_after: Vec<String> = io
+            .pub_files
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.contains(&id_bad))
+            .cloned()
+            .collect();
+        assert_eq!(bad_priv_before, bad_priv_after);
+        assert_eq!(bad_pub_before, bad_pub_after);
+        let (_, good_got) = call_app(&app, "GET", &format!("/v1/playlists/{id_good}"), None).await;
+        assert_eq!(good_got["summary"]["synced"], true, "other collection goes out");
+
+        // 2. Unknown format in newer remote version H: writes nothing for id_bad, id_good still goes out.
+        *io.fail_get_sub.lock().unwrap() = None;
+        let bad_path = io
+            .priv_files
+            .lock()
+            .unwrap()
+            .keys()
+            .find(|k| k.contains(&e2_bad))
+            .cloned()
+            .unwrap();
+        io.write_priv(
+            &bad_path,
+            &serde_json::to_vec(&serde_json::json!({ "kind": "future_post", "version": 99 })).unwrap(),
+        );
+        call_app(
+            &app,
+            "POST",
+            &format!("/v1/playlists/{id_good}/items"),
+            Some(serde_json::json!({ "uris": [s3] })),
+        )
+        .await;
+        let rep2 = sync_pass(&io, &s).await;
+        assert!(!rep2.errors.is_empty(), "unknown format on H reported");
+        let bad_priv_after2: Vec<String> = io
+            .priv_files
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.contains(&id_bad))
+            .cloned()
+            .collect();
+        let bad_pub_after2: Vec<String> = io
+            .pub_files
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.contains(&id_bad))
+            .cloned()
+            .collect();
+        assert_eq!(bad_priv_before, bad_priv_after2);
+        assert_eq!(bad_pub_before, bad_pub_after2);
+        let (_, good_got2) = call_app(&app, "GET", &format!("/v1/playlists/{id_good}"), None).await;
+        assert_eq!(
+            good_got2["summary"]["synced"], true,
+            "other collection still goes out"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_share_that_went_through_is_not_pressed_again() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let s1 = "https://tidal.com/track/9401";
+        let s2 = "https://tidal.com/track/9402";
+        let app = crate::router(s.clone());
+        let (st, created) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Share Race", "uris": [s1], "public": false })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id = created["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        // Hold public write during Share so an edit falls into the public write.
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *io.hold_write.lock().unwrap() = Some((
+            format!("/pub/social/v1/posts/{id}/"),
+            entered.clone(),
+            release.clone(),
+        ));
+        let share_task = tokio::spawn({
+            let app = app.clone();
+            let id = id.clone();
+            async move {
+                call_app(
+                    &app,
+                    "PUT",
+                    &format!("/v1/playlists/{id}/visibility"),
+                    Some(serde_json::json!({ "public": true })),
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(20), entered.notified())
+            .await
+            .expect("public write entered");
+
+        let (st_add, _) = call_app(
+            &app,
+            "POST",
+            &format!("/v1/playlists/{id}/items"),
+            Some(serde_json::json!({ "uris": [s2] })),
+        )
+        .await;
+        assert_eq!(st_add, axum::http::StatusCode::OK);
+        release.notify_one();
+        let (st_sh, _) = share_task.await.unwrap();
+        assert_eq!(st_sh, axum::http::StatusCode::OK);
+
+        assert!(
+            !crate::playlists::is_share_pending(&s.library.lock().unwrap(), &id),
+            "share_pending must be cleared as soon as public write succeeded"
+        );
+
+        // Phone makes it private: newer priv version, /pub removed.
+        let base_eid = crate::playlists::base_id(&s.library.lock().unwrap(), &id).unwrap();
+        let mut pl_phone = read_latest_priv_playlist(&io, &id).await;
+        pl_phone.updated_at = pm_pubky::ids::now_micros();
+        write_remote_playlist_version(&io, ME, &id, &base_eid, &pl_phone, false);
+        io.pub_files
+            .lock()
+            .unwrap()
+            .retain(|k, _| !k.starts_with(&format!("/pub/social/v1/posts/{id}/")));
+
+        let rep = sync_pass(&io, &s).await;
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .all(|k| !k.starts_with(&format!("/pub/social/v1/posts/{id}/"))),
+            "next pass must publish nothing after phone made it private"
+        );
+        let (_, got) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        assert_eq!(got["summary"]["visibility"], "private");
+    }
+
+    #[tokio::test]
+    async fn make_private_goes_out_beside_a_version_the_node_cannot_read() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let s1 = "https://tidal.com/track/9501";
+        let app = crate::router(s.clone());
+        let (st, created) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Make Priv Unreadable", "uris": [s1], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id = created["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        let e1 = crate::playlists::base_id(&s.library.lock().unwrap(), &id).unwrap();
+        let mut pl_phone = read_latest_priv_playlist(&io, &id).await;
+        pl_phone.updated_at = pm_pubky::ids::now_micros();
+        let e2 = write_remote_playlist_version(&io, ME, &id, &e1, &pl_phone, false);
+
+        *io.fail_list_sub.lock().unwrap() = Some(format!("/{id}/"));
+        let (st, _) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id}/visibility"),
+            Some(serde_json::json!({ "public": false })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        *io.fail_list_sub.lock().unwrap() = None;
+
+        *io.fail_get_sub.lock().unwrap() = Some(format!("{e2}.json"));
+        let rep = sync_pass(&io, &s).await;
+        assert!(!rep.errors.is_empty(), "unreadable H reported");
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .all(|k| !k.starts_with(&format!("/pub/social/v1/posts/{id}/"))),
+            "public copy deleted before reading unreadable H"
+        );
+        let (_, got) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        assert_eq!(got["summary"]["visibility"], "private");
+        assert!(
+            !got["summary"]["public_kept"].as_bool().unwrap_or(false),
+            "public_kept cleared once /pub is removed: {got}"
+        );
     }
 }
 

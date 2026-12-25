@@ -267,6 +267,12 @@ pub(crate) fn own_post_id(p: &Phone, uri: &str) -> Option<String> {
     (key == z32).then_some(id)
 }
 
+fn own_collection_id(p: &Phone, uri: &str) -> Option<String> {
+    let cid = own_post_id(p, uri)?;
+    let canonical = pm_pubky::schemas::post_uri(uri)?;
+    canonical.contains("/pub/social/v1/posts/").then_some(cid)
+}
+
 pub(crate) fn queue_tag_op(
     l: &mut Local,
     id: String,
@@ -318,9 +324,9 @@ pub(crate) fn queue_tag_op(
     });
 }
 
-pub(crate) fn queue_close_collection_tags(l: &mut Local, own_uri: Option<&str>, at: i64) {
+pub(crate) fn queue_close_collection_tags(l: &mut Local, own_uri: Option<&str>, at: i64) -> bool {
     let Some(uri) = own_uri else {
-        return;
+        return false;
     };
     let mut to_close: Vec<(String, String, String)> = l
         .tags
@@ -350,9 +356,11 @@ pub(crate) fn queue_close_collection_tags(l: &mut Local, own_uri: Option<&str>, 
             }
         }
     }
+    let queued = !to_close.is_empty();
     for (id, u, label) in to_close {
         queue_tag_op(l, id, u, label, false, at, None);
     }
+    queued
 }
 
 pub(crate) fn queue_follow_op(l: &mut Local, id: String, on: bool) {
@@ -1625,11 +1633,9 @@ pub struct Report {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HomeCheck {
-    Believed { take_id: Option<String> },
-    FirstPass,
-    Emptied,
-    AuthDenied,
-    Unreadable,
+    Known { require_bm_for_tags: bool },
+    NotKnownYet { remote: Option<String> },
+    CantTell,
 }
 
 async fn check_home(acct: &Account, local_home: Option<&str>) -> HomeCheck {
@@ -1650,26 +1656,20 @@ async fn check_home(acct: &Account, local_home: Option<&str>) -> HomeCheck {
                 .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
                 .filter(|id| !id.is_empty());
             match parsed {
-                Some(remote_id) => {
-                    let take_id = if local_home == Some(remote_id.as_str()) {
-                        None
-                    } else {
-                        Some(remote_id)
-                    };
-                    HomeCheck::Believed { take_id }
-                }
-                None => HomeCheck::Unreadable,
+                Some(remote_id) if local_home == Some(remote_id.as_str()) => HomeCheck::Known {
+                    require_bm_for_tags: false,
+                },
+                Some(remote_id) => HomeCheck::NotKnownYet {
+                    remote: Some(remote_id),
+                },
+                None => HomeCheck::CantTell,
             }
         }
-        Err(e) if e.is_not_found() => {
-            if local_home.is_some() {
-                HomeCheck::Emptied
-            } else {
-                HomeCheck::FirstPass
-            }
-        }
-        Err(e) if e.is_auth_denied() => HomeCheck::AuthDenied,
-        Err(_) => HomeCheck::Unreadable,
+        Err(e) if e.is_not_found() => HomeCheck::NotKnownYet { remote: None },
+        Err(e) if e.is_forbidden() => HomeCheck::Known {
+            require_bm_for_tags: true,
+        },
+        Err(_) => HomeCheck::CantTell,
     }
 }
 
@@ -1685,6 +1685,10 @@ async fn write_home_file(acct: &Account, p: &Phone) {
         let _ = change(p, |l| {
             l.home = Some(id.clone());
         });
+    } else {
+        let _ = change(p, |l| {
+            l.home = None;
+        });
     }
 }
 
@@ -1698,20 +1702,14 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
         return r;
     };
     let home_check = check_home(acct, initial.home.as_deref()).await;
-    if let HomeCheck::Believed {
-        take_id: Some(ref new_id),
-    } = home_check
-    {
-        let id = new_id.clone();
-        let _ = change(p, |l| {
-            l.home = Some(id);
-        });
-    }
 
     let mut requeue = false;
     let at = pm_pubky::ids::now_micros();
 
     if let Some(col) = sync_collections_step(p, acct).await {
+        if col.closed_tags {
+            requeue = true;
+        }
         if col.complete {
             let _ = change(p, |l| {
                 for del_id in &col.deleted_ids {
@@ -1720,7 +1718,9 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                     l.pending
                         .retain(|op| !matches!(op, Pending::Collection { id: x, .. } if x == del_id));
                     let own_uri = own_collection_uri(p, del_id);
-                    queue_close_collection_tags(l, own_uri.as_deref(), at);
+                    if queue_close_collection_tags(l, own_uri.as_deref(), at) {
+                        requeue = true;
+                    }
                 }
                 let missing_ids: Vec<String> = l
                     .playlists
@@ -1781,8 +1781,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
         .ok();
     let mut bm_complete = false;
     if let Some((bm_list, complete)) = bm_snap {
-        bm_complete = complete;
-        let _ = change(p, |l| {
+        let applied = change(p, |l| {
             let pending_rm: HashSet<String> = l
                 .pending
                 .iter()
@@ -1804,11 +1803,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                 .iter()
                 .map(|(path, _, _)| path.rsplit('/').next().unwrap_or(path).to_string())
                 .collect();
-            let believe = complete
-                && matches!(
-                    home_check,
-                    HomeCheck::Believed { .. } | HomeCheck::FirstPass | HomeCheck::AuthDenied
-                );
+            let believe = complete && matches!(home_check, HomeCheck::Known { .. });
             if believe {
                 l.known = bm_list
                     .iter()
@@ -1830,7 +1825,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                 }
                 l.bookmarks = b;
             } else {
-                if complete && matches!(home_check, HomeCheck::Emptied) {
+                if complete && matches!(home_check, HomeCheck::NotKnownYet { .. }) {
                     l.known.retain(|file, _| listed_files.contains(file));
                 }
                 for (path, uri, bm_at) in bm_list {
@@ -1840,7 +1835,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                         l.bookmarks.entry(uri).or_insert(bm_at);
                     }
                 }
-                if complete && matches!(home_check, HomeCheck::Emptied) {
+                if complete && matches!(home_check, HomeCheck::NotKnownYet { .. }) {
                     let missing_bm: Vec<(String, i64)> = l
                         .bookmarks
                         .iter()
@@ -1858,18 +1853,41 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                 }
             }
         });
+        bm_complete = complete && applied.is_ok();
     }
 
     match take_prefs(acct, p).await {
         Ok(t) => r.prefs_taken = t,
         Err(e) => tracing::warn!("phone mode: prefs.json not read: {e}"),
     }
+    if matches!(home_check, HomeCheck::NotKnownYet { .. }) {
+        let _ = change(p, |l| {
+            let pending_smart: HashSet<String> = l
+                .pending
+                .iter()
+                .filter_map(|op| match op {
+                    Pending::Smart { id: Some(x), .. } => Some(x.clone()),
+                    _ => None,
+                })
+                .collect();
+            let to_queue: Vec<(String, i64)> = l
+                .smart
+                .iter()
+                .map(|(id, sm)| (id.clone(), sm.updated_at))
+                .chain(l.smart_deleted.iter().map(|(id, &del_at)| (id.clone(), del_at)))
+                .filter(|(id, _)| !pending_smart.contains(id))
+                .collect();
+            for (id, s_at) in to_queue {
+                queue_smart_op(l, id, s_at);
+                requeue = true;
+            }
+        });
+    }
 
     let mut tags_listing_complete = false;
     if let Some(tags) = sync_tags_step(p, acct).await {
-        tags_listing_complete = tags.listing_complete;
         if tags.listing_complete {
-            let _ = change(p, |l| {
+            let applied = change(p, |l| {
                 let pending_tag_ids: HashSet<String> = l
                     .pending
                     .iter()
@@ -1882,7 +1900,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                     l.tag_remote.insert(id.clone());
                 }
                 match &home_check {
-                    HomeCheck::Believed { .. } | HomeCheck::FirstPass => {
+                    HomeCheck::Known { require_bm_for_tags } if !*require_bm_for_tags || bm_complete => {
                         l.tag_remote.retain(|id| tags.v1_ids.contains(id));
                         l.tags.retain(|id, t| {
                             if !t.synced || pending_tag_ids.contains(id) {
@@ -1900,7 +1918,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                             .retain(|id| tags.v1_ids.contains(id) || tags.all_ids.contains(id));
                         l.tag_known_posts.retain(|id, _| tags.v1_ids.contains(id));
                     }
-                    HomeCheck::Emptied => {
+                    HomeCheck::NotKnownYet { .. } => {
                         l.tag_remote.retain(|id| tags.v1_ids.contains(id));
                         l.tag_known
                             .retain(|id| tags.v1_ids.contains(id) || tags.all_ids.contains(id));
@@ -1919,9 +1937,9 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                             .map(|(id, t)| (id.clone(), t.uri.clone(), t.label.clone(), t.created_at))
                             .collect();
                         for (id, uri, label, t_at) in missing_tags {
-                            if let Some(cid) = own_post_id(p, &uri) {
-                                let still_public = l.playlists.get(&cid).is_some_and(|c| {
-                                    c.visibility == "public"
+                            if let Some(cid) = own_collection_id(p, &uri) {
+                                if let Some(c) = l.playlists.get(&cid) {
+                                    let still_public = c.visibility == "public"
                                         && !l.pending.iter().any(|op| {
                                             matches!(
                                                 op,
@@ -1931,11 +1949,11 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                                                         | CollectionOp::Visibility { public: false }
                                                 } if x == &cid
                                             )
-                                        })
-                                });
-                                if !still_public {
-                                    l.tags.remove(&id);
-                                    continue;
+                                        });
+                                    if !still_public {
+                                        l.tags.remove(&id);
+                                        continue;
+                                    }
                                 }
                             }
                             if let Some(t) = l.tags.get_mut(&id) {
@@ -1946,28 +1964,29 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                             requeue = true;
                         }
                     }
-                    HomeCheck::AuthDenied | HomeCheck::Unreadable => {}
+                    HomeCheck::Known { .. } | HomeCheck::CantTell => {}
                 }
                 apply_pending_tag_ops(l);
             });
+            tags_listing_complete = applied.is_ok();
         }
     }
 
-    match home_check {
-        HomeCheck::FirstPass => {
-            write_home_file(acct, p).await;
-        }
-        HomeCheck::Emptied if bm_complete && tags_listing_complete => {
-            let waiting = load(p).map_or(true, |l| {
-                l.pending
-                    .iter()
-                    .any(|op| matches!(op, Pending::Tag { .. } | Pending::Bookmark { .. }))
-            });
-            if !waiting {
-                write_home_file(acct, p).await;
+    if let HomeCheck::NotKnownYet { remote } = home_check {
+        if bm_complete && tags_listing_complete {
+            match remote {
+                None => write_home_file(acct, p).await,
+                Some(id) => {
+                    let _ = change(p, |l| {
+                        l.home = Some(id);
+                    });
+                }
             }
+        } else {
+            let _ = change(p, |l| {
+                l.home = None;
+            });
         }
-        _ => {}
     }
 
     if requeue {
@@ -2234,6 +2253,7 @@ async fn sync_tags_step(p: &Phone, acct: &Account) -> Option<TagSyncSnapshot> {
 
 struct ColSyncSnapshot {
     complete: bool,
+    closed_tags: bool,
     live_ids: HashSet<String>,
     deleted_ids: HashSet<String>,
 }
@@ -2315,6 +2335,7 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
         to_fetch.push((id, head, pub_h));
     }
 
+    let mut closed_tags = false;
     if !vis_updates.is_empty() {
         let at = pm_pubky::ids::now_micros();
         let _ = change(p, |l| {
@@ -2338,7 +2359,9 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
                         c.pub_head = pub_h.clone();
                         if was_pub && pub_h.is_none() {
                             let own_uri = own_collection_uri(p, &id);
-                            queue_close_collection_tags(l, own_uri.as_deref(), at);
+                            if queue_close_collection_tags(l, own_uri.as_deref(), at) {
+                                closed_tags = true;
+                            }
                         }
                     }
                 }
@@ -2410,7 +2433,9 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
                         l.playlists.insert(sc.id.clone(), sc);
                         if turned_priv {
                             let own_uri = own_collection_uri(p, &cid);
-                            queue_close_collection_tags(l, own_uri.as_deref(), at);
+                            if queue_close_collection_tags(l, own_uri.as_deref(), at) {
+                                closed_tags = true;
+                            }
                         }
                     }
                 }
@@ -2420,6 +2445,7 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
 
     Some(ColSyncSnapshot {
         complete: priv_complete,
+        closed_tags,
         live_ids: priv_ids,
         deleted_ids: priv_deleted,
     })

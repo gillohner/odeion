@@ -611,7 +611,7 @@
               if (wait) await shPfP;
               const cur = sharedSongs(shCurSp);
               const curPlayable = cur.filter((t) => !t.unavailable && !t.card);
-              if (!curPlayable.length) {
+              if (!curPlayable.length && (index == null || phoneMode())) {
                 if (ask && lastStart > ask.n) return false;
                 const hasSongs = cur.some((t) => !t.card);
                 return toast(hasSongs ? 'None of these songs is on your services' : 'Nothing to play yet', 'error');
@@ -635,7 +635,7 @@
           $('#shplay').onclick = (e) => playSharedAt(null, 'replace', e.currentTarget);
           if (playable0.length || !shPfDone) stickyHead(sp.summary.name, (el) => playSharedAt(null, 'replace', el));
           if (!shPfDone) {
-            shPfP = api('GET', `/shared/${a.user}/playlists/${a.id}/play-from`, undefined, { signal: null }).then((x) => {
+            shPfP = api('GET', `/shared/${a.user}/playlists/${a.id}/play-from`, undefined, phoneMode() ? { signal: null } : {}).then((x) => {
               shPfDone = true;
               if (x && x.items) shCurSp = { ...sp, play_from: x };
               if (!live()) return x;
@@ -790,7 +790,7 @@
           const askPf = () => {
             const seq = state.plPfSeq = (state.plPfSeq || 0) + 1;
             const staleAns = () => seq <= (state.plPfAns || 0);
-            return api('GET', `/playlists/${encodeURIComponent(plId)}/play-from`, undefined, { signal: null })
+            return api('GET', `/playlists/${encodeURIComponent(plId)}/play-from`, undefined, phoneMode() ? { signal: null } : {})
               .then((x) => { if (!staleAns()) { state.plPfAns = seq; state.plPf = { id: plId, at: Date.now(), data: x, prev: prevPf() }; } return x; })
               .catch(() => { if (seq === state.plPfSeq && !staleAns()) { state.plPfAns = seq; state.plPf = { id: plId, at: Date.now(), data: null, failed: true, prev: prevPf() }; } return null; });
           };
