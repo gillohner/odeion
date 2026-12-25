@@ -333,6 +333,38 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
         check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at}: no sideways scroll`);
         if (pct !== 130) await page.screenshot({ path: path.join(SHOTS, `zones-unknown-${width}-zoom${pct}.png`) });
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+        if (pct === 115 && width === 360) {
+          // Repeated identical zone events do not rewrite hidden/disabled on -/+ step buttons
+          const linnPlaying = { ...zones[0], transport: 'playing', now_playing: { item: { id: 't1', title: 'Track 1', artist: 'Sefa', uri: 'track:1' }, position_ms: 0, duration_ms: 200000 } };
+          await page.click('[data-zcard="linn"] [data-zsel]');
+          await page.waitForFunction(() => !document.querySelector('[data-zcard="linn"] [data-zsel]'));
+          sock.ws.send(JSON.stringify({ type: 'zone', state: linnPlaying }));
+          await page.waitForFunction(() => /Track 1/.test(document.querySelector('#np')?.textContent || ''));
+          await page.click('#np');
+          await page.waitForSelector('#nowplaying [data-volstep][data-volzone="linn"]');
+          await page.evaluate(() => {
+            window.__stepWrites = 0;
+            const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'hidden');
+            const dDesc = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, 'disabled');
+            for (const b of document.querySelectorAll('#nowplaying [data-volstep][data-volzone="linn"]')) {
+              Object.defineProperty(b, 'hidden', {
+                configurable: true,
+                get() { return hDesc.get.call(this); },
+                set(v) { window.__stepWrites++; hDesc.set.call(this, v); },
+              });
+              Object.defineProperty(b, 'disabled', {
+                configurable: true,
+                get() { return dDesc.get.call(this); },
+                set(v) { window.__stepWrites++; dDesc.set.call(this, v); },
+              });
+            }
+          });
+          for (let i = 0; i < 3; i++) sock.ws.send(JSON.stringify({ type: 'zone', state: linnPlaying }));
+          await page.waitForTimeout(150);
+          const stepWrites = await page.evaluate(() => window.__stepWrites);
+          check(stepWrites === 0, `${at}: unchanged zone events cause 0 hidden/disabled writes on -/+ (${stepWrites})`);
+          await page.keyboard.press('Escape');
+        }
         await context.close();
       }
     } finally { await zoomed.close(); }

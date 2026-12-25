@@ -387,6 +387,174 @@ async function barRedrawnDialogs(browser, width) {
   } finally { await context.close(); }
 }
 
+async function selectZoneAndDiscover(browser) {
+  // 1. Select Play/Queue when zone is gone or unavailable: checks needZone BEFORE fetching tracks,
+  //    opens zone picker, and keeps Select + ticks open; Spotify Connect still closes Select.
+  for (const [label, initZone, initGone, expToast] of [
+    ['gone-zone', '', 'Living room', 'Pick a zone to play'],
+    ['missing-zone', 'missing-spk', '', 'That zone isn’t available right now'],
+  ]) {
+    const at = `360 Android ${label}`;
+    const kitchen = { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', transport: 'stopped', queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 30, muted: false }, now_playing: null };
+    const { context, page, state } = await fx.create(browser, 360, {
+      mobile: true,
+      zone: initZone || '',
+      fixtures: {
+        ...fixtures,
+        '/zones': { body: [kitchen] },
+        '/library/tracks/1': { body: tracks[0] },
+        '/library/tracks/2': { body: tracks[1] },
+      },
+      tracks,
+      collections: [summary],
+    });
+    try {
+      await context.addInitScript(({ z, g }) => {
+        window.pmDesktop = { platform: 'android', version: '0.0.0' };
+        if (g) {
+          localStorage.removeItem('pm.zone');
+          localStorage.setItem('pm.zoneGone', g);
+        } else if (z) {
+          localStorage.setItem('pm.zone', z);
+        }
+      }, { z: initZone, g: initGone });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {} });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] }));
+      });
+      await fx.go(page, '/playlist/c1');
+      await page.waitForSelector('#plsongs [data-selstart]');
+      await page.waitForFunction(() => !!document.querySelector('#zonename')?.textContent.trim());
+      await page.click('#plsongs [data-selstart]');
+      await page.waitForSelector('.selbar');
+      await tick(page, 0);
+      await tick(page, 1);
+      const hitsBefore = state.hits.filter((h) => h.v.startsWith('/library/tracks/')).length;
+      await page.click('.selbar [data-sel="play"]');
+      const popOpen = await page.waitForFunction(() => {
+        const p = document.querySelector('#zonepop');
+        return !!p && !p.hidden;
+      }, null, { timeout: 3000 }).then(() => true, () => false);
+      const toastText = await page.evaluate(() => document.querySelector('#toast')?.textContent?.trim() || '');
+      const hitsAfter = state.hits.filter((h) => h.v.startsWith('/library/tracks/')).length;
+      const selState = await look(page, '#plsongs');
+      check(popOpen && toastText.includes(expToast), `${at}: Play refuses zone ("${toastText}") and opens zone picker`);
+      check(hitsAfter === hitsBefore, `${at}: needZone checked before reading /library/tracks (${hitsAfter - hitsBefore} track reads)`);
+      check(selState.bar && selState.ticked.length === 2 && selState.count === '2 songs selected', `${at}: Select stays open with 2 ticks (${JSON.stringify(selState)})`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => document.querySelector('#zonepop')?.hidden === true, null, { timeout: 2000 }).catch(() => {});
+      if (!selState.bar) {
+        await page.click('#plsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await tick(page, 0);
+        await tick(page, 1);
+      }
+      await page.click('.selbar [data-sel="queue"]');
+      const popOpen2 = await page.waitForFunction(() => {
+        const p = document.querySelector('#zonepop');
+        return !!p && !p.hidden;
+      }, null, { timeout: 3000 }).then(() => true, () => false);
+      const hitsAfter2 = state.hits.filter((h) => h.v.startsWith('/library/tracks/')).length;
+      const selState2 = await look(page, '#plsongs');
+      check(popOpen2 && hitsAfter2 === hitsBefore && selState2.bar && selState2.ticked.length === 2, `${at}: Add to queue also checks needZone first and keeps Select open`);
+      check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+    } finally { await context.close(); }
+  }
+
+  // 2. Spotify Connect Play via Select still closes Select once Connect starts
+  {
+    const at = '360 Android Spotify Connect Select';
+    const spFix = {
+      '/item/album/lib-7': {
+        body: {
+          kind: 'album', id: 'lib-7', title: 'Connect Album', source_id: 'spotify', source: 'Spotify',
+          target: { album_id: 7 }, artist: { id: 'lib-11', name: 'Sefa' }, year: 2024,
+          plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' },
+          songs: [
+            { title: 'SP 1', artist: 'Sefa', uri: 'spotify:track:sp1', duration_ms: 200000 },
+            { title: 'SP 2', artist: 'Sefa', uri: 'spotify:track:sp2', duration_ms: 200000 },
+          ],
+          albums: [], releases: [], links: [], also_on: [], tags: [], connect: [], open_on: [], versions: [], about: [],
+        },
+      },
+      '/sources/spotify/devices': { body: [{ id: 'sp-1', name: 'Speaker', type: 'Speaker', is_active: true }] },
+      '/sources/spotify/play': { body: {} },
+    };
+    const { context, page, state } = await fx.create(browser, 360, { mobile: true, zone: 'browser', fixtures: spFix });
+    try {
+      await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+      await fx.go(page, '/album/lib-7');
+      await page.waitForSelector('#isongs [data-selstart]');
+      await page.click('#isongs [data-selstart]');
+      await page.waitForSelector('.selbar');
+      await page.evaluate(() => { for (const c of document.querySelectorAll('#isongs .selbox input')) c.click(); });
+      await page.click('.selbar [data-sel="play"]');
+      const closed = await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 3000 }).then(() => true, () => false);
+      const spHit = state.hits.some((h) => h.v === '/sources/spotify/play');
+      check(closed && spHit, `${at}: Spotify Connect closes Select after starting (${closed}, hit=${spHit})`);
+      check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+    } finally { await context.close(); }
+  }
+
+  // 3. Multiple picked songs that all don't play directly: discoverPlay runs on first and reports left-out count
+  {
+    const at = '360 Android unplayable multi-select discoverPlay';
+    const U1 = 'https://sefa.bandcamp.com/track/one';
+    const U2 = 'https://sefa.bandcamp.com/track/two';
+    const dDetail = {
+      summary: { ...fx.summary, items: 2 },
+      playlist: { ...fx.summary, items: [{ uri: U1 }, { uri: U2 }] },
+      tracks: [null, null],
+      entries: [{ kind: 'track', uri: U1 }, { kind: 'track', uri: U2 }],
+      local_tracks: [],
+    };
+    const dFix = {
+      '/playlists/c1': { body: dDetail },
+      '/playlists/c1/play-from': {
+        body: {
+          order: { order: ['tidal'], services: [{ id: 'tidal', name: 'TIDAL', connected: true }] },
+          own_order: false,
+          items: [
+            { index: 0, uri: U1, title: 'One', artist: 'Sefa', track_id: null, plays_from: null, sources: [] },
+            { index: 1, uri: U2, title: 'Two', artist: 'Sefa', track_id: null, plays_from: null, sources: [] },
+          ],
+        },
+      },
+      '/discover/play': {
+        body: { uri: U1, plays_from: { service: 'tidal', label: 'TIDAL' }, items: [{ uri: 'tidal:track:101', title: 'One', artist: 'Sefa', album: '', duration_ms: 200000, image: null }], track_ids: [], connect: [] },
+      },
+    };
+    const { context, page, state } = await fx.create(browser, 360, { mobile: true, zone: 'browser', fixtures: dFix, collections: [dDetail.summary] });
+    try {
+      await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+      await fx.go(page, '/playlist/c1');
+      await page.waitForSelector('#plsongs [data-selstart]');
+      await page.click('#plsongs [data-selstart]');
+      await page.waitForSelector('.selbar');
+      await tick(page, 0);
+      await tick(page, 1);
+      await page.click('.selbar [data-sel="queue"]');
+      const qToast = await page.waitForFunction(() => {
+        const t = document.querySelector('#toast');
+        return t && t.classList.contains('show') && /left out/.test(t.textContent || '') ? t.textContent.trim() : '';
+      }, null, { timeout: 3000 }).then((h) => h.jsonValue(), () => '');
+      check(/Added to queue \(1 song left out\)/.test(qToast), `${at}: Add to queue reports left-out song ("${qToast}")`);
+      await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 3000 });
+      await page.click('#plsongs [data-selstart]');
+      await page.waitForSelector('.selbar');
+      await tick(page, 0);
+      await tick(page, 1);
+      await page.click('.selbar [data-sel="play"]');
+      const pToast = await page.waitForFunction(() => {
+        const t = document.querySelector('#toast');
+        return t && t.classList.contains('show') && /left out/.test(t.textContent || '') ? t.textContent.trim() : '';
+      }, null, { timeout: 3000 }).then((h) => h.jsonValue(), () => '');
+      check(/1 song that can’t join this queue left out/.test(pToast), `${at}: Play reports left-out song ("${pToast}")`);
+      check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+    } finally { await context.close(); }
+  }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -399,6 +567,7 @@ async function barRedrawnDialogs(browser, width) {
     await edits(browser, 1280);
     await search(browser, 360, false);
     await search(browser, 1280, false);
+    await selectZoneAndDiscover(browser);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
