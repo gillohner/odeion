@@ -551,18 +551,23 @@
                 const bx2 = aliveFav();
                 if (!bx2 || runGen !== myRun) return;
                 const touched = [...batchIdx];
-                const newPaused = new Set();
+                const newPaused = new Map(); // service -> why its other names are not asked for
+                const tried = new Map();
                 let hardStop = null;
                 for (let k = 0; k < batchIdx.length; k++) {
                   const idx = batchIdx[k];
                   const res = fresh[k] || { ...items[idx], error: 'Name couldn\u2019t be loaded' };
                   items[idx] = { ...res, loading: false };
                   if (res.stop) hardStop = res.error || 'Name couldn\u2019t be loaded';
-                  if (res.rate_limited) {
-                    const svc = favSvcKey(res);
-                    if (!pausedSvc.has(svc)) { pausedSvc.add(svc); newPaused.add(svc); }
-                  }
+                  const svc = favSvcKey(res);
+                  const t = tried.get(svc) || { n: 0, bad: 0, why: '' };
+                  t.n++; if (!res.title && !res.gone && res.error) { t.bad++; t.why = t.why || res.error; }
+                  tried.set(svc, t);
+                  if (res.rate_limited && !pausedSvc.has(svc)) { pausedSvc.add(svc); newPaused.set(svc, 'Too many requests \u2014 try again in a moment'); }
                 }
+                // (signed out, or the service can't be reached: every one of its rows failed, so the next batches
+                // would too. From four rows on, so that one broken link never stops the others)
+                for (const [svc, t] of tried) if (t.n >= 4 && t.bad === t.n && !pausedSvc.has(svc)) { pausedSvc.add(svc); newPaused.set(svc, t.why); }
                 if (hardStop) {
                   for (let j = 0; j < items.length; j++) {
                     const it = items[j];
@@ -579,7 +584,7 @@
                   for (let j = 0; j < items.length; j++) {
                     const it = items[j];
                     if (it && !it.title && !it.gone && it.loading && newPaused.has(favSvcKey(it))) {
-                      items[j] = { ...it, loading: false, error: 'Too many requests \u2014 try again in a moment' };
+                      items[j] = { ...it, loading: false, error: newPaused.get(favSvcKey(it)) };
                       touched.push(j);
                     }
                   }

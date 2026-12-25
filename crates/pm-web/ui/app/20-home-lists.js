@@ -212,7 +212,7 @@
     if (m.artist) out.artist = m.artist;
     if (m.image) out.image = m.image;
     if (m.kind) out.kind = m.kind;
-    if (m.site) out.site = m.site;
+    if (m.site) out.site = siteName(m.site); // ("TIDAL", as the service's own rows have it, not "tidal")
     return out;
   };
   const bindDiscoverRows = (items, root = main) => {

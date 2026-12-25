@@ -154,6 +154,8 @@ function makeMeta(uri, idx) {
         await fx.go(page, '/favourites');
         const shownAtOnce = await until(() => page.evaluate(() => document.querySelectorAll('#favother .list-row').length === 337));
         check(!!shownAtOnce, '412 phone 337: all 337 rows show at once without waiting for all batches');
+        const roles = await page.evaluate(() => [...document.querySelectorAll('#favother .list-row')].every((r) => r.getAttribute('role') === 'button' && r.tabIndex === 0));
+        check(roles, '412 phone 337: every row is a button for a screen reader and the keyboard');
         const firstFilled = await until(() => page.evaluate(() => {
           const names = [...document.querySelectorAll('#favother .list-row .name')].slice(0, 4).map((el) => el.textContent);
           return names[0]?.includes('TIDAL Song 0') && names[1]?.includes('TIDAL Album 1') && names[2]?.includes('TIDAL Musician 2') && names[3]?.includes('Qobuz Song 3');
@@ -279,6 +281,14 @@ function makeMeta(uri, idx) {
         const putHit = await until(() => state.hits.find((h) => h.v === '/favourites' && h.m === 'PUT'));
         const putBody = putHit ? JSON.parse(putHit.body || '{}') : {};
         check(putBody.title === 'Saved From Page' && putBody.artist === 'Page Artist', `412 bookmark in app: PUT /v1/favourites carries shown name (${JSON.stringify(putBody)})`);
+        // The ⋯ menu's Add to Bookmarks too, with the service's name as people read it
+        await fx.go(page, '/song/tidal-888');
+        const putsBefore = state.hits.filter((h) => h.v === '/favourites' && h.m === 'PUT').length;
+        await page.click('#imore');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to Bookmarks' }).click({ timeout: 6000 });
+        const menuPut = await until(() => state.hits.filter((h) => h.v === '/favourites' && h.m === 'PUT')[putsBefore]);
+        const menuBody = menuPut ? JSON.parse(menuPut.body || '{}') : {};
+        check(menuBody.title === 'Saved From Page' && menuBody.site === 'TIDAL', `412 bookmark from the menu: carries the shown name and "TIDAL" (${JSON.stringify(menuBody)})`);
         check(!state.errors.length, `412 failures/meta: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
@@ -439,6 +449,42 @@ function makeMeta(uri, idx) {
         }));
         check(!!stopped && liveCalls === 1, `412 phone 503 stop: stopped after 1 live call (${liveCalls}) and preserved QOBUZ badge on remaining rows`);
         check(!state.errors.length, `412 phone 503 stop: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    // 7. Signed out of TIDAL on a long list: asked once, every TIDAL row says why, Qobuz goes on
+    {
+      const uris = [
+        ...Array.from({ length: 60 }, (_, i) => `https://tidal.com/track/${9000 + i}`),
+        ...Array.from({ length: 20 }, (_, i) => `https://open.qobuz.com/track/${9500 + i}`),
+      ];
+      let tidalBatches = 0;
+      const { context, page, state } = await fx.create(browser, 412, {
+        mobile: true,
+        fixtures: {
+          '/info': { body: { name: 'This phone', mode: 'phone', capabilities: PHONE_CAPABILITIES, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } },
+          '/favourites': { body: { uris, tracks: [], albums: [], artists: [], other: uris } },
+        },
+      });
+      await page.route('**/v1/discover/describe', (r) => {
+        const body = JSON.parse(r.request().postData() || '{}');
+        const reqUris = body.uris || [];
+        const none = (u) => ({ uri: u, page: u, title: null, site: u.includes('tidal') ? 'TIDAL' : 'Qobuz', kind: 'track', also_on: [] });
+        if (!body.cached_only && reqUris.some((u) => u.includes('tidal'))) tidalBatches++;
+        // (one Qobuz link that never answers: the others still get their names)
+        const rows = reqUris.map((u, i) => (body.cached_only ? none(u) : u.includes('tidal') ? { ...none(u), error: 'Sign in to TIDAL first', connect: ['tidal'] } : u.endsWith('/9500') ? { ...none(u), error: 'Qobuz gave no title' } : makeMeta(u, i)));
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(rows) });
+      });
+      try {
+        await fx.go(page, '/favourites');
+        const done = await until(() => page.evaluate(() => {
+          const rows = [...document.querySelectorAll('#favother .list-row')];
+          return rows.length === 80 && !!document.querySelector('#favother [data-favretry]') && !rows.some((r) => /Loading/.test(r.textContent))
+            ? { why: rows.slice(0, 60).every((r) => /Sign in to TIDAL first/.test(r.textContent)), named: rows.slice(61).filter((r) => /Qobuz Song/.test(r.textContent)).length } : null;
+        }), 10000);
+        check(!!done && done.why && done.named === 19, `412 phone signed out: each TIDAL row says why, the other Qobuz names load (${JSON.stringify(done)})`);
+        check(tidalBatches === 1, `412 phone signed out: TIDAL is asked once, not batch after batch (${tidalBatches})`);
+        check(!state.errors.length, `412 phone signed out: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
   } finally {
