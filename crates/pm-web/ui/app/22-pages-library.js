@@ -416,8 +416,249 @@
           // (the keyboard on one of those rows stays on it when the new ones come)
           // (not waited for: it can take long, and Remove holds the list and the selection's bar until the page is
           // drawn. Back waits for it before it scrolls to where the page was, 14-routing.js)
+          if (state.favOnline) { window.removeEventListener('online', state.favOnline); state.favOnline = null; }
           state.favOther = null;
-          if (f.other.length) state.favOther = describe(f.other).then((items) => { const box = $('#favother'); if (box && state.view === 'favourites' && state.favDraw === favMine) { const hadBox = box.contains(document.activeElement); const back = hadBox ? keepPlace() : null; box.innerHTML = discoverRows(items); bindDiscoverRows(items); otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), `${itemName(it)} ${it.artist || ''} ${it.site || ''} ${it.uri || ''}`.toLowerCase()]); otherRead = true; applyFilter(); if (back) back(); if (hadBox && lostFocus()) focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]']); } });
+          if (f.other.length) {
+            const favFilterText = (it) => `${itemName(it)} ${it.artist || ''} ${it.site || ''} ${it.uri || ''}`.toLowerCase();
+            const favSvcKey = (it) => (it && (serviceOfUrl(it.uri || it.page || '') || (it.site || '').toLowerCase())) || 'service';
+            const favFailHtml = (arr) => {
+              const n = arr.filter((it) => it && !it.title && it.error && !it.gone).length;
+              if (!n) return '';
+              const label = n === 1 ? (arr.length === 1 ? 'this name' : '1 name') : `${fmtCount(n)} names`;
+              return `<div class="notice warn" role="status" data-favfail>Couldn\u2019t load ${label}. <button class="btn sm" type="button" data-favretry>Try again</button></div>`;
+            };
+            const aliveFav = () => { const bx = $('#favother'); return bx && state.view === 'favourites' && state.favDraw === favMine ? bx : null; };
+            let items = [];
+            let runGen = 0;
+            const pausedSvc = new Set();
+
+            const syncBannerAndOnline = (box) => {
+              const fb = $('#favfailbox', box);
+              if (fb) {
+                const prevH = fb.offsetHeight;
+                fb.innerHTML = favFailHtml(items);
+                const delta = fb.offsetHeight - prevH;
+                if (delta && main.scrollTop > 0) main.scrollTop += delta;
+                const rb = $('[data-favretry]', fb);
+                if (rb) rb.onclick = () => retryFailed();
+              }
+              const hasFail = items.some((it) => it && !it.title && it.error && !it.gone);
+              if (hasFail && !state.favOnline) {
+                const fn = () => {
+                  window.removeEventListener('online', fn);
+                  if (state.favOnline === fn) state.favOnline = null;
+                  if (aliveFav()) retryFailed();
+                };
+                state.favOnline = fn;
+                window.addEventListener('online', fn);
+              } else if (!hasFail && state.favOnline) {
+                window.removeEventListener('online', state.favOnline);
+                state.favOnline = null;
+              }
+            };
+
+            const patchRows = (box, indices) => {
+              if (!indices.length) return;
+              const act = document.activeElement;
+              const fRow = act && box.contains(act) ? act.closest('[data-ditem]') : null;
+              const fIdx = fRow ? Number(fRow.dataset.ditem) : null;
+              const fSel = act && fRow ? (act.hasAttribute('data-dplay') ? '[data-dplay]' : act.hasAttribute('data-dmore') ? '[data-dmore]' : null) : null;
+              const scrollAnchor = main.scrollTop > 0 ? otherEls.find(([el]) => el && !el.hidden && el.getBoundingClientRect().bottom >= main.getBoundingClientRect().top) : null;
+              const anchorBefore = scrollAnchor ? scrollAnchor[0].getBoundingClientRect().top : 0;
+              const tmp = document.createElement('div');
+              for (const idx of indices) {
+                const oldEl = otherEls[idx] && otherEls[idx][0];
+                if (!oldEl) continue;
+                tmp.innerHTML = discoverRowHtml(items[idx], idx);
+                const nextEl = tmp.firstElementChild;
+                if (fIdx === idx) {
+                  // Replace inner contents & attributes on the focused row so keyboard focus does not drop during progressive updates.
+                  oldEl.className = nextEl.className;
+                  oldEl.innerHTML = nextEl.innerHTML;
+                  if (fSel) { const btn = $(fSel, oldEl); if (btn) btn.focus({ preventScroll: true }); }
+                  else if (document.activeElement !== oldEl) oldEl.focus({ preventScroll: true });
+                  otherEls[idx] = [oldEl, favFilterText(items[idx])];
+                } else {
+                  oldEl.replaceWith(nextEl);
+                  otherEls[idx] = [nextEl, favFilterText(items[idx])];
+                }
+              }
+              otherRead = true;
+              applyFilter();
+              if (scrollAnchor && scrollAnchor[0] && scrollAnchor[0].isConnected) {
+                const delta = scrollAnchor[0].getBoundingClientRect().top - anchorBefore;
+                if (delta) main.scrollTop += delta;
+              }
+            };
+
+            const pickVisibleBatch = (todo, n = 16) => {
+              if (todo.length <= n) return todo.slice();
+              const mr = main.getBoundingClientRect();
+              const vh = mr.height || window.innerHeight || 800;
+              const top = mr.top - 120;
+              const bot = mr.bottom + vh;
+              const filtered = !!(fEl && fEl.value.trim());
+              const vis = [];
+              if (!filtered) {
+                let lo = 0; let hi = todo.length - 1;
+                while (lo < hi) {
+                  const mid = (lo + hi) >> 1;
+                  const el = otherEls[todo[mid]] && otherEls[todo[mid]][0];
+                  if (el && el.getBoundingClientRect().bottom < top) lo = mid + 1;
+                  else hi = mid;
+                }
+                for (let k = lo; k < todo.length && vis.length < n; k++) {
+                  const el = otherEls[todo[k]] && otherEls[todo[k]][0];
+                  if (el && el.getBoundingClientRect().top > bot) break;
+                  vis.push(todo[k]);
+                }
+                if (vis.length >= n) return vis;
+                const taken = new Set(vis);
+                for (let k = lo; k < todo.length && vis.length < n; k++) {
+                  if (!taken.has(todo[k])) { vis.push(todo[k]); taken.add(todo[k]); }
+                }
+                for (let k = 0; k < todo.length && vis.length < n; k++) {
+                  if (!taken.has(todo[k])) vis.push(todo[k]);
+                }
+                return vis;
+              }
+              const taken = new Set();
+              for (const idx of todo) {
+                const el = otherEls[idx] && otherEls[idx][0];
+                if (!el || el.hidden) continue;
+                const r = el.getBoundingClientRect();
+                if (r.bottom >= top && r.top <= bot) { vis.push(idx); taken.add(idx); if (vis.length >= n) return vis; }
+              }
+              for (const idx of todo) {
+                if (!taken.has(idx)) { vis.push(idx); if (vis.length >= n) break; }
+              }
+              return vis;
+            };
+
+            const runBatchLoop = async () => {
+              const myRun = ++runGen;
+              for (;;) {
+                const box = aliveFav();
+                if (!box || runGen !== myRun) return;
+                const todo = [];
+                for (let i = 0; i < items.length; i++) {
+                  const it = items[i];
+                  if (it && !it.title && !it.gone && it.loading && !pausedSvc.has(favSvcKey(it))) todo.push(i);
+                }
+                if (!todo.length) { syncBannerAndOnline(box); return; }
+                const batchIdx = pickVisibleBatch(todo, 16);
+                const fresh = await describe(batchIdx.map((i) => items[i].uri));
+                const bx2 = aliveFav();
+                if (!bx2 || runGen !== myRun) return;
+                const touched = [...batchIdx];
+                const newPaused = new Set();
+                let hardStop = null;
+                for (let k = 0; k < batchIdx.length; k++) {
+                  const idx = batchIdx[k];
+                  const res = fresh[k] || { ...items[idx], error: 'Name couldn\u2019t be loaded' };
+                  items[idx] = { ...res, loading: false };
+                  if (res.stop) hardStop = res.error || 'Name couldn\u2019t be loaded';
+                  if (res.rate_limited) {
+                    const svc = favSvcKey(res);
+                    if (!pausedSvc.has(svc)) { pausedSvc.add(svc); newPaused.add(svc); }
+                  }
+                }
+                if (hardStop) {
+                  for (let j = 0; j < items.length; j++) {
+                    const it = items[j];
+                    if (it && !it.title && !it.gone && it.loading) {
+                      items[j] = { ...it, loading: false, error: hardStop };
+                      touched.push(j);
+                    }
+                  }
+                  patchRows(bx2, touched);
+                  syncBannerAndOnline(bx2);
+                  return;
+                }
+                if (newPaused.size) {
+                  for (let j = 0; j < items.length; j++) {
+                    const it = items[j];
+                    if (it && !it.title && !it.gone && it.loading && newPaused.has(favSvcKey(it))) {
+                      items[j] = { ...it, loading: false, error: 'Too many requests \u2014 try again in a moment' };
+                      touched.push(j);
+                    }
+                  }
+                }
+                patchRows(bx2, touched);
+              }
+            };
+
+            const retryFailed = async () => {
+              const box = aliveFav();
+              if (!box) return;
+              const hadRetryFocus = !!(document.activeElement && box.contains(document.activeElement) && document.activeElement.hasAttribute('data-favretry'));
+              pausedSvc.clear();
+              const failedIdx = [];
+              for (let i = 0; i < items.length; i++) {
+                const it = items[i];
+                if (it && !it.title && !it.gone && it.error) {
+                  items[i] = { ...it, loading: true, error: null };
+                  failedIdx.push(i);
+                }
+              }
+              if (!failedIdx.length) return;
+              patchRows(box, failedIdx);
+              syncBannerAndOnline(box);
+              if (f.other.length <= 50) {
+                const fresh = await describe(failedIdx.map((i) => items[i].uri));
+                const bx2 = aliveFav();
+                if (!bx2) return;
+                for (let k = 0; k < failedIdx.length; k++) {
+                  const idx = failedIdx[k];
+                  items[idx] = { ...(fresh[k] || { ...items[idx], error: 'Name couldn\u2019t be loaded' }), loading: false };
+                }
+                patchRows(bx2, failedIdx);
+                syncBannerAndOnline(bx2);
+              } else {
+                await runBatchLoop();
+              }
+              if (hadRetryFocus && aliveFav() && lostFocus()) {
+                focusFavFallback(['#favother [data-favretry]', '#favother [data-dmore]', '#favother [data-dplay]']);
+              }
+            };
+
+            if (f.other.length <= 50) {
+              state.favOther = describe(f.other).then((got) => {
+                const box = aliveFav(); if (!box) return;
+                items = got;
+                const hadBox = box.contains(document.activeElement);
+                const back = hadBox ? keepPlace() : null;
+                box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
+                bindDiscoverRows(items, box);
+                otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), favFilterText(it)]);
+                otherRead = true;
+                applyFilter();
+                syncBannerAndOnline(box);
+                if (back) back();
+                if (hadBox && lostFocus()) focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]']);
+              });
+            } else {
+              const cachedChunks = [];
+              for (let i = 0; i < f.other.length; i += 500) {
+                cachedChunks.push(describe(f.other.slice(i, i + 500), { cachedOnly: true }));
+              }
+              state.favOther = Promise.all(cachedChunks).then((parts) => {
+                const box = aliveFav(); if (!box) return;
+                items = parts.flat().map((it) => (it && !it.title && !it.gone && !it.error ? { ...it, loading: true } : it));
+                const hadBox = box.contains(document.activeElement);
+                const back = hadBox ? keepPlace() : null;
+                box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
+                bindDiscoverRows(items, box);
+                otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), favFilterText(it)]);
+                otherRead = true;
+                applyFilter();
+                syncBannerAndOnline(box);
+                if (back) back();
+                if (hadBox && lostFocus()) focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]']);
+                runBatchLoop();
+              });
+            }
+          }
           break;
         }
         case 'albums': {

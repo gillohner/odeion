@@ -1458,6 +1458,7 @@ fn entry_to_item(
         plays_from: None,
         connect: Vec::new(),
         versions: 0,
+        ..Default::default()
     };
     let pi = pm_pubky::PlaylistItem {
         uri: e.uri.clone(),

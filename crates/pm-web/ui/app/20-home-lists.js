@@ -206,14 +206,24 @@
     }
   };
   const rowWebLink = (it) => !sharedOf(it) && phoneMode() && webOnly(it);
-  const bindDiscoverRows = (items) => {
-    $$('[data-ditem]', main).forEach((row) => row.onclick = (e) => { if (e.target.closest('[data-dplay],[data-dmore]')) return; { const it = items[Number(row.dataset.ditem)]; const shared = sharedOf(it); if (shared) return setView('shared', shared); if (rowWebLink(it)) return openWebOrTell(it.page || it.uri); setView('discover-item', { uri: it.uri, kind: it.kind }); } });
-    $$('[data-dplay]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = items[Number(b.dataset.dplay)]; if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
-    // (a link: Tab reaches it, Ctrl+click opens Sources in a new tab; either way not the row's page too)
-    $$('[data-view="sources"]', main).forEach((a) => a.onclick = (e) => { e.stopPropagation(); inAppClick(() => openConnect(a))(e); });
-    $$('[data-dmore]', main).forEach((b) => b.onclick = (e) => {
-      e.stopPropagation();
-      const it = items[Number(b.dataset.dmore)];
+  const favMeta = (m) => {
+    if (!m || !m.title) return null;
+    const out = { title: m.title };
+    if (m.artist) out.artist = m.artist;
+    if (m.image) out.image = m.image;
+    if (m.kind) out.kind = m.kind;
+    if (m.site) out.site = m.site;
+    return out;
+  };
+  const bindDiscoverRows = (items, root = main) => {
+    const openRow = (row) => {
+      const it = items[Number(row.dataset.ditem)]; if (!it) return;
+      const shared = sharedOf(it); if (shared) return setView('shared', shared);
+      if (rowWebLink(it)) return openWebOrTell(it.page || it.uri);
+      setView('discover-item', { uri: it.uri, kind: it.kind });
+    };
+    const openMore = (b) => {
+      const it = items[Number(b.dataset.dmore)]; if (!it) return;
       const addUri = (state.favUris && ((it.uri && state.favUris.has(it.uri) && it.uri) || (it.page && state.favUris.has(it.page) && it.page))) || it.uri || it.page || null;
       const favRef = addUri ? { uri: addUri } : (it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : null);
       const isRowFav = !!(state.favUris && ((it.uri && state.favUris.has(it.uri)) || (it.page && state.favUris.has(it.page))));
@@ -242,14 +252,33 @@
           return uriMenu(b, [it.uri || it.page], itemName(it));
         }) }] : []),
         ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'heart-fill' : 'heart', run: () => keepMenuRowFocus(b, {}, async () => {
-          try { if (await setFavourite(favRef, !isRowFav)) render(); } catch (er) { toast(er.message, 'error'); }
+          try { if (await setFavourite(favRef, !isRowFav, true, false, favMeta(it))) render(); } catch (er) { toast(er.message, 'error'); }
         }) }] : []),
         ...(it.playable && (openSharedHere || !rowWebLink(it)) ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => (phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b)) }] : []),
         ...also.map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v, b) })),
         ...(it.uri && music ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('discover-item', { uri: it.uri, kind: it.kind })) }] : []),
         ...(!openSharedHere && (webUrl(it.uri) || webUrl(it.page)) ? [{ label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(webUrl(it.uri) || it.page) }] : []),
       ]);
-    });
+    };
+    root.onclick = (e) => {
+      // (a link: Tab reaches it, Ctrl+click opens Sources in a new tab; either way not the row's page too)
+      const a = e.target.closest('[data-view="sources"]');
+      if (a && root.contains(a)) { e.stopPropagation(); return inAppClick(() => openConnect(a))(e); }
+      const pb = e.target.closest('[data-dplay]');
+      if (pb && root.contains(pb)) { e.stopPropagation(); const it = items[Number(pb.dataset.dplay)]; if (!it) return; return phoneMode() ? playItemPage(it, pb) : discoverPlay(it, null, pb); }
+      const mb = e.target.closest('[data-dmore]');
+      if (mb && root.contains(mb)) { e.stopPropagation(); return openMore(mb); }
+      const row = e.target.closest('[data-ditem]');
+      if (row && root.contains(row)) openRow(row);
+    };
+    root.onkeydown = (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const row = e.target;
+      if (!row || !row.matches || !row.matches('[data-ditem].clickable')) return;
+      e.preventDefault();
+      openRow(row);
+    };
   };
   // (action: { view, label } opens a page; { id, label } is a button the page binds itself)
   // (songs: the button depends on whether the library has songs; the box notes the count it was drawn
@@ -523,11 +552,12 @@
   // A listener's go to their own homeserver: the first one asks them to connect it.
   // True once changed; false when they chose not to connect (nothing was changed): callers
   // toggle or redraw only on true.
-  const setFavourite = async (ref, on, again = true, quiet = false) => {
+  const setFavourite = async (ref, on, again = true, quiet = false, meta = null) => {
     let note = '';
     try {
       if (on) {
-        const r = await api('PUT', '/favourites', ref); const k = ((r && r.uri) || '').split(':')[0];
+        const body = phoneMode() && meta && meta.title ? { ...ref, ...meta } : ref;
+        const r = await api('PUT', '/favourites', body); const k = ((r && r.uri) || '').split(':')[0];
         if (isOffline()) note = ' (sent to your node when it is back)';
         else if (r && r.pending) note = ' (on this node until your homeserver answers)';
         else if (k === 'track') note = ' (kept on this node until you pick which song it is: the ? on its row)';
@@ -538,7 +568,7 @@
       }
     } catch (e) {
       if (!(again && e.status === 409 && e.body && e.body.needs_connect)) throw e;
-      if (await homeserverDialog(!!e.body.lost)) return setFavourite(ref, on, false, quiet);
+      if (await homeserverDialog(!!e.body.lost)) return setFavourite(ref, on, false, quiet, meta);
       return false;
     }
     if (!quiet) {

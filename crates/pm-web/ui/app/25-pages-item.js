@@ -396,7 +396,7 @@
             // A file not matched yet: "Which song is this?" first, then the heart
             // As it is now (the page stays on screen while it is drawn again): a second press undoes the first
             try {
-              if (!(await setFavourite(target, !isFav()))) return;
+              if (!(await setFavourite(target, !isFav(), true, false, favMeta({ title: pg.title, artist: pg.artist && pg.artist.name, image: pg.image, kind, site: pg.source || pg.source_id })))) return;
               // (saved for this item; another page opened meanwhile keeps its own heart)
               if (state.view !== 'item' || state.viewArg.kind !== kind || state.viewArg.id !== id) return;
               const b = $('#ifav', main); if (b) setHeart(b, isFav(), state.itemTitle);

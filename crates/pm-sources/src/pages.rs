@@ -123,6 +123,62 @@ pub fn url_of_page(kind: &str, id: &str) -> Option<String> {
     url::Url::parse(&u).ok().map(|_| u)
 }
 
+/// Which service item a TIDAL or Qobuz page link names (`(service, kind, id)` with kind `track`,
+/// `album` or `artist`).
+pub fn service_item_of_url(url: &str) -> Option<(&'static str, &'static str, String)> {
+    let u = url::Url::parse(url).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    let segs: Vec<&str> = u.path_segments()?.filter(|x| !x.is_empty()).collect();
+    let (svc, k, n) = match (u.host_str()?, segs.as_slice()) {
+        ("tidal.com" | "listen.tidal.com" | "www.tidal.com", [k, n] | ["browse", k, n]) => ("tidal", *k, *n),
+        ("open.qobuz.com" | "play.qobuz.com", [k, n]) => ("qobuz", *k, *n),
+        ("www.qobuz.com", [_, k, _, n] | [_, k, n]) => ("qobuz", *k, *n),
+        _ => return None,
+    };
+    let k = match k {
+        "track" => "track",
+        "album" => "album",
+        "artist" | "interpreter" => "artist",
+        _ => return None,
+    };
+    let ok = !n.is_empty()
+        && n.len() <= 40
+        && if svc == "tidal" {
+            n.bytes().all(|b| b.is_ascii_digit())
+        } else {
+            n.bytes().all(|b| b.is_ascii_alphanumeric())
+        };
+    ok.then(|| (svc, k, n.to_string()))
+}
+
+/// The service a URL belongs to, as people say it.
+pub fn site_of(u: &str) -> Option<String> {
+    let host = url::Url::parse(u)
+        .ok()?
+        .host_str()?
+        .trim_start_matches("www.")
+        .to_string();
+    Some(
+        match host.as_str() {
+            "tidal.com" | "listen.tidal.com" => "TIDAL",
+            "qobuz.com" | "open.qobuz.com" | "play.qobuz.com" => "Qobuz",
+            "open.spotify.com" => "Spotify",
+            "deezer.com" => "Deezer",
+            "music.apple.com" => "Apple Music",
+            "musicbrainz.org" => "MusicBrainz",
+            "youtube.com" | "music.youtube.com" => "YouTube",
+            "bandcamp.com" => "Bandcamp",
+            "jamendo.com" => "Jamendo",
+            "music.amazon.com" => "Amazon Music",
+            h if h.ends_with(".bandcamp.com") => "Bandcamp",
+            other => return Some(other.to_string()),
+        }
+        .to_string(),
+    )
+}
+
 /// The service page of a queue URI (`tidal:track:1` → `https://tidal.com/track/1`).
 pub fn page_of_queue_uri(uri: &str) -> Option<String> {
     let (svc, rest) = uri.split_once(':')?;

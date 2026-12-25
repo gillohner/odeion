@@ -21,22 +21,7 @@ pub(crate) fn service_item(kind: &str, id: &str) -> Option<(&'static str, &'stat
 
 /// Which service item a TIDAL or Qobuz page link names (`(service, kind, id)`).
 pub(crate) fn service_item_of_url(url: &str) -> Option<(&'static str, &'static str, String)> {
-    let u = url::Url::parse(url).ok()?;
-    let segs: Vec<&str> = u.path_segments()?.filter(|x| !x.is_empty()).collect();
-    let (svc, k, n) = match (u.host_str()?, segs.as_slice()) {
-        ("tidal.com" | "listen.tidal.com" | "www.tidal.com", [k, n] | ["browse", k, n]) => ("tidal", *k, *n),
-        ("open.qobuz.com" | "play.qobuz.com", [k, n]) => ("qobuz", *k, *n),
-        ("www.qobuz.com", [_, k, _, n] | [_, k, n]) => ("qobuz", *k, *n),
-        _ => return None,
-    };
-    let k = match k {
-        "track" => "track",
-        "album" => "album",
-        "artist" => "artist",
-        _ => return None,
-    };
-    let ok = !n.is_empty() && n.len() <= 40 && n.bytes().all(|b| b.is_ascii_alphanumeric());
-    ok.then(|| (svc, k, n.to_string()))
+    pm_sources::pages::service_item_of_url(url)
 }
 
 /// The service page of a queue URI (`qobuz:track:1` → its open.qobuz.com page).

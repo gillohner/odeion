@@ -50,6 +50,8 @@ async fn v1(State(t): State<Arc<Tidal>>, Path(rest): Path<String>, headers: Head
             json!({"artists": {"items": []}, "albums": {"items": [album()]}, "tracks": {"items": [song()]}})
         }
         "albums/1" => album(),
+        "tracks/2" => song(),
+        "artists/9" => json!({"id": 9, "name": "Fixture Band", "picture": "aa11-bb22"}),
         "albums/7" => {
             json!({"id": 7, "title": "Download Album", "cover": "ab12-cd34", "releaseDate": "2026-01-02",
                               "artists": [{"id": 9, "name": "Fixture Band"}]})
@@ -1746,4 +1748,463 @@ async fn fast_clicks_reclick_and_cached_song_cancels_download() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), t_a1).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), t_b).await;
     assert_eq!(mock.peak_downloads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn phone_mode_bookmarks_describe_tidal_and_qobuz() {
+    let _qobuz_lock = pm_sources::qobuz::API_TEST_LOCK.lock().await;
+    let qobuz_mock = Router::new()
+        .route(
+            "/track/get",
+            get(|| async {
+                Json(json!({
+                    "id": 404,
+                    "title": "Qobuz Song",
+                    "performer": {"name": "Qobuz Artist"},
+                    "album": {"id": "qa1", "title": "Qobuz Album", "image": {"large": "https://img.qobuz/track.jpg"}}
+                }))
+            }),
+        )
+        .route(
+            "/album/get",
+            get(|| async {
+                Json(json!({
+                    "id": "qa1",
+                    "title": "Qobuz Album",
+                    "artist": {"name": "Qobuz Artist"},
+                    "image": {"large": "https://img.qobuz/album.jpg"}
+                }))
+            }),
+        )
+        .route(
+            "/artist/get",
+            get(|| async {
+                Json(json!({
+                    "id": 505,
+                    "name": "Qobuz Artist",
+                    "image": {"large": "https://img.qobuz/artist.jpg"}
+                }))
+            }),
+        );
+    let ql = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let qbase = format!("http://{}", ql.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(ql, qobuz_mock).await.unwrap() });
+    pm_sources::qobuz::set_api_base(&qbase);
+
+    let f = Fixture::new().await;
+    // Sign in to Qobuz on this phone too
+    let q_app = pm_sources::qobuz::App {
+        id: "app1".into(),
+        secret: "sec1".into(),
+        from: "test".into(),
+        bundle_url: None,
+    };
+    let q_st = pm_sources::qobuz::ModeState {
+        enabled: true,
+        quality: "cd".into(),
+        session: Some(pm_sources::qobuz::Session {
+            token: "qtok".into(),
+            user_id: Some("99".into()),
+            ..Default::default()
+        }),
+        health: None,
+    };
+    f.phone
+        .store()
+        .put(
+            pm_sources::qobuz::APP_KEY,
+            Some(&serde_json::to_string(&q_app).unwrap()),
+        )
+        .unwrap();
+    f.phone
+        .store()
+        .put(
+            pm_sources::qobuz::STATE_KEY,
+            Some(&serde_json::to_string(&q_st).unwrap()),
+        )
+        .unwrap();
+
+    let uris = vec![
+        "https://tidal.com/track/2".to_string(),
+        "https://tidal.com/album/1".to_string(),
+        "https://tidal.com/artist/9".to_string(),
+        "https://open.qobuz.com/track/404".to_string(),
+        "https://open.qobuz.com/album/qa1".to_string(),
+        "https://open.qobuz.com/artist/505".to_string(),
+    ];
+    for uri in &uris {
+        let r = f
+            .http
+            .put(format!("{}/v1/favourites", f.base))
+            .bearer_auth(f.phone.key())
+            .json(&json!({ "uri": uri }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
+
+    let r = f
+        .http
+        .post(format!("{}/v1/discover/describe", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({ "uris": uris }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r.status(),
+        200,
+        "phone mode /discover/describe should answer 200, got {}",
+        r.status()
+    );
+    let rows: Vec<Value> = r.json().await.unwrap();
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[0]["title"], "Fixture Song");
+    assert_eq!(rows[0]["artist"], "Fixture Band");
+    assert!(rows[0]["image"].as_str().unwrap().starts_with("https://"));
+    assert_eq!(rows[0]["playable"], "tidal:track:2");
+    assert_eq!(rows[1]["title"], "Fixture Album");
+    assert_eq!(rows[1]["kind"], "album");
+    assert_eq!(rows[2]["title"], "Fixture Band");
+    assert_eq!(rows[2]["kind"], "artist");
+    assert!(rows[2]["image"].as_str().unwrap().starts_with("https://"));
+    assert_eq!(rows[3]["title"], "Qobuz Song");
+    assert_eq!(rows[3]["artist"], "Qobuz Artist");
+    assert_eq!(rows[3]["playable"], "qobuz:track:404");
+    assert_eq!(rows[4]["title"], "Qobuz Album");
+    assert_eq!(rows[5]["title"], "Qobuz Artist");
+    assert_eq!(rows[5]["kind"], "artist");
+}
+
+#[tokio::test]
+async fn phone_mode_bookmark_names_cache_reopen_offline_corrupt_and_app_hint() {
+    let f = Fixture::new().await;
+    let url = "https://tidal.com/track/2";
+
+    // Bookmark via app with shown metadata hint (works immediately offline/cached without a service hit)
+    let hint_url = "https://tidal.com/track/999001";
+    let r = f
+        .http
+        .put(format!("{}/v1/favourites", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({
+            "uri": hint_url,
+            "title": "Shown In App",
+            "artist": "Shown Artist",
+            "image": "https://img.example/cover.jpg",
+            "kind": "track",
+            "site": "TIDAL"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+
+    // Fetch live name for track/2, populating bookmark-names.json
+    let r = f
+        .http
+        .put(format!("{}/v1/favourites", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({ "uri": url }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+
+    let r = f
+        .http
+        .post(format!("{}/v1/discover/describe", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({ "uris": [url, hint_url] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let rows: Vec<Value> = r.json().await.unwrap();
+    assert_eq!(rows[0]["title"], "Fixture Song");
+    assert_eq!(rows[1]["title"], "Shown In App");
+    assert_eq!(rows[1]["artist"], "Shown Artist");
+
+    let saved_dir = tempfile::tempdir().unwrap();
+    let dir = saved_dir.path().to_path_buf();
+    assert!(f._dir.path().join("bookmark-names.json").exists());
+    for entry in std::fs::read_dir(f._dir.path()).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
+        }
+    }
+    drop(f);
+
+    // Reopen same data dir offline (unreachable TIDAL endpoint) -> cached names still return cleanly
+    let offline_phone = Phone::open(Config {
+        dir: dir.clone(),
+        cache: dir.join("streams"),
+        version: "0.0.0-test".into(),
+        pubky: Some("o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo".into()),
+        tidal: TidalConf {
+            auth_base: "http://127.0.0.1:1".into(),
+            login_base: "http://127.0.0.1:1".into(),
+            v1_base: "http://127.0.0.1:1/v1".into(),
+            browser: None,
+            device: None,
+        },
+    })
+    .unwrap();
+    let (addr, _task) = phone::serve(offline_phone.clone()).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let http = reqwest::Client::new();
+    let r = http
+        .post(format!("{base}/v1/discover/describe"))
+        .bearer_auth(offline_phone.key())
+        .json(&json!({ "uris": [url, hint_url, "https://tidal.com/track/999002"], "cached_only": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let rows: Vec<Value> = r.json().await.unwrap();
+    assert_eq!(rows[0]["title"], "Fixture Song");
+    assert_eq!(rows[1]["title"], "Shown In App");
+    assert!(rows[2]["title"].is_null());
+
+    // Corrupt bookmark-names.json -> phone still opens cleanly and loses no bookmarks
+    drop(offline_phone);
+    std::fs::write(dir.join("bookmark-names.json"), b"{not valid json").unwrap();
+    let recovered = Phone::open(Config {
+        dir: dir.clone(),
+        cache: dir.join("streams"),
+        version: "0.0.0-test".into(),
+        pubky: Some("o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo".into()),
+        tidal: TidalConf {
+            auth_base: "http://127.0.0.1:1".into(),
+            login_base: "http://127.0.0.1:1".into(),
+            v1_base: "http://127.0.0.1:1/v1".into(),
+            browser: None,
+            device: None,
+        },
+    })
+    .unwrap();
+    let (addr2, _task2) = phone::serve(recovered.clone()).await.unwrap();
+    let r = http
+        .get(format!("http://127.0.0.1:{}/v1/favourites", addr2.port()))
+        .bearer_auth(recovered.key())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let fav: Value = r.json().await.unwrap();
+    assert_eq!(fav["other"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn phone_mode_bookmark_names_concurrency_429_404_and_privacy() {
+    let _qobuz_lock = pm_sources::qobuz::API_TEST_LOCK.lock().await;
+    let qobuz_seen: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let qobuz_seen_c = qobuz_seen.clone();
+    let qobuz_mock = Router::new().route(
+        "/track/get",
+        get(move |req: axum::extract::Query<std::collections::HashMap<String, String>>| {
+            let qobuz_seen_c = qobuz_seen_c.clone();
+            async move {
+                let id = req.get("track_id").cloned().unwrap_or_default();
+                qobuz_seen_c.lock().unwrap().push(id.clone());
+                Json(json!({
+                    "id": 9001,
+                    "title": format!("Qobuz {id}"),
+                    "performer": {"name": "Q Band"},
+                    "album": {"id": "qa9", "title": "Q Album", "image": {"large": "https://img.qobuz/q.jpg"}}
+                }))
+            }
+        }),
+    );
+    let ql = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let qbase = format!("http://{}", ql.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(ql, qobuz_mock).await.unwrap() });
+    pm_sources::qobuz::set_api_base(&qbase);
+
+    #[derive(Default)]
+    struct CountingTidal {
+        active: AtomicUsize,
+        peak: AtomicUsize,
+        calls: AtomicUsize,
+        seen: std::sync::Mutex<Vec<String>>,
+    }
+    let state = Arc::new(CountingTidal::default());
+    let app = Router::new()
+        .route(
+            "/v1/tracks/{id}",
+            get(
+                |State(s): State<Arc<CountingTidal>>, Path(id): Path<String>| async move {
+                    s.calls.fetch_add(1, Ordering::SeqCst);
+                    s.seen.lock().unwrap().push(id.clone());
+                    let cur = s.active.fetch_add(1, Ordering::SeqCst) + 1;
+                    s.peak.fetch_max(cur, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    s.active.fetch_sub(1, Ordering::SeqCst);
+                    if id == "404" {
+                        return (StatusCode::NOT_FOUND, Json(json!({"userMessage": "missing"})))
+                            .into_response();
+                    }
+                    if id == "429" {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"userMessage": "slow down"})),
+                        )
+                            .into_response();
+                    }
+                    Json(json!({
+                        "id": id.parse::<u64>().unwrap_or(1),
+                        "title": format!("Track {id}"),
+                        "artists": [{"id": 9, "name": "T Band"}],
+                        "album": {"id": 1, "title": "A", "cover": "ab12-cd34"}
+                    }))
+                    .into_response()
+                },
+            ),
+        )
+        .with_state(state.clone());
+    let tl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tbase = format!("http://{}", tl.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(tl, app).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let phone = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "0.0.0-test".into(),
+        pubky: None,
+        tidal: TidalConf {
+            auth_base: tbase.clone(),
+            login_base: tbase.clone(),
+            v1_base: format!("{tbase}/v1"),
+            browser: None,
+            device: None,
+        },
+    })
+    .unwrap();
+    // 1. Signed out on TIDAL: error says sign in, not cached, never calls TIDAL
+    let (addr, _task) = phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let http = reqwest::Client::new();
+    let r = http
+        .post(format!("{base}/v1/discover/describe"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "uris": ["https://tidal.com/track/100"] }))
+        .send()
+        .await
+        .unwrap();
+    let rows: Vec<Value> = r.json().await.unwrap();
+    assert!(rows[0]["title"].is_null());
+    assert!(rows[0]["error"].as_str().unwrap().contains("Sign in to TIDAL"));
+    assert_eq!(state.calls.load(Ordering::SeqCst), 0);
+
+    // Sign in to TIDAL and Qobuz
+    let st = pm_sources::tidal::full::ModeState {
+        enabled: true,
+        session: Some(pm_sources::tidal::full::Session {
+            access_token: TOKEN.into(),
+            expires_at: pm_sources::now_unix() + 3600,
+            country: "CH".into(),
+            user_id: Some("42".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    phone
+        .store()
+        .put(
+            pm_sources::tidal::full::STATE_KEY,
+            Some(&serde_json::to_string(&st).unwrap()),
+        )
+        .unwrap();
+    phone
+        .store()
+        .put(
+            pm_sources::qobuz::APP_KEY,
+            Some(
+                &serde_json::to_string(&pm_sources::qobuz::App {
+                    id: "app1".into(),
+                    secret: "sec1".into(),
+                    from: "test".into(),
+                    bundle_url: None,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap();
+    phone
+        .store()
+        .put(
+            pm_sources::qobuz::STATE_KEY,
+            Some(
+                &serde_json::to_string(&pm_sources::qobuz::ModeState {
+                    enabled: true,
+                    quality: "cd".into(),
+                    session: Some(pm_sources::qobuz::Session {
+                        token: "qtok".into(),
+                        user_id: Some("99".into()),
+                        ..Default::default()
+                    }),
+                    health: None,
+                })
+                .unwrap(),
+            ),
+        )
+        .unwrap();
+
+    // 2. Peak concurrency <= 4 across 12 TIDAL URLs + 404 gone + isolation from Qobuz
+    let mut uris: Vec<String> = (1..=12).map(|i| format!("https://tidal.com/track/{i}")).collect();
+    uris.push("https://tidal.com/track/404".into());
+    uris.push("https://open.qobuz.com/track/9001".into());
+    let r = http
+        .post(format!("{base}/v1/discover/describe"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "uris": uris }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let rows: Vec<Value> = r.json().await.unwrap();
+    assert!(
+        state.peak.load(Ordering::SeqCst) <= 4,
+        "peak concurrency {} exceeded 4",
+        state.peak.load(Ordering::SeqCst)
+    );
+    assert_eq!(rows[0]["title"], "Track 1");
+    assert_eq!(rows[12]["gone"], true);
+    assert!(rows[12]["error"].as_str().unwrap().contains("No longer on TIDAL"));
+    assert_eq!(rows[13]["title"], "Qobuz 9001");
+    assert!(
+        !state.seen.lock().unwrap().iter().any(|x| x == "9001"),
+        "TIDAL must never see Qobuz ids"
+    );
+    assert_eq!(
+        qobuz_seen.lock().unwrap().as_slice(),
+        &["9001".to_string()],
+        "Qobuz must only see Qobuz ids"
+    );
+
+    // 3. 429 stops remaining un-cached TIDAL calls while still resolving Qobuz
+    state.calls.store(0, Ordering::SeqCst);
+    let mut rl_uris = vec!["https://tidal.com/track/429".to_string()];
+    rl_uris.extend((200..220).map(|i| format!("https://tidal.com/track/{i}")));
+    let r = http
+        .post(format!("{base}/v1/discover/describe"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "uris": rl_uris }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let rows: Vec<Value> = r.json().await.unwrap();
+    assert!(
+        rows.iter().any(|row| row["rate_limited"] == true),
+        "expected rate_limited flag on 429"
+    );
+    assert!(
+        state.calls.load(Ordering::SeqCst) < 10,
+        "429 must stop remaining batch calls quickly, got {}",
+        state.calls.load(Ordering::SeqCst)
+    );
 }
