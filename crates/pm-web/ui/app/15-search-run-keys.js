@@ -188,7 +188,7 @@
   }, true);
   search.addEventListener('blur', (e) => { if (searchKeys.at >= 0 && (e.relatedTarget || document.hasFocus())) searchKeys.reset(); });
   const isLink = (q) => /^https?:\/\/\S+$/i.test(q);
-  const linkKind = (u) => (/\/(artist|artists)\//.test(u) ? 'artist' : /\/(album|albums|release|release-group)\//.test(u) ? 'album' : 'song');
+  const linkKind = (u) => { const k = discoverLinkKind(u); if (k !== 'other') return k === 'track' ? 'song' : k; return (/\/(artist|artists)\//.test(u) ? 'artist' : /\/(album|albums|release|release-group)\//.test(u) ? 'album' : 'song'); };
   // Leaving Search (Escape, or the box emptied): back to the page it was opened from, scrolled where it
   // was (Search's entry was pushed from there), else Home, as before: Search opened by a link or a
   // reload, from another search (a menu's Search “…”: Back would refill the box), with a menu open

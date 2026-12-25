@@ -220,17 +220,43 @@ pub(crate) fn service_link(url: &str, tagged: bool) -> Option<ServiceLink> {
         "jamendo.com" => "jamendo",
         _ => return None,
     };
-    // Deezer pages carry a language segment (`/en/track/1`); TIDAL a `/browse/`.
-    let i = segs
-        .iter()
-        .position(|s| matches!(*s, "track" | "album" | "artist"))?;
-    let kind = match segs[i] {
-        "track" => "track",
-        "album" => "album",
-        _ => "artist",
+    // Deezer pages carry a language segment (`/en/track/1`); TIDAL a `/browse/`;
+    // Qobuz store pages use `/<locale>/{interpreter,album,track,artist}/<slug>/<id>` or without locale.
+    let (kind, id) = if service == "qobuz" {
+        match segs.as_slice() {
+            [_, "interpreter", _, id] | ["interpreter", _, id] => ("artist", (*id).to_string()),
+            [_, k @ ("track" | "album" | "artist"), _, id]
+            | [k @ ("track" | "album" | "artist"), _, id]
+            | [_, k @ ("track" | "album" | "artist"), id]
+            | [k @ ("track" | "album" | "artist"), id] => {
+                let kind = match *k {
+                    "track" => "track",
+                    "album" => "album",
+                    _ => "artist",
+                };
+                (kind, (*id).to_string())
+            }
+            _ => return None,
+        }
+    } else {
+        let i = segs
+            .iter()
+            .position(|s| matches!(*s, "track" | "album" | "artist"))?;
+        let kind = match segs[i] {
+            "track" => "track",
+            "album" => "album",
+            _ => "artist",
+        };
+        (kind, segs.get(i + 1)?.to_string())
     };
-    let id = segs.get(i + 1)?.to_string();
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    let ok = if service == "qobuz" && kind != "album" {
+        !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        !id.is_empty()
+            && (service != "qobuz" || id.len() <= 40)
+            && id.bytes().all(|b| b.is_ascii_alphanumeric())
+    };
+    if !ok {
         return None;
     }
     Some(ServiceLink {
@@ -529,6 +555,36 @@ pub(crate) async fn fill_from_key(s: &NodeState, it: &mut DiscoverItem, album_id
     it.connect = r.connect;
 }
 
+pub(crate) fn youtube_video_id(raw: &str) -> Option<String> {
+    let u = url::Url::parse(raw).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = u.host_str()?;
+    let id = if matches!(
+        host,
+        "www.youtube.com" | "youtube.com" | "music.youtube.com" | "m.youtube.com"
+    ) && u.path() == "/watch"
+    {
+        u.query_pairs()
+            .find(|(k, _)| k == "v")
+            .map(|(_, v)| v.into_owned())?
+    } else if host == "youtu.be" {
+        let seg = u.path().trim_matches('/');
+        if seg.contains('/') {
+            return None;
+        }
+        seg.to_string()
+    } else {
+        return None;
+    };
+    let ok = id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    ok.then_some(id)
+}
+
 /// `GET /v1/discover/play?uri=…`: what to queue for an item, resolved through
 /// the node's connected services; albums expand to their tracks on the
 /// chosen service.
@@ -562,6 +618,11 @@ pub(crate) async fn play_plan(
                     it.artist = Some(m.artist).filter(|a| !a.is_empty());
                     it.kind = "track".into();
                     (it, None, None, m.length_ms.map(|l| l / 1000))
+                }
+                None if s.source_enabled(crate::youtube::SOURCE_ID) && youtube_video_id(&uri).is_some() => {
+                    let mut it = bare_item(&uri);
+                    it.kind = "track".into();
+                    (it, None, None, None)
                 }
                 None => {
                     return Err(ApiError::not_found(
@@ -615,7 +676,43 @@ pub(crate) async fn play_plan(
         (Some(_), Some(l)) => {
             plan.items = expand_link(&s, l, &it, album_name, duration).await?;
         }
-        _ => {}
+        _ => {
+            if plan.plays_from.is_none() && album_id.is_none() && s.source_enabled(crate::youtube::SOURCE_ID)
+            {
+                if let Some(vid) = youtube_video_id(&uri) {
+                    let mode = if crate::ytdlp::zones_on(&s) {
+                        "full"
+                    } else {
+                        "browser"
+                    };
+                    let label = if mode == "browser" {
+                        "YouTube · in this browser"
+                    } else {
+                        "YouTube"
+                    };
+                    plan.plays_from = Some(PlaysFrom {
+                        service: "youtube".into(),
+                        kind: "track".into(),
+                        id: format!("track:{vid}"),
+                        label: label.into(),
+                        url: Some(uri.clone()),
+                        mode: mode.into(),
+                    });
+                    plan.items = vec![pm_zones::QueueItem {
+                        id: 0,
+                        uri: format!("{}{vid}", crate::youtube::VIDEO_URI_PREFIX),
+                        title: it.title.clone(),
+                        artist: it.artist.clone(),
+                        album: album_name,
+                        duration_ms: duration.map(|d| d * 1000),
+                        image: it.image.clone(),
+                        limit: None,
+                        by: None,
+                        reason: None,
+                    }];
+                }
+            }
+        }
     }
     Ok(Json(plan))
 }
@@ -895,7 +992,7 @@ pub(crate) async fn describe_uris(s: &Arc<NodeState>, uris: &[String]) -> Vec<Di
 }
 
 /// The service a URL belongs to, as people say it.
-fn site_of(u: &str) -> Option<String> {
+pub(crate) fn site_of(u: &str) -> Option<String> {
     let host = url::Url::parse(u)
         .ok()?
         .host_str()?
@@ -909,7 +1006,7 @@ fn site_of(u: &str) -> Option<String> {
             "deezer.com" => "Deezer",
             "music.apple.com" => "Apple Music",
             "musicbrainz.org" => "MusicBrainz",
-            "youtube.com" | "music.youtube.com" => "YouTube",
+            "youtube.com" | "music.youtube.com" | "m.youtube.com" | "youtu.be" => "YouTube",
             "bandcamp.com" => "Bandcamp",
             "jamendo.com" => "Jamendo",
             "music.amazon.com" => "Amazon Music",
@@ -2118,28 +2215,17 @@ fn upstream(e: impl std::fmt::Display) -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, e.to_string())
 }
 
-/// A service page as a queue URI the node can play: TIDAL and Deezer tracks.
+/// A service page as a queue URI the node can play: TIDAL, Qobuz, Deezer, and Jamendo tracks.
 pub(crate) fn playable_uri(url: &str) -> Option<String> {
-    let u = url::Url::parse(url).ok()?;
-    let host = u
-        .host_str()?
-        .trim_start_matches("www.")
-        .trim_start_matches("listen.")
-        .trim_start_matches("open.")
-        .trim_start_matches("play.");
-    let segs: Vec<&str> = u.path_segments()?.filter(|s| !s.is_empty()).collect();
-    let after = |key: &str| {
-        segs.iter()
-            .position(|s| *s == key)
-            .and_then(|i| segs.get(i + 1))
-            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .map(|id| id.to_string())
-    };
-    match host {
-        "tidal.com" => after("track").map(|id| crate::tidal::track_uri(&id)),
-        "qobuz.com" | "play.qobuz.com" => after("track").map(|id| crate::qobuz::track_uri(&id)),
-        "deezer.com" => after("track").map(|id| crate::deezer::track_uri(&id)),
-        "jamendo.com" => after("track").map(|id| crate::jamendo::track_uri(&id)),
+    let l = service_link(url, false)?;
+    if l.kind != "track" {
+        return None;
+    }
+    match l.service {
+        "tidal" => Some(crate::tidal::track_uri(&l.id)),
+        "qobuz" => Some(crate::qobuz::track_uri(&l.id)),
+        "deezer" => Some(crate::deezer::track_uri(&l.id)),
+        "jamendo" => Some(crate::jamendo::track_uri(&l.id)),
         _ => None,
     }
 }

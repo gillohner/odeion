@@ -26,7 +26,15 @@ pub(crate) fn service_item_of_url(url: &str) -> Option<(&'static str, &'static s
     let (svc, k, n) = match (u.host_str()?, segs.as_slice()) {
         ("tidal.com" | "listen.tidal.com" | "www.tidal.com", [k, n] | ["browse", k, n]) => ("tidal", *k, *n),
         ("open.qobuz.com" | "play.qobuz.com", [k, n]) => ("qobuz", *k, *n),
-        ("www.qobuz.com", [_, k, _, n] | [_, k, n]) => ("qobuz", *k, *n),
+        ("www.qobuz.com" | "qobuz.com", [_, "interpreter", _, n] | ["interpreter", _, n]) => {
+            ("qobuz", "artist", *n)
+        }
+        (
+            "www.qobuz.com" | "qobuz.com",
+            [_, k @ ("track" | "album" | "artist"), _, n]
+            | [k @ ("track" | "album" | "artist"), _, n]
+            | [_, k @ ("track" | "album" | "artist"), n],
+        ) => ("qobuz", *k, *n),
         _ => return None,
     };
     let k = match k {
@@ -35,7 +43,11 @@ pub(crate) fn service_item_of_url(url: &str) -> Option<(&'static str, &'static s
         "artist" => "artist",
         _ => return None,
     };
-    let ok = !n.is_empty() && n.len() <= 40 && n.bytes().all(|b| b.is_ascii_alphanumeric());
+    let ok = if svc == "qobuz" && k != "album" {
+        !n.is_empty() && n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        !n.is_empty() && n.len() <= 40 && n.bytes().all(|b| b.is_ascii_alphanumeric())
+    };
     ok.then(|| (svc, k, n.to_string()))
 }
 
@@ -360,6 +372,27 @@ mod tests {
         assert_eq!(
             service_item("song", &page_id("https://open.qobuz.com/track/1%2F..%2Fx")),
             None
+        );
+        assert_eq!(
+            service_item(
+                "artist",
+                &page_id("https://www.qobuz.com/gb-en/interpreter/daft-punk/12345")
+            ),
+            Some(("qobuz", "artist", "12345".into()))
+        );
+        assert_eq!(
+            service_item(
+                "artist",
+                &page_id("https://www.qobuz.com/gb-en/interpreter/daft-punk/download-streaming-albums")
+            ),
+            None
+        );
+        assert_eq!(
+            service_item(
+                "album",
+                &page_id("https://www.qobuz.com/album/discovery-daft-punk/0724384960650")
+            ),
+            Some(("qobuz", "album", "0724384960650".into()))
         );
     }
 
