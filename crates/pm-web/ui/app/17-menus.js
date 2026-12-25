@@ -355,7 +355,7 @@
       // The owner's library: edit tags on the node (Your library › Node library); taking the song out is last
       ...(single && single.id != null && isOwner() && offers('library-admin') ? [{ label: 'Edit tags…', icon: 'notes', run: () => keepRowFocus(() => editTrackTags(single.id)) }] : []),
       // Phones hide the "Match" chip in song rows (no room), so matching is offered here too
-      ...(single && single.id != null && !trackHasId(single) && isOwner() && offers('library-admin') ? [{ label: 'Which song is this?…', icon: 'search', run: () => keepRowFocus(async () => { const done = await whichSong(single); if (done) { toast(`Identified: ${songTitle(done)}`); render(); } }) }] : []),
+      ...(single && single.id != null && !trackHasId(single) && isOwner() && offers('library-admin') ? [{ label: 'Which song is this?…', icon: 'search', run: () => keepRowFocus(async () => { const gen = navGen; const done = await whichSong(single); if (done) { toast(`Identified: ${songTitle(done)}`); if (navGen === gen) render(); } }) }] : []),
       ...(single && offers('library-admin') && canFixMatch(single) ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: [single.id] }) }] : []),
       ...(single ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('item', { kind: 'song', id: trackPageId(single) })) }] : []),
       ...(tracks.length && tracks.every((t) => t && trackHasId(t)) && state.pubkyUser && !phoneMode() ? [{ label: tracks.length === 1 ? 'Copy to my homeserver' : `Copy ${countOf(tracks.length, 'songs')} to my homeserver`, icon: 'upload', run: () => keepRowFocus(() => startUpload({ track_ids: tracks.map((t) => t.id) })) }] : []),

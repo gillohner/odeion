@@ -118,6 +118,35 @@ async function run(browser, width) {
     const form = await page.waitForSelector('[data-find="2"] input', { timeout: 5000 }).then(() => true, () => false);
     assert.ok(form, `${width}: Search MusicBrainz… opens the page with the search by hand for this song`);
 
+    // 6. Track menu "Which song is this?…": navigating away while saving does not redraw the new page
+    let letAccept; const holdAccept = new Promise((res) => { letAccept = res; });
+    let sawAccept = false;
+    await page.route('**/v1/library/tracks/2/candidates', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ needs_contact: false, suggestions: [{ id: 's1', recording_mbid: 'rec-2', title: 'Matched Title', artist: 'Sefa', release_title: 'Journey', score: 0.96 }] }) }));
+    await page.route('**/v1/library/suggestions/s1/accept*', async (r) => {
+      sawAccept = true;
+      await holdAccept;
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...unmatched, title: 'Matched Title', mbid: 'rec-2', canonical_uri: 'https://musicbrainz.org/recording/rec-2', canonical: [{ kind: 'recording', mbid: 'rec-2' }] }) });
+    });
+    await fx.go(page, '/tracks');
+    await page.waitForSelector('#tracklist .track:nth-child(2) [data-act="more"]');
+    await page.locator('#tracklist .track').nth(1).hover();
+    await page.click('#tracklist .track:nth-child(2) [data-act="more"]', { force: true });
+    await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Which song is this?…' }).click();
+    await page.waitForSelector('dialog[open] .choice');
+    await page.locator('dialog[open] .choice').first().click();
+    await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+    for (let i = 0; i < 100 && !sawAccept; i++) await page.waitForTimeout(50);
+    assert.ok(sawAccept, `${width}: accept request started`);
+    await page.locator('.nav-item[data-view="settings"]').first().click();
+    await page.waitForFunction(() => location.pathname.startsWith('/settings') && !!document.querySelector('#settab-accounts') && !!document.querySelector('#main h2'), null, { timeout: 5000 });
+    await page.evaluate(() => { document.querySelector('#main h2').dataset.stay = '1'; });
+    letAccept();
+    await page.waitForFunction(() => /Identified: Matched Title/.test((document.querySelector('#toast') || {}).textContent || ''), null, { timeout: 5000 });
+    await page.waitForTimeout(150);
+    const stayed = await page.evaluate(() => location.pathname.startsWith('/settings') && document.querySelector('#main h2')?.dataset.stay === '1');
+    assert.ok(stayed, `${width}: late Which song is this?… answer does not redraw Settings after navigating away`);
+
     await fx.cleanCopy(page);
     assert.deepEqual(state.errors, [], `${width}: no page errors`);
     console.log(`ok   ${width}: ${sl.join(' · ')}`);

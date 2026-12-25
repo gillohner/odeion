@@ -271,6 +271,90 @@ const layout = (page) => page.evaluate(() => {
     check(held2 && !!failSaid && !!anew2 && afterFail === '3 of 5', `a star that couldn't be saved: the redraw on its way shows the node's rating (${JSON.stringify(afterFail)}, ${!!failSaid}, ${!!anew2})`);
     check(!r2.state.errors.length, `failed-save by check: no page errors (${r2.state.errors.join('; ')})`);
     await r2.context.close();
+
+    // An older GET /reviews that lands after notes were saved keeps the saved notes text, #notesbtn label,
+    // #notestext value, and Cancel reset value (adding notes from none, updating existing notes, and clearing notes).
+    saved = null; getHits = 0; holdGet = null; holdPut = null; failPut = false;
+    let holdItem = null; let itemHeld = null; let itemHits = 0;
+    const r3 = await fx.create(browser, 1385, { fixtures: cFixtures });
+    await r3.page.route(/\/v1\/comments(\?.*)?$/, (r) => r.fulfill({ json: { comments: [] } }));
+    await r3.page.route(/\/v1\/item\/album\/lib-7$/, async (r) => {
+      itemHits++;
+      if (holdItem) await holdItem;
+      return r.fulfill({ json: albumWithComments });
+    });
+    await r3.page.route(/\/v1\/reviews(\?.*)?$/, async (r) => {
+      const m = r.request().method();
+      if (m === 'GET') {
+        getHits++;
+        if (holdGet) {
+          const snap = saved ? [{ ...saved }] : [];
+          await holdGet;
+          return r.fulfill({ json: { reviews: snap } });
+        }
+        return r.fulfill({ json: { reviews: saved ? [saved] : [] } });
+      }
+      if (m === 'PUT') {
+        const b = JSON.parse(r.request().postData());
+        if (holdPut) await holdPut;
+        saved = { rating: b.rating, text: b.text || '' };
+        return r.fulfill({ json: {} });
+      }
+      if (m === 'DELETE') {
+        if (holdPut) await holdPut;
+        saved = null;
+        return r.fulfill({ json: {} });
+      }
+      return r.fulfill({ json: {} });
+    });
+    const runOlderNotesCase = async (label, nextNote, wantBtn, wantHasNotes) => {
+      // Hold PUT / DELETE /reviews, save note, navigate away and immediately back to /album/lib-7 while its GET /reviews (D1)
+      // snapshots the older review state, then release PUT/DELETE and D1's GET /reviews while holding D2's follow-up /item read
+      // so we inspect D1's rendered DOM directly (readSeq < kept.savedSeq).
+      holdPut = new Promise((res) => { putHeld = res; });
+      await r3.page.click('#notesbtn');
+      await r3.page.fill('#notestext', nextNote);
+      const putAsked = r3.page.waitForRequest((req) => (req.method() === 'PUT' || req.method() === 'DELETE') && /\/v1\/reviews/.test(req.url()), { timeout: 5000 }).then(() => true, () => false);
+      await r3.page.click('#notessave');
+      await putAsked;
+      await r3.page.evaluate(() => { history.pushState(null, '', '/tracks'); dispatchEvent(new PopStateEvent('popstate', { state: null })); });
+      await r3.page.waitForSelector('#tracklist', { timeout: 5000 });
+      const getCount0 = getHits;
+      holdGet = new Promise((res) => { getHeld = res; });
+      await r3.page.evaluate(() => { history.pushState(null, '', '/album/lib-7'); dispatchEvent(new PopStateEvent('popstate', { state: null })); });
+      for (let i = 0; i < 400 && getHits <= getCount0; i++) await sleep(20);
+      holdItem = new Promise((res) => { itemHeld = res; });
+      putHeld(); holdPut = null;
+      await until(r3.page, () => /Review saved/.test((document.querySelector('#toast') || {}).textContent || ''));
+      holdGet = null;
+      getHeld();
+      await r3.page.waitForSelector('#stars', { timeout: 5000 });
+      const got = await r3.page.evaluate(() => ({
+        btn: (document.querySelector('#notesbtn') || {}).textContent || '',
+        hasNotes: !!document.querySelector('#notes'),
+        notes: (document.querySelector('#notes') || {}).textContent || '',
+        ta: (document.querySelector('#notestext') || {}).value || '',
+      }));
+      // Verify Cancel also restores the saved note text
+      await r3.page.click('#notesbtn');
+      await r3.page.fill('#notestext', 'Discarded draft');
+      await r3.page.click('#notescancel');
+      const afterCancel = await r3.page.evaluate(() => ({
+        notes: (document.querySelector('#notes') || {}).textContent || '',
+        ta: (document.querySelector('#notestext') || {}).value || '',
+      }));
+      holdItem = null;
+      itemHeld();
+      await sleep(150);
+      check(got.btn === wantBtn && got.hasNotes === wantHasNotes && got.notes === nextNote.trim() && got.ta === nextNote.trim() && afterCancel.notes === nextNote.trim() && afterCancel.ta === nextNote.trim(), `older GET /reviews after ${label} keeps saved notes (${JSON.stringify({ got, afterCancel })})`);
+    };
+    await fx.go(r3.page, '/album/lib-7');
+    await r3.page.waitForSelector('#stars');
+    await runOlderNotesCase('adding first note', 'First saved note', 'Edit notes', true);
+    await runOlderNotesCase('updating notes', 'Updated saved note', 'Edit notes', true);
+    await runOlderNotesCase('clearing notes', '', 'Add notes', false);
+    check(!r3.state.errors.length, `older-review-notes check: no page errors (${r3.state.errors.join('; ')})`);
+    await r3.context.close();
   }
   await browser.close();
   console.log(failed ? `${failed} failed` : 'all passed'); console.log(`screenshots: ${SHOTS}`);
