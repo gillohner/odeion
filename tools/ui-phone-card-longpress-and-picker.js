@@ -43,14 +43,17 @@ async function run(browser, width) {
   const android = width === 360;
   const at = `${width}${android ? ' Android' : ''}`;
   const kitchenZone = { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', transport: 'stopped', queue: [], queue_index: 0, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: 40, muted: false, now_playing: null };
+  const studyZone = { id: 'study', name: 'Study', output: 'upnp:study', transport: 'stopped', queue: [], queue_index: 0, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: 35, muted: false, now_playing: null };
   const fixtures = {
     '/playlists': { body: [fx.summary, oneCardSummary] },
     '/playlists/c2': { body: oneCardDetail },
     '/playlists/c2/play-from': { body: oneCardPf },
-    '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
-    '/zones': { body: [kitchenZone] },
+    '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }, { id: 'upnp:study', name: 'Study', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+    '/zones': { body: [kitchenZone, studyZone] },
     '/zones/kitchen/queue': { body: { items: [], index: 0, version: 1 } },
     '/zones/kitchen/play': { body: {} },
+    '/zones/study/queue': { body: { items: [], index: 0, version: 1 } },
+    '/zones/study/play': { body: {} },
     '/playlists/c1/play': { body: {} },
     [`/shared/${USER}/playlists/${SHID}`]: {
       body: {
@@ -70,7 +73,7 @@ async function run(browser, width) {
   const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures });
   await context.routeWebSocket(/\/v1\/events/, (ws) => {
     ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
-    ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchenZone] }));
+    ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchenZone, studyZone] }));
   });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
   await context.addInitScript(() => {
@@ -167,10 +170,10 @@ async function run(browser, width) {
     // 3. Collection hero #plzone persists pm.zone
     await page.click('#plzone');
     await page.waitForSelector('.popover.menu:not([hidden])');
-    await page.click('.popover.menu .pop-item:has-text("Kitchen")');
+    await page.click('.popover.menu .pop-item:has-text("Study")');
     await page.waitForTimeout(150);
     const savedZone = await page.evaluate(() => localStorage.getItem('pm.zone'));
-    check(savedZone === 'kitchen', `${at} #plzone persists chosen zone in localStorage (${savedZone})`);
+    check(savedZone === 'study', `${at} #plzone persists chosen zone in localStorage (${savedZone})`);
 
     // 4. Genre page: 0 tracks disables #gplay, >0 tracks enables #gplay
     await fx.go(page, '/genre/1');

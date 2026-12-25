@@ -297,7 +297,7 @@
     const kept = barKept();
     const staleBar = !np && !state.zonesSeen && !state.zonePicked && !!kept.title && !waitHtml && !errHtml;
     if (playerEl) { if (staleBar) playerEl.dataset.stale = '1'; else delete playerEl.dataset.stale; }
-    const playing = staleBar ? kept.transport === 'playing' : z && z.transport === 'playing';
+    const playing = staleBar ? !isBrowser() && kept.transport === 'playing' : z && z.transport === 'playing';
     { const tg = $('#toggle'); if (put(tg, '_barIcon', playing ? 'pause' : 'play', (v) => { tg.innerHTML = icon(v); })) tg.setAttribute('aria-label', playing ? 'Pause' : 'Play'); }
     const q = $('#quality'); const npEl = $('#np');
     // (the pill's parts, each written when it changes)

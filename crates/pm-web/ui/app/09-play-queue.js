@@ -615,9 +615,9 @@
       if (changed) { renderBar(); toast('That zone changed while reconnecting — press again'); return; }
     }
     const curZ = currentZone();
-    if (curZ && ((shownAction === 'pause' && curZ.transport !== 'playing') || (shownAction === 'play' && curZ.transport === 'playing'))) {
+    if (curZ && !(shownStale && isBrowser()) && ((shownAction === 'pause' && curZ.transport !== 'playing') || (shownAction === 'play' && curZ.transport === 'playing'))) {
       renderBar();
-      if (!$('#nowplaying').hidden) renderNowPlaying();
+      if (!$('#nowplaying').hidden) npStale();
       return;
     }
     if (isBrowser()) { browserStep(action); return; }

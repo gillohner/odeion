@@ -547,7 +547,7 @@ async function runNodeZoneStaleAndSwitch(browser) {
   // Local-library and source-coloured bar & Now playing Play buttons keep contrasting spinner arc (1280, 768, 390)
   for (const [kind, itemUri] of [['Local-library', 'track:1'], ['Source-coloured', 'tidal:track:1']]) {
     const song = { id: 9, uri: itemUri, title: `${kind} Song`, artist: 'Sefa', duration_ms: 240000 };
-    const kSong = { ...kitchen, transport: 'paused', queue: [song], now_playing: { item: song, index: 0, position_ms: 0, duration_ms: 240000 } };
+    const kSong = { ...kitchen, transport: 'stopped', queue: [song], now_playing: { item: song, index: 0, position_ms: 0, duration_ms: 240000 } };
     const { context, page, state } = await fx.create(browser, 1280, {
       zone: 'kitchen', tracks: [s1],
       fixtures: {

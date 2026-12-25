@@ -517,10 +517,10 @@
     const ua = navigator.userAgent || '';
     if (/iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return (_volWritable = false);
     try {
-      const probe = document.createElement('audio');
-      const before = probe.volume;
-      probe.volume = before === 0.5 ? 0.4 : 0.5;
-      _volWritable = probe.volume !== before;
+      const before = audioEl.volume;
+      audioEl.volume = before === 0.5 ? 0.4 : 0.5;
+      _volWritable = audioEl.volume !== before;
+      audioEl.volume = before;
     } catch { _volWritable = true; }
     return _volWritable;
   };
@@ -710,7 +710,11 @@
     const was = z.volume;
     z.volume = { ...(z.volume || {}), muted: m };
     syncVolumeSliders(z);
-    try { await api('POST', `/zones/${encodeURIComponent(z.id)}/volume`, { volume: { mute: m } }); } catch (e) { z.volume = was; syncVolumeSliders(z); toast(e.message, 'error'); }
+    try {
+      if (state.bumpZonesSeq) state.bumpZonesSeq();
+      await api('POST', `/zones/${encodeURIComponent(z.id)}/volume`, { volume: { mute: m } });
+      if (state.bumpZonesSeq) state.bumpZonesSeq();
+    } catch (e) { z.volume = was; syncVolumeSliders(z); toast(e.message, 'error'); }
   };
   // Android's media volume changed (a key, the panel, the slider): every slider of the page's own
   // player follows; it never keeps a gain of its own
