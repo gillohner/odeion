@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **On a phone, a shared collection uses the compact cover header so its first songs appear right away,** matching your own collections, and the row *Play* button in *Bookmarks* and *Songs* keeps a full-size tap area in *Layout › Phone* on wider screens. Tests: `tools/ui-phone-shared-copy.js`, `tools/ui-phone-shared-list-and-row-actions.js`.
+
 ### 2026-12-24
 
 - **Back works while a menu's choice is still running.** One press leaves the page; before, the first one did nothing. A dialog or menu that opens a moment later still closes with Back and the page stays. Closing a sheet of Now playing right before Now playing itself no longer leaves an extra step for Back. Tests: `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-phone-dialog-actions.js`, `tools/ui-np-stop.js`.
