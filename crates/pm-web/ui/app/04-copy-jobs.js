@@ -569,16 +569,18 @@
     const broken = plan.broken ? ` ${countOf(plan.broken, 'files')} on the homeserver are empty or a second copy; they are left out (remove them below).` : '';
     const unchecked = plan.unchecked ? ` ${countOf(plan.unchecked, 'files')} couldn't be checked (the homeserver didn't answer in time); they are left out this time, try again later.` : '';
     if (!plan.total) return toast(`Nothing to bring: ${countOf(plan.skipped, 'files')} already on this node.${broken}${unchecked}`);
-    const go = await choiceDialog({
+    await choiceDialog({
       title: 'Bring files here',
       text: `${countOf(plan.total, 'files')} (${fmtBytes(plan.bytes_total)}) to bring${plan.skipped ? `, ${plan.skipped} already here` : ''}. They go into this folder, then into your library.${broken}${unchecked}`,
       field: { label: 'Folder', value: plan.dest },
       choices: [{ label: 'Bring them', note: 'Runs on the node at your copy speed; you can leave this page.', value: true, primary: true }],
+      onPick: async ({ text, focusField }) => {
+        if (!text) { toast('Enter a folder path', 'error'); focusField(); return false; }
+        const job = await api('POST', '/pubky/files/mirror', text !== plan.dest ? { dest: text } : {});
+        if (job.finished) toast(`Nothing to bring: ${countOf(job.skipped, 'files')} already here.`);
+        else { jobs.bringing.add(job.id); watchJob(job.id); }
+      },
     });
-    if (!go) return;
-    let job; try { job = await api('POST', '/pubky/files/mirror', go.text && go.text !== plan.dest ? { dest: go.text } : {}); } catch (e) { return toast(e.message, 'error'); }
-    if (job.finished) return toast(`Nothing to bring: ${countOf(job.skipped, 'files')} already here.`);
-    jobs.bringing.add(job.id); watchJob(job.id);
   };
   // A running files job (copy or bring) is a compact chip in the player bar; tapping it shows the
   // details with Pause, Cancel and the errors. It follows the node's `jobs` events, and asks

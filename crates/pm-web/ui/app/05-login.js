@@ -227,7 +227,7 @@
     stopJobs();
     $('#loginpage').hidden = false;
     const w = $('#loginwhy'); w.hidden = !LOGIN_WHY[why]; w.textContent = LOGIN_WHY[why] || '';
-    $('#tok').value = ''; $('#logintoken').open = false;
+    $('#tok').value = ''; $('#tokerr').textContent = ''; $('#logintoken').open = false;
     try { lg.renewal = sessionStorage.getItem('pm.loginRenew'); sessionStorage.removeItem('pm.loginRenew'); } catch { /* a plain log in; Settings asks again */ }
     // The app behind is hidden: the screen's heading takes the focus, so it is announced
     $('#loginh').focus();
@@ -303,10 +303,12 @@
   // A pasted token is tried first: a wrong one is said here, not taken for an ended session
   onBusy($('#tokform'), 'submit', async (e) => {
     e.preventDefault();
-    const t = $('#tok').value.trim(); if (!t) return;
     const out = $('#tokerr'); out.textContent = '';
+    const t = $('#tok').value.trim();
+    if (!t) { out.textContent = 'Paste the node’s API token.'; $('#tok').focus(); return; }
     let r; try { r = await fetch('/v1/me', { headers: { authorization: 'Bearer ' + t } }); } catch { out.textContent = 'Can’t reach the node. Try again.'; return; }
     if (r.status === 401) { out.textContent = 'The node doesn’t take that token.'; $('#tok').select(); return; }
+    if (!r.ok) { const j = await r.json().catch(() => null); out.textContent = (j && j.error) || `The node answered HTTP ${r.status}. Try again.`; return; }
     clearPending(); state.token = t; try { localStorage.setItem('pm.token', t); } catch { /* this tab keeps it */ }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     hideLogin(); connect();
