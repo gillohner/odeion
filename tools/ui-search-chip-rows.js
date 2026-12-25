@@ -156,6 +156,55 @@ const box = (page) => page.evaluate(() => {
         check(!run.state.errors.length, `${at}: no page errors (${run.state.errors.join('; ')})`);
       } finally { await run.context.close(); }
     }
+    // Wrapped filter chips (.facets and .facets .facet) on a tablet: on a touch screen the lines
+    // sit 16 px apart so a tap 1-8 px under a first-line chip presses that chip, never the one below.
+    const FACET_HITS = [
+      { kind: 'song', id: 'lib-1', title: 'Journey 1', subtitle: 'Sefa', keys: ['track:1'], track_id: 1, quality: 'hi_res', year: 2020, sources: ['library', 'tidal'] },
+      { kind: 'album', id: 'lib-7', title: 'Journey', subtitle: 'Sefa', keys: ['album:7'], quality: 'lossless', year: 2015, sources: ['qobuz'] },
+      { kind: 'artist', id: 'lib-11', title: 'Sefa', subtitle: '', keys: ['artist:11'], quality: 'lossy', year: 1995, sources: ['spotify'] },
+      { kind: 'playlist', id: 'c1', title: 'Mix', subtitle: 'Owner', keys: ['pl:1'], year: 2005, sources: ['pubky'] },
+      { kind: 'post', id: 'p1', title: 'Note', subtitle: 'User', keys: ['post:1'], site: 'example.com', sources: ['pubky'] },
+      { kind: 'concert', id: 'co1', title: 'Live', subtitle: 'Club', keys: ['co:1'], site: 'ra.co', sources: ['pubky'] },
+      { kind: 'podcast', id: 'pod1', title: 'Cast', subtitle: 'Host', keys: ['pod:1'], site: 'pod.example', sources: ['archive'] },
+      { kind: 'song', id: 's2', title: 'Journey 2', subtitle: 'Sefa', keys: ['track:2'], sources: ['deezer', 'jamendo', 'soundcloud', 'bandcamp', 'youtube', 'applemusic'] },
+      ...Array.from({ length: 12 }, (_, k) => ({ kind: 'post', id: `px${k}`, title: `Note ${k}`, subtitle: 'User', keys: [`px:${k}`], site: `long-site-name-${k}.example.com`, sources: ['pubky'] })),
+    ];
+    for (const [w, touch] of [[1024, true], [800, true], [768, true], [768, false]]) {
+      const at = `${w}${touch ? ' touch' : ''} wrapped facets`;
+      const run = await fx.create(browser, w, { touch, searchHits: FACET_HITS });
+      try {
+        await fx.go(run.page, '/search?q=journey');
+        await run.page.waitForSelector('#sresults .facets .chip'); await run.page.waitForTimeout(400);
+        const res = await run.page.evaluate(() => {
+          const checkRow = (els) => {
+            const chips = [...els].filter((e) => e.getClientRects().length).map((e) => ({ e, b: e.getBoundingClientRect() }));
+            const tops = [...new Set(chips.map((c) => Math.round(c.b.top)))].sort((a, b) => a - b);
+            const first = chips.filter((c) => Math.round(c.b.top) === tops[0]);
+            const gap = tops.length > 1 ? Math.round(tops[1] - Math.max(...first.map((c) => c.b.bottom))) : null;
+            const bad = [];
+            for (const c of first) for (let dy = 1; dy <= 8; dy++) {
+              const hit = document.elementFromPoint(c.b.left + c.b.width / 2, c.b.bottom + dy); const chip = hit && hit.closest('.chip');
+              if (chip && chip !== c.e) bad.push(`${dy} px under ${c.e.textContent.trim()}: ${chip.textContent.trim()}`);
+            }
+            return { n: chips.length, lines: tops.length, gap, bad };
+          };
+          const all = checkRow(document.querySelectorAll('#sresults .facets .chip'));
+          const inner = [...document.querySelectorAll('#sresults .facets .facet')].map((f) => checkRow(f.querySelectorAll('.chip'))).filter((x) => x.lines >= 2);
+          return { all, inner, ow: document.documentElement.scrollWidth - innerWidth };
+        });
+        check(res.all.lines >= 2 && res.inner.length >= 1, `${at}: facets wrap both across groups and inside a facet (${res.all.lines} lines, ${res.inner.length} wrapped inner facets)`);
+        if (touch) {
+          check(res.all.gap != null && res.all.gap >= 16 && res.all.gap <= 18, `${at}: facet lines are 16 px apart (${res.all.gap} px)`);
+          check(res.inner.every((x) => x.gap >= 16 && x.gap <= 18), `${at}: inner facet lines are 16 px apart (${res.inner.map((x) => x.gap).join(',')})`);
+          check(!res.all.bad.length && res.inner.every((x) => !x.bad.length), `${at}: a tap just under a first-line facet chip never presses one below (${res.all.bad.slice(0, 3).join('; ') || 'none'})`);
+        } else {
+          check(res.all.gap != null && res.all.gap <= 8, `${at}: with a mouse facet lines keep their compact gap (${res.all.gap} px)`);
+        }
+        check(res.ow <= 0, `${at}: no sideways scroll (${res.ow})`);
+        await run.page.screenshot({ path: path.join(shots, `search-facets-${at.replace(/ /g, '-')}.png`) });
+        check(!run.state.errors.length, `${at}: no page errors (${run.state.errors.join('; ')})`);
+      } finally { await run.context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);

@@ -305,6 +305,176 @@ const artistPayload = (mode) => {
       check(!state.errors.length, `${tag}: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
+
+    // 4a-4b. Slow accept past 1 minute checks GET /library/tracks/:id
+    {
+      const looseA = { ...fx.track, id: 77, title: 'Loose Song 1', mbid: null, canonical: null, canonical_uri: null };
+      const looseB = { ...fx.track, id: 78, title: 'Loose Song 2', mbid: null, canonical: null, canonical_uri: null };
+      const matchedA = { ...looseA, canonical: [{ kind: 'recording', mbid: MBID }], canonical_uri: fx.SONG };
+      let trackA = looseA;
+      let acceptPending = null;
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [looseA, looseB] });
+      try {
+        await page.addInitScript(() => {
+          const orig = window.setTimeout;
+          window.setTimeout = (fn, ms, ...args) => orig(fn, ms === 60000 ? 120 : ms, ...args);
+        });
+        await context.route(/\/v1\/library\/tracks(\?|$)/, (r) => json(r, { tracks: [trackA, looseB] }));
+        await context.route(/\/v1\/library\/tracks\/77(\?|$)/, (r) => json(r, trackA));
+        await context.route(/\/v1\/library\/tracks\/78(\?|$)/, (r) => json(r, looseB));
+        await context.route('**/v1/library/tracks/*/candidates*', (r) => {
+          const id = Number(new URL(r.request().url()).pathname.split('/')[4]);
+          return json(r, {
+            track: id === 77 ? trackA : looseB,
+            needs_contact: false,
+            suggestions: [{ id: id === 77 ? 901 : 902, recording_mbid: MBID, title: id === 77 ? looseA.title : looseB.title, artist: 'Sefa', release_title: 'Journey', score: 0.95 }],
+          });
+        });
+        await context.route('**/v1/library/suggestions/*/accept*', async (r) => {
+          if (acceptPending) {
+            await new Promise((res) => { acceptPending = res; });
+            return json(r, { error: 'timed out' }, 504).catch(() => {});
+          }
+          return json(r, matchedA);
+        });
+
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('.track[data-tid="77"] [data-act="identify"]', { state: 'attached' });
+        await page.hover('.track[data-tid="77"]');
+        await page.focus('.track[data-tid="77"] [data-act="identify"]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        trackA = matchedA;
+        acceptPending = () => {};
+        await page.keyboard.press('Enter');
+        await until(() => page.evaluate(() => !document.querySelector('.track[data-tid="77"] [data-act="identify"]')));
+        const recovered = await page.evaluate(() => ({
+          toast: document.querySelector('.toast')?.textContent || '',
+          href: document.querySelector('.track[data-tid="77"] [data-act="song"]')?.getAttribute('href') || '',
+          act: document.activeElement?.dataset?.act || '',
+          tid: document.activeElement?.closest('.track')?.dataset?.tid || '',
+        }));
+        check(/Identified:/.test(recovered.toast) && !/minute/.test(recovered.toast), `timeout stored: shows Identified toast (${recovered.toast})`);
+        check(recovered.href === `/song/mb-${MBID}` && recovered.act === 'song' && recovered.tid === '77', `timeout stored: updates row link and restores focus (${JSON.stringify(recovered)})`);
+        acceptPending(); acceptPending = null;
+
+        await page.waitForSelector('.track[data-tid="78"] [data-act="identify"]', { state: 'attached' });
+        await page.hover('.track[data-tid="78"]');
+        await page.focus('.track[data-tid="78"] [data-act="identify"]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        acceptPending = () => {};
+        await page.keyboard.press('Enter');
+        await until(() => page.evaluate(() => /minute/.test(document.querySelector('.toast')?.textContent || '')));
+        check(await page.evaluate(() => /minute/.test(document.querySelector('.toast')?.textContent || '')), 'timeout unstored: shows minute timeout toast');
+        acceptPending(); acceptPending = null;
+        check(!!(await page.$('.track[data-tid="78"] [data-act="identify"]')), 'timeout unstored: keeps Match button');
+        check(!state.errors.length, `slow accept: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
+
+    // 4c-4d. List and row "Which song is this?…" single-flight
+    {
+      const looseA = { ...fx.track, id: 77, title: 'Loose Song 1', mbid: null, canonical: null, canonical_uri: null };
+      const looseB = { ...fx.track, id: 78, title: 'Loose Song 2', mbid: null, canonical: null, canonical_uri: null };
+      let candGate = null;
+      let candCalls = [];
+      const albumBody = {
+        kind: 'album', id: 'lib-7', title: 'Journey', source: 'Your library', source_id: 'library',
+        target: { album_id: 7 }, artist: { name: 'Sefa', id: 'lib-11' }, section: 'albums',
+        plays_from: { service: 'library', kind: 'album', id: '7', label: 'Your library', url: null, mode: 'full' },
+        songs: [
+          { no: 1, title: looseA.title, artist: 'Sefa', duration_ms: 240000, track_id: 77, id: 'lib-77', uri: null, page: null, versions: [] },
+          { no: 2, title: looseB.title, artist: 'Sefa', duration_ms: 240000, track_id: 78, id: 'lib-78', uri: null, page: null, versions: [] },
+        ],
+        versions: [], also_on: [], open_on: [], related: [], concerts: [], albums: [], about: [],
+      };
+      const { context, page, state } = await fx.create(browser, 1280, {
+        tracks: [looseA, looseB],
+        fixtures: { '/item/album/lib-7': { body: albumBody }, '/pubky': { body: { user: 'pk-owner' } } },
+      });
+      try {
+        await context.route(/\/v1\/library\/tracks(\?|$)/, (r) => json(r, { tracks: [looseA, looseB] }));
+        await context.route(/\/v1\/library\/tracks\/77(\?|$)/, (r) => json(r, looseA));
+        await context.route(/\/v1\/library\/tracks\/78(\?|$)/, (r) => json(r, looseB));
+        await context.route(/\/v1\/tags\?.*track_id=/, (r) => json(r, { uri: null, tags: [], needs_match: false }));
+        await context.route('**/v1/library/tracks/*/candidates*', async (r) => {
+          const id = Number(new URL(r.request().url()).pathname.split('/')[4]);
+          candCalls.push(id);
+          if (candGate) await candGate;
+          return json(r, {
+            track: id === 77 ? looseA : looseB,
+            needs_contact: false,
+            suggestions: [{ id: id === 77 ? 901 : 902, recording_mbid: MBID, title: id === 77 ? looseA.title : looseB.title, artist: 'Sefa', release_title: 'Journey', score: 0.95 }],
+          });
+        });
+
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('.srow[data-srow="0"] [data-smore="0"]');
+        let relCand; candGate = new Promise((r) => { relCand = r; });
+        const openRowMatch = async (rowIdx) => {
+          await page.click(`.srow[data-srow="${rowIdx}"] [data-smore="${rowIdx}"]`);
+          await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+          await page.locator('.popover.menu .pop-item', { hasText: /Which song is this/i }).click();
+        };
+        await openRowMatch(0);
+        await until(async () => candCalls.length === 1);
+        await openRowMatch(0); // same song twice while candidates pending
+        await openRowMatch(1); // second song while first song pending
+        await page.waitForTimeout(100);
+        check(candCalls.length === 1 && candCalls[0] === 77, `list match single-flight: only 1 candidates call while active (${JSON.stringify(candCalls)})`);
+        relCand(); candGate = null;
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        check((await page.locator('dialog[open]').count()) === 1, 'list match single-flight: only one dialog opens');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await openRowMatch(1);
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        check(candCalls.length === 2 && candCalls[1] === 78, `list match single-flight: second song opens once first closes (${JSON.stringify(candCalls)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        candCalls = [];
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('.track[data-tid="77"] [data-act="identify"]', { state: 'attached' });
+        candGate = new Promise((r) => { relCand = r; });
+        await page.hover('.track[data-tid="77"]');
+        await page.focus('.track[data-tid="77"] [data-act="identify"]');
+        await page.keyboard.press('Enter');
+        await until(async () => candCalls.length === 1);
+        await page.hover('.track[data-tid="78"]');
+        await page.focus('.track[data-tid="78"] [data-act="identify"]');
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(100);
+        check(candCalls.length === 1, `row Match single-flight: second row ignored while first is pending (${JSON.stringify(candCalls)})`);
+        relCand(); candGate = null;
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        check((await page.locator('dialog[open]').count()) === 1, 'row Match single-flight: only one dialog opens');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        // 4e. Navigating to /song/lib-77 while list lookup is still pending aborts stale lookup and allows hero Match
+        candCalls = [];
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('.srow[data-srow="0"] [data-smore="0"]');
+        candGate = new Promise((r) => { relCand = r; });
+        await openRowMatch(0);
+        await until(async () => candCalls.length === 1);
+        await page.click('.srow[data-srow="0"] [data-ssong="0"]');
+        await page.waitForSelector('[data-htag-match]');
+        check(await page.evaluate(() => !document.querySelector('[data-htag-match]')?.classList.contains('is-spinning')), 'navigating to song page: hero Match is not spinning from list lookup');
+        await page.click('[data-htag-match]');
+        await until(async () => candCalls.length === 2);
+        relCand(); candGate = null;
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        check((await page.locator('dialog[open]').count()) === 1, 'navigating to song page: hero Match opens one dialog');
+        check(candCalls.length === 2 && candCalls[1] === 77, `navigating to song page: hero Match starts fresh lookup (${JSON.stringify(candCalls)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        check(!state.errors.length, `single-flight: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
   } finally {
     await browser.close();
   }

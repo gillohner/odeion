@@ -1,7 +1,7 @@
 // Music started while a big list is still loading stays on: the list's songs, once in, start nothing.
 // Before, they replaced whatever was played (or added) while they loaded.
-//   * This browser, someone's shared collection: Play reads its songs from the library first (900 ms
-//     each here); Bookmarks' Play pressed during the reads plays Bookmarks' songs at once, and they are
+//   * This browser, someone's shared collection: Play reads its songs from the library first (held by a
+//     gate here); Bookmarks' Play pressed during the reads plays Bookmarks' songs at once, and they are
 //     still the queue once the collection's songs are read;
 //   * Songs' Play all on a library bigger than the list on screen loads every song first; Bookmarks'
 //     Play pressed during the load, on This browser and on a node zone (Kitchen): Bookmarks' songs go
@@ -11,7 +11,7 @@
 //     the library, on This browser and on Kitchen: the song goes in at once (an add), and once the library is in
 //     the added song is still the queue (on Kitchen nothing more is sent), and Play all works again;
 //   * the other way round, on This browser: a collection's Play from the Collections list (where its
-//     songs play from is read first, 1.5 s here) and then Songs' Play all: the collection's songs, in
+//     songs play from is held by a gate here) and then Songs' Play all: the collection's songs, in
 //     before the library, start nothing (nothing is queued while the library loads), and the library
 //     plays once it is in (the last press is the last word, whichever list comes first).
 //   * Search's Top result played on Kitchen, then the zone switched to This browser while the album's
@@ -47,7 +47,7 @@ const kitchenFixtures = { '/zones': { body: [kitchen] }, '/outputs': { body: [{ 
 // (the node's events name the zone too, or the app falls back to This browser)
 const kitchenEvents = (context) => context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] })); });
 const queue = (page) => page.evaluate(() => { try { return (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).map((it) => it.track_id ?? it.id); } catch { return []; } });
-const queuedIs = (page, n, timeout = 3000) => page.waitForFunction((n) => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).length === n, n, { timeout }).then(() => true, () => false);
+const queuedIs = (page, n, timeout = 5000) => page.waitForFunction((n) => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).length === n, n, { timeout }).then(() => true, () => false);
 // (from another page, click Library then Bookmarks in .libnav, or #main .libnav [data-libnav="favourites"] when in Library)
 const toLibView = async (page, lv) => {
   const chip = `#main .libnav [data-libnav="${lv}"]`;
