@@ -142,6 +142,7 @@
     // (15 s without an answer. One that has begun gets a minute more: a long list on a slow line isn't cut off)
     let limit = setTimeout(() => cut.abort(why), PL_READ_MS); const begun = () => { clearTimeout(limit); limit = setTimeout(() => cut.abort(why), 60000); };
     let list; try { list = await api('GET', '/playlists', undefined, { signal: cut.signal, onHeaders: begun }); } finally { clearTimeout(limit); }
+    if (signedOut() || accountForgotten) return undefined;
     if (seq < playlistsKept) return undefined; // (a later answer is in)
     if (seq < playlistsChanged) return askPlaylists();
     playlistsKept = seq; state.playlists = list; state.playlistsFailed = false; return undefined;
@@ -156,6 +157,8 @@
   const applyPlaylistSummary = async (plId, seq, summary) => {
     const cur = summary ? state.playlists.find((x) => x.id === plId) : null;
     if (cur) {
+      // (a list read or edit after this add started that already holds a newer summary — e.g. a later removal — stays)
+      if ((seq < playlistsChanged || seq < playlistsKept) && cur.updated_at != null && summary.updated_at != null && cur.updated_at > summary.updated_at) return;
       // (a rename or edit made after this add started keeps its newer name and description)
       const next = { ...summary };
       if (seq < playlistsChanged || seq < playlistsKept) {
@@ -168,7 +171,7 @@
   const readPlaylists = async (again) => {
     if (state.playlists.length && !again) return;
     const seq = playlistsAsked + 1; // (askPlaylists takes it)
-    try { await askPlaylists(); } catch { if (seq > playlistsKept) state.playlistsFailed = true; }
+    try { await askPlaylists(); } catch { if (!signedOut() && !accountForgotten && seq > playlistsKept) state.playlistsFailed = true; }
   };
   // The ⋯ menu, the same on a page's hero and on every song row.
   // "Add to playlist…" (UX review #3): one dialog instead of every playlist in the menu: a search

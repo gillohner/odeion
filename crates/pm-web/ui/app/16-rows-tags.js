@@ -947,6 +947,18 @@
     // (drawn anew: drop only when its /reviews read began after the last save landed; an older one shows what was
     // saved, also while the next star is on its way)
     reviewKey = key; const kept = reviewSaving.get(key); const older = !!kept && readSeq < kept.savedSeq; if (kept && !kept.n && !older) reviewSaving.delete(key);
+    const savedText = older ? kept.text : ((r && r.text) || '');
+    if (older && savedText !== ((r && r.text) || '')) {
+      const nb = $('#notesbtn'); if (nb) nb.textContent = savedText ? 'Edit notes' : 'Add notes';
+      const curNotes = $('#notes'); const curMore = $('#notesmore');
+      if (savedText) {
+        if (!curNotes && nb) nb.insertAdjacentHTML('afterend', '<div class="notes clamp" id="notes"></div><button type="button" class="lnk small notes-more" id="notesmore" aria-controls="notes" aria-expanded="false" hidden>More</button>');
+        const n = $('#notes'); if (n) n.textContent = savedText;
+      } else {
+        if (curNotes) curNotes.remove();
+        if (curMore) curMore.remove();
+      }
+    }
     // (no notes while a star is saved: the redraw would take them)
     const notesOff = () => { const nb = $('#notesbtn'); if (nb && reviewKey === key) nb.disabled = !!(reviewSaving.get(key) || {}).rates; };
     notesOff();
@@ -1020,8 +1032,9 @@
     const openNotes = (was, mark) => { notesDrafts.set(key, { ta: nt, was, gen: navGen, mark }); $('#notesedit').hidden = false; $('#notesbtn').hidden = true; if (notes) { notes.hidden = true; more.hidden = true; } };
     const dr = notesDrafts.get(key); const typed = !!dr && dr.ta.value !== dr.was;
     if (typed) nt.value = dr.ta.value;
+    else if (older) nt.value = savedText;
     if (typed || (dr && dr.gen === navGen)) { nt.setSelectionRange(dr.ta.selectionStart, dr.ta.selectionEnd); openNotes(typed ? dr.was : nt.value, dr.mark); } else notesDrafts.delete(key);
     $('#notesbtn').onclick = () => { openNotes(nt.value, {}); nt.focus(); };
-    $('#notescancel').onclick = () => { notesDrafts.delete(key); nt.value = (r && r.text) || ''; $('#notesedit').hidden = true; $('#notesbtn').hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } const nb = $('#notesbtn'); const to = (!nb.disabled && nb) || $(`#stars [data-rate="${cur || 1}"]`, main) || $('[data-rate]', stars); if (to) to.focus(); };
+    $('#notescancel').onclick = () => { notesDrafts.delete(key); nt.value = savedText; $('#notesedit').hidden = true; $('#notesbtn').hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } const nb = $('#notesbtn'); const to = (!nb.disabled && nb) || $(`#stars [data-rate="${cur || 1}"]`, main) || $('[data-rate]', stars); if (to) to.focus(); };
     $('#notessave').onclick = () => save('notes', nt.value.trim());
   };

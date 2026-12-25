@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-25
 
+- **An older answer after saving review notes, matching a song from its menu, or removing from a collection keeps the newer page and counts.** Saved notes stay in place when a slower read finishes after them (just like stars do), matching a song with *Which song is this?* from a row menu no longer redraws another page if you navigated away while saving, and a late add to a collection keeps a newer count after a later removal (and ignores a collection list answer arriving after sign-out). Tests: `tools/ui-rating-hero.js`, `tools/ui-song-menus.js`, `tools/ui-collection-picker-first.js`.
 - **Open replies stay open when an item's page draws again,** for example after a rating or a bookmark. A reply you are typing keeps its words and the focus. A reply you deleted meanwhile doesn't come back and isn't counted. Leave the page and the replies are closed and read afresh. When the node never answers with the replies, the page says so after 65 seconds, with nothing left loading. Tests: `tools/ui-comments-focus.js`, `tools/ui-comments-public.js`.
 - **In Search, *Clear filters* keeps the keyboard focus while more results or tags arrive.** If a new result matches the filters after all, the focus goes to the filter chips (or *Filters* on a phone). Test: `tools/ui-search-top-once.js`.
 - **A Play that overtakes a slow collection in *This browser* no longer leaves *"Finding where these songs play…"* standing** once that collection's songs are in. Test: `tools/ui-play-starting.js`.

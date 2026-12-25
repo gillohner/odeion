@@ -411,6 +411,47 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         check(false, `1280px slow list: ${e.message.split('\n')[0]}`);
       } finally { await context.close(); }
     }
+
+    // 14. An add answered after /playlists was read with a later removal keeps the newer count instead of putting the older count back
+    {
+      const cOlder = { ...fx.summary, id: 'c1', name: 'Older mix', items: 4, updated_at: 400 };
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track] });
+      state.collections = [cOlder];
+      let letStaleAdd; const holdStaleAdd = new Promise((res) => { letStaleAdd = res; });
+      let sawStaleAdd = false;
+      await page.route('**/v1/playlists/c1/items', async (r) => {
+        sawStaleAdd = true;
+        await holdStaleAdd;
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: { ...cOlder, items: 5, updated_at: 500 } }) });
+      });
+      try {
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('#main .track [data-act="more"]');
+        await page.click('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        await page.click('dialog[open] [data-ppi="0"]');
+        for (let i = 0; i < 100 && !sawStaleAdd; i++) await page.waitForTimeout(50);
+        check(sawStaleAdd, '1280px stale-add: add request started');
+        // A later removal happens on the node and Collections reads the updated list (3 items, updated_at: 600)
+        state.collections = [{ ...cOlder, items: 3, updated_at: 600 }];
+        await page.evaluate(() => { history.pushState({ v: 'playlists', depth: 1 }, '', '/playlists'); dispatchEvent(new PopStateEvent('popstate', { state: history.state })); });
+        await page.waitForFunction(() => /3 items/.test((document.querySelector('[data-pl="c1"]') || {}).textContent || ''), null, { timeout: 5000 });
+        await says(page, 'Added to “Older mix”', async () => letStaleAdd());
+        await page.evaluate(() => { history.pushState({ v: 'tracks', depth: 2 }, '', '/tracks'); dispatchEvent(new PopStateEvent('popstate', { state: history.state })); });
+        await page.waitForSelector('#main .track [data-act="more"]');
+        await page.click('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        const after = await page.locator('dialog[open] [data-ppi="0"] .sub').innerText();
+        check(/3 items/.test(after), `1280px stale-add after later removal keeps 3 items (got ${after})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        check(!state.errors.length, `1280px stale-add: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) {
+        check(false, `1280px stale-add: ${e.message.split('\n')[0]}`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);
