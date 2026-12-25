@@ -73,19 +73,18 @@ cookie proxy, not with each proxy product.
 
 ## Using the Home Screen app on iPhone and iPad
 
-- **Waking from sleep**: when you reopen the app from the switcher or lock screen, it asks the
-  node for the current zone and track over HTTP right away and checks the live event socket; if
-  event sockets cannot open on a tunnel, it falls back to periodic HTTP polling so controls stay
-  responsive without reloading the page.
-- **Remembered speaker zone**: on a phone, the app keeps your last used speaker zone (including
-  a speaker zone chosen for you on first open, and will not switch itself to **This browser** or
-  another person’s room on its own). If a cached track is drawn before the node answers, it is
-  marked **Last known** until live state arrives.
-- **Volume safety & iOS hardware keys**: in Now playing and the volume popover, `−` / `+` step
-  buttons allow small adjustments for a single zone whose level is known, and first touches on the
-  slider track do not jump volume. When you explicitly play on **This browser** on iPhone or iPad,
-  Safari treats `audio.volume` as read-only so no software slider is shown—use the hardware volume
-  buttons on your device.
+- **Opened again**: when you come back to the app from the switcher or the lock screen, it asks the
+  node at once what plays and where. If your proxy or tunnel does not let the live connection
+  through, the app asks the node every few seconds instead, and its buttons keep working.
+- **Your speaker**: on a phone the app stays on the speaker you used last (the first time it picks
+  one for you). It does not change to **This browser** or to another person’s room by itself. Until
+  the node has answered, the player bar shows the last song it knew as **Last known**.
+- **Volume**: for a single speaker whose volume the node knows, Now playing and the volume panel have
+  `−` and `+`, and there a touch on its slider away from the knob does not change the volume. When
+  you play on **This browser** on an iPhone or iPad, there is no slider, because Safari does not let
+  a web page set the volume: use the buttons on the device.
+
+Tested with WebKit, Safari's engine, on a computer; not on an iPhone or iPad yet.
 
 ## Uninstall
 

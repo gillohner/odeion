@@ -302,7 +302,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         document.dispatchEvent(new Event('visibilitychange'));
       });
       // Wait for wake + fallback + first HTTP poll before switching the next poll's track
-      const fallbackStarted = await until(() => zFetches >= zBeforeWake + 3, 15000);
+      const fallbackStarted = await until(() => zFetches >= zBeforeWake + 3, 30000); // (a read cut at 4 s, then a reconnect: about 22 s)
       trackTitle = 'HTTP Polled Update 2';
       currentZones = [makeZone('living', 'Living Room', 'upnp:living', 'playing', makeSong(22, trackTitle))];
       const polled = await until(async () => {
@@ -2338,6 +2338,9 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
           ['L5-gone-mark', { phone: true, zones: { study: s }, storedZone: '', storedGone: 'Kitchen + Study' }, '', 'gone-mark', false],
           ['L6-auto-playing', { phone: true, zones: { kitchen: k, study: s }, storedZone: '' }, 'study', 'auto-pick', true],
           ['L6-auto-paused', { phone: true, zones: { 'a-stop': sStop, 'null-z': n, kitchen: k }, storedZone: '', devOutputs: false }, 'kitchen', 'auto-pick', true],
+          ['L6-app-own-player', { phone: true, zones: { kitchen: k, study: s }, storedZone: '', ownPlayer: true }, 'browser', 'own-player', false],
+          ['L4-app-unavail', { phone: true, zones: { study: s }, storedZone: 'kitchen', storedZoneName: 'Kitchen', ownPlayer: true }, 'kitchen', 'stored-unavailable', false],
+          ['L5-app-gone-mark', { phone: true, zones: { study: s }, storedZone: '', storedGone: 'Kitchen + Study', ownPlayer: true }, '', 'gone-mark', false],
           ['L6-auto-group', { phone: true, zones: { 'group:k+s': g }, storedZone: '' }, 'group:k+s', 'auto-pick', true],
           ['L6-null-only', { phone: true, zones: { 'null-z': n }, storedZone: '', devOutputs: false }, 'browser', 'no-usable-zone', false],
           ['L6-null-devon', { phone: true, zones: { 'null-z': n }, storedZone: '', devOutputs: true }, 'null-z', 'auto-pick', true],
@@ -2421,6 +2424,39 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         `FIX8 M1 [${ENGINE}]: auto-chosen zone & group are stored immediately and stay/end cleanly on reopen (${JSON.stringify({ autoSaved, stayedOnAuto, grpEndedText })})`);
       await c1.close();
       await cg.close();
+    }
+
+    {
+      // The Android app on a node, never a zone picked: the phone stays the place to play (its media controls
+      // follow the phone's own zone then), though a room plays; nothing is stored. A picked room stays picked.
+      const zStop = makeZone('a-kitchen', 'Kitchen', 'upnp:ak', 'stopped', null);
+      const zPlay = makeZone('z-study', 'Study', 'upnp:zs', 'playing', makeSong(103, 'Study Beat'));
+      const { context: ca, page: pa } = await fx.create(browser, 390, {
+        mobile: true,
+        zone: '',
+        fixtures: { '/me': { body: { role: 'owner', key: null, zones: null } }, '/presence': { body: [] }, '/zones': { body: [zStop, zPlay] } },
+      });
+      await ca.addInitScript(() => {
+        window.pmDesktop = { platform: 'android', version: 'fixture' };
+        window.__told = []; window.OdeionAndroid = { controlling: (id) => { window.__told.push(id); }, page: () => {} };
+      });
+      await ca.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'app1', library_rev: 0, zones: [zStop, zPlay] }));
+      });
+      await pa.setViewportSize({ width: 390, height: 844 });
+      const appSays = () => pa.evaluate(() => ({ name: document.querySelector('#zonename')?.textContent, z: localStorage.getItem('pm.zone'), told: window.__told, cards: document.querySelectorAll('#main [data-zvol]').length }));
+      // (the rooms' cards stand only once the node's zones are in, so the choice was made by then)
+      await fx.go(pa, '/zones');
+      await pa.waitForFunction(() => /Study/.test(document.querySelector('#main')?.textContent || '') && document.querySelector('#zonename')?.textContent !== 'Zone', null, { timeout: 15000 });
+      const fresh = await appSays();
+      await pa.evaluate(() => localStorage.setItem('pm.zone', 'a-kitchen'));
+      await pa.reload({ waitUntil: 'domcontentloaded' });
+      await until(() => pa.evaluate(() => window.__told.includes('a-kitchen')), 15000);
+      const picked = await appSays();
+      check(fresh.name === 'This phone' && !fresh.z && fresh.told.length > 0 && fresh.told.every((x) => x === 'browser') && picked.name === 'Kitchen' && picked.z === 'a-kitchen',
+        `safari-remote: the Android app starts on the phone [${ENGINE}]: no room chosen by itself, a picked one stays (${JSON.stringify({ fresh, picked })})`);
+      await ca.close();
     }
 
     {
@@ -4080,7 +4116,6 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         let volZone = makeZone('kitchen', 'Kitchen', 'upnp:kitchen', 'playing', makeSong(891, 'Vol Song'), { percent: 30, muted: false });
         let holdZonesPoll = false;
         let pollArrived = false;
-        let heldDelivered = false;
         let releaseHeldPoll = null;
         let wsCloses = 0;
         const { context: cVol, page: pVol } = await fx.create(browser, 390, {
@@ -4094,7 +4129,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         });
         await cVol.addInitScript(() => {
           window.__volPostDone = 0;
-          window.__zonesPollDone = 0;
+          window.__oldZonesIn = false; // (the held answer, with the level from before the press, was read by the page after the press's own answer)
           const origFetch = window.fetch.bind(window);
           window.fetch = async (...args) => {
             const url = String(args[0] && args[0].url ? args[0].url : args[0]);
@@ -4103,7 +4138,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
             if (url.includes('/v1/zones/kitchen/volume') && method === 'POST') {
               res.clone().text().finally(() => { setTimeout(() => { window.__volPostDone++; }, 0); });
             } else if (/\/v1\/zones(\?|$)/.test(url)) {
-              res.clone().text().finally(() => { setTimeout(() => { window.__zonesPollDone++; }, 0); });
+              res.clone().text().then((t) => { if (window.__volPostDone >= 1 && t.includes('"percent":30')) setTimeout(() => { window.__oldZonesIn = true; }, 0); }, () => {});
             }
             return res;
           };
@@ -4121,9 +4156,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
               pollArrived = true;
               const staleBody = JSON.stringify([{ ...volZone, volume: { percent: 30, muted: false } }]);
               await new Promise((res) => { releaseHeldPoll = res; });
-              await r.fulfill({ status: 200, contentType: 'application/json', body: staleBody });
-              heldDelivered = true;
-              return;
+              return r.fulfill({ status: 200, contentType: 'application/json', body: staleBody });
             }
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([volZone]) });
           }
@@ -4138,19 +4171,18 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         await until(() => pVol.evaluate(() => document.querySelector('#nowplaying [data-vollevel="kitchen"]')?.textContent === '30 %' && !document.querySelector('#nowplaying [data-volstep="1"][data-volzone="kitchen"]')?.disabled), 6000);
         holdZonesPoll = true;
         await until(() => pollArrived, 6000);
-        const pollDoneBefore = await pVol.evaluate(() => window.__zonesPollDone);
         await pVol.click('#nowplaying [data-volstep="1"][data-volzone="kitchen"]');
         await until(() => pVol.evaluate(() => window.__volPostDone >= 1), 4000);
         const levelAfterPost = await pVol.evaluate(() => document.querySelector('#nowplaying [data-vollevel="kitchen"]')?.textContent || '');
         if (releaseHeldPoll) releaseHeldPoll();
-        await until(() => pVol.evaluate((n) => window.__zonesPollDone > n, pollDoneBefore), 4000);
+        const oldZonesIn = await until(() => pVol.evaluate(() => window.__oldZonesIn), 4000);
         await sleep(100);
         const afterOldZones = await pVol.evaluate(() => ({
           level: document.querySelector('#nowplaying [data-vollevel="kitchen"]')?.textContent || '',
           slider: document.querySelector('#npvol')?.value || '',
         }));
-        check(pollArrived && heldDelivered && levelAfterPost === '31 %' && afterOldZones.level === '31 %' && afterOldZones.slider === '31',
-          `safari-remote: old zones answer after a volume press [${ENGINE}]: pollArrived=${pollArrived}, heldDelivered=${heldDelivered}, afterPost="${levelAfterPost}", afterOld=${JSON.stringify(afterOldZones)}`);
+        check(pollArrived && !!oldZonesIn && levelAfterPost === '31 %' && afterOldZones.level === '31 %' && afterOldZones.slider === '31',
+          `safari-remote: old zones answer after a volume press [${ENGINE}]: pollArrived=${pollArrived}, oldZonesIn=${!!oldZonesIn}, afterPost="${levelAfterPost}", afterOld=${JSON.stringify(afterOldZones)}`);
         await cVol.close();
       }
 
@@ -4261,7 +4293,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
           }
           if (u.pathname === '/v1/playlists/c1/play' && r.request().method() === 'POST') {
             studyZ = makeZone('study', 'Study', 'upnp:study', 'playing', makeSong(922, 'Journey Through Time'));
-            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(studyZ) });
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ queued: 1, missing: [] }) });
           }
           if (u.pathname === '/v1/zones/study/transport' && r.request().method() === 'POST') {
             const b = JSON.parse(r.request().postData() || '{}');
@@ -4281,9 +4313,10 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         await pPl.click('#plzone');
         await until(() => pPl.evaluate(() => !!document.querySelector('.popover.menu:not([hidden])')), 4000);
         await pPl.click('.popover.menu .pop-item:has-text("Study")');
-        await until(() => pPl.evaluate(() => document.querySelector('#zonename')?.textContent === 'Study' && document.querySelector('#toggle')?.getAttribute('aria-label') === 'Pause'), 4000);
+        await until(() => pPl.evaluate(() => document.querySelector('#zonename')?.textContent === 'Study'), 4000);
+        await until(() => studyZ.transport === 'playing', 4000);
         if (wsPl) wsPl.send(JSON.stringify({ type: 'snapshot', seq: 1, boot: 'f16pl', library_rev: 0, zones: [kitchenZ, studyZ] }));
-        await sleep(100);
+        await until(() => pPl.evaluate(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Pause'), 4000);
         const zoneAfterSnap = await pPl.evaluate(() => ({ name: document.querySelector('#zonename')?.textContent || '', stored: localStorage.getItem('pm.zone') }));
         await pPl.click('#toggle');
         await until(() => studyTr.length >= 1, 3000);

@@ -553,7 +553,7 @@ const K_CAROL = 'c'.repeat(52);
       { key: 'owner', you: true, name: 'You' },
       { key: K_ALICE, name: 'Alice', you: false, mine: false, playing: true, title: 'Afterglow', artist: 'Wilkinson', zone: { id: 'z3', name: 'Studio' }, can_join: true },
     ];
-    let hangPresence = false;
+    let hangPresence = false; let hung = 0; let send = null; let first = null;
     const { context, page, state } = await fx.create(browser, 1280, {
       zone: 'z1',
       fixtures: {
@@ -563,11 +563,12 @@ const K_CAROL = 'c'.repeat(52);
       },
     });
     await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      send = (o) => ws.send(JSON.stringify(o));
       ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
       ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
     });
     await page.route('**/v1/presence', (r) => {
-      if (hangPresence) return; // (never answered)
+      if (hangPresence) { if (!hung++) first = r; return; } // (never answered, but for the first, below)
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(presence) });
     });
     await page.route('**/v1/presence/along', (r) => {
@@ -583,6 +584,16 @@ const K_CAROL = 'c'.repeat(52);
       await btn.focus();
       await page.keyboard.press('Enter');
       await until(() => page.evaluate(() => /Listening along with/.test(document.querySelector('#toast')?.textContent || '')));
+      // (a zone that comes meanwhile has the list read again. The join's own read is answered then, its answer
+      // dropped for the newer one, and that newer read ends the wait no sooner)
+      assert.ok(await until(() => hung >= 1), 'who listens is read after the join');
+      send({ type: 'zone', seq: 1, state: mkZone('z7', 'Hall', 'upnp:h') });
+      assert.ok(await until(() => hung >= 2), 'and read again when a zone comes');
+      const got = page.waitForResponse('**/v1/presence');
+      await first.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(presence) });
+      await (await got).finished();
+      await page.evaluate(() => fetch('/app.css').then((x) => x.text())); // (a round trip: that answer has been read)
+      assert.equal(await btn.getAttribute('aria-busy'), 'true', 'still Joining… with the older answer in');
       await page.clock.fastForward(10000);
       assert.equal(await btn.getAttribute('aria-busy'), 'true', 'still Joining… before 15 s when GET /presence hangs');
       await page.clock.fastForward(6000);

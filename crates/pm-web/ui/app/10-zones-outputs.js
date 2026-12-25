@@ -297,7 +297,7 @@
     const a = state.along;
     const had = !a && !state.leavingAlong && keyedLast && $('#along').contains(document.activeElement);
     $('#along').hidden = !a;
-    if (a) $('#alongname').textContent = personName(a);
+    if (a) wordsIn($('#alongname'), personName(a));
     // (it went by itself, the other one stopped: the zone button, or Now playing on a phone, never Play,
     // which the press meant for Leave would start)
     if (had) { const nxt = ['#zonebtn', '#np'].map((s) => $(s)).find((el) => el && el.getClientRects().length); if (nxt) nxt.focus({ preventScroll: true }); }
@@ -337,7 +337,8 @@
   const readAlong = async (n, opts = null) => {
     alongInFlight = true;
     try {
-      const ls = await apiTimed('GET', '/presence');
+      // (while a "Joining…" waits for this list, each read has as long as that row, not the usual 4 s)
+      const ls = await apiTimed('GET', '/presence', state.joiningAlong ? JOIN_ALONG_MS : undefined);
       if (signedOut() || accountForgotten) return;
       if (n !== alongReads) return alongNewest && alongNewest.n > n ? alongNewest.p : undefined;
       state.along = ls.find((l) => l.mine) || null; state.hosting = ls.find((l) => l.you && l.hosting) || null; state.presence = ls;
@@ -366,7 +367,7 @@
   };
   // One unified reconciliation for every path that updates or removes zones (wake over HTTP, WS snapshot,
   // zone_removed, initial connect, and ungroup), including while hidden: applies/draws zones at once
-  // without waiting for /presence, holding only missing-group resolution until /presence or 4 s.
+  // without waiting for /presence, holding only missing-group resolution until /presence or its limit (4 s, 15 s while a "Joining…" waits).
   let zoneSyncSeq = 0;
   let pendingGroupPresence = null;
   const applyZoneSyncUi = ({ prevZoneId, oldZones, reason, beforeEnsure }) => {

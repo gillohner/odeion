@@ -446,6 +446,7 @@ async function connectEdges(browser, width) {
   }
 
   // 15. A song only Spotify has is refused at once: also while a Play still waits for the zone, which goes on
+  await page.evaluate(() => localStorage.removeItem('pm.zonePicked')); // (case 14 picked This browser, which is remembered)
   await fx.go(page, '/album/lib-14');
   await page.waitForSelector('#isongs [data-smore="2"]');
   let letPlay; const playHeld = new Promise((r) => { letPlay = r; }); let playAsked = 0;

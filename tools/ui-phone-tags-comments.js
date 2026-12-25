@@ -199,6 +199,34 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
     check(await page.evaluate(() => [...document.querySelectorAll('#icomments [data-creplies]')].filter((b) => !b.closest('.comment-sub')).map((b) => b.textContent.trim()).join()) === '1,000 replies', `${at} a thread longer than what is listed keeps its count`);
     const overAlbum = await page.evaluate(() => { const m = document.querySelector('#main'); const d = document.documentElement; return Math.max(m.scrollWidth - m.clientWidth, d.scrollWidth - d.clientWidth); });
     check(overAlbum <= 0, `${at} album no horizontal overflow (${overAlbum})`);
+    if (layoutPhone) {
+      // (a phone held sideways: every side as upright, 24 px over 720 px and 14 px below; with a notch, here
+      // 47 px put in for the safe area, the frame's parts keep clear of it and the sticky heading still
+      // reaches both edges. The heading shows only after a scroll, so it is shown here to be measured)
+      const was = page.viewportSize();
+      const sides = () => page.evaluate(() => {
+        const m = document.querySelector('#main'); const d = document.documentElement; const head = m.querySelector(':scope > .stickyhead');
+        const pad = (e) => { const c = getComputedStyle(e); return `${parseFloat(c.paddingLeft)}/${parseFloat(c.paddingRight)}`; };
+        const was = head.hidden; head.hidden = false; head.style.setProperty('display', 'flex', 'important');
+        const q = head.getBoundingClientRect(); const b = m.getBoundingClientRect();
+        const o = [`main ${pad(m)}`, `head ${Math.round(q.left - b.left)}..${Math.round(q.right - b.left - m.clientWidth)} ${pad(head)}`, `top ${pad(document.querySelector('.topbar'))}`, `bar ${pad(document.querySelector('.player'))}`, `nav ${pad(document.querySelector('.bottomnav'))}`, `over ${Math.max(m.scrollWidth - m.clientWidth, d.scrollWidth - d.clientWidth)}`];
+        head.hidden = was; head.style.removeProperty('display');
+        document.body.classList.add('kiosk'); o.push(`full ${pad(m)}`); document.body.classList.remove('kiosk');
+        return o.join(', ');
+      });
+      for (const notch of [0, 47]) {
+        if (notch) await page.evaluate(async (n) => { const s = new CSSStyleSheet(); s.replaceSync((await (await fetch('/app.css')).text()).replace(/env\(safe-area-inset-(left|right)(, 0px)?\)/g, `${n}px`)); document.adoptedStyleSheets = [s]; }, notch);
+        for (const [w, h, x] of [[844, 390, 24], [667, 375, 14]]) {
+          await page.setViewportSize({ width: w, height: h }); await page.waitForFunction((n) => innerWidth === n, w);
+          const at2 = (l, r) => `${Math.max(l, notch)}/${Math.max(r, notch)}`;
+          const want = `main ${at2(x, x)}, head 0..0 ${at2(x, x)}, top ${at2(14, 6)}, bar ${at2(12, 4)}, nav ${at2(4, 4)}, over 0, full 0/0`;
+          const got = await sides();
+          check(got === want, `${at} held sideways at ${w}${notch ? ' with a notch' : ''} (${got}${got === want ? '' : `; want ${want}`})`);
+        }
+      }
+      await page.evaluate(() => { document.adoptedStyleSheets = []; });
+      await page.setViewportSize(was);
+    }
     if (width === 360 && !android && !zoom) {
       await page.locator('#htags').scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(SHOTS, `album-tags-${at}.png`) });

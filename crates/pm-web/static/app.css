@@ -4058,11 +4058,18 @@ body.kb-open .bottomnav { padding-bottom: var(--sp-0h); }
   .topbar { padding-right: max(var(--sp-5), env(safe-area-inset-right, 0px)); }
   .player { padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
   .overlay { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
-  html[data-shell="phone"] .topbar { padding-left: max(var(--sp-3), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-3), env(safe-area-inset-right, 0px)); }
-  html[data-shell="phone"] .main { padding-left: max(var(--sp-3), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-3), env(safe-area-inset-right, 0px)); }
-  html[data-shell="phone"] .player { padding-left: max(var(--sp-3), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-3), env(safe-area-inset-right, 0px)); }
+  /* (without a notch every side is what it is upright: only the safe area can make one wider) */
+  html[data-shell="phone"] .topbar { padding-left: max(var(--sp-3h), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-1h), env(safe-area-inset-right, 0px)); }
+  html[data-shell="phone"] body:not(.kiosk) .main { --main-x: var(--sp-5); --main-l: max(var(--main-x), env(safe-area-inset-left, 0px)); --main-r: max(var(--main-x), env(safe-area-inset-right, 0px)); padding-left: var(--main-l); padding-right: var(--main-r); }
+  /* (the sticky heading reaches both edges, its words stay inside) */
+  html[data-shell="phone"] body:not(.kiosk) .main > .stickyhead { margin-left: calc(-1 * var(--main-l)); margin-right: calc(-1 * var(--main-r)); padding-left: var(--main-l); padding-right: var(--main-r); }
+  html[data-shell="phone"] .player { padding-left: max(var(--sp-3), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-1), env(safe-area-inset-right, 0px)); }
   html[data-shell="phone"] .bottomnav { padding-left: max(var(--sp-1), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-1), env(safe-area-inset-right, 0px)); }
   .np2.compact { padding-left: max(var(--sp-4), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-4), env(safe-area-inset-right, 0px)); }
+}
+@media (orientation: landscape) and (max-width: 720px) {
+  .topbar { padding-right: max(var(--sp-3h), env(safe-area-inset-right, 0px)); }
+  html[data-shell="phone"] body:not(.kiosk) .main { --main-x: var(--sp-3h); }
 }
 
 @supports (-webkit-touch-callout: none) {
@@ -4074,7 +4081,8 @@ body.kb-open .bottomnav { padding-bottom: var(--sp-0h); }
 @media (hover: none) and (pointer: coarse) {
   button, .chip, .nav-item, .bnav, .icon-btn, .pop-item, .menu-item { touch-action: manipulation; }
   [data-zvol] { touch-action: pan-y; }
-  .np-vol .vol-step { width: 40px; height: 32px; margin-block: -4px; position: relative; isolation: isolate; }
+  /* (the row stays as low as its slider, 20px: a taller one lifts the seek bar under a swipe up on a small phone) */
+  .np-vol .vol-step { width: 40px; height: 32px; margin-block: -6px; position: relative; isolation: isolate; }
   .np-vol .vol-step::before { content: ''; position: absolute; inset: 0 -2px -12px; z-index: var(--z-below); }
   #volpop .vol-step { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 }

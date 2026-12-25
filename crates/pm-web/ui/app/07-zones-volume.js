@@ -314,6 +314,7 @@
     browserIsPlaying = false,
     alongGroup = '',
     ownZone = '',
+    ownPlayer = false,
     devOutputs = false,
     usableZones = null,
     canPick = null,
@@ -353,6 +354,10 @@
     if (storedGone) {
       return { zone: '', why: 'gone-mark', goneName: storedGone, save: false };
     }
+    // In the app the phone is a player of its own: it stays the place to play until a pick.
+    if (ownPlayer) {
+      return { zone: BROWSER, why: 'own-player', save: false };
+    }
     // 6. Nothing was ever stored: choose one (playing, paused, first) and store it at once.
     const zs = usableZones || Object.values(zMap).filter((z) => z && z.id !== BROWSER && playable(z));
     const best = zs.find((z) => z.transport === 'playing') || zs.find((z) => z.transport === 'paused') || zs[0];
@@ -381,6 +386,7 @@
     const storedGone = ch.gone || '';
     const res = resolveZone({
       phone: phoneRemoteMode(),
+      ownPlayer: !!appPlatform(),
       zones,
       storedZone,
       storedZoneName,
@@ -494,7 +500,7 @@
     const unavail = !z && state.zonesSeen && state.zone && !isBrowser();
     const gone = !z && state.zonesSeen && !state.zone && !!state.zoneChoice.gone;
     const name = (!state.zonesSeen && !state.zonePicked && barKept().zone) || (z ? z.name : gone ? 'Pick a zone' : unavail ? (state.zoneChoice.name ? `${state.zoneChoice.name} (unavailable)` : 'Zone (unavailable)') : 'Zone');
-    $('#zonename').textContent = name; $('#zonebtn').setAttribute('aria-label', gone ? 'No zone selected: choose where to play' : `Playing on ${name}: choose where to play`); $('#zonebtn').title = gone ? 'Choose where to play' : `Playing on ${name}`;
+    wordsIn($('#zonename'), name); $('#zonebtn').setAttribute('aria-label', gone ? 'No zone selected: choose where to play' : `Playing on ${name}: choose where to play`); $('#zonebtn').title = gone ? 'Choose where to play' : `Playing on ${name}`;
     syncVolumeSliders(z); if (!volPop().hidden && volPop().dataset.drawn !== volPopKey()) drawVolPop();
   };
   // ---- One volume, one source (TASK-volume-one-source) ----
