@@ -518,6 +518,9 @@ html[data-shell="phone"] .section-head:has(> #smartnew) { flex-wrap: wrap; colum
    heading beside its note; Select and filter heads keep their own baseline and filter rules. */
 html[data-shell="phone"] .section-head:has(> h3 + .muted):not(:where(#genreshead, #plhead, :has(> .selstart))) { flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
 html[data-shell="phone"] .section-head:has(> h3 + .muted):not(:where(#genreshead, #plhead, :has(> .selstart))) > h3 + .muted { margin: 0 auto 0 0; }
+/* Shared collection Songs head keeps Songs + Select on row 1 and wraps its subtitle clear of Select's -12 px bottom margin on phone. */
+html[data-shell="phone"] #shsongs .section-head:has(> .selstart) { flex-wrap: wrap; gap: var(--sp-4) var(--sp-3); }
+html[data-shell="phone"] #shsongs .section-head:has(> .selstart) > h3 + .muted { order: 3; flex-basis: 100%; margin: 0; }
 /* A text button inside a sentence (a playlist's "Couldn’t find where these songs play. Try again",
    forget beside a saved speaker address, an artist page's in your library) reads as a link, like
    Restore from a backup, and keeps a native button's height; a section head's text button keeps its
@@ -2844,7 +2847,7 @@ html[data-shell="phone"] .selacts > .btn:is(.starting, .is-spinning)::after { or
 @media (max-width: 720px) {
   .selecting .track { grid-template-columns: 28px minmax(0, 1fr) minmax(38px, max-content); grid-template-columns: max(28px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content); padding-left: var(--sp-2); }
   .selecting .track .row-actions { display: none; }
-  .selecting .srow [data-splay], .selecting .srow > .playslot, .selecting .card-row:not(:has(> .playslot)) > .thumb, .selecting .card-row > a.btn, .selecting .srow [data-pup], .selecting .srow [data-pdown], .selecting .srow [data-rm], .selecting .srow [data-psrc], .selecting .srow .srcchip.wait, .selecting .srow [data-sfav], .selecting .srow [data-smore], .selecting .srow [data-cmore] { display: none; }
+  .selecting .srow [data-splay], .selecting .srow > .playslot, .selecting .card-row:not(:has(> .playslot)) > .thumb, .selecting .card-row > a.btn, .selecting .srow [data-pup], .selecting .srow [data-pdown], .selecting .srow [data-rm], .selecting .srow .srcchip, .selecting .srow [data-sfav], .selecting .srow [data-smore], .selecting .srow [data-cmore] { display: none; }
 }
 @media not all and (max-width: 720px) {
   html[data-shell="phone"] .selecting .track { grid-template-columns: 40px minmax(0, 2.2fr) minmax(0, 1.4fr) 92px 64px; grid-template-columns: max(40px, 1.5lh) minmax(0, 2.2fr) minmax(0, 1.4fr) max(92px, 3.3lh) max(64px, 2.3lh); }
@@ -2867,7 +2870,7 @@ html[data-shell="phone"] .selecting .track > .selbox::before { content: ''; posi
 }
 /* (the source chip's "finding" placeholder too, so nothing spins and vanishes beside the ticks) */
 /* (a card's Play-sized picture goes with Play, so its title still starts where the songs' do) */
-html[data-shell="phone"] .selecting .srow [data-splay], html[data-shell="phone"] .selecting .srow > .playslot, html[data-shell="phone"] .selecting .card-row:not(:has(> .playslot)) > .thumb, html[data-shell="phone"] .selecting .card-row > a.btn, html[data-shell="phone"] .selecting .srow [data-pup], html[data-shell="phone"] .selecting .srow [data-pdown], html[data-shell="phone"] .selecting .srow [data-rm], html[data-shell="phone"] .selecting .srow [data-psrc], html[data-shell="phone"] .selecting .srow .srcchip.wait, html[data-shell="phone"] .selecting .srow [data-sfav], html[data-shell="phone"] .selecting .srow [data-smore], html[data-shell="phone"] .selecting .srow [data-cmore] { display: none; }
+html[data-shell="phone"] .selecting .srow [data-splay], html[data-shell="phone"] .selecting .srow > .playslot, html[data-shell="phone"] .selecting .card-row:not(:has(> .playslot)) > .thumb, html[data-shell="phone"] .selecting .card-row > a.btn, html[data-shell="phone"] .selecting .srow [data-pup], html[data-shell="phone"] .selecting .srow [data-pdown], html[data-shell="phone"] .selecting .srow [data-rm], html[data-shell="phone"] .selecting .srow .srcchip, html[data-shell="phone"] .selecting .srow [data-sfav], html[data-shell="phone"] .selecting .srow [data-smore], html[data-shell="phone"] .selecting .srow [data-cmore] { display: none; }
 /* One way back (UX review, sweep A17): phones have the back link only; the desktop layout (tablets
    too) has the trail, and Back only where it goes somewhere the trail doesn't */
 html[data-shell="desktop"] .pagebar > .dupback { display: none; }

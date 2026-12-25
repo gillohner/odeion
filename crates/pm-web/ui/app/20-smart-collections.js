@@ -115,6 +115,7 @@
     $$('[data-smtaggo]', main).forEach((b) => b.onclick = () => setView('tag', b.dataset.smtaggo));
     if (songs.length) { bindSongRows($('#smsongs'), songs, {}); enableSelect($('#smsongs'), songs); }
     $('#smplay').onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: false });
+    if (playable.length) stickyHead(d.playlist.name, (el) => playSongs(playable, 0, 'replace', null, el, undefined, { shuffle: false }));
     const smsh = $('#smshuffle');
     if (smsh) smsh.onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: true });
     $('#smedit').onclick = () => setView('smart-edit', sid);

@@ -5,8 +5,8 @@
 //     ticks the card; horizontal touch swipe on [data-card] does not slide the card;
 //   * iOS (no contextmenu): a finger held on the card's words selects it, held on its link it doesn't;
 //     at 820 px with touch a swipe that starts on an artist's name still moves the song's row;
-//   * single-card collection (Select hidden) and shared collection: long-press on [data-card] opens
-//     its [data-cmore] menu;
+//   * single-card collection and single-card shared collection (Select hidden): long-press on
+//     [data-card] opens its [data-cmore] menu; multi-item shared collection starts Select;
 //   * Add to collection dialog on phone: opens on h2, ArrowDown moves straight to New collection;
 //   * Collection hero #plzone: picking a zone saves pm.zone to localStorage;
 //   * Genre page with 0 tracks disables #gplay; Genre page with tracks enables #gplay.
@@ -23,6 +23,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 
 const USER = 'pxnu33x7736m798867723466335484417368889226142316371y';
 const SHID = '0035WKVKQDHSM';
+const SHID_ONE = '0035WKVKQDHSN';
 
 const oneCardSummary = { id: 'c2', name: 'Links only', items: 1, covers: [], visibility: 'private', synced: false, layout: 'list' };
 const oneCardDetail = {
@@ -62,6 +63,13 @@ async function run(browser, width) {
             { uri: fx.LINK, plays_from: null },
           ],
         },
+      },
+    },
+    [`/shared/${USER}/playlists/${SHID_ONE}`]: {
+      body: {
+        summary: { id: SHID_ONE, name: 'Shared link only', description: '', link: `pubky://${USER}/pub/social/v1/posts/${SHID_ONE}` },
+        entries: [{ kind: 'link', uri: fx.LINK }],
+        play_from: { items: [{ uri: fx.LINK, plays_from: null }] },
       },
     },
     '/library/genres/1': { body: { genre: { id: 1, name: 'Empty Genre', albums: 0, tracks: 0 }, albums: [], tracks: [] } },
@@ -135,8 +143,26 @@ async function run(browser, width) {
       await page.keyboard.press('Escape');
       await page.waitForTimeout(150);
 
-      // Shared collection card: contextmenu opens [data-cmore] menu
+      // Multi-item shared collection card: contextmenu starts Select and ticks card
       await fx.go(page, `/shared/${USER}/${SHID}`);
+      await page.waitForSelector('#shsongs [data-srow][data-card]');
+      await page.waitForTimeout(200);
+      await page.evaluate(() => {
+        document.querySelector('#shsongs [data-srow][data-card]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      });
+      await page.waitForTimeout(150);
+      const shSel = await page.evaluate(() => {
+        const sec = document.querySelector('#shsongs');
+        const cb = sec.querySelector('[data-srow][data-card] .selbox input');
+        const bar = document.querySelector('.selbar .selcount');
+        return { selecting: sec.classList.contains('selecting'), checked: !!(cb && cb.checked), count: bar ? bar.textContent.trim() : null };
+      });
+      check(shSel.selecting && shSel.checked && !!shSel.count, `${at} shared collection card long-press starts Select and ticks card (${JSON.stringify(shSel)})`);
+      await page.click('.selbar [data-sel="cancel"]');
+      await page.waitForTimeout(100);
+
+      // Single-card shared collection (Select hidden): contextmenu opens [data-cmore] menu
+      await fx.go(page, `/shared/${USER}/${SHID_ONE}`);
       await page.waitForSelector('#shsongs [data-srow][data-card]');
       await page.waitForTimeout(200);
       await page.evaluate(() => {
@@ -144,7 +170,7 @@ async function run(browser, width) {
       });
       await page.waitForSelector('.popover.menu:not([hidden])');
       const shMenu = await page.evaluate(() => [...document.querySelectorAll('.popover.menu .pop-item')].map((x) => x.textContent.trim()));
-      check(shMenu.includes('Open') && shMenu.includes('Copy link'), `${at} shared collection card long-press opens [data-cmore] menu (${JSON.stringify(shMenu)})`);
+      check(shMenu.includes('Open') && shMenu.includes('Copy link'), `${at} single-card shared collection long-press opens [data-cmore] menu (${JSON.stringify(shMenu)})`);
       await page.keyboard.press('Escape');
       await page.waitForTimeout(150);
     }
