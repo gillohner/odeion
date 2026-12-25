@@ -53,10 +53,13 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
       let postGate = null;
       let delGate = null;
       let failGet = false;
+      let failReplyGet = false;
+      let hangReplyGet = false;
       let failPost = false;
       let failDel = false;
       let postsSent = 0;
       let getsAsked = 0; // (reads of the comments of this page, not of replies)
+      let postGetsAsked = 0;
       let itemAsked = 0;
       let myReview = null;
 
@@ -90,11 +93,12 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         const u = new URL(req.url());
         if (req.method() === 'GET') {
           const p = u.searchParams.get('post');
-          if (!p) getsAsked++;
+          if (!p) getsAsked++; else postGetsAsked++;
+          if (p && hangReplyGet) return new Promise(() => {}); // (hung until page/request aborts)
           const snapTop = topThread; const snapReplies = annReplies;
           if (p && replyGetGate) await replyGetGate;
           if (getGate) await getGate;
-          if (failGet) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Nexus unavailable' }) });
+          if (failGet || (p && failReplyGet)) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Nexus unavailable' }) });
           if (p) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: p, indexed: true, comments: snapReplies }) });
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: fx.SONG, indexed: true, comments: snapTop }) });
         }
@@ -490,8 +494,13 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         const replySeen = await page.evaluate(() => window.__replySeen);
         check(replySeen === 'true', `${at}: the new reply shows, its list open (${replySeen})`);
         await until(page, () => { const s = document.querySelector('#icomments'); return s && s !== window.__oldSec && !!s.querySelector('li.comment'); }, 'the star drawn after the reply');
+        const postGetsAfterStar = postGetsAsked;
         check(itemAsked > itemAtRead && await page.evaluate(() => document.querySelector('#ratingval')?.textContent === '4 of 5'), `${at}: deferred star redraw runs once post-submit reply read completes`);
         check(await annRedraw.locator(':scope > .toolbar [data-creplies]').textContent().then((s) => s.trim() === '2 replies'), `${at}: deferred star redraw keeps updated 2 replies count`);
+        check(await annRedraw.locator('.comment-sub li.comment', { hasText: 'Reply while rated' }).isVisible() && (await annRedraw.locator(':scope > .toolbar [data-creplies]').getAttribute('aria-expanded')) === 'true', `${at}: deferred star redraw keeps open replies thread visible`);
+        // (no extra GET /comments?post= fired by the star redraw)
+        await page.evaluate(() => new Promise((r) => setTimeout(r, 80)));
+        check(postGetsAsked === postGetsAfterStar, `${at}: redraw reopens replies from cache without extra /comments?post= reads (${postGetsAsked - postGetsAfterStar})`);
 
         // 7f. Reply posted across two redraws while GET /comments is still loading waits for the final section, and focuses Try again if that GET fails
         await annRedraw.locator(':scope > .toolbar [data-creply]').click();
@@ -568,6 +577,259 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         check(!boxYet && await page.evaluate(() => document.activeElement === document.querySelector('#icomments .comments-body > form.comment-form button') && document.activeElement.form.elements.content.value === 'Fails after a redraw'), `${at}: a post that fails while the redrawn comments are read moves the focus to the new Post once they show (box there before: ${boxYet})`);
         failPost = false; await topBox.fill('');
 
+        // 7h. cs._replies vs old replies: typing a nested reply inside the redrawn list while cs._replies is in flight preserves draft and focus
+        topThread = [
+          { post: post(THEM, '0034C'), id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 1, mine: false, parent: fx.SONG },
+        ];
+        annReplies = [
+          { post: post(ME, '0034R1'), id: '0034R1', author: ME, name: 'Me', content: 'First reply', at: Date.now() - 30000, replies: 0, mine: true, parent: post(THEM, '0034C') },
+        ];
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        const annH = sec.locator('li.comment', { hasText: 'First comment' });
+        await annH.locator('[data-creplies]').click();
+        await annH.locator('.comment-replies li.comment', { hasText: 'First reply' }).waitFor();
+        await annH.locator(':scope > .toolbar [data-creply]').click();
+        await annH.locator(':scope > .comment-sub > form.comment-form textarea').fill('Outer redrawn reply');
+        let releaseHPost; postGate = new Promise((res) => { releaseHPost = res; });
+        await annH.locator(':scope > .comment-sub > form.comment-form button').focus();
+        await page.keyboard.press('Enter');
+        await until(page, () => document.querySelector('#icomments .comment-sub form.comment-form button')?.getAttribute('aria-disabled') === 'true', '7h POST in flight');
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); });
+        await redrawPage();
+        await until(page, () => document.querySelector('#icomments') && document.querySelector('#icomments') !== window.__oldSec && !!document.querySelector('#icomments .comment-replies li.comment'), '7h redrawn section kept First reply open');
+        let releaseHReplyGet; replyGetGate = new Promise((res) => { releaseHReplyGet = res; });
+        const postGetsPreH = postGetsAsked;
+        releaseHPost(); postGate = null;
+        for (let k = 0; k < 200 && postGetsAsked === postGetsPreH; k++) await sleep(40);
+        // Type a reply to First reply inside the live redrawn section while cs._replies is still in flight
+        const childH = sec.locator('.comment-replies li.comment', { hasText: 'First reply' });
+        await childH.locator(':scope > .toolbar [data-creply]').click();
+        const nestedBoxH = childH.locator(':scope > .comment-sub > form.comment-form textarea');
+        await nestedBoxH.focus();
+        await nestedBoxH.fill('Nested live draft');
+        await nestedBoxH.evaluate((t) => t.setSelectionRange(6, 6));
+        releaseHReplyGet(); replyGetGate = null;
+        await sec.locator('.comment-replies li.comment', { hasText: 'Outer redrawn reply' }).waitFor();
+        const keepNested = await page.evaluate(() => {
+          const a = document.activeElement;
+          return {
+            inBox: !!a && a.matches('.comment-replies form.comment-form textarea'),
+            val: a?.value || '',
+            sel: a ? [a.selectionStart, a.selectionEnd] : null,
+          };
+        });
+        check(keepNested.inBox && keepNested.val === 'Nested live draft' && keepNested.sel[0] === 6 && keepNested.sel[1] === 6, `${at}: cs._replies preserves nested reply draft, focus, and cursor on live redrawn section (${JSON.stringify(keepNested)})`);
+
+        // 7i. Regression guard (pre-existing typing && !replyTo fallback): reply-to-reply failing after a redraw removed its thread moves focus to section heading, never top-level comment box
+        const nestedBtnH = sec.locator('.comment-replies li.comment', { hasText: 'First reply' }).locator(':scope > .comment-sub > form.comment-form button');
+        await nestedBtnH.focus();
+        failPost = true;
+        let releaseNestedFail; postGate = new Promise((res) => { releaseNestedFail = res; });
+        await page.keyboard.press('Enter');
+        await until(page, () => document.querySelector('#icomments .comment-replies form.comment-form button')?.getAttribute('aria-disabled') === 'true', '7i nested POST in flight');
+        topThread = [{ post: post(ME, '0034OTHER'), id: '0034OTHER', author: ME, name: 'Me', content: 'Remaining comment', at: Date.now(), replies: 0, mine: true, parent: fx.SONG }];
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); document.querySelector('#toast').textContent = ''; });
+        await redrawPage();
+        await until(page, () => document.querySelector('#icomments') && document.querySelector('#icomments') !== window.__oldSec && document.querySelectorAll('#icomments li.comment').length === 1, '7i redraw removed parent thread');
+        releaseNestedFail(); postGate = null;
+        await page.locator('.toast.error', { hasText: 'Homeserver busy' }).waitFor();
+        await until(page, () => document.activeElement?.matches('#icomments h3[data-navfocus]'), '7i focus moved to Comments heading');
+        check(await page.evaluate(() => document.activeElement?.matches('#icomments h3[data-navfocus]') && !document.activeElement?.matches('textarea')), `${at}: failed nested reply whose thread closed on redraw focuses Comments heading, not comment box`);
+        failPost = false;
+
+        // 7j. show() started BEFORE POST sees another reply (+1), POST succeeds (+1), and follow-up GET /comments?post= fails -> count increments to +2
+        topThread = [
+          { post: post(THEM, '0034C'), id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 1, mine: false, parent: fx.SONG },
+        ];
+        annReplies = [
+          { post: post(ME, '0034R1'), id: '0034R1', author: ME, name: 'Me', content: 'First reply', at: Date.now() - 30000, replies: 0, mine: true, parent: post(THEM, '0034C') },
+        ];
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        const annJ = sec.locator('li.comment', { hasText: 'First comment' });
+        await annJ.locator('[data-creply]').click();
+        await annJ.locator(':scope > .comment-sub > form.comment-form textarea').fill('Count across pre-POST redraw');
+        // Start show() (GET /comments?uri=) BEFORE reply POST is sent via a top-level comment post, with another reply already on topThread
+        topThread = topThread.map((x) => (x.id === '0034C' ? { ...x, replies: 2 } : x));
+        await topBox.fill('Refresh thread');
+        let releasePreGet; getGate = new Promise((res) => { releasePreGet = res; });
+        const readsPreJ = getsAsked;
+        await topBtn.click();
+        await page.locator('.toast', { hasText: 'Comment posted' }).waitFor();
+        for (let k = 0; k < 200 && getsAsked === readsPreJ; k++) await sleep(40);
+        // Submit reply POST while that earlier GET /comments?uri= is in flight, and fail the post-POST GET /comments?post=
+        failReplyGet = true;
+        let releasePrePost; postGate = new Promise((res) => { releasePrePost = res; });
+        await annJ.locator(':scope > .comment-sub > form.comment-form button').click();
+        await until(page, () => document.querySelector('#icomments .comment-sub form.comment-form button')?.getAttribute('aria-disabled') === 'true', '7j POST in flight');
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        releasePreGet(); getGate = null;
+        await until(page, () => document.querySelector('#icomments [data-creplies]')?.textContent.trim() === '2 replies', 'pre-POST redraw drew 2 replies');
+        releasePrePost(); postGate = null;
+        await page.locator('.toast.error', { hasText: 'Nexus unavailable' }).waitFor();
+        check((await sec.locator('li.comment', { hasText: 'First comment' }).locator(':scope > .toolbar [data-creplies]').textContent()).trim() === '3 replies', `${at}: reply posted after pre-POST redraw + failed replies GET still counts 3 replies (${(await sec.locator('li.comment', { hasText: 'First comment' }).locator(':scope > .toolbar [data-creplies]').textContent()).trim()})`);
+        failReplyGet = false;
+
+        // 7k. Deleting 1 of 2 replies (and last reply) while GET /comments?uri= is in flight does not restore stale pre-delete count
+        topThread = [
+          { post: post(THEM, '0034C'), id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 2, mine: false, parent: fx.SONG },
+        ];
+        annReplies = [
+          { post: post(ME, '0034R1'), id: '0034R1', author: ME, name: 'Me', content: 'Reply one', at: Date.now() - 30000, replies: 0, mine: true, parent: post(THEM, '0034C') },
+          { post: post(ME, '0034R2'), id: '0034R2', author: ME, name: 'Me', content: 'Reply two', at: Date.now() - 20000, replies: 0, mine: true, parent: post(THEM, '0034C') },
+        ];
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        const annK = sec.locator('li.comment', { hasText: 'First comment' });
+        await annK.locator('[data-creplies]').click();
+        await annK.locator('.comment-replies li.comment', { hasText: 'Reply two' }).waitFor();
+        let releaseKGet; getGate = new Promise((res) => { releaseKGet = res; });
+        const readsPreK = getsAsked;
+        await topBox.fill('Refresh K1');
+        await topBtn.click();
+        await page.locator('.toast', { hasText: 'Comment posted' }).waitFor();
+        for (let k = 0; k < 200 && getsAsked === readsPreK; k++) await sleep(40);
+        // Delete Reply one while GET /comments?uri= (with stale replies: 2) is in flight
+        let releaseKDel; delGate = new Promise((res) => { releaseKDel = res; });
+        await annK.locator('.comment-replies li.comment', { hasText: 'Reply one' }).locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        releaseKDel(); delGate = null;
+        await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
+        releaseKGet(); getGate = null;
+        await until(page, () => document.querySelector('#icomments li.comment') && document.querySelectorAll('#icomments .comment-replies li.comment').length === 1 && document.querySelector('#icomments [data-creplies]')?.textContent.trim() === '1 reply', '7k kept 1 reply after stale GET');
+        check((await sec.locator('li.comment', { hasText: 'First comment' }).locator(':scope > .toolbar [data-creplies]').textContent()).trim() === '1 reply', `${at}: deleting 1 of 2 replies during in-flight GET /comments?uri= keeps 1 reply`);
+        // Also delete the last reply while another GET /comments?uri= (with stale replies: 1) is in flight
+        let releaseKGet2; getGate = new Promise((res) => { releaseKGet2 = res; });
+        const readsPreK2 = getsAsked;
+        await topBox.fill('Refresh K2');
+        await topBtn.click();
+        await page.locator('.toast', { hasText: 'Comment posted' }).waitFor();
+        for (let k = 0; k < 200 && getsAsked === readsPreK2; k++) await sleep(40);
+        await sec.locator('li.comment', { hasText: 'First comment' }).locator('.comment-replies li.comment', { hasText: 'Reply two' }).locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await sec.locator('li.comment', { hasText: 'First comment' }).locator('.comment-sub p', { hasText: 'No replies yet.' }).waitFor();
+        releaseKGet2(); getGate = null;
+        await until(page, () => document.querySelector('#icomments li.comment[data-cpost]') && [...document.querySelectorAll('#icomments li.comment')].some((x) => x.textContent.includes('Refresh K2')) && !document.querySelector('#icomments [data-creplies]'), '7k kept 0 replies after stale GET');
+        check((await sec.locator('li.comment', { hasText: 'First comment' }).locator(':scope > .toolbar [data-creplies]').count()) === 0, `${at}: deleting last reply during in-flight GET /comments?uri= keeps 0 replies (no phantom button)`);
+
+        // 7l. Redraw seeing a higher count marks cached replies stale; navigating away and back clears openReplies/replyCache
+        topThread = [
+          { post: post(THEM, '0034C'), id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 1, mine: false, parent: fx.SONG },
+        ];
+        annReplies = [
+          { post: post(ME, '0034R1'), id: '0034R1', author: ME, name: 'Me', content: 'Reply one', at: Date.now() - 30000, replies: 0, mine: true, parent: post(THEM, '0034C') },
+        ];
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        await sec.locator('li.comment', { hasText: 'First comment' }).locator('[data-creplies]').click();
+        await sec.locator('.comment-replies li.comment', { hasText: 'Reply one' }).waitFor();
+        // Another person's reply arrives before a redraw
+        topThread = [{ ...topThread[0], replies: 2 }];
+        annReplies = [...annReplies, { post: post(THEM, '0034R2'), id: '0034R2', author: THEM, name: 'Ann', content: 'New reply on server', at: Date.now(), replies: 0, mine: false, parent: post(THEM, '0034C') }];
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); });
+        await redrawPage();
+        await until(page, () => document.querySelector('#icomments') && document.querySelector('#icomments') !== window.__oldSec && document.querySelector('#icomments [data-creplies]')?.textContent.trim() === '2 replies', '7l redrawn with higher count');
+        // Collapse and re-open fetches the new reply because was > now marked cached replies stale
+        const btnL = sec.locator('li.comment', { hasText: 'First comment' }).locator(':scope > .toolbar [data-creplies]');
+        await btnL.click();
+        await btnL.click();
+        await sec.locator('.comment-replies li.comment', { hasText: 'New reply on server' }).waitFor();
+        check(true, `${at}: redraw seeing a higher count allows next toggle to load new replies`);
+        // Navigate in-app to /playlists and back -> clears openReplies/replyCache so thread starts closed with fresh data
+        await page.evaluate(() => { document.querySelector('[data-view="playlists"]')?.click(); });
+        await page.waitForFunction(() => !document.querySelector('#icomments'));
+        await page.goBack();
+        await sec.locator('li.comment', { hasText: 'First comment' }).waitFor();
+        check((await sec.locator('li.comment', { hasText: 'First comment' }).locator(':scope > .toolbar [data-creplies]').getAttribute('aria-expanded')) === 'false', `${at}: navigating away and back resets openReplies so thread starts closed`);
+
+        // 7m. Nested reply counts in parent replyCache stay accurate across redraws (delete & post+collapse)
+        const NEST_P = post(THEM, '0034C');
+        const NEST_R1 = post(ME, '0034R1');
+        let nestedReplies = [
+          { post: post(ME, '0034RR1'), id: '0034RR1', author: ME, name: 'Me', content: 'Grandchild one', at: Date.now() - 10000, replies: 0, mine: true, parent: NEST_R1 },
+          { post: post(ME, '0034RR2'), id: '0034RR2', author: ME, name: 'Me', content: 'Grandchild two', at: Date.now() - 5000, replies: 0, mine: true, parent: NEST_R1 },
+        ];
+        topThread = [{ post: NEST_P, id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 1, mine: false, parent: fx.SONG }];
+        annReplies = [{ post: NEST_R1, id: '0034R1', author: ME, name: 'Me', content: 'Reply one', at: Date.now() - 30000, replies: 2, mine: true, parent: NEST_P }];
+        await page.route(/\/v1\/comments\?post=/, async (r) => {
+          const u = new URL(r.request().url());
+          if (r.request().method() === 'GET' && u.searchParams.get('post') === NEST_R1) {
+            return r.fulfill({ json: { parent: NEST_R1, indexed: true, comments: nestedReplies } });
+          }
+          return r.fallback();
+        });
+        await page.route(/\/v1\/comments\?post=.*0034RR/, async (r) => {
+          if (r.request().method() === 'DELETE') {
+            const target = new URL(r.request().url()).searchParams.get('post');
+            nestedReplies = nestedReplies.filter((x) => x.post !== target);
+            return r.fulfill({ json: { deleted: 1 } });
+          }
+          return r.fallback();
+        });
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        const cM = sec.locator('li.comment', { hasText: 'First comment' });
+        await cM.locator(':scope > .toolbar [data-creplies]').click();
+        const r1M = cM.locator('.comment-replies li.comment', { hasText: 'Reply one' });
+        await r1M.waitFor();
+        await r1M.locator(':scope > .toolbar [data-creplies]').click();
+        await r1M.locator('.comment-replies li.comment', { hasText: 'Grandchild one' }).waitFor();
+        // Delete Grandchild one (2 -> 1), then redraw page: Reply one keeps "1 reply"
+        await r1M.locator('.comment-replies li.comment', { hasText: 'Grandchild one' }).locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); });
+        await redrawPage();
+        await until(page, () => document.querySelector('#icomments') && document.querySelector('#icomments') !== window.__oldSec && !!document.querySelector('#icomments .comment-replies li.comment'), '7m redrawn after nested delete');
+        const r1AfterDel = sec.locator('li.comment', { hasText: 'First comment' }).locator('.comment-replies li.comment', { hasText: 'Reply one' });
+        check((await r1AfterDel.locator(':scope > .toolbar [data-creplies]').textContent()).trim() === '1 reply', `${at}: nested reply delete keeps 1 reply after redraw`);
+        // Post a nested reply (1 -> 2), collapse Reply one, then redraw page: Reply one keeps "2 replies"
+        await r1AfterDel.locator(':scope > .toolbar [data-creply]').click();
+        await r1AfterDel.locator(':scope > .comment-sub > form.comment-form textarea').fill('Grandchild three');
+        nestedReplies = [...nestedReplies, { post: post(ME, '0034RR3'), id: '0034RR3', author: ME, name: 'Me', content: 'Grandchild three', at: Date.now(), replies: 0, mine: true, parent: NEST_R1 }];
+        await r1AfterDel.locator(':scope > .comment-sub > form.comment-form button').click();
+        await r1AfterDel.locator('.comment-replies li.comment', { hasText: 'Grandchild three' }).waitFor();
+        await r1AfterDel.locator(':scope > .toolbar [data-creplies]').click();
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); });
+        await redrawPage();
+        await until(page, () => document.querySelector('#icomments') && document.querySelector('#icomments') !== window.__oldSec && !!document.querySelector('#icomments .comment-replies li.comment'), '7m redrawn after nested post+collapse');
+        const r1AfterPost = sec.locator('li.comment', { hasText: 'First comment' }).locator('.comment-replies li.comment', { hasText: 'Reply one' });
+        check((await r1AfterPost.locator(':scope > .toolbar [data-creplies]').textContent()).trim() === '2 replies' && (await r1AfterPost.locator(':scope > .toolbar [data-creplies]').getAttribute('aria-expanded')) === 'false', `${at}: collapsed nested reply keeps updated 2 replies count after redraw`);
+
+        // 7n. Failed GET /comments?post= after a page redraw still shows its error toast
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        let releaseNReply; replyGetGate = new Promise((res) => { releaseNReply = res; });
+        failReplyGet = true;
+        const postGetsPreN = postGetsAsked;
+        await sec.locator('li.comment', { hasText: 'First comment' }).locator(':scope > .toolbar [data-creplies]').click();
+        for (let k = 0; k < 200 && postGetsAsked === postGetsPreN; k++) await sleep(40);
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); document.querySelector('#toast').textContent = ''; });
+        await redrawPage();
+        await until(page, () => document.querySelector('#icomments') && document.querySelector('#icomments') !== window.__oldSec && !!document.querySelector('#icomments li.comment'), '7n redrawn while replies GET in flight');
+        releaseNReply(); replyGetGate = null;
+        await page.locator('.toast.error', { hasText: 'Nexus unavailable' }).waitFor();
+        check(true, `${at}: replies read failing after page redraw still shows error toast`);
+        failReplyGet = false;
+
+        // Also when GET /comments?post= finishes while the redrawn GET /comments?uri= is still loading
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        let releaseN2Reply; replyGetGate = new Promise((res) => { releaseN2Reply = res; });
+        const postGetsPreN2 = postGetsAsked;
+        await sec.locator('li.comment', { hasText: 'First comment' }).locator(':scope > .toolbar [data-creplies]').click();
+        for (let k = 0; k < 200 && postGetsAsked === postGetsPreN2; k++) await sleep(40);
+        let releaseN2Get; getGate = new Promise((res) => { releaseN2Get = res; });
+        const readsPreN2 = getsAsked;
+        await redrawPage();
+        for (let k = 0; k < 200 && getsAsked === readsPreN2; k++) await sleep(40);
+        releaseN2Reply(); replyGetGate = null;
+        await sleep(40);
+        releaseN2Get(); getGate = null;
+        await sec.locator('li.comment', { hasText: 'First comment' }).locator('.comment-replies li.comment', { hasText: 'Reply one' }).waitFor();
+        check((await sec.locator('li.comment', { hasText: 'First comment' }).locator(':scope > .toolbar [data-creplies]').getAttribute('aria-expanded')) === 'true', `${at}: replies read settling while redrawn section loads still opens on final section`);
+
         if (mobile) {
           topThread = [{ post: post(ME, '0034LASTTAP'), id: '0034LASTTAP', author: ME, name: 'Me', content: 'Only mine tap', at: Date.now(), replies: 0, mine: true, parent: fx.SONG }];
           await fx.go(page, '/playlists');
@@ -582,6 +844,55 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await sec.scrollIntoViewIfNeeded();
         await page.screenshot({ path: path.join(SHOTS, `after-comments-focus-${at}.png`) });
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 8. Hanging GET /comments?post= aborts after 35 s, shows timeout toast, clears data-rloading, and unblocks deferred star redraw
+    {
+      const { page, context, state } = await fx.create(browser, 1280, {
+        mobile: false,
+        fixtures: { '/tags': { body: { uri: fx.SONG, tags: [] } } },
+      });
+      try {
+        let myRev = null;
+        let itemGets = 0;
+        await page.clock.install();
+        await page.route('**/v1/item/song/lib-1*', async (r) => { itemGets++; return r.fallback(); });
+        await page.route('**/v1/reviews*', async (r) => {
+          const req = r.request();
+          if (req.method() === 'PUT') { myRev = { author: ME, you: true, rating: req.postDataJSON().rating, text: '' }; return r.fulfill({ json: myRev }); }
+          return r.fulfill({ json: { reviews: myRev ? [myRev] : [] } });
+        });
+        await page.route('**/v1/comments*', async (r) => {
+          const req = r.request(); const u = new URL(req.url());
+          if (req.method() === 'GET' && u.searchParams.get('post')) {
+            return new Promise(() => {}); // hang until client aborts at 35 s
+          }
+          if (req.method() === 'GET') {
+            return r.fulfill({ json: { parent: fx.SONG, indexed: true, comments: [{ post: post(THEM, '0034C'), id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now(), replies: 1, mine: false, parent: fx.SONG }] } });
+          }
+          return r.fallback();
+        });
+        await fx.go(page, '/song/lib-1');
+        await page.locator('#icomments [data-creplies]').waitFor();
+        await page.click('#icomments [data-creplies]');
+        await page.waitForSelector('#icomments .comment-sub[data-rloading]', { state: 'attached' });
+        await page.click('#stars [data-rate="8"]');
+        await page.waitForFunction(() => document.querySelector('#ratingval')?.textContent === '4 of 5');
+        const itemsBeforeHang = itemGets;
+        await page.clock.fastForward(35500);
+        await page.locator('.toast.error', { hasText: 'didn’t answer in time' }).waitFor();
+        // Allow renderAfterTyping()'s 250 ms timer to fire once data-rloading cleared
+        await page.clock.fastForward(400);
+        for (let i = 0; i < 50 && itemGets === itemsBeforeHang; i++) await sleep(40);
+        const afterAbort = await page.evaluate(() => ({
+          rloading: document.querySelectorAll('#icomments .comment-sub[data-rloading]').length,
+          expanded: document.querySelector('#icomments [data-creplies]')?.getAttribute('aria-expanded'),
+        }));
+        check(afterAbort.rloading === 0 && afterAbort.expanded === 'false' && itemGets > itemsBeforeHang, `1280: hanging /comments?post= aborts after 35 s, clears data-rloading, and unblocks deferred star redraw (${JSON.stringify(afterAbort)}, itemGets=${itemGets - itemsBeforeHang})`);
+        check(state.errors.length === 0, `1280 timeout: no page errors (${state.errors.join('; ')})`);
       } finally {
         await context.close();
       }

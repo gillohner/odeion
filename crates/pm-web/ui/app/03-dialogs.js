@@ -328,6 +328,13 @@
   // (a reply box closed with Reply or Escape stays closed when the page draws again; what was typed is
   // there again with the next Reply)
   const closedReplies = new Set();
+  // (open reply threads per item: kept across same-visit redraws from the last answer without extra reads)
+  const openReplies = new Set();
+  const replyCache = new Map(); // "${uri}|${post}" -> { items, stale, posted }
+  const replyDeletedSeqs = new Map(); // "${uri}|${post}" -> commentDelSeq[]
+  let openRepliesNav = -1;
+  let commentShowSeq = 0;
+  const REPLIES_READ_MS = 35000;
   // (a comment or reply on its way: its box, drawn again meanwhile, can't send it a second time)
   const commentsSending = new Set();
   // (a comment deleted while a fresh read is already on its way stays gone when that read answers)
@@ -358,6 +365,7 @@
     look();
   };
   const mountComments = (sec) => {
+    if (openRepliesNav !== navGen) { openReplies.clear(); replyCache.clear(); replyDeletedSeqs.clear(); openRepliesNav = navGen; }
     const uri = sec.dataset.curi; const body = $('.comments-body', sec);
     const draftKey = (f) => `${uri}|${(f && f.dataset.replyTo) || ''}`;
     const fill = (f, text) => { if (!f || !text) return; f.elements.content.value = text; f.querySelector('button').disabled = commentsSending.has(draftKey(f)); };
@@ -394,17 +402,54 @@
     let reads = 0;
     // (the comment box; the section's heading after a tap on a phone, where the box would bring the keyboard up)
     const liveSec = () => (sec.isConnected ? sec : $$('[data-curi]', main).find((s) => s.dataset.curi === uri));
+    const settledSec = async () => { let cs = liveSec(); while (cs && cs.isConnected && cs._loading && cs._showing) { await cs._showing; cs = liveSec(); } return cs; };
     const rowOf = (post, cs = sec) => { const b = cs && $('.comments-body', cs); return b ? $$('li.comment', b).find((x) => x.dataset.cpost === post) : null; };
     const focusTop = (typing, cs = sec) => { const box = typing && cs && $('.comments-body > form.comment-form textarea', cs); if (box) box.focus({ preventScroll: true }); else { const h = cs && $('h3', cs); if (h) focusPage(h); } };
     // (the comment or reply box of this section someone is typing in, if any)
     const typingBox = () => { const a = document.activeElement; return a && a.matches('form.comment-form textarea') && body.contains(a) ? a : null; };
+    // (reopen previously expanded threads from their last answer so a redraw doesn't close them or
+    // fire extra /comments?post= reads while the item is still loading)
+    const restoreOpen = (root, delSeq0 = commentDelSeq, seen = null, byPost = null, only = null) => {
+      if (!seen) {
+        seen = new Set();
+        for (let p = root.closest && root.closest('li.comment'); p; p = p.parentElement && p.parentElement.closest('li.comment')) seen.add(p.dataset.cpost);
+      }
+      for (const li of $$(':scope > ul.comments > li.comment, :scope > ul > li.comment', root)) {
+        const post = li.dataset.cpost; const rkey = `${uri}|${post}`;
+        if (seen.has(post)) continue;
+        const sub = $(':scope > .comment-sub', li);
+        const existing = $(':scope > .comment-replies', sub);
+        const nextSeen = new Set(seen); nextSeen.add(post);
+        if (existing) { if (!only) restoreOpen(existing, delSeq0, nextSeen, byPost); continue; }
+        const dels = (!only || only.has(post)) && replyDeletedSeqs.get(rkey);
+        const rowDelSeq = (byPost && byPost.get(post)) ?? delSeq0;
+        const staleDels = dels ? dels.filter((s) => s > rowDelSeq).length : 0;
+        if (staleDels) setReplies(li, Math.max(0, repliesNow(li) - staleDels));
+        if (!openReplies.has(rkey)) continue;
+        const cached = replyCache.get(rkey); if (!cached) continue;
+        const items = cached.items.filter((c) => !commentsDeleted.has(c.post));
+        const was = repliesNow(li); const now = items.length;
+        const rbox = document.createElement('div');
+        rbox.className = 'comment-replies';
+        rbox.innerHTML = items.length ? `<ul class="comments">${items.map(commentRow).join('')}</ul>` : cached.stale ? '' : '<p class="muted small">No replies yet.</p>';
+        if (cached.stale) rbox.insertAdjacentHTML('beforeend', '<p class="muted small" data-runread>Replies from people on Pubky couldn’t be read just now.</p>');
+        // (if the section read saw more replies than our cached list holds, let the next toggle re-read)
+        sub.stale = cached.stale || (now < 20 && was > now);
+        sub.appendChild(rbox);
+        $$('[data-creply]:not([aria-expanded])', rbox).forEach((b) => b.setAttribute('aria-expanded', 'false'));
+        setReplies(li, Math.max(was, now));
+        shownReplies(li);
+        restoreOpen(rbox, cached.delSeq ?? delSeq0, nextSeen, new Map(items.map((c) => [c.post, c.delSeq])));
+      }
+    };
     // (someone typing in a comment box keeps it: the redraw would drop the focus to the page,
     // where Space pauses and the arrows skip songs; the same box gets it back, the cursor where it was)
-    const draw = (box, html) => {
+    const draw = (box, html, delSeq0 = commentDelSeq) => {
       const a = typingBox(); const typing = a && box.contains(a)
         ? { key: draftKey(a.form), post: a.form.dataset.replyTo, at: [a.selectionStart, a.selectionEnd, a.selectionDirection], chain: (() => { const out = []; for (let c = a.closest('li.comment'); c && box.contains(c); c = c.parentElement && c.parentElement.closest('li.comment')) out.push(c.dataset.cpost); return out; })() } : null;
       box.innerHTML = html;
       $$('[data-creply]', box).forEach((b) => b.setAttribute('aria-expanded', 'false'));
+      restoreOpen(box, delSeq0);
       fill($(':scope > form.comment-form', box), commentDrafts.get(`${uri}|`));
       for (const [k, text] of commentDrafts) {
         const [u, post] = [k.slice(0, k.lastIndexOf('|')), k.slice(k.lastIndexOf('|') + 1)];
@@ -427,6 +472,7 @@
       const p = (async () => {
         const n = ++reads; const fresh = () => n === reads && sec.isConnected;
         const delSeq0 = commentDelSeq;
+        const seq = ++commentShowSeq;
         sec._loading = true;
         try {
           let t; try { t = await api('GET', `/comments?uri=${encodeURIComponent(uri)}`); } catch (e) {
@@ -445,7 +491,8 @@
           if (!fresh()) return;
           const comments = (t.comments || []).filter((c) => !(commentsDeleted.get(c.post) > delSeq0));
           sec._loading = false;
-          draw(body, `${commentForm('Add a public comment')}${comments.length ? `<ul class="comments">${comments.map(commentRow).join('')}</ul>` : ''}${note}<p id="cpublic" hidden>A comment is a public post on your homeserver, so every Pubky app shows it.</p>`);
+          sec._drawnSeq = seq;
+          draw(body, `${commentForm('Add a public comment')}${comments.length ? `<ul class="comments">${comments.map(commentRow).join('')}</ul>` : ''}${note}<p id="cpublic" hidden>A comment is a public post on your homeserver, so every Pubky app shows it.</p>`, delSeq0);
           const df = takeDelFocus(uri);
           if (df) { if (!df.act.acted() && sec.isConnected && lostFocus()) focusTop(df.typing); df.act.stop(); }
         } finally { if (n === reads) sec._loading = false; }
@@ -456,6 +503,11 @@
     // The count beside a comment is the replies listed under it. The node reads 20 at most and leaves
     // out what is no comment (a rating, a picture), so a longer thread keeps its number
     const setReplies = (li, n) => {
+      const parentLi = li.parentElement && li.parentElement.closest('li.comment');
+      if (parentLi) {
+        const ce = replyCache.get(`${uri}|${parentLi.dataset.cpost}`);
+        if (ce) ce.items = ce.items.map((x) => (x.post === li.dataset.cpost ? { ...x, replies: n, delSeq: commentDelSeq } : x));
+      }
       let b = $(':scope > .toolbar [data-creplies]', li);
       if (!b) { if (!n) return; $(':scope > .toolbar', li).insertAdjacentHTML('afterbegin', `<button class="btn ghost sm" data-creplies="${esc(li.dataset.cpost)}"></button>`); b = $(':scope > .toolbar [data-creplies]', li); }
       if (!n) { const had = document.activeElement === b; b.remove(); if (had) { const r = $(':scope > .toolbar [data-creply]', li); if (r) r.focus({ preventScroll: true }); } return; }
@@ -468,28 +520,53 @@
     const shownReplies = (li) => { const b = $(':scope > .toolbar [data-creplies]', li); const box = $(':scope > .comment-sub > .comment-replies', li); if (b) b.setAttribute('aria-expanded', String(!!box && !box.hidden)); };
     const replies = async (li, post, posted = false) => {
       if (!li || !li.isConnected) return;
-      const sub = $(':scope > .comment-sub', li); const list = () => $(':scope > .comment-replies', sub);
+      const rkey = `${uri}|${post}`;
+      let sub = $(':scope > .comment-sub', li); let list = () => $(':scope > .comment-replies', sub);
       const had = list(); const again = posted || !had || (had.hidden && sub.stale);
       if (had) { had.hidden = posted ? false : !had.hidden; shownReplies(li); }
+      if (posted || !had || !had.hidden) openReplies.add(rkey); else openReplies.delete(rkey);
       if (!again) return;
       const n = sub.reads = (sub.reads || 0) + 1;
       const delSeq0 = commentDelSeq;
+      const gen = navGen;
       sub.dataset.rloading = String(n);
+      const ac = new AbortController();
+      ac.signal.why = new Error('The node didn’t answer in time; try again.');
+      const cut = setTimeout(() => ac.abort(ac.signal.why), REPLIES_READ_MS);
       let t = null; let why;
-      try { t = await api('GET', `/comments?post=${encodeURIComponent(post)}`); } catch (e) { why = e; }
-      finally { if (n === sub.reads) delete sub.dataset.rloading; }
-      if (n !== sub.reads || !sub.isConnected) return; // (a later read lists them, or the page was drawn again)
+      try { t = await api('GET', `/comments?post=${encodeURIComponent(post)}`, undefined, { signal: ac.signal }); } catch (e) { why = e; }
+      finally { clearTimeout(cut); if (n === sub.reads) delete sub.dataset.rloading; }
+      if (gen !== navGen) return;
+      if (sub.isConnected && n !== sub.reads) return; // (a later read lists them)
+      if (!sub.isConnected) {
+        const cs = await settledSec();
+        if (gen !== navGen) return;
+        const at = cs && rowOf(post, cs); const atSub = at && $(':scope > .comment-sub', at);
+        if (!atSub || atSub.reads || (t && !openReplies.has(rkey))) {
+          if (!t && (!atSub || !atSub.reads) && !had && !replyCache.has(rkey)) openReplies.delete(rkey);
+          return;
+        }
+        li = at; sub = atSub; list = () => $(':scope > .comment-replies', sub);
+      }
       sub.stale = !t || t.indexed === false;
-      if (!t) { shownReplies(li); toast(why.message, 'error'); return; }
+      if (!t) { if (!list() && !replyCache.has(rkey)) openReplies.delete(rkey); shownReplies(li); toast(why.message, 'error'); return; }
       const items = (t.comments || []).filter((c) => !(commentsDeleted.get(c.post) > delSeq0));
       let box = list();
       if (!box) { sub.insertAdjacentHTML('beforeend', '<div class="comment-replies"></div>'); box = list(); }
       const rows = () => $$(':scope > ul > li.comment', box);
       const seen = new Set(rows().map((x) => x.dataset.cpost)); const more = items.filter((c) => !seen.has(c.post));
-      if (sub.stale && seen.size) more.forEach((c) => $(':scope > ul', box).insertAdjacentHTML('beforeend', commentRow(c))); // (only this node's own: added to those already listed)
-      else draw(box, items.length ? `<ul class="comments">${items.map(commentRow).join('')}</ul>` : sub.stale ? '' : '<p class="muted small">No replies yet.</p>');
+      if (sub.stale && seen.size) {
+        more.forEach((c) => $(':scope > ul', box).insertAdjacentHTML('beforeend', commentRow(c))); // (only this node's own: added to those already listed)
+        restoreOpen(box, delSeq0, null, null, new Set(more.map((c) => c.post)));
+      } else {
+        draw(box, items.length ? `<ul class="comments">${items.map(commentRow).join('')}</ul>` : sub.stale ? '' : '<p class="muted small">No replies yet.</p>', delSeq0);
+      }
       $$('[data-creply]:not([aria-expanded])', box).forEach((b) => b.setAttribute('aria-expanded', 'false'));
       if (sub.stale && !$(':scope > [data-runread]', box)) box.insertAdjacentHTML('beforeend', '<p class="muted small" data-runread>Replies from people on Pubky couldn’t be read just now.</p>');
+      const prevCached = (sub.stale && seen.size && replyCache.get(rkey)?.items) || [];
+      const prevIds = new Set(prevCached.map((c) => c.post));
+      const cachedItems = sub.stale && seen.size ? [...prevCached.filter((c) => !(commentsDeleted.get(c.post) > delSeq0)), ...items.filter((c) => !prevIds.has(c.post))] : items;
+      replyCache.set(rkey, { items: cachedItems, stale: sub.stale, posted: posted && typeof posted === 'object' ? posted : null, delSeq: delSeq0 });
       const was = repliesNow(li); const now = rows().length;
       const keep = sub.stale || (was >= 20 && !(posted && typeof posted === 'object' && posted.was < 20 && posted.post && rows().some((x) => x.dataset.cpost === posted.post)));
       setReplies(li, keep ? Math.max(was, now) : now);
@@ -525,9 +602,9 @@
       const b = f.querySelector('button'); commentsSending.add(key);
       const typing = shellMode() !== 'phone' || keyedLast; const act = watchAct(had, b);
       const boxes = () => $$('[data-curi]').filter((s) => s.dataset.curi === uri).flatMap((s) => $$('form.comment-form', s)).filter((x) => draftKey(x) === key);
-      const settledSec = async () => { let cs = liveSec(); while (cs && cs.isConnected && cs._loading && cs._showing) { await cs._showing; cs = liveSec(); } return cs; };
       const focusSec = (cs, box = typing) => { if (had && !act.acted() && cs && cs.isConnected && lostFocus()) { const ag = $('[data-cagain]', cs); if (ag) ag.focus({ preventScroll: true }); else focusTop(box, cs); } };
       try {
+        const postSeq = ++commentShowSeq;
         const created = await api('POST', '/comments', replyTo ? { reply_to: replyTo, content } : { uri, content });
         commentsSending.delete(key);
         // (posted: no draft any more, nor in a box drawn meanwhile, on this page or on it opened again;
@@ -546,18 +623,22 @@
         // (the list may have been drawn again meanwhile)
         const cs = li.isConnected ? liveSec() : await settledSec();
         const at = li.isConnected ? li : rowOf(replyTo, cs); if (!at) { focusSec(cs); return; }
+        const rkey = `${uri}|${replyTo}`;
+        openReplies.add(rkey);
         const none = $(':scope > .comment-sub > .comment-replies > p:not([data-runread])', at); if (none) none.remove(); // ("No replies yet.")
         // (`was`: the count without this reply, or as a redraw meanwhile has it)
         const posted = created && created.post ? { post: created.post, was: at === li ? hadReplies : repliesNow(at) } : true;
         const listed = !!(created && created.post) && $$(':scope > .comment-sub > .comment-replies > ul > li.comment', at).some((x) => x.dataset.cpost === created.post);
-        // (counted already: listed by a read that overtook the answer, but not in a thread longer than a read lists; or by a redraw)
+        // (counted already: listed by a read that overtook the answer, but not in a thread longer than a read lists;
+        // or by a redraw whose read started after this POST was sent)
         const more = repliesNow(at) > hadReplies;
-        if (!(listed ? hadReplies < 20 || more : at !== li && more)) {
+        const drawnAfterPost = !!(cs && cs._drawnSeq && cs._drawnSeq > postSeq);
+        if (!(listed ? hadReplies < 20 || more : at !== li && more && drawnAfterPost)) {
           setReplies(at, repliesNow(at) + 1); shownReplies(at); // (counted also when the replies can't be read now)
         }
         // The empty reply box goes, and the keyboard with it on to the replies, or Reply
         const open = $(':scope > .comment-sub > form.comment-form', at); const gone = !open || !open.elements.content.value.trim();
-        const mine = (had && !act.acted() && lostFocus()) || (!!open && open.contains(document.activeElement));
+        const mine = (had && !act.acted()) || (!!open && open.contains(document.activeElement));
         if (open && gone) { open.remove(); setReplyExpanded(at, false); }
         const on = () => { if (mine && gone && at.isConnected && lostFocus()) { const to = $(':scope > .toolbar [data-creplies]', at) || $(':scope > .toolbar [data-creply]', at); if (to) to.focus({ preventScroll: true }); } };
         on(); await (cs && cs._replies ? cs._replies(at, replyTo, posted) : replies(at, replyTo, posted)); if (!act.acted()) on();
@@ -616,9 +697,21 @@
           // (the keyboard was on it: on to the next comment, the one before, the one it replied to, or the comment box)
           const row = (el) => (el && el.matches('li.comment') ? el : null);
           const ul = li.parentElement; const over = ul.closest('li.comment'); const next = row(li.nextElementSibling) || row(li.previousElementSibling) || over;
+          openReplies.delete(`${uri}|${li.dataset.cpost}`); replyCache.delete(`${uri}|${li.dataset.cpost}`);
+          if (over) {
+            const pk = `${uri}|${over.dataset.cpost}`; const ce = replyCache.get(pk);
+            if (ce) ce.items = ce.items.filter((x) => x.post !== d.dataset.cdel);
+            const seqs = replyDeletedSeqs.get(pk) || []; seqs.push(commentDelSeq); replyDeletedSeqs.set(pk, seqs);
+          }
           li.remove(); if (over) setReplies(over, Math.max(0, repliesNow(over) - 1));
           // (the last one listed: the words of an empty list, unless more is there that isn't listed or couldn't be read)
-          if (!$(':scope > li.comment', ul)) { if ((over && repliesNow(over)) || $(':scope > [data-cunread], :scope > [data-runread]', ul.parentElement)) ul.remove(); else ul.outerHTML = `<p class="muted small">No ${over ? 'replies' : 'comments'} yet.</p>`; }
+          if (!$(':scope > li.comment', ul)) {
+            if ((over && repliesNow(over)) || $(':scope > [data-cunread], :scope > [data-runread]', ul.parentElement)) ul.remove();
+            else {
+              if (over) { openReplies.delete(`${uri}|${over.dataset.cpost}`); replyCache.delete(`${uri}|${over.dataset.cpost}`); }
+              ul.outerHTML = `<p class="muted small">No ${over ? 'replies' : 'comments'} yet.</p>`;
+            }
+          }
           if (mine()) { const b = next && $(':scope > .toolbar button', next); if (b) b.focus({ preventScroll: true }); else focusTop(typing, cs); }
         } catch (err) { toast(err.message, 'error'); const cs = liveSec(); const li = li0.isConnected ? li0 : rowOf(li0.dataset.cpost, cs); const x = li && $(':scope > .toolbar [data-cdel]', li); if (had && !act.acted() && x && lostFocus()) x.focus({ preventScroll: true }); } finally { if ((commentDelFocus.get(uri) || {}).act !== act) act.stop(); }
       }
