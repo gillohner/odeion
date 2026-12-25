@@ -85,6 +85,55 @@ async function desktop(browser, width) {
     for (const width of [360, 412]) for (const android of [false, true]) await phone(browser, width, android);
     await desktop(browser, 1024);
   } finally { await browser.close(); }
+  // Large text (200% text zoom at 320–412 px): queue song titles keep room instead of crushing
+  // beside an hour-long duration ("1:02:05"), while grip, play and ⋯ keep 44 px taps.
+  const zBrowser = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
+  try {
+    const q = [
+      { uri: 'file:///music/long.flac', title: 'Road Home (Extended Club Mix)', duration_ms: 3725000, artist: 'Sefa, Dr. Peacock', album: 'Holland' },
+      { uri: 'file:///music/short.flac', title: 'Journey Through Time', duration_ms: 214000, artist: 'Sefa', album: 'Journey' },
+    ];
+    for (const width of [320, 360, 412]) {
+      const { page, context, state } = await fx.create(zBrowser, width, { mobile: true, touch: true });
+      try {
+        await context.addInitScript((items) => { localStorage.setItem('pm.browserQueue', JSON.stringify(items)); }, q);
+        await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+        await page.setViewportSize({ width, height: 640 });
+        await fx.go(page, '/queue');
+        await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }' });
+        await page.waitForSelector('.list.queue .list-row');
+        await page.waitForTimeout(300);
+        const z = await page.evaluate(() => {
+          const row = document.querySelector('.list.queue .list-row');
+          const mn = document.querySelector('#main');
+          const grow = row.querySelector('.grow').getBoundingClientRect();
+          const dur = row.querySelector('span.muted.small').getBoundingClientRect();
+          const reach = (sel) => {
+            const el = row.querySelector(sel);
+            el.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const b = el.getBoundingClientRect();
+            const cx = b.left + b.width / 2; const cy = b.top + b.height / 2;
+            const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === el || el.contains(h)); };
+            const out = (dx, dy) => { let d = 0; while (d < 40 && on(cx + dx * (d + 0.5), cy + dy * (d + 0.5))) d += 0.5; return d; };
+            return { w: Math.round(out(-1, 0) + out(1, 0)), h: Math.round(out(0, -1) + out(0, 1)) };
+          };
+          return {
+            growW: Math.round(grow.width),
+            durBelow: dur.top >= grow.bottom - 1,
+            grip: reach('.qgrip'),
+            play: reach('[data-qi]'),
+            more: reach('[data-qmore]'),
+            ov: document.documentElement.scrollWidth - innerWidth,
+            mainOv: mn ? mn.scrollWidth - mn.clientWidth : 0,
+          };
+        });
+        const minTitle = width >= 412 ? 220 : width >= 360 ? 170 : 130;
+        check(z.growW >= minTitle && z.durBelow, `${width} 200% zoom: queue row puts duration below title so title has room (${JSON.stringify(z)})`);
+        check(z.grip.w >= 44 && z.grip.h >= 44 && z.play.w >= 44 && z.play.h >= 44 && z.more.w >= 44 && z.more.h >= 44 && z.ov <= 0 && z.mainOv <= 0, `${width} 200% zoom: grip/play/more keep 44 px reach with no overflow (${JSON.stringify(z)})`);
+        check(!state.errors.length, `${width} 200% zoom: no page errors`);
+      } finally { await context.close(); }
+    }
+  } finally { await zBrowser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();

@@ -847,10 +847,10 @@ button.chip:hover { border-color: var(--line-strong); color: var(--fg); }
 .kv dd { margin: 0; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 18px; }
 .card h3 { margin-bottom: var(--sp-2h); }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--sp-4); }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: var(--sp-4); }
 /* Genres uses auto-fill so 1–2 filter matches keep card width instead of stretching across the page */
 .cards.genres { grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
-.zone-card { display: flex; flex-direction: column; gap: var(--sp-3); }
+.zone-card { display: flex; flex-direction: column; gap: var(--sp-3); container: zcard / inline-size; }
 .zone-card.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-soft); }
 .zone-card .zc-head { display: flex; align-items: center; gap: var(--sp-2h); min-height: 24px; } /* the height a state pill gives it, with or without one */
 .zone-card .zc-head h3 { margin: 0; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -861,6 +861,14 @@ button.chip:hover { border-color: var(--line-strong); color: var(--fg); }
 .zone-card .zc-text .sub { color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Why a zone couldn't play is read whole: it wraps, not cut with "…" */
 .zone-card .zc-text .sub.warn-text, .zone-card .zc-text .sub:has(> .warn-text) { white-space: normal; overflow-wrap: anywhere; }
+@container zcard (width < 26ch) {
+  .zone-card .zc-head { flex-wrap: wrap; row-gap: var(--sp-1); }
+  .zone-card .zc-head h3 { flex: 1 1 10ch; white-space: normal; overflow-wrap: anywhere; }
+  .zone-card .zc-now { flex-wrap: wrap; row-gap: var(--sp-2); }
+  .zone-card .zc-now > .zc-text { flex: 1 1 calc(100% - 56px - var(--sp-3) - 1px); min-width: 0; }
+  .zone-card .zc-now > .zc-text :is(.name, .sub) { white-space: normal; overflow-wrap: anywhere; }
+  html[data-shell="phone"] .zone-card .zc-now > :is([data-zsel], .pill) { margin-left: calc(56px + var(--sp-3)); }
+}
 .zone-card .zc-controls { display: flex; align-items: center; gap: var(--sp-1h); flex-wrap: wrap; }
 /* The placeholder shows the zone's mark, not a blank grey square; the ways to one device are chips */
 .zone-card .zc-ph { display: flex; align-items: center; justify-content: center; color: var(--muted); }
@@ -1000,6 +1008,7 @@ html[data-shell="phone"] .zone-card .zc-now > [data-zsel], html[data-shell="phon
 :root[data-theme="light"] .card.genre { --genre-tint: 45% 88%; }
 
 /* ---- queue ---- */
+.list.queue { container: qlist / inline-size; }
 .list.queue .list-row { padding: var(--sp-1h) var(--sp-2h) var(--sp-1h) var(--sp-1h); }
 .list.queue .num { font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
 .list.queue .list-row.cur .name { color: var(--accent-strong); }
@@ -1026,6 +1035,15 @@ html[data-shell="phone"] .list.queue .list-row { gap: var(--sp-2); }
 html[data-shell="phone"] .list.queue .qgrip { min-width: 34px; }
 html[data-shell="phone"] .list.queue .qgrip::before { inset: 0 -4px 0 -6px; }
 @media (pointer: coarse) { html[data-shell="phone"] .list.queue [data-qi]::before { inset: -6px -4px; } }
+@container qlist (width < 26ch) {
+  html[data-shell="phone"] .list.queue .list-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; row-gap: var(--sp-0h); }
+  html[data-shell="phone"] .list.queue .list-row > .qgrip { grid-column: 1; grid-row: 1 / -1; }
+  html[data-shell="phone"] .list.queue .list-row > [data-qi] { grid-column: 2; grid-row: 1 / -1; }
+  html[data-shell="phone"] .list.queue .list-row > .grow { grid-column: 3; grid-row: 1; }
+  html[data-shell="phone"] .list.queue .list-row > .grow .name { white-space: normal; overflow-wrap: anywhere; }
+  html[data-shell="phone"] .list.queue .list-row > span.muted.small { grid-column: 3; grid-row: 2; justify-self: start; }
+  html[data-shell="phone"] .list.queue .list-row > .qmore { grid-column: 4; grid-row: 1 / -1; }
+}
 /* A button that can't act here is dimmed and doesn't answer a hover or a press: the queue's, and a
    list's ↑/↓ that can't move its row (the first row's ↑, the last row's ↓) in a collection's songs,
    Edit Home's rows and Settings › Play from. Those were drawn as the ones that move */
@@ -1944,11 +1962,17 @@ html[data-shell="phone"] .set-row:has(#densepick) { display: none; }
    a long button label wraps inside it instead of running over the text */
 .set-ctl { flex: 0 0 auto; display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; justify-content: flex-end; max-width: 60%; min-width: 0; }
 .set-ctl > .btn { white-space: normal; text-align: left; }
-/* A narrow row (a phone, or a narrow window's panel): a button or a field goes under the text; a switch,
-   a pill or a small icon button stays at the row's end (A3, A22) */
+/* A narrow row (a phone, or a narrow window's panel): a button, field or chip group goes under the
+   text; a switch, a pill or a small icon button stays at the row's end (A3, A22) */
 @container (max-width: 560px) {
-  .set-row:has(> .set-ctl .btn:not(.icon-btn), > .set-ctl .input, > .set-ctl select) { flex-direction: column; align-items: stretch; gap: var(--sp-2h); }
-  .set-row:has(> .set-ctl .btn:not(.icon-btn), > .set-ctl .input, > .set-ctl select) > .set-ctl { max-width: none; justify-content: flex-start; }
+  .set-row:has(> .set-ctl .btn:not(.icon-btn), > .set-ctl .input, > .set-ctl select, > .set-ctl .chips) { flex-direction: column; align-items: stretch; gap: var(--sp-2h); }
+  .set-row:has(> .set-ctl .btn:not(.icon-btn), > .set-ctl .input, > .set-ctl select, > .set-ctl .chips) > .set-ctl { max-width: none; justify-content: flex-start; }
+  .set-row > .set-ctl > .chips { margin-bottom: 0; }
+}
+/* Large text on a narrow phone: value rows without a switch stack so labels like Library aren't crushed */
+@container (width < 32ch) {
+  .set-row:not(:has(> .set-ctl .switch)) { flex-direction: column; align-items: stretch; gap: var(--sp-1h); }
+  .set-row:not(:has(> .set-ctl .switch)) > .set-ctl { max-width: none; justify-content: flex-start; text-align: left; }
 }
 .set-block { flex-direction: column; align-items: stretch; gap: var(--sp-2h); }
 .set-body { min-width: 0; }

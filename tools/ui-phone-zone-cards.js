@@ -290,6 +290,44 @@ const open = async (page) => { await fx.go(page, '/zones'); await page.waitForSe
         check(cs.filter((c) => !c.on).every((c) => c.pickIn === 'zc-controls') && cs.filter((c) => !c.slider).every((c) => c.note && c.note.shown), '360 → desktop: Play to and the note are back in the controls line');
       } finally { await context.close(); }
     }
+    // Large text (200% text zoom at 320 px and 360 px): zone name, song title and artist keep room
+    // instead of truncating to 1-4 letters beside PLAYING / SELECTED / Play to.
+    const zBrowser = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
+    try {
+      for (const width of [320, 360]) {
+        const { context, page, state } = await setup(zBrowser, width, true);
+        try {
+          await page.setViewportSize({ width, height: 640 });
+          await open(page);
+          await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }' });
+          await page.waitForTimeout(300);
+          const zm = await page.evaluate(() => {
+            const c = document.querySelector('[data-zcard="linn-upnp"]');
+            const o = document.querySelector('[data-zcard="heimkino"]');
+            const mn = document.querySelector('#main');
+            const h = c.querySelector('.zc-head h3').getBoundingClientRect();
+            const art = c.querySelector('.zc-now > .art, .zc-now > .np-art').getBoundingClientRect();
+            const txt = c.querySelector('.zc-text').getBoundingClientRect();
+            const pill = c.querySelector('.zc-now > .pill.ok').getBoundingClientRect();
+            const oArt = o.querySelector('.zc-now > .art, .zc-now > .np-art').getBoundingClientRect();
+            const oTxt = o.querySelector('.zc-text').getBoundingClientRect();
+            const oBtn = o.querySelector('.zc-now > [data-zsel]').getBoundingClientRect();
+            return {
+              hW: Math.round(h.width), txtW: Math.round(txt.width),
+              besideArt: txt.top < art.bottom - 1 && oTxt.top < oArt.bottom - 1,
+              pillBelow: pill.top >= txt.bottom - 1,
+              oTxtW: Math.round(oTxt.width), oBtnBelow: oBtn.top >= oTxt.bottom - 1,
+              oBtnH: Math.round(oBtn.height),
+              ov: document.documentElement.scrollWidth - innerWidth,
+              mainOv: mn ? mn.scrollWidth - mn.clientWidth : 0,
+            };
+          });
+          check(zm.hW >= 180 && zm.txtW >= 160 && zm.besideArt && zm.pillBelow, `${width} 200% zoom: selected zone head and now-playing text keep readable width beside art (${JSON.stringify(zm)})`);
+          check(zm.oTxtW >= 160 && zm.besideArt && zm.oBtnBelow && zm.oBtnH >= 44 && zm.ov <= 0 && zm.mainOv <= 0, `${width} 200% zoom: unselected zone text stays beside art and wraps Play to below without overflow (${JSON.stringify(zm)})`);
+          check(!state.errors.length, `${width} 200% zoom: no page errors`);
+        } finally { await context.close(); }
+      }
+    } finally { await zBrowser.close(); }
   } finally { await browser.close(); }
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
