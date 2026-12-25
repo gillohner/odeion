@@ -831,6 +831,85 @@ const nextUpdate = (page) => page.evaluate(() => new Promise((res) => {
       check(near(m.pad, padBefore), `1280: the page's foot is unchanged (${padBefore} → ${m.pad})`);
       await context.close();
     }
+    // 740×360 landscape phone (automatic phone layout, no Layout › Phone): when scrolled so the sticky Play bar
+    // shows and Select is open, the connection bar moves to the top instead of lying over the Play bar
+    {
+      const tag = '740×360 landscape Select + sticky Play bar';
+      const { page, context, net } = await open(browser, 740, { mobile: true, touch: true, tracks: many, collections: [manySummary], fixtures: manyFixtures, path: '/playlist/c2' });
+      await page.setViewportSize({ width: 740, height: 360 });
+      check(!!(await until(() => page.evaluate(() => document.documentElement.dataset.shell === 'phone' && document.querySelectorAll('#plsongs .srow').length >= 30))), `${tag}: phone layout with 30 songs`);
+      await page.evaluate(() => document.querySelector('#plsongs [data-selstart]').click());
+      await page.waitForSelector('.selbar');
+      await page.evaluate(() => { document.querySelector('#main').scrollTop = 500; });
+      await until(() => page.evaluate(() => { const s = document.querySelector('.stickyhead'); return s && !s.hidden; }), 3000);
+      net.drop();
+      check(!!(await barShown(page)), `${tag}: node dropped and connection bar shows`);
+      const readState = () => page.evaluate(() => {
+        const hit = (q) => { const el = document.querySelector(q); if (!el || !el.getClientRects().length) return false; const b = el.getBoundingClientRect(); const at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2); return !!at && (at === el || el.contains(at)); };
+        const box = (q) => { const el = document.querySelector(q); if (!el || !el.getClientRects().length) return null; const b = el.getBoundingClientRect(); return { t: Math.round(b.top), b: Math.round(b.bottom) }; };
+        const cb = document.querySelector('#connbar');
+        return { low: cb.classList.contains('low'), cb: box('#connbar'), sticky: box('.stickyhead'), sel: box('.selbar'), playHit: hit('.stickyhead [data-sticky-play]'), retryHit: hit('#connretry'), allHit: hit('.selbar [data-sel="all"]'), cancelHit: hit('.selbar [data-sel="cancel"]') };
+      });
+      const st1 = await until(async () => { const v = await readState(); return v.sticky && !v.low ? v : null; }, 3000) || await readState();
+      check(!st1.low && st1.cb && st1.sticky && st1.cb.b <= st1.sticky.t && st1.playHit && st1.retryHit && st1.allHit && st1.cancelHit, `${tag}: connection bar stays at top clear of sticky Play bar (${JSON.stringify(st1)})`);
+      await page.screenshot({ path: path.join(SHOTS, 'landscape-740x360-sticky-select.png') });
+      // Scroll without waiting for the 1 s connection-bar tick (as atOnce above): IntersectionObserver toggling
+      // .stickyhead must call placeConnbar() immediately so the bar never covers or lingers past the Play bar.
+      const scrollAtOnce = async (to, undo, wantHidden) => {
+        const step = (y, wh) => page.evaluate(async ([y, wh]) => {
+          const main = document.querySelector('#main'); const sh = document.querySelector('.stickyhead'); const cb = document.querySelector('#connbar');
+          let updates = 0; const mo = new MutationObserver(() => { updates++; });
+          mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class'] });
+          const waitTick = Date.now() + 1500;
+          while (!updates && Date.now() < waitTick) await new Promise((r) => setTimeout(r, 10));
+          const before = updates;
+          main.scrollTop = y;
+          const waitSh = Date.now() + 500;
+          while (sh.hidden !== wh && Date.now() < waitSh) await new Promise((r) => requestAnimationFrame(r));
+          for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
+          mo.takeRecords().forEach(() => { updates++; }); mo.disconnect();
+          const hit = (q) => { const el = document.querySelector(q); if (!el || !el.getClientRects().length) return false; const b = el.getBoundingClientRect(); const at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2); return !!at && (at === el || el.contains(at)); };
+          const box = (q) => { const el = document.querySelector(q); if (!el || !el.getClientRects().length) return null; const b = el.getBoundingClientRect(); return { t: Math.round(b.top), b: Math.round(b.bottom) }; };
+          return { updated: updates > before, hidden: sh.hidden, low: cb.classList.contains('low'), cb: box('#connbar'), sticky: box('.stickyhead'), sel: box('.selbar'), playHit: hit('.stickyhead [data-sticky-play]'), retryHit: hit('#connretry') };
+        }, [y, wh]);
+        let v;
+        for (let i = 0; i < 3; i++) {
+          v = await step(to, wantHidden);
+          if (!v.updated) return v;
+          await step(undo, !wantHidden);
+        }
+        return v;
+      };
+      const st2 = await scrollAtOnce(0, 500, true);
+      check(!st2.updated && st2.hidden && !st2.sticky && st2.low && st2.cb && st2.sel && st2.cb.b <= st2.sel.t, `${tag}: scroll back up -> connection bar moves low above selection bar at once (${JSON.stringify(st2)})`);
+      const st3 = await scrollAtOnce(500, 0, false);
+      check(!st3.updated && !st3.hidden && !!st3.sticky && !st3.low && st3.playHit && st3.retryHit, `${tag}: scroll down again -> connection bar leaves sticky Play bar clear at once (${JSON.stringify(st3)})`);
+      await context.close();
+    }
+    // 740×360 landscape phone on Library Bookmarks (/favourites, sticky .libnav) with Select open: connection bar moves to top
+    {
+      const tag = '740×360 landscape Bookmarks Select + libnav';
+      const favBody = { uris: many.map((t) => t.canonical_uri), tracks: many, albums: [], artists: [], other: [] };
+      const { page, context, net } = await open(browser, 740, { mobile: true, touch: true, tracks: many, fixtures: { '/bookmarks': { body: favBody }, '/favourites': { body: favBody } }, path: '/favourites' });
+      await page.setViewportSize({ width: 740, height: 360 });
+      await until(() => page.evaluate(() => document.documentElement.dataset.shell === 'phone' && !!document.querySelector('#main > .libnav') && !!document.querySelector('#favsongs [data-selstart]')), 3000);
+      await page.evaluate(() => document.querySelector('#favsongs [data-selstart]').click());
+      await page.waitForSelector('.selbar');
+      net.drop();
+      check(!!(await barShown(page)), `${tag}: node dropped and connection bar shows`);
+      const lib = await until(async () => {
+        const v = await page.evaluate(() => {
+          const cb = document.querySelector('#connbar'); const ln = document.querySelector('#main > .libnav');
+          const b = cb.getBoundingClientRect(); const l = ln.getBoundingClientRect();
+          const r = document.querySelector('#connretry').getBoundingClientRect();
+          const at = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+          return { low: cb.classList.contains('low'), cbB: Math.round(b.bottom), lnT: Math.round(l.top), retryHit: !!at && !!at.closest('#connretry') };
+        });
+        return !v.low ? v : null;
+      }, 3000) || await page.evaluate(() => ({ low: document.querySelector('#connbar').classList.contains('low') }));
+      check(!lib.low && lib.cbB <= lib.lnT && lib.retryHit, `${tag}: connection bar moves to top clear of sticky Library chips (${JSON.stringify(lib)})`);
+      await context.close();
+    }
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');
   process.exit(failed ? 1 : 0);

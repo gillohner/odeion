@@ -4091,7 +4091,6 @@ body.kb-open .bottomnav { padding-bottom: var(--sp-0h); }
   html[data-shell="phone"] body:not(.kiosk) .main > .stickyhead { margin-left: calc(-1 * var(--main-l)); margin-right: calc(-1 * var(--main-r)); padding-left: var(--main-l); padding-right: var(--main-r); }
   html[data-shell="phone"] .player { padding-left: max(var(--sp-3), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-1), env(safe-area-inset-right, 0px)); }
   html[data-shell="phone"] .bottomnav { padding-left: max(var(--sp-1), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-1), env(safe-area-inset-right, 0px)); }
-  .np2.compact { padding-left: max(var(--sp-4), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-4), env(safe-area-inset-right, 0px)); }
 }
 @media (orientation: landscape) and (max-width: 720px) {
   .topbar { padding-right: max(var(--sp-3h), env(safe-area-inset-right, 0px)); }
