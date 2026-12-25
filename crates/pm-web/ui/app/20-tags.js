@@ -52,22 +52,39 @@
   const newTagsOnly = (sug, own) => {
     if (!sug) return sug;
     const has = new Set(own.map(cleanTag)); const keep = (l) => (l || []).filter((s) => !has.has(cleanTag(s.label)));
-    return { ...sug, mine: keep(sug.mine), following: keep(sug.following), genres: keep(sug.genres) };
+    return { ...sug, mine: keep(sug.mine), following: keep(sug.following), suggested: keep(sug.suggested), genres: keep(sug.genres) };
   };
 
-  // Renders suggestion chips strictly ordered: mine -> following -> genre.
+  // Renders tag picker chips strictly ordered: mine -> following -> pinakes -> genre.
   const tagSuggestionsHtml = (sug) => {
     if (!sug) return '';
+    const usedByPeople = new Set([...(sug.mine || []), ...(sug.following || [])].map((x) => x && x.label ? cleanTag(x.label) : '').filter(Boolean));
+    const pinakes = [];
+    const seen = new Set(usedByPeople);
+    for (const s of (sug.suggested || [])) {
+      const k = s && s.label ? cleanTag(s.label) : '';
+      if (k && !seen.has(k)) { seen.add(k); pinakes.push(s); }
+    }
     const groups = [
       ['mine', 'Your tags', sug.mine || []],
       ['following', 'From people you follow', sug.following || []],
+      ['plain', null, pinakes],
       ['genre', 'From file', sug.genres || []],
     ].filter(([, , list]) => list.length);
     if (!groups.length) return '';
-    return `<div class="tag-sugg-groups">${groups.map(([origin, heading, list]) => `<div class="tag-sugg-group" data-torigin="${origin}"><span class="muted small tag-sugg-lbl">${heading}</span><div class="chips">${list.slice(0, 12).map((s) => {
-      const hint = origin === 'following' && s.by && s.by.length ? `Tagged by ${s.by.map(shortKey).join(', ')}` : origin === 'mine' ? `Used ${countOf(s.count || 1, 'times')}` : 'Genre from file metadata';
-      return `<button type="button" class="chip tag-sugg tag-sugg-${origin}" data-tsugg="${esc(s.label)}" title="${esc(hint)}"><span class="tag-plus" aria-hidden="true">+</span>#${esc(s.label)}</button>`;
-    }).join('')}</div></div>`).join('')}</div>`;
+    return `<div class="tag-sugg-groups">${groups.map(([origin, heading, list]) => {
+      if (origin === 'plain') {
+        return `<div class="chips">${list.slice(0, 12).map((s) => `<button type="button" class="chip" data-tsugg="${esc(s.label)}" title="#${esc(s.label)}"><span class="tag-plus" aria-hidden="true">+</span>#${esc(s.label)}</button>`).join('')}</div>`;
+      }
+      return `<div class="tag-sugg-group" data-torigin="${origin}"><span class="muted small tag-sugg-lbl">${heading}</span><div class="chips">${list.slice(0, 12).map((s) => {
+        const hint = origin === 'following' && s.by && s.by.length
+          ? `Tagged by ${s.by.map(shortKey).join(', ')}`
+          : origin === 'mine'
+            ? `Used ${countOf(s.count || 1, 'times')}`
+            : 'Genre from file metadata';
+        return `<button type="button" class="chip tag-sugg tag-sugg-${origin}" data-tsugg="${esc(s.label)}" title="${esc(hint)}"><span class="tag-plus" aria-hidden="true">+</span>#${esc(s.label)}</button>`;
+      }).join('')}</div></div>`;
+    }).join('')}</div>`;
   };
 
   const bindTagSuggestions = (box, onPick) => {
@@ -135,7 +152,7 @@
 
     const d = document.createElement('dialog'); d.className = 'dialog tagdialog';
     d.innerHTML = `<div class="tagdlg-head"><h2>Tag ${esc(title || (multi ? countOf(items.length, itemNoun) : 'item'))}</h2><button type="button" class="icon-btn" id="tdclose" aria-label="Close">${icon('close')}</button></div>
-      <div id="tdbody">${multi ? '<p class="muted small">Tap a suggested tag below or type one.</p>' : '<p class="muted small"><span class="spin"></span> Loading tags…</p>'}</div>
+      <div id="tdbody">${multi ? '<p class="muted small">Tap a tag below or type one.</p>' : '<p class="muted small"><span class="spin"></span> Loading tags…</p>'}</div>
       <div id="tdnotice">${tagNoticeHtml()}</div>
       <div id="tdsugg"></div>
       <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" placeholder="New tag…" maxlength="20" autocomplete="off" enterkeyhint="done" aria-label="Add a new tag"><button class="btn primary" type="submit" id="tdadd">${multi ? `Tag ${itemNoun}` : 'Add tag'}</button></form>
@@ -184,7 +201,7 @@
           : '';
         body.innerHTML = hsNote + (applied.length
           ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-tdopen="${esc(t.label)}"` })).join('')}</div>`
-          : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : 'No tags on this yet. Tap a suggestion or add one below.'}</p>`);
+          : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : 'No tags on this yet. Pick one below or type your own.'}</p>`);
         $('#tdform', d).hidden = blocked;
         const dc = $('[data-tdconnect]', body);
         if (dc) dc.onclick = async () => { if (await homeserverDialog(!!(hsState && hsState.lost))) loadDlg(); };

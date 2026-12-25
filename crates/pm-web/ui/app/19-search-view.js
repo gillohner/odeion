@@ -95,13 +95,19 @@
         found = same;
         if (found && !found.image && h.image) found.image = h.image;
       }
-      if (found) { if (h.tagged && !found.tagged) found.tagged = h.tagged; if (h.exact) { found.exact = true; found.also = h.also; } if (!found.sources.includes(ans.source)) found.sources.push(ans.source); for (const k of h.keys || []) index.set(h.kind + '|' + k, found); continue; }
+      if (found) { if (h.tagged && !found.tagged) found.tagged = h.tagged; if (h.suggested && !found.suggested) found.suggested = h.suggested; if (h.exact) { found.exact = true; found.also = h.also; } if (!found.sources.includes(ans.source)) found.sources.push(ans.source); for (const k of h.keys || []) index.set(h.kind + '|' + k, found); continue; }
       const m = { ...h, sources: [ans.source] };
       // Your playlist's count as the Playlists page writes it ("1,200 songs", not "1200 songs")
       if (h.kind === 'playlist' && ans.source === 'library' && h.subtitle) m.subtitle = h.subtitle.replace(/^\d+(?= )/, (d) => fmtCount(Number(d)));
       byKind[h.kind].push(m);
       for (const k of h.keys || []) index.set(h.kind + '|' + k, m);
       if (byName) index.set('artist-name|' + byName, m);
+    }
+    for (const k of Object.keys(byKind)) {
+      const list = byKind[k];
+      if (list.some((h) => h.suggested && !h.tagged)) {
+        byKind[k] = [...list.filter((h) => !(h.suggested && !h.tagged)), ...list.filter((h) => h.suggested && !h.tagged)];
+      }
     }
     return byKind;
   };
@@ -410,7 +416,7 @@
       const head = `<div class="section-head"><h3>${label}</h3><span class="muted small">${items.length ? items.length : ''}${counts[kind] && counts[kind] > byKind[kind].length ? ` of ${counts[kind]} on Pubky` : ''}</span></div>`;
       let body;
       if (!items.length) body = skel(kind === 'song' ? 4 : 1, kind === 'album' || kind === 'artist');
-      else if (kind === 'song') body = songRows(items.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle, id: h.id })), { showAlbum: true, numbers: 'index', extra: (t) => `${t.tagged ? `<span class="muted small tagged-by">tagged ${esc(t.tagged)}</span>` : ''}<span class="src-badges">${t.sources.map((x) => svcBadge(x === 'library' ? 'library' : x)).join('')}</span>` });
+      else if (kind === 'song') body = songRows(items.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle, id: h.id })), { showAlbum: true, numbers: 'index', extra: (t) => `${t.tagged || t.suggested ? `<span class="muted small tagged-by">tagged ${esc(t.tagged || t.suggested)}</span>` : ''}<span class="src-badges">${t.sources.map((x) => svcBadge(x === 'library' ? 'library' : x)).join('')}</span>` });
       else if (kind === 'album' || kind === 'artist') body = itemTileGrid(items.slice(0, 12).map((h) => ({ ...h, year: h.year || h.subtitle })), kind);
       // People open their page; your playlists open here; posts and the rest open on their site
       else body = `<div class="list">${items.slice(0, 10).map((h, k) => { const own = kind === 'playlist' && h.sources.includes('library'); const shared = kind === 'playlist' && !own && !!sharedOf(h); const lead = kind === 'person' ? (h.image ? `<span class="thumbwrap"><span class="thumb round mono" aria-hidden="true" style="background:hsl(${hue(h.id || h.title || 'P')} 35% 30%)">${esc(initials(h.title || 'P'))}</span><img class="thumb round" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : `<div class="avatar">${esc(initials(h.title || 'P'))}</div>`) : own || shared ? icon('playlist') : svcBadge(h.sources[0]); return `<div class="list-row clickable" data-sother="${kind}:${k}" tabindex="0" role="${kind === 'person' || own || shared ? 'button' : 'link'}">${lead}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc(h.subtitle || '')}</div></div>${kind === 'person' || own || shared ? icon('chevron', 'ic right') : (webUrl(h.page) ? icon('external') : '')}</div>`; }).join('')}</div>`;

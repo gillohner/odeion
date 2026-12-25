@@ -83,7 +83,9 @@
             ...(linkRef ? [{ scope: 'link', name: `On the ${linkName} link`, ref: linkRef, own: linkOwn.tags, unread: !!linkOwn.unread, pub: pubFrom(linkRef.uri, 'link', linkRef) }] : []),
           ];
           const htKey = `${kind}:${id}:${++heroTagsGen}`;
-          const ht = { key: htKey, page: `${kind}:${id}`, kind, linkName, groups: tagGroups, canEdit: canTag(), note: '', match: null, open: state.heroTagsOpen && state.heroTagsOpen.page === `${kind}:${id}` ? state.heroTagsOpen.set : new Set() };
+          const suggTarget = songRef || linkRef || (target && (target.track_id != null || target.album_id != null || target.artist_id != null || target.uri) ? target : null);
+          const initSugg = Array.isArray(pg.suggested_tags) ? pg.suggested_tags : (Array.isArray(pg.suggested) ? pg.suggested : null);
+          const ht = { key: htKey, page: `${kind}:${id}`, kind, linkName, groups: tagGroups, canEdit: canTag(), note: '', match: null, open: state.heroTagsOpen && state.heroTagsOpen.page === `${kind}:${id}` ? state.heroTagsOpen.set : new Set(), suggested: initSugg };
           // No identity: say so; the owner's album or song leads to matching it so it can be tagged
           const unmatched = () => {
             ht.note = 'Not matched to MusicBrainz yet, so other apps can\'t tell what it is.';
@@ -185,7 +187,7 @@
           const aboutDetailsHtml = (p) => {
             const refs = p.about.filter(isRef);
             const credit = aboutCredit(p);
-            if (!refs.length && !credit) return '';
+            if (!refs.length && !credit) return '<section class="section" id="idetails" hidden></section>';
             return `<details class="section idetails" id="idetails"${detailsOpen ? ' open' : ''}><summary><h3>Details</h3></summary>${credit}${refs.length ? `<dl class="kv">${refs.map((f) => `<dt>${esc(f.label)}</dt><dd>${factValue(f)}</dd>`).join('')}</dl>` : ''}</details>`;
           };
           const aboutHtml = (p) => {
@@ -208,7 +210,7 @@
           main.innerHTML = `<div class="pagebar">${backBtn(parent ? `item:${parent.kind}:${parent.id}` : pg.section, parent ? parent.name : sectionName)}${crumbBar}</div>`
             + (pg.reading ? `<p class="muted small reading">Reading this link on Pinakes… versions and tags appear in a moment.</p>` : '')
             + (pg.pending ? `<p class="muted small reading" role="status"><span class="spin"></span> Getting the songs and albums${pg.plays_from && pg.plays_from.service ? ` from ${esc(SERVICE_NAMES[pg.plays_from.service] || pg.plays_from.service)}` : ''}…</p>` : '')
-            + `<div class="hero item-hero"><div class="art ${pg.image ? (kind === 'artist' ? 'round ' : '') : 'placeholder '}monogram" style="background:linear-gradient(135deg, hsl(${hue(state.itemTitle)} 35% 34%), hsl(${hue(state.itemTitle)} 35% 20%));border-radius:${kind === 'artist' ? '50%' : '12px'}"><span aria-hidden="true">${esc(initials(state.itemTitle))}</span>${pg.image ? heroImg(pg.image, kind === 'artist') : ''}${heroBadge}</div><div><div class="eyebrow">${esc(eyebrow)}</div><h1>${esc(state.itemTitle)}</h1><p class="sub">${by}</p>${alsoLine}${tagGroups.length || ht.note ? `<div class="htags" id="htags" data-for="${esc(htKey)}"></div>` : ''}
+            + `<div class="hero item-hero"><div class="art ${pg.image ? (kind === 'artist' ? 'round ' : '') : 'placeholder '}monogram" style="background:linear-gradient(135deg, hsl(${hue(state.itemTitle)} 35% 34%), hsl(${hue(state.itemTitle)} 35% 20%));border-radius:${kind === 'artist' ? '50%' : '12px'}"><span aria-hidden="true">${esc(initials(state.itemTitle))}</span>${pg.image ? heroImg(pg.image, kind === 'artist') : ''}${heroBadge}</div><div><div class="eyebrow">${esc(eyebrow)}</div><h1>${esc(state.itemTitle)}</h1><p class="sub">${by}</p>${alsoLine}<div class="htags" id="htags" data-for="${esc(htKey)}"${!(tagGroups.length || ht.note || (ht.suggested && ht.suggested.length)) ? ' hidden' : ''}></div>
               <div class="actions" style="margin-top:12px"><button class="btn primary" id="iplay">${icon('play')} Play</button>${kind !== 'song' && !oneSong ? `<button class="btn" id="ishuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn hero-zone" id="izone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button><button class="btn icon-only ${fav ? 'on' : ''}" id="ifav" aria-pressed="${!!fav}" title="${fav ? 'Remove from Bookmarks' : 'Add to Bookmarks'}" aria-label="${esc(heartWords(!!fav, state.itemTitle))}" ${favKey || target.track_id || target.album_id || target.artist_id ? '' : 'disabled'}>${icon(fav ? 'heart-fill' : 'heart')}</button><button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="imore" title="More">${icon('more')}</button>${alsoIcons}</div>
               ${myReview !== undefined ? reviewRow(myReview) : ''}
               <div class="hmatch-slot" id="hmatch"></div>
@@ -340,7 +342,26 @@
               });
             }
           }).catch(() => { /* extras are a bonus */ });
-          if (offers('tags')) drawHeroTags(ht);
+          const showHeroTags = offers('tags') || offers('suggested-tags');
+          if (showHeroTags) drawHeroTags(ht);
+          if (initSugg === null && showHeroTags && suggTarget && offers('suggested-tags')) {
+            api('GET', `/tags/suggested?${refQs(suggTarget)}`).then((r) => {
+              if (!live() || !r) return;
+              ht.suggested = r.tags || [];
+              pg.suggested_tags = ht.suggested;
+              if ((Array.isArray(r.credits) && r.credits.length) || ht.suggested.some((t) => t && t.credit)) {
+                if (Array.isArray(r.credits) && r.credits.length && !pg.suggested_credits) pg.suggested_credits = r.credits;
+                const det = $('#idetails', main); const ab = $('#iabout', main);
+                if (aboutTop && det) { detailsOpen = det.open; det.outerHTML = aboutDetailsHtml(pg); }
+                else if (ab) {
+                  const blurbOpen = !!$('#iblurbmore', main) && !$('#iblurb', main).classList.contains('clamp');
+                  ab.outerHTML = aboutHtml(pg);
+                  bindBlurb(blurbOpen);
+                }
+              }
+              drawHeroTags(ht);
+            }).catch(() => {});
+          }
           // One group's ask of Pubky; the group's Try again (Pubky tags didn't load) asks again with it
           // and spins until the answer is drawn. The ask on its way is the group's (g.pubAsking): a Try
           // again drawn meanwhile (the other group's answer) spins with it and asks nothing more. An answer

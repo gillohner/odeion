@@ -4,6 +4,7 @@
     ['following', 'people I follow', 'Songs they tagged on Pubky'],
     ['friends', 'friends', 'Mutual follows on Pubky'],
     ['all', 'everyone', 'Public tags across Pubky'],
+    ['suggested', 'Suggested', ''],
   ];
 
   const safeImg = (u) => (u && (u.startsWith('/v1/') || webUrl(u)) ? imgSrc(u) : null);
@@ -23,6 +24,7 @@
           connect: r.connect || [],
           sites: r.sites || [],
           tags: r.tags || [],
+          suggested: r.suggested || [],
           tagged_by: r.tagged_by || [],
         };
         if (t && lib) {
@@ -87,7 +89,7 @@
     const tags = (p.tags || []).filter(Boolean);
     if (tags.length) {
       const rLabel = (SMART_REACHES.find(([k]) => k === (p.reach || 'me')) || SMART_REACHES[0])[1];
-      bits.push(`<div class="chips smmeta-tags">${tags.map((l) => tagChip(l, { attrs: `data-smtaggo="${esc(l)}"`, title: `Open #${l}` })).join('')}<span class="muted small">${tags.length > 1 && p.match === 'all' ? 'all tags · ' : ''}tagged by ${esc(rLabel)}</span></div>`);
+      bits.push(`<div class="chips smmeta-tags">${tags.map((l) => tagChip(l, { attrs: `data-smtaggo="${esc(l)}"`, title: `Open #${l}` })).join('')}<span class="muted small">${tags.length > 1 && p.match === 'all' ? 'all tags · ' : ''}${p.reach === 'suggested' ? 'Suggested' : `tagged by ${esc(rLabel)}`}</span></div>`);
     }
     if (d.unchecked) bits.push(`<p class="muted small" id="smunchecked">${countOf(d.unchecked, 'songs')} left out because a rule cannot be checked on them.</p>`);
     if (d.network_note) bits.push(`<p class="muted small">${esc(d.network_note)}</p>`);
@@ -173,9 +175,9 @@
             <div id="smtaghits" class="smtaghits"></div>
           </div>
           <div class="field"><span>Tagged by</span>
-            <div class="reachopts" role="radiogroup" aria-label="Tagged by">${SMART_REACHES.map(([val, lbl, hint]) => {
+            <div class="reachopts" role="radiogroup" aria-label="Tagged by">${SMART_REACHES.filter(([val]) => val !== 'suggested' || offers('suggested-tags')).map(([val, lbl, hint]) => {
               const shownHint = (phone && val === 'me') ? 'Your own tags, songs on this phone, and bookmarks' : hint;
-              return `<button type="button" class="reachopt ${reach === val ? 'on' : ''}" role="radio" aria-checked="${reach === val}" data-smreach="${val}"><span class="reach-lbl">${esc(lbl)}</span><span class="reach-hint">${esc(shownHint)}</span></button>`;
+              return `<button type="button" class="reachopt ${reach === val ? 'on' : ''}" role="radio" aria-checked="${reach === val}" data-smreach="${val}"><span class="reach-lbl">${esc(lbl)}</span>${shownHint ? `<span class="reach-hint">${esc(shownHint)}</span>` : ''}</button>`;
             }).join('')}</div>
           </div>
           <details class="smmore" id="smmore"${openMore ? ' open' : ''}>
@@ -246,7 +248,8 @@
 
       // (more tags than the node takes for these rules: it says so)
       const overTags = (n = (cur.tags || []).length) => {
-        const all = cur.reach !== 'me' && cur.match === 'all'; const most = cur.reach === 'me' ? 20 : all ? 3 : 5;
+        const localReach = cur.reach === 'me' || cur.reach === 'suggested';
+        const all = !localReach && cur.match === 'all'; const most = localReach ? 20 : all ? 3 : 5;
         if (n > most) toast(`Up to ${most} tags${all ? ' when matching all' : ''}`, 'error');
         return n > most;
       };
