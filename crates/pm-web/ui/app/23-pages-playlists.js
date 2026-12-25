@@ -462,9 +462,8 @@
             for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
             return { acted: () => acted, stop: () => ctl.abort() };
           };
-          const personKeyAct = (el, fn) => { el.onkeydown = (e) => { if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); fn(e); } }; };
           const bindShared = (sec) => {
-            $$('[data-pshared]', sec).forEach((r) => { const open = () => setView('shared', { user: pid, id: r.dataset.pshared }); r.onclick = open; personKeyAct(r, open); });
+            $$('[data-pshared]', sec).forEach((r) => { const open = () => setView('shared', { user: pid, id: r.dataset.pshared }); r.onclick = open; keyAct(r, open); });
             const retry = $('#pshretry', sec);
             if (retry) retry.onclick = async () => {
               const had = sec.contains(document.activeElement);
@@ -606,22 +605,30 @@
             const spinEl = anchorEl && anchorEl.matches && anchorEl.matches('[data-srow]') ? ($('[data-splay]', anchorEl) || anchorEl) : anchorEl;
             const wait = !shPfDone;
             const add = how === 'next' || how === 'end';
-            const ask = (opts && opts.ask) || (wait ? (add ? askQueue(isBrowser() ? BROWSER : state.zone, true) : pressAsk()) : null);
-            const go = async () => {
-              if (wait) await shPfP;
+            const gen = (opts && opts.gen) ?? navGen;
+            const playWith = (o) => {
               const cur = sharedSongs(shCurSp);
               const curPlayable = cur.filter((t) => !t.unavailable && !t.card);
               if (!curPlayable.length && (index == null || phoneMode())) {
-                if (ask && lastStart > ask.n) return false;
                 const hasSongs = cur.some((t) => !t.card);
                 return toast(hasSongs ? 'None of these songs is on your services' : 'Nothing to play yet', 'error');
               }
-              if (index != null) {
-                return playSongs(cur.filter((t) => !t.card), index, how || 'replace', null, anchorEl, undefined, { ...(opts || {}), ...(ask ? { ask } : {}) });
-              }
-              return playSongs(curPlayable, 0, 'replace', null, anchorEl, undefined, ask ? { ask } : {});
+              return index != null
+                ? playSongs(cur.filter((t) => !t.card), index, how || 'replace', null, anchorEl, undefined, o)
+                : playSongs(curPlayable, 0, 'replace', null, anchorEl, undefined, o);
             };
-            return wait ? busy(spinEl, go) : go();
+            if (!wait) return playWith({ ...(opts || {}), gen });
+            const zid = isBrowser() ? BROWSER : state.zone;
+            if (zid !== BROWSER && !needZone(zid, { play: true, gen, ref: opts && opts.ref })) return false;
+            const ask = (opts && opts.ask) || askQueue(zid, add);
+            const o0 = { ...(opts || {}), ask, gen };
+            const run = (o) => {
+              if (!add && overtaken(o.ask)) return false;
+              return playWith(o);
+            };
+            return busy(spinEl, () => (zid === BROWSER
+              ? (async () => { await shPfP; return run({ ...o0, turn: hereTurn() }); })()
+              : withTurn(zid, o0, async (o) => { await shPfP; return run(o); })));
           };
           const playSharedRow = (_list, idx, how, _pf, anchorEl, _fb, opts) => playSharedAt(idx, how, anchorEl, opts);
           const songs0 = sharedSongs(shCurSp);
@@ -729,7 +736,7 @@
           const drawShTags = () => {
             const box = $('#shtags', main);
             if (!box || !live()) return;
-            box.innerHTML = `${shTags.map((t) => `<button class="chip" data-shtag-open="${esc(t.label)}">#${esc(t.label)}</button>`).join('')}${canTag() ? `<button class="chip" id="shtag">${icon('plus')} Tag…</button>` : ''}`;
+            box.innerHTML = `${shTags.map((t) => `<button class="chip" data-shtag-open="${esc(t.label)}">#${esc(t.label)}</button>`).join('')}${canTag() && sp.summary.link ? `<button class="chip" id="shtag">${icon('plus')} Tag…</button>` : ''}`;
             $$('[data-shtag-open]', box).forEach((b) => b.onclick = () => setView('tag', b.dataset.shtagOpen));
             const tb = $('#shtag', box);
             if (tb) tb.onclick = () => {
@@ -984,16 +991,26 @@
           // Phones hide a row's Move up / Move down / Remove buttons (no room next to the title):
           // the row's ⋯ menu offers them and presses the same buttons
           const rowActs = (k, row) => (row && $('.q-actions', row) && getComputedStyle($('.q-actions', row)).display === 'none' ? [['pup', 'Move up', 'upload'], ['pdown', 'Move down', 'download'], ['rm', 'Remove from collection', 'trash']].filter(([a]) => { const b = $(`[data-${a}]`, row); return b && !b.disabled; }).map(([a, label, ic]) => ({ label, icon: ic, run: () => $(`[data-${a}]`, row).click() })) : []);
+          const takeTurn = (o0, fn) => {
+            const gen = (o0 && o0.gen) ?? navGen;
+            const add = o0 && (o0.how === 'next' || o0.how === 'end');
+            const zid = isBrowser() ? BROWSER : state.zone;
+            if (zid !== BROWSER && !needZone(zid, { play: true, gen, ref: o0 && o0.ref })) return false;
+            const ask = (o0 && o0.ask) || askQueue(zid, !!add);
+            const next = { ...(o0 || {}), ask, gen };
+            return zid === BROWSER ? fn({ ...next, turn: hereTurn() }) : withTurn(zid, next, fn);
+          };
           const playPlRow = (list, idx, how, pfArg, anchorEl, fallback, opts) => {
             const spinEl = anchorEl && anchorEl.matches && anchorEl.matches('[data-srow]') ? ($('[data-splay]', anchorEl) || anchorEl) : anchorEl;
             if (mine || !phoneMode() || !pfPending) return playSongs(list, idx, how, pfArg, anchorEl, fallback, opts);
             const add = how === 'next' || how === 'end';
-            const ask = (opts && opts.ask) || (add ? askQueue(isBrowser() ? BROWSER : state.zone, true) : pressAsk());
-            return busy(spinEl, async () => {
+            const gen = (opts && opts.gen) ?? navGen;
+            return busy(spinEl, () => takeTurn({ ...(opts || {}), how, gen }, async (o) => {
               const resolved = await pfP;
+              if (!add && overtaken(o.ask)) return false;
               const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
-              return playSongs(songsOf(usePf, false).filter((t) => !t.card), idx, how, pfArg, anchorEl, fallback, { ...(opts || {}), ask });
-            });
+              return playSongs(songsOf(usePf, false).filter((t) => !t.card), idx, how, pfArg, anchorEl, fallback, o);
+            }));
           };
           bindSongRows($('#plsongs'), songs, { rowExtra: rowActs, play: playPlRow });
           const pfr = $('#pfretry');
@@ -1045,33 +1062,46 @@
           // Connect pick, a song still being found) is left out and said, as the list's Play does,
           // never played alone in place of the rest (review of #258); a zone (Shuffle on a speaker) keeps them, as before
           const playAll = async (shuffle, anchorEl) => {
+            const gen = navGen;
             // A listener's: what the library has of each item, albums as their songs, on any zone
-            // (its number at the press, before its albums are read: queueAsks)
+            // (its turn taken first, so switching zones or starting a newer Play meanwhile behaves as on shared collections)
             if (mine) {
-              const ask = pressAsk();
-              const { songs: list, out } = await listenerSongs(d);
-              if (!list.length) return toast('None of its songs is in this library', 'error');
-              if (out) toast(`${countOf(out, 'items')} not in this library; left out of the queue`);
-              return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle, ask });
+              return takeTurn({ shuffle, gen }, async (o) => {
+                if (!onBrowser(o) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
+                const rw = readWait(zoneOf(o), o.shuffle ? '' : d.summary.name || '', o.turn && o.turn.signal);
+                try {
+                  const { songs: list, out } = await listenerSongs(d, rw.signal, rw.read);
+                  if (overtaken(o.ask)) return false;
+                  if (!list.length) { toast('None of its songs is in this library', 'error'); return false; }
+                  if (out) toast(`${countOf(out, 'items')} not in this library; left out of the queue`);
+                  rw.keep();
+                  return await playSongs(list, 0, 'replace', null, anchorEl, undefined, o);
+                } catch (e) {
+                  if (e && e.name !== 'AbortError' && !overtaken(o.ask)) toast(e.message, 'error');
+                  return false;
+                } finally { rw.drop(); }
+              });
             }
             const wait = phoneMode() && pfPending;
-            const ask = wait ? pressAsk() : null;
-            const go = async () => {
+            const runOwner = async (o) => {
               let useSongs = songs;
               if (wait) {
                 const resolved = await pfP;
                 const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
                 useSongs = songsOf(usePf, false);
               }
-              const all = [...playable(useSongs), ...localSongs]; const list = isBrowser() ? all.filter((t) => t.track_id != null || t.uri) : all; const out = all.length - list.length;
+              if (overtaken(o.ask)) return false;
+              const all = [...playable(useSongs), ...localSongs];
+              const list = onBrowser(o) ? all.filter((t) => t.track_id != null || t.uri) : all;
+              const out = all.length - list.length;
               if (!list.length) {
-                if (ask && lastStart > ask.n) return false;
                 return toast(out ? `${countOf(out, 'songs')} ${out === 1 ? 'plays' : 'play'} only elsewhere; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
               }
               if (out) toast(`${countOf(out, 'songs')} left out of ${hereName().toLowerCase()}'s queue: ${out === 1 ? 'it plays' : 'they play'} only elsewhere`);
-              return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle, ...(ask ? { ask } : {}) });
+              return playSongs(list, 0, 'replace', null, anchorEl, undefined, o);
             };
-            return wait ? busy(anchorEl, go) : go();
+            if (!wait) return runOwner({ shuffle, gen });
+            return busy(anchorEl, () => takeTurn({ shuffle, gen }, runOwner));
           };
           $('#plplay').onclick = (e) => (isBrowser() ? playAll(false, e.currentTarget) : playPlaylist(d.summary.id));
           if (songsHere) stickyHead(d.summary.name, (el) => (isBrowser() ? playAll(false, el) : playPlaylist(d.summary.id)));
