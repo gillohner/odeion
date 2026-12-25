@@ -180,6 +180,15 @@
     const tabs = !overlay.hidden && !npCompact() && $('.np-sheet-tabs', overlay); const on = tabs && $('.chip.on', tabs);
     if (on) markNpTab(tabs, on);
   }) : null;
+  // On a phone with enlarged text, Now playing's body may exceed its box above the dock: turn on
+  // vertical touch scrolling only then so 100 % layouts keep zero overflow clipping and cover swipes.
+  const syncNpBodyScroll = () => {
+    const pg = !overlay.hidden && npCompact() && $('.np2.compact:not(.np-idle)', overlay);
+    const body = pg && $('.np-body', pg);
+    const player = body && $('.np-player', body);
+    if (pg && body && player) pg.classList.toggle('np-scroll', player.scrollHeight > body.clientHeight + 1);
+  };
+  const npBodySized = window.ResizeObserver ? new ResizeObserver(syncNpBodyScroll) : null;
   // (on a phone Details, Sources and Tags are parts of More: asking for one opens More at it; More
   // asked for on a wider screen is its Details)
   const npSheetNow = () => {
@@ -517,6 +526,12 @@
         if (npTabSized) [tabs, ...tabs.children].forEach((el) => npTabSized.observe(el, { box: 'border-box' }));
       }
     }
+    if (npBodySized) npBodySized.disconnect();
+    if (one) {
+      syncNpBodyScroll();
+      const body = $('.np2.compact .np-body', overlay); const player = body && $('.np-player', body);
+      if (npBodySized && body && player) { npBodySized.observe(body); npBodySized.observe(player); }
+    }
     // Now playing's own transport (phones: the mini player hides behind it)
     // Volume in Now playing (phones and windows under 760 px have none in the bar; UX sweep 11-01, A6):
     // it moves the bar's own slider, which sets the zone's volume
@@ -615,18 +630,18 @@
     const npStep = (d) => { const ks = npCompactTabs().map(([k]) => k); const j = ks.indexOf(state.npSheet) + d; if (j >= 0 && j < ks.length) { state.npSheet = ks[j]; renderNowPlaying(); const f = $(`.np-sheet-tabs [data-npsheet="${ks[j]}"]`, overlay); if (f) f.focus({ preventScroll: true }); } };
     // (where the press was, decided when it happens: the sheet's list can be redrawn under the finger,
     // Sources when its answer comes, and then the pressed element is no longer in the sheet)
-    const origin = (e) => (e.target.closest('.np-sheet-head') ? 'head' : e.target.closest('.np-bsheet') ? 'sheet' : e.target.closest('.np-big') ? 'cover' : 'screen');
+    const origin = (e) => (e.target.closest('.np-sheet-head') ? 'head' : e.target.closest('.np-bsheet') ? 'sheet' : e.target.closest('.np-big') ? (e.target.closest('.np-scroll') ? 'cover-scroll' : 'cover') : e.target.closest('.np2.compact.np-scroll .np-body') ? 'body-scroll' : 'screen');
     const inSheet = (o) => o === 'head' || o === 'sheet';
     swipeable(overlay, {
       when: () => npCompact() && !!$('.np2.compact:not(.np-idle)', overlay),
       origin,
       seek: (e) => (!state.npSheet ? e.target.closest('#npseek') : null),
-      move: (e) => (!state.npSheet && origin(e) === 'cover' ? $('.np-big', overlay) : null),
-      x: (e) => (state.npSheet ? inSheet(origin(e)) : origin(e) === 'cover'),
-      left: (o) => { if (inSheet(o)) npStep(1); else if (o === 'cover') { $('#next').click(); setTimeout(renderNowPlaying, 400); } },
-      right: (o) => { if (inSheet(o)) npStep(-1); else if (o === 'cover') { $('#prev').click(); setTimeout(renderNowPlaying, 400); } },
-      up: (o) => { if (!state.npSheet && !inSheet(o)) { state.npSheet = 'queue'; renderNowPlaying(); const f = $('.np-sheet-tabs [data-npsheet="queue"]', overlay); if (f) f.focus({ preventScroll: true }); } },
-      down: (o) => { if (o === 'head') closeNpSheet(); else if (!inSheet(o) && !state.npSheet) toggleNowPlaying(); },
+      move: (e) => (!state.npSheet && (origin(e) === 'cover' || origin(e) === 'cover-scroll') ? $('.np-big', overlay) : null),
+      x: (e) => (state.npSheet ? inSheet(origin(e)) : !!e.target.closest('.np-big')),
+      left: (o) => { if (inSheet(o)) npStep(1); else if (o === 'cover' || o === 'cover-scroll') { $('#next').click(); setTimeout(renderNowPlaying, 400); } },
+      right: (o) => { if (inSheet(o)) npStep(-1); else if (o === 'cover' || o === 'cover-scroll') { $('#prev').click(); setTimeout(renderNowPlaying, 400); } },
+      up: (o) => { if (!state.npSheet && !inSheet(o) && o !== 'cover-scroll' && o !== 'body-scroll') { state.npSheet = 'queue'; renderNowPlaying(); const f = $('.np-sheet-tabs [data-npsheet="queue"]', overlay); if (f) f.focus({ preventScroll: true }); } },
+      down: (o) => { if (o === 'head') closeNpSheet(); else if (!inSheet(o) && !state.npSheet && o !== 'cover-scroll' && o !== 'body-scroll') toggleNowPlaying(); },
     });
   }
   // Put back what the last render had (scroll, focus) once the content it needs is there; for that

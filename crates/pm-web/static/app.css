@@ -3634,7 +3634,8 @@ html[data-shell="phone"] .player .np-art-wait .spin { width: 20px; height: 20px;
 .np2.compact .np-zone { border: 0; background: none; min-height: 48px; max-width: 64%; padding: 0 var(--sp-2h); font-size: var(--fs-sm); color: var(--fg-2); gap: var(--sp-1h); }
 .np2.compact .np-zone .ic { width: 18px; height: 18px; }
 .np2.compact .np-body { display: flex; flex: 1 1 auto; min-height: 0; }
-.np2.compact .np-player { flex: 1; min-height: 0; max-width: 520px; margin: 0 auto; justify-content: space-evenly; gap: var(--sp-1h); }
+.np2.compact.np-scroll .np-body { margin-inline: calc(-1 * var(--sp-2)); padding: 0 var(--sp-2) var(--sp-1); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; touch-action: pan-y; }
+.np2.compact .np-player { flex: 1; min-height: min-content; max-width: 520px; margin: 0 auto; justify-content: space-evenly; gap: var(--sp-1h); }
 .np2.compact .np-big { width: min(100%, max(140px, calc(100dvh - 450px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)))); flex: none; margin: 0 auto; }
 .np2.compact .np-titlerow { margin-top: var(--sp-1); }
 .np2.compact .np-titles h1 { font-size: var(--fs-xl); }
@@ -3651,8 +3652,8 @@ html[data-shell="phone"] .player .np-art-wait .spin { width: 20px; height: 20px;
 /* (the sliders take their drags; the screen's swipes leave them alone) */
 .np2.compact input[type="range"] { touch-action: pinch-zoom; }
 .np-dock { display: none; }
-.np2.compact .np-dock { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-1); flex: none; margin: var(--sp-1) -8px 0; }
-.np-dockbtn { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); min-height: 48px; padding: 0 var(--sp-2); border: 0; border-radius: var(--r-pill); background: none; color: var(--fg-2); font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-semibold); cursor: pointer; }
+.np2.compact .np-dock { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-1); flex: none; margin: var(--sp-1) -8px 0; }
+.np-dockbtn { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1h); min-width: 0; min-height: 48px; padding: var(--sp-1) var(--sp-1h); border: 0; border-radius: var(--r-pill); background: none; color: var(--fg-2); font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-semibold); line-height: 1.2; cursor: pointer; }
 .np-dockbtn .ic { width: 20px; height: 20px; flex: none; }
 /* (a dock button is drawn over the Mute above it: on a very short screen Mute's box comes down onto
    the dock's top edge, and a tap there opens the sheet, not mutes) */
@@ -3669,21 +3670,21 @@ html[data-shell="phone"] .player .np-art-wait .spin { width: 20px; height: 20px;
 @keyframes bsheetup { from { transform: translateY(100%); } to { transform: none; } }
 @keyframes bsheetdown { to { transform: translateY(100%); } }
 @media (prefers-reduced-motion: reduce) { .np-bsheet.opening, .np-bsheet.closing { animation: none; } }
-.np-bsheet .np-sheet-head { display: flex; flex-direction: column; align-items: stretch; gap: 0; padding: 0 var(--sp-3); flex: none; border-bottom: 1px solid var(--line); touch-action: pinch-zoom; }
+.np-bsheet .np-sheet-head { display: block; min-width: 0; padding: 0 var(--sp-3); flex: none; border-bottom: 1px solid var(--line); touch-action: pinch-zoom; }
 .np-grab { display: flex; align-items: center; justify-content: center; height: 24px; width: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
 .np-grab > span { display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--line-strong); }
 .np-grab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-sm); }
-.np-bsheet .np-strip { display: flex; align-items: center; gap: var(--sp-3); padding: 0 0 var(--sp-1) var(--sp-1); }
+.np-bsheet .np-strip { display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-width: 0; padding: 0 0 var(--sp-1) var(--sp-1); }
 .np-bsheet .np-strip-art { width: 40px; height: 40px; border-radius: var(--r-sm); overflow: hidden; flex: none; background: var(--surface-3); }
 .np-bsheet .np-strip-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .np-bsheet .np-strip-art :is(.src-badge, .src-badges) { display: none; }
 .np-bsheet .np-strip-text { flex: 1; min-width: 0; }
 .np-bsheet .np-strip-text .name { font-weight: var(--fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np-bsheet .np-strip-text .sub { color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.np-bsheet .np-strip .icon-btn.play { width: 48px; height: 48px; background: none; color: var(--fg); }
+.np-bsheet .np-strip .icon-btn.play { width: 48px; height: 48px; flex: none; background: none; color: var(--fg); }
 .np-bsheet .np-strip .icon-btn.play .ic { width: 28px; height: 28px; }
-.np-stabs { display: grid !important; grid-template-columns: repeat(3, 1fr); overflow: visible; mask-image: none !important; -webkit-mask-image: none !important; }
-.np-stab { position: relative; min-height: 48px; border: 0; background: none; color: var(--muted); font: inherit; font-size: var(--fs-md); font-weight: var(--fw-semibold); cursor: pointer; }
+.np-stabs { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; flex: none; min-width: 0; overflow: visible; mask-image: none !important; -webkit-mask-image: none !important; }
+.np-stab { position: relative; min-width: 0; min-height: 48px; padding: var(--sp-1h) var(--sp-1); border: 0; background: none; color: var(--muted); font: inherit; font-size: var(--fs-md); font-weight: var(--fw-semibold); line-height: 1.2; overflow-wrap: anywhere; cursor: pointer; }
 .np-stab.on { color: var(--fg); }
 .np-stab.on::after { content: ''; position: absolute; left: 25%; right: 25%; bottom: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--accent); }
 .np-stab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -3715,7 +3716,8 @@ html[data-shell="phone"] .lyric-head .lyric-nudge .icon-btn { width: 48px; heigh
 .np-part h3 { font-size: var(--fs-lg); margin: 0 0 var(--sp-2); }
 .np-bsheet .path { margin: 0; border: 0; border-radius: 0; background: none; }
 .np-bsheet .path-head { padding: var(--sp-1) 0 var(--sp-2); border-bottom: 0; font-weight: var(--fw-medium); }
-.np-bsheet .path-row { padding: var(--sp-1h) 0; grid-template-columns: 14px 96px 1fr; border-bottom: 0; }
+.np-bsheet .path-row { padding: var(--sp-1h) 0; grid-template-columns: 14px minmax(0, 96px) minmax(0, 1fr); border-bottom: 0; }
+.np-bsheet .path-row > :is(.pn, .pf, .pnote) { min-width: 0; overflow-wrap: anywhere; }
 .np-bsheet .np-facts { margin-top: var(--sp-2); }
 .np-bsheet #npsources .list { border: 0; background: none; margin: 0 -16px; }
 .np-bsheet #npsources .list-row { padding-left: var(--sp-4); padding-right: var(--sp-4); }
@@ -3941,7 +3943,7 @@ html:not([data-shell="phone"]) .np-bsheet { bottom: max(var(--kb, 0px), var(--pl
 .np-bsheet .np-sheet-body, .np-bsheet .lyric-lines { touch-action: pan-y; }
 /* A short screen (split screen, landscape, a large system font): the first screen scrolls rather than
    cut off. Its vertical swipes are then the scroll's (the chevron and the three buttons still work). */
-@media (max-height: 540px) { .np2.compact { overflow-y: auto; touch-action: pan-y; } .np2.compact .np-body { flex: none; } }
+@media (max-height: 540px) { .np2.compact { overflow-y: auto; touch-action: pan-y; } .np2.compact .np-body, .np2.compact.np-scroll .np-body { flex: none; margin-inline: 0; padding: 0; overflow: visible; touch-action: pan-y; } .np2.compact .np-dock { margin-top: var(--sp-1); } }
 /* On a touch screen with little room to spread (the screen less its system bars under 600 px tall:
    from 540 px down it scrolls) Shuffle's box ended 6-9 px over Mute's and the dock began inside Mute's.
    The volume row then takes up to 4 px more above and 8 px below, and the cover gives up the same
@@ -4214,8 +4216,8 @@ html[data-shell="phone"] body.kb-open .player { display: none; }
   button, .chip, .nav-item, .bnav, .icon-btn, .pop-item, .menu-item { touch-action: manipulation; }
   [data-zvol] { touch-action: pan-y; }
   /* (the row stays as low as its slider, 20px: a taller one lifts the seek bar under a swipe up on a small phone) */
-  .np-vol .vol-step { width: 40px; height: 32px; margin-block: -6px; position: relative; isolation: isolate; }
-  .np-vol .vol-step::before { content: ''; position: absolute; inset: -4px -2px -8px; z-index: var(--z-below); }
+  .np-vol .vol-step { width: 42px; height: 32px; margin-block: -6px; position: relative; isolation: isolate; }
+  .np-vol .vol-step::before { content: ''; position: absolute; inset: -5px -2px -8px; z-index: var(--z-below); }
   #volpop .vol-step { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 }
 .plsmart-note { margin-bottom: var(--sp-3); }
