@@ -1,20 +1,23 @@
 //! Lyrics from LRCLIB (lrclib.net, open and keyless) for songs whose files carry none and for
-//! streamed songs (UX review, next tier). Synced (LRC) lines when it has them, else plain text.
-//! Answers, a "none" too, are kept on the node a week so a song is asked about once.
+//! streamed songs. Delegates lookup to `pm_sources::lrclib` while keeping the node's routes,
+//! contact requirement, and SQLite settings cache.
 
 use crate::state::NodeState;
 use crate::types::Lyrics;
-use crate::{ApiError, ApiResult};
+use crate::ApiError;
 use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
+use pm_sources::lyrics::{
+    cache_key, FoundLyrics, LookupError, Outcome, Query as LyricsLookupQuery, KEEP_FOUND_SECS, KEEP_NONE_SECS,
+};
 use serde::Deserialize;
 use std::sync::{Arc, OnceLock, RwLock};
 
-const KEEP_SECS: i64 = 7 * 86_400;
-
 fn base() -> &'static RwLock<String> {
     static B: OnceLock<RwLock<String>> = OnceLock::new();
-    B.get_or_init(|| RwLock::new("https://lrclib.net".into()))
+    B.get_or_init(|| RwLock::new(pm_sources::lrclib::DEFAULT_BASE.into()))
 }
 
 /// Tests point the lookups at a mock.
@@ -22,27 +25,85 @@ pub fn set_base(url: &str) {
     *base().write().expect("lrclib base") = url.trim_end_matches('/').to_string();
 }
 
-fn key(title: &str, artist: &str, duration_s: u64) -> String {
-    let n = |x: &str| x.trim().to_lowercase();
-    format!("lyrics.lrclib.{}|{}|{}", n(artist), n(title), duration_s)
+fn effective_base(s: &NodeState) -> String {
+    s.lrclib_base
+        .read()
+        .expect("lrclib base")
+        .clone()
+        .unwrap_or_else(|| base().read().expect("lrclib base").clone())
 }
 
-/// LRCLIB's lyrics for a song: `(text, synced)`, or none. Cached either way.
+fn read_cached(raw: &str, now: i64) -> Option<Outcome> {
+    let c: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let age = now - c["at"].as_i64().unwrap_or(0);
+    if c["v"].as_u64() == Some(2) {
+        return match c["kind"].as_str()? {
+            "found" if age < KEEP_FOUND_SECS => {
+                let text = c["text"].as_str()?.to_string();
+                let synced = c["synced"].as_bool().unwrap_or(false);
+                Some(Outcome::Found(FoundLyrics {
+                    source: pm_sources::lrclib::SOURCE_ID,
+                    text,
+                    synced,
+                }))
+            }
+            "instrumental" if age < KEEP_FOUND_SECS => Some(Outcome::Instrumental {
+                source: pm_sources::lrclib::SOURCE_ID,
+            }),
+            "none" if age < KEEP_NONE_SECS => Some(Outcome::NotFound),
+            _ => None,
+        };
+    }
+    // Pre-v2 cache format: keep cached found texts, ignore old "none" entries so they are asked again.
+    let text = c["text"].as_str()?;
+    (age < KEEP_FOUND_SECS).then(|| {
+        Outcome::Found(FoundLyrics {
+            source: pm_sources::lrclib::SOURCE_ID,
+            text: text.to_string(),
+            synced: c["synced"].as_bool().unwrap_or(false),
+        })
+    })
+}
+
+fn encode_cached(outcome: &Outcome, now: i64) -> serde_json::Value {
+    match outcome {
+        Outcome::Found(f) => serde_json::json!({
+            "v": 2,
+            "at": now,
+            "kind": "found",
+            "text": f.text,
+            "synced": f.synced,
+        }),
+        Outcome::Instrumental { .. } => serde_json::json!({
+            "v": 2,
+            "at": now,
+            "kind": "instrumental",
+        }),
+        Outcome::NotFound => serde_json::json!({
+            "v": 2,
+            "at": now,
+            "kind": "none",
+        }),
+    }
+}
+
+/// LRCLIB's lyrics outcome for a song (`Found`, `Instrumental`, `NotFound`), cached in settings.
+/// Errors are returned and never cached.
 pub(crate) async fn find(
     s: &NodeState,
     title: &str,
     artist: &str,
     album: Option<&str>,
     duration_ms: Option<u64>,
-) -> Option<(String, bool)> {
+) -> Result<Outcome, LookupError> {
     let title = title.trim();
     let artist = artist.trim();
     // Outside services hear who asks (the contact in the User-Agent); none set, none asked
     if title.is_empty() || artist.is_empty() || s.contact().is_empty() {
-        return None;
+        return Ok(Outcome::NotFound);
     }
     let secs = duration_ms.map(|d| (d + 500) / 1000).unwrap_or(0);
-    let k = key(title, artist, secs);
+    let k = cache_key(title, artist, secs);
     if let Some(v) = s
         .library
         .lock()
@@ -51,52 +112,63 @@ pub(crate) async fn find(
         .ok()
         .flatten()
     {
-        if let Ok(c) = serde_json::from_str::<serde_json::Value>(&v) {
-            if pm_library::db::now_unix() - c["at"].as_i64().unwrap_or(0) < KEEP_SECS {
-                return c["text"]
-                    .as_str()
-                    .map(|t| (t.to_string(), c["synced"].as_bool().unwrap_or(false)));
-            }
+        if let Some(cached) = read_cached(&v, pm_library::db::now_unix()) {
+            return Ok(cached);
         }
     }
-    let mut q: Vec<(&str, String)> = vec![("track_name", title.into()), ("artist_name", artist.into())];
-    if let Some(a) = album.map(str::trim).filter(|a| !a.is_empty()) {
-        q.push(("album_name", a.into()));
-    }
-    if secs > 0 {
-        q.push(("duration", secs.to_string()));
-    }
-    let url = format!("{}/api/get", base().read().expect("lrclib base"));
-    let resp = tokio::time::timeout(
-        std::time::Duration::from_secs(6),
-        s.http_client().get(&url).query(&q).send(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    let found = if resp.status().is_success() {
-        let v: serde_json::Value = resp.json().await.ok()?;
-        let synced = v["syncedLyrics"].as_str().filter(|t| !t.trim().is_empty());
-        let plain = v["plainLyrics"].as_str().filter(|t| !t.trim().is_empty());
-        synced
-            .map(|t| (t.to_string(), true))
-            .or_else(|| plain.map(|t| (t.to_string(), false)))
-    } else if resp.status().as_u16() == 404 {
-        None
-    } else {
-        // Busy or down: ask again later, keep nothing
-        return None;
+    let q = LyricsLookupQuery {
+        title,
+        artist,
+        album,
+        duration_ms,
     };
-    let _ = s.library.lock().expect("library poisoned").set_setting(
-        &k,
-        &serde_json::json!({
-            "at": pm_library::db::now_unix(),
-            "text": found.as_ref().map(|f| f.0.clone()),
-            "synced": found.as_ref().is_some_and(|f| f.1),
-        })
-        .to_string(),
-    );
-    found
+    let outcome = pm_sources::lrclib::lookup(&s.http_client(), &effective_base(s), None, &q).await?;
+    let val = encode_cached(&outcome, pm_library::db::now_unix()).to_string();
+    let _ = s.library.lock().expect("library poisoned").set_setting(&k, &val);
+    Ok(outcome)
+}
+
+pub(crate) fn lyrics_json(track_id: i64, text: String, source: String) -> Json<Lyrics> {
+    let (lines, synced) = pm_library::lyrics::parse(&text);
+    Json(Lyrics {
+        track_id,
+        source,
+        synced,
+        text,
+        lines,
+    })
+}
+
+pub(crate) fn outcome_response(track_id: i64, outcome: Outcome, not_found_msg: &str) -> Response {
+    match outcome {
+        Outcome::Found(f) => {
+            let text = if !f.synced {
+                pm_sources::lrclib::strip_lrc_timestamps(&f.text)
+            } else {
+                f.text
+            };
+            lyrics_json(track_id, text, f.source.into()).into_response()
+        }
+        Outcome::Instrumental { source } => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "Instrumental",
+                "instrumental": true,
+                "source": source,
+            })),
+        )
+            .into_response(),
+        Outcome::NotFound => ApiError::not_found(not_found_msg).into_response(),
+    }
+}
+
+pub(crate) fn error_response(e: LookupError) -> Response {
+    match e {
+        LookupError::RateLimited => {
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response()
+        }
+        LookupError::Upstream(msg) => ApiError::new(StatusCode::BAD_GATEWAY, msg).into_response(),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,16 +182,9 @@ pub struct LyricsQuery {
 }
 
 /// `GET /v1/lyrics?title&artist&album&duration_ms`: lyrics for a streamed song.
-pub(crate) async fn get(State(s): State<Arc<NodeState>>, Query(q): Query<LyricsQuery>) -> ApiResult<Lyrics> {
-    let (text, _) = find(&s, &q.title, &q.artist, q.album.as_deref(), q.duration_ms)
-        .await
-        .ok_or_else(|| ApiError::not_found("No lyrics found for this song"))?;
-    let (lines, synced) = pm_library::lyrics::parse(&text);
-    Ok(Json(Lyrics {
-        track_id: 0,
-        source: "lrclib".into(),
-        synced,
-        text,
-        lines,
-    }))
+pub(crate) async fn get(State(s): State<Arc<NodeState>>, Query(q): Query<LyricsQuery>) -> Response {
+    match find(&s, &q.title, &q.artist, q.album.as_deref(), q.duration_ms).await {
+        Ok(outcome) => outcome_response(0, outcome, "No lyrics found for this song"),
+        Err(e) => error_response(e),
+    }
 }
