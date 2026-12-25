@@ -146,29 +146,6 @@ pub enum Pending {
     },
 }
 
-/// IDs of v1 tags, Bookmarks, and private collections seen in the last complete sync pass.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Seen {
-    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
-    pub tags: HashSet<String>,
-    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
-    pub bookmarks: HashSet<String>,
-    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
-    pub collections: HashSet<String>,
-}
-
-impl Seen {
-    pub fn is_empty(&self) -> bool {
-        self.tags.is_empty() && self.bookmarks.is_empty() && self.collections.is_empty()
-    }
-
-    fn intersects(&self, other: &Self) -> bool {
-        !self.tags.is_disjoint(&other.tags)
-            || !self.bookmarks.is_disjoint(&other.bookmarks)
-            || !self.collections.is_disjoint(&other.collections)
-    }
-}
-
 /// What the phone keeps of the person's data.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Local {
@@ -211,8 +188,8 @@ pub struct Local {
     pub following: BTreeMap<String, FollowEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub follow_aside: BTreeMap<String, i64>,
-    #[serde(default)]
-    pub seen: Seen,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 /// Queue a collection operation while coalescing redundant pending entries for the same `id`
@@ -286,9 +263,8 @@ pub(crate) fn own_collection_uri(p: &Phone, id: &str) -> Option<String> {
 
 pub(crate) fn own_post_id(p: &Phone, uri: &str) -> Option<String> {
     let z32 = owner_z32(p.pubky.as_deref()?)?;
-    let norm = pm_pubky::schemas::post_uri(uri)?;
-    let prefix = format!("pubky://{z32}/pub/social/v1/posts/");
-    norm.strip_prefix(&prefix).map(str::to_string)
+    let (key, id) = pm_pubky::schemas::post_key_and_id(uri)?;
+    (key == z32).then_some(id)
 }
 
 pub(crate) fn queue_tag_op(
@@ -996,6 +972,7 @@ async fn read_remote_collection_dir(
 fn apply_private_written(
     l: &mut Local,
     id: &str,
+    own_uri: Option<&str>,
     started_playlist: &Playlist,
     written_playlist: &Playlist,
     expected_updated: i64,
@@ -1027,6 +1004,9 @@ fn apply_private_written(
                 c.synced = true;
                 l.pending
                     .retain(|op| !matches!(op, Pending::Collection { id: x, .. } if x == id));
+                if !effective_public {
+                    queue_close_collection_tags(l, own_uri, pm_pubky::ids::now_micros());
+                }
             } else {
                 c.synced = false;
                 l.pending.retain(|op| {
@@ -1160,9 +1140,23 @@ async fn write_collection(
 
     if !effective_public && !matches!(kind, CollectionOp::Visibility { public: false }) {
         delete_collection_dir(acct, v1::Root::Pub, Visibility::Public, false, id).await?;
+        let own_uri = own_collection_uri(p, id);
+        let at = pm_pubky::ids::now_micros();
         let _ = change(p, |l| {
             if let Some(c) = l.playlists.get_mut(id) {
                 c.pub_head = None;
+            }
+            let re_shared = l.pending.iter().any(|op| {
+                matches!(
+                    op,
+                    Pending::Collection {
+                        id: x,
+                        kind: CollectionOp::Visibility { public: true }
+                    } if x == id
+                )
+            });
+            if !re_shared && (col.visibility == "public" || col.pub_head.is_some()) {
+                queue_close_collection_tags(l, own_uri.as_deref(), at);
             }
         });
     }
@@ -1191,6 +1185,7 @@ async fn write_collection(
         eid
     };
 
+    let own_uri = own_collection_uri(p, id);
     let mut pub_head = None;
     if effective_public {
         let (pub_path, pub_body) = match &post {
@@ -1209,6 +1204,7 @@ async fn write_collection(
                 apply_private_written(
                     l,
                     id,
+                    own_uri.as_deref(),
                     &started_playlist,
                     &written_pl,
                     expected_updated,
@@ -1227,6 +1223,7 @@ async fn write_collection(
         apply_private_written(
             l,
             id,
+            own_uri.as_deref(),
             &started_playlist,
             &written_playlist,
             expected_updated,
@@ -1626,55 +1623,136 @@ pub struct Report {
     pub error: Option<String>,
 }
 
-/// The pending writes, in order (one that fails stops normal writes until the next sync, while
-/// delete / Make-private ops continue), then collections, Bookmarks, prefs.json, and tags (`a9`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HomeCheck {
+    Believed { take_id: Option<String> },
+    FirstPass,
+    Emptied,
+    AuthDenied,
+    Unreadable,
+}
+
+async fn check_home(acct: &Account, local_home: Option<&str>) -> HomeCheck {
+    match acct
+        .hs
+        .get_bytes(
+            &acct.pubky,
+            pm_appdata::paths::HOME_PATH,
+            Visibility::Private,
+            Some(&acct.session),
+        )
+        .await
+    {
+        Ok(bytes) => {
+            let parsed: Option<String> = serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .filter(|v| v.get("version").and_then(Value::as_u64) == Some(1))
+                .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+                .filter(|id| !id.is_empty());
+            match parsed {
+                Some(remote_id) => {
+                    let take_id = if local_home == Some(remote_id.as_str()) {
+                        None
+                    } else {
+                        Some(remote_id)
+                    };
+                    HomeCheck::Believed { take_id }
+                }
+                None => HomeCheck::Unreadable,
+            }
+        }
+        Err(e) if e.is_not_found() => {
+            if local_home.is_some() {
+                HomeCheck::Emptied
+            } else {
+                HomeCheck::FirstPass
+            }
+        }
+        Err(e) if e.is_auth_denied() => HomeCheck::AuthDenied,
+        Err(_) => HomeCheck::Unreadable,
+    }
+}
+
+async fn write_home_file(acct: &Account, p: &Phone) {
+    let id = pm_pubky::ids::timestamp_id(pm_pubky::ids::now_micros());
+    let body = json!({ "version": 1, "id": id });
+    if acct
+        .hs
+        .write_object(&acct.session, pm_appdata::paths::HOME_PATH, &body)
+        .await
+        .is_ok()
+    {
+        let _ = change(p, |l| {
+            l.home = Some(id.clone());
+        });
+    }
+}
+
+/// The pending writes, in order (one that fails holds back only the same thing while normal
+/// deletes and Make-private ops continue), then `/priv/pubky.music/home.json`, collections,
+/// Bookmarks, prefs.json, and tags.
 pub async fn sync(p: &Phone, acct: &Account) -> Report {
     let mut r = write_pending(p, acct).await;
     // Can't be read: nothing more (write_pending said why)
-    let Ok(known) = load(p).map(|l| l.known) else {
+    let Ok(initial) = load(p) else {
         return r;
     };
-    let col_snap = sync_collections_step(p, acct).await;
-    let bm_snap = acct
-        .hs
-        .read_v1_bookmarks_except_checked(&acct.session, &known)
-        .await
-        .map_err(|e| tracing::warn!("phone mode: Bookmarks not read: {e}"))
-        .ok()
-        .map(|(list, complete)| {
-            let file_ids: HashSet<String> = list
-                .iter()
-                .map(|(path, _, _)| path.rsplit('/').next().unwrap_or(path).to_string())
-                .collect();
-            (list, file_ids, complete)
+    let home_check = check_home(acct, initial.home.as_deref()).await;
+    if let HomeCheck::Believed {
+        take_id: Some(ref new_id),
+    } = home_check
+    {
+        let id = new_id.clone();
+        let _ = change(p, |l| {
+            l.home = Some(id);
         });
-    match take_prefs(acct, p).await {
-        Ok(t) => r.prefs_taken = t,
-        Err(e) => tracing::warn!("phone mode: prefs.json not read: {e}"),
     }
-    let tag_snap = sync_tags_step(p, acct).await;
 
-    if let (Some(col), Some((bm_list, bm_ids, bm_complete)), Some(tags)) = (col_snap, bm_snap, tag_snap) {
-        if col.complete && bm_complete && tags.complete {
-            let found = Seen {
-                tags: tags.v1_ids.clone(),
-                bookmarks: bm_ids,
-                collections: col.live_ids.clone(),
-            };
-            let at = pm_pubky::ids::now_micros();
-            let mut requeue = false;
+    let mut requeue = false;
+    let at = pm_pubky::ids::now_micros();
+
+    if let Some(col) = sync_collections_step(p, acct).await {
+        if col.complete {
             let _ = change(p, |l| {
-                let any_seen = l.seen.is_empty() || l.seen.intersects(&found);
-                if !any_seen {
-                    // Another homeserver or an emptied one: queue everything again as one change.
-                    let col_ids: Vec<String> = l.playlists.keys().cloned().collect();
-                    for id in col_ids {
-                        if let Some(c) = l.playlists.get_mut(&id) {
-                            c.visibility = "private".into();
-                            c.synced = false;
-                            c.priv_head = None;
-                            c.pub_head = None;
-                            c.base = None;
+                for del_id in &col.deleted_ids {
+                    l.playlists.remove(del_id);
+                    l.priv_not_collections.remove(del_id);
+                    l.pending
+                        .retain(|op| !matches!(op, Pending::Collection { id: x, .. } if x == del_id));
+                    let own_uri = own_collection_uri(p, del_id);
+                    queue_close_collection_tags(l, own_uri.as_deref(), at);
+                }
+                let missing_ids: Vec<String> = l
+                    .playlists
+                    .iter()
+                    .filter(|(id, c)| {
+                        (c.synced || c.priv_head.is_some())
+                            && !col.live_ids.contains(*id)
+                            && !col.deleted_ids.contains(*id)
+                            && !l.pending.iter().any(|op| {
+                                matches!(
+                                    op,
+                                    Pending::Collection {
+                                        id: x,
+                                        kind: CollectionOp::Delete
+                                    } if x == *id
+                                )
+                            })
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for mid in missing_ids {
+                    if let Some(c) = l.playlists.get_mut(&mid) {
+                        let was_pub = c.pub_head.is_some() || c.visibility == "public";
+                        c.visibility = "private".into();
+                        c.synced = false;
+                        c.priv_head = None;
+                        c.pub_head = None;
+                        c.base = None;
+                        c.pub_retry = false;
+                        if was_pub {
+                            let own_uri = own_collection_uri(p, &mid);
+                            queue_close_collection_tags(l, own_uri.as_deref(), at);
                         }
                         l.pending.retain(|op| {
                             !matches!(
@@ -1682,172 +1760,218 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                                 Pending::Collection {
                                     id: x,
                                     kind: CollectionOp::Visibility { public: true }
-                                } if x == &id
+                                } if x == &mid
                             )
                         });
-                        queue_collection_op(l, id, CollectionOp::Save);
+                        queue_collection_op(l, mid, CollectionOp::Save);
+                        requeue = true;
                     }
-                    l.known.clear();
-                    for (url, bm_at) in l.bookmarks.clone() {
-                        l.pending
-                            .retain(|op| !matches!(op, Pending::Bookmark { url: u, .. } if u == &url));
+                }
+                l.priv_not_collections.retain(|id, _| col.live_ids.contains(id));
+            });
+        }
+    }
+
+    let known = load(p).map(|l| l.known).unwrap_or_default();
+    let bm_snap = acct
+        .hs
+        .read_v1_bookmarks_except_checked(&acct.session, &known)
+        .await
+        .map_err(|e| tracing::warn!("phone mode: Bookmarks not read: {e}"))
+        .ok();
+    let mut bm_complete = false;
+    if let Some((bm_list, complete)) = bm_snap {
+        bm_complete = complete;
+        let _ = change(p, |l| {
+            let pending_rm: HashSet<String> = l
+                .pending
+                .iter()
+                .filter_map(|op| match op {
+                    Pending::Bookmark { url, on: false, .. } => Some(url.clone()),
+                    _ => None,
+                })
+                .collect();
+            let pending_all: HashSet<String> = l
+                .pending
+                .iter()
+                .filter_map(|op| match op {
+                    Pending::Bookmark { url, .. } => Some(url.clone()),
+                    _ => None,
+                })
+                .collect();
+            let listed_urls: HashSet<String> = bm_list.iter().map(|(_, u, _)| u.clone()).collect();
+            let listed_files: HashSet<String> = bm_list
+                .iter()
+                .map(|(path, _, _)| path.rsplit('/').next().unwrap_or(path).to_string())
+                .collect();
+            let believe = complete
+                && matches!(
+                    home_check,
+                    HomeCheck::Believed { .. } | HomeCheck::FirstPass | HomeCheck::AuthDenied
+                );
+            if believe {
+                l.known = bm_list
+                    .iter()
+                    .map(|(path, uri, bm_at)| {
+                        let file = path.rsplit('/').next().unwrap_or(path);
+                        (file.to_string(), (uri.clone(), *bm_at))
+                    })
+                    .collect();
+                let mut b: BTreeMap<String, i64> =
+                    bm_list.into_iter().map(|(_, uri, bm_at)| (uri, bm_at)).collect();
+                for op in &l.pending {
+                    if let Pending::Bookmark { url, on, at: op_at } = op {
+                        if *on {
+                            b.insert(url.clone(), *op_at);
+                        } else {
+                            b.remove(url);
+                        }
+                    }
+                }
+                l.bookmarks = b;
+            } else {
+                if complete && matches!(home_check, HomeCheck::Emptied) {
+                    l.known.retain(|file, _| listed_files.contains(file));
+                }
+                for (path, uri, bm_at) in bm_list {
+                    let file = path.rsplit('/').next().unwrap_or(&path);
+                    l.known.insert(file.to_string(), (uri.clone(), bm_at));
+                    if !pending_rm.contains(&uri) {
+                        l.bookmarks.entry(uri).or_insert(bm_at);
+                    }
+                }
+                if complete && matches!(home_check, HomeCheck::Emptied) {
+                    let missing_bm: Vec<(String, i64)> = l
+                        .bookmarks
+                        .iter()
+                        .filter(|(u, _)| !listed_urls.contains(*u) && !pending_all.contains(*u))
+                        .map(|(u, t)| (u.clone(), *t))
+                        .collect();
+                    for (url, bm_at) in missing_bm {
                         l.pending.push(Pending::Bookmark {
                             url,
                             on: true,
                             at: bm_at,
                         });
+                        requeue = true;
                     }
-                    l.tag_remote.clear();
-                    l.tag_known.clear();
-                    l.tag_known_posts.clear();
-                    l.tag_sync_cursor = None;
-                    l.priv_not_collections.clear();
-                    let writable_tags: Vec<(String, String, String, i64)> = l
-                        .tags
-                        .iter()
-                        .filter(|(_, t)| {
-                            t.path
-                                .as_deref()
-                                .is_none_or(|path| path.starts_with("/pub/social/v1/tags/"))
-                        })
-                        .map(|(id, t)| (id.clone(), t.uri.clone(), t.label.clone(), t.created_at))
-                        .collect();
-                    for (id, uri, label, t_at) in writable_tags {
-                        if let Some(t) = l.tags.get_mut(&id) {
-                            t.synced = false;
-                            t.path = None;
-                        }
-                        queue_tag_op(l, id, uri, label, true, t_at, None);
-                    }
-                    let smart_items: Vec<(String, i64)> = l
-                        .smart
-                        .iter()
-                        .map(|(id, sm)| (id.clone(), sm.updated_at))
-                        .collect();
-                    for (id, s_at) in smart_items {
-                        queue_smart_op(l, id, s_at);
-                    }
-                    let smart_del: Vec<(String, i64)> = l
-                        .smart_deleted
-                        .iter()
-                        .map(|(id, d_at)| (id.clone(), *d_at))
-                        .collect();
-                    for (id, d_at) in smart_del {
-                        queue_smart_op(l, id, d_at);
-                    }
-                    l.seen = found;
-                    requeue = true;
-                } else {
-                    // Believed listing: drop deleted/missing synced items safely.
-                    for del_id in &col.deleted_ids {
-                        l.playlists.remove(del_id);
-                        l.priv_not_collections.remove(del_id);
-                        l.pending
-                            .retain(|op| !matches!(op, Pending::Collection { id: x, .. } if x == del_id));
-                        let own_uri = own_collection_uri(p, del_id);
-                        queue_close_collection_tags(l, own_uri.as_deref(), at);
-                    }
-                    let missing_ids: Vec<String> = l
-                        .playlists
-                        .iter()
-                        .filter(|(id, c)| {
-                            (c.synced || c.priv_head.is_some())
-                                && !col.live_ids.contains(*id)
-                                && !col.deleted_ids.contains(*id)
-                                && !l.pending.iter().any(|op| {
-                                    matches!(
-                                        op,
-                                        Pending::Collection {
-                                            id: x,
-                                            kind: CollectionOp::Delete
-                                        } if x == *id
-                                    )
-                                })
-                        })
-                        .map(|(id, _)| id.clone())
-                        .collect();
-                    for mid in missing_ids {
-                        if let Some(c) = l.playlists.get_mut(&mid) {
-                            let was_pub = c.pub_head.is_some() || c.visibility == "public";
-                            c.visibility = "private".into();
-                            c.synced = false;
-                            c.priv_head = None;
-                            c.pub_head = None;
-                            c.base = None;
-                            if was_pub {
-                                let own_uri = own_collection_uri(p, &mid);
-                                queue_close_collection_tags(l, own_uri.as_deref(), at);
+                }
+            }
+        });
+    }
+
+    match take_prefs(acct, p).await {
+        Ok(t) => r.prefs_taken = t,
+        Err(e) => tracing::warn!("phone mode: prefs.json not read: {e}"),
+    }
+
+    let mut tags_listing_complete = false;
+    if let Some(tags) = sync_tags_step(p, acct).await {
+        tags_listing_complete = tags.listing_complete;
+        if tags.listing_complete {
+            let _ = change(p, |l| {
+                let pending_tag_ids: HashSet<String> = l
+                    .pending
+                    .iter()
+                    .filter_map(|op| match op {
+                        Pending::Tag { id, .. } => Some(id.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                for id in &tags.v1_ids {
+                    l.tag_remote.insert(id.clone());
+                }
+                match &home_check {
+                    HomeCheck::Believed { .. } | HomeCheck::FirstPass => {
+                        l.tag_remote.retain(|id| tags.v1_ids.contains(id));
+                        l.tags.retain(|id, t| {
+                            if !t.synced || pending_tag_ids.contains(id) {
+                                return true;
                             }
-                            l.pending.retain(|op| {
-                                !matches!(
-                                    op,
-                                    Pending::Collection {
-                                        id: x,
-                                        kind: CollectionOp::Visibility { public: true }
-                                    } if x == &mid
-                                )
-                            });
-                            queue_collection_op(l, mid, CollectionOp::Save);
+                            if t.path
+                                .as_deref()
+                                .is_some_and(|path| path.starts_with("/pub/social/v1/tags/"))
+                            {
+                                return tags.v1_ids.contains(id);
+                            }
+                            true
+                        });
+                        l.tag_known
+                            .retain(|id| tags.v1_ids.contains(id) || tags.all_ids.contains(id));
+                        l.tag_known_posts.retain(|id, _| tags.v1_ids.contains(id));
+                    }
+                    HomeCheck::Emptied => {
+                        l.tag_remote.retain(|id| tags.v1_ids.contains(id));
+                        l.tag_known
+                            .retain(|id| tags.v1_ids.contains(id) || tags.all_ids.contains(id));
+                        l.tag_known_posts.retain(|id, _| tags.v1_ids.contains(id));
+                        let missing_tags: Vec<(String, String, String, i64)> = l
+                            .tags
+                            .iter()
+                            .filter(|(id, t)| {
+                                t.synced
+                                    && !tags.v1_ids.contains(*id)
+                                    && !pending_tag_ids.contains(*id)
+                                    && t.path
+                                        .as_deref()
+                                        .is_none_or(|path| path.starts_with("/pub/social/v1/tags/"))
+                            })
+                            .map(|(id, t)| (id.clone(), t.uri.clone(), t.label.clone(), t.created_at))
+                            .collect();
+                        for (id, uri, label, t_at) in missing_tags {
+                            if let Some(cid) = own_post_id(p, &uri) {
+                                let still_public = l.playlists.get(&cid).is_some_and(|c| {
+                                    c.visibility == "public"
+                                        && !l.pending.iter().any(|op| {
+                                            matches!(
+                                                op,
+                                                Pending::Collection {
+                                                    id: x,
+                                                    kind: CollectionOp::Delete
+                                                        | CollectionOp::Visibility { public: false }
+                                                } if x == &cid
+                                            )
+                                        })
+                                });
+                                if !still_public {
+                                    l.tags.remove(&id);
+                                    continue;
+                                }
+                            }
+                            if let Some(t) = l.tags.get_mut(&id) {
+                                t.synced = false;
+                                t.path = None;
+                            }
+                            queue_tag_op(l, id, uri, label, true, t_at, None);
                             requeue = true;
                         }
                     }
-
-                    l.known = bm_list
-                        .iter()
-                        .map(|(path, uri, bm_at)| {
-                            let file = path.rsplit('/').next().unwrap_or(path);
-                            (file.to_string(), (uri.clone(), *bm_at))
-                        })
-                        .collect();
-                    let mut b: BTreeMap<String, i64> =
-                        bm_list.into_iter().map(|(_, uri, bm_at)| (uri, bm_at)).collect();
-                    for op in &l.pending {
-                        if let Pending::Bookmark { url, on, at: op_at } = op {
-                            if *on {
-                                b.insert(url.clone(), *op_at);
-                            } else {
-                                b.remove(url);
-                            }
-                        }
-                    }
-                    l.bookmarks = b;
-
-                    let pending_tag_ids: HashSet<String> = l
-                        .pending
-                        .iter()
-                        .filter_map(|op| match op {
-                            Pending::Tag { id, .. } => Some(id.clone()),
-                            _ => None,
-                        })
-                        .collect();
-                    for id in &tags.v1_ids {
-                        l.tag_remote.insert(id.clone());
-                    }
-                    l.tag_remote.retain(|id| tags.v1_ids.contains(id));
-                    l.tags.retain(|id, t| {
-                        if !t.synced || pending_tag_ids.contains(id) {
-                            return true;
-                        }
-                        if t.path
-                            .as_deref()
-                            .is_some_and(|path| path.starts_with("/pub/social/v1/tags/"))
-                        {
-                            return tags.v1_ids.contains(id);
-                        }
-                        true
-                    });
-                    l.priv_not_collections.retain(|id, _| col.live_ids.contains(id));
-                    l.tag_known
-                        .retain(|id| tags.v1_ids.contains(id) || tags.all_ids.contains(id));
-                    l.tag_known_posts.retain(|id, _| tags.v1_ids.contains(id));
-                    apply_pending_tag_ops(l);
-                    l.seen = found;
+                    HomeCheck::AuthDenied | HomeCheck::Unreadable => {}
                 }
+                apply_pending_tag_ops(l);
             });
-            if requeue {
-                p.data_soon();
+        }
+    }
+
+    match home_check {
+        HomeCheck::FirstPass => {
+            write_home_file(acct, p).await;
+        }
+        HomeCheck::Emptied if bm_complete && tags_listing_complete => {
+            let waiting = load(p).map_or(true, |l| {
+                l.pending
+                    .iter()
+                    .any(|op| matches!(op, Pending::Tag { .. } | Pending::Bookmark { .. }))
+            });
+            if !waiting {
+                write_home_file(acct, p).await;
             }
         }
+        _ => {}
+    }
+
+    if requeue {
+        p.data_soon();
     }
     r.left = load(p).map_or(0, |l| l.pending.len());
     p.set_sync_error(r.error.clone());
@@ -1932,7 +2056,7 @@ async fn gather_known_posts(acct: &Account, l: &Local) -> HashSet<String> {
 }
 
 struct TagSyncSnapshot {
-    complete: bool,
+    listing_complete: bool,
     v1_ids: HashSet<String>,
     all_ids: HashSet<String>,
 }
@@ -1989,7 +2113,7 @@ async fn sync_tags_step(p: &Phone, acct: &Account) -> Option<TagSyncSnapshot> {
         .into_iter()
         .filter(|(id, path, _)| {
             !known.contains(id)
-                && skip_posts.get(id).is_none_or(|pu| !known_posts.contains(pu))
+                && skip_posts.get(id).is_none_or(|pu| known_posts.contains(pu))
                 && cursor.as_deref().is_none_or(|c| path.as_str() > c)
         })
         .collect();
@@ -2102,7 +2226,7 @@ async fn sync_tags_step(p: &Phone, acct: &Account) -> Option<TagSyncSnapshot> {
         });
     }
     Some(TagSyncSnapshot {
-        complete: v1_listing.complete && !incomplete,
+        listing_complete: v1_listing.complete,
         v1_ids,
         all_ids,
     })

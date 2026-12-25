@@ -959,7 +959,6 @@ pub(crate) async fn push_single_playlist(
     io: &dyn OwnerSyncIo,
     library: &Arc<pm_library::LibraryLock>,
     id: &str,
-    pressed_share: bool,
 ) -> bool {
     let Ok(owner) = io.owner_id() else {
         return false;
@@ -997,11 +996,14 @@ pub(crate) async fn push_single_playlist(
             let now = now_micros();
             let _ = lib.delete_music_post(id, now);
             let _ = lib.mark_music_post_synced(id, now);
+            let _ = crate::playlists::set_local_ids(&lib, id, &[]);
+            let _ = crate::playlists::set_base_id(&lib, id, None);
+            let _ = crate::playlists::set_share_pending(&lib, Some(io.owner_z32()), id, false);
         }
         return false;
     }
     let mut rep = SyncReport::default();
-    let _ = push_one_post(io, library, &row, &owner, &mut heads, &mut rep, pressed_share).await;
+    let _ = push_one_post(io, library, &row, &owner, &mut heads, &mut rep).await;
     rep.errors.is_empty() && rep.pushed > 0
 }
 
@@ -1107,7 +1109,7 @@ pub(crate) async fn unpublish_and_clean_post(
         let _ = crate::playlists::set_unpublish_pending(&lib, Some(owner_z32), id, next);
     }
     if !also_private && !delete_failed {
-        let _ = push_single_playlist(io, library, id, false).await;
+        let _ = push_single_playlist(io, library, id).await;
     }
     if delete_failed {
         return;
@@ -1141,15 +1143,14 @@ pub(crate) async fn sync_playlist_press(
     s: Arc<crate::state::NodeState>,
     id: String,
     wait: std::time::Duration,
-    pressed_share: bool,
 ) {
-    let rx = spawn_playlist_hs_task(s, id, pressed_share);
+    let rx = spawn_playlist_hs_task(s, id);
     let _ = tokio::time::timeout(wait, rx).await;
 }
 
 /// Fire-and-forget version for Subsonic (`deletePlaylist` / `public=false`).
 pub(crate) fn sync_playlist_press_bg(s: Arc<crate::state::NodeState>, id: String) {
-    drop(spawn_playlist_hs_task(s, id, false));
+    drop(spawn_playlist_hs_task(s, id));
 }
 
 fn mark_old_public_collections_once(lib: &pm_library::Library) -> Result<(), SyncError> {
@@ -1164,11 +1165,7 @@ fn mark_old_public_collections_once(lib: &pm_library::Library) -> Result<(), Syn
     Ok(())
 }
 
-fn spawn_playlist_hs_task(
-    s: Arc<crate::state::NodeState>,
-    id: String,
-    pressed_share: bool,
-) -> tokio::sync::oneshot::Receiver<()> {
+fn spawn_playlist_hs_task(s: Arc<crate::state::NodeState>, id: String) -> tokio::sync::oneshot::Receiver<()> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         if let Some((_pass, io)) = owner_lock_and_io(&s).await {
@@ -1195,7 +1192,7 @@ fn spawn_playlist_hs_task(
                         let _ =
                             crate::playlists::set_unpublish_pending(&lib, Some(io.owner_z32()), &id, false);
                     }
-                    let _ = push_single_playlist(io.as_ref(), &s.library, &id, pressed_share).await;
+                    let _ = push_single_playlist(io.as_ref(), &s.library, &id).await;
                 }
                 Some(_) => {
                     unpublish_and_clean_post(io.as_ref(), &s.library, &id, false).await;
@@ -1457,8 +1454,25 @@ async fn sync_posts_and_tags_with(
                 let now = now_micros();
                 lib.delete_music_post(&row.id, now)?;
                 lib.mark_music_post_synced(&row.id, now)?;
+                let _ = crate::playlists::set_local_ids(&lib, &row.id, &[]);
+                let _ = crate::playlists::set_base_id(&lib, &row.id, None);
+                let _ = crate::playlists::set_share_pending(&lib, Some(io.owner_z32()), &row.id, false);
             } else if !row.deleted && row.synced_at.is_some() && !heads.has(&row.id) {
                 lib.mark_music_post_unsynced(&row.id)?;
+                let _ = crate::playlists::set_base_id(&lib, &row.id, None);
+            } else if !row.deleted
+                && row.synced_at.is_some_and(|sa| row.updated_at <= sa)
+                && crate::playlists::base_id(&lib, &row.id).is_none()
+            {
+                if let Some(rh) = heads
+                    .posts
+                    .get(&(false, v1::SOCIAL_NAMESPACE))
+                    .and_then(|m| m.get(&row.id))
+                {
+                    if rh.edited_micros() <= row.synced_at.unwrap() {
+                        let _ = crate::playlists::set_base_id(&lib, &row.id, Some(&rh.edit_id));
+                    }
+                }
             }
         }
     }
@@ -1514,7 +1528,6 @@ async fn push_one_post(
     owner: &v1::PubkyId,
     heads: &mut Heads,
     report: &mut SyncReport,
-    pressed_share: bool,
 ) -> Result<bool, SyncError> {
     let public = row.visibility == "public";
     let mut effective_public = public;
@@ -1526,6 +1539,7 @@ async fn push_one_post(
     } else {
         v1::Root::Priv
     };
+    let mut mark_row = row.clone();
     if row.deleted {
         if row.kind == pm_pubky::schemas::post::TYPE_PLAYLIST {
             let mut pub_paths = heads.take_in(v1::Root::Pub, v1::SOCIAL_NAMESPACE, &row.id);
@@ -1574,6 +1588,9 @@ async fn push_one_post(
             let now = now_micros();
             lib.delete_music_post(&row.id, now)?;
             lib.mark_music_post_synced(&row.id, now)?;
+            let _ = crate::playlists::set_local_ids(&lib, &row.id, &[]);
+            let _ = crate::playlists::set_base_id(&lib, &row.id, None);
+            let _ = crate::playlists::set_share_pending(&lib, Some(io.owner_z32()), &row.id, false);
             return Ok(false);
         }
         let mut content = match serde_json::from_str::<pubky_app_specs::PubkyAppPost>(&row.json)
@@ -1588,54 +1605,69 @@ async fn push_one_post(
             }
         };
         if let MusicContent::Playlist(local_pl) = &content {
+            let (local_base, share_pending) = {
+                let lib = checked_lib(io, library)?;
+                (
+                    crate::playlists::base_id(&lib, &row.id),
+                    crate::playlists::is_share_pending(&lib, &row.id),
+                )
+            };
             let priv_head = heads
                 .posts
                 .get(&(false, v1::SOCIAL_NAMESPACE))
                 .and_then(|m| m.get(&row.id))
                 .cloned();
-            if let Some(rh) = priv_head
-                .as_ref()
-                .filter(|rh| row.synced_at.is_none_or(|sa| rh.edited_micros() > sa))
-            {
-                let bytes = match io.get_bytes(Visibility::Private, &rh.path).await {
-                    Ok(b) => b,
-                    Err(e) => {
-                        report.errors.push(format!("{}: read {}: {e}", row.id, rh.path));
+            if let (Some(rh), Some(base_eid)) = (priv_head.as_ref(), local_base.as_deref()) {
+                if rh.edit_id != base_eid {
+                    let bytes = match io.get_bytes(Visibility::Private, &rh.path).await {
+                        Ok(b) => b,
+                        Err(e) => {
+                            report.errors.push(format!("{}: read {}: {e}", row.id, rh.path));
+                            return Ok(false);
+                        }
+                    };
+                    let Some(rem_pl) = v1::read_own_playlist(&bytes, &row.id, &rh.edit_id) else {
+                        report
+                            .errors
+                            .push(format!("{}: remote playlist unreadable", row.id));
                         return Ok(false);
-                    }
-                };
-                let Some(rem_pl) = v1::read_own_playlist(&bytes, &row.id, &rh.edit_id) else {
-                    report
-                        .errors
-                        .push(format!("{}: remote playlist unreadable", row.id));
-                    return Ok(false);
-                };
-                let base = if let Some(sa) = row.synced_at {
-                    let base_ver = rh
+                    };
+                    let base = if let Some(base_path) = rh
                         .versions
                         .iter()
-                        .filter_map(|p| {
-                            v1::parse_version(p)
-                                .and_then(|(_, eid)| v1::micros_of(&eid).map(|t| (t, eid, p.as_str())))
-                        })
-                        .filter(|(t, _, _)| *t <= sa)
-                        .max_by_key(|(t, _, _)| *t);
-                    if let Some((_, base_eid, base_path)) = base_ver {
+                        .find(|p| v1::parse_version(p).is_some_and(|(_, eid)| eid == base_eid))
+                    {
                         match io.get_bytes(Visibility::Private, base_path).await {
-                            Ok(b) => v1::read_own_playlist(&b, &row.id, &base_eid),
-                            Err(_) => None,
+                            Ok(b) => match v1::read_own_playlist(&b, &row.id, base_eid) {
+                                Some(pl) => Some(pl),
+                                None => {
+                                    report
+                                        .errors
+                                        .push(format!("{}: base playlist unreadable", row.id));
+                                    return Ok(false);
+                                }
+                            },
+                            Err(e) if e.is_not_found() => None,
+                            Err(e) => {
+                                report
+                                    .errors
+                                    .push(format!("{}: read base {base_path}: {e}", row.id));
+                                return Ok(false);
+                            }
                         }
                     } else {
                         None
+                    };
+                    if checked_lib(io, library)?.music_post_stamp(&row.id)? != Some(orig_stamp) {
+                        return Ok(false);
                     }
-                } else {
-                    None
-                };
-                let merged = pm_pubky::collections_util::merge_playlists(base.as_ref(), local_pl, &rem_pl);
-                let remote_has_pub = heads.has_in(v1::Root::Pub, v1::SOCIAL_NAMESPACE, &row.id);
-                effective_public = public && (pressed_share || remote_has_pub);
-                content = MusicContent::Playlist(merged);
-                merged_content = Some(content.clone());
+                    let merged =
+                        pm_pubky::collections_util::merge_playlists(base.as_ref(), local_pl, &rem_pl);
+                    let remote_has_pub = heads.has_in(v1::Root::Pub, v1::SOCIAL_NAMESPACE, &row.id);
+                    effective_public = public && (share_pending || remote_has_pub);
+                    content = MusicContent::Playlist(merged);
+                    merged_content = Some(content.clone());
+                }
             }
         }
         match v1::to_v1(&content) {
@@ -1663,21 +1695,31 @@ async fn push_one_post(
                     let _ = io.delete_quietly(&stale).await;
                 }
                 heads.record(root, ns, &row.id, &path);
-                let mut stored_merged = false;
-                if let Some(mc) = merged_content.take() {
+                let written_edit_id = v1::parse_version(&path).map(|(_, eid)| eid);
+                if matches!(content, MusicContent::Playlist(_)) {
                     let lib = checked_lib(io, library)?;
-                    if lib.music_post_stamp(&row.id)? == Some(orig_stamp) {
-                        let vis = if effective_public {
-                            Visibility::Public
-                        } else {
-                            Visibility::Private
-                        };
-                        crate::playlists::store(&lib, &MusicPost::new(mc), &row.id, vis)
-                            .map_err(|e| SyncError::Store(e.message))?;
-                        if public && !effective_public {
-                            let _ = crate::playlists::add_closed_deleted(&lib, Some(io.owner_z32()), &row.id);
+                    if let Some(mc) = merged_content.take() {
+                        if lib.music_post_stamp(&row.id)? == Some(orig_stamp) {
+                            let vis = if effective_public {
+                                Visibility::Public
+                            } else {
+                                Visibility::Private
+                            };
+                            crate::playlists::store(&lib, &MusicPost::new(mc), &row.id, vis)
+                                .map_err(|e| SyncError::Store(e.message))?;
+                            if let Some(eid) = written_edit_id.as_deref() {
+                                let _ = crate::playlists::set_base_id(&lib, &row.id, Some(eid));
+                            }
+                            if public && !effective_public {
+                                let _ =
+                                    crate::playlists::add_closed_deleted(&lib, Some(io.owner_z32()), &row.id);
+                            }
+                            if let Some(stored) = lib.get_music_post(&row.id)? {
+                                mark_row = stored;
+                            }
                         }
-                        stored_merged = true;
+                    } else if let Some(eid) = written_edit_id.as_deref() {
+                        let _ = crate::playlists::set_base_id(&lib, &row.id, Some(eid));
                     }
                 }
                 let done = if moves {
@@ -1690,20 +1732,6 @@ async fn push_one_post(
                     report.errors.push(namespace_hint(e));
                     return Ok(stop);
                 }
-                if stored_merged {
-                    let lib = checked_lib(io, library)?;
-                    if !effective_public {
-                        let _ = crate::playlists::set_unpublish_pending(
-                            &lib,
-                            Some(io.owner_z32()),
-                            &row.id,
-                            false,
-                        );
-                    }
-                    lib.mark_music_post_synced(&row.id, now_micros())?;
-                    report.pushed += 1;
-                    return Ok(false);
-                }
             }
             Err(e) => {
                 report.errors.push(format!("{}: {e}", row.id));
@@ -1713,10 +1741,15 @@ async fn push_one_post(
         report.pushed += 1;
     }
     let lib = checked_lib(io, library)?;
-    if !effective_public || row.deleted {
+    let marked = lib.mark_music_post_synced_if_unchanged(&mark_row, now_micros())?;
+    if marked {
+        if row.deleted && row.kind == pm_pubky::schemas::post::TYPE_PLAYLIST {
+            let _ = crate::playlists::set_base_id(&lib, &row.id, None);
+            let _ = crate::playlists::set_local_ids(&lib, &row.id, &[]);
+        }
+        let _ = crate::playlists::set_share_pending(&lib, Some(io.owner_z32()), &row.id, false);
         let _ = crate::playlists::set_unpublish_pending(&lib, Some(io.owner_z32()), &row.id, false);
     }
-    lib.mark_music_post_synced_if_unchanged(row, now_micros())?;
     Ok(false)
 }
 
@@ -1735,7 +1768,7 @@ async fn push_posts(
             break;
         }
         io.check_current()?;
-        if push_one_post(io, library, &row, owner, heads, report, false).await? {
+        if push_one_post(io, library, &row, owner, heads, report).await? {
             break;
         }
     }
@@ -1928,8 +1961,13 @@ async fn pull_v1(
             }
             store(&lib, &post, &id, visibility).map_err(|e| SyncError::Store(e.message))?;
             lib.mark_music_post_synced(&id, now_micros())?;
-            if matches!(post.content, MusicContent::Playlist(_)) && visibility == Visibility::Public {
-                let _ = crate::playlists::clear_closed_deleted_id(&lib, Some(owner_z32), &id);
+            if matches!(post.content, MusicContent::Playlist(_)) {
+                let _ = crate::playlists::set_base_id(&lib, &id, Some(&head.edit_id));
+                let _ = crate::playlists::set_share_pending(&lib, Some(owner_z32), &id, false);
+                if visibility == Visibility::Public {
+                    let _ = crate::playlists::clear_closed_deleted_id(&lib, Some(owner_z32), &id);
+                    let _ = crate::playlists::set_unpublish_pending(&lib, Some(owner_z32), &id, false);
+                }
             }
             report.pulled += 1;
         }
@@ -4868,119 +4906,116 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_waiting_edit_on_the_node_keeps_a_song_the_phone_added() {
-        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
-        let dir = tempfile::tempdir().unwrap();
-        let s = crate::tests::state(dir.path(), None).await;
-        {
-            let l = s.library.lock().unwrap();
-            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
-            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
-        }
-        let song_a = pm_model::MusicUri::parse("https://tidal.com/track/1001").unwrap();
-        let song_b = pm_model::MusicUri::parse("https://tidal.com/track/1002").unwrap();
-        let t1 = 1_792_550_000_000_000i64;
-        let t2 = 1_792_550_005_000_000i64;
-        let t3 = 1_792_550_010_000_000i64;
-        let id = pm_pubky::ids::timestamp_id(t1);
-        let e1 = pm_pubky::ids::timestamp_id(t1);
-        let e2 = pm_pubky::ids::timestamp_id(t2);
-
-        let mut pl_v1 = pm_pubky::schemas::Playlist::new(
-            "Shared Mix",
-            None,
-            None,
-            vec![pm_pubky::schemas::PlaylistItem::new(&song_a)],
-        );
-        pl_v1.created_at = t1;
-        pl_v1.updated_at = t1;
-
-        let mut pl_phone = pm_pubky::schemas::Playlist::new(
-            "Shared Mix",
-            None,
-            None,
-            vec![
-                pm_pubky::schemas::PlaylistItem::new(&song_a),
-                pm_pubky::schemas::PlaylistItem::new(&song_b),
-            ],
-        );
-        pl_phone.created_at = t1;
-        pl_phone.updated_at = t2;
-
-        let mut pl_node = pm_pubky::schemas::Playlist::new(
-            "Node Renamed Mix",
-            None,
-            None,
-            vec![pm_pubky::schemas::PlaylistItem::new(&song_a)],
-        );
-        pl_node.created_at = t1;
-        pl_node.updated_at = t3;
-
-        {
-            let l = s.library.lock().unwrap();
-            let mp = MusicPost::new(MusicContent::Playlist(pl_node));
-            l.upsert_music_post(&pm_library::posts::MusicPostRow {
-                id: id.clone(),
-                kind: TYPE_PLAYLIST.into(),
-                visibility: "public".into(),
-                json: serde_json::to_string(&mp.post).unwrap(),
-                created_at: t1,
-                updated_at: t3,
-                synced_at: Some(t1),
-                deleted: false,
-            })
-            .unwrap();
-        }
-
-        let io = FakeOwnerHs::new(ME);
-        let v1_obj = v1::to_v1(&MusicContent::Playlist(pl_v1)).unwrap();
-        let phone_obj = v1::to_v1(&MusicContent::Playlist(pl_phone)).unwrap();
-        io.write_priv(
-            &format!("/priv/social/v1/posts/{id}/{e1}.json"),
-            &serde_json::to_vec(&v1_obj.to_json()).unwrap(),
-        );
-        io.write_priv(
-            &format!("/priv/social/v1/posts/{id}/{e2}.json"),
-            &serde_json::to_vec(&phone_obj.to_json()).unwrap(),
-        );
-        io.write_pub(
-            &format!("/pub/social/v1/posts/{id}/{e2}.json"),
-            &serde_json::to_vec(&phone_obj.to_json()).unwrap(),
-        );
-
+    async fn sync_pass(io: &FakeOwnerHs, s: &crate::state::NodeState) -> SyncReport {
         let mut rep = SyncReport::default();
-        super::sync_posts_and_tags(&io, &s.library, true, false, false, None, None, &mut rep)
+        super::sync_posts_and_tags(io, &s.library, true, false, false, None, None, &mut rep)
             .await
             .unwrap();
-        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        rep
+    }
 
-        let row = s.library.lock().unwrap().get_music_post(&id).unwrap().unwrap();
-        let raw: pubky_app_specs::PubkyAppPost = serde_json::from_str(&row.json).unwrap();
-        let MusicContent::Playlist(merged) = MusicPost::from_post(raw, Some(&id)).unwrap().unwrap().content
-        else {
-            panic!("playlist expected");
-        };
-        assert_eq!(merged.name, "Node Renamed Mix");
-        let uris: Vec<String> = merged.items.iter().map(|i| i.uri.clone()).collect();
-        assert!(uris.contains(&song_a.to_string()), "song A kept: {uris:?}");
-        assert!(
-            uris.contains(&song_b.to_string()),
-            "phone's song B kept: {uris:?}"
-        );
+    async fn read_latest_priv_playlist(io: &FakeOwnerHs, id: &str) -> pm_pubky::schemas::Playlist {
         let priv_newest = io
             .priv_files
             .lock()
             .unwrap()
             .iter()
-            .filter(|(k, _)| k.starts_with(&format!("/priv/social/v1/posts/{id}/")))
+            .filter(|(k, _)| {
+                k.starts_with(&format!("/priv/social/v1/posts/{id}/")) && !k.ends_with("/deleted.json")
+            })
             .max_by(|(a, _), (b, _)| a.cmp(b))
             .map(|(k, v)| (k.clone(), v.clone()))
             .unwrap();
         let (_, edit_id) = v1::parse_version(&priv_newest.0).unwrap();
-        let remote_pl = v1::read_own_playlist(&priv_newest.1, &id, &edit_id).unwrap();
+        v1::read_own_playlist(&priv_newest.1, id, &edit_id).unwrap()
+    }
+
+    fn write_remote_playlist_version(
+        io: &FakeOwnerHs,
+        owner_z32: &str,
+        id: &str,
+        prev_edit_id: &str,
+        pl: &pm_pubky::schemas::Playlist,
+        public: bool,
+    ) -> String {
+        let owner = v1::PubkyId::try_from(owner_z32).unwrap();
+        let post = v1::to_v1(&MusicContent::Playlist(pl.clone())).unwrap();
+        let priv_path = post
+            .version_path(id, Some(prev_edit_id), v1::Root::Priv, &owner)
+            .unwrap();
+        let (_, edit_id) = v1::parse_version(&priv_path).unwrap();
+        io.write_priv(&priv_path, &serde_json::to_vec(&post.to_json()).unwrap());
+        if public {
+            let v1::V1Post::Social(sp) = &post else {
+                unreachable!();
+            };
+            let (pub_path, pub_body) = v1::publish_plan(sp, id, &edit_id, &owner).unwrap();
+            io.write_pub(&pub_path, &serde_json::to_vec(&pub_body).unwrap());
+        }
+        edit_id
+    }
+
+    #[tokio::test]
+    async fn a_waiting_edit_on_the_node_keeps_a_song_the_phone_added() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let song_a = "https://tidal.com/track/1001";
+        let song_b = "https://tidal.com/track/1002";
+        let app = crate::router(s.clone());
+        let (st, created) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Shared Mix", "uris": [song_a], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id = created["summary"]["id"].as_str().unwrap().to_string();
+        let rep = sync_pass(&io, &s).await;
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+
+        let e1 = crate::playlists::base_id(&s.library.lock().unwrap(), &id).unwrap();
+        let mut pl_phone = read_latest_priv_playlist(&io, &id).await;
+        pl_phone.items.push(pm_pubky::schemas::PlaylistItem::new(
+            &pm_model::MusicUri::parse(song_b).unwrap(),
+        ));
+        pl_phone.updated_at = pm_pubky::ids::now_micros();
+        write_remote_playlist_version(&io, ME, &id, &e1, &pl_phone, true);
+
+        let (st, _) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id}"),
+            Some(serde_json::json!({ "name": "Node Renamed Mix" })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+
+        let rep = sync_pass(&io, &s).await;
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+
+        let (st, got) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        assert_eq!(got["summary"]["name"], "Node Renamed Mix");
+        let uris: Vec<&str> = got["playlist"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["uri"].as_str().unwrap())
+            .collect();
+        assert!(uris.contains(&song_a), "song A kept: {uris:?}");
+        assert!(uris.contains(&song_b), "phone's song B kept: {uris:?}");
+        let remote_pl = read_latest_priv_playlist(&io, &id).await;
         assert_eq!(remote_pl.name, "Node Renamed Mix");
-        assert!(remote_pl.items.iter().any(|i| i.uri == song_b.to_string()));
+        assert!(remote_pl.items.iter().any(|i| i.uri == song_b));
     }
 
     #[tokio::test]
@@ -4990,62 +5025,45 @@ mod tests {
         let s = crate::tests::state(dir.path(), None).await;
         let io = Arc::new(FakeOwnerHs::new(ME));
         s.set_owner_hs(io.clone());
-        s.library
-            .lock()
-            .unwrap()
-            .set_setting(super::OWNER_Z32_KEY, ME)
-            .unwrap();
-
-        let song_a = pm_model::MusicUri::parse("https://tidal.com/track/2001").unwrap();
-        let t1 = 1_792_551_000_000_000i64;
-        let t2 = 1_792_551_005_000_000i64;
-        let t3 = 1_792_551_010_000_000i64;
-        let id = pm_pubky::ids::timestamp_id(t1);
-        let e1 = pm_pubky::ids::timestamp_id(t1);
-        let e2 = pm_pubky::ids::timestamp_id(t2);
-
-        let mut pl = pm_pubky::schemas::Playlist::new(
-            "Now Private",
-            None,
-            None,
-            vec![pm_pubky::schemas::PlaylistItem::new(&song_a)],
-        );
-        pl.created_at = t1;
-        pl.updated_at = t1;
-        let v1_obj = v1::to_v1(&MusicContent::Playlist(pl.clone())).unwrap();
-        pl.updated_at = t2;
-        let phone_priv_obj = v1::to_v1(&MusicContent::Playlist(pl.clone())).unwrap();
-        io.write_priv(
-            &format!("/priv/social/v1/posts/{id}/{e1}.json"),
-            &serde_json::to_vec(&v1_obj.to_json()).unwrap(),
-        );
-        io.write_priv(
-            &format!("/priv/social/v1/posts/{id}/{e2}.json"),
-            &serde_json::to_vec(&phone_priv_obj.to_json()).unwrap(),
-        );
-
-        pl.name = "Offline Node Name".into();
-        pl.updated_at = t3;
         {
             let l = s.library.lock().unwrap();
-            let mp = MusicPost::new(MusicContent::Playlist(pl.clone()));
-            l.upsert_music_post(&pm_library::posts::MusicPostRow {
-                id: id.clone(),
-                kind: TYPE_PLAYLIST.into(),
-                visibility: "public".into(),
-                json: serde_json::to_string(&mp.post).unwrap(),
-                created_at: t1,
-                updated_at: t3,
-                synced_at: Some(t1),
-                deleted: false,
-            })
-            .unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
         }
+        let song_a = "https://tidal.com/track/2001";
+        let app = crate::router(s.clone());
+        let (st, created) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Now Private", "uris": [song_a], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id = created["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
 
-        let mut rep = SyncReport::default();
-        super::sync_posts_and_tags(io.as_ref(), &s.library, true, false, false, None, None, &mut rep)
-            .await
-            .unwrap();
+        // Phone makes it private: writes newer priv version and removes /pub/.
+        let e1 = crate::playlists::base_id(&s.library.lock().unwrap(), &id).unwrap();
+        let mut pl_phone = read_latest_priv_playlist(&io, &id).await;
+        pl_phone.updated_at = pm_pubky::ids::now_micros();
+        write_remote_playlist_version(&io, ME, &id, &e1, &pl_phone, false);
+        io.pub_files
+            .lock()
+            .unwrap()
+            .retain(|k, _| !k.starts_with(&format!("/pub/social/v1/posts/{id}/")));
+
+        // Waiting edit on the node while still locally public.
+        let (st, _) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id}"),
+            Some(serde_json::json!({ "name": "Offline Node Name" })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
         assert!(
             io.pub_files
                 .lock()
@@ -5054,18 +5072,20 @@ mod tests {
                 .all(|k| !k.starts_with(&format!("/pub/social/v1/posts/{id}/"))),
             "waiting node edit must not re-publish what phone made private"
         );
-        let row = s.library.lock().unwrap().get_music_post(&id).unwrap().unwrap();
-        assert_eq!(row.visibility, "private");
+        let (st, got) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        assert_eq!(got["summary"]["visibility"], "private");
 
         // Explicit Share pressed on the node DOES publish.
-        {
-            let l = s.library.lock().unwrap();
-            let mut r = l.get_music_post(&id).unwrap().unwrap();
-            r.visibility = "public".into();
-            r.updated_at = t3 + 5_000_000;
-            l.upsert_music_post(&r).unwrap();
-        }
-        assert!(super::push_single_playlist(io.as_ref(), &s.library, &id, true).await);
+        let (st, shared) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id}/visibility"),
+            Some(serde_json::json!({ "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        assert_eq!(shared["summary"]["visibility"], "public");
         assert!(
             io.pub_files
                 .lock()
@@ -5081,58 +5101,39 @@ mod tests {
         const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
         let dir = tempfile::tempdir().unwrap();
         let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
         {
             let l = s.library.lock().unwrap();
             l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
             l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
         }
-        let song_a = pm_model::MusicUri::parse("https://tidal.com/track/3001").unwrap();
-        let t1 = 1_792_552_000_000_000i64;
-        let t2 = 1_792_552_005_000_000i64;
-        let id = pm_pubky::ids::timestamp_id(t1);
-        let e1 = pm_pubky::ids::timestamp_id(t1);
+        let song_a = "https://tidal.com/track/3001";
+        let app = crate::router(s.clone());
+        let (st, created) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Solo Node", "uris": [song_a], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id = created["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
 
-        let mut pl = pm_pubky::schemas::Playlist::new(
-            "Solo Node",
-            None,
-            None,
-            vec![pm_pubky::schemas::PlaylistItem::new(&song_a)],
-        );
-        pl.created_at = t1;
-        pl.updated_at = t1;
-        let v1_obj = v1::to_v1(&MusicContent::Playlist(pl.clone())).unwrap();
-        let io = FakeOwnerHs::new(ME);
-        io.write_priv(
-            &format!("/priv/social/v1/posts/{id}/{e1}.json"),
-            &serde_json::to_vec(&v1_obj.to_json()).unwrap(),
-        );
-        io.write_pub(
-            &format!("/pub/social/v1/posts/{id}/{e1}.json"),
-            &serde_json::to_vec(&v1_obj.to_json()).unwrap(),
-        );
+        let (st, _) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id}"),
+            Some(serde_json::json!({ "name": "Solo Node Edit" })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
 
-        pl.name = "Solo Node Edit".into();
-        pl.updated_at = t2;
-        {
-            let l = s.library.lock().unwrap();
-            let mp = MusicPost::new(MusicContent::Playlist(pl));
-            l.upsert_music_post(&pm_library::posts::MusicPostRow {
-                id: id.clone(),
-                kind: TYPE_PLAYLIST.into(),
-                visibility: "public".into(),
-                json: serde_json::to_string(&mp.post).unwrap(),
-                created_at: t1,
-                updated_at: t2,
-                synced_at: Some(t1),
-                deleted: false,
-            })
-            .unwrap();
-        }
         io.get_hits.store(0, std::sync::atomic::Ordering::SeqCst);
-        let mut rep = SyncReport::default();
-        super::sync_posts_and_tags(&io, &s.library, true, false, false, None, None, &mut rep)
-            .await
-            .unwrap();
+        io.get_paths.lock().unwrap().clear();
+        let rep = sync_pass(&io, &s).await;
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
         assert_eq!(
             io.get_hits.load(std::sync::atomic::Ordering::SeqCst),
             0,
@@ -5148,52 +5149,26 @@ mod tests {
         let s = crate::tests::state(dir.path(), None).await;
         let io = Arc::new(FakeOwnerHs::new(ME));
         s.set_owner_hs(io.clone());
-        s.library
-            .lock()
-            .unwrap()
-            .set_setting(super::OWNER_Z32_KEY, ME)
-            .unwrap();
-
-        let song_a = pm_model::MusicUri::parse("https://tidal.com/track/4001").unwrap();
-        let t1 = 1_792_553_000_000_000i64;
-        let id = pm_pubky::ids::timestamp_id(t1);
-        let e1 = pm_pubky::ids::timestamp_id(t1);
-        let mut pl = pm_pubky::schemas::Playlist::new(
-            "Node Deleted",
-            None,
-            None,
-            vec![pm_pubky::schemas::PlaylistItem::new(&song_a)],
-        );
-        pl.created_at = t1;
-        pl.updated_at = t1;
-        let v1_obj = v1::to_v1(&MusicContent::Playlist(pl.clone())).unwrap();
-        io.write_priv(
-            &format!("/priv/social/v1/posts/{id}/{e1}.json"),
-            &serde_json::to_vec(&v1_obj.to_json()).unwrap(),
-        );
-        io.write_pub(
-            &format!("/pub/social/v1/posts/{id}/{e1}.json"),
-            &serde_json::to_vec(&v1_obj.to_json()).unwrap(),
-        );
         {
             let l = s.library.lock().unwrap();
-            let mp = MusicPost::new(MusicContent::Playlist(pl));
-            l.upsert_music_post(&pm_library::posts::MusicPostRow {
-                id: id.clone(),
-                kind: TYPE_PLAYLIST.into(),
-                visibility: "public".into(),
-                json: serde_json::to_string(&mp.post).unwrap(),
-                created_at: t1,
-                updated_at: t1 + 5_000_000,
-                synced_at: Some(t1),
-                deleted: true,
-            })
-            .unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
         }
-        let mut rep = SyncReport::default();
-        super::sync_posts_and_tags(io.as_ref(), &s.library, true, false, false, None, None, &mut rep)
-            .await
-            .unwrap();
+        let song_a = "https://tidal.com/track/4001";
+        let app = crate::router(s.clone());
+        let (st, created) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Node Deleted", "uris": [song_a], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id = created["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        let (st, _) = call_app(&app, "DELETE", &format!("/v1/playlists/{id}"), None).await;
+        assert_eq!(st, axum::http::StatusCode::NO_CONTENT);
         assert!(
             io.priv_files
                 .lock()
@@ -5209,6 +5184,565 @@ mod tests {
                 .all(|k| !k.starts_with(&format!("/pub/social/v1/posts/{id}/"))),
             "public files removed on delete"
         );
+        assert!(
+            crate::playlists::base_id(&s.library.lock().unwrap(), &id).is_none(),
+            "base setting removed with the collection"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_song_removed_on_the_node_stays_removed() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let s1 = "https://tidal.com/track/5001";
+        let s2 = "https://tidal.com/track/5002";
+        let s3 = "https://tidal.com/track/5003";
+        let app = crate::router(s.clone());
+
+        // 1. Removed; 2. Replaced by another version; 3. One of two copies; 4. Pin set back to Auto.
+        let (st, created) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({
+                "name": "Edits Stay",
+                "uris": [s1, s2, s1],
+                "sources": [
+                    { "service": "tidal", "uri": "https://tidal.com/track/5001" },
+                    null,
+                    null
+                ],
+                "public": true
+            })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id = created["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        // Remove s2 (index 1)
+        let (st, _) = call_app(&app, "DELETE", &format!("/v1/playlists/{id}/items/1"), None).await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+        let (_, got) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        let uris: Vec<&str> = got["playlist"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["uri"].as_str().unwrap())
+            .collect();
+        assert_eq!(uris, vec![s1, s1], "removed song must stay removed");
+
+        // Remove one of two copies (index 1)
+        let (st, _) = call_app(&app, "DELETE", &format!("/v1/playlists/{id}/items/1"), None).await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+        let (_, got) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        let uris: Vec<&str> = got["playlist"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["uri"].as_str().unwrap())
+            .collect();
+        assert_eq!(uris, vec![s1], "removed duplicate copy must stay removed");
+
+        // Set pin back to Auto
+        let (st, _) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id}/items/0/source"),
+            Some(serde_json::json!({ "service": "auto" })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+        let (_, got) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        assert!(
+            got["playlist"]["items"][0]["source"].is_null(),
+            "pin set back to Auto must stay cleared: {}",
+            got["playlist"]["items"][0]
+        );
+
+        // Replaced by another version via PUT /v1/playlists/{id}
+        let (st, _) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id}"),
+            Some(serde_json::json!({ "uris": [s3] })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+        let (_, got) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        let uris: Vec<&str> = got["playlist"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["uri"].as_str().unwrap())
+            .collect();
+        assert_eq!(uris, vec![s3], "replaced song must not return");
+
+        // 5. Removed from a private collection, then shared: not in the public copy.
+        let (st, priv_col) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Priv Then Share", "uris": [s1, s2], "public": false })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let pid = priv_col["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        let (st, _) = call_app(&app, "DELETE", &format!("/v1/playlists/{pid}/items/1"), None).await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let (st, _) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{pid}/visibility"),
+            Some(serde_json::json!({ "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let pub_bytes = io
+            .pub_files
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(k, _)| k.starts_with(&format!("/pub/social/v1/posts/{pid}/")))
+            .map(|(_, v)| v.clone())
+            .expect("public copy published");
+        let pub_post: pubky_social_specs::PubkySocialPost = serde_json::from_slice(&pub_bytes).unwrap();
+        assert!(
+            !pub_post.content.contains(s2) && pub_post.content.contains(s1),
+            "removed song must not be in public copy: {}",
+            pub_post.content
+        );
+    }
+
+    #[tokio::test]
+    async fn a_share_that_did_not_get_through_goes_out_with_the_next_pass() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let app = crate::router(s.clone());
+        let song = "https://tidal.com/track/6001";
+
+        // 1. Homeserver away on Share.
+        let (st, c1) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Away Share", "uris": [song] })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id1 = c1["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        *io.fail_list_sub.lock().unwrap() = Some(format!("/{id1}/"));
+        let (st, _) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id1}/visibility"),
+            Some(serde_json::json!({ "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        *io.fail_list_sub.lock().unwrap() = None;
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|k| k.starts_with(&format!("/pub/social/v1/posts/{id1}/"))),
+            "Share pressed while homeserver was away goes out on next pass"
+        );
+
+        // 2. Private written and public refused with 507 (also when remote writes a newer private version before retry).
+        let (st, c2) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Pub507 Share", "uris": [song] })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id2 = c2["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        *io.fail_write_507_sub.lock().unwrap() = Some(format!("/pub/social/v1/posts/{id2}/"));
+        let (st, _) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id2}/visibility"),
+            Some(serde_json::json!({ "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .all(|k| !k.starts_with(&format!("/pub/social/v1/posts/{id2}/"))),
+            "public refused with 507"
+        );
+        // Phone edits the private draft while public Share is still pending.
+        let e2_base = crate::playlists::base_id(&s.library.lock().unwrap(), &id2).unwrap();
+        let mut pl2_phone = read_latest_priv_playlist(&io, &id2).await;
+        pl2_phone.name = "Phone Edited While Share Pending".into();
+        pl2_phone.updated_at = pm_pubky::ids::now_micros();
+        write_remote_playlist_version(&io, ME, &id2, &e2_base, &pl2_phone, false);
+
+        *io.fail_write_507_sub.lock().unwrap() = None;
+        let rep = sync_pass(&io, &s).await;
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|k| k.starts_with(&format!("/pub/social/v1/posts/{id2}/"))),
+            "failed public write goes out on next pass"
+        );
+
+        // 3. Created as public while homeserver refuses /pub/ with 507.
+        let (st, c3) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Created Public", "uris": [song], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id3 = c3["summary"]["id"].as_str().unwrap().to_string();
+        *io.fail_write_507_sub.lock().unwrap() = Some(format!("/pub/social/v1/posts/{id3}/"));
+        let rep = sync_pass(&io, &s).await;
+        assert!(!rep.errors.is_empty());
+        assert!(io
+            .pub_files
+            .lock()
+            .unwrap()
+            .keys()
+            .all(|k| !k.starts_with(&format!("/pub/social/v1/posts/{id3}/"))));
+        *io.fail_write_507_sub.lock().unwrap() = None;
+        let rep = sync_pass(&io, &s).await;
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|k| k.starts_with(&format!("/pub/social/v1/posts/{id3}/"))),
+            "created-as-public collection goes public on next pass"
+        );
+    }
+
+    #[tokio::test]
+    async fn make_private_after_a_failed_share_stays_private() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let app = crate::router(s.clone());
+        let (st, created) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Cancel Share", "uris": ["https://tidal.com/track/6002"] })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id = created["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        *io.fail_write_507_sub.lock().unwrap() = Some(format!("/pub/social/v1/posts/{id}/"));
+        let (st, _) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id}/visibility"),
+            Some(serde_json::json!({ "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        *io.fail_write_507_sub.lock().unwrap() = None;
+
+        let (st, priv_res) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id}/visibility"),
+            Some(serde_json::json!({ "public": false })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        assert_eq!(priv_res["summary"]["visibility"], "private");
+
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+        let (st, got) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        assert_eq!(got["summary"]["visibility"], "private");
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .all(|k| !k.starts_with(&format!("/pub/social/v1/posts/{id}/"))),
+            "Make private after failed Share must stay private"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_edit_during_the_public_write_stays_waiting() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let s1 = "https://tidal.com/track/7001";
+        let s2 = "https://tidal.com/track/7002";
+        let s3 = "https://tidal.com/track/7003";
+        let app = crate::router(s.clone());
+        let (st, created) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Race", "uris": [s1], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id = created["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        // Another device writes s2.
+        let e1 = crate::playlists::base_id(&s.library.lock().unwrap(), &id).unwrap();
+        let mut pl_phone = read_latest_priv_playlist(&io, &id).await;
+        pl_phone.items.push(pm_pubky::schemas::PlaylistItem::new(
+            &pm_model::MusicUri::parse(s2).unwrap(),
+        ));
+        pl_phone.updated_at = pm_pubky::ids::now_micros();
+        write_remote_playlist_version(&io, ME, &id, &e1, &pl_phone, true);
+
+        // Node renames via HTTP, then starts sync; hold the public write.
+        let (st, _) = call_app(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id}"),
+            Some(serde_json::json!({ "name": "Renamed Before Hold" })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *io.hold_write.lock().unwrap() = Some((
+            format!("/pub/social/v1/posts/{id}/"),
+            entered.clone(),
+            release.clone(),
+        ));
+        let task = tokio::spawn({
+            let io = io.clone();
+            let s = s.clone();
+            async move { sync_pass(&io, &s).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(20), entered.notified())
+            .await
+            .expect("public write entered");
+
+        // Concurrent edit while public write is in flight.
+        let (st, _) = call_app(
+            &app,
+            "POST",
+            &format!("/v1/playlists/{id}/items"),
+            Some(serde_json::json!({ "uris": [s3] })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        release.notify_one();
+        let rep = task.await.unwrap();
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+
+        let (_, during) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        assert_eq!(
+            during["summary"]["synced"], false,
+            "edit during public write must stay waiting"
+        );
+
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+        let (_, final_got) = call_app(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+        assert_eq!(final_got["summary"]["synced"], true);
+        let pub_bytes = io
+            .pub_files
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| k.starts_with(&format!("/pub/social/v1/posts/{id}/")))
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(_, v)| v.clone())
+            .unwrap();
+        let pub_post: pubky_social_specs::PubkySocialPost = serde_json::from_slice(&pub_bytes).unwrap();
+        assert!(pub_post.content.contains(s2) && pub_post.content.contains(s3));
+    }
+
+    #[tokio::test]
+    async fn a_base_that_cannot_be_read_writes_nothing() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let s1 = "https://tidal.com/track/8001";
+        let s2 = "https://tidal.com/track/8002";
+        let app = crate::router(s.clone());
+        let (st, created) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Base Err", "uris": [s1, s2], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id = created["summary"]["id"].as_str().unwrap().to_string();
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        let e1 = crate::playlists::base_id(&s.library.lock().unwrap(), &id).unwrap();
+        let mut pl_phone = read_latest_priv_playlist(&io, &id).await;
+        pl_phone.name = "Phone Name".into();
+        pl_phone.updated_at = pm_pubky::ids::now_micros();
+        let e2 = write_remote_playlist_version(&io, ME, &id, &e1, &pl_phone, true);
+
+        // Remove s2 on the node, while base e1 fails to read.
+        let (st, _) = call_app(&app, "DELETE", &format!("/v1/playlists/{id}/items/1"), None).await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        *io.fail_get_sub.lock().unwrap() = Some(format!("{e1}.json"));
+        let before_priv_keys: Vec<String> = io.priv_files.lock().unwrap().keys().cloned().collect();
+
+        let rep = sync_pass(&io, &s).await;
+        assert!(!rep.errors.is_empty(), "unreadable base must report error");
+        let after_priv_keys: Vec<String> = io.priv_files.lock().unwrap().keys().cloned().collect();
+        assert_eq!(
+            before_priv_keys, after_priv_keys,
+            "unreadable base must write nothing"
+        );
+
+        // Recover base: merge runs cleanly and s2 stays removed!
+        *io.fail_get_sub.lock().unwrap() = None;
+        let rep = sync_pass(&io, &s).await;
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        let remote = read_latest_priv_playlist(&io, &id).await;
+        assert_ne!(
+            e2,
+            crate::playlists::base_id(&s.library.lock().unwrap(), &id).unwrap()
+        );
+        assert_eq!(remote.items.len(), 1);
+        assert_eq!(remote.items[0].uri, s1);
+    }
+
+    #[tokio::test]
+    async fn the_first_pass_after_the_update_writes_as_before() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let song_a = "https://tidal.com/track/9001";
+        let song_b = "https://tidal.com/track/9002";
+        let app = crate::router(s.clone());
+        let (st, c_sync) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Legacy Synced", "uris": [song_a], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id_sync = c_sync["summary"]["id"].as_str().unwrap().to_string();
+
+        let (st, c_wait) = call_app(
+            &app,
+            "POST",
+            "/v1/playlists",
+            Some(serde_json::json!({ "name": "Legacy Waiting", "uris": [song_a], "public": true })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        let id_wait = c_wait["summary"]["id"].as_str().unwrap().to_string();
+
+        assert!(sync_pass(&io, &s).await.errors.is_empty());
+
+        // Edit id_wait locally, then simulate released node upgrade (no playlist.base.* settings yet).
+        let (st, _) = call_app(
+            &app,
+            "POST",
+            &format!("/v1/playlists/{id_wait}/items"),
+            Some(serde_json::json!({ "uris": [song_b] })),
+        )
+        .await;
+        assert_eq!(st, axum::http::StatusCode::OK);
+        {
+            let l = s.library.lock().unwrap();
+            crate::playlists::set_base_id(&l, &id_sync, None).unwrap();
+            crate::playlists::set_base_id(&l, &id_wait, None).unwrap();
+        }
+
+        io.get_hits.store(0, std::sync::atomic::Ordering::SeqCst);
+        io.get_paths.lock().unwrap().clear();
+        let rep = sync_pass(&io, &s).await;
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert_eq!(
+            io.get_hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "first pass after update writes waiting edit without a read: {:?}",
+            io.get_paths.lock().unwrap()
+        );
+        {
+            let l = s.library.lock().unwrap();
+            assert!(
+                crate::playlists::base_id(&l, &id_sync).is_some(),
+                "synced legacy collection gets its base without a request"
+            );
+            assert!(
+                crate::playlists::base_id(&l, &id_wait).is_some(),
+                "pushed legacy waiting edit gets its base"
+            );
+        }
     }
 }
 
@@ -5233,9 +5767,12 @@ mod fake_hs {
         pub(crate) get_hits: std::sync::atomic::AtomicUsize,
         pub(crate) get_paths: Mutex<Vec<String>>,
         pub(crate) fail_write_sub: Mutex<Option<String>>,
+        pub(crate) fail_write_507_sub: Mutex<Option<String>>,
         pub(crate) fail_write_hits: std::sync::atomic::AtomicUsize,
         pub(crate) fail_delete_sub: Mutex<Option<String>>,
         pub(crate) fail_write_count: Mutex<Option<usize>>,
+        #[allow(clippy::type_complexity)]
+        pub(crate) hold_write: Mutex<Option<(String, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
         #[allow(clippy::type_complexity)]
         pub(crate) on_list: Mutex<Option<Box<dyn FnMut(&str, &FakeOwnerHs) + Send>>>,
     }
@@ -5254,9 +5791,11 @@ mod fake_hs {
                 get_hits: Default::default(),
                 get_paths: Default::default(),
                 fail_write_sub: Default::default(),
+                fail_write_507_sub: Default::default(),
                 fail_write_hits: Default::default(),
                 fail_delete_sub: Default::default(),
                 fail_write_count: Default::default(),
+                hold_write: Default::default(),
                 on_list: Default::default(),
             }
         }
@@ -5408,6 +5947,34 @@ mod fake_hs {
                 })
         }
         async fn write_json(&self, path: &str, value: &serde_json::Value) -> Result<(), HomeserverError> {
+            let hold = {
+                let mut g = self.hold_write.lock().unwrap();
+                if g.as_ref().is_some_and(|(sub, _, _)| path.contains(sub)) {
+                    g.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((_, entered, release)) = hold {
+                entered.notify_one();
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(20), release.notified()).await;
+            }
+            if self
+                .fail_write_507_sub
+                .lock()
+                .unwrap()
+                .as_deref()
+                .is_some_and(|s| path.contains(s))
+            {
+                self.fail_write_hits
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return Err(HomeserverError::Pubky(pubky::Error::Request(
+                    pubky::errors::RequestError::Server {
+                        status: reqwest::StatusCode::INSUFFICIENT_STORAGE,
+                        message: "507 full".into(),
+                    },
+                )));
+            }
             if self
                 .fail_write_sub
                 .lock()

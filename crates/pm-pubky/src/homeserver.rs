@@ -110,6 +110,16 @@ impl HomeserverError {
     pub fn is_not_found(&self) -> bool {
         matches!(self, HomeserverError::Pubky(e) if is_not_found(e))
     }
+
+    /// The homeserver refused access (401 or 403): an older session lacks permission for this path.
+    pub fn is_auth_denied(&self) -> bool {
+        matches!(
+            self,
+            HomeserverError::Pubky(pubky::Error::Request(pubky::errors::RequestError::Server { status, .. }))
+                if *status == reqwest::StatusCode::UNAUTHORIZED
+                    || *status == reqwest::StatusCode::FORBIDDEN
+        )
+    }
 }
 
 /// Reads in flight at once during a sync.
@@ -1778,7 +1788,7 @@ pub const LOGIN_CAPABILITIES: &str = "/priv/pubky.music/vault/:rw,/priv/pubky.mu
 /// (Collections, Bookmarks, listens, reviews, tags, v1 follows), and ONLY `/pub/pubky.app/follows/`
 /// so follows made on a phone are indexed by today's Nexus without opening `/pub/pubky.app/`.
 /// Never `/priv/pubky.music/` as a whole.
-pub const PHONE_CAPABILITIES: &str = "/priv/pubky.music/vault/:rw,/priv/pubky.music/prefs.json:rw,/priv/pubky.music/files/:rw,/priv/pubky.music/node.json:r,/priv/pubky.music/settings.json:r,/pub/social/v1/:rw,/priv/social/v1/:rw,/pub/music/v1/:rw,/priv/music/v1/:rw,/pub/pubky.app/follows/:rw";
+pub const PHONE_CAPABILITIES: &str = "/priv/pubky.music/vault/:rw,/priv/pubky.music/prefs.json:rw,/priv/pubky.music/home.json:rw,/priv/pubky.music/files/:rw,/priv/pubky.music/node.json:r,/priv/pubky.music/settings.json:r,/pub/social/v1/:rw,/priv/social/v1/:rw,/pub/music/v1/:rw,/priv/music/v1/:rw,/pub/pubky.app/follows/:rw";
 
 /// The capabilities in `wanted` (a list like [`LOGIN_CAPABILITIES`]) that `granted` does not
 /// cover. A granted `scope:actions` covers a wanted one when its scope is the same folder or a

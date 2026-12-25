@@ -221,6 +221,26 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
         synced = true;
         return r.fulfill({ status: 204, body: '' });
       });
+      const makeBig = (id, name, prefix) => {
+        const items = Array.from({ length: BIG_COUNT }, (_, i) => ({ uri: `https://tidal.com/track/${1000 + i}` }));
+        const col = { id, name, items: BIG_COUNT, covers: [], visibility: 'private', synced: true, layout: 'list', tracks_only: true };
+        return {
+          col,
+          detail: { summary: col, playlist: { ...col, items }, tracks: Array(BIG_COUNT).fill(null), entries: items.map((it, index) => ({ index, uri: it.uri, kind: 'track' })), local_tracks: [] },
+          pf: { order: { order: ['tidal'], services: [{ id: 'tidal', name: 'TIDAL', connected: true }] }, own_order: false, items: items.map((it, index) => ({ index, uri: it.uri, title: `${prefix} ${index}`, artist: 'Artist', duration_ms: 180000, stream_uri: `tidal:track:${1000 + index}`, plays_from: { service: 'tidal', label: 'TIDAL' }, sources: [] })) },
+        };
+      };
+      const BIG2 = makeBig('0035WKVKQD202', 'Leave After Play', 'AfterLeave Title');
+      const BIG3 = makeBig('0035WKVKQD203', 'Newer Wins Play', 'NewerWins Title');
+      let relBig2 = null;
+      let relBig3 = null;
+      for (const [bObj, setRel] of [[BIG2, (fn) => { relBig2 = fn; }], [BIG3, (fn) => { relBig3 = fn; }]]) {
+        await context.route(`**/v1/playlists/${bObj.col.id}`, (r) => r.fulfill({ json: bObj.detail }));
+        await context.route(`**/v1/playlists/${bObj.col.id}/play-from`, async (r) => {
+          await new Promise((res) => setRel(res));
+          return r.fulfill({ json: bObj.pf });
+        });
+      }
       await context.route(`**/v1/playlists/${BIG_COL_ID}`, (r) => r.fulfill({ json: BIG_DETAIL }));
       await context.route(`**/v1/playlists/${BIG_COL_ID}/play-from`, async (r) => {
         await new Promise((res) => { releaseBigPf = res; });
@@ -524,6 +544,60 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
           `${at}: Play waits for the names`,
         );
         pubKeptOnDel = false;
+
+        // 8g. With a node a library song plays at once while names are on their way
+        {
+          let relNodePf = null;
+          const nodeCtx = await fx.create(b, width, {
+            mobile,
+            collections: [fx.summary],
+            tracks: [fx.track],
+          });
+          try {
+            await nodeCtx.context.route(`**/v1/playlists/${fx.summary.id}/play-from`, async (r) => {
+              await new Promise((res) => { relNodePf = res; });
+              return r.fulfill({ json: { order: { order: ['library'], services: [] }, own_order: false, items: [{ index: 0, uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', track_id: 1, plays_from: { service: 'library', label: 'Your library' }, sources: [] }, { index: 1, uri: fx.LINK, plays_from: null, sources: [] }] } });
+            });
+            await fx.go(nodeCtx.page, `/playlist/${fx.summary.id}`);
+            await nodeCtx.page.waitForFunction(() => document.querySelectorAll('#plsongs [data-srow]').length === 2);
+            await nodeCtx.page.locator('#plsongs [data-srow="0"] .name').click();
+            await nodeCtx.page.waitForFunction(() => /Journey Through Time/.test(document.querySelector('#np')?.textContent || ''));
+            const busyWhileHeld = await nodeCtx.page.locator('#plplay.is-busy').count();
+            check(
+              busyWhileHeld === 0 && /Journey Through Time/.test(await nodeCtx.page.locator('#np').innerText()),
+              `${at}: with a node a library song plays at once while names are on their way`,
+            );
+            if (relNodePf) relNodePf();
+          } finally { await nodeCtx.context.close(); }
+        }
+
+        // 8h. A Play that waited plays after leaving the page, and gives way to a newer press
+        relBig2 = null;
+        await fx.go(page, `/playlist/${BIG2.col.id}`);
+        await page.waitForFunction(() => document.querySelectorAll('#plsongs [data-srow]').length === 200);
+        await page.locator('#plplay').click();
+        await page.locator('[data-back]').click();
+        await page.locator('#pllist').waitFor();
+        if (relBig2) relBig2();
+        await page.waitForFunction(() => /AfterLeave Title 0/.test(document.querySelector('#np')?.textContent || ''));
+        const playedAfterLeave = /AfterLeave Title 0/.test(await page.locator('#np').innerText());
+
+        relBig3 = null;
+        await fx.go(page, `/playlist/${BIG3.col.id}`);
+        await page.waitForFunction(() => document.querySelectorAll('#plsongs [data-srow]').length === 200);
+        await page.locator('#plplay').click();
+        await page.locator('[data-back]').click();
+        await page.locator(`.tile[data-pl="${COL.id}"]`).click();
+        await page.locator('#plplay').waitFor();
+        await page.locator('#plplay').click();
+        await page.waitForFunction(() => /Journey Through Time/.test(document.querySelector('#np')?.textContent || ''));
+        if (relBig3) relBig3();
+        await page.waitForTimeout(150);
+        const newerWon = /Journey Through Time/.test(await page.locator('#np').innerText());
+        check(
+          playedAfterLeave && newerWon,
+          `${at}: a Play that waited plays after leaving the page, and gives way to a newer press`,
+        );
 
         const nodeOnlyHits = observedApiHits.filter((h) => !isPhoneRoute(h.v)).map((h) => `${h.m} ${h.v}${h.q || ''}`);
         check(nodeOnlyHits.length === 0, `${at}: zero node-only route calls across all observed requests (${nodeOnlyHits.join('; ')})`);

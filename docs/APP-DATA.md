@@ -18,6 +18,7 @@ Two layers, two namespaces (STEWARD-SPEC-SPLIT.md):
 | `/priv/pubky.music/node.json` | the node | the node record (ADR 0008): `{name, api_url, version, updated_at, iroh?, bundled_homeserver?}`, so the person's own devices find their node. `bundled_homeserver` is the public key of the homeserver installed with the node, when it has one: phone mode keeps added songs on the homeserver by default only when it is the person's own; never a token (each device signs in to the node itself) | unversioned; readers ignore unknown members |
 | `/priv/pubky.music/settings.json` | the node, after every sync and change | the settings backup: `{version, saved_at, node, contact, folders, settings: {key: value}}`, restored after one Ring sign-in on a new or reinstalled node. Never a sign-in or a token: it is plain JSON, and sign-ins travel in the vault or the encrypted backup file | `version: 1` |
 | `/priv/pubky.music/prefs.json` | every node the person uses (`PUT /v1/me/prefs`) | "You" in Settings: `{version, updated_at, home_layout?, quality?, appearance?}`; the newer copy (`updated_at`) wins between nodes | `version: 1` |
+| `/priv/pubky.music/home.json` | phone mode | `{version, id}` (a timestamp id chosen on the first pass): lets phone mode tell an emptied or new homeserver apart from the same one; the node does not use it | `version: 1` |
 | `/priv/pubky.music/files/` | the node (uploads, copies, imports), phone mode (songs added on the phone and songs downloaded there from TIDAL and Qobuz, with Keep added songs on my homeserver on) and the person | the person's own music files, any audio format; the node names them `<16 hex digits of the BLAKE3 hash>-<name>` | — |
 | `/priv/pubky.music/files/.pubky-music-layout-check` | the node, once | an empty probe that shows how the homeserver lays out its files | — |
 | `/priv/pubky.music/vault/` | every Odeion client the person authorised | the sources vault: streaming sign-ins encrypted to each device (`crates/pm-appdata/VAULT.md`). Phone mode is one of those devices ("Odeion on this phone", device `android`, ADR 0018) and writes sign-ins in the node's form | the index and the sign-ins carry `version: 1` |
@@ -59,7 +60,8 @@ social and music folders (`/pub|priv/social/v1/:rw`, `/pub|priv/music/v1/:rw`), 
 and `/pub/pubky.app/:rw` for the move from older objects (`pm_pubky::homeserver::LOGIN_CAPABILITIES`). The
 desktop app asks Ring only for `/priv/pubky.music/:r`, to read the node record and find the person's node.
 Phone mode (the Android app without a node, ADR 0018) asks for `/priv/pubky.music/vault/:rw`,
-`/priv/pubky.music/prefs.json:rw` (which also carries `smart_collections`), `/priv/pubky.music/files/:rw`, `/priv/pubky.music/node.json:r`,
+`/priv/pubky.music/prefs.json:rw` (which also carries `smart_collections`), `/priv/pubky.music/home.json:rw`,
+`/priv/pubky.music/files/:rw`, `/priv/pubky.music/node.json:r`,
 `/priv/pubky.music/settings.json:r` (for the listen history setting), the social
 and music folders (`/pub|priv/social/v1/:rw`, `/pub|priv/music/v1/:rw`), and ONLY `/pub/pubky.app/follows/:rw`
 so follows made on a phone are indexed by today's Nexus without asking for all of `/pub/pubky.app/` (`pm_pubky::homeserver::PHONE_CAPABILITIES`).

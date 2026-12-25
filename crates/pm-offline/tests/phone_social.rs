@@ -200,7 +200,11 @@ impl MockHomeserver {
                                 };
                                 if let Some((_, entered, release)) = held {
                                     entered.notify_one();
-                                    release.notified().await;
+                                    let _ = tokio::time::timeout(
+                                        std::time::Duration::from_secs(20),
+                                        release.notified(),
+                                    )
+                                    .await;
                                 }
                                 if let Some((sub, code)) = st.fail_get_err_sub.lock().unwrap().clone() {
                                     if path.contains(&sub) {
@@ -238,7 +242,11 @@ impl MockHomeserver {
                                 };
                                 if let Some((_, entered, release)) = held {
                                     entered.notify_one();
-                                    release.notified().await;
+                                    let _ = tokio::time::timeout(
+                                        std::time::Duration::from_secs(20),
+                                        release.notified(),
+                                    )
+                                    .await;
                                 }
                                 let body: Bytes = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
                                     .await
@@ -351,46 +359,60 @@ impl MockHomeserver {
 async fn ensure_nexus_standin() {
     static INIT: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
     INIT.get_or_init(|| async {
-        let app = axum::Router::new()
-            .route(
-                "/v0/resource/by-uri",
-                axum::routing::get(
-                    |axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| async move {
-                        let uri = q.get("uri").cloned().unwrap_or_default();
-                        if uri.contains("999991") {
-                            return (StatusCode::NOT_FOUND, axum::Json(json!({ "error": "not found" })))
-                                .into_response();
-                        }
-                        if uri.contains("999992") {
-                            return (
-                                StatusCode::BAD_GATEWAY,
-                                axum::Json(json!({ "error": "upstream" })),
-                            )
-                                .into_response();
-                        }
-                        axum::Json(json!({
-                            "resource": {
-                                "id": "00112233445566778899aabbccddeeff",
-                                "uri": uri,
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let addr = std_listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let app = axum::Router::new()
+                    .route(
+                        "/v0/resource/by-uri",
+                        axum::routing::get(
+                            |axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| async move {
+                                let uri = q.get("uri").cloned().unwrap_or_default();
+                                if uri.contains("999991") {
+                                    return (
+                                        StatusCode::NOT_FOUND,
+                                        axum::Json(json!({ "error": "not found" })),
+                                    )
+                                        .into_response();
+                                }
+                                if uri.contains("999992") {
+                                    return (
+                                        StatusCode::BAD_GATEWAY,
+                                        axum::Json(json!({ "error": "upstream" })),
+                                    )
+                                        .into_response();
+                                }
+                                axum::Json(json!({
+                                    "resource": {
+                                        "id": "00112233445566778899aabbccddeeff",
+                                        "uri": uri,
+                                    },
+                                    "tags": [{
+                                        "label": "dub",
+                                        "taggers": ["pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy"],
+                                        "taggers_count": 1
+                                    }]
+                                }))
+                                .into_response()
                             },
-                            "tags": [{
-                                "label": "dub",
-                                "taggers": ["pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy"],
-                                "taggers_count": 1
-                            }]
-                        }))
-                        .into_response()
-                    },
-                ),
-            )
-            .route(
-                "/v0/stream/users/by_ids",
-                axum::routing::post(|| async { axum::Json(json!([])) }),
-            )
-            .fallback(|| async { StatusCode::NOT_FOUND });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                        ),
+                    )
+                    .route(
+                        "/v0/stream/users/by_ids",
+                        axum::routing::post(|| async { axum::Json(json!([])) }),
+                    )
+                    .fallback(|| async { StatusCode::NOT_FOUND });
+                let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+                axum::serve(listener, app).await.unwrap();
+            });
+        });
         pm_offline::phone::data::set_discovery_urls_for_test(&base, &base);
     })
     .await;
@@ -409,6 +431,7 @@ fn open_phone(dir: &std::path::Path, pubky: &str) -> Arc<Phone> {
 
 #[tokio::test]
 async fn phone_mode_supports_tags_collections_smart_and_follow() {
+    ensure_nexus_standin().await;
     let dir = tempfile::tempdir().unwrap();
     let phone = open_phone(dir.path(), "o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy");
     let key = phone.key().to_string();
@@ -1059,6 +1082,7 @@ async fn two_phones_sync_against_stand_in_homeserver_and_protect_data() {
 
 #[tokio::test]
 async fn review_fixes_cover_remote_delete_share_edit_smart_and_faces() {
+    ensure_nexus_standin().await;
     let dir = tempfile::tempdir().unwrap();
     let hs = MockHomeserver::start().await;
     let acct = hs.full_account().await;
@@ -1903,7 +1927,9 @@ async fn an_edit_during_a_write_keeps_the_songs_just_merged() {
         let sync_acct = hs.full_account().await;
         async move { data::write_pending(&p1, &sync_acct).await }
     });
-    entered.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(20), entered.notified())
+        .await
+        .unwrap();
 
     // Concurrent edit while PUT is held on the homeserver.
     call(
@@ -2216,12 +2242,26 @@ async fn a_tag_added_and_removed_while_the_homeserver_is_full_is_never_published
     let rep2 = data::sync(&p, &acct).await;
     assert_eq!(rep2.left, 0);
     assert!(
-        hs.store.put_paths.lock().unwrap().is_empty(),
+        hs.store
+            .put_paths
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|k| !k.contains("/social/v1/")),
         "neither tag nor bookmark written: {:?}",
         hs.store.put_paths.lock().unwrap()
     );
     // Rule 2: a delete may go out (404 counts as done), and nothing is there at the end.
-    assert!(hs.store.files.lock().unwrap().is_empty());
+    assert!(
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .keys()
+            .all(|k| k == pm_appdata::paths::HOME_PATH),
+        "no tag or bookmark files on homeserver: {:?}",
+        hs.store.files.lock().unwrap().keys().collect::<Vec<_>>()
+    );
     srv.abort();
 }
 
@@ -2673,7 +2713,9 @@ async fn a_first_tag_sync_cut_off_goes_on_where_it_stopped() {
         let first_acct = hs.full_account().await;
         async move { data::sync(&p, &first_acct).await }
     });
-    entered.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(20), entered.notified())
+        .await
+        .unwrap();
     // Cut off the first sync after Batch 1 (16 tags) was saved and Batch 2 started!
     first.abort();
     let _ = first.await;
@@ -2917,7 +2959,9 @@ async fn a_tag_taken_back_while_its_write_is_on_the_way_is_gone_at_the_end() {
             let a = hs.full_account().await;
             async move { data::sync(&p, &a).await }
         });
-        entered.notified().await;
+        tokio::time::timeout(std::time::Duration::from_secs(20), entered.notified())
+            .await
+            .unwrap();
         call(
             &http,
             &base,
@@ -2986,7 +3030,9 @@ async fn a_tag_taken_back_while_its_write_is_on_the_way_is_gone_at_the_end() {
             let a = hs.full_account().await;
             async move { data::sync(&p, &a).await }
         });
-        entered.notified().await;
+        tokio::time::timeout(std::time::Duration::from_secs(20), entered.notified())
+            .await
+            .unwrap();
         call(
             &http,
             &base,
@@ -3037,7 +3083,9 @@ async fn a_tag_taken_back_while_its_write_is_on_the_way_is_gone_at_the_end() {
             let a = hs.full_account().await;
             async move { data::sync(&p, &a).await }
         });
-        entered.notified().await;
+        tokio::time::timeout(std::time::Duration::from_secs(20), entered.notified())
+            .await
+            .unwrap();
         call(
             &http,
             &base,
@@ -3125,6 +3173,14 @@ async fn a_new_homeserver_gets_all_tags_again_after_one_new_tag() {
         .filter(|k| k.starts_with("/pub/social/v1/tags/"))
         .count();
     assert_eq!(tag_files, 3, "all 3 tags uploaded to new homeserver");
+    assert!(
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .contains_key(pm_appdata::paths::HOME_PATH),
+        "home.json marker written once emptied tags finish"
+    );
     srv.abort();
 }
 
@@ -3380,7 +3436,9 @@ async fn a_first_sync_of_collections_cut_off_goes_on_where_it_stopped() {
         let a = hs.full_account().await;
         async move { data::sync(&p, &a).await }
     });
-    entered.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(20), entered.notified())
+        .await
+        .unwrap();
     first.abort();
     let _ = first.await;
 
@@ -3491,4 +3549,437 @@ async fn a_shared_collection_gets_its_song_names() {
 
     srv.abort();
     tidal_handle.abort();
+}
+
+#[tokio::test]
+async fn an_edited_collection_on_an_emptied_homeserver_keeps_all_tags_and_bookmarks() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+    let s1 = "https://tidal.com/track/1701";
+    let s2 = "https://tidal.com/track/1702";
+    let bm = "https://tidal.com/track/1703";
+
+    let (_, made) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({ "name": "Existing Mix", "uris": [s1] })),
+    )
+    .await;
+    let cid = made["summary"]["id"].as_str().unwrap().to_string();
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": s1, "label": "dub" })),
+    )
+    .await;
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/favourites",
+        Some(json!({ "uri": bm })),
+    )
+    .await;
+    data::sync(&p, &acct).await;
+    assert!(
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .contains_key(pm_appdata::paths::HOME_PATH),
+        "first pass writes home.json"
+    );
+
+    // Homeserver is emptied, then existing collection is edited before the next sync.
+    hs.store.files.lock().unwrap().clear();
+    call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        &format!("/v1/playlists/{cid}/items"),
+        Some(json!({ "uris": [s2] })),
+    )
+    .await;
+
+    data::sync(&p, &acct).await;
+    data::sync(&p, &acct).await;
+
+    let (_, all_tags) = call(&http, &base, &key, Method::GET, "/v1/tags", None).await;
+    let labels: Vec<&str> = all_tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, vec!["dub"], "all tags kept on emptied homeserver");
+
+    let (_, favs) = call(&http, &base, &key, Method::GET, "/v1/favourites", None).await;
+    let uris: Vec<&str> = favs["uris"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u.as_str().unwrap())
+        .collect();
+    assert_eq!(uris, vec![bm], "all bookmarks kept on emptied homeserver");
+
+    let files = hs.store.files.lock().unwrap();
+    assert!(files.keys().any(|k| k.starts_with("/pub/social/v1/tags/")));
+    assert!(files.keys().any(|k| k.starts_with("/priv/social/v1/bookmarks/")));
+    assert!(files.contains_key(pm_appdata::paths::HOME_PATH));
+    srv.abort();
+}
+
+#[tokio::test]
+async fn deleting_the_only_old_thing_keeps_a_new_share_public() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+
+    let (_, old_col) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({ "name": "Test", "uris": ["https://tidal.com/track/1711"] })),
+    )
+    .await;
+    let old_id = old_col["summary"]["id"].as_str().unwrap().to_string();
+    data::sync(&p, &acct).await;
+
+    // Delete the only old thing, create Party and Share it.
+    let (st_d, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::DELETE,
+        &format!("/v1/playlists/{old_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st_d, 204);
+    let (_, party) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({ "name": "Party", "uris": ["https://tidal.com/track/1712"] })),
+    )
+    .await;
+    let party_id = party["summary"]["id"].as_str().unwrap().to_string();
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        &format!("/v1/playlists/{party_id}/visibility"),
+        Some(json!({ "public": true })),
+    )
+    .await;
+
+    data::sync(&p, &acct).await;
+    data::sync(&p, &acct).await;
+
+    let (_, got) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/playlists/{party_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(got["summary"]["visibility"], "public");
+    assert!(
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|k| k.starts_with(&format!("/pub/social/v1/posts/{party_id}/"))),
+        "new Share stays public after deleting the only old thing"
+    );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn the_last_tag_removed_elsewhere_stays_removed() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+    let s1 = "https://tidal.com/track/1721";
+    let bm = "https://tidal.com/track/1722";
+
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": s1, "label": "dub" })),
+    )
+    .await;
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/favourites",
+        Some(json!({ "uri": bm })),
+    )
+    .await;
+    data::sync(&p, &acct).await;
+
+    // Another device removes the last tag and the last bookmark on the same homeserver.
+    hs.store.files.lock().unwrap().retain(|k, _| {
+        !k.starts_with("/pub/social/v1/tags/") && !k.starts_with("/priv/social/v1/bookmarks/")
+    });
+
+    data::sync(&p, &acct).await;
+    data::sync(&p, &acct).await;
+
+    let (_, all_tags) = call(&http, &base, &key, Method::GET, "/v1/tags", None).await;
+    assert!(
+        all_tags["tags"].as_array().unwrap().is_empty(),
+        "last tag removed elsewhere must stay removed: {all_tags}"
+    );
+    let (_, favs) = call(&http, &base, &key, Method::GET, "/v1/favourites", None).await;
+    assert!(
+        favs["uris"].as_array().unwrap().is_empty(),
+        "last bookmark removed elsewhere must stay removed: {favs}"
+    );
+    let files = hs.store.files.lock().unwrap();
+    assert!(files.keys().all(|k| !k.starts_with("/pub/social/v1/tags/")));
+    assert!(files.keys().all(|k| !k.starts_with("/priv/social/v1/bookmarks/")));
+    srv.abort();
+}
+
+#[tokio::test]
+async fn a_second_phone_believes_the_homeserver_the_first_one_filled() {
+    let hs = MockHomeserver::start().await;
+    let acct1 = hs.full_account().await;
+    let dir1 = tempfile::tempdir().unwrap();
+    let p1 = open_phone(dir1.path(), &hs.owner_z32());
+    p1.set_homeserver_for_test(acct1.hs.clone());
+    let k1 = p1.key().to_string();
+    let (a1, s1_srv) = pm_offline::phone::serve(p1.clone()).await.unwrap();
+    let b1 = format!("http://{a1}");
+
+    let acct2a = hs.full_account().await;
+    let dir2a = tempfile::tempdir().unwrap();
+    let p2a = open_phone(dir2a.path(), &hs.owner_z32());
+    p2a.set_homeserver_for_test(acct2a.hs.clone());
+
+    let acct2b = hs.full_account().await;
+    let dir2b = tempfile::tempdir().unwrap();
+    let p2b = open_phone(dir2b.path(), &hs.owner_z32());
+    p2b.set_homeserver_for_test(acct2b.hs.clone());
+    let k2b = p2b.key().to_string();
+    let (a2b, s2b_srv) = pm_offline::phone::serve(p2b.clone()).await.unwrap();
+    let b2b = format!("http://{a2b}");
+
+    let http = reqwest::Client::new();
+    let t1_song = "https://tidal.com/track/1731";
+    let t2_song = "https://tidal.com/track/1732";
+    let bm = "https://tidal.com/track/1733";
+    let old_song = "https://tidal.com/track/1734";
+
+    call(
+        &http,
+        &b1,
+        &k1,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": t1_song, "label": "keep" })),
+    )
+    .await;
+    call(
+        &http,
+        &b1,
+        &k1,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": t2_song, "label": "wait" })),
+    )
+    .await;
+    call(
+        &http,
+        &b1,
+        &k1,
+        Method::PUT,
+        "/v1/favourites",
+        Some(json!({ "uri": bm })),
+    )
+    .await;
+    data::sync(&p1, &acct1).await;
+
+    // Phone 2a and Phone 2b synced to the first homeserver (2b also had `old` before reset).
+    data::sync(&p2a, &acct2a).await;
+    data::sync(&p2b, &acct2b).await;
+    call(
+        &http,
+        &b2b,
+        &k2b,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": old_song, "label": "old" })),
+    )
+    .await;
+    data::sync(&p2b, &acct2b).await;
+
+    // Homeserver emptied; block `wait` tag so Phone 1 only finishes part of its writes.
+    hs.store.files.lock().unwrap().clear();
+    let wait_id = pm_pubky::v1::music_tag(t2_song, "wait", 1).unwrap().1;
+    *hs.store.fail_put_err_sub.lock().unwrap() = Some((wait_id.clone(), StatusCode::INSUFFICIENT_STORAGE));
+
+    data::sync(&p1, &acct1).await;
+    data::sync(&p1, &acct1).await;
+    assert!(
+        !hs.store
+            .files
+            .lock()
+            .unwrap()
+            .contains_key(pm_appdata::paths::HOME_PATH),
+        "home.json must not be written while tag writes are still waiting"
+    );
+
+    // While Phone 1 is still writing, Phone 2a sees no home.json and does NOT drop `wait`.
+    data::sync(&p2a, &acct2a).await;
+    let p2a_local: data::Local =
+        serde_json::from_slice(&std::fs::read(dir2a.path().join("data.json")).unwrap()).unwrap();
+    assert!(
+        p2a_local.tags.values().any(|t| t.label == "wait"),
+        "second phone must not drop tags while first phone still writes"
+    );
+
+    // Phone 1 finishes writing; now home.json is written.
+    *hs.store.fail_put_err_sub.lock().unwrap() = None;
+    data::sync(&p1, &acct1).await;
+    assert!(
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .contains_key(pm_appdata::paths::HOME_PATH),
+        "home.json written once all tag/bookmark writes finish"
+    );
+
+    // Now Phone 2b syncs: sees another id in home.json, takes it, and believes the listings.
+    data::sync(&p2b, &acct2b).await;
+    let (_, p2b_tags) = call(&http, &b2b, &k2b, Method::GET, "/v1/tags", None).await;
+    let labels: Vec<&str> = p2b_tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert!(labels.contains(&"keep") && labels.contains(&"wait"), "{labels:?}");
+    assert!(
+        !labels.contains(&"old"),
+        "second phone believes filled homeserver and drops stale tag: {labels:?}"
+    );
+    s1_srv.abort();
+    s2b_srv.abort();
+}
+
+#[tokio::test]
+async fn a_tag_on_a_followed_collection_arrives_on_a_new_phone() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+
+    let author = Keypair::random().public_key().z32();
+    let followed_cid = pm_pubky::ids::timestamp_id(1_792_560_000_000_000);
+    let unknown_cid = pm_pubky::ids::timestamp_id(1_792_560_001_000_000);
+    let followed_uri = format!("pubky://{author}/pub/social/v1/posts/{followed_cid}");
+    let unknown_uri = format!("pubky://{author}/pub/social/v1/posts/{unknown_cid}");
+
+    let (bm_obj, bm_path) = pm_pubky::v1::bookmark_of(&followed_uri, 100).unwrap();
+    let (ftag, _, ftag_path) = pm_pubky::v1::music_tag(&followed_uri, "dub", 101).unwrap();
+    let (utag, _, utag_path) = pm_pubky::v1::music_tag(&unknown_uri, "mystery", 102).unwrap();
+    {
+        let mut files = hs.store.files.lock().unwrap();
+        files.insert(bm_path, serde_json::to_vec(&bm_obj).unwrap());
+        files.insert(ftag_path.clone(), serde_json::to_vec(&ftag).unwrap());
+        files.insert(utag_path.clone(), serde_json::to_vec(&utag).unwrap());
+    }
+
+    // Pass 1: bookmarks fail to list -> tag on followed collection is temporarily noted as skipped post.
+    *hs.store.fail_get_err_sub.lock().unwrap() = Some((
+        "/priv/social/v1/bookmarks/".into(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+    ));
+    data::sync(&p, &acct).await;
+    *hs.store.fail_get_err_sub.lock().unwrap() = None;
+
+    // Passes 2 and 3: bookmarks arrive -> tag on followed collection is read and arrives;
+    // tag on unknown post is read once across all three passes.
+    data::sync(&p, &acct).await;
+    data::sync(&p, &acct).await;
+
+    let (_, all_tags) = call(&http, &base, &key, Method::GET, "/v1/tags", None).await;
+    let labels: Vec<&str> = all_tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert!(
+        labels.contains(&"dub"),
+        "tag on followed collection must arrive on new phone: {labels:?}"
+    );
+    assert!(!labels.contains(&"mystery"), "unknown post tag stays skipped");
+
+    let unknown_gets = hs
+        .store
+        .get_paths
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|path| *path == &utag_path)
+        .count();
+    assert_eq!(
+        unknown_gets, 1,
+        "tag on unknown post must be read only once across three passes"
+    );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn bookmarks_arrive_while_a_tag_file_cannot_be_read() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+    let bm = "https://tidal.com/track/1741";
+    let tagged_song = "https://tidal.com/track/1742";
+
+    let (bm_obj, bm_path) = pm_pubky::v1::bookmark_of(bm, 200).unwrap();
+    let (tag_obj, _, tag_path) = pm_pubky::v1::music_tag(tagged_song, "dub", 201).unwrap();
+    {
+        let mut files = hs.store.files.lock().unwrap();
+        files.insert(bm_path, serde_json::to_vec(&bm_obj).unwrap());
+        files.insert(tag_path.clone(), serde_json::to_vec(&tag_obj).unwrap());
+    }
+    *hs.store.fail_get_err_sub.lock().unwrap() = Some((tag_path, StatusCode::INTERNAL_SERVER_ERROR));
+
+    data::sync(&p, &acct).await;
+
+    let (_, favs) = call(&http, &base, &key, Method::GET, "/v1/favourites", None).await;
+    let uris: Vec<&str> = favs["uris"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        uris,
+        vec![bm],
+        "bookmarks must arrive even while a tag file cannot be read"
+    );
+    srv.abort();
 }

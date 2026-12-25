@@ -6,7 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-25
 
-- **Update the node together with the app:** a collection deleted on the phone leaves a mark so an updated node drops its copy; an older node uploads that collection again until updated.
+- **Update the node together with the app:** a collection deleted on one leaves a mark so the other drops its copy; an older node uploads a phone deletion again, and the phone uploads a deletion on an older node again, until the node is updated.
 
 ### 2026-12-24
 
