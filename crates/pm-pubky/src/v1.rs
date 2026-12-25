@@ -66,6 +66,28 @@ pub fn parse_version(path: &str) -> Option<(String, String)> {
     Some((id.to_string(), edit_id.to_string()))
 }
 
+/// Filename of the private deletion mark inside a deleted collection's folder.
+pub const DELETED_FILE: &str = "deleted.json";
+
+/// Private deletion mark path (`/priv/social/v1/posts/{id}/deleted.json`) written when a collection
+/// is deleted so other devices drop it rather than re-uploading it.
+pub fn deleted_mark_path(id: &str) -> String {
+    format!("{}{id}/{DELETED_FILE}", posts_dir(Root::Priv, SOCIAL_NAMESPACE))
+}
+
+/// Post id if `path` is a private collection deletion mark (`/priv/social/v1/posts/{id}/deleted.json`).
+pub fn deleted_mark_id(path: &str) -> Option<String> {
+    let prefix = posts_dir(Root::Priv, SOCIAL_NAMESPACE);
+    let rest = path.strip_prefix(&prefix)?;
+    let id = rest.strip_suffix(&format!("/{DELETED_FILE}"))?;
+    (!id.contains('/') && micros_of(id).is_some()).then(|| id.to_string())
+}
+
+/// Collect every collection id that has a private deletion mark in `paths`.
+pub fn deleted_marks(paths: impl IntoIterator<Item = String>) -> std::collections::HashSet<String> {
+    paths.into_iter().filter_map(|p| deleted_mark_id(&p)).collect()
+}
+
 /// The newest version of one post on the homeserver.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Head {
@@ -379,6 +401,15 @@ pub fn is_other_social_post_kind(bytes: &[u8]) -> bool {
         .is_ok_and(|c| !is_music_collection(&c))
 }
 
+/// Read back the user's own stored playlist from a private or public social v1 post body.
+pub fn read_own_playlist(bytes: &[u8], id: &str, edit_id: &str) -> Option<Playlist> {
+    let post: PubkySocialPost = serde_json::from_slice(bytes).ok()?;
+    let MusicContent::Playlist(p) = from_social(&post, id, edit_id)? else {
+        return None;
+    };
+    Some(<Playlist as crate::schemas::Validatable>::sanitize(p))
+}
+
 /// A node object read back from a v1 social post (`id` and `edit_id` from its path): a playlist
 /// from a music collection, a text review from a note that embeds a music URL. `None` for
 /// anything else, or anything that does not validate.
@@ -534,6 +565,12 @@ pub fn music_tag(
     tag.validate(Some(&id), &pubky_social_specs::PUB_CTX)?;
     let path = PubkySocialTag::create_path(&id);
     Ok((tag, id, path))
+}
+
+/// Parse a legacy `PubkyAppTag` when it targets a canonical music URI.
+pub fn parse_legacy_music_tag(bytes: &[u8]) -> Option<(String, String, i64)> {
+    let t: pubky_app_specs::PubkyAppTag = serde_json::from_slice(bytes).ok()?;
+    (pm_model::MusicUri::parse(&t.uri).is_ok()).then_some((t.uri, t.label, t.created_at))
 }
 
 /// The id a tag file at `path` (`…/tags/{id}.json`) claims.
@@ -1138,5 +1175,22 @@ mod tests {
             node_tag_from_known(&path_song, &bytes_song, &known).map(|(id, _)| id),
             Some(id_song)
         );
+    }
+
+    #[test]
+    fn deletion_marks_are_ignored_by_parse_version_and_extracted_by_deleted_marks() {
+        let a = id_of(t0());
+        let mark = deleted_mark_path(&a);
+        assert_eq!(mark, format!("/priv/social/v1/posts/{a}/deleted.json"));
+        assert!(parse_version(&mark).is_none(), "deleted.json is not a version");
+        assert_eq!(deleted_mark_id(&mark).as_deref(), Some(a.as_str()));
+        assert!(deleted_mark_id(&format!("/pub/social/v1/posts/{a}/deleted.json")).is_none());
+        let ver = format!("/priv/social/v1/posts/{a}/{a}.json");
+        let h = heads(vec![ver.clone(), mark.clone()]);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[&a].versions, vec![ver]);
+        let marks = deleted_marks(vec![mark, format!("/priv/social/v1/posts/{a}/{a}.json")]);
+        assert!(marks.contains(&a));
+        assert_eq!(marks.len(), 1);
     }
 }

@@ -287,31 +287,12 @@ fn local_tracks(lib: &Library, id: &str) -> Vec<Track> {
 
 /// Items from URIs: music URLs, links to public Pubky posts, or web links.
 pub(crate) fn parse_uris(uris: &[String]) -> Result<Vec<PlaylistItem>, ApiError> {
-    uris.iter()
-        .map(|u| {
-            let uri = pm_pubky::schemas::item_uri(u).map_err(|e| {
-                ApiError::bad_request(format!(
-                    "{u}: not a music link, a public Pubky post or a web link ({e})"
-                ))
-            })?;
-            Ok(PlaylistItem::of(uri))
-        })
-        .collect()
+    pm_pubky::collections_util::parse_item_uris(uris).map_err(ApiError::bad_request)
 }
 
 /// A layout as given: `list`, `grid` or `visual`; empty means the default list.
 pub(crate) fn checked_layout(layout: &str) -> Result<Option<String>, ApiError> {
-    let l = layout.trim().to_ascii_lowercase();
-    if l.is_empty() {
-        return Ok(None);
-    }
-    if !pm_pubky::schemas::LAYOUTS.contains(&l.as_str()) {
-        return Err(ApiError::bad_request(format!(
-            "layout must be one of {}",
-            pm_pubky::schemas::LAYOUTS.join(", ")
-        )));
-    }
-    Ok(Some(l))
+    pm_pubky::collections_util::checked_layout(layout).map_err(ApiError::bad_request)
 }
 
 /// The library track for a playlist item, if any.
@@ -590,19 +571,7 @@ pub(crate) async fn update(
         p.layout = checked_layout(&l)?;
     }
     if let Some(uris) = body.uris {
-        // Keep `added_at` and the pin for items that stay (each copy keeps its own).
-        let mut old = p.items.clone();
-        p.items = parse_uris(&uris)?
-            .into_iter()
-            .map(|mut it| {
-                if let Some(k) = old.iter().position(|o| o.uri == it.uri) {
-                    let prev = old.remove(k);
-                    it.added_at = prev.added_at;
-                    it.source = prev.source;
-                }
-                it
-            })
-            .collect();
+        p.items = pm_pubky::collections_util::replace_items_preserving(&p.items, parse_uris(&uris)?);
     }
     let d = save_edit(&lib, &id, p, &row)?;
     drop(lib);

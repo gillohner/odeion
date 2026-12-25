@@ -298,7 +298,8 @@
     const addTo = async (pl) => { try { await addCollectionItems(pl, col); } catch (e) { toast(e.message, 'error'); } };
     // (a service's song can have neither a page nor an id here: nothing to tag, bookmark or keep in a collection; the rest of the menu stays)
     const songUri = song ? song.page || (song.id ? uriOf('song', song.id) : null) : null;
-    const tagTarget = o.target || (song && song.track_id != null ? { track_id: song.track_id } : song ? (songUri ? { uri: songUri } : null) : /^\/album\/lib-\d+$/.test(o.path || '') ? { album_id: Number(o.path.split('-').pop()) } : /^\/artist\/lib-\d+$/.test(o.path || '') ? { artist_id: Number(o.path.split('-').pop()) } : o.uri && ['song', 'album', 'artist', 'track'].includes(o.kind || '') ? { uri: o.uri } : null);
+    const rawTarget = o.target && (o.target.uri || o.target.track_id != null || o.target.album_id != null || o.target.artist_id != null) ? o.target : null;
+    const tagTarget = rawTarget || (song && song.track_id != null ? { track_id: song.track_id } : song ? (songUri ? { uri: songUri } : null) : /^\/album\/lib-\d+$/.test(o.path || '') ? { album_id: Number(o.path.split('-').pop()) } : /^\/artist\/lib-\d+$/.test(o.path || '') ? { artist_id: Number(o.path.split('-').pop()) } : o.uri && ['song', 'album', 'artist', 'track'].includes(o.kind || '') ? { uri: o.uri } : null);
     const unmatchedSong = !!((!o.kind || o.kind === 'song') && !o.uri && song && song.track_id != null && (!song.id || /^lib-\d+$/.test(String(song.id))));
     const identifyRun = o.identify || (unmatchedSong ? () => identifySongTrack(song.track_id, song) : null);
     const keepItemFocus = (fn) => keepMenuRowFocus(anchorEl, { tid: song && song.track_id != null ? song.track_id : null }, fn);
@@ -339,7 +340,7 @@
       ...(isOwner() && offers('library-admin') && !identifyRun && trackIds.length && /^\/(song|album)\//.test(o.path || '') ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: trackIds.slice(0, 500) }) }] : []),
       ...(o.path ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(o.path) }] : []),
       // Library files only: services' songs are not the user's files
-      ...(state.pubkyUser && trackIds.length ? [{ label: trackIds.length === 1 ? 'Copy to my homeserver' : `Copy ${countOf(trackIds.length, 'songs')} to my homeserver`, icon: 'upload', run: () => keepItemFocus(() => startUpload({ track_ids: trackIds })) }] : []),
+      ...(state.pubkyUser && trackIds.length && !phoneMode() ? [{ label: trackIds.length === 1 ? 'Copy to my homeserver' : `Copy ${countOf(trackIds.length, 'songs')} to my homeserver`, icon: 'upload', run: () => keepItemFocus(() => startUpload({ track_ids: trackIds })) }] : []),
       // What takes it out ends the menu (Remove from library, a caller's out item: Delete collection…),
       // as Clear queue ends Queue's own ⋯
       ...(isOwner() && offers('library-admin') && song && song.track_id != null ? [{ label: 'Remove from library', icon: 'trash', run: () => keepItemFocus(() => removeFromLibrary(song.track_id, song.title)) }] : []),

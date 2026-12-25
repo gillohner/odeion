@@ -26,111 +26,11 @@ pub const KEY_PREFIX: &str = "smart.";
 /// [`KEY_PREFIX`], so it isn't a smart playlist and isn't in the settings copy.
 pub const GONE_FEEDS_KEY: &str = "smart_feeds.gone";
 
-/// One rule. `field`: `genre`, `artist`, `year`, `bookmark`, `plays`, `last_played`, `tag`.
-/// `favourite` is the older name of `bookmark` (rules saved before 2026-10-26 keep it).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Rule {
-    pub field: String,
-    /// `is`, `contains`, `between`, `at_least`, `at_most`, `within_days`, `not_within_days`.
-    #[serde(default)]
-    pub op: String,
-    #[serde(default)]
-    pub value: serde_json::Value,
-    /// `between`: the upper end.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to: Option<serde_json::Value>,
-}
-
-/// Something a playlist grows from: `{kind: track|artist|album|genre, id}`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Seed {
-    pub kind: String,
-    pub id: i64,
-    /// What the page showed for it (kept for the editor).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-}
-
-/// What to leave out.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct Exclude {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub artists: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub genres: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tracks: Vec<i64>,
-    /// Songs played within this many days.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub played_within_days: Option<u32>,
-}
-
-impl Exclude {
-    fn is_empty(&self) -> bool {
-        self.artists.is_empty()
-            && self.genres.is_empty()
-            && self.tracks.is_empty()
-            && self.played_within_days.is_none()
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Rules {
-    #[serde(default)]
-    pub rules: Vec<Rule>,
-    /// Start from these; the pool is then what the library finds similar to them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub seeds: Vec<Seed>,
-    /// Stop adding songs once this many minutes are reached (after sorting).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub minutes: Option<u32>,
-    #[serde(default, skip_serializing_if = "Exclude::is_empty")]
-    pub exclude: Exclude,
-    /// `all` (default) or `any`.
-    #[serde(default = "all")]
-    pub matches: String,
-    /// `random` (default), `most_played`, `least_recent`, `newest`, `title`.
-    #[serde(default = "random")]
-    pub sort: String,
-    /// At most this many songs (default 100, up to 1000).
-    #[serde(default = "hundred")]
-    pub limit: usize,
-    /// Whose tags count (TASK-pinakes-social-ux.md E2): `me` (the default: the library alone),
-    /// `following`, `friends` or `all`, with `tags` and `match` (smart_network.rs).
-    #[serde(default = "me", skip_serializing_if = "is_me")]
-    pub reach: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
-    /// `any` (default) or `all` of `tags`.
-    #[serde(default = "any", rename = "match", skip_serializing_if = "is_any")]
-    pub tags_match: String,
-    /// How many network items a preview lists (30 by default, up to 100).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network_limit: Option<usize>,
-}
-
-fn me() -> String {
-    "me".into()
-}
-fn is_me(r: &str) -> bool {
-    r == "me"
-}
-fn any() -> String {
-    "any".into()
-}
-fn is_any(m: &str) -> bool {
-    m == "any"
-}
-
-fn all() -> String {
-    "all".into()
-}
-fn random() -> String {
-    "random".into()
-}
-fn hundred() -> usize {
-    100
-}
+use pm_pubky::smart_rules::{
+    check_rules, entry_keeps as shared_entry_keeps, norm_isrc, norm_tag, norm_url,
+    reach_matches_tags as shared_reach_matches_tags, service_label, text_val as text, Check, RuleTarget,
+};
+pub use pm_pubky::smart_rules::{Exclude, Rule, Rules, Seed};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SmartPlaylist {
@@ -213,61 +113,6 @@ struct Facts {
     bookmarks: HashSet<i64>,
     plays: HashMap<i64, (u64, i64)>,
     now: i64,
-}
-
-fn num(v: &serde_json::Value) -> Option<i64> {
-    v.as_i64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-}
-
-fn text(v: &serde_json::Value) -> String {
-    v.as_str().unwrap_or_default().trim().to_lowercase()
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Check {
-    Yes,
-    No,
-    Unknown,
-}
-
-fn norm_tag(s: &str) -> String {
-    s.trim().trim_start_matches('#').to_lowercase()
-}
-
-fn norm_isrc(s: &str) -> String {
-    s.trim()
-        .chars()
-        .filter(|c| *c != '-' && *c != ' ')
-        .collect::<String>()
-        .to_uppercase()
-}
-
-fn norm_url(u: &str) -> String {
-    let mut s = u
-        .trim()
-        .trim_end_matches('/')
-        .replace("://www.", "://")
-        .replace("://open.", "://")
-        .replace("://play.", "://")
-        .replace("://listen.", "://")
-        .to_lowercase();
-    s = s.replace("tidal.com/browse/", "tidal.com/");
-    s
-}
-
-fn service_label(src: &str) -> String {
-    match src {
-        "library" => "Library".into(),
-        "tidal" => "TIDAL".into(),
-        "qobuz" => "Qobuz".into(),
-        "spotify" => "Spotify".into(),
-        "deezer" => "Deezer".into(),
-        "bandcamp" => "Bandcamp".into(),
-        "soundcloud" => "SoundCloud".into(),
-        "jamendo" => "Jamendo".into(),
-        other => other.to_string(),
-    }
 }
 
 fn is_song_kind(kind: &str) -> bool {
@@ -600,159 +445,101 @@ fn track_keys(t: &Track) -> Vec<String> {
     keys
 }
 
-fn eval_rule(rule: &Rule, e: &PoolEntry, f: &Facts) -> Check {
-    match rule.field.as_str() {
-        "genre" => {
-            let want = text(&rule.value);
-            if want.is_empty() {
-                return Check::No;
-            }
-            let Some(t) = &e.track else {
-                return Check::Unknown;
-            };
-            if t.genres.iter().any(|g| {
-                let g = g.to_lowercase();
-                if rule.op == "is" {
-                    g == want
-                } else {
-                    g.contains(&want)
-                }
-            }) {
-                Check::Yes
-            } else {
-                Check::No
-            }
+struct PoolTarget<'a> {
+    entry: &'a PoolEntry,
+    artist_names: Vec<&'a str>,
+    album_artist: Option<&'a str>,
+    track_id: Option<i64>,
+    genres: &'a [String],
+    year: Option<i32>,
+    bookmarked: bool,
+    plays: u64,
+    last_played: Option<i64>,
+}
+
+impl<'a> PoolTarget<'a> {
+    fn new(entry: &'a PoolEntry, facts: &'a Facts) -> Self {
+        let track = entry.track.as_ref();
+        let track_id = track.and_then(|t| t.id).map(|i| i.0);
+        let artist_names = track
+            .map(|t| t.artists.iter().map(|a| a.name.as_str()).collect())
+            .unwrap_or_default();
+        let album_artist = track.and_then(|t| t.album.as_ref().and_then(|al| al.album_artist.as_deref()));
+        let genres = track.map(|t| t.genres.as_slice()).unwrap_or(&[]);
+        let year = track
+            .and_then(|t| t.album.as_ref().and_then(|a| a.year))
+            .or(entry.year);
+        let bookmarked = entry.bookmarked || track_id.is_some_and(|id| facts.bookmarks.contains(&id));
+        let plays = track_id
+            .and_then(|id| facts.plays.get(&id))
+            .map(|p| p.0)
+            .unwrap_or(entry.plays.0);
+        let last_played = track_id
+            .and_then(|id| facts.plays.get(&id))
+            .map(|p| p.1)
+            .filter(|&l| l > 0);
+        Self {
+            entry,
+            artist_names,
+            album_artist,
+            track_id,
+            genres,
+            year,
+            bookmarked,
+            plays,
+            last_played,
         }
-        "artist" => {
-            let want = text(&rule.value);
-            if want.is_empty() {
-                return Check::No;
-            }
-            if let Some(t) = &e.track {
-                return if t.artists.iter().any(|a| a.name.to_lowercase().contains(&want)) {
-                    Check::Yes
-                } else {
-                    Check::No
-                };
-            }
-            match &e.artist {
-                Some(a) if !a.trim().is_empty() => {
-                    if a.to_lowercase().contains(&want) {
-                        Check::Yes
-                    } else {
-                        Check::No
-                    }
-                }
-                _ => Check::Unknown,
-            }
-        }
-        "year" => {
-            let y = e
-                .track
-                .as_ref()
-                .and_then(|t| t.album.as_ref().and_then(|a| a.year))
-                .or(e.year)
-                .map(i64::from);
-            let Some(y) = y else {
-                return Check::Unknown;
-            };
-            let (lo, hi) = (num(&rule.value), rule.to.as_ref().and_then(num));
-            if lo.is_none_or(|lo| y >= lo) && hi.is_none_or(|hi| y <= hi) {
-                Check::Yes
-            } else {
-                Check::No
-            }
-        }
-        "bookmark" | "favourite" => {
-            let on = rule.value.as_bool().unwrap_or(true);
-            let id = e
-                .track
-                .as_ref()
-                .and_then(|t| t.id)
-                .map(|i| i.0)
-                .unwrap_or_default();
-            let is_marked = e.bookmarked || (id != 0 && f.bookmarks.contains(&id));
-            if is_marked == on {
-                Check::Yes
-            } else {
-                Check::No
-            }
-        }
-        "plays" => {
-            let Some(t) = &e.track else {
-                return Check::Unknown;
-            };
-            let id = t.id.map(|i| i.0).unwrap_or_default();
-            let n = f.plays.get(&id).map(|p| p.0).unwrap_or(e.plays.0) as i64;
-            let v = num(&rule.value).unwrap_or(0);
-            let ok = if rule.op == "at_most" { n <= v } else { n >= v };
-            if ok {
-                Check::Yes
-            } else {
-                Check::No
-            }
-        }
-        "last_played" => {
-            let Some(t) = &e.track else {
-                return Check::Unknown;
-            };
-            let id = t.id.map(|i| i.0).unwrap_or_default();
-            let last = f.plays.get(&id).map(|p| p.1);
-            let days = num(&rule.value).unwrap_or(30);
-            let within = last.is_some_and(|l| f.now - l <= days * 86_400);
-            let ok = if rule.op == "not_within_days" {
-                !within
-            } else {
-                within
-            };
-            if ok {
-                Check::Yes
-            } else {
-                Check::No
-            }
-        }
-        "tag" => {
-            let want = norm_tag(rule.value.as_str().unwrap_or_default());
-            if !want.is_empty() && e.user_tags.contains(&want) {
-                Check::Yes
-            } else {
-                Check::No
-            }
-        }
-        _ => Check::No,
+    }
+}
+
+impl RuleTarget for PoolTarget<'_> {
+    fn has_genres(&self) -> bool {
+        self.entry.track.is_some()
+    }
+    fn has_play_stats(&self) -> bool {
+        self.entry.track.is_some()
+    }
+    fn has_artists(&self) -> bool {
+        self.entry.track.is_some()
+    }
+    fn local_track_id(&self) -> Option<i64> {
+        self.track_id
+    }
+    fn genres(&self) -> &[String] {
+        self.genres
+    }
+    fn artist_names(&self) -> Vec<&str> {
+        self.artist_names.clone()
+    }
+    fn album_artist(&self) -> Option<&str> {
+        self.album_artist
+    }
+    fn artist_display(&self) -> Option<&str> {
+        self.entry.artist.as_deref()
+    }
+    fn year(&self) -> Option<i32> {
+        self.year
+    }
+    fn is_bookmarked(&self) -> bool {
+        self.bookmarked
+    }
+    fn play_count(&self) -> u64 {
+        self.plays
+    }
+    fn last_played_at(&self) -> Option<i64> {
+        self.last_played
+    }
+    fn user_tags(&self) -> &HashSet<String> {
+        &self.entry.user_tags
+    }
+    fn network_tags(&self) -> &HashSet<String> {
+        &self.entry.network_tags
     }
 }
 
 fn check(r: &Rules) -> Result<(), ApiError> {
-    if r.tags.len() > 20 {
-        return Err(ApiError::bad_request("Up to 20 tags"));
-    }
-    if r.seeds.len() > 20 {
-        return Err(ApiError::bad_request("Up to 20 seeds"));
-    }
-    if r.exclude.artists.len() > 100 || r.exclude.genres.len() > 100 || r.exclude.tracks.len() > 500 {
-        return Err(ApiError::bad_request("Too many exclusions"));
-    }
+    check_rules(r).map_err(ApiError::bad_request)?;
     crate::smart_network::check(r)?;
-    if r.rules.is_empty() && r.seeds.is_empty() && r.tags.is_empty() {
-        return Err(ApiError::bad_request(
-            "A smart playlist needs at least one tag, rule, or seed",
-        ));
-    }
-    if r.rules.len() > 20 {
-        return Err(ApiError::bad_request("Up to 20 rules"));
-    }
-    for rule in &r.rules {
-        if !matches!(
-            rule.field.as_str(),
-            "genre" | "artist" | "year" | "bookmark" | "favourite" | "plays" | "last_played" | "tag"
-        ) {
-            return Err(ApiError::bad_request(format!(
-                "No rule about \u{201c}{}\u{201d}",
-                rule.field
-            )));
-        }
-    }
     Ok(())
 }
 
@@ -766,86 +553,12 @@ fn facts(lib: &pm_library::Library) -> Result<Facts, ApiError> {
     })
 }
 
-fn entry_excluded(x: &Exclude, excl_artists: &HashSet<String>, e: &PoolEntry, facts: &Facts) -> bool {
-    if x.is_empty() {
-        return false;
-    }
-    if let Some(t) = &e.track {
-        if excluded(x, t, facts) {
-            return true;
-        }
-    }
-    e.artist
-        .as_deref()
-        .is_some_and(|a| excl_artists.contains(&a.trim().to_lowercase()))
-}
-
 fn reach_matches_tags(r: &Rules, wants: &[String], e: &PoolEntry) -> bool {
-    if r.tags.is_empty() {
-        return true;
-    }
-    if r.reach != "me" && e.from_network {
-        return true;
-    }
-    if r.reach != "me" && r.reach != "all" {
-        return false;
-    }
-    if wants.is_empty() {
-        return true;
-    }
-    if r.reach == "all" {
-        let both: HashSet<&String> = e.user_tags.iter().chain(e.network_tags.iter()).collect();
-        if r.tags_match == "all" {
-            wants.iter().all(|w| both.contains(w))
-        } else {
-            wants.iter().any(|w| both.contains(w))
-        }
-    } else if r.tags_match == "all" {
-        wants.iter().all(|w| e.user_tags.contains(w))
-    } else {
-        wants.iter().any(|w| e.user_tags.contains(w))
-    }
+    shared_reach_matches_tags(r, wants, e.from_network, &e.user_tags, &e.network_tags)
 }
 
 fn entry_keeps(r: &Rules, excl_artists: &HashSet<String>, e: &PoolEntry, facts: &Facts) -> Check {
-    if entry_excluded(&r.exclude, excl_artists, e, facts) {
-        return Check::No;
-    }
-    if e.track.is_none() && (!r.exclude.genres.is_empty() || r.exclude.played_within_days.is_some()) {
-        return Check::Unknown;
-    }
-    if r.rules.is_empty() {
-        return Check::Yes;
-    }
-    if r.matches == "any" {
-        let mut saw_unknown = false;
-        for rule in &r.rules {
-            match eval_rule(rule, e, facts) {
-                Check::Yes => return Check::Yes,
-                Check::Unknown => saw_unknown = true,
-                Check::No => {}
-            }
-        }
-        if saw_unknown {
-            Check::Unknown
-        } else {
-            Check::No
-        }
-    } else {
-        let mut saw_unknown = false;
-        for rule in &r.rules {
-            match eval_rule(rule, e, facts) {
-                Check::No => return Check::No,
-                Check::Unknown => saw_unknown = true,
-                Check::Yes => {}
-            }
-        }
-        if saw_unknown {
-            Check::Unknown
-        } else {
-            Check::Yes
-        }
-    }
+    shared_entry_keeps(r, excl_artists, &PoolTarget::new(e, facts), facts.now)
 }
 
 /// The songs behind the seeds: a song as itself; an artist's, an album's or a genre's songs (a
@@ -858,50 +571,15 @@ fn seed_tracks(lib: &pm_library::Library, seeds: &[Seed]) -> Result<Vec<Track>, 
             "artist" => out.extend(lib.artist_tracks(s.id)?.into_iter().take(8)),
             "album" => out.extend(lib.album_tracks(s.id)?.into_iter().take(8)),
             "genre" => out.extend(lib.genre_tracks(s.id, 8)?),
-            k => {
+            _ => {
                 return Err(ApiError::bad_request(format!(
-                    "seed kind {k}: track, artist, album or genre"
+                    "seed kind {}: track, artist, album or genre",
+                    s.kind
                 )))
             }
         }
     }
     Ok(out)
-}
-
-fn excluded(x: &Exclude, t: &Track, facts: &Facts) -> bool {
-    if x.is_empty() {
-        return false;
-    }
-    if let Some(id) = t.id.map(|i| i.0) {
-        if x.tracks.contains(&id) {
-            return true;
-        }
-        if let Some(days) = x.played_within_days {
-            if let Some((_, last)) = facts.plays.get(&id) {
-                if *last > 0 && facts.now - *last < i64::from(days) * 86_400 {
-                    return true;
-                }
-            }
-        }
-    }
-    let lower = |v: &str| v.to_lowercase();
-    if x.artists.iter().any(|a| {
-        let a = lower(a);
-        t.artists.iter().any(|ta| lower(&ta.name) == a)
-            || t.album
-                .as_ref()
-                .and_then(|al| al.album_artist.as_deref())
-                .is_some_and(|aa| lower(aa) == a)
-    }) {
-        return true;
-    }
-    if x.genres.iter().any(|g| {
-        let g = lower(g);
-        t.genres.iter().any(|tg| lower(tg) == g)
-    }) {
-        return true;
-    }
-    false
 }
 
 fn load_all(s: &NodeState) -> Vec<SmartPlaylist> {
@@ -1999,5 +1677,68 @@ mod tests {
         let bad: Rules =
             serde_json::from_value(serde_json::json!({"rules": [{"field": "mood", "value": "x"}]})).unwrap();
         assert!(check(&bad).is_err());
+    }
+
+    #[tokio::test]
+    async fn an_album_artist_counts_only_for_left_out_artists() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        {
+            let lib = s.library.lock().unwrap();
+            let mut guest = crate::tests::untagged_track(
+                std::path::PathBuf::from("/music/guest.flac"),
+                "Guest Track",
+                "Guest",
+            );
+            guest.album = Some(pm_model::Album {
+                id: None,
+                title: "Comp".into(),
+                album_artist: Some("Various Artists".into()),
+                year: Some(2020),
+                release_mbid: None,
+                release_group_mbid: None,
+                upc: None,
+                total_discs: None,
+            });
+            lib.upsert_track(&guest).unwrap();
+
+            let mut no_artist = crate::tests::untagged_track(
+                std::path::PathBuf::from("/music/noart.flac"),
+                "No Artist Track",
+                "X",
+            );
+            no_artist.artists.clear();
+            lib.upsert_track(&no_artist).unwrap();
+        }
+
+        // 1. "artist contains Various" must NOT match `album_artist`, and empty `artists` must be
+        //    "no" rather than counted as "can't be checked" (`unchecked == 0`).
+        let r_artist: Rules = serde_json::from_value(serde_json::json!({
+            "rules": [{"field": "artist", "op": "contains", "value": "various"}]
+        }))
+        .unwrap();
+        let (res, _) = evaluate_pool(&s, &r_artist).await.unwrap();
+        assert_eq!(res.matched, 0, "album_artist must not match artist rule");
+        assert_eq!(
+            res.unchecked, 0,
+            "library track without artists is No, not Unknown"
+        );
+
+        // 2. `exclude.artists: ["Various Artists"]` DOES leave out the track via `album_artist`.
+        let r_excl: Rules = serde_json::from_value(serde_json::json!({
+            "rules": [{"field": "artist", "op": "contains", "value": "guest"}],
+            "exclude": {"artists": ["Various Artists"]}
+        }))
+        .unwrap();
+        let (res_excl, _) = evaluate_pool(&s, &r_excl).await.unwrap();
+        assert_eq!(res_excl.matched, 0, "album_artist must still exclude the track");
+
+        // 3. Without the exclusion, the track matches by its own artist.
+        let r_ok: Rules = serde_json::from_value(serde_json::json!({
+            "rules": [{"field": "artist", "op": "contains", "value": "guest"}]
+        }))
+        .unwrap();
+        let (res_ok, _) = evaluate_pool(&s, &r_ok).await.unwrap();
+        assert_eq!(res_ok.matched, 1);
     }
 }

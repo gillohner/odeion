@@ -22,10 +22,8 @@ use std::sync::Arc;
 /// Trim and lowercase a label, then validate it as a social v1 tag for any valid URL; returns
 /// the tag object (with the normalized label) and its id (the hash of `url:label`).
 pub(crate) fn make_tag_url(url: &str, label: &str) -> Result<(PubkySocialTag, String), ApiError> {
-    let label = label.trim().to_lowercase();
-    let (tag, id, _) = pm_pubky::v1::music_tag(url, &label, pm_pubky::ids::now_micros())
-        .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e))?;
-    Ok((tag, id))
+    pm_pubky::tags_util::make_tag_url(url, label)
+        .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e))
 }
 
 /// Trim and lowercase a label, then validate it as a social v1 tag; returns the tag object
@@ -112,26 +110,13 @@ fn unmatched_track(lib: &Library, r: &TagRef) -> Result<Option<i64>, ApiError> {
 
 /// A label as pubky.app keeps it (lowercase, trimmed, validated).
 pub(crate) fn normal_label(label: &str) -> Result<String, ApiError> {
-    let label = label.trim().trim_start_matches('#');
-    let probe = MusicUri::parse("https://musicbrainz.org/recording/00000000-0000-0000-0000-000000000000")
-        .expect("valid");
-    Ok(make_tag(&probe, label)?.0.label)
+    pm_pubky::tags_util::normal_label(label).map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e))
 }
 
 /// The label a person means among those they `have`: as written, else in small letters, else
 /// without a leading `#` (other apps, and older versions, may have kept one).
 pub(crate) fn stored_label<'a>(have: impl Iterator<Item = &'a str>, asked: &str) -> Result<String, ApiError> {
-    let as_is = asked.trim();
-    let lower = as_is.to_lowercase();
-    let plain = lower.trim_start_matches('#');
-    if plain.is_empty() {
-        return Err(ApiError::bad_request("label is required"));
-    }
-    let have: HashSet<&str> = have.collect();
-    let found = [as_is, lower.as_str(), plain]
-        .into_iter()
-        .find(|l| have.contains(l));
-    Ok(found.unwrap_or(plain).to_string())
+    pm_pubky::tags_util::stored_label(have, asked).map_err(ApiError::bad_request)
 }
 
 /// The labels a rename or merge into `to` takes the place of.
@@ -140,19 +125,7 @@ pub(crate) fn source_labels<'a>(
     sources: &[String],
     to: &str,
 ) -> Result<HashSet<String>, ApiError> {
-    let have: HashSet<&str> = have.collect();
-    let mut from = HashSet::new();
-    for asked in sources
-        .iter()
-        .filter(|x| !x.trim().trim_start_matches('#').is_empty())
-    {
-        from.insert(stored_label(have.iter().copied(), asked)?);
-    }
-    if from.is_empty() {
-        return Err(ApiError::bad_request("at least one source tag is required"));
-    }
-    from.remove(to);
-    Ok(from)
+    pm_pubky::tags_util::source_labels(have, sources, to).map_err(ApiError::bad_request)
 }
 
 fn listener(c: &Caller) -> Option<&str> {

@@ -1,0 +1,649 @@
+//! Shared social v1 collection (playlist) helpers used by both `pm-api` (node) and
+//! `pm-offline` (phone mode).
+
+use crate::homeserver::{ListBounds, NodeHomeserver, FETCH_AT_ONCE};
+use crate::{schemas, v1, Playlist, PlaylistItem, Visibility};
+use futures_util::StreamExt;
+use std::collections::{HashMap, HashSet};
+
+pub const LIST_MAX: usize = 50;
+pub const READ_MAX: usize = 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadError {
+    NotFound(String),
+    Unprocessable(String),
+    BadGateway(String),
+}
+
+/// Validate and normalize collection layout (`list`, `grid`, `visual`, or `None` when empty).
+pub fn checked_layout(layout: &str) -> Result<Option<String>, String> {
+    let l = layout.trim().to_ascii_lowercase();
+    if l.is_empty() {
+        return Ok(None);
+    }
+    if !schemas::LAYOUTS.contains(&l.as_str()) {
+        return Err(format!("layout must be one of {}", schemas::LAYOUTS.join(", ")));
+    }
+    Ok(Some(l))
+}
+
+/// Parse external item URIs into validated [`PlaylistItem`] values (music links, public Pubky
+/// posts, or web links).
+pub fn parse_item_uris(uris: &[String]) -> Result<Vec<PlaylistItem>, String> {
+    uris.iter()
+        .map(|u| {
+            let uri = schemas::item_uri(u)
+                .map_err(|e| format!("{u}: not a music link, a public Pubky post or a web link ({e})"))?;
+            Ok(PlaylistItem::of(uri))
+        })
+        .collect()
+}
+
+/// Validate a non-empty collection title (trimmed) using the schema limit.
+pub fn checked_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Give the collection a name".into());
+    }
+    if trimmed.chars().count() > schemas::limits::PLAYLIST_NAME_MAX {
+        return Err(format!(
+            "Name must be at most {} characters",
+            schemas::limits::PLAYLIST_NAME_MAX
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Reorder playlist items in place by zero-based index permutation.
+pub fn reorder_items(p: &mut Playlist, order: &[usize]) -> Result<(), String> {
+    if order.len() != p.items.len() {
+        return Err(format!(
+            "order lists {} items, collection has {}",
+            order.len(),
+            p.items.len()
+        ));
+    }
+    let mut seen = vec![false; order.len()];
+    let mut reordered = Vec::with_capacity(order.len());
+    for &idx in order {
+        if idx >= p.items.len() || seen[idx] {
+            return Err("invalid order permutation".into());
+        }
+        seen[idx] = true;
+        reordered.push(p.items[idx].clone());
+    }
+    p.items = reordered;
+    Ok(())
+}
+
+/// Replace `old` items with `next` (parsed from an edited URI list), preserving `added_at` and
+/// `source` pins for matching URIs (each copy consumes one prior entry).
+pub fn replace_items_preserving(old: &[PlaylistItem], next: Vec<PlaylistItem>) -> Vec<PlaylistItem> {
+    let mut prevs = old.to_vec();
+    next.into_iter()
+        .map(|mut it| {
+            if let Some(k) = prevs.iter().position(|o| o.uri == it.uri) {
+                let prev = prevs.remove(k);
+                it.added_at = prev.added_at;
+                it.source = prev.source;
+            }
+            it
+        })
+        .collect()
+}
+
+/// Remove item at `index` and update `updated_at`.
+pub fn remove_item_at(p: &mut Playlist, index: usize, now: i64) -> Result<PlaylistItem, String> {
+    if index >= p.items.len() {
+        return Err(format!("no item at index {index}"));
+    }
+    let removed = p.items.remove(index);
+    p.updated_at = now;
+    Ok(removed)
+}
+
+/// A person (and maybe one post) from what someone pasted: `pubky://<key>/pub/social/v1/posts/<id>`,
+/// `pubky<key>` or the bare key.
+pub fn parse_link(input: &str) -> Option<(String, Option<String>)> {
+    let t = input.trim();
+    let rest = t.strip_prefix("pubky://").unwrap_or(t);
+    let (key, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let key = key.strip_prefix("pubky").filter(|k| k.len() == 52).unwrap_or(key);
+    if key.len() != 52 || !key.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let id = path
+        .strip_prefix("pub/social/v1/posts/")
+        .map(|p| p.split('/').next().unwrap_or("").to_string())
+        .filter(|id| v1::micros_of(id).is_some());
+    Some((key.to_ascii_lowercase(), id))
+}
+
+/// The author and id of a public post link an item holds (`pubky://<key>/pub/…/posts/<id>`).
+pub fn parse_post(uri: &str) -> Option<(String, String)> {
+    let rest = uri.strip_prefix("pubky://")?;
+    let (key, path) = rest.split_once('/')?;
+    let id = path.strip_prefix("pub/")?.rsplit_once("/posts/")?.1;
+    (key.len() == 52 && v1::micros_of(id).is_some()).then(|| (key.to_string(), id.to_string()))
+}
+
+/// The author and id of a social collection post link (`pubky://<key>/pub/social/v1/posts/<id>`).
+pub fn parse_social_post(uri: &str) -> Option<(String, String)> {
+    let rest = uri.strip_prefix("pubky://")?;
+    let (key, path) = rest.split_once('/')?;
+    let id = path.strip_prefix("pub/social/v1/posts/")?;
+    (!id.contains('/') && key.len() == 52 && v1::micros_of(id).is_some())
+        .then(|| (key.to_string(), id.to_string()))
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Found<T> {
+    pub list: Vec<T>,
+    pub failed: usize,
+    pub cut: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unread;
+
+pub async fn read_post_public(
+    hs: &NodeHomeserver,
+    key: &str,
+    owner: &v1::PubkyId,
+    id: &str,
+    head: &v1::Head,
+) -> Result<Option<(String, Playlist)>, Unread> {
+    let bytes = hs
+        .get_bytes(key, &head.path, Visibility::Public, None)
+        .await
+        .map_err(|e| {
+            tracing::debug!(key, id, "a shared post couldn't be read: {e}");
+            Unread
+        })?;
+    Ok(v1::read_public_playlist(&bytes, id, &head.edit_id, owner).map(|p| (id.to_string(), p)))
+}
+
+pub async fn gather<P, T, E, F, Fut>(mut posts: Vec<P>, complete: bool, read: F) -> Found<T>
+where
+    P: Clone,
+    F: Fn(P) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<T>, E>>,
+{
+    let mut cut = !complete || posts.len() > READ_MAX;
+    posts.truncate(READ_MAX);
+    let mut list = Vec::new();
+    let mut failed = 0;
+    for batch in posts.chunks(FETCH_AT_ONCE) {
+        let read = futures_util::future::join_all(batch.iter().cloned().map(&read)).await;
+        for r in read {
+            match r {
+                Ok(Some(t)) => list.push(t),
+                Ok(None) => {}
+                Err(_) => failed += 1,
+            }
+        }
+        if list.len() >= LIST_MAX {
+            list.truncate(LIST_MAX);
+            return Found {
+                list,
+                failed: 0,
+                cut: false,
+            };
+        }
+    }
+    cut &= list.len() < LIST_MAX;
+    Found { list, failed, cut }
+}
+
+pub async fn read_all_public(
+    hs: &NodeHomeserver,
+    key: &str,
+    owner: &v1::PubkyId,
+    bounds: ListBounds,
+) -> Result<Found<(String, Playlist)>, ReadError> {
+    let (heads, complete) = hs
+        .v1_heads(key, v1::Root::Pub, v1::SOCIAL_NAMESPACE, None, bounds)
+        .await
+        .map_err(|e| ReadError::BadGateway(format!("their homeserver: {e}")))?;
+    let mut newest: Vec<(String, v1::Head)> = heads.into_iter().collect();
+    newest.sort_by(|a, b| b.1.edit_id.cmp(&a.1.edit_id));
+    Ok(gather(newest, complete, |(id, head)| async move {
+        read_post_public(hs, key, owner, &id, &head).await
+    })
+    .await)
+}
+
+pub async fn read_one_public(
+    hs: &NodeHomeserver,
+    key: &str,
+    owner: &v1::PubkyId,
+    id: &str,
+    bounds: ListBounds,
+) -> Result<Playlist, ReadError> {
+    if v1::micros_of(id).is_none() {
+        return Err(ReadError::NotFound("no shared playlist with that id".into()));
+    }
+    let dir = format!("{}{id}/", v1::posts_dir(v1::Root::Pub, v1::SOCIAL_NAMESPACE));
+    let listing = hs
+        .list_tree(key, &dir, Visibility::Public, None, bounds)
+        .await
+        .map_err(|e| ReadError::BadGateway(format!("their homeserver: {e}")))?;
+    let heads = v1::heads(listing.entries);
+    let head = heads.get(id).ok_or_else(|| {
+        ReadError::NotFound("no shared playlist with that id (it may be private again)".into())
+    })?;
+    let bytes = hs
+        .get_bytes(key, &head.path, Visibility::Public, None)
+        .await
+        .map_err(|e| ReadError::BadGateway(format!("their homeserver: {e}")))?;
+    v1::read_public_playlist(&bytes, id, &head.edit_id, owner)
+        .ok_or_else(|| ReadError::Unprocessable("that post is not a playlist this node can read".into()))
+}
+
+pub struct FollowedRead {
+    pub user: String,
+    pub id: String,
+    pub link: String,
+    pub playlist: Option<Playlist>,
+    pub gone: bool,
+    pub unchecked: bool,
+    pub not_collection: bool,
+    pub note: Option<String>,
+}
+
+pub fn followed_targets(pairs: Vec<(String, String)>) -> Vec<(String, v1::PubkyId, String, String)> {
+    followed_targets_limited(pairs, LIST_MAX, usize::MAX)
+}
+
+pub fn followed_targets_limited(
+    pairs: Vec<(String, String)>,
+    max_total: usize,
+    max_per_author: usize,
+) -> Vec<(String, v1::PubkyId, String, String)> {
+    let mut targets = Vec::new();
+    let mut seen = HashSet::new();
+    let mut per_author: HashMap<String, usize> = HashMap::new();
+    for (key, id) in pairs {
+        if !seen.insert((key.clone(), id.clone())) {
+            continue;
+        }
+        let n = per_author.get(&key).copied().unwrap_or(0);
+        if n >= max_per_author {
+            continue;
+        }
+        let Ok(owner) = v1::PubkyId::try_from(key.as_str()) else {
+            continue;
+        };
+        per_author.insert(key.clone(), n + 1);
+        let link = format!("pubky://{key}/pub/social/v1/posts/{id}");
+        targets.push((key, owner, id, link));
+        if targets.len() >= max_total {
+            break;
+        }
+    }
+    targets
+}
+
+pub async fn fetch_following_inner<F, Fut>(
+    targets: Vec<(String, v1::PubkyId, String, String)>,
+    deadline: tokio::time::Instant,
+    fetch: F,
+) -> Vec<FollowedRead>
+where
+    F: Fn(String, v1::PubkyId, String) -> Fut + Clone + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<Playlist, ReadError>> + Send + 'static,
+{
+    let pending_meta: Vec<(String, String, String)> = targets
+        .iter()
+        .map(|(k, _, id, link)| (k.clone(), id.clone(), link.clone()))
+        .collect();
+    let mut done: HashMap<(String, String), Option<FollowedRead>> =
+        HashMap::with_capacity(pending_meta.len());
+
+    let mut by_author: Vec<Vec<(String, v1::PubkyId, String, String)>> = Vec::new();
+    let mut author_idx: HashMap<String, usize> = HashMap::new();
+    for item in targets {
+        if let Some(&pos) = author_idx.get(&item.0) {
+            by_author[pos].push(item);
+        } else {
+            author_idx.insert(item.0.clone(), by_author.len());
+            by_author.push(vec![item]);
+        }
+    }
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let eval_one = |res: Result<Result<Playlist, ReadError>, tokio::time::error::Elapsed>,
+                    key: String,
+                    id: String,
+                    link: String|
+     -> ((String, String), Option<FollowedRead>, bool, bool) {
+        match res {
+            Ok(Ok(p)) => (
+                (key.clone(), id.clone()),
+                Some(FollowedRead {
+                    user: key,
+                    id,
+                    link,
+                    playlist: Some(p),
+                    gone: false,
+                    unchecked: false,
+                    not_collection: false,
+                    note: None,
+                }),
+                false,
+                true,
+            ),
+            Ok(Err(ReadError::NotFound(_))) => (
+                (key.clone(), id.clone()),
+                Some(FollowedRead {
+                    user: key,
+                    id,
+                    link,
+                    playlist: None,
+                    gone: true,
+                    unchecked: false,
+                    not_collection: false,
+                    note: Some("This collection isn’t shared any more.".into()),
+                }),
+                false,
+                false,
+            ),
+            Ok(Err(ReadError::Unprocessable(_))) => (
+                (key.clone(), id.clone()),
+                Some(FollowedRead {
+                    user: key,
+                    id,
+                    link,
+                    playlist: None,
+                    gone: false,
+                    unchecked: false,
+                    not_collection: true,
+                    note: None,
+                }),
+                false,
+                false,
+            ),
+            Ok(Err(ReadError::BadGateway(msg))) => {
+                tracing::debug!(user = %key, id = %id, "followed collection read failed: {msg}");
+                (
+                    (key.clone(), id.clone()),
+                    Some(FollowedRead {
+                        user: key,
+                        id,
+                        link,
+                        playlist: None,
+                        gone: false,
+                        unchecked: false,
+                        not_collection: false,
+                        note: Some("Their homeserver didn’t answer".into()),
+                    }),
+                    true,
+                    false,
+                )
+            }
+            Err(_) => (
+                (key.clone(), id.clone()),
+                Some(FollowedRead {
+                    user: key,
+                    id,
+                    link,
+                    playlist: None,
+                    gone: false,
+                    unchecked: false,
+                    not_collection: false,
+                    note: Some("Their homeserver didn’t answer in time".into()),
+                }),
+                true,
+                false,
+            ),
+        }
+    };
+
+    let worker = futures_util::stream::iter(by_author.into_iter().map(move |group| {
+        let fetch = fetch.clone();
+        let tx = tx.clone();
+        async move {
+            let mut iter = group.into_iter();
+            let mut verified_live = false;
+            while let Some((key, owner, id, link)) = iter.next() {
+                if !verified_live {
+                    let res = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        fetch(key.clone(), owner, id.clone()),
+                    )
+                    .await;
+                    let (k, row, stop_author, got_live) = eval_one(res, key, id, link);
+                    let _ = tx.send((k, row));
+                    if stop_author {
+                        break;
+                    }
+                    verified_live = got_live;
+                } else {
+                    let mut batch_items = vec![(key, owner, id, link)];
+                    batch_items.extend(iter.by_ref().take(3));
+                    let futs = batch_items.into_iter().map(|(key, owner, id, link)| {
+                        let fetch = fetch.clone();
+                        async move {
+                            let res = tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                fetch(key.clone(), owner, id.clone()),
+                            )
+                            .await;
+                            eval_one(res, key, id, link)
+                        }
+                    });
+                    let mut stream = futures_util::stream::iter(futs).buffer_unordered(4);
+                    let mut stop_author = false;
+                    while let Some((k, row, stop, _)) = stream.next().await {
+                        let _ = tx.send((k, row));
+                        if stop {
+                            stop_author = true;
+                        }
+                    }
+                    if stop_author {
+                        break;
+                    }
+                }
+            }
+        }
+    }))
+    .buffer_unordered(4)
+    .collect::<()>();
+    tokio::pin!(worker);
+
+    loop {
+        tokio::select! {
+            _ = &mut worker => {
+                while let Ok((k, row)) = rx.try_recv() {
+                    done.insert(k, row);
+                }
+                break;
+            }
+            msg = tokio::time::timeout_at(deadline, rx.recv()) => {
+                match msg {
+                    Ok(Some((k, row))) => {
+                        done.insert(k, row);
+                    }
+                    _ => break,
+                }
+            }
+        }
+    }
+
+    pending_meta
+        .into_iter()
+        .filter_map(
+            |(user, id, link)| match done.remove(&(user.clone(), id.clone())) {
+                Some(Some(r)) => Some(r),
+                Some(None) => None,
+                None => Some(FollowedRead {
+                    user,
+                    id,
+                    link,
+                    playlist: None,
+                    gone: false,
+                    unchecked: true,
+                    not_collection: false,
+                    note: Some("Not checked yet".into()),
+                }),
+            },
+        )
+        .collect()
+}
+
+pub async fn fetch_following<F, Fut>(
+    targets: Vec<(String, v1::PubkyId, String, String)>,
+    fetch: F,
+) -> Vec<FollowedRead>
+where
+    F: Fn(String, v1::PubkyId, String) -> Fut + Clone + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<Playlist, ReadError>> + Send + 'static,
+{
+    fetch_following_inner(
+        targets,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(12),
+        fetch,
+    )
+    .await
+}
+
+/// Homeserver operations required by [`delete_collection`].
+pub trait CollectionDeleteIo {
+    type Error;
+    fn delete_path(&mut self, path: String) -> futures_util::future::BoxFuture<'_, Result<(), Self::Error>>;
+    fn write_mark(
+        &mut self,
+        path: String,
+        body: serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), Self::Error>>;
+    fn is_full(&self, err: &Self::Error) -> bool;
+}
+
+/// Delete a collection across public and private roots while leaving a private deletion mark
+/// (`/priv/social/v1/posts/{id}/deleted.json`) so other devices never recreate it when missing.
+///
+/// Order: public files, deletion mark, private versions. Only when the homeserver refuses the
+/// mark for lack of room (`io.is_full(&err)`): private versions first, mark right after. The delete
+/// is done only when the mark is there.
+pub async fn delete_collection<Io: CollectionDeleteIo>(
+    io: &mut Io,
+    id: &str,
+    pub_paths: Vec<String>,
+    priv_paths: Vec<String>,
+) -> Result<(), Io::Error> {
+    let mark_path = v1::deleted_mark_path(id);
+    let mark_body = serde_json::json!({ "deleted_at": crate::ids::now_micros() });
+    for p in pub_paths {
+        io.delete_path(p).await?;
+    }
+    let priv_paths: Vec<String> = priv_paths
+        .into_iter()
+        .filter(|p| p != &mark_path && v1::deleted_mark_id(p).is_none())
+        .collect();
+    match io.write_mark(mark_path.clone(), mark_body.clone()).await {
+        Ok(()) => {
+            for p in priv_paths {
+                io.delete_path(p).await?;
+            }
+            Ok(())
+        }
+        Err(e) if io.is_full(&e) => {
+            for p in priv_paths {
+                io.delete_path(p).await?;
+            }
+            io.write_mark(mark_path, mark_body).await
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    struct TestDelIo {
+        log: Arc<Mutex<Vec<String>>>,
+        full: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl CollectionDeleteIo for TestDelIo {
+        type Error = String;
+
+        fn delete_path(
+            &mut self,
+            path: String,
+        ) -> futures_util::future::BoxFuture<'_, Result<(), Self::Error>> {
+            Box::pin(async move {
+                self.log.lock().unwrap().push(format!("del:{path}"));
+                if path.starts_with("/priv/") {
+                    self.full.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+                Ok(())
+            })
+        }
+
+        fn write_mark(
+            &mut self,
+            path: String,
+            _body: serde_json::Value,
+        ) -> futures_util::future::BoxFuture<'_, Result<(), Self::Error>> {
+            Box::pin(async move {
+                if self.full.load(std::sync::atomic::Ordering::SeqCst) {
+                    self.log.lock().unwrap().push("mark:507".into());
+                    return Err("507".into());
+                }
+                self.log.lock().unwrap().push(format!("mark:{path}"));
+                Ok(())
+            })
+        }
+
+        fn is_full(&self, err: &Self::Error) -> bool {
+            err == "507"
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_collection_writes_mark_before_private_and_falls_back_on_full() {
+        let id = "0035WKVKQDHSM";
+        let pub_p = vec![format!("/pub/social/v1/posts/{id}/{id}.json")];
+        let priv_p = vec![
+            format!("/priv/social/v1/posts/{id}/{id}.json"),
+            v1::deleted_mark_path(id),
+        ];
+
+        // Normal order: pub -> mark -> priv (never deleting deleted.json)
+        let mut io1 = TestDelIo {
+            log: Default::default(),
+            full: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        delete_collection(&mut io1, id, pub_p.clone(), priv_p.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            *io1.log.lock().unwrap(),
+            vec![
+                format!("del:/pub/social/v1/posts/{id}/{id}.json"),
+                format!("mark:/priv/social/v1/posts/{id}/deleted.json"),
+                format!("del:/priv/social/v1/posts/{id}/{id}.json"),
+            ]
+        );
+
+        // Full (507) order: pub -> mark(507) -> priv -> mark(ok)
+        let mut io2 = TestDelIo {
+            log: Default::default(),
+            full: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        };
+        delete_collection(&mut io2, id, pub_p, priv_p).await.unwrap();
+        assert_eq!(
+            *io2.log.lock().unwrap(),
+            vec![
+                format!("del:/pub/social/v1/posts/{id}/{id}.json"),
+                "mark:507".to_string(),
+                format!("del:/priv/social/v1/posts/{id}/{id}.json"),
+                format!("mark:/priv/social/v1/posts/{id}/deleted.json"),
+            ]
+        );
+    }
+}

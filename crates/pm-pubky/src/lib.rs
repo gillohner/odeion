@@ -23,6 +23,7 @@
 //! [`nexus`] (who tagged what), [`discovery`] (the §8.4 queries composed over
 //! the two).
 
+pub mod collections_util;
 pub mod config;
 pub mod discovery;
 pub mod homeserver;
@@ -32,6 +33,8 @@ pub mod pinakes;
 pub mod public_reads;
 pub mod records;
 pub mod schemas;
+pub mod smart_rules;
+pub mod tags_util;
 pub mod v1;
 pub mod vault;
 

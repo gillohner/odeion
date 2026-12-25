@@ -9,6 +9,7 @@
 //! a node's token to the node's page. Other apps on the phone can reach `127.0.0.1` too.
 
 pub mod account;
+pub mod collections;
 pub mod data;
 pub mod files;
 pub mod home;
@@ -16,10 +17,12 @@ pub mod item;
 pub mod library;
 pub mod qobuz;
 pub mod search;
+pub mod smart;
 pub mod songs;
 pub mod store;
 pub mod stream;
 pub mod svc_downloads;
+pub mod tags;
 pub mod tidal;
 pub mod ui;
 pub mod vault;
@@ -32,7 +35,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use pm_sources::tidal::full::{BrowserClient, Client};
 use serde_json::{json, Value};
@@ -45,6 +48,8 @@ pub const CAPABILITIES: &[&str] = &[
     "items",
     "sources",
     "bookmarks",
+    "collections",
+    "tags",
     "listens",
     "songs",
     "add-songs",
@@ -142,6 +147,10 @@ pub struct Phone {
     pub(crate) tidal_renew_for_ms: std::sync::atomic::AtomicU64,
     /// Whether phone mode was left, and whether its sync runs.
     life: std::sync::Mutex<Life>,
+    /// Last data sync failure message (e.g. homeserver unreachable or missing permission).
+    pub(crate) sync_error: std::sync::Mutex<Option<String>>,
+    /// Capabilities missing from the restored Pubky session relative to `PHONE_CAPABILITIES`.
+    pub(crate) missing_caps: std::sync::Mutex<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -214,6 +223,8 @@ impl Phone {
             tidal_unsaved: Default::default(),
             tidal_renew_for_ms: (tidal::RENEW_FOR.as_millis() as u64).into(),
             life: Default::default(),
+            sync_error: Default::default(),
+            missing_caps: Default::default(),
         });
         if p.songs.needs_repair() {
             // Songs kept before their length could be read (they showed 0:00): worked out beside
@@ -346,8 +357,25 @@ impl Phone {
 
     /// Use this account (the app's own sign-in, or a test's).
     pub async fn set_account(&self, a: account::Account) {
+        let caps = a.missing_caps();
+        let has_follows = !caps.iter().any(|c| c.contains("follows"));
+        *self.missing_caps.lock().unwrap_or_else(|e| e.into_inner()) = caps;
         *self.account.write().await = Some(Arc::new(a));
+        if has_follows {
+            data::promote_follow_aside(self);
+        }
         self.sync_now.notify_one();
+    }
+
+    pub(crate) fn set_sync_error(&self, err: Option<String>) {
+        *self.sync_error.lock().unwrap_or_else(|e| e.into_inner()) = err;
+    }
+
+    pub(crate) fn add_missing_cap(&self, cap: &str) {
+        let mut guard = self.missing_caps.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.iter().any(|c| c == cap) {
+            guard.push(cap.to_string());
+        }
     }
 
     /// Runs the vault sync now.
@@ -385,6 +413,81 @@ pub fn router(phone: Arc<Phone>) -> Router {
             "/v1/favourites",
             get(data::bookmarks).put(data::add).delete(data::remove),
         )
+        .route(
+            "/v1/bookmarks",
+            get(data::bookmarks).put(data::add).delete(data::remove),
+        )
+        .route("/v1/playlists", get(collections::list).post(collections::create))
+        .route(
+            "/v1/collections",
+            get(collections::list).post(collections::create),
+        )
+        .route("/v1/playlists/from-queue", post(collections::from_queue))
+        .route("/v1/collections/from-queue", post(collections::from_queue))
+        .route(
+            "/v1/playlists/{id}",
+            get(collections::get)
+                .put(collections::update)
+                .delete(collections::delete),
+        )
+        .route(
+            "/v1/collections/{id}",
+            get(collections::get)
+                .put(collections::update)
+                .delete(collections::delete),
+        )
+        .route("/v1/playlists/{id}/visibility", put(collections::visibility))
+        .route("/v1/collections/{id}/visibility", put(collections::visibility))
+        .route("/v1/playlists/{id}/items", post(collections::add_items))
+        .route("/v1/collections/{id}/items", post(collections::add_items))
+        .route(
+            "/v1/playlists/{id}/items/{index}",
+            delete(collections::remove_item),
+        )
+        .route(
+            "/v1/collections/{id}/items/{index}",
+            delete(collections::remove_item),
+        )
+        .route("/v1/playlists/{id}/play-from", get(collections::play_from))
+        .route("/v1/collections/{id}/play-from", get(collections::play_from))
+        .route("/v1/shared/following", get(collections::following))
+        .route("/v1/shared/resolve", get(collections::resolve_shared))
+        .route("/v1/shared/{user}/playlists", get(collections::list_shared))
+        .route("/v1/shared/{user}/collections", get(collections::list_shared))
+        .route("/v1/shared/{user}/playlists/{id}", get(collections::get_shared))
+        .route("/v1/shared/{user}/collections/{id}", get(collections::get_shared))
+        .route(
+            "/v1/shared/{user}/collections/{id}/duplicate",
+            post(collections::duplicate),
+        )
+        .route(
+            "/v1/shared/{user}/playlists/{id}/duplicate",
+            post(collections::duplicate),
+        )
+        .route("/v1/profiles", get(collections::profiles_batch))
+        .route("/v1/profiles/{id}", get(collections::profile))
+        .route(
+            "/v1/profiles/{id}/follow",
+            put(collections::follow).delete(collections::unfollow),
+        )
+        .route("/v1/smart", get(smart::list).post(smart::create))
+        .route("/v1/smart/preview", post(smart::preview))
+        .route(
+            "/v1/smart/{id}",
+            get(smart::get).put(smart::update).delete(smart::delete),
+        )
+        .route("/v1/smart/{id}/tracks", get(smart::tracks))
+        .route("/v1/tags", get(tags::list).put(tags::put).delete(tags::delete))
+        .route("/v1/tags/tracks", post(tags::tracks))
+        .route("/v1/tags/bulk", post(tags::bulk))
+        .route("/v1/tags/rename", post(tags::rename))
+        .route("/v1/tags/merge", post(tags::merge))
+        .route("/v1/tags/suggestions", get(tags::suggestions))
+        .route("/v1/search/tags", get(tags::search_tags))
+        .route("/v1/discover/uri", get(tags::discover_uri))
+        .route("/v1/discover/tag/{label}", get(tags::discover_tag))
+        .route("/v1/discover/co-tags", get(tags::co_tags))
+        .route("/v1/pubky/sync", post(pubky_sync))
         .route("/v1/library/history", post(data::played))
         .route("/v1/offline", get(songs::listing))
         .route("/v1/phone/storage", get(files::status).put(files::choose))
@@ -529,8 +632,16 @@ pub async fn serve(
     Ok((addr, task))
 }
 
+async fn pubky_sync(State(p): State<Arc<Phone>>) -> Response {
+    p.sync_soon();
+    Json(json!({ "ok": true })).into_response()
+}
+
 /// `GET /v1/info`: what this is and what it can do.
 async fn info(State(p): State<Arc<Phone>>) -> Json<Value> {
+    let sync_error = p.sync_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let missing_capabilities = p.missing_caps.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let sync_pending = data::load(&p).map_or(0, |l| l.pending.len());
     Json(json!({
         "id": Value::Null,
         "name": "This phone",
@@ -539,6 +650,9 @@ async fn info(State(p): State<Arc<Phone>>) -> Json<Value> {
         "mode": "phone",
         "capabilities": CAPABILITIES,
         "offline": false,
+        "sync_pending": sync_pending,
+        "sync_error": sync_error,
+        "missing_capabilities": missing_capabilities,
         "library": {
             "tracks": 0, "albums": 0, "artists": 0, "files": 0, "missing_files": 0,
             "total_duration_ms": 0,
@@ -754,12 +868,21 @@ async fn sync_loop(weak: std::sync::Weak<Phone>) {
                         continue;
                     }
                     tracing::info!("phone mode: Pubky session restored");
+                    let caps = a.missing_caps();
+                    let has_follows = !caps.iter().any(|c| c.contains("follows"));
+                    *p.missing_caps.lock().unwrap_or_else(|e| e.into_inner()) = caps;
                     *kept = Some(a.clone());
                     drop(kept);
+                    if has_follows {
+                        data::promote_follow_aside(&p);
+                    }
                     a
                 }
                 // No session (yet): wait to be told (set_account) or try again later
                 Ok(None) => {
+                    p.set_sync_error(Some(
+                        "Not signed in with Pubky yet; sign in with Pubky in Settings".into(),
+                    ));
                     let now = p.sync_now.clone();
                     drop(p);
                     tokio::select! {
@@ -770,6 +893,7 @@ async fn sync_loop(weak: std::sync::Weak<Phone>) {
                 }
                 Err(e) => {
                     tracing::warn!("phone mode: Pubky not reachable now: {e}");
+                    p.set_sync_error(Some(format!("Pubky did not answer: {e}")));
                     // (Phone mode left meanwhile: it ends at once)
                     let now = p.sync_now.clone();
                     drop(p);
@@ -795,9 +919,14 @@ async fn sync_loop(weak: std::sync::Weak<Phone>) {
         // Within a limit too: a stalled write never stops the vault passes, the other writes or
         // the songs' copy
         match data_pass(&p, &acct, full).await {
-            Some(r) if r != data::Report::default() => tracing::info!(?r, "phone mode: Pubky data synced"),
-            Some(_) => {}
+            Some(r) => {
+                p.set_sync_error(r.error.clone());
+                if r != data::Report::default() {
+                    tracing::info!(?r, "phone mode: Pubky data synced");
+                }
+            }
             None => {
+                p.set_sync_error(Some("The homeserver took too long to answer".into()));
                 tracing::warn!("phone mode: the homeserver took too long with the person's data; next time")
             }
         }

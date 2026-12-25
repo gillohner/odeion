@@ -231,7 +231,7 @@
     if (isLink(q)) { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
     // A pasted Pubky key (with or without pubky:// or the pubky prefix) opens that person
     const pk = /^(?:pubky:\/\/|pubky)?([a-z0-9]{52})\/?$/.exec(q);
-    if (pk && offers('pubky')) { setView('person', pk[1], how === 'replace' ? 'replace' : 'push'); return; }
+    if (pk && (offers('pubky') || phoneMode())) { setView('person', pk[1], how === 'replace' ? 'replace' : 'push'); return; }
     let scope = savedScope || (state.viewArg && state.view === 'search' && state.viewArg.in) || state.searchScope || 'everywhere';
     // A new search (typed, or a menu's Search "…") in the app with no node isn't kept in a Library or
     // Pubky it can't search (a link's in=pubky, in=library before the phone has songs): it searches

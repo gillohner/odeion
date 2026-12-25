@@ -1168,6 +1168,7 @@ html[data-shell="phone"] #notesmore::before { content: ''; position: absolute; i
 :is(.chips, .sbar) .chip:hover { border-color: var(--line-strong); color: var(--fg); }
 .chips .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
 .chips .chip .count { margin-left: var(--sp-1); color: var(--muted); font-size: var(--fs-xs); }
+.smtaghits .chip { align-items: baseline; }
 .list.compact { margin-top: var(--sp-2); }
 .list.compact .list-row { padding: var(--sp-1h) var(--sp-2h); min-height: 0; }
 /* Phones: a song page's "Play this version" (Versions) and an album's Play (On the album) are a
@@ -2730,13 +2731,16 @@ html[data-shell="phone"] .smmore > summary { padding-block: var(--sp-3h); }
 .yourtag-open { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-0h); background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: var(--sp-1) 0; min-width: 0; }
 .yourtag-open .name { font-weight: var(--fw-medium); max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .yourtag-open .sub { max-width: 100%; overflow-wrap: anywhere; }
-.yourtag-acts { display: flex; gap: var(--sp-1); flex: none; }
+.yourtag-acts { display: flex; gap: var(--sp-1); flex: none; position: relative; z-index: var(--z-above); }
 .danger-text { color: var(--danger, #e05252); }
 html[data-shell="phone"] :is(.chip.tag-sugg, .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn, .np-pubky .btn.sm) { min-height: 44px; }
 html[data-shell="phone"] .np-tagform .btn { min-width: 44px; justify-content: center; }
 html[data-shell="phone"] .yourtag-sel { min-width: 44px; }
+html[data-shell="phone"] .yourtag-open { position: relative; min-height: 44px; justify-content: center; }
 @media (max-width: 720px) {
-  .yourtag-row { flex-wrap: wrap; }
+  .yourtag-row { flex-wrap: wrap; row-gap: var(--sp-1); }
+  .yourtag-open, html[data-shell="phone"] .yourtag-open { padding-block: 0; min-height: 0; }
+  html[data-shell="phone"] .yourtag-open::before { content: ""; position: absolute; inset: calc(-1 * var(--sp-1h)) 0 calc(-1 * var(--sp-0h)); min-height: 44px; }
   .yourtag-acts { width: 100%; justify-content: flex-end; }
 }
 /* The castable now-playing dashboard (/now-playing): the whole screen */
@@ -3091,12 +3095,13 @@ body.offline .bottomnav { grid-template-columns: 1fr; }
 /* Phone mode (the app's own backend, no node): only what the phone lists (app.js PHONE_CAPS; a
    body.no-<capability> class for each one it doesn't), never a greyed-out teaser */
 body.phone .nav-label, body.phone .nav-item[data-view="zones"],
-body.phone :is([data-bnav="zones"], #zonebtn, #jobchip, #upstreams, #npzone, #izone),
+body.phone :is([data-bnav="zones"], #zonebtn, #jobchip, #upstreams, #npzone, #izone, #plzone),
 body.no-home :is(.nav-item[data-view="home"], [data-bnav="home"]),
 body.no-search :is(.topbar .search, .nav-item[data-view="search"], [data-bnav="search"]),
 body.no-library.no-songs :is(.nav-item[data-view="library"], [data-bnav="library"]),
 body.no-bookmarks :is(#ifav, #npheart, [data-sfav], .track [data-act="fav"]),
 body.no-collections :is(.nav-item[data-view="playlists"], [data-bnav="playlists"], .selbar [data-sel="playlist"]), body.no-tags .selbar [data-sel="tag"] { display: none; }
+body.phone #main > .hero .actions > #plshare { margin-left: auto; }
 /* The source line on item pages (STEWARD-UX-PLAYER-SOURCES §1): small, one line, no pills */
 .srcline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-0h) var(--sp-2h); margin-top: var(--sp-2); font-size: var(--fs-sm); color: var(--muted); min-width: 0; }
 .srcline .src, .srcline .srcrest { display: inline-flex; align-items: center; gap: var(--sp-1); min-width: 0; }

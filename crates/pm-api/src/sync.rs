@@ -715,17 +715,17 @@ pub(crate) trait OwnerSyncIo: Send + Sync {
         .await
     }
 
-    async fn v1_heads(
+    async fn v1_heads_with_deleted(
         &self,
         root: v1::Root,
         ns: &'static str,
-    ) -> Result<(BTreeMap<String, v1::Head>, bool), HomeserverError> {
+    ) -> Result<(BTreeMap<String, v1::Head>, HashSet<String>, bool), HomeserverError> {
         let vis = if root == v1::Root::Pub {
             Visibility::Public
         } else {
             Visibility::Private
         };
-        pm_pubky::homeserver::v1_heads_with(root, ns, |dir| async move {
+        pm_pubky::homeserver::v1_heads_and_deleted_with(root, ns, |dir| async move {
             let (entries, complete) = self.list_tree(vis, &dir).await?;
             Ok(pm_pubky::homeserver::Listing { entries, complete })
         })
@@ -982,12 +982,43 @@ pub(crate) async fn push_single_playlist(
             return false;
         };
         heads
-            .0
+            .posts
             .insert((is_pub(root), v1::SOCIAL_NAMESPACE), v1::heads(entries));
     }
     let mut rep = SyncReport::default();
     let _ = push_one_post(io, library, &row, &owner, &mut heads, &mut rep).await;
     rep.errors.is_empty() && rep.pushed > 0
+}
+
+struct OwnerDeleteIo<'a> {
+    io: &'a dyn OwnerSyncIo,
+    pub_failed: bool,
+}
+
+impl pm_pubky::collections_util::CollectionDeleteIo for OwnerDeleteIo<'_> {
+    type Error = HomeserverError;
+
+    fn delete_path(&mut self, path: String) -> futures_util::future::BoxFuture<'_, Result<(), Self::Error>> {
+        Box::pin(async move {
+            let res = self.io.delete_quietly(&path).await;
+            if res.is_err() && path.starts_with("/pub/") {
+                self.pub_failed = true;
+            }
+            res
+        })
+    }
+
+    fn write_mark(
+        &mut self,
+        path: String,
+        body: serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), Self::Error>> {
+        Box::pin(async move { self.io.write_json(&path, &body).await })
+    }
+
+    fn is_full(&self, err: &Self::Error) -> bool {
+        pm_pubky::homeserver::is_full(err)
+    }
 }
 
 /// Delete public (and optionally private) versions of `id` on the homeserver, then ask
@@ -1002,40 +1033,54 @@ pub(crate) async fn unpublish_and_clean_post(
     let mut pub_delete_failed = false;
     let mut delete_failed = false;
     let pub_dir = format!("{}{id}/", v1::posts_dir(v1::Root::Pub, v1::SOCIAL_NAMESPACE));
-    match io.list_dir(Visibility::Public, &pub_dir).await {
-        Ok((entries, true)) => {
-            for p in entries {
-                if io.delete_quietly(&p).await.is_err() {
-                    pub_delete_failed = true;
-                    delete_failed = true;
-                }
-            }
-        }
+    let mut pub_paths = match io.list_dir(Visibility::Public, &pub_dir).await {
+        Ok((entries, true)) => entries,
         Ok((_, false)) | Err(_) => {
             pub_delete_failed = true;
             delete_failed = true;
+            Vec::new()
         }
-    }
+    };
     if also_private {
+        if !pub_delete_failed {
+            pub_paths.push(MusicPost::path(id, Visibility::Public));
+        }
         let priv_dir = format!("{}{id}/", v1::posts_dir(v1::Root::Priv, v1::SOCIAL_NAMESPACE));
-        match io.list_dir(Visibility::Private, &priv_dir).await {
-            Ok((entries, true)) => {
-                for p in entries {
-                    if io.delete_quietly(&p).await.is_err() {
-                        delete_failed = true;
+        if let Ok((mut priv_paths, true)) = io.list_dir(Visibility::Private, &priv_dir).await {
+            if !pub_delete_failed {
+                priv_paths.push(MusicPost::path(id, Visibility::Private));
+                let mut del_io = OwnerDeleteIo {
+                    io,
+                    pub_failed: false,
+                };
+                if pm_pubky::collections_util::delete_collection(&mut del_io, id, pub_paths, priv_paths)
+                    .await
+                    .is_err()
+                {
+                    delete_failed = true;
+                    if del_io.pub_failed
+                        || io.has_public_post(id).await != pm_pubky::homeserver::PublicPostState::No
+                    {
+                        pub_delete_failed = true;
                     }
                 }
+            } else {
+                delete_failed = true;
             }
-            Ok((_, false)) | Err(_) => delete_failed = true,
-        }
-        let legacy_pub = MusicPost::path(id, Visibility::Public);
-        if io.delete_quietly(&legacy_pub).await.is_err() {
-            pub_delete_failed = true;
+        } else {
+            for p in pub_paths {
+                if io.delete_quietly(&p).await.is_err() {
+                    pub_delete_failed = true;
+                }
+            }
             delete_failed = true;
         }
-        let legacy_priv = MusicPost::path(id, Visibility::Private);
-        if io.delete_quietly(&legacy_priv).await.is_err() {
-            delete_failed = true;
+    } else {
+        for p in pub_paths {
+            if io.delete_quietly(&p).await.is_err() {
+                pub_delete_failed = true;
+                delete_failed = true;
+            }
         }
     }
     if let Ok(lib) = checked_lib(io, library) {
@@ -1346,14 +1391,15 @@ async fn sync_posts_and_tags_with(
     let mut heads = Heads::default();
     for root in [v1::Root::Priv, v1::Root::Pub] {
         for ns in [v1::SOCIAL_NAMESPACE, pubky_music_specs::MUSIC_NAMESPACE] {
-            let (found, complete) = io.v1_heads(root, ns).await?;
+            let (found, deleted, complete) = io.v1_heads_with_deleted(root, ns).await?;
             if !complete {
                 return Err(HomeserverError::Cut {
                     dir: v1::posts_dir(root, ns),
                 }
                 .into());
             }
-            heads.0.insert((is_pub(root), ns), found);
+            heads.posts.insert((is_pub(root), ns), found);
+            heads.deleted.extend(deleted);
         }
     }
 
@@ -1361,7 +1407,7 @@ async fn sync_posts_and_tags_with(
         let lib = checked_lib(io, library)?;
         let mut queued = 0;
         for row in lib.list_music_posts(None)? {
-            if !heads.has(&row.id) {
+            if !heads.has(&row.id) && !heads.is_deleted(&row.id) {
                 lib.mark_music_post_unsynced(&row.id)?;
                 queued += 1;
             }
@@ -1384,9 +1430,21 @@ async fn sync_posts_and_tags_with(
         let lib = checked_lib(io, library)?;
         mark_old_public_collections_once(&lib)?;
         for row in lib.list_music_posts(Some(pm_pubky::schemas::post::TYPE_PLAYLIST))? {
-            if row.synced_at.is_some() && !heads.has(&row.id) {
+            if heads.is_deleted(&row.id) {
+                if row.visibility == "public" {
+                    let _ = crate::playlists::add_closed_deleted(&lib, Some(io.owner_z32()), &row.id);
+                }
+                let now = now_micros();
+                lib.delete_music_post(&row.id, now)?;
+                lib.mark_music_post_synced(&row.id, now)?;
+            } else if !row.deleted && row.synced_at.is_some() && !heads.has(&row.id) {
                 lib.mark_music_post_unsynced(&row.id)?;
             }
+        }
+    }
+    for id in heads.deleted.iter().cloned().collect::<Vec<_>>() {
+        for path in heads.take_all(&id) {
+            let _ = io.delete_quietly(&path).await;
         }
     }
 
@@ -1445,22 +1503,44 @@ async fn push_one_post(
         v1::Root::Priv
     };
     if row.deleted {
-        let mut paths = vec![
-            MusicPost::path(&row.id, Visibility::Public),
-            MusicPost::path(&row.id, Visibility::Private),
-        ];
-        paths.extend(heads.take_all(&row.id));
-        let mut failed = false;
-        for path in &paths {
-            if let Err(e) = io.delete_quietly(path).await {
-                report.errors.push(format!("delete {path}: {e}"));
-                failed = true;
+        if row.kind == pm_pubky::schemas::post::TYPE_PLAYLIST {
+            let mut pub_paths = heads.take_in(v1::Root::Pub, v1::SOCIAL_NAMESPACE, &row.id);
+            pub_paths.push(MusicPost::path(&row.id, Visibility::Public));
+            let mut priv_paths = heads.take_in(v1::Root::Priv, v1::SOCIAL_NAMESPACE, &row.id);
+            priv_paths.push(MusicPost::path(&row.id, Visibility::Private));
+            pub_paths.extend(heads.take_in(v1::Root::Pub, pubky_music_specs::MUSIC_NAMESPACE, &row.id));
+            priv_paths.extend(heads.take_in(v1::Root::Priv, pubky_music_specs::MUSIC_NAMESPACE, &row.id));
+            let mut del_io = OwnerDeleteIo {
+                io,
+                pub_failed: false,
+            };
+            if let Err(e) =
+                pm_pubky::collections_util::delete_collection(&mut del_io, &row.id, pub_paths, priv_paths)
+                    .await
+            {
+                report.errors.push(format!("delete {}: {e}", row.id));
+                return Ok(false);
             }
+            heads.deleted.insert(row.id.clone());
+            report.deleted += 1;
+        } else {
+            let mut paths = vec![
+                MusicPost::path(&row.id, Visibility::Public),
+                MusicPost::path(&row.id, Visibility::Private),
+            ];
+            paths.extend(heads.take_all(&row.id));
+            let mut failed = false;
+            for path in &paths {
+                if let Err(e) = io.delete_quietly(path).await {
+                    report.errors.push(format!("delete {path}: {e}"));
+                    failed = true;
+                }
+            }
+            if failed {
+                return Ok(false);
+            }
+            report.deleted += 1;
         }
-        if failed {
-            return Ok(false);
-        }
-        report.deleted += 1;
     } else {
         let content = match serde_json::from_str::<pubky_app_specs::PubkyAppPost>(&row.json)
             .map_err(|e| e.to_string())
@@ -1640,7 +1720,7 @@ async fn pull_v1(
     for ns in [v1::SOCIAL_NAMESPACE, pubky_music_specs::MUSIC_NAMESPACE] {
         let mut found = heads.newest_in(ns);
         if ns == v1::SOCIAL_NAMESPACE {
-            found.retain(|id, _| heads.has_in(v1::Root::Priv, ns, id));
+            found.retain(|id, _| heads.has_in(v1::Root::Priv, ns, id) && !heads.is_deleted(id));
         }
         let wanted: Vec<(String, v1::Head, bool, Option<PostStamp>)> = {
             let lib = checked_lib(io, library)?;
@@ -2336,17 +2416,25 @@ fn pull_takes(remote_edited: i64, mine: Option<PostStamp>) -> bool {
     }
 }
 
-/// The newest version of every v1 post, per root (public or not) and namespace.
+/// The newest version of every v1 post, per root (public or not) and namespace, plus
+/// private deletion mark IDs (`/priv/social/v1/posts/{id}/deleted.json`).
 #[derive(Default)]
-struct Heads(BTreeMap<(bool, &'static str), BTreeMap<String, v1::Head>>);
+struct Heads {
+    posts: BTreeMap<(bool, &'static str), BTreeMap<String, v1::Head>>,
+    deleted: HashSet<String>,
+}
 
 impl Heads {
     fn has(&self, id: &str) -> bool {
-        self.0.values().any(|m| m.contains_key(id))
+        self.posts.values().any(|m| m.contains_key(id))
+    }
+
+    fn is_deleted(&self, id: &str) -> bool {
+        self.deleted.contains(id)
     }
 
     fn edit_id(&self, root: v1::Root, ns: &'static str, id: &str) -> Option<String> {
-        self.0
+        self.posts
             .get(&(is_pub(root), ns))?
             .get(id)
             .map(|h| h.edit_id.clone())
@@ -2354,7 +2442,7 @@ impl Heads {
 
     /// Whether `id` has a version in `root` and `ns`.
     fn has_in(&self, root: v1::Root, ns: &'static str, id: &str) -> bool {
-        self.0
+        self.posts
             .get(&(is_pub(root), ns))
             .is_some_and(|m| m.contains_key(id))
     }
@@ -2363,7 +2451,7 @@ impl Heads {
     fn newest_edit_id(&self, ns: &'static str, id: &str) -> Option<String> {
         [true, false]
             .into_iter()
-            .filter_map(|public| self.0.get(&(public, ns))?.get(id))
+            .filter_map(|public| self.posts.get(&(public, ns))?.get(id))
             .map(|h| h.edit_id.clone())
             .max()
     }
@@ -2373,7 +2461,7 @@ impl Heads {
     fn newest_in(&self, ns: &'static str) -> BTreeMap<String, (v1::Head, bool)> {
         let mut out: BTreeMap<String, (v1::Head, bool)> = BTreeMap::new();
         for public in [false, true] {
-            for (id, h) in self.0.get(&(public, ns)).into_iter().flatten() {
+            for (id, h) in self.posts.get(&(public, ns)).into_iter().flatten() {
                 let newer = out
                     .get(id)
                     .is_none_or(|(cur, _)| h.edit_id.as_bytes() >= cur.edit_id.as_bytes());
@@ -2387,7 +2475,7 @@ impl Heads {
 
     /// Every version of `id` in every root and namespace, left in the listing.
     fn versions_of(&self, id: &str) -> Vec<String> {
-        self.0
+        self.posts
             .values()
             .filter_map(|m| m.get(id))
             .flat_map(|h| h.versions.iter().cloned())
@@ -2398,7 +2486,7 @@ impl Heads {
     fn take_all(&mut self, id: &str) -> Vec<String> {
         let mut out = Vec::new();
         for public in [true, false] {
-            for ((p, _), m) in self.0.iter_mut() {
+            for ((p, _), m) in self.posts.iter_mut() {
                 if *p == public {
                     if let Some(h) = m.remove(id) {
                         out.extend(h.versions);
@@ -2411,7 +2499,7 @@ impl Heads {
 
     /// The versions of `id` in `root` and `ns`, removed from the listing.
     fn take_in(&mut self, root: v1::Root, ns: &'static str, id: &str) -> Vec<String> {
-        self.0
+        self.posts
             .get_mut(&(is_pub(root), ns))
             .and_then(|m| m.remove(id))
             .map(|h| h.versions)
@@ -2421,7 +2509,7 @@ impl Heads {
     /// The versions of `id` in the other namespaces of `root`, removed from the listing.
     fn take_other(&mut self, root: v1::Root, ns: &'static str, id: &str) -> Vec<String> {
         let mut out = Vec::new();
-        for ((p, n), m) in self.0.iter_mut() {
+        for ((p, n), m) in self.posts.iter_mut() {
             if *p == is_pub(root) && *n != ns {
                 if let Some(h) = m.remove(id) {
                     out.extend(h.versions);
@@ -2436,7 +2524,7 @@ impl Heads {
             return;
         };
         let head = self
-            .0
+            .posts
             .entry((is_pub(root), ns))
             .or_default()
             .entry(id.to_string())
@@ -4493,6 +4581,174 @@ mod tests {
         assert_eq!(
             (pub_versions(&c1), pub_versions(&c2), pub_versions(&c3)),
             (2, 2, 1)
+        );
+    }
+
+    fn seed_synced_collection(lib: &Library, name: &str, ts: i64, visibility: &str) -> String {
+        let id = pm_pubky::ids::timestamp_id(ts);
+        let mut pl = pm_pubky::schemas::Playlist::new(name, None, None, vec![]);
+        pl.created_at = ts;
+        pl.updated_at = ts;
+        let mp = MusicPost::new(MusicContent::Playlist(pl));
+        lib.upsert_music_post(&pm_library::posts::MusicPostRow {
+            id: id.clone(),
+            kind: TYPE_PLAYLIST.into(),
+            visibility: visibility.into(),
+            json: serde_json::to_string(&mp.post).unwrap(),
+            created_at: 100,
+            updated_at: 100,
+            synced_at: Some(100),
+            deleted: false,
+        })
+        .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn an_empty_homeserver_never_deletes_a_nodes_collections() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let lib = Library::open_in_memory().unwrap();
+        let lock = Arc::new(pm_library::LibraryLock::new(lib));
+        let (id1, id2, id3) = {
+            let l = lock.lock().unwrap();
+            l.set_setting(super::V1_MIGRATED, "100").unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "100").unwrap();
+            (
+                seed_synced_collection(&l, "Keep One", 1_792_545_001_000_000, "private"),
+                seed_synced_collection(&l, "Keep Two", 1_792_545_002_000_000, "private"),
+                seed_synced_collection(&l, "Keep Public", 1_792_545_003_000_000, "public"),
+            )
+        };
+        let io = FakeOwnerHs::new(ME);
+        let mut rep = SyncReport::default();
+        super::sync_posts_and_tags(&io, &lock, true, false, false, None, None, &mut rep)
+            .await
+            .unwrap();
+        {
+            let l = lock.lock().unwrap();
+            for id in [&id1, &id2, &id3] {
+                assert!(l.get_music_post(id).unwrap().is_some(), "kept {id}");
+            }
+        }
+        let priv_files = io.priv_files.lock().unwrap();
+        let pub_files = io.pub_files.lock().unwrap();
+        assert!(priv_files.keys().any(|k| k.contains(&id1)));
+        assert!(priv_files.keys().any(|k| k.contains(&id2)));
+        assert!(priv_files.keys().any(|k| k.contains(&id3)));
+        assert!(pub_files.keys().any(|k| k.contains(&id3)));
+    }
+
+    #[tokio::test]
+    async fn one_new_collection_after_a_reset_does_not_delete_the_others() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let lib = Library::open_in_memory().unwrap();
+        let lock = Arc::new(pm_library::LibraryLock::new(lib));
+        let (id1, id2) = {
+            let l = lock.lock().unwrap();
+            l.set_setting(super::V1_MIGRATED, "100").unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "100").unwrap();
+            (
+                seed_synced_collection(&l, "First Kept", 1_792_545_011_000_000, "private"),
+                seed_synced_collection(&l, "Second Kept", 1_792_545_012_000_000, "public"),
+            )
+        };
+        let io = FakeOwnerHs::new(ME);
+        // One brand new collection exists on the reset homeserver (no deletion marks).
+        let new_ts = 1_792_545_020_000_000i64;
+        let new_id = pm_pubky::ids::timestamp_id(new_ts);
+        let mut new_pl = pm_pubky::schemas::Playlist::new("Fresh On HS", None, None, vec![]);
+        new_pl.created_at = new_ts;
+        new_pl.updated_at = new_ts;
+        let new_v1 = v1::to_v1(&MusicContent::Playlist(new_pl)).unwrap();
+        io.write_priv(
+            &format!("/priv/social/v1/posts/{new_id}/{new_id}.json"),
+            &serde_json::to_vec(&new_v1.to_json()).unwrap(),
+        );
+        let mut rep = SyncReport::default();
+        super::sync_posts_and_tags(&io, &lock, true, false, false, None, None, &mut rep)
+            .await
+            .unwrap();
+        {
+            let l = lock.lock().unwrap();
+            assert!(l.get_music_post(&id1).unwrap().is_some(), "id1 kept");
+            assert!(l.get_music_post(&id2).unwrap().is_some(), "id2 kept");
+            assert!(l.get_music_post(&new_id).unwrap().is_some(), "new_id pulled");
+        }
+        assert!(io.priv_files.lock().unwrap().keys().any(|k| k.contains(&id1)));
+        assert!(io.pub_files.lock().unwrap().keys().any(|k| k.contains(&id2)));
+    }
+
+    #[tokio::test]
+    async fn a_collection_with_a_deletion_mark_is_removed_and_never_uploaded_again() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let lib = Library::open_in_memory().unwrap();
+        let lock = Arc::new(pm_library::LibraryLock::new(lib));
+        let id = {
+            let l = lock.lock().unwrap();
+            l.set_setting(super::V1_MIGRATED, "100").unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "100").unwrap();
+            let id = seed_synced_collection(&l, "Deleted Elsewhere", 1_792_545_030_000_000, "public");
+            // Even with an offline edit (`updated_at > synced_at`), the deletion mark wins.
+            let row = l.get_music_post(&id).unwrap().unwrap();
+            let post: pubky_app_specs::PubkyAppPost = serde_json::from_str(&row.json).unwrap();
+            let MusicContent::Playlist(mut pl) =
+                MusicPost::from_post(post, Some(&id)).unwrap().unwrap().content
+            else {
+                panic!("expected playlist");
+            };
+            pl.name = "Offline Edit".into();
+            pl.updated_at = 200;
+            let mp = MusicPost::new(MusicContent::Playlist(pl));
+            l.upsert_music_post(&pm_library::posts::MusicPostRow {
+                id: id.clone(),
+                kind: TYPE_PLAYLIST.into(),
+                visibility: "public".into(),
+                json: serde_json::to_string(&mp.post).unwrap(),
+                created_at: 100,
+                updated_at: 200,
+                synced_at: Some(100),
+                deleted: false,
+            })
+            .unwrap();
+            id
+        };
+        let io = FakeOwnerHs::new(ME);
+        // Deletion mark + a stray version an older node wrote beside the mark.
+        let stray_ts = 1_792_545_035_000_000i64;
+        let stray_edit = pm_pubky::ids::timestamp_id(stray_ts);
+        let mut stray_pl = pm_pubky::schemas::Playlist::new("Older Node Stray", None, None, vec![]);
+        stray_pl.created_at = 1_792_545_030_000_000;
+        stray_pl.updated_at = stray_ts;
+        let stray_v1 = v1::to_v1(&MusicContent::Playlist(stray_pl)).unwrap();
+        let stray_priv = format!("/priv/social/v1/posts/{id}/{stray_edit}.json");
+        let stray_pub = format!("/pub/social/v1/posts/{id}/{stray_edit}.json");
+        io.write_priv(&stray_priv, &serde_json::to_vec(&stray_v1.to_json()).unwrap());
+        io.write_pub(&stray_pub, &serde_json::to_vec(&stray_v1.to_json()).unwrap());
+        io.write_priv(
+            &v1::deleted_mark_path(&id),
+            &serde_json::to_vec(&serde_json::json!({ "deleted_at": 150 })).unwrap(),
+        );
+        let mut rep = SyncReport::default();
+        super::sync_posts_and_tags(&io, &lock, true, false, false, None, None, &mut rep)
+            .await
+            .unwrap();
+        assert!(
+            lock.lock().unwrap().get_music_post(&id).unwrap().is_none(),
+            "collection with deletion mark must be removed locally"
+        );
+        let priv_files = io.priv_files.lock().unwrap();
+        let pub_files = io.pub_files.lock().unwrap();
+        assert!(
+            !priv_files.contains_key(&stray_priv),
+            "stray private version cleaned"
+        );
+        assert!(
+            !pub_files.contains_key(&stray_pub),
+            "stray public version cleaned"
+        );
+        assert!(
+            priv_files.contains_key(&v1::deleted_mark_path(&id)),
+            "deletion mark stays"
         );
     }
 }
