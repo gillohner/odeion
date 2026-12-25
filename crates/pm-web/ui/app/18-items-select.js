@@ -639,8 +639,9 @@
           return runSel('playlist', e, async (job) => {
             const col = collectionItems(picked);
             if (!col.added) { const n = rowsNoun(picked); toast(`Nothing here can be added to a collection: ${picked.length === 1 ? `this ${n.slice(0, -1)} has` : `these ${n} have`} no address yet`); return; }
+            const gen = navGen;
             await readPlaylists();
-            if (signedOut() || accountForgotten) return;
+            if (gen !== navGen || !selOn() || selNow.page !== job.page || selNow.where !== job.where || signedOut() || accountForgotten) return;
             const add = async (pl) => { try { await addCollectionItems(pl, col, true); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
             return playlistPicker(add, 'New collection', async (name) => { try { await createCollectionWith(name, col); closeSame(job); } catch (er) { toast(er.message, 'error'); } });
           }, false);

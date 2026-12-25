@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **Review notes stay current when an older read finishes late, duplicate tag suggestions in the Tag dialog stay in sync, and *Add to collection…* stays on the page it came from.** When a page's review read started before your latest note save, your saved notes and *Cancel* no longer revert to the older text; in the Tag dialog, pressing a suggested tag shown in two groups marks every copy busy and joins the same save instead of sending another (and redraws keep all matching suggestion wait marks in Now playing too); and leaving the page while *Add to collection…* loads your collections no longer opens the picker on the new page. Tests: `tools/ui-search-redraw-focus-and-review.js`, `tools/ui-phone-tagdlg-and-yourtags.js`, `tools/ui-select-bar-focus.js`.
+
 ### 2026-12-24
 
 - **Back works while a menu's choice is still running.** One press leaves the page; before, the first one did nothing. A dialog or menu that opens a moment later still closes with Back and the page stays. Closing a sheet of Now playing right before Now playing itself no longer leaves an extra step for Back. Tests: `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-phone-dialog-actions.js`, `tools/ui-np-stop.js`.
