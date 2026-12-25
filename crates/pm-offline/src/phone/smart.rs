@@ -83,15 +83,20 @@ pub(crate) async fn create(State(p): State<Arc<Phone>>, Json(b): Json<CreateSmar
         rules,
         updated_at: now,
     };
+    let is_local_only = item.rules.reach == "suggested";
     let resp = smart_json(&item);
     if let Err(e) = data::change(&p, |l| {
         l.smart_synced = true;
         l.smart.insert(id.clone(), item);
-        data::queue_smart_op(l, id.clone(), now);
+        if !is_local_only {
+            data::queue_smart_op(l, id.clone(), now);
+        }
     }) {
         return data::not_kept(e);
     }
-    p.data_soon();
+    if !is_local_only {
+        p.data_soon();
+    }
     (StatusCode::CREATED, Json(resp)).into_response()
 }
 
@@ -110,39 +115,81 @@ pub(crate) async fn update(
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
     let mut updated = None;
+    let mut should_sync = false;
     if let Err(e) = data::change(&p, |l| {
-        let Some(cur) = l.smart.get_mut(&id) else {
+        let Some(mut cur) = l.smart.get(&id).cloned() else {
             return;
         };
         l.smart_synced = true;
         let now = pm_pubky::ids::now_micros();
+        let was_synced = cur.rules.reach != "suggested";
+        let now_synced = rules.reach != "suggested";
         if let Some(n) = validated_name {
             cur.name = n;
         }
         cur.rules = rules;
         cur.updated_at = now;
-        updated = Some(cur.clone());
-        data::queue_smart_op(l, id.clone(), now);
+        let was_tombstoned = l.smart_deleted.contains_key(&id)
+            || l.smart_extra.get(&id).and_then(|v| v.get("deleted_at")).is_some();
+        should_sync = was_synced || now_synced;
+        if now_synced && was_tombstoned {
+            // Reusing an id whose tombstone is already recorded in `prefs.json` / `smart_deleted`
+            // would cause the next sync to delete it again; promote to a fresh id and keep the
+            // tombstone on the old id.
+            l.smart.remove(&id);
+            let mut ts = now;
+            let new_id = loop {
+                let cand = pm_pubky::ids::timestamp_id(ts);
+                if cand != id
+                    && !l.smart.contains_key(&cand)
+                    && !l.smart_deleted.contains_key(&cand)
+                    && !l.smart_extra.contains_key(&cand)
+                {
+                    break cand;
+                }
+                ts = ts.saturating_add(1);
+            };
+            cur.id = new_id.clone();
+            cur.updated_at = ts;
+            updated = Some(cur.clone());
+            l.smart.insert(new_id.clone(), cur);
+            data::queue_smart_op(l, new_id, ts);
+        } else {
+            updated = Some(cur.clone());
+            l.smart.insert(id.clone(), cur);
+            if now_synced {
+                data::queue_smart_op(l, id.clone(), now);
+            } else if was_synced {
+                l.smart_deleted.insert(id.clone(), now);
+                data::queue_smart_op(l, id.clone(), now);
+            }
+        }
     }) {
         return data::not_kept(e);
     }
     let Some(s) = updated else {
         return err(StatusCode::NOT_FOUND, "Smart collection not found");
     };
-    p.data_soon();
+    if should_sync {
+        p.data_soon();
+    }
     Json(smart_json(&s)).into_response()
 }
 
 /// `DELETE /v1/smart/{id}`.
 pub(crate) async fn delete(State(p): State<Arc<Phone>>, Path(id): Path<String>) -> Response {
     let mut removed = false;
+    let mut should_sync = false;
     if let Err(e) = data::change(&p, |l| {
-        if l.smart.remove(&id).is_some() {
+        if let Some(old) = l.smart.remove(&id) {
             removed = true;
             l.smart_synced = true;
-            let now = pm_pubky::ids::now_micros();
-            l.smart_deleted.insert(id.clone(), now);
-            data::queue_smart_op(l, id.clone(), now);
+            should_sync = old.rules.reach != "suggested";
+            if should_sync {
+                let now = pm_pubky::ids::now_micros();
+                l.smart_deleted.insert(id.clone(), now);
+                data::queue_smart_op(l, id.clone(), now);
+            }
         }
     }) {
         return data::not_kept(e);
@@ -150,7 +197,9 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Path(id): Path<String>) 
     if !removed {
         return err(StatusCode::NOT_FOUND, "Smart collection not found");
     }
-    p.data_soon();
+    if should_sync {
+        p.data_soon();
+    }
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -201,6 +250,7 @@ struct Cand {
     reason: Option<String>,
     sites: Vec<String>,
     tags: HashSet<String>,
+    suggested_tags: Vec<String>,
     network_tags: HashSet<String>,
     from_network: bool,
     bookmarked: bool,
@@ -334,8 +384,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         let uri = s.canonical.clone().unwrap_or_else(|| format!("track:{}", s.id));
         let k = norm_url(&uri);
         let ut: HashSet<String> = user_tags.get(&k).map(|(_, set)| set.clone()).unwrap_or_default();
+        let artist_refs: Vec<&str> = s.artists.iter().map(String::as_str).collect();
         by_key.entry(k.clone()).or_insert(Cand {
-            uri,
+            uri: uri.clone(),
             title: Some(s.title.clone()),
             artist: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
             year: s.year,
@@ -351,6 +402,10 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             reason: None,
             sites: vec!["This phone".into()],
             tags: ut,
+            suggested_tags: super::suggested::tags_for_sources_excluding(l, &[("song", &uri)], &artist_refs)
+                .into_iter()
+                .map(|t| t.label)
+                .collect(),
             network_tags: HashSet::new(),
             from_network: false,
             bookmarked: bm_urls.contains_key(&k),
@@ -373,11 +428,24 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         if by_key.contains_key(&k_url) || pm_pubky::schemas::post_uri(&orig_uri).is_some() {
             continue;
         }
+        let suggested_for_uri = || -> Vec<String> {
+            let cached_artists = l
+                .suggested_cache
+                .get(&orig_uri)
+                .map(|c| c.artist_names.as_slice())
+                .unwrap_or(&[]);
+            let artist_refs: Vec<&str> = cached_artists.iter().map(String::as_str).collect();
+            super::suggested::tags_for_sources_excluding(l, &[("song", &orig_uri)], &artist_refs)
+                .into_iter()
+                .map(|t| t.label)
+                .collect()
+        };
         if let Some((svc, kind, sid)) = item::service_item_of_url(&orig_uri) {
             if kind != "track" {
                 continue;
             }
             let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
+            let suggested_tags = suggested_for_uri();
             by_key.insert(
                 k_url.clone(),
                 Cand {
@@ -393,6 +461,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     reason: (!on).then(|| format!("Connect {} in Sources to play", service_label(svc))),
                     sites: vec![service_label(svc)],
                     tags,
+                    suggested_tags,
                     network_tags: HashSet::new(),
                     from_network: false,
                     bookmarked: bm_urls.contains_key(&k_url),
@@ -406,6 +475,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             ) {
                 continue;
             }
+            let suggested_tags = suggested_for_uri();
             by_key.insert(
                 k_url.clone(),
                 Cand {
@@ -421,6 +491,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     reason: Some("Keep it on a node or open it in a connected service to play".into()),
                     sites: Vec::new(),
                     tags,
+                    suggested_tags,
                     network_tags: HashSet::new(),
                     from_network: false,
                     bookmarked: bm_urls.contains_key(&k_url),
@@ -430,9 +501,106 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         }
     }
 
-    // 3. Network Pinakes tags when reach != "me" (`smart_network.rs` alignment, `c3`)
+    // 1b. Suggested-tagged track URIs in suggested_cache (wanted/opened/bookmarked service tracks),
+    // deduplicated by URI, MBID, and ISRC and filtered against stored artist names.
+    if rules.reach == "suggested" && super::suggested::enabled(l) {
+        let mut seen_mbids: HashSet<String> = HashSet::new();
+        let mut seen_isrcs: HashSet<String> = HashSet::new();
+        for c in by_key.values() {
+            if let Ok(pm_model::MusicUri::Recording { mbid }) = pm_model::MusicUri::parse(&c.uri) {
+                seen_mbids.insert(mbid.to_string());
+            }
+            if let Some(s) = &c.song {
+                if let Some(Ok(pm_model::MusicUri::Isrc { isrc })) =
+                    s.canonical.as_deref().map(pm_model::MusicUri::parse)
+                {
+                    seen_isrcs.insert(isrc.as_str().to_ascii_uppercase());
+                }
+            }
+        }
+        let mut cache_entries: Vec<(&String, &super::data::StoredSuggested)> = l
+            .suggested_cache
+            .iter()
+            .filter(|(_, row)| row.status == "ok" && row.kind == "track")
+            .collect();
+        cache_entries.sort_by(|a, b| a.0.cmp(b.0));
+
+        for (uri, row) in cache_entries {
+            let k_url = norm_url(uri);
+            if by_key.contains_key(&k_url) {
+                continue;
+            }
+            if row.mbid.as_ref().is_some_and(|m| seen_mbids.contains(m))
+                || row
+                    .isrcs
+                    .iter()
+                    .any(|i| seen_isrcs.contains(&i.to_ascii_uppercase()))
+            {
+                continue;
+            }
+            let artist_refs: Vec<&str> = row.artist_names.iter().map(String::as_str).collect();
+            let stags: Vec<String> =
+                super::suggested::tags_for_sources_excluding(l, &[("song", uri)], &artist_refs)
+                    .into_iter()
+                    .map(|t| t.label)
+                    .collect();
+            if stags.is_empty() {
+                continue;
+            }
+            if let Some(m) = &row.mbid {
+                seen_mbids.insert(m.clone());
+            }
+            for i in &row.isrcs {
+                seen_isrcs.insert(i.to_ascii_uppercase());
+            }
+            let (stream_uri, plays_from, reason, sites, service_lookup) = match item::service_item_of_url(uri)
+            {
+                Some((svc, "track", sid)) => {
+                    let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
+                    (
+                        on.then(|| format!("{svc}:track:{sid}")),
+                        on.then(|| json!({ "service": svc, "label": service_label(svc) })),
+                        (!on).then(|| format!("Connect {} in Sources to play", service_label(svc))),
+                        vec![service_label(svc)],
+                        on.then_some((svc, sid)),
+                    )
+                }
+                _ => (
+                    None,
+                    None,
+                    Some("Keep it on a node or open it in a connected service to play".into()),
+                    Vec::new(),
+                    None,
+                ),
+            };
+            by_key.insert(
+                k_url.clone(),
+                Cand {
+                    uri: uri.clone(),
+                    title: None,
+                    artist: (!row.artist_names.is_empty()).then(|| row.artist_names.join(", ")),
+                    year: None,
+                    image: None,
+                    duration_ms: None,
+                    song: None,
+                    stream_uri,
+                    plays_from,
+                    reason,
+                    sites,
+                    tags: HashSet::new(),
+                    suggested_tags: stags,
+                    network_tags: HashSet::new(),
+                    from_network: false,
+                    bookmarked: bm_urls.contains_key(&k_url),
+                    service_lookup,
+                },
+            );
+        }
+    }
+
+    // 3. Network Pinakes tags when reach != "me" and != "suggested" (`smart_network.rs` alignment, `c3`)
     let mut network_note: Option<String> = None;
-    if rules.reach != "me" && !rules.tags.is_empty() {
+    if !matches!(rules.reach.as_str(), "me" | "suggested") && !rules.tags.is_empty() {
         let viewer = match rules.reach.as_str() {
             "all" => None,
             _ => match p.pubky.clone() {
@@ -547,6 +715,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                             reason,
                                             sites,
                                             tags: ut,
+                                            suggested_tags: Vec::new(),
                                             network_tags: net_tags,
                                             from_network: true,
                                             bookmarked: bm_urls.contains_key(&k),
@@ -581,7 +750,22 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
 
     let mut tag_matched: Vec<Cand> = by_key
         .into_values()
-        .filter(|c| reach_matches_tags(rules, &want_tags, c.from_network, &c.tags, &c.network_tags))
+        .filter(|c| {
+            if rules.reach == "suggested" {
+                !want_tags.is_empty()
+                    && if rules.tags_match == "all" {
+                        want_tags
+                            .iter()
+                            .all(|w| c.suggested_tags.iter().any(|s| norm_tag(s) == *w))
+                    } else {
+                        want_tags
+                            .iter()
+                            .any(|w| c.suggested_tags.iter().any(|s| norm_tag(s) == *w))
+                    }
+            } else {
+                reach_matches_tags(rules, &want_tags, c.from_network, &c.tags, &c.network_tags)
+            }
+        })
         .collect();
 
     // Fill cached metadata synchronously for all tag-matched candidates first.
@@ -751,6 +935,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 "sources": [],
                 "sites": c.sites,
                 "tags": tags,
+                "suggested": c.suggested_tags,
                 "page": c.uri,
             })
         })

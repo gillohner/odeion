@@ -22,9 +22,60 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Hyphenate runs of whitespace/underscores/hyphens and fold to lowercase, matching Pinakes
+/// catalogue label normalization (without leading `#`).
+pub fn hyphenate_tag_label(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_dash = false;
+    for ch in raw.trim().trim_start_matches('#').chars() {
+        if ch.is_whitespace() || ch == '_' || ch == '-' {
+            if !out.is_empty() && !prev_dash {
+                out.push('-');
+                prev_dash = true;
+            }
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_dash = false;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+fn alnum_folded(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// True when `label` exactly equals an artist name (normalized/hyphenated or alphanumeric,
+/// including without leading `the`).
+pub fn is_artist_name_label(label: &str, artist_names: &[&str]) -> bool {
+    let norm = hyphenate_tag_label(label);
+    let folded = alnum_folded(&norm);
+    for artist in artist_names {
+        let a_norm = hyphenate_tag_label(artist);
+        let a_no_the = a_norm.strip_prefix("the-").unwrap_or(&a_norm);
+        if a_norm == norm || a_no_the == norm {
+            return true;
+        }
+        let a_folded = alnum_folded(&a_norm);
+        let a_folded_no_the = alnum_folded(a_no_the);
+        if !folded.is_empty() && (a_folded == folded || a_folded_no_the == folded) {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
-    use super::percent_decode;
+    use super::{is_artist_name_label, percent_decode};
 
     /// `%` followed by anything that is not two hex digits is kept as it is, also when the
     /// bytes after it are part of a longer character (the text was cut inside it).
@@ -37,5 +88,15 @@ mod tests {
             assert_eq!(percent_decode(kept), kept);
         }
         assert_eq!(percent_decode("%FFx"), "\u{fffd}x");
+    }
+
+    #[test]
+    fn artist_name_matching_only_strips_leading_the_word() {
+        assert!(!is_artist_name_label("rapy", &["Therapy?"]));
+        assert!(is_artist_name_label("therapy", &["Therapy?"]));
+        assert!(is_artist_name_label("cure", &["The Cure"]));
+        assert!(is_artist_name_label("the-cure", &["The Cure"]));
+        assert!(is_artist_name_label("thecure", &["The Cure"]));
+        assert!(!is_artist_name_label("thee", &["Thee Oh Sees"]));
     }
 }

@@ -23,6 +23,7 @@ pub mod smart;
 pub mod songs;
 pub mod store;
 pub mod stream;
+pub mod suggested;
 pub mod svc_downloads;
 pub mod tags;
 pub mod tidal;
@@ -60,6 +61,7 @@ pub const CAPABILITIES: &[&str] = &[
     "home",
     "service-downloads",
     "lyrics",
+    "suggested-tags",
 ];
 
 pub(crate) fn err(status: StatusCode, msg: &str) -> Response {
@@ -154,6 +156,12 @@ pub struct Phone {
     pub(crate) tidal_unsaved: std::sync::Mutex<Option<tidal::Unsaved>>,
     /// How long one TIDAL renewal request may take ([`tidal::RENEW_FOR`]; tests shorten it).
     pub(crate) tidal_renew_for_ms: std::sync::atomic::AtomicU64,
+    /// Pinakes base URL (`"https://pinakes.pubky.org"`; tests override).
+    pinakes_base: std::sync::RwLock<String>,
+    /// Incremented whenever Pinakes server changes so in-flight suggested-tags passes abort cleanly.
+    pinakes_epoch: std::sync::atomic::AtomicU64,
+    /// Prevents concurrent background suggested-tag passes.
+    pub(crate) suggested_busy: std::sync::atomic::AtomicBool,
     /// Whether phone mode was left, and whether its sync runs.
     life: std::sync::Mutex<Life>,
     /// Last data sync failure message (e.g. homeserver unreachable or missing permission).
@@ -237,6 +245,9 @@ impl Phone {
             copier: Default::default(),
             tidal_unsaved: Default::default(),
             tidal_renew_for_ms: (tidal::RENEW_FOR.as_millis() as u64).into(),
+            pinakes_base: std::sync::RwLock::new("https://pinakes.pubky.org".into()),
+            pinakes_epoch: std::sync::atomic::AtomicU64::new(0),
+            suggested_busy: std::sync::atomic::AtomicBool::new(false),
             life: Default::default(),
             sync_error: Default::default(),
             missing_caps: Default::default(),
@@ -260,6 +271,30 @@ impl Phone {
             }
         }
         Ok(p)
+    }
+
+    pub(crate) fn pinakes_epoch(&self) -> u64 {
+        self.pinakes_epoch.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn bump_pinakes_epoch(&self) -> u64 {
+        self.pinakes_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+
+    /// Override Pinakes base URL (used in tests with a local mock server).
+    pub fn set_pinakes_base(&self, base: &str) {
+        let next = base.trim().trim_end_matches('/').to_string();
+        let changed = {
+            let mut g = self.pinakes_base.write().unwrap();
+            let c = *g != next;
+            *g = next;
+            c
+        };
+        if changed {
+            self.bump_pinakes_epoch();
+        }
     }
 
     /// Phone mode was left (Settings › Connect to a node): its sync ends, a code sign-in waiting
@@ -522,6 +557,12 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/tags/rename", post(tags::rename))
         .route("/v1/tags/merge", post(tags::merge))
         .route("/v1/tags/suggestions", get(tags::suggestions))
+        .route("/v1/tags/suggested", get(suggested::list_for_item))
+        .route("/v1/tags/suggested/status", get(suggested::status))
+        .route(
+            "/v1/tags/suggested/settings",
+            get(suggested::status).put(suggested::set_enabled),
+        )
         .route("/v1/search/tags", get(tags::search_tags))
         .route("/v1/discover/uri", get(tags::discover_uri))
         .route("/v1/discover/tag/{label}", get(tags::discover_tag))

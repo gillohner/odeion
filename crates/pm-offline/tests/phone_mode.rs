@@ -1079,6 +1079,10 @@ async fn a_tidal_album_downloaded_lands_in_the_phones_songs_tagged() {
         .as_array()
         .unwrap()
         .contains(&json!("service-downloads")));
+    assert!(info["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("suggested-tags")));
 }
 
 #[tokio::test]

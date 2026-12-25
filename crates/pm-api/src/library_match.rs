@@ -132,6 +132,22 @@ pub(crate) async fn pass(s: &NodeState, interval: Duration) -> PassReport {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return report;
     }
+    if !s.is_scanning() {
+        let lib_lock = s.library.clone();
+        let now = pm_library::db::now_unix();
+        match tokio::task::spawn_blocking(move || {
+            lib_lock
+                .lock()
+                .expect("library poisoned")
+                .backfill_matches_from_identify(now)
+        })
+        .await
+        {
+            Ok(Err(e)) => tracing::debug!("backfill matches from identify: {e}"),
+            Err(e) => tracing::debug!("backfill join error: {e}"),
+            Ok(Ok(_)) => {}
+        }
+    }
     let mut failures = 0;
     let plan = s
         .library
@@ -161,13 +177,42 @@ pub(crate) async fn pass(s: &NodeState, interval: Duration) -> PassReport {
                     v.map(|v| matching::decide_album(&t.album, &v))
                         .map(|d| (d, MatchSource::Lookup))
                 }),
-            AlbumAsk::Release(r) => mb
-                .get_json(
-                    &format!("release/{r}"),
-                    &[("inc", "release-groups+artist-credits")],
-                )
-                .await
-                .map(|v| v.map(|v| by_id(&v, None))),
+            AlbumAsk::Release(r) => {
+                let cached = s
+                    .library
+                    .lock()
+                    .expect("library poisoned")
+                    .identify_mb_cached_release(r)
+                    .ok()
+                    .flatten();
+                if let Some(v) = cached {
+                    let (rg, credits) = matching::looked_up(&v, None);
+                    if rg.is_some() && !credits.is_empty() {
+                        Ok(Some((
+                            AlbumDecision {
+                                release_group: rg,
+                                credits,
+                                evidence: "from track identification cache".into(),
+                            },
+                            MatchSource::Tags,
+                        )))
+                    } else {
+                        mb.get_json(
+                            &format!("release/{r}"),
+                            &[("inc", "release-groups+artist-credits")],
+                        )
+                        .await
+                        .map(|v| v.map(|v| by_id(&v, None)))
+                    }
+                } else {
+                    mb.get_json(
+                        &format!("release/{r}"),
+                        &[("inc", "release-groups+artist-credits")],
+                    )
+                    .await
+                    .map(|v| v.map(|v| by_id(&v, None)))
+                }
+            }
             AlbumAsk::ReleaseGroup(g) => mb
                 .get_json(&format!("release-group/{g}"), &[("inc", "artist-credits")])
                 .await

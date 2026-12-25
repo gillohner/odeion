@@ -1,7 +1,8 @@
 //! Shared social v1 tag normalization, validation, and counting helpers
 //! used by both `pm-api` (node) and `pm-offline` (phone mode).
 
-use crate::{ids, v1};
+use crate::{ids, pinakes::Credit, v1};
+pub use pm_model::text::{hyphenate_tag_label, is_artist_name_label};
 use pubky_social_specs::traits::HasIdPath;
 use pubky_social_specs::PubkySocialTag;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,123 @@ pub fn normal_label(label: &str) -> Result<String, String> {
     let probe = "https://musicbrainz.org/recording/00000000-0000-0000-0000-000000000000";
     let (tag, _, _) = v1::music_tag(probe, &trimmed, 1)?;
     Ok(tag.label)
+}
+
+const NOISE_SUGGESTED_LABELS: &[&str] = &[
+    "music",
+    "library",
+    "track",
+    "tracks",
+    "song",
+    "songs",
+    "album",
+    "albums",
+    "artist",
+    "artists",
+    "record",
+    "records",
+    "release",
+    "audio",
+    "sound",
+    "single",
+    "ep",
+    "lp",
+    "spotify",
+    "tidal",
+    "qobuz",
+    "deezer",
+    "apple",
+    "apple-music",
+    "youtube",
+    "youtube-music",
+    "bandcamp",
+    "soundcloud",
+    "jamendo",
+    "musicbrainz",
+    "amazon",
+    "amazon-music",
+    "lastfm",
+    "last-fm",
+    "listenbrainz",
+    "unknown",
+    "various",
+    "various-artists",
+    "favorites",
+    "favourites",
+    "favourite",
+    "favorite",
+    "liked",
+    "bookmark",
+    "bookmarked",
+    "none",
+];
+
+/// Normalized labels, genres, and credits extracted cleanly from a Pinakes card response.
+pub struct CleanedCardTags {
+    pub labels: Vec<String>,
+    pub genres: Vec<String>,
+    pub credits: Vec<Credit>,
+}
+
+/// Extract, normalize, dedupe, and noise-filter Pinakes `labels`, `genre` facts, and `credits`.
+pub fn extract_pinakes_tags(
+    raw_labels: Option<&[String]>,
+    raw_genres: &[String],
+    credits: &[Credit],
+) -> CleanedCardTags {
+    let clean_vec = |items: &[String]| -> Vec<String> {
+        let mut out = Vec::new();
+        for raw in items {
+            if let Some(c) = clean_suggested_label(raw, &[]) {
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+        }
+        out
+    };
+    CleanedCardTags {
+        labels: clean_vec(raw_labels.unwrap_or(&[])),
+        genres: clean_vec(raw_genres),
+        credits: credits
+            .iter()
+            .filter(|c| !c.provider.trim().is_empty())
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Pick cache/query entity kind (`"track"`, `"album"`, `"artist"`) from URI shape.
+pub fn kind_of_music_uri(uri: &str, fallback: &str) -> &'static str {
+    if uri.contains("/artist/") {
+        "artist"
+    } else if uri.contains("/release-group/") || uri.contains("/album/") {
+        "album"
+    } else if fallback == "artist" {
+        "artist"
+    } else if fallback == "album" {
+        "album"
+    } else {
+        "track"
+    }
+}
+
+/// Normalize a Pinakes label or MusicBrainz genre string using [`normal_label`]
+/// rules (matching Pinakes hyphenation of spaces/underscores) and drop meaningless
+/// words, service names, and exact artist-name matches.
+pub fn clean_suggested_label(raw: &str, artist_names: &[&str]) -> Option<String> {
+    let hyphenated = hyphenate_tag_label(raw);
+    let label = normal_label(&hyphenated).ok()?;
+    if NOISE_SUGGESTED_LABELS.contains(&label.as_str()) {
+        return None;
+    }
+    if label.chars().all(|c| !c.is_alphanumeric()) {
+        return None;
+    }
+    if is_artist_name_label(&label, artist_names) {
+        return None;
+    }
+    Some(label)
 }
 
 /// Validate and construct a `(PubkySocialTag, hash_id)` pair for any canonical music or post URL.
@@ -135,4 +253,37 @@ pub fn plan_rename_or_merge<'a>(
         deletes.push(id.to_string());
     }
     Ok(RenamePlan { adds, deletes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_suggested_label_normalizes_and_filters_noise_and_artists() {
+        assert_eq!(
+            clean_suggested_label("  French House ", &["Daft Punk"]).as_deref(),
+            Some("french-house")
+        );
+        assert_eq!(
+            clean_suggested_label("#Trip_Hop", &["Massive Attack"]).as_deref(),
+            Some("trip-hop")
+        );
+        assert_eq!(clean_suggested_label("music", &[]), None);
+        assert_eq!(clean_suggested_label("library", &[]), None);
+        assert_eq!(clean_suggested_label("track", &[]), None);
+        assert_eq!(clean_suggested_label("Spotify", &[]), None);
+        assert_eq!(clean_suggested_label("TIDAL", &[]), None);
+        assert_eq!(clean_suggested_label("daft-punk", &["Daft Punk"]), None);
+        assert_eq!(clean_suggested_label("cure", &["The Cure"]), None);
+        // Single-word label that is only one word of a multi-word artist name stays valid
+        assert_eq!(
+            clean_suggested_label("punk", &["Daft Punk"]).as_deref(),
+            Some("punk")
+        );
+        // Over 20 characters is dropped cleanly by normal_label
+        assert_eq!(clean_suggested_label("supercalifragilisticgenre", &[]), None);
+        // Invalid social tag chars like ':' or ',' are dropped
+        assert_eq!(clean_suggested_label("bad:tag", &[]), None);
+    }
 }

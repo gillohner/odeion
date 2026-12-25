@@ -372,6 +372,7 @@ pub(crate) async fn put(
             let lib = s.library.lock().expect("library poisoned");
             target_url(&lib, &target(&r))?
         };
+        crate::suggested_tags::mark_wanted_uri(&s, &url, key, "track", "tag", None, &[]);
         return crate::personal_tags::put(&s, key, &url, &label).await;
     }
     let (url, post_id_opt, known_collection, local_public) = {
@@ -461,6 +462,11 @@ pub(crate) async fn put(
         (tag.uri, tag.label)
     };
     crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
+    if let Some(tid) = r.track_id {
+        crate::suggested_tags::mark_wanted_track_id(&s, tid, "", "tag");
+    } else {
+        crate::suggested_tags::mark_wanted_uri(&s, &url, "", "track", "tag", None, &[]);
+    }
     s.notify_library();
     Ok(Json(TagChanged {
         uri: url,
@@ -960,6 +966,22 @@ pub(crate) async fn suggestions(
         following.retain(|t| seen_labels.insert(t.label.clone()));
     }
 
+    let raw_suggested = {
+        let lib = s.library.lock().expect("library poisoned");
+        crate::suggested_tags::suggested_for_ref(&lib, &r).unwrap_or_default()
+    };
+    let mut suggested: Vec<TagSuggestion> = Vec::new();
+    for st in raw_suggested {
+        if seen_labels.insert(st.label.clone()) {
+            suggested.push(TagSuggestion {
+                label: st.label,
+                origin: format!("suggested:{}", st.from),
+                count: 0,
+                by: Vec::new(),
+            });
+        }
+    }
+
     let mut genres: Vec<TagSuggestion> = Vec::new();
     for raw in file_genres {
         if let Ok(lbl) = normal_label(&raw) {
@@ -977,6 +999,7 @@ pub(crate) async fn suggestions(
     Ok(Json(TagSuggestions {
         mine,
         following,
+        suggested,
         genres,
     }))
 }

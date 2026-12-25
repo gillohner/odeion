@@ -335,6 +335,17 @@ pub struct NodeState {
     /// Tests: called by the library folders' scan with each file read, before its write.
     #[cfg(test)]
     pub(crate) scan_read_hook: Mutex<Option<pm_library::scan::AfterRead>>,
+    /// Default Pinakes base URL from node configuration (preserved so clearing runtime override resets cleanly).
+    pub default_pinakes_base: String,
+    /// Pinakes base URL (runtime override from settings or config default).
+    pub pinakes_base: std::sync::RwLock<String>,
+    /// Incremented whenever [`Self::set_pinakes_base`] switches Pinakes servers so in-flight
+    /// readers and suggested-tags workers drop stale writes from the old server.
+    pub(crate) pinakes_epoch: Arc<std::sync::atomic::AtomicU64>,
+    /// Cooldown/wake coordination for the Pinakes suggested-tags background filler.
+    pub(crate) suggested_running: std::sync::atomic::AtomicBool,
+    pub(crate) suggested_wake: Arc<tokio::sync::Notify>,
+    pub(crate) suggested_backfill_dirty: std::sync::atomic::AtomicBool,
     /// Pinakes cards for any link: by-uri, then paced resolves, cached.
     pub pinakes_reader: crate::pinakes_reader::PinakesReader,
     /// Deezer API origin (tests point it at a mock).
@@ -524,6 +535,19 @@ impl NodeState {
             std::sync::RwLock::new(load_sources_off(&library.lock().expect("library poisoned")));
         // A contact saved through the API wins over an unset config value.
         let mut pubky = settings.pubky;
+        let default_pinakes_base = pubky.pinakes_base.trim().trim_end_matches('/').to_string();
+        let saved_pinakes_base = library
+            .lock()
+            .expect("library poisoned")
+            .get_setting(PINAKES_BASE_KEY)
+            .ok()
+            .flatten()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| valid_http_url(s));
+        if let Some(base) = saved_pinakes_base {
+            pubky.pinakes_base = base;
+        }
+        let pinakes_base = pubky.pinakes_base.clone();
         if pubky.validate_contact().is_err() {
             if let Ok(Some(saved)) = library.lock().expect("library poisoned").get_setting(CONTACT_KEY) {
                 if pm_pubky::config::validate_contact(&saved).is_ok() {
@@ -586,6 +610,12 @@ impl NodeState {
             pubky,
             discovery: std::sync::RwLock::new(discovery),
             contact: std::sync::RwLock::new(contact),
+            default_pinakes_base,
+            pinakes_base: std::sync::RwLock::new(pinakes_base),
+            pinakes_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            suggested_running: Default::default(),
+            suggested_wake: Arc::new(tokio::sync::Notify::new()),
+            suggested_backfill_dirty: std::sync::atomic::AtomicBool::new(true),
             login: tokio::sync::Mutex::new(None),
             controller_logins: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             controller_poll_locks: tokio::sync::Mutex::new(std::collections::HashMap::new()),
@@ -852,6 +882,9 @@ impl NodeState {
                         if let pm_zones::ZoneEvent::TrackStarted { item, .. } = &event {
                             last_started = Some(item.id);
                             record_play(&library, &id, &item.uri);
+                            if let Some(n) = node.upgrade() {
+                                on_zone_track_started(&n, &id.0, item);
+                            }
                             // A listen only when the play is the owner's (listens.rs)
                             if let Some(n) = node.upgrade() {
                                 if crate::listens::play_is_the_owners(&n, &id.0, item) {
@@ -1148,6 +1181,71 @@ impl NodeState {
         self.discovery.read().expect("discovery lock").clone()
     }
 
+    pub fn pinakes_base(&self) -> String {
+        self.pinakes_base.read().expect("pinakes_base lock").clone()
+    }
+
+    pub fn pinakes_epoch(&self) -> u64 {
+        self.pinakes_epoch.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn mark_suggested_backfill_dirty(&self) {
+        self.suggested_backfill_dirty
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Set the Pinakes base URL at runtime (empty resets to the node config default).
+    pub fn set_pinakes_base(&self, raw: &str) -> Result<(), String> {
+        let trimmed = raw.trim().trim_end_matches('/');
+        let (store, effective) = if trimmed.is_empty() {
+            (String::new(), self.default_pinakes_base.clone())
+        } else {
+            if !valid_http_url(trimmed) {
+                return Err("pinakes_base must be an http:// or https:// URL".into());
+            }
+            (trimmed.to_string(), trimmed.to_string())
+        };
+        let prev_base = self.pinakes_base();
+        let mut cfg = self.pubky.clone();
+        cfg.pinakes_base = effective.clone();
+        cfg.user_agent_contact = self.contact();
+        let discovery = if cfg.validate_contact().is_ok() {
+            match (
+                pm_pubky::PinakesClient::new(&cfg),
+                pm_pubky::NexusClient::new(&cfg),
+            ) {
+                (Ok(p), Ok(n)) => Some(Arc::new(pm_pubky::Discovery::new(p, n))),
+                (Err(e), _) => return Err(format!("pinakes client: {e}")),
+                (_, Err(e)) => return Err(format!("nexus client: {e}")),
+            }
+        } else {
+            None
+        };
+        if effective != prev_base {
+            // Bump epoch BEFORE clearing cache or updating discovery so any worker acquiring
+            // `self.library` or `self.discovery` sees the new epoch inside its write lock.
+            self.pinakes_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.pinakes_reader.clear();
+            crate::home::forget_tag_cache();
+        }
+        {
+            let lib = self.library.lock().expect("library poisoned");
+            lib.set_setting(PINAKES_BASE_KEY, &store)
+                .map_err(|e| e.to_string())?;
+            if effective != prev_base {
+                let _ = lib.delete_setting(crate::suggested_tags::COOLDOWN_KEY);
+                let _ = lib.clear_pinakes_cache();
+            }
+        }
+        *self.pinakes_base.write().expect("pinakes_base lock") = effective.clone();
+        *self.discovery.write().expect("discovery lock") = discovery;
+        *self.pinakes_caps.lock().expect("pinakes caps lock") = None;
+        self.notify_library();
+        self.suggested_wake.notify_one();
+        Ok(())
+    }
+
     /// Set the contact at runtime: validated, saved in the library settings,
     /// and discovery (Pinakes, Nexus) is built from it.
     pub fn set_contact(&self, contact: &str) -> Result<(), String> {
@@ -1158,6 +1256,7 @@ impl NodeState {
         let contact = contact.trim().to_string();
         pm_pubky::config::validate_contact(&contact)?;
         let mut cfg = self.pubky.clone();
+        cfg.pinakes_base = self.pinakes_base();
         cfg.user_agent_contact = contact.clone();
         let discovery = match (
             pm_pubky::PinakesClient::new(&cfg),
@@ -2488,8 +2587,10 @@ impl NodeState {
         // Search's kept library answers go before the scan reads as done: one asked right after
         // it already finds the new songs
         crate::search::forget_library_answers(self);
+        self.mark_suggested_backfill_dirty();
         *self.scanning.lock().expect("scan flag poisoned") = false;
         let _ = self.events.send(ApiEvent::LibraryChanged);
+        crate::suggested_tags::wake(self);
     }
 
     /// [`Self::begin_scan`] for a request that awaits while it holds the slot: given back when the
@@ -2990,6 +3091,65 @@ fn record_play(library: &pm_library::LibraryLock, zone: &ZoneId, uri: &str) {
     }
 }
 
+/// Record a started zone track into Pinakes wanted URIs, scoped by `who` (`""` for owner,
+/// non-empty for listeners/guests) and filtered through the [`wanted_play_target`] allowlist.
+pub(crate) fn on_zone_track_started(n: &NodeState, zone_id: &str, item: &pm_zones::QueueItem) {
+    let who = if crate::listens::play_is_the_owners(n, zone_id, item) {
+        String::new()
+    } else {
+        item.by.as_deref().unwrap_or("other").to_string()
+    };
+    if let Some(tid) = item
+        .uri
+        .strip_prefix(crate::sources::TRACK_SCHEME)
+        .and_then(|s| s.parse::<i64>().ok())
+    {
+        crate::suggested_tags::mark_wanted_track_id(n, tid, &who, "play");
+    } else if let Some((url, isrc_key)) = wanted_play_target(&item.uri) {
+        let isrc = isrc_key.and_then(|k| {
+            n.library
+                .lock()
+                .ok()
+                .and_then(|lib| lib.get_setting(&k).ok().flatten())
+        });
+        crate::suggested_tags::mark_wanted_uri(n, &url, &who, "track", "play", isrc.as_deref(), &[]);
+    }
+}
+
+/// Map a queued streaming track URI (`tidal:track:<id>`, `qobuz:track:<id>`, …) or allowlisted
+/// music URL to its Pinakes URL and optional cached `isrc.of.<service>.<id>` key.
+pub(crate) fn wanted_play_target(uri: &str) -> Option<(String, Option<String>)> {
+    if let Some((svc, id)) = uri
+        .strip_prefix("tidal:track:")
+        .map(|id| ("tidal", id))
+        .or_else(|| uri.strip_prefix("qobuz:track:").map(|id| ("qobuz", id)))
+        .or_else(|| uri.strip_prefix("deezer:track:").map(|id| ("deezer", id)))
+        .or_else(|| uri.strip_prefix("jamendo:track:").map(|id| ("jamendo", id)))
+        .or_else(|| uri.strip_prefix("spotify:track:").map(|id| ("spotify", id)))
+        .filter(|(_, id)| !id.is_empty())
+    {
+        let raw_url = match svc {
+            "tidal" => format!("https://tidal.com/track/{id}"),
+            "qobuz" => format!("https://open.qobuz.com/track/{id}"),
+            "deezer" => format!("https://www.deezer.com/track/{id}"),
+            "jamendo" => format!("https://www.jamendo.com/track/{id}"),
+            _ => format!("https://open.spotify.com/track/{id}"),
+        };
+        let canonical = pm_model::ids::parse_pinakes_uri(&raw_url)?;
+        return Some((canonical, Some(format!("isrc.of.{svc}.{id}"))));
+    }
+    let canonical = pm_model::ids::parse_pinakes_uri(uri)?;
+    let parsed = pm_model::MusicUri::parse(&canonical).ok()?;
+    let isrc_key = match &parsed {
+        pm_model::MusicUri::Service(link) if link.kind == pm_model::ServiceLinkKind::Track => link
+            .id
+            .as_deref()
+            .map(|id| format!("isrc.of.{}.{}", link.service.label(), id)),
+        _ => None,
+    };
+    Some((canonical, isrc_key))
+}
+
 const NODE_ID_KEY: &str = "node.id";
 
 /// This node's id: read from the library, or made and saved on first start.
@@ -3020,6 +3180,13 @@ impl NodeState {
 }
 
 const STREAM_SECRET_KEY: &str = "stream.secret";
+const PINAKES_BASE_KEY: &str = "discover.pinakes_base";
+
+fn valid_http_url(s: &str) -> bool {
+    url::Url::parse(s)
+        .ok()
+        .is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+}
 
 /// The secret behind the pull-stream keys: read from the library, or made and saved.
 fn stream_secret(lib: &Library) -> [u8; 32] {

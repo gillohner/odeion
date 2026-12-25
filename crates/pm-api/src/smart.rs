@@ -76,6 +76,8 @@ pub struct SmartItem {
     pub sites: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tagged_by: Vec<crate::smart_network::Tagger>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,6 +148,7 @@ struct PoolEntry {
     duration_ms: Option<u64>,
     user_tags: HashSet<String>,
     network_tags: HashSet<String>,
+    suggested_tags: HashSet<String>,
     from_network: bool,
     bookmarked: bool,
     tagged_by: Vec<crate::smart_network::Tagger>,
@@ -197,6 +200,7 @@ impl PoolEntry {
         }
         self.user_tags.extend(other.user_tags.iter().cloned());
         self.network_tags.extend(other.network_tags.iter().cloned());
+        self.suggested_tags.extend(other.suggested_tags.iter().cloned());
         self.from_network |= other.from_network;
         self.bookmarked |= other.bookmarked;
         for tb in &other.tagged_by {
@@ -554,6 +558,16 @@ fn facts(lib: &pm_library::Library) -> Result<Facts, ApiError> {
 }
 
 fn reach_matches_tags(r: &Rules, wants: &[String], e: &PoolEntry) -> bool {
+    if r.reach == "suggested" {
+        if wants.is_empty() {
+            return false;
+        }
+        return if r.tags_match == "all" {
+            wants.iter().all(|w| e.suggested_tags.contains(w))
+        } else {
+            wants.iter().any(|w| e.suggested_tags.contains(w))
+        };
+    }
     shared_reach_matches_tags(r, wants, e.from_network, &e.user_tags, &e.network_tags)
 }
 
@@ -655,9 +669,9 @@ pub(crate) async fn create(
 }
 
 /// With tags from the network the smart playlist is also a music feed on the homeserver; back to
-/// `me` its feed goes.
+/// `me` or `suggested` its feed goes.
 async fn sync_feed(s: &Arc<NodeState>, p: &mut SmartPlaylist) -> Result<(), ApiError> {
-    if p.rules.reach != "me" {
+    if !matches!(p.rules.reach.as_str(), "me" | "suggested") {
         let f = crate::smart_network::save_feed(s, p)
             .await
             .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e))?;
@@ -743,6 +757,7 @@ pub(crate) async fn update(
     check(&b.rules)?;
     sweep_gone(&s);
     let mut p = load(&s, &id)?;
+    let prev_reach = p.rules.reach.clone();
     let had_feed = p.feed.is_some();
     p.name = b.name.trim().chars().take(100).collect();
     p.rules = b.rules;
@@ -753,6 +768,14 @@ pub(crate) async fn update(
             forget_feed(&s, f).await;
         }
         return Err(e);
+    }
+    if prev_reach != "suggested" && p.rules.reach == "suggested" {
+        if let Some(sync) = s.sync_handle() {
+            let st = s.clone();
+            tokio::spawn(async move {
+                let _ = sync.backup_settings(&st).await;
+            });
+        }
     }
     Ok(Json(p))
 }
@@ -780,6 +803,7 @@ pub(crate) async fn tracks(
     Path(id): Path<String>,
 ) -> ApiResult<serde_json::Value> {
     let p = load(&s, &id)?;
+    check(&p.rules)?;
     let (r, _) = evaluate_pool(&s, &p.rules).await?;
     Ok(Json(serde_json::json!({
         "playlist": p,
@@ -811,6 +835,7 @@ pub(crate) async fn play(
         .get(&pm_zones::ZoneId::new(&body.zone))
         .ok_or_else(|| ApiError::not_found(format!("no zone {}", body.zone)))?;
     let p = load(&s, &id)?;
+    check(&p.rules)?;
     let (res, queues) = evaluate_pool(&s, &p.rules).await?;
     let mut items = Vec::new();
     let mut missing = Vec::new();
@@ -940,6 +965,7 @@ fn add_non_library_annotations(
             duration_ms: None,
             user_tags: HashSet::from([norm_tag(&tr.label)]),
             network_tags: HashSet::new(),
+            suggested_tags: HashSet::new(),
             from_network: false,
             bookmarked: false,
             tagged_by: Vec::new(),
@@ -977,6 +1003,7 @@ fn add_non_library_annotations(
             duration_ms: None,
             user_tags: HashSet::new(),
             network_tags: HashSet::new(),
+            suggested_tags: HashSet::new(),
             from_network: false,
             bookmarked: true,
             tagged_by: Vec::new(),
@@ -1041,6 +1068,7 @@ fn add_non_library_annotations(
             duration_ms: hit.duration_ms,
             user_tags: HashSet::new(),
             network_tags: HashSet::new(),
+            suggested_tags: HashSet::new(),
             from_network: false,
             bookmarked: true,
             tagged_by: Vec::new(),
@@ -1087,6 +1115,7 @@ fn add_non_library_annotations(
             duration_ms: None,
             user_tags: HashSet::new(),
             network_tags: ntags,
+            suggested_tags: HashSet::new(),
             from_network: true,
             bookmarked: false,
             tagged_by: net.tagged_by.clone(),
@@ -1136,6 +1165,14 @@ fn entry_to_item(
         plays_from: None,
         connect: Vec::new(),
         versions: 0,
+        suggested: (!e.suggested_tags.is_empty() && e.user_tags.is_empty() && e.network_tags.is_empty())
+            .then(|| {
+                e.suggested_tags
+                    .iter()
+                    .map(|l| format!("#{l}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }),
         ..Default::default()
     };
     let pi = pm_pubky::PlaylistItem {
@@ -1150,6 +1187,9 @@ fn entry_to_item(
     let mut tags: Vec<String> = e.user_tags.iter().chain(e.network_tags.iter()).cloned().collect();
     tags.sort();
     tags.dedup();
+    let mut suggested: Vec<String> = e.suggested_tags.iter().cloned().collect();
+    suggested.sort();
+    suggested.dedup();
     let item = SmartItem {
         uri: e.uri.clone(),
         title: e.title.clone().or(resolved.view.title),
@@ -1170,6 +1210,7 @@ fn entry_to_item(
         connect: resolved.view.connect,
         sites: e.sites.clone(),
         tags,
+        suggested,
         tagged_by: e.tagged_by.clone(),
         site: e.site.clone(),
         page: e.page.clone().or(resolved.view.page),
@@ -1257,7 +1298,34 @@ async fn evaluate_pool(
         .map(|a| a.trim().to_lowercase())
         .filter(|a| !a.is_empty())
         .collect();
-    let uses_network = r.reach != "me";
+    let uses_network = !matches!(r.reach.as_str(), "me" | "suggested");
+    let (suggested_by_track, suggested_wanted, suggested_by_uri) =
+        if r.reach == "suggested" && !want_tags.is_empty() {
+            let lib_arc = s.library.clone();
+            let want_tags_c = want_tags.clone();
+            let match_all = r.tags_match == "all";
+            tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
+                let lib = lib_arc.lock().expect("library poisoned");
+                if !crate::suggested_tags::enabled(&lib) {
+                    return Ok((HashMap::new(), Vec::new(), HashMap::new()));
+                }
+                let tr: HashMap<i64, HashSet<String>> = lib
+                    .search_tracks_by_suggested_tags(&want_tags_c, match_all, usize::MAX)?
+                    .into_iter()
+                    .map(|(tid, lbls)| (tid, lbls.into_iter().collect()))
+                    .collect();
+                let wanted = lib.search_wanted_uris_by_suggested_tags(&want_tags_c, match_all, true, true)?;
+                let by_uri: HashMap<String, HashSet<String>> = wanted
+                    .iter()
+                    .map(|wm| (norm_url(&wm.uri), wm.labels.iter().cloned().collect()))
+                    .collect();
+                Ok((tr, wanted, by_uri))
+            })
+            .await
+            .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??
+        } else {
+            (HashMap::new(), Vec::new(), HashMap::new())
+        };
     let needs_external = r.seeds.is_empty()
         && (!want_tags.is_empty()
             || uses_network
@@ -1380,6 +1448,11 @@ async fn evaluate_pool(
         }
         let plays = pool_facts.plays.get(&id).copied().unwrap_or((0, 0));
         let utags = lib_tags_by_id.get(&id).cloned().unwrap_or_default();
+        let stags = suggested_by_track
+            .get(&id)
+            .cloned()
+            .or_else(|| suggested_by_uri.get(&norm_url(&uri)).cloned())
+            .unwrap_or_default();
         let entry = PoolEntry {
             track: Some(t),
             uri,
@@ -1392,6 +1465,7 @@ async fn evaluate_pool(
             duration_ms: None,
             user_tags: utags,
             network_tags: HashSet::new(),
+            suggested_tags: stags,
             from_network: false,
             bookmarked: pool_facts.bookmarks.contains(&id),
             tagged_by: Vec::new(),
@@ -1499,6 +1573,65 @@ async fn evaluate_pool(
             let (entry, keys) = make_lib_entry(t, &described);
             pool.insert(entry, keys);
         }
+        for wm in suggested_wanted {
+            if wm.labels.is_empty() {
+                continue;
+            }
+            let mut keys = Vec::new();
+            keys_for_uri(&wm.uri, &mut keys);
+            if let Some(m) = &wm.recording_mbid {
+                let k = format!("mb:{}", m.to_lowercase());
+                if !keys.contains(&k) {
+                    keys.push(k);
+                }
+            }
+            if let Some(i) = &wm.isrc {
+                let norm = norm_isrc(i);
+                if !norm.is_empty() {
+                    let k = format!("isrc:{norm}");
+                    if !keys.contains(&k) {
+                        keys.push(k);
+                    }
+                }
+            }
+            let matched_idx = keys
+                .iter()
+                .find_map(|k| pool.keys.get(k).and_then(|v| v.first().copied()));
+            if let Some(idx) = matched_idx {
+                let root = pool.resolve(idx);
+                pool.slots[root].entry.suggested_tags.extend(wm.labels);
+            } else if !url_is_non_song(&wm.uri) {
+                let link = crate::discover::service_link(&wm.uri, true);
+                let svc_label = link.as_ref().map(|l| service_label(l.service));
+                let title = link
+                    .as_ref()
+                    .map(|l| format!("{} · {}", l.service, l.id))
+                    .unwrap_or_else(|| wm.uri.clone());
+                let entry = PoolEntry {
+                    track: None,
+                    uri: wm.uri.clone(),
+                    sites: svc_label.clone().into_iter().collect(),
+                    title: Some(title),
+                    artist: None,
+                    album: None,
+                    year: None,
+                    image: None,
+                    duration_ms: None,
+                    user_tags: HashSet::new(),
+                    network_tags: HashSet::new(),
+                    suggested_tags: wm.labels.into_iter().collect(),
+                    from_network: false,
+                    bookmarked: false,
+                    tagged_by: Vec::new(),
+                    plays: (0, 0),
+                    site: svc_label,
+                    page: wm.uri.starts_with("http").then(|| wm.uri.clone()),
+                    playable: crate::discover::playable_uri(&wm.uri),
+                    also_on: service_version(&wm.uri).into_iter().collect(),
+                };
+                pool.insert(entry, keys);
+            }
+        }
     }
 
     let mut unchecked = 0usize;
@@ -1578,6 +1711,7 @@ async fn evaluate_pool(
                         duration_ms: None,
                         user_tags: utags,
                         network_tags: HashSet::new(),
+                        suggested_tags: HashSet::new(),
                         from_network: true,
                         bookmarked: false,
                         tagged_by: it.tagged_by.clone(),

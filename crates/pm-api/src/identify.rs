@@ -604,6 +604,7 @@ fn launch(s: &Arc<NodeState>, opts: RunOptions) -> bool {
             p.clone()
         };
         remember_run(&st, &ended);
+        st.mark_suggested_backfill_dirty();
         st.notify_library();
     });
     true
@@ -727,6 +728,7 @@ pub(crate) async fn run_after_scan(s: &Arc<NodeState>, poll: std::time::Duration
                 match auto_settle_pass(s).await {
                     Ok(r) if r.settled > 0 => {
                         tracing::info!(settled = r.settled, by = ?r.by_rule, "identify: unsure songs settled automatically after a scan");
+                        s.mark_suggested_backfill_dirty();
                         s.notify_library();
                     }
                     Ok(_) => {}
@@ -1185,6 +1187,20 @@ async fn album_lane(
         };
         let mut left = Vec::new();
         if let Some(f) = fit.as_ref() {
+            if let Some(Some(rel)) = releases.get(&f.release) {
+                if !s.is_scanning() {
+                    let track_ids: Vec<i64> = w.tracks.iter().filter_map(|t| t.id.map(|id| id.0)).collect();
+                    let now = pm_library::db::now_unix();
+                    if let Err(e) = s
+                        .library
+                        .lock()
+                        .expect("library poisoned")
+                        .save_matches_from_identify_release(&track_ids, rel, now)
+                    {
+                        tracing::debug!("identify: saving release matches failed: {e}");
+                    }
+                }
+            }
             let mut matched = Vec::new();
             for t in w.tracks {
                 let id = t.id.map(|i| i.0).unwrap_or_default();
@@ -2513,6 +2529,7 @@ pub(crate) async fn accept(
         let st = s.clone();
         let _ = tokio::task::spawn_blocking(move || write_found_ids(&st, Some(&[track]))).await;
     }
+    s.mark_suggested_backfill_dirty();
     s.notify_library();
     Ok(Json(t))
 }
@@ -3023,6 +3040,7 @@ pub(crate) async fn set_match(
         after_scan(&s, 0);
     }
     let out = out?;
+    s.mark_suggested_backfill_dirty();
     s.notify_library();
     Ok(Json(out))
 }
@@ -3384,6 +3402,7 @@ pub(crate) async fn confirm(
             } else {
                 None
             };
+            s.mark_suggested_backfill_dirty();
             s.notify_library();
             let mut out = serde_json::json!({"confirmed": tracks, "count": tracks.len()});
             if let Some(f) = files {

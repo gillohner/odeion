@@ -638,6 +638,417 @@ impl Library {
             }))
     }
 
+    fn collect_credit_artist_rows(
+        credits: &[(Mbid, String)],
+        album_artists: &[String],
+        album_keys: &[String],
+        tagged_artists: &std::collections::HashSet<String>,
+        existing_positive_artists: &mut std::collections::HashSet<String>,
+        now: i64,
+        out: &mut Vec<(String, MatchRow)>,
+    ) {
+        let allowed_names: std::collections::HashSet<String> =
+            album_artists.iter().map(|n| plain_name(n)).collect();
+        for (mbid, name) in credits {
+            let key = plain_name(name);
+            if key.is_empty()
+                || (!allowed_names.is_empty() && !allowed_names.contains(&key))
+                || tagged_artists.contains(&key)
+                || existing_positive_artists.contains(&key)
+            {
+                continue;
+            }
+            existing_positive_artists.insert(key.clone());
+            out.push((
+                key,
+                MatchRow {
+                    mbid: Some(*mbid),
+                    source: MatchSource::Lookup,
+                    evidence: "from track identification".into(),
+                    credits: Vec::new(),
+                    size: album_keys.len().max(1) as i64,
+                    checked_at: now,
+                },
+            ));
+        }
+    }
+
+    fn save_matches_batch(&self, rows: &[(&'static str, String, MatchRow)]) -> Result<usize> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let mut check =
+            tx.prepare_cached("SELECT 1 FROM mb_matches WHERE kind = ?1 AND key = ?2 AND mbid IS NOT NULL")?;
+        let mut upsert = tx.prepare_cached(
+            "INSERT INTO mb_matches(kind, key, mbid, source, evidence, credits, size, checked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(kind, key) DO UPDATE SET mbid = excluded.mbid, source = excluded.source,
+             evidence = excluded.evidence, credits = excluded.credits, size = excluded.size,
+             checked_at = excluded.checked_at",
+        )?;
+        let mut saved = 0;
+        for (kind, key, row) in rows {
+            let already: bool = check
+                .query_row(params![*kind, key], |r| r.get::<_, i64>(0))
+                .optional()?
+                .is_some();
+            if already {
+                continue;
+            }
+            let credits: Vec<(String, &str)> = row
+                .credits
+                .iter()
+                .map(|(m, n)| (m.to_string(), n.as_str()))
+                .collect();
+            upsert.execute(params![
+                *kind,
+                key,
+                row.mbid.map(|m| m.to_string()),
+                source_name(row.source),
+                row.evidence,
+                serde_json::to_string(&credits).unwrap_or_else(|_| "[]".into()),
+                row.size,
+                row.checked_at,
+            ])?;
+            saved += 1;
+        }
+        drop(check);
+        drop(upsert);
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    /// Cached release lookup JSON saved by `identify` (`identify_mb_cache`), if any.
+    pub fn identify_mb_cached_release(&self, release: Mbid) -> Result<Option<Value>> {
+        let needle = format!("%release/{}%", release);
+        let body: Option<String> = self
+            .lock()
+            .query_row(
+                "SELECT body FROM identify_mb_cache WHERE key LIKE ?1 AND body IS NOT NULL ORDER BY fetched_at DESC LIMIT 1",
+                params![needle],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(body.and_then(|b| serde_json::from_str::<Value>(&b).ok()))
+    }
+
+    /// Keep album (`release-group`) and artist MBIDs from a fitting release returned by `identify`.
+    pub fn save_matches_from_identify_release(
+        &self,
+        track_ids: &[i64],
+        release: &Value,
+        now: i64,
+    ) -> Result<usize> {
+        if track_ids.is_empty() {
+            return Ok(0);
+        }
+        let (group, credits) = looked_up(release, None);
+        if group.is_none() && credits.is_empty() {
+            return Ok(0);
+        }
+        let (album_ids, artist_names) = {
+            let conn = self.lock();
+            let placeholders = std::iter::repeat_n("?", track_ids.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut album_stmt = conn.prepare(&format!(
+                "SELECT DISTINCT album_id FROM tracks WHERE id IN ({placeholders}) AND album_id IS NOT NULL"
+            ))?;
+            let album_ids: Vec<i64> = album_stmt
+                .query_map(rusqlite::params_from_iter(track_ids.iter()), |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()?;
+            let mut artist_stmt = conn.prepare(&format!(
+                "SELECT DISTINCT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+                 WHERE ta.track_id IN ({placeholders})"
+            ))?;
+            let artist_names: Vec<String> = artist_stmt
+                .query_map(rusqlite::params_from_iter(track_ids.iter()), |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()?;
+            (album_ids, artist_names)
+        };
+        let tagged_artists: std::collections::HashSet<String> = self
+            .artists_for_matching()?
+            .into_iter()
+            .filter(|a| a.mbid.is_some())
+            .map(|a| plain_name(&a.name))
+            .collect();
+        let mut existing_positive_artists: std::collections::HashSet<String> = self
+            .match_rows("artist")?
+            .into_iter()
+            .filter(|(_, r)| r.mbid.is_some())
+            .map(|(k, _)| k)
+            .collect();
+        let mut pending: Vec<(&'static str, String, MatchRow)> = Vec::new();
+        let mut matched_album_keys = Vec::new();
+        for album_id in album_ids {
+            let Some(a) = self.albums_for_matching(Some(album_id))?.into_iter().next() else {
+                continue;
+            };
+            let key = album_key(&a.title, &a.artist, a.tracks);
+            matched_album_keys.push(key.clone());
+            if a.release_group.is_none() {
+                if let Some(rg) = group {
+                    pending.push((
+                        "album",
+                        key,
+                        MatchRow {
+                            mbid: Some(rg),
+                            source: MatchSource::Lookup,
+                            evidence: "from track identification".into(),
+                            credits: credits.clone(),
+                            size: a.tracks,
+                            checked_at: now,
+                        },
+                    ));
+                }
+            }
+        }
+        let mut artist_rows = Vec::new();
+        Self::collect_credit_artist_rows(
+            &credits,
+            &artist_names,
+            &matched_album_keys,
+            &tagged_artists,
+            &mut existing_positive_artists,
+            now,
+            &mut artist_rows,
+        );
+        for (key, row) in artist_rows {
+            pending.push(("artist", key, row));
+        }
+        self.save_matches_batch(&pending)
+    }
+
+    /// Backfill `mb_matches` for albums and artists from what `identify` already cached
+    /// (`identify_mb_cache`, `identify_state.release_mbid`, and `fingerprints.lookup_json`),
+    /// never overwriting existing file-tag IDs or already-positive `mb_matches`.
+    pub fn backfill_matches_from_identify(&self, now: i64) -> Result<usize> {
+        let (raw_releases, album_releases, track_fps) = {
+            let conn = self.lock();
+            let mut rel_stmt = conn.prepare(
+                "SELECT body FROM identify_mb_cache WHERE key LIKE '%/release/%' AND body IS NOT NULL ORDER BY fetched_at DESC",
+            )?;
+            let raw_releases: Vec<String> = rel_stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<_, _>>()?;
+            let mut st_stmt = conn.prepare(
+                "SELECT DISTINCT t.album_id, st.release_mbid
+                 FROM identify_state st
+                 JOIN tracks t ON t.id = st.track_id
+                 WHERE t.album_id IS NOT NULL AND st.release_mbid IS NOT NULL",
+            )?;
+            let mut album_releases: HashMap<i64, Vec<String>> = HashMap::new();
+            for row in st_stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+                let (aid, rel) = row?;
+                let list = album_releases.entry(aid).or_default();
+                if !list.contains(&rel) {
+                    list.push(rel);
+                }
+            }
+            let mut fp_stmt = conn.prepare(
+                "SELECT t.id, t.recording_mbid, t.album_id, al.title,
+                        (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+                         WHERE ta.track_id = t.id ORDER BY ta.position LIMIT 1),
+                        fp.lookup_json
+                 FROM tracks t
+                 JOIN files f ON f.track_id = t.id AND +f.missing = 0
+                 JOIN identify_file_keys k ON k.path = f.path
+                 JOIN fingerprints fp ON fp.file_key = k.file_key
+                 LEFT JOIN albums al ON al.id = t.album_id
+                 WHERE t.recording_mbid IS NOT NULL AND fp.lookup_json IS NOT NULL",
+            )?;
+            type FpRow = (i64, String, Option<i64>, Option<String>, Option<String>, String);
+            let track_fps: Vec<FpRow> = fp_stmt
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                })?
+                .collect::<std::result::Result<_, _>>()?;
+            (raw_releases, album_releases, track_fps)
+        };
+
+        // Parse cached release JSON after releasing the SQLite connection lock.
+        let mut cached_releases: HashMap<String, Value> = HashMap::new();
+        for raw in raw_releases {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(id) = val["id"].as_str() {
+                    cached_releases.entry(id.to_string()).or_insert(val);
+                }
+            }
+        }
+
+        let albums = self.albums_for_matching(None)?;
+        let albums_by_id: HashMap<i64, &AlbumRow> = albums.iter().map(|a| (a.id, a)).collect();
+
+        let tag_artists: std::collections::HashSet<String> = self
+            .artists_for_matching()?
+            .into_iter()
+            .filter(|a| a.mbid.is_some())
+            .map(|a| plain_name(&a.name))
+            .collect();
+        let mut existing_positive_artists: std::collections::HashSet<String> = self
+            .match_rows("artist")?
+            .into_iter()
+            .filter(|(_, r)| r.mbid.is_some())
+            .map(|(k, _)| k)
+            .collect();
+        let mut existing_positive_albums: std::collections::HashSet<String> = self
+            .match_rows("album")?
+            .into_iter()
+            .filter(|(_, r)| r.mbid.is_some())
+            .map(|(k, _)| k)
+            .collect();
+        let mut pending: Vec<(&'static str, String, MatchRow)> = Vec::new();
+
+        // 1. From tagged or identify_state release_mbid + cached MusicBrainz release lookup.
+        for a in &albums {
+            let key = album_key(&a.title, &a.artist, a.tracks);
+            let album_already_matched = a.release_group.is_some() || existing_positive_albums.contains(&key);
+            if album_already_matched && tag_artists.contains(&plain_name(&a.artist)) {
+                continue;
+            }
+            let mut candidate_rels: Vec<String> = Vec::new();
+            if let Some(r) = a.release {
+                candidate_rels.push(r.to_string());
+            }
+            if let Some(rels) = album_releases.get(&a.id) {
+                for r in rels {
+                    if !candidate_rels.contains(r) {
+                        candidate_rels.push(r.clone());
+                    }
+                }
+            }
+            type ReleaseLookup = (Option<Mbid>, Vec<(Mbid, String)>);
+            let looked: Vec<ReleaseLookup> = candidate_rels
+                .iter()
+                .filter_map(|r| cached_releases.get(r).map(|v| looked_up(v, None)))
+                .collect();
+            let groups: Vec<Mbid> = looked.iter().filter_map(|(g, _)| *g).collect();
+            if !album_already_matched && !groups.is_empty() && groups.iter().all(|g| *g == groups[0]) {
+                let credits = looked
+                    .iter()
+                    .flat_map(|(_, c)| c.iter().cloned())
+                    .collect::<Vec<_>>();
+                existing_positive_albums.insert(key.clone());
+                pending.push((
+                    "album",
+                    key.clone(),
+                    MatchRow {
+                        mbid: Some(groups[0]),
+                        source: MatchSource::Lookup,
+                        evidence: "from track identification".into(),
+                        credits: credits.clone(),
+                        size: a.tracks,
+                        checked_at: now,
+                    },
+                ));
+                let artist_names = vec![a.artist.clone()];
+                let mut artist_rows = Vec::new();
+                Self::collect_credit_artist_rows(
+                    &credits,
+                    &artist_names,
+                    &[key],
+                    &tag_artists,
+                    &mut existing_positive_artists,
+                    now,
+                    &mut artist_rows,
+                );
+                for (ak, ar) in artist_rows {
+                    pending.push(("artist", ak, ar));
+                }
+            } else if !looked.is_empty() {
+                let credits: Vec<(Mbid, String)> = looked.into_iter().flat_map(|(_, c)| c).collect();
+                let artist_names = vec![a.artist.clone()];
+                let mut artist_rows = Vec::new();
+                Self::collect_credit_artist_rows(
+                    &credits,
+                    &artist_names,
+                    &[key],
+                    &tag_artists,
+                    &mut existing_positive_artists,
+                    now,
+                    &mut artist_rows,
+                );
+                for (ak, ar) in artist_rows {
+                    pending.push(("artist", ak, ar));
+                }
+            }
+        }
+
+        // 2. From AcoustID fingerprint lookup_json when recording matches unambiguous artist/release-group.
+        for (_tid, rec_id, album_id, album_title, artist_name, json) in track_fps {
+            let Ok(answer) = serde_json::from_str::<crate::identify::LookupResponse>(&json) else {
+                continue;
+            };
+            let Some(rec) = answer
+                .results
+                .iter()
+                .flat_map(|r| r.recordings.iter())
+                .find(|rec| rec.id == rec_id)
+            else {
+                continue;
+            };
+            if rec.artists.len() == 1 {
+                if let (Some(aid), Some(local_name)) = (
+                    rec.artists[0].id.as_deref().and_then(|s| Mbid::parse(s).ok()),
+                    artist_name.as_deref(),
+                ) {
+                    let key = plain_name(local_name);
+                    if !key.is_empty()
+                        && key == plain_name(&rec.artists[0].name)
+                        && !tag_artists.contains(&key)
+                        && !existing_positive_artists.contains(&key)
+                    {
+                        existing_positive_artists.insert(key.clone());
+                        pending.push((
+                            "artist",
+                            key,
+                            MatchRow {
+                                mbid: Some(aid),
+                                source: MatchSource::Lookup,
+                                evidence: "from track fingerprint".into(),
+                                credits: Vec::new(),
+                                size: 1,
+                                checked_at: now,
+                            },
+                        ));
+                    }
+                }
+            }
+            if rec.releasegroups.len() == 1 {
+                if let (Some(aid), Some(rg_mbid)) = (album_id, Mbid::parse(&rec.releasegroups[0].id).ok()) {
+                    if let Some(a) = albums_by_id.get(&aid) {
+                        let a_key = album_key(&a.title, &a.artist, a.tracks);
+                        if a.release_group.is_none() && !existing_positive_albums.contains(&a_key) {
+                            let agrees = rec.releasegroups[0]
+                                .title
+                                .as_deref()
+                                .or(album_title.as_deref())
+                                .is_none_or(|rt| plain_name(rt) == plain_name(&a.title));
+                            if agrees {
+                                existing_positive_albums.insert(a_key.clone());
+                                pending.push((
+                                    "album",
+                                    a_key,
+                                    MatchRow {
+                                        mbid: Some(rg_mbid),
+                                        source: MatchSource::Lookup,
+                                        evidence: "from track fingerprint".into(),
+                                        credits: Vec::new(),
+                                        size: a.tracks,
+                                        checked_at: now,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.save_matches_batch(&pending)
+    }
+
     /// How much of the library has ids, and from where.
     pub fn match_counts(&self) -> Result<MatchCounts> {
         let now = now_unix();
@@ -1107,6 +1518,51 @@ mod tests {
             (c.albums.unmatched, c.artists.unmatched, c.artists.pending),
             (2, 2, 0),
             "{c:?}"
+        );
+    }
+
+    #[test]
+    fn backfill_matches_from_identify_populates_missing_album_and_artist_mbids() {
+        let lib = Library::open_in_memory().unwrap();
+        let mut t = track("/m/identified.flac", "Song One", "The Band", "Debut");
+        let rec_mbid = "33333333-3333-3333-3333-333333333333";
+        t.recording_mbid = Some(Mbid::parse(rec_mbid).unwrap());
+        let tid = lib.upsert_track(&t).unwrap().0;
+        let tracks = lib.list_tracks(None, 10).unwrap();
+        let album_id = tracks[0].album.as_ref().unwrap().id.unwrap();
+        let artist_id = tracks[0].artists[0].id.unwrap();
+        // Simulate identify_state + identify_mb_cache populated by identification
+        let rel_mbid = "44444444-4444-4444-4444-444444444444";
+        let rg_mbid = "55555555-5555-5555-5555-555555555555";
+        let ar_mbid = "66666666-6666-6666-6666-666666666666";
+        lib.lock()
+            .execute(
+                "INSERT INTO identify_state(track_id, state, checked_at, release_mbid) VALUES (?1, 'identified', 100, ?2)",
+                params![tid, rel_mbid],
+            )
+            .unwrap();
+        let cached = serde_json::json!({
+            "id": rel_mbid,
+            "title": "Debut",
+            "release-group": {"id": rg_mbid, "title": "Debut"},
+            "artist-credit": [{"name": "The Band", "artist": {"id": ar_mbid, "name": "The Band"}}],
+            "media": []
+        });
+        lib.save_identify_mb(
+            &format!("https://musicbrainz.org/ws/2/release/{rel_mbid}?inc=recordings"),
+            Some(&cached.to_string()),
+        )
+        .unwrap();
+
+        let saved = lib.backfill_matches_from_identify(200).unwrap();
+        assert_eq!(saved, 2);
+        assert_eq!(
+            lib.album_match(album_id).unwrap().unwrap().mbid.to_string(),
+            rg_mbid
+        );
+        assert_eq!(
+            lib.artist_match(artist_id).unwrap().unwrap().mbid.to_string(),
+            ar_mbid
         );
     }
 }

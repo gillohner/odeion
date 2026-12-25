@@ -74,6 +74,9 @@ pub fn music_types() -> String {
     MUSIC_TYPES.join(",")
 }
 pub const LOOKUP_CHUNK: usize = 500;
+/// Maximum URIs returned with MusicBrainz catalogue `labels` by `POST /v1/resources/lookup`.
+/// Beyond 8 URIs Pinakes silently skips the rest without distinguishing skipped from unknown.
+pub const CATALOGUE_LOOKUP_CHUNK: usize = 8;
 const BUDGET_PER_MINUTE: usize = 120;
 
 #[derive(Debug, thiserror::Error)]
@@ -82,6 +85,8 @@ pub enum PinakesError {
     Transport(#[from] reqwest::Error),
     #[error("rate limited; retry after {retry_after:?}")]
     RateLimited { retry_after: Option<Duration> },
+    #[error("service unavailable; retry after {retry_after:?}")]
+    ServiceUnavailable { retry_after: Option<Duration> },
     #[error("not found")]
     NotFound,
     #[error("bad request: {0}")]
@@ -144,9 +149,12 @@ impl AlsoOn {
 /// The one card every route returns. Absent values are `None`, never `""`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Card {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub uri: String,
     /// `ok`, `pending`, `unreachable`, `missing`, `error`.
+    #[serde(default)]
     pub status: String,
     /// A schema.org type such as `MusicRecording`, `VideoObject`, `Event`.
     #[serde(rename = "type", default)]
@@ -194,6 +202,12 @@ pub struct Card {
     /// `None` from a daemon that does not count them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collections: Option<u64>,
+    /// Public labels carried on the card (for example, genres or community tags).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
+    /// Attribution lines for fields read from third-party datasets (for example MusicBrainz).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<Credit>,
     /// Events: up to 3 listings that are possibly the same event (a hint,
     /// never a merge).
     #[serde(default)]
@@ -201,6 +215,23 @@ pub struct Card {
     /// Any field this client does not know yet, preserved.
     #[serde(flatten, default)]
     pub extra: Map<String, Value>,
+}
+
+/// Attribution for one field or set of fields on a Pinakes card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Credit {
+    #[serde(default)]
+    pub field: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_url: Option<String>,
 }
 
 /// Same-event hint on event and occurrence cards: starts within 300 s,
@@ -239,6 +270,9 @@ pub struct Facts {
     /// The album the recording first appeared on (not a compilation).
     #[serde(default)]
     pub original_album: Option<String>,
+    /// Genres as Pinakes joins them (`; `-separated); see [`Facts::genres`].
+    #[serde(default)]
+    pub genre: Option<String>,
     /// Seconds, sent as a string or a number.
     #[serde(default)]
     pub duration: Option<Value>,
@@ -247,6 +281,17 @@ pub struct Facts {
 }
 
 impl Facts {
+    pub fn genres(&self) -> Vec<String> {
+        self.genre
+            .as_deref()
+            .unwrap_or("")
+            .split([';', ','])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
     pub fn isrcs(&self) -> Vec<String> {
         self.isrc
             .as_deref()
@@ -555,9 +600,18 @@ pub struct InfoCounts {
     pub occurrences: i64,
 }
 
+/// A catalogue reported by `GET /v1/info`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct InfoCatalogue {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 /// `GET /v1/info`. The public listener sends `api_shape` and `limits`; `counts` and
 /// `ingestion` only come from the admin listener's info.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Info {
     #[serde(default)]
     pub version: Option<String>,
@@ -570,8 +624,19 @@ pub struct Info {
     pub counts: Option<InfoCounts>,
     #[serde(default)]
     pub ingestion: Vec<Value>,
+    #[serde(default)]
+    pub catalogues: Vec<InfoCatalogue>,
     #[serde(flatten, default)]
     pub extra: Map<String, Value>,
+}
+
+impl Info {
+    /// True when this Pinakes instance serves the pre-loaded MusicBrainz catalogue (`labels`).
+    pub fn has_musicbrainz_catalogue(&self) -> bool {
+        self.catalogues
+            .iter()
+            .any(|c| c.name == "musicbrainz" && c.enabled)
+    }
 }
 
 /// `GET /v1/search` parameters. `None` fields are not sent.
@@ -738,13 +803,18 @@ pub struct PinakesClient {
 
 impl PinakesClient {
     pub fn new(config: &PmPubkyConfig) -> Result<Self, PinakesError> {
+        Self::with_user_agent(&config.pinakes_base, &config.user_agent())
+    }
+
+    /// Client with an explicit `User-Agent` (for standalone phone mode).
+    pub fn with_user_agent(pinakes_base: &str, user_agent: &str) -> Result<Self, PinakesError> {
         let http = reqwest::Client::builder()
-            .user_agent(config.user_agent())
+            .user_agent(user_agent)
             .timeout(Duration::from_secs(30))
             .build()?;
         Ok(Self {
             http,
-            base: config.pinakes_base.trim_end_matches('/').to_string(),
+            base: pinakes_base.trim_end_matches('/').to_string(),
             budget: Budget::new(BUDGET_PER_MINUTE),
         })
     }
@@ -757,6 +827,89 @@ impl PinakesClient {
         format!("{}/v1{path}", self.base)
     }
 
+    fn parse_retry_after(value: &str) -> Option<Duration> {
+        let s = value.trim();
+        if s.is_empty() {
+            return None;
+        }
+        if let Ok(secs) = s.parse::<u64>() {
+            return Some(Duration::from_secs(secs.min(86_400)));
+        }
+        // RFC 9110 IMF-fixdate: "Wed, 21 Oct 2015 07:28:00 GMT"
+        let rest = s.split_once(',')?.1.trim();
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if parts.len() != 5 || !parts[4].eq_ignore_ascii_case("GMT") {
+            return None;
+        }
+        let day: i64 = parts[0].parse().ok()?;
+        let month: i64 = match parts[1] {
+            "Jan" => 1,
+            "Feb" => 2,
+            "Mar" => 3,
+            "Apr" => 4,
+            "May" => 5,
+            "Jun" => 6,
+            "Jul" => 7,
+            "Aug" => 8,
+            "Sep" => 9,
+            "Oct" => 10,
+            "Nov" => 11,
+            "Dec" => 12,
+            _ => return None,
+        };
+        let year: i64 = parts[2].parse().ok()?;
+        let hms: Vec<&str> = parts[3].split(':').collect();
+        if hms.len() != 3 {
+            return None;
+        }
+        let hour: i64 = hms[0].parse().ok()?;
+        let min: i64 = hms[1].parse().ok()?;
+        let sec: i64 = hms[2].parse().ok()?;
+        if !(1..=31).contains(&day)
+            || !(0..=23).contains(&hour)
+            || !(0..=59).contains(&min)
+            || !(0..=60).contains(&sec)
+        {
+            return None;
+        }
+        // Days since Unix epoch (Howard Hinnant's civil-to-days algorithm)
+        let y = if month <= 2 { year - 1 } else { year };
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = y - era * 400;
+        let m_adj = month + if month > 2 { -3 } else { 9 };
+        let doy = (153 * m_adj + 2) / 5 + day - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        let target_secs = days * 86_400 + hour * 3_600 + min * 60 + sec;
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs() as i64;
+        let delta = (target_secs - now_secs).clamp(0, 86_400) as u64;
+        Some(Duration::from_secs(delta))
+    }
+
+    fn retry_after_header(resp: &reqwest::Response) -> Option<Duration> {
+        resp.headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(Self::parse_retry_after)
+    }
+
+    async fn send_once(
+        &self,
+        build: impl Fn() -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, PinakesError> {
+        self.budget.acquire().await;
+        let resp = build().send().await?;
+        let retry_after = Self::retry_after_header(&resp);
+        match resp.status() {
+            StatusCode::TOO_MANY_REQUESTS => Err(PinakesError::RateLimited { retry_after }),
+            StatusCode::SERVICE_UNAVAILABLE => Err(PinakesError::ServiceUnavailable { retry_after }),
+            _ => Ok(resp),
+        }
+    }
+
     async fn send(
         &self,
         build: impl Fn() -> reqwest::RequestBuilder,
@@ -764,14 +917,14 @@ impl PinakesClient {
         self.budget.acquire().await;
         let resp = build().send().await?;
         if resp.status() != StatusCode::TOO_MANY_REQUESTS {
+            if resp.status() == StatusCode::SERVICE_UNAVAILABLE {
+                return Err(PinakesError::ServiceUnavailable {
+                    retry_after: Self::retry_after_header(&resp),
+                });
+            }
             return Ok(resp);
         }
-        let retry_after = resp
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            .map(Duration::from_secs);
+        let retry_after = Self::retry_after_header(&resp);
         tracing::warn!(?retry_after, "pinakes rate limited; retrying once");
         tokio::time::sleep(
             retry_after
@@ -783,6 +936,11 @@ impl PinakesClient {
         let resp = build().send().await?;
         if resp.status() == StatusCode::TOO_MANY_REQUESTS {
             return Err(PinakesError::RateLimited { retry_after });
+        }
+        if resp.status() == StatusCode::SERVICE_UNAVAILABLE {
+            return Err(PinakesError::ServiceUnavailable {
+                retry_after: Self::retry_after_header(&resp),
+            });
         }
         Ok(resp)
     }
@@ -815,6 +973,13 @@ impl PinakesClient {
     pub async fn info(&self) -> Result<Info, PinakesError> {
         let url = self.url("/info");
         let resp = self.send(|| self.http.get(&url)).await?;
+        Self::json(resp).await
+    }
+
+    /// Single-attempt `/v1/info` for background checks: surfaces `429`/`503` immediately.
+    pub async fn info_once(&self) -> Result<Info, PinakesError> {
+        let url = self.url("/info");
+        let resp = self.send_once(|| self.http.get(&url)).await?;
         Self::json(resp).await
     }
 
@@ -962,6 +1127,34 @@ impl PinakesClient {
         Self::json(resp).await
     }
 
+    /// Single-attempt bulk lookup chunked to `<= CATALOGUE_LOOKUP_CHUNK` (8) URIs per request
+    /// so MusicBrainz catalogue cards are never silently truncated.
+    pub async fn lookup_catalogue_once(&self, uris: &[String]) -> Result<Vec<Card>, PinakesError> {
+        let mut out = Vec::new();
+        for chunk in uris.chunks(CATALOGUE_LOOKUP_CHUNK) {
+            let url = self.url("/resources/lookup");
+            let body = serde_json::json!({ "uris": chunk });
+            let resp = self.send_once(|| self.http.post(&url).json(&body)).await?;
+            let cards: Vec<Card> = Self::json(resp).await?;
+            out.extend(cards);
+        }
+        Ok(out)
+    }
+
+    /// Single-attempt bulk lookup for background jobs: surfaces `429`/`503` with `Retry-After`
+    /// instead of sleeping and retrying.
+    pub async fn lookup_once(&self, uris: &[String]) -> Result<Vec<Card>, PinakesError> {
+        let mut out = Vec::new();
+        for chunk in uris.chunks(LOOKUP_CHUNK) {
+            let url = self.url("/resources/lookup");
+            let body = serde_json::json!({ "uris": chunk });
+            let resp = self.send_once(|| self.http.post(&url).json(&body)).await?;
+            let cards: Vec<Card> = Self::json(resp).await?;
+            out.extend(cards);
+        }
+        Ok(out)
+    }
+
     /// Compose-time preview for a link nobody tagged yet. Synchronous for a
     /// few seconds, then `202` with a pending card, surfaced as
     /// [`PinakesError::Pending`]. Budget: 30/min per IP.
@@ -969,6 +1162,19 @@ impl PinakesClient {
         let url = self.url("/resolve");
         let body = serde_json::json!({ "uri": uri });
         let resp = self.send(|| self.http.post(&url).json(&body)).await?;
+        if resp.status() == StatusCode::ACCEPTED {
+            let pending: ResourceDetail = Self::json(resp).await?;
+            return Err(PinakesError::Pending(Box::new(pending)));
+        }
+        Self::json(resp).await
+    }
+
+    /// Single-attempt resolve for slow background jobs: never sleeps on `429`/`503` and
+    /// surfaces `202` as [`PinakesError::Pending`].
+    pub async fn resolve_once(&self, uri: &str) -> Result<ResourceDetail, PinakesError> {
+        let url = self.url("/resolve");
+        let body = serde_json::json!({ "uri": uri });
+        let resp = self.send_once(|| self.http.post(&url).json(&body)).await?;
         if resp.status() == StatusCode::ACCEPTED {
             let pending: ResourceDetail = Self::json(resp).await?;
             return Err(PinakesError::Pending(Box::new(pending)));
@@ -1020,5 +1226,18 @@ mod tests {
         b.acquire().await;
         b.acquire().await;
         assert!(t.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn retry_after_parses_seconds_and_http_date() {
+        assert_eq!(
+            PinakesClient::parse_retry_after("42"),
+            Some(Duration::from_secs(42))
+        );
+        assert_eq!(
+            PinakesClient::parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(PinakesClient::parse_retry_after("not-a-date"), None);
     }
 }

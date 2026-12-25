@@ -102,6 +102,9 @@ pub struct HomeQuery {
     /// Tag page: comma-separated labels, all must match.
     #[serde(default)]
     pub labels: Option<String>,
+    /// Include Pinakes suggested tags (`true` by default).
+    #[serde(default)]
+    pub suggested: Option<bool>,
 }
 
 /// The owner's city for concerts.
@@ -309,7 +312,10 @@ pub(crate) fn invalidate_all() {
 
 /// Where a section is cached: one canonical key builder shared by production and tests.
 pub(crate) fn section_key_with_tag(name: &str, q: &HomeQuery, who_tag: &str) -> String {
-    format!("{name}|{:?}|{:?}|{:?}|{}", q.window, q.limit, q.labels, who_tag)
+    format!(
+        "{name}|{:?}|{:?}|{:?}|{:?}|{}",
+        q.window, q.limit, q.labels, q.suggested, who_tag
+    )
 }
 
 #[cfg(test)]
@@ -503,6 +509,33 @@ async fn build_for(
     name: &str,
     q: &HomeQuery,
 ) -> HomeSection {
+    let limit = q.limit.unwrap_or(12).clamp(1, 60);
+    if name == "tag" && s.discovery().is_none() {
+        let suggested_on = crate::suggested_tags::enabled(&s.library.lock().expect("library poisoned"));
+        if q.suggested == Some(false) || !suggested_on {
+            return HomeSection {
+                needs: Some("contact".into()),
+                note: Some("Set the upstream contact in Settings to see what Pubky knows.".into()),
+                ..Default::default()
+            };
+        }
+        let labels: Vec<String> = q
+            .labels
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .map(|l| l.trim().trim_start_matches('#').to_lowercase())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let items = crate::discover::suggested_discover_items(s, &labels, limit, &Default::default());
+        return HomeSection {
+            note: items
+                .is_empty()
+                .then(|| "Nothing carries all of these tags yet.".into()),
+            items,
+            ..Default::default()
+        };
+    }
     let Some(d) = s.discovery() else {
         let is_listener = caller.role == crate::accounts::Role::Listener
             || matches!(
@@ -519,7 +552,6 @@ async fn build_for(
             ..Default::default()
         };
     };
-    let limit = q.limit.unwrap_or(12).clamp(1, 60);
     let me = caller_key(s, caller);
     if name == "following" {
         let (posts, posts_err, posts_partial) = bookmarked_posts_for(s, caller).await;
@@ -683,6 +715,25 @@ async fn build_for(
     };
     let mut items = merge_same(listed);
     name_placeholders(s, &mut items).await;
+    if name == "tag" && q.suggested != Some(false) {
+        let labels: Vec<String> = q
+            .labels
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .map(|l| l.trim().trim_start_matches('#').to_lowercase())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let existing = {
+            let lib = s.library.lock().expect("library poisoned");
+            crate::discover::existing_track_ids_for_items(&lib, &items)
+        };
+        let rem = limit.saturating_sub(items.len());
+        if rem > 0 {
+            let extra = crate::discover::suggested_discover_items(s, &labels, rem, &existing);
+            items.extend(extra);
+        }
+    }
     HomeSection {
         note: items.is_empty().then(|| empty_line.to_string()),
         items,
@@ -741,6 +792,13 @@ pub(crate) async fn set_location(
         st.sections.retain(|k, _| !k.starts_with("concerts|"));
     }
     Ok(Json(loc))
+}
+
+/// Clear cached `home/tag` sections when suggested-tags settings or Pinakes server change.
+pub(crate) fn forget_tag_cache() {
+    let mut st = cache().lock().expect("home cache");
+    st.gen_no = st.gen_no.wrapping_add(1);
+    st.sections.retain(|k, _| !k.starts_with("tag|"));
 }
 
 /// A city to coordinates, once, through OpenStreetMap's Nominatim (its usage

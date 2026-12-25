@@ -87,6 +87,43 @@ where
         .collect())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredSuggestedCredit {
+    pub field: String,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct StoredSuggested {
+    pub uri: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mbid: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub isrcs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artist_names: Vec<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub credits: Vec<StoredSuggestedCredit>,
+    pub status: String,
+    #[serde(default)]
+    pub fetched_at: i64,
+    #[serde(default)]
+    pub next_retry_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredSmart {
     pub id: String,
@@ -190,6 +227,24 @@ pub struct Local {
     pub follow_aside: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    #[serde(default)]
+    pub suggested_cache: HashMap<String, StoredSuggested>,
+    #[serde(default)]
+    pub suggested_wanted: BTreeMap<String, (String, i64)>,
+    #[serde(default)]
+    pub suggested_enabled: Option<bool>,
+    #[serde(default)]
+    pub suggested_cooldown_until: i64,
+    #[serde(default)]
+    pub suggested_hour_window: i64,
+    #[serde(default)]
+    pub suggested_hour_used: u32,
+    #[serde(default)]
+    pub suggested_pinakes_base: Option<String>,
+    #[serde(default)]
+    pub suggested_source_sig: Option<String>,
+    #[serde(default)]
+    pub suggested_catalogue_on: Option<bool>,
 }
 
 /// Queue a collection operation while coalescing redundant pending entries for the same `id`
@@ -597,6 +652,7 @@ async fn bookmark(p: &Arc<Phone>, it: &Item, on: bool) -> Response {
         Err(e) => return super::source_err(e),
     };
     let at = pm_pubky::ids::now_micros();
+    let mut need_suggested = false;
     let kept = change(p, |l| {
         if on {
             l.bookmarks.insert(url.clone(), at);
@@ -607,6 +663,7 @@ async fn bookmark(p: &Arc<Phone>, it: &Item, on: bool) -> Response {
                 on: true,
                 at,
             });
+            need_suggested = super::suggested::record_wanted_in_local(l, &url, "track");
         } else {
             l.bookmarks.remove(&url);
             l.pending
@@ -633,6 +690,9 @@ async fn bookmark(p: &Arc<Phone>, it: &Item, on: bool) -> Response {
             .await;
     }
     p.data_soon();
+    if need_suggested {
+        super::suggested::spawn_if_idle(p);
+    }
     Json(json!({ "uri": url, "favourite": on, "pending": true })).into_response()
 }
 
@@ -673,19 +733,25 @@ pub(crate) async fn played(State(p): State<Arc<Phone>>, Json(b): Json<Played>) -
         pm_model::MusicUri::Service(s) => Some(s.service.label().to_string()),
         _ => None,
     };
+    let url = uri.to_url();
+    let mut need_suggested = false;
     let kept = change(&p, |l| {
         l.pending.push(Pending::Listen {
-            url: uri.to_url(),
+            url: url.clone(),
             service,
             duration_ms: b.duration_ms,
             at: pm_pubky::ids::now_micros(),
             id: None,
-        })
+        });
+        need_suggested = super::suggested::record_wanted_in_local(l, &url, "track");
     });
     if let Err(e) = kept {
         return not_kept(e);
     }
     p.data_soon();
+    if need_suggested {
+        super::suggested::spawn_if_idle(&p);
+    }
     Json(json!({ "plays": [] })).into_response()
 }
 
@@ -1288,6 +1354,12 @@ fn merge_smart_map(l: &mut Local, prefs: &Value) -> bool {
         }
         match serde_json::from_value::<StoredSmart>(val.clone()) {
             Ok(rem) => {
+                if rem.rules.reach == "suggested" {
+                    continue;
+                }
+                if l.smart.get(id).is_some_and(|loc| loc.rules.reach == "suggested") {
+                    continue;
+                }
                 if let Some(&del_at) = l.smart_deleted.get(id) {
                     if del_at >= rem.updated_at {
                         to_queue.push((id.clone(), del_at));
@@ -1315,6 +1387,11 @@ fn merge_smart_map(l: &mut Local, prefs: &Value) -> bool {
     }
 
     for (id, loc) in &l.smart {
+        if loc.rules.reach == "suggested" {
+            // Suggested collections stay local to this device (`F`) and are never queued to prefs.json.
+            next_smart.insert(id.clone(), loc.clone());
+            continue;
+        }
         if next_smart.contains_key(id) || next_extra.contains_key(id) || deleted_remote.contains_key(id) {
             continue;
         }
@@ -1375,7 +1452,12 @@ async fn write_smart_prefs(acct: &Account, p: &Phone) -> Result<WriteOutcome, Wr
                 .iter()
                 .any(|op| matches!(op, Pending::Smart { id: None, .. }));
         let keys: Vec<String> = if all_local {
-            l.smart.keys().chain(l.smart_deleted.keys()).cloned().collect()
+            l.smart
+                .iter()
+                .filter(|(_, sm)| sm.rules.reach != "suggested")
+                .map(|(id, _)| id.clone())
+                .chain(l.smart_deleted.keys().cloned())
+                .collect()
         } else {
             queued_ids.iter().cloned().collect()
         };
@@ -1391,7 +1473,7 @@ async fn write_smart_prefs(acct: &Account, p: &Phone) -> Result<WriteOutcome, Wr
                         .and_then(Value::as_i64)
                 })
                 .unwrap_or(0);
-            if let Some(sm) = l.smart.get(&id) {
+            if let Some(sm) = l.smart.get(&id).filter(|sm| sm.rules.reach != "suggested") {
                 if rem_del.is_none() && sm.updated_at >= rem_at {
                     if let Ok(v) = serde_json::to_value(sm) {
                         obj.insert(id, v);
@@ -1893,6 +1975,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
             let to_queue: Vec<(String, i64)> = l
                 .smart
                 .iter()
+                .filter(|(_, sm)| sm.rules.reach != "suggested")
                 .map(|(id, sm)| (id.clone(), sm.updated_at))
                 .chain(l.smart_deleted.iter().map(|(id, &del_at)| (id.clone(), del_at)))
                 .filter(|(id, _)| !pending_smart.contains(id))

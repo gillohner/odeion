@@ -72,6 +72,10 @@ impl PinakesReader {
             .insert(uri.to_string(), (Instant::now(), card.clone()));
     }
 
+    pub fn clear(&self) {
+        self.cache.lock().expect("reader cache").clear();
+    }
+
     /// Wait for the next resolve slot.
     async fn pace(&self) {
         let mut last = self.last_resolve.lock().await;
@@ -95,16 +99,25 @@ pub async fn card(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     if let Some(c) = s.pinakes_reader.cached(&uri) {
         return c;
     }
+    let start_epoch = s.pinakes_epoch();
     let Some(d) = s.discovery() else {
         return Card::Unknown;
     };
     match d.resource_for(&uri).await {
         Ok(Some(r)) => {
+            if s.pinakes_epoch() != start_epoch {
+                return Card::Unknown;
+            }
             let c = Card::Found(Box::new(r));
             s.pinakes_reader.remember(&uri, &c);
+            crate::suggested_tags::ingest_reader_card(s, &uri, &c, start_epoch);
             return c;
         }
-        Ok(None) => {}
+        Ok(None) => {
+            if s.pinakes_epoch() != start_epoch {
+                return Card::Unknown;
+            }
+        }
         Err(e) => {
             tracing::debug!(%uri, "pinakes by-uri: {e}");
             return Card::Unknown;
@@ -125,13 +138,18 @@ pub async fn card_now(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     if let Some(c) = s.pinakes_reader.cached(&uri) {
         return c;
     }
+    let start_epoch = s.pinakes_epoch();
     let Some(d) = s.discovery() else {
         return Card::Unknown;
     };
     match d.resource_for(&uri).await {
         Ok(Some(r)) => {
+            if s.pinakes_epoch() != start_epoch {
+                return Card::Unknown;
+            }
             let c = Card::Found(Box::new(r));
             s.pinakes_reader.remember(&uri, &c);
+            crate::suggested_tags::ingest_reader_card(s, &uri, &c, start_epoch);
             c
         }
         Ok(None) => {
@@ -169,6 +187,7 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
         } else {
             let st = s.clone();
             let u = uri.to_string();
+            let start_epoch = st.pinakes_epoch();
             // On a task of its own: a caller that goes away (a page's request dropped midway)
             // stops asking, and a read nobody asks for would stand still where it is, with its
             // turn in `pace` taken and its place in `inflight`, and every later read behind it
@@ -179,6 +198,9 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
                     None => Card::Unknown,
                     Some(d) => {
                         st.pinakes_reader.pace().await;
+                        if st.pinakes_epoch() != start_epoch {
+                            return Card::Unknown;
+                        }
                         match d.pinakes().resolve(&u).await {
                             Ok(r) if r.card.is_ok() => Card::Found(Box::new(r)),
                             Ok(r) => Card::Reading(Some(Box::new(r))),
@@ -190,7 +212,10 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
                         }
                     }
                 };
-                st.pinakes_reader.remember(&u, &card);
+                if st.pinakes_epoch() == start_epoch {
+                    st.pinakes_reader.remember(&u, &card);
+                    crate::suggested_tags::ingest_reader_card(&st, &u, &card, start_epoch);
+                }
                 card
             });
             let f: Inflight = async move { read.await.unwrap_or(Card::Unknown) }
