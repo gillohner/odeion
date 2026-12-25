@@ -203,6 +203,17 @@ async fn read_post(
     Ok(v1::read_public_playlist(&bytes, id, &head.edit_id, owner).map(|p| (id.to_string(), p)))
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static MOCK_READ_ONE: std::sync::Arc<
+        dyn Fn(&str, &str) -> Result<Playlist, ApiError> + Send + Sync,
+    >;
+    pub(crate) static MOCK_READ_ONE_WAIT: (String, std::sync::Arc<tokio::sync::Notify>);
+    pub(crate) static TEST_FETCH_DEADLINE: std::time::Duration;
+}
+
+/// One post by id: only that post's folder (`{posts_dir}{id}/`, its versions) is listed, so a
+/// post older than the newest ones the bounded account listing keeps still opens.
 async fn read_one(s: &NodeState, key: &str, owner: &v1::PubkyId, id: &str) -> Result<Playlist, ApiError> {
     if v1::micros_of(id).is_none() {
         return Err(ApiError::not_found("no shared playlist with that id"));
@@ -212,6 +223,16 @@ async fn read_one(s: &NodeState, key: &str, owner: &v1::PubkyId, id: &str) -> Re
     #[cfg(test)]
     if let Some(hook) = hook {
         return hook(key.to_string(), id.to_string()).await;
+    }
+    #[cfg(test)]
+    if let Ok((wait_key, notify)) = MOCK_READ_ONE_WAIT.try_with(|v| v.clone()) {
+        if key == wait_key {
+            notify.notified().await;
+        }
+    }
+    #[cfg(test)]
+    if let Ok(mock) = MOCK_READ_ONE.try_with(|f| f.clone()) {
+        return mock(key, id);
     }
     let hs = homeserver(s)?;
     let dir = format!("{}{id}/", v1::posts_dir(v1::Root::Pub, v1::SOCIAL_NAMESPACE));
@@ -329,6 +350,45 @@ pub struct FollowedCollection {
     pub unchecked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// Read public social collection posts (`(user_z32, post_id)` pairs), bounded to 5s per homeserver
+/// and 12s overall, capping both total reads and collections read per author, joined to local library covers.
+pub(crate) async fn fetch_post_collections_limited(
+    s: &Arc<NodeState>,
+    pairs: Vec<(String, String)>,
+    max_total: usize,
+    max_per_author: usize,
+) -> Vec<FollowedCollection> {
+    let mut targets: Vec<(String, v1::PubkyId, String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut per_author: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (key, id) in pairs {
+        if !seen.insert((key.clone(), id.clone())) {
+            continue;
+        }
+        let n = per_author.get(&key).copied().unwrap_or(0);
+        if n >= max_per_author {
+            continue;
+        }
+        let Ok(owner) = v1::PubkyId::try_from(key.as_str()) else {
+            continue;
+        };
+        per_author.insert(key.clone(), n + 1);
+        let link = format!("pubky://{key}/pub/social/v1/posts/{id}");
+        targets.push((key, owner, id, link));
+        if targets.len() >= max_total {
+            break;
+        }
+    }
+    let s_fetch = s.clone();
+    let reads = fetch_following(targets, Vec::new(), move |key, owner, id| {
+        let s = s_fetch.clone();
+        async move { read_one(&s, &key, &owner, &id).await }
+    })
+    .await;
+    let lib = s.library.lock().expect("library poisoned");
+    build_followed(&lib, reads)
 }
 
 fn deserialize_flag<'de, D>(de: D) -> Result<bool, D::Error>
@@ -837,10 +897,16 @@ where
     F: Fn(String, v1::PubkyId, String) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<Playlist, ApiError>> + Send + 'static,
 {
+    #[cfg(test)]
+    let limit = TEST_FETCH_DEADLINE
+        .try_with(|d| *d)
+        .unwrap_or_else(|_| std::time::Duration::from_secs(12));
+    #[cfg(not(test))]
+    let limit = std::time::Duration::from_secs(12);
     fetch_following_inner(
         known_targets,
         unknown_targets,
-        tokio::time::Instant::now() + std::time::Duration::from_secs(12),
+        tokio::time::Instant::now() + limit,
         fetch,
     )
     .await

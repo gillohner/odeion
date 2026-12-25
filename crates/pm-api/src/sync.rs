@@ -442,6 +442,12 @@ impl PubkySync {
         }
         match self.sync_once(library).await {
             Ok(mut report) => {
+                if report.pulled > 0 || report.pushed > 0 || report.deleted > 0 {
+                    crate::home::invalidate_owner_sections(
+                        &self.z32,
+                        &["following", "similar-people", "yours"],
+                    );
+                }
                 if report
                     .errors
                     .iter()
@@ -454,6 +460,7 @@ impl PubkySync {
                 Ok(report)
             }
             Err(e) if is_forbidden(&e.to_string()) => {
+                crate::home::invalidate_owner_sections(&self.z32, &["following", "similar-people", "yours"]);
                 tracing::warn!("sync refused by the homeserver: {e}");
                 self.note_refusal();
                 Ok(SyncReport {
@@ -461,7 +468,10 @@ impl PubkySync {
                     ..Default::default()
                 })
             }
-            Err(e) => Err(e),
+            Err(e) => {
+                crate::home::invalidate_owner_sections(&self.z32, &["following", "similar-people", "yours"]);
+                Err(e)
+            }
         }
     }
 

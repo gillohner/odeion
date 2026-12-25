@@ -35,7 +35,7 @@ const REQUEST_TIME: Duration = Duration::from_secs(8);
 /// tags and for suggestions at once).
 const FRESH_SECS: i64 = 5;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Copy {
     #[serde(default)]
     items: Vec<PersonalTag>,
@@ -64,7 +64,7 @@ struct Copy {
     needs_closed_clean: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct PersonalTag {
     id: String,
     uri: String,
@@ -151,8 +151,24 @@ fn save_guarded(
     _roster: &tokio::sync::MutexGuard<'_, ()>,
 ) -> Result<(), ApiError> {
     require_access(s, key, started)?;
+    let serialized = serde_json::to_string(c).expect("tags serialize");
     let lib = s.library.lock().expect("library poisoned");
-    lib.set_setting(&copy_key(key), &serde_json::to_string(c).expect("tags serialize"))?;
+    let setting_key = copy_key(key);
+    let prev_raw = lib.get_setting(&setting_key)?;
+    if prev_raw.as_deref() == Some(serialized.as_str()) {
+        return Ok(());
+    }
+    let same_tags = prev_raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Copy>(raw).ok())
+        .is_some_and(|mut prev| {
+            prev.read_at = c.read_at;
+            prev == *c
+        });
+    lib.set_setting(&setting_key, &serialized)?;
+    if !same_tags {
+        crate::home::invalidate_caller(s, Some(key), &["similar-people", "yours"]);
+    }
     Ok(())
 }
 
@@ -190,6 +206,15 @@ enum Stop {
     Lost,
     /// No answer, or this request's calls or time are used up.
     Later,
+}
+
+/// Read a listener's locally mirrored tags without touching the homeserver, returning whether the
+/// copy still has unread homeserver tags or a read error so Home/Discover can refresh or report
+/// failures rather than claiming none exist.
+pub(crate) fn cached_state(s: &NodeState, key: &str) -> Result<(Vec<TagEntry>, bool), String> {
+    load(s, key)
+        .map(|c| (tag_entries(s, key, &c, None), c.unread || c.read_at == 0))
+        .map_err(|e| e.message)
 }
 
 /// One request's calls to a listener's homeserver, counted and timed.
@@ -849,6 +874,63 @@ pub(crate) fn resume(s: &Arc<NodeState>) {
 
 pub(crate) async fn all_tags(s: &Arc<NodeState>, key: &str) -> Result<Vec<TagEntry>, ApiError> {
     Ok(list(s, key, None).await?.0.tags)
+}
+
+pub(crate) type PersonTagFetches =
+    std::sync::Mutex<HashMap<String, tokio::sync::broadcast::Sender<Result<(Vec<TagEntry>, bool), String>>>>;
+
+struct PersonTagFetchGuard(Arc<NodeState>, String);
+
+impl Drop for PersonTagFetchGuard {
+    fn drop(&mut self) {
+        if let Ok(mut fetches) = self.0.person_tag_fetches.lock() {
+            fetches.remove(&self.1);
+        }
+    }
+}
+
+pub(crate) async fn wait_all_tags_checked(
+    s: &Arc<NodeState>,
+    key: &str,
+    wait: Duration,
+) -> Result<(Vec<TagEntry>, bool), String> {
+    let norm = key.trim_start_matches("pubky").to_string();
+    let mut rx = {
+        let mut fetches = s.person_tag_fetches.lock().expect("person_tag_fetches");
+        if let Some(tx) = fetches.get(&norm) {
+            tx.subscribe()
+        } else {
+            let (tx, rx) = tokio::sync::broadcast::channel(1);
+            fetches.insert(norm.clone(), tx.clone());
+            #[cfg(test)]
+            s.started_tag_fetches
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let s_task = s.clone();
+            let key_task = key.to_string();
+            let norm_task = norm.clone();
+            tokio::spawn(async move {
+                let guard = PersonTagFetchGuard(s_task.clone(), norm_task);
+                let res = all_tags_checked(&s_task, &key_task).await;
+                drop(guard);
+                let _ = tx.send(res);
+            });
+            rx
+        }
+    };
+    match tokio::time::timeout(wait, rx.recv()).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => Err("Pubky did not answer.".into()),
+        Err(_) => Err("Pubky did not answer in time.".into()),
+    }
+}
+
+pub(crate) async fn all_tags_checked(s: &Arc<NodeState>, key: &str) -> Result<(Vec<TagEntry>, bool), String> {
+    let Json(res) = list(s, key, None).await.map_err(|e| e.message)?;
+    let partial = res.homeserver.is_some_and(|hs| hs.lost || hs.stale);
+    if res.tags.is_empty() && partial {
+        return Err("Pubky did not answer.".into());
+    }
+    Ok((res.tags, partial))
 }
 
 pub(crate) async fn list(s: &Arc<NodeState>, key: &str, filter_uri: Option<&str>) -> ApiResult<Tags> {

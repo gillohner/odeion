@@ -163,8 +163,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log('home sections:', hsecs.join(' | '), '| rows', w.document.querySelectorAll('#main .srow').length);
   // Without a contact the Pubky sections wait and Get started asks for it (steward next-3, item 2)
   const asksContact = !!w.document.querySelector('#h-setup #setupcontact');
-  if (!asksContact && (!hsecs.includes('Trending songs') || !hsecs.includes('Tags people use for music'))) errors.push('home sections incomplete');
+  if (!asksContact && (!hsecs.includes('Trending songs') || !hsecs.includes('Tags to explore'))) errors.push('home sections incomplete');
   if (!w.document.querySelector('.nav-item[data-view="playlists"]')) errors.push('the Collections sidebar entry is missing');
+  const discNav = w.document.querySelector('.nav-item[data-view="search"]');
+  if (!discNav || discNav.textContent.trim() !== 'Discover') errors.push('the Discover sidebar entry is missing or mislabeled');
   // Identify library: a card in Settings; an unidentified row's mark asks "Which song is this?".
   // The Identify card lives in Your library › Node library
   await openLib('library');

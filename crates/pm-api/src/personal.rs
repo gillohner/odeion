@@ -821,6 +821,7 @@ pub(crate) async fn set_bookmark(
     }
     save(s, key, &c, started).await?;
     crate::shared::invalidate_following_cache(s, Some(key));
+    crate::home::invalidate_caller(s, Some(key), &["following"]);
     let mut answer = BookmarkChanged::new(uri, on);
     answer.pending = pending;
     Ok(Json(answer).into_response())

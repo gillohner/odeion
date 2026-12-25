@@ -73,6 +73,8 @@ pub(crate) fn card_item(acc: &ServiceAccess, lib: &Library, c: &pm_pubky::pinake
         page: Some(c.uri.clone()),
         plays_from: None,
         connect: Vec::new(),
+        reason: None,
+        actor: None,
     }
 }
 
@@ -123,6 +125,8 @@ fn item(acc: &ServiceAccess, lib: &Library, d: &DiscoveredItem) -> DiscoverItem 
         page: Some(d.card.uri.clone()),
         plays_from: None,
         connect: Vec::new(),
+        reason: None,
+        actor: None,
     };
     let r = resolve(acc, &it, None);
     it.plays_from = r.plays_from;
@@ -943,6 +947,8 @@ pub(crate) async fn describe_uris(s: &Arc<NodeState>, uris: &[String]) -> Vec<Di
                 page: Some(u.clone()),
                 plays_from: None,
                 connect: Vec::new(),
+                reason: None,
+                actor: None,
             })
         })
         .collect()
@@ -1030,6 +1036,8 @@ pub(crate) async fn describe_from_provider(s: &NodeState, u: &str) -> Option<Dis
         page: Some(u.to_string()),
         plays_from: None,
         connect: Vec::new(),
+        reason: None,
+        actor: None,
     };
     let r = resolve(&acc, &it, None);
     it.plays_from = r.plays_from;
@@ -2081,6 +2089,8 @@ fn bare_item(u: &str) -> DiscoverItem {
         page: Some(u.to_string()),
         plays_from: None,
         connect: Vec::new(),
+        reason: None,
+        actor: None,
     }
 }
 
@@ -2160,6 +2170,8 @@ fn detail_item(s: &NodeState, r: &pm_pubky::pinakes::ResourceDetail) -> (Discove
         page: Some(r.card.uri.clone()),
         plays_from: None,
         connect: Vec::new(),
+        reason: None,
+        actor: None,
     };
     drop(lib);
     let res = resolve(&acc, &item, album.filter(|_| kind == "album"));

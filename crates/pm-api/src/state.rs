@@ -174,6 +174,19 @@ pub struct NodeState {
     /// What the Pinakes in use ships (the names of its `/v1/info` limits), asked at most every
     /// ten minutes (`home::pinakes_limits`).
     pub pinakes_caps: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>,
+    pub(crate) profile_cache: crate::profiles::ProfileCache,
+    /// Short cache for profiles read straight from homeservers when Nexus failed (`follow_known = false`).
+    pub(crate) hs_profile_cache: crate::profiles::HsProfileCache,
+    /// Dead-homeserver negative cache (5 min TTL) for Discover/Home collection fetches (`f L-f`).
+    pub(crate) dead_hs_cache: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    /// Timestamp of the last Nexus failure/timeout; skipped for 30 s on lists, presence, and Ring login (`f M3`).
+    pub(crate) nexus_failed_at: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Per-person in-flight tag-sync deduplication for Home/Discover (`f N2`).
+    pub(crate) person_tag_fetches: crate::personal_tags::PersonTagFetches,
+    #[cfg(test)]
+    pub(crate) started_tag_fetches: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(crate) hs_profile_reads: std::sync::atomic::AtomicUsize,
     /// Short per-viewer cache for `GET /v1/shared/following`, cleared on bookmark changes.
     /// Stores `(generation, Option<FollowingCacheEntry>)` so stale fetches don't overwrite invalidations.
     pub(crate) following_cache: Mutex<HashMap<String, (u64, Option<crate::shared::FollowingCacheEntry>)>>,
@@ -217,6 +230,9 @@ pub struct NodeState {
     pub renewals: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     /// Listeners' homeservers as a test stands them in (personal.rs); none: their grants.
     personal_homeserver: Mutex<Option<Arc<dyn crate::personal::PersonalHomeserver>>>,
+    /// Owner identity override for offline tests (`home` & `profiles` owner-path coverage).
+    #[cfg(test)]
+    test_owner: Mutex<Option<String>>,
     /// The zones' source factory, also the per-output DSP registry.
     pub sources: Arc<NodeSources>,
     pub events: crate::events::EventBus,
@@ -574,8 +590,19 @@ impl NodeState {
             controller_warmed: tokio::sync::Mutex::new(None),
             renewals: Default::default(),
             personal_homeserver: Mutex::new(None),
+            #[cfg(test)]
+            test_owner: Mutex::new(None),
             upload_jobs: Default::default(),
             pinakes_caps: Default::default(),
+            profile_cache: Default::default(),
+            hs_profile_cache: Default::default(),
+            dead_hs_cache: Default::default(),
+            nexus_failed_at: Default::default(),
+            person_tag_fetches: Default::default(),
+            #[cfg(test)]
+            started_tag_fetches: Default::default(),
+            #[cfg(test)]
+            hs_profile_reads: Default::default(),
             copy_seams: Default::default(),
             copy_jobs: Default::default(),
             events,
@@ -1140,6 +1167,7 @@ impl NodeState {
             .map_err(|e| e.to_string())?;
         *self.contact.write().expect("contact lock") = contact;
         *self.discovery.write().expect("discovery lock") = discovery;
+        *self.nexus_failed_at.lock().expect("nexus_failed_at") = None;
         Ok(())
     }
 
@@ -2462,6 +2490,22 @@ impl NodeState {
         self.begin_scan().then(|| ScanSlot(self.clone()))
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_owner(&self, key: Option<&str>) {
+        *self.test_owner.lock().expect("test_owner lock") = key.map(str::to_string);
+    }
+
+    pub(crate) fn test_owner_z32(&self) -> Option<String> {
+        #[cfg(test)]
+        {
+            self.test_owner.lock().expect("test_owner lock").clone()
+        }
+        #[cfg(not(test))]
+        {
+            None
+        }
+    }
+
     pub fn set_sync(&self, sync: Option<Arc<crate::sync::PubkySync>>) {
         let derived = sync.as_ref().map(|s| profile_url(s.z32()));
         // The same, as nodes before 2026-12-14 derived it (with the SDK's `pubky` prefix)
@@ -2488,6 +2532,9 @@ impl NodeState {
             std::mem::replace(&mut *current, sync)
         });
         crate::shared::invalidate_following_cache(self, None);
+        crate::home::invalidate_all();
+        crate::profiles::invalidate_cache(self);
+        self.dead_hs_cache.lock().expect("dead_hs_cache").clear();
         // A pass of the old session still running writes nothing more, to the library or to its
         // homeserver, and its background loops stop (sync.rs, vault_cache.rs)
         if let Some(old) = &old {

@@ -120,7 +120,24 @@ const artists = {
 };
 // People & access with its people, its own sign-ins and the apps' passwords failing to read
 const people = { '/people': { status: 500, body: { error: 'the people list can’t be read' } }, '/me/sign-ins': { status: 500, body: { error: 'the sign-ins could not be read' } }, '/node/app-passwords': { status: 500, body: { error: 'the apps could not be read' } } };
-const base = { ...library, ...artists, ...people, '/reviews': { body: { reviews: [] } }, '/tags': { body: { tags: [], uri: fx.SONG } }, '/node/settings': { body: { contact: 'me@example.com', discovery: true, token_replaceable: true } } };
+const base = {
+  ...library,
+  ...artists,
+  ...people,
+  '/reviews': { body: { reviews: [] } },
+  '/tags': { body: { tags: [], uri: fx.SONG } },
+  '/node/settings': { body: { contact: 'me@example.com', discovery: true, token_replaceable: true } },
+  '/home/following': { body: { section: 'following', items: [], note: 'Nobody you follow has tagged music lately.' } },
+  '/home/new-collections': { body: { section: 'new-collections', items: [], note: 'No public collections yet.' } },
+  '/home/tags': { body: { section: 'tags', items: [], tags: [] } },
+  '/home/similar-people': { body: { section: 'similar-people', items: [], note: 'Tag a few songs.' } },
+  '/home/trending-albums': { body: { section: 'trending-albums', items: [] } },
+  '/home/trending-artists': { body: { section: 'trending-artists', items: [] } },
+  '/home/concerts': { body: { section: 'concerts', items: [] } },
+  '/home/podcasts': { body: { section: 'podcasts', items: [] } },
+  '/home/yours': { body: { section: 'yours', items: [] } },
+  '/home/new': { body: { section: 'new', items: [] } },
+};
 
 (async () => {
   const browser = await chromium.launch();
