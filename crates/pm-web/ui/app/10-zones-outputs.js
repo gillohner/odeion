@@ -422,10 +422,23 @@
   const JOIN_ALONG_MS = 15000;
   const LEAVE_ALONG_MS = 15000; const LEAVE_ALONG_LATE = 'The node didn’t answer, so you may still be listening along. Try again in a moment.';
   const npLeaveBusy = (on) => { const nl = $('#npleave'); if (!nl) return; nl.disabled = on; nl.classList.toggle('is-busy', on); nl.classList.toggle('is-spinning', on); if (on) nl.setAttribute('aria-busy', 'true'); else nl.removeAttribute('aria-busy'); };
+  const barLeaveBusy = (on, allowDis = false) => {
+    const b = $('#alongleave'); if (!b) return;
+    if (on) {
+      if (!BUSY.has(b)) {
+        if (allowDis) b.disabled = true;
+        b.classList.add('is-busy'); b.setAttribute('aria-busy', 'true'); b.setAttribute('aria-disabled', 'true');
+      }
+    } else {
+      b.disabled = false;
+      if (!BUSY.has(b)) { b.classList.remove('is-busy'); b.removeAttribute('aria-busy'); b.removeAttribute('aria-disabled'); }
+    }
+  };
   const leaveAlong = async () => {
     // One leave at a time, from any of its buttons: Now playing's Leave shows it waits (disabled, a
-    // spinner; drawn so again while this waits: state.leavingAlong), and is given back with the bar's
-    // chip if leaving failed. Only a leave that goes ahead marks it, so none is left waiting.
+    // spinner; drawn so again while this waits: state.leavingAlong), and the bar's Leave stays
+    // focusable via aria-busy/aria-disabled without dropping keyboard focus; both are restored if
+    // leaving failed. Only a leave that goes ahead marks it, so none is left waiting.
     // A node that takes the request but never answers would keep them waiting for good: it is given
     // up after LEAVE_ALONG_MS, as Log out is, and presence is read again at once: a node that left
     // late takes Leave away (the read every 20 s would too, later). The 15 s count from the send: a
@@ -441,11 +454,14 @@
     const a = state.along; const b = $('#alongleave'); if (!a || state.leavingAlong) return;
     const fromBar = keyedLast && document.activeElement === b;
     const tracker = fromBar ? trackAct() : null;
-    state.leavingAlong = true; b.disabled = true; npLeaveBusy(true);
+    state.leavingAlong = true;
     const ac = new AbortController(); ac.signal.why = new Error(LEAVE_ALONG_LATE);
     // (lg.gen: the Log in screen moves it on, so a log in since is seen; a new app password keeps the session)
     const gen = lg.gen; let cut = null; let left = false; const gone = () => signedOut() || accountForgotten || lg.gen !== gen;
     try {
+      // Let busy() capture clean attributes on #alongleave before marking both buttons busy.
+      await null;
+      barLeaveBusy(true, document.activeElement !== b); npLeaveBusy(true);
       await whenConnected();
       if (gone()) return;
       cut = setTimeout(() => ac.abort(ac.signal.why), LEAVE_ALONG_MS);
@@ -459,7 +475,7 @@
       renderAlong(); renderZoneName(); renderBar(); refreshQueue(); renderListening();
       toast(`You left ${personName(a)}'s music`); left = true;
     } catch (e) { if (!gone()) toast(e.message, 'error'); } finally {
-      clearTimeout(cut); state.leavingAlong = false; b.disabled = false; npLeaveBusy(false);
+      clearTimeout(cut); state.leavingAlong = false; barLeaveBusy(false); npLeaveBusy(false);
       if (tracker) tracker.stop();
       if (fromBar && tracker && !tracker.acted && !gone() && [null, document.body, b].includes(document.activeElement)) {
         if (left || $('#along').hidden) { const nxt = barZoneOrNext(); if (nxt) nxt.focus({ preventScroll: true }); }
@@ -469,6 +485,7 @@
     }
     if ((left || ac.signal.aborted) && !gone()) refreshAlong();
   };
+  $('#alongleave').onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
   $('#alongleave').onclick = leaveAlong;
   setInterval(refreshAlong, 20000);
   const setVisible = async (v) => {

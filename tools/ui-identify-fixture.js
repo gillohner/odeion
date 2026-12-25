@@ -534,6 +534,29 @@ const server = http.createServer(async (req, res) => {
       await page.evaluate(() => document.querySelector('#idbox .idlegend').scrollIntoView({ block: 'center', behavior: 'instant' })); await shot('legend-focused');
       await page.keyboard.press('Enter');
       check(reachable && await until(async () => page.evaluate(() => location.pathname === '/identify')), `${W} the legend's unsure count takes the focus and Enter opens the review (${await page.evaluate(() => location.pathname)})`);
+      // Write now (#idwritenow): stays focusable via aria-busy/aria-disabled (not disabled) while writing,
+      // including across 1.5 s Identify-run card redraws
+      let relWrite; const writeGate = new Promise((res) => { relWrite = res; });
+      fx = base({ status: { write_ids: true, phase: 'running', progress: { running: true, total: 30, done: 10, identified: 5, suggested: 0, unknown: 0, errors: 0 }, counts: { total: 120, identified: 90, suggested: 0, unknown: 4, unchecked: 26, by: { tags: 10, album: 80 } } }, routes: { 'POST /library/identify/write': async () => { await writeGate; return [200, { written: 4, skipped: [] }]; } } });
+      await page.goto(`${BASE}/library/node`);
+      await until(async () => (await page.locator('#idwritenow').count()) === 1);
+      await page.evaluate(() => { window.__wn0 = document.querySelector('#idwritenow'); });
+      await page.locator('#idwritenow').focus();
+      await page.keyboard.press('Enter');
+      check(await until(async () => asked('POST', '/library/identify/write').length === 1), `${W} Write now asks the node to write IDs`);
+      const midWrite = await page.evaluate(() => { const b = document.querySelector('#idwritenow'); return b ? { active: document.activeElement?.id, dis: b.disabled, busy: b.getAttribute('aria-busy'), ariaDis: b.getAttribute('aria-disabled') } : null; });
+      check(!!midWrite && midWrite.active === 'idwritenow' && !midWrite.dis && midWrite.busy === 'true' && midWrite.ariaDis === 'true', `${W} Write now keeps focus via aria-busy/aria-disabled without disabling (${JSON.stringify(midWrite)})`);
+      // Wait for the 1.5 s running poll to replace #idbox while Write now is still in flight
+      const redrawnWrite = await until(async () => page.evaluate(() => { const b = document.querySelector('#idwritenow'); return !!b && b !== window.__wn0; }), 4000);
+      const midRedrawn = await page.evaluate(() => { const b = document.querySelector('#idwritenow'); return b ? { active: document.activeElement?.id, dis: b.disabled, busy: b.getAttribute('aria-busy'), ariaDis: b.getAttribute('aria-disabled') } : null; });
+      check(redrawnWrite && !!midRedrawn && midRedrawn.active === 'idwritenow' && !midRedrawn.dis && midRedrawn.busy === 'true' && midRedrawn.ariaDis === 'true', `${W} Write now keeps focus and busy across running-card redraw (${JSON.stringify(midRedrawn)})`);
+      await page.keyboard.press('Enter');
+      await sleep(100);
+      check(asked('POST', '/library/identify/write').length === 1, `${W} duplicate Enter on redrawn busy Write now sends nothing (${asked('POST', '/library/identify/write').length})`);
+      relWrite();
+      check(await until(async () => /4 files updated/.test(await page.locator('#toast').textContent())), `${W} Write now shows how many files updated`);
+      const afterWrite = await page.evaluate(() => { const b = document.querySelector('#idwritenow'); return b ? { active: document.activeElement?.id, busy: b.getAttribute('aria-busy'), ariaDis: b.getAttribute('aria-disabled') } : null; });
+      check(!!afterWrite && afterWrite.active === 'idwritenow' && !afterWrite.busy && !afterWrite.ariaDis, `${W} Write now keeps focus and clears busy after answer (${JSON.stringify(afterWrite)})`);
       check(!errors.length, `${W} no page errors ${errors.slice(0, 3).join(' | ')}`);
       check(!outside.length, `${W} nothing asked outside the loopback server ${outside.slice(0, 3).join(' ')}`);
       await ctx.close();
