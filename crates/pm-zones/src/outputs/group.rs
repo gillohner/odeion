@@ -255,6 +255,11 @@ impl Output for GroupOutput {
         }
     }
 
+    /// Every member's, in turn.
+    fn let_go(&self, within: std::time::Duration) -> bool {
+        self.members.iter().all(|m| m.let_go(within))
+    }
+
     async fn open(&self, fmt: AudioFormat) -> Result<Box<dyn AudioSink>, SinkError> {
         if !self.caps.accepts(&fmt) {
             return Err(SinkError::UnsupportedFormat(self.id(), fmt));

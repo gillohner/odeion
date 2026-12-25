@@ -58,6 +58,9 @@ fn answer_within(r: &mut BufReader<TcpStream>, within: Duration) -> Result<Frame
 }
 /// The endpoint's answer to `GetVolume` (its level now) comes within this, or it is unknown.
 const VOLUME_READ_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long an endpoint gets to close the device of a sink that was dropped, before the output is
+/// opened again all the same (the endpoint then refuses it if the old session still has it).
+const LET_GO_TIMEOUT: Duration = Duration::from_secs(3);
 /// An endpoint that answers nothing for this long is gone.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -77,6 +80,10 @@ fn io_err(e: StreamError) -> SinkError {
 /// is applied only when no session that started later has been applied already, so an older
 /// snapshot never overwrites a newer one (a DAC unplugged meanwhile), and a silent endpoint holds
 /// up only its own session, for at most [`HANDSHAKE_TIMEOUT`].
+///
+/// An output's next session does wait for its last one: the endpoint lets one session at a time
+/// have the output, and closes the device before it ends the connection. So after the end of the last
+/// sink's connection the next `Open` is not refused because of that sink.
 #[derive(Clone, Default)]
 pub struct KeyCell {
     key: Arc<RwLock<Key>>,
@@ -84,7 +91,12 @@ pub struct KeyCell {
     /// The number the next session takes.
     next: Arc<std::sync::atomic::AtomicU64>,
     on_change: Arc<RwLock<Option<DeviceChanged>>>,
+    /// Each output's last dropped sink.
+    closing: Arc<Mutex<HashMap<OutputId, Dropped>>>,
 }
+
+/// A dropped sink: its session's answers, and when it was dropped.
+type Dropped = (Arc<Answers>, Instant);
 
 /// What the outputs last said, and the number of the session that said it.
 #[derive(Default)]
@@ -178,6 +190,35 @@ impl KeyCell {
             .by_output
             .get(id)
             .map(|r| r.caps.clone())
+    }
+
+    /// Whether the endpoint has ended the session of the last sink dropped on `id` (or had
+    /// [`LET_GO_TIMEOUT`] for it), waiting at most `within`.
+    fn let_go(&self, id: &OutputId, within: Duration) -> bool {
+        let last = self.closing.lock().expect("closing sessions").get(id).cloned();
+        let Some((answers, dropped)) = last else {
+            return true;
+        };
+        let give_up = dropped + LET_GO_TIMEOUT;
+        let until = give_up.min(Instant::now() + within);
+        let mut st = answers.state.lock().expect("answers");
+        while st.closed.is_none() {
+            let now = Instant::now();
+            if now >= give_up {
+                tracing::warn!(output = %id, "the endpoint has not ended the last session");
+                break;
+            }
+            if now >= until {
+                return false;
+            }
+            st = answers.changed.wait_timeout(st, until - now).expect("answers").0;
+        }
+        drop(st);
+        let mut closing = self.closing.lock().expect("closing sessions");
+        if closing.get(id).is_some_and(|(a, _)| Arc::ptr_eq(a, &answers)) {
+            closing.remove(id);
+        }
+        true
     }
 
     /// A session with the endpoint (blocking, at most [`CONNECT_TIMEOUT`] plus
@@ -354,6 +395,12 @@ impl Output for NetOutput {
         .await
     }
 
+    /// The endpoint closes the device when it hears that the sink was dropped, and ends the
+    /// connection after that.
+    fn let_go(&self, within: Duration) -> bool {
+        self.key.let_go(&self.remote.id, within)
+    }
+
     async fn open(&self, fmt: AudioFormat) -> Result<Box<dyn AudioSink>, SinkError> {
         // What the endpoint takes now, or a format its device lists exactly
         let listed = self.device().is_some_and(|d| {
@@ -440,6 +487,8 @@ fn open_session(
     id: OutputId,
     fmt: AudioFormat,
 ) -> Result<NetSink, SinkError> {
+    // The last sink's device first (a zone has waited for it already: `Output::let_go`)
+    key.let_go(&OutputId(remote.clone()), LET_GO_TIMEOUT);
     // Each session starts with the endpoint's outputs as they are now (a DAC plugged in since)
     let (mut c, _welcome) = key.session(addr)?;
     let remote_id = remote.clone();
@@ -781,6 +830,12 @@ impl AudioSink for NetSink {
 
 impl Drop for NetSink {
     fn drop(&mut self) {
+        // The output's next session waits for the end of this one
+        self.key
+            .closing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(self.remote.clone(), (self.answers.clone(), Instant::now()));
         let _ = write_frame(&mut self.w, &Frame::Close);
         // The endpoint plays what it has, then closes; the answer thread reads to the end
         let _ = self.stream.shutdown(std::net::Shutdown::Write);
