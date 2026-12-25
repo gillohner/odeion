@@ -456,6 +456,89 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.keyboard.press('Escape');
       await context.close();
     }
+
+    // 5. Your tags (/tags): auto-polls while stale/pending, preserves filter caret, defers during dialog, keeps list on poll error, cancels on leave
+    {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const waitUntil = async (fn, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return true; await sleep(50); } return false; };
+      const baseTags = ['ambient', 'chill', 'deep', 'dub', 'electro', 'house', 'techno', 'trance'].map((label, k) => ({ id: `t${k}`, uri: `https://musicbrainz.org/recording/11111111-1111-4111-8111-00000000000${k}`, label, created_at: 10 + k, synced: true, pending: false }));
+      const extraTag = { id: 't9', uri: fx.SONG, label: 'zonal', created_at: 20, synced: true, pending: false };
+      let phase = 'stale'; // 'stale' -> 'done' | 'fail' -> 'done'
+      let polls = 0;
+      let pollGate = null; let onPollStart = null;
+      const { context, page, state } = await fx.create(browser, 1280, { role: 'listener', tracks: [fx.track], fixtures: { '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null } } } });
+      await page.route(/\/v1\/tags(\?|$)/, async (r) => {
+        const u = new URL(r.request().url());
+        if (r.request().method() !== 'GET' || u.searchParams.get('include_pending') !== '1') return r.fallback();
+        polls++;
+        if (onPollStart) { const cb = onPollStart; onPollStart = null; cb(); }
+        if (pollGate) await pollGate;
+        if (phase === 'fail') return r.fulfill({ status: 502, json: { error: 'homeserver busy' } });
+        const synced = phase === 'done';
+        return r.fulfill({ json: { tags: synced ? [...baseTags, extraTag] : baseTags, homeserver: { connected: true, lost: false, stale: !synced, pending: synced ? 0 : 1 } } });
+      });
+
+      // 5a. Auto-polls while stale/pending and preserves #filter value + middle caret across redraw
+      await fx.go(page, '/tags');
+      await page.waitForSelector('#ytagain', { timeout: 8000 });
+      await page.focus('#filter');
+      await page.fill('#filter', 'amb');
+      await page.evaluate(() => { const f = document.querySelector('#filter'); f.focus(); f.setSelectionRange(1, 2); });
+      const pollsBefore = polls;
+      phase = 'done';
+      const gotAuto = await page.waitForFunction(() => !document.querySelector('#ytagain') && document.querySelector('.page-head .count')?.textContent?.trim().startsWith('9'), null, { timeout: 8000 }).then(() => true, () => false);
+      const afterCarets = await page.evaluate(() => { const f = document.querySelector('#filter'); return { active: document.activeElement === f, val: f?.value, s: f?.selectionStart, e: f?.selectionEnd }; });
+      check(gotAuto && polls > pollsBefore, `Your tags: auto-polls while stale/pending without clicking Look again (gotAuto=${gotAuto}, polls=${pollsBefore}->${polls})`);
+      check(afterCarets.active && afterCarets.val === 'amb' && afterCarets.s === 1 && afterCarets.e === 2, `Your tags: auto-poll preserves #filter focus and caret (${JSON.stringify(afterCarets)})`);
+
+      // 5b. Defers auto-poll while Rename dialog is open (also when dialog opens mid-flight), then polls once closed
+      phase = 'stale';
+      await fx.go(page, '/tags');
+      await page.waitForSelector('#ytagain', { timeout: 8000 });
+      let relPoll; pollGate = new Promise((res) => { relPoll = res; });
+      let inflightStarted = false; onPollStart = () => { inflightStarted = true; };
+      check(await waitUntil(() => inflightStarted, 8000), 'Your tags: background auto-poll started');
+      await page.focus('[data-ytrename="ambient"]');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('dialog[open] .input', { timeout: 5000 });
+      phase = 'done';
+      await page.evaluate(() => { document.querySelector('#yourtags').dataset.keep = '1'; });
+      pollGate = null; relPoll();
+      await sleep(300);
+      check(await page.evaluate(() => document.querySelector('#yourtags')?.dataset?.keep === '1' && !!document.querySelector('dialog[open]')), 'Your tags: mid-flight auto-poll does not redraw under open dialog');
+      const pollsInDlg = polls;
+      await sleep(1400);
+      check(polls === pollsInDlg && await page.locator('dialog[open]').count() === 1, `Your tags: defers next auto-poll while dialog stays open (${pollsInDlg}->${polls})`);
+      await page.click('dialog[open] .btn.ghost');
+      await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
+      const renBtnFocused = await page.evaluate(() => document.activeElement?.dataset?.ytrename === 'ambient');
+      check(renBtnFocused, 'Your tags: cancelling dialog keeps focus on Rename button');
+      const syncedAfterDlg = await page.waitForSelector('[data-ytrow="zonal"]', { timeout: 8000 }).then(() => true, () => false);
+      check(syncedAfterDlg, 'Your tags: resumes auto-poll after dialog closes');
+
+      // 5c. Failed auto-poll keeps list on screen and recovers automatically once homeserver answers; leaving cancels pending poll
+      phase = 'stale';
+      await fx.go(page, '/tags');
+      await page.waitForSelector('#ytagain', { timeout: 8000 });
+      const pollsBeforeFail = polls;
+      phase = 'fail';
+      const failedPollFired = await waitUntil(() => polls > pollsBeforeFail, 8000);
+      await sleep(150);
+      check(failedPollFired && await page.locator('[data-ytrow="ambient"]').count() === 1 && await page.locator('#ytagain').count() === 1 && await page.locator('[data-failed]').count() === 0, 'Your tags: failed auto-poll keeps existing list and Look again intact');
+      phase = 'done';
+      const recoveredAuto = await page.waitForFunction(() => !document.querySelector('#ytagain') && !!document.querySelector('[data-ytrow="zonal"]'), null, { timeout: 8000 }).then(() => true, () => false);
+      check(recoveredAuto, 'Your tags: auto-poll recovers automatically after a transient error');
+      phase = 'stale';
+      await fx.go(page, '/tags');
+      await page.waitForSelector('#ytagain', { timeout: 8000 });
+      const pollsAtLeave = polls;
+      await page.click('[data-back]');
+      await page.waitForFunction(() => location.pathname === '/genres', null, { timeout: 5000 });
+      await sleep(3400);
+      check(polls === pollsAtLeave, `Your tags: leaving page cancels pending auto-poll (${pollsAtLeave}->${polls})`);
+      check(!state.errors.length, `Your tags: no page errors (${state.errors.join('; ') || 'none'})`);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }
