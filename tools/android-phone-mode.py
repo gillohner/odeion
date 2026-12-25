@@ -808,14 +808,18 @@ def fetched_stamp(tid, text):
 
 
 def open_album(album_title, track_title):
-    """Wait for an album page to open and reveal `track_title` (scrolling past top banners if needed)."""
-    until(
-        f"{track_title} or Play on {album_title}",
-        lambda: find(row_named(track_title))
-        or (find(labelled(album_title)) and find(lambda n: 'resource-id="iplay"' in n)),
-        timeout=60,
-    )
-    for _ in range(2):
+    """Wait for an album page to open and reveal `track_title` (scrolling past the top banner and the
+    album's tags if needed: on a small screen Play and the songs start below the first screenful, and
+    a screenshot shows only that). The line over the title tells the page from the search results."""
+    def opened():
+        nodes = ui_nodes()
+        if any(row_named(track_title)(n) for n in nodes):
+            return True
+        return any(labelled(album_title)(n) for n in nodes) and any(
+            'resource-id="iplay"' in n or re.search(r'\s(?:content-desc|text)="album on ', n, re.I) for n in nodes)
+
+    until(f"{track_title} or the page of {album_title}", opened, timeout=60)
+    for _ in range(4):
         if find(row_named(track_title)):
             return
         adb("shell", "input", "swipe", "160", "420", "160", "260", "400")
@@ -1252,6 +1256,23 @@ def self_test():
     finally:
         g["adb"], g["log"], time.sleep = real_open
     assert len(swipes) == 1, swipes
+    # The album's tags push Play under the mini player: only the line over the title says the page is open
+    swipes = []
+    def fake_tall_adb(*args, check=True):
+        if args[:3] == ("shell", "input", "swipe"):
+            swipes.append(args)
+            return ""
+        if args[:2] == ("exec-out", "cat"):
+            if len(swipes) >= 3:
+                return '<node text="Slow Switch Song" resource-id="" bounds="[57,360][200,380]" />'
+            return '<node text="ALBUM ON TIDAL" resource-id="" bounds="[142,241][259,252]" /><node text="Slow Switch Album" resource-id="" bounds="[142,269][248,308]" />'
+        return ""
+    g["adb"], g["log"], time.sleep = fake_tall_adb, (lambda m: None), (lambda s: None)
+    try:
+        open_album("Slow Switch Album", "Slow Switch Song")
+    finally:
+        g["adb"], g["log"], time.sleep = real_open
+    assert len(swipes) == 3, swipes
     if shutil.which("tesseract"):
         ocr = ocr_nodes(syn_png)
         assert any('package="ocr"' in n for n in ocr), ocr
