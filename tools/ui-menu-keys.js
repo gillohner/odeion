@@ -275,6 +275,33 @@ async function nowPlaying(browser, width) {
       await reset();
       check(await page.getByText(/Sleeping in/).count() === 0, `${label} ${m}: no sleep timer set`);
     }
+    // Two concurrent menu choices on one page where the second finishes first: the earlier choice's dialog
+    // still takes the menu's transient history entry (no extra pushState, Back closes the dialog once).
+    await reset();
+    await page.locator('.list.queue .list-row').nth(1).locator('[data-qmore]').focus();
+    await page.keyboard.press('Enter'); await shown(page);
+    let relEditMenu; const holdEditMenu = new Promise((r) => { relEditMenu = r; });
+    await page.route('**/v1/library/tracks/2/edit', async (r) => {
+      await holdEditMenu;
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ file: { title: 'Song 2', artist: 'Sefa', album: 'Journey' }, edit: {} }) });
+    });
+    await page.evaluate(() => { window.__menuPushes = 0; const p = history.pushState.bind(history); history.pushState = (...a) => { window.__menuPushes++; return p(...a); }; });
+    await page.locator(`${MENU} .pop-item`, { hasText: 'Edit tags' }).click();
+    // Dismissing a second menu with Escape while Edit tags is still in flight keeps the menu's transient entry
+    await page.locator('.list.queue .list-row').nth(2).locator('[data-qmore]').click(); await shown(page);
+    await page.keyboard.press('Escape'); await page.waitForTimeout(150);
+    const transAfterEsc = await transient(page);
+    await page.locator('.list.queue .list-row').nth(2).locator('[data-qmore]').click(); await shown(page);
+    await page.locator(`${MENU} .pop-item`, { hasText: 'Add to Bookmarks' }).click();
+    await page.waitForTimeout(300);
+    const transBeforeFirst = await transient(page);
+    relEditMenu();
+    await page.waitForSelector('dialog[open] [data-save]', { timeout: 4000 });
+    const pushesDuring = await page.evaluate(() => window.__menuPushes);
+    check(transAfterEsc && transBeforeFirst && pushesDuring === 0 && await transient(page), `${label}: Escape on second menu and second choice finishing first keep menu's transient entry for earlier Edit tags (${transAfterEsc}, ${transBeforeFirst}, pushes=${pushesDuring})`);
+    await page.goBack(); await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 3000 });
+    check(await onQueue(), `${label}: single Back closes that dialog and stays on Queue (${await at()})`);
+    await page.unroute('**/v1/library/tracks/2/edit');
     check(state.errors.length === 0, `${label}: no page errors ${state.errors.join('; ')}`);
   } finally { await context.close(); }
 }

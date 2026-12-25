@@ -420,12 +420,14 @@ async function auditHomeserverAndDrive(browser) {
     pollState = 'pending';
     await hs.page.locator('dialog[open] [data-hsagain]').tap();
     await hs.page.locator('dialog[open] .qrbox .btn').waitFor();
+    const oldQr = await hs.page.locator('dialog[open] .qrbox .btn').evaluateHandle((b) => b);
     const callsBefore9m = hsCalls;
     await hs.page.evaluate(() => { window.__origDateNow = Date.now; const off = 9 * 60 * 1000 + 5000; Date.now = () => window.__origDateNow() + off; });
     pollState = 'expired';
     const t9 = Date.now();
     while (hsCalls <= callsBefore9m && Date.now() - t9 < 15000) await hs.page.waitForTimeout(100);
-    const qr9 = await hs.page.locator('dialog[open] .qrbox .btn').waitFor({ timeout: 8000 }).then(() => true, () => false);
+    const oldQrGone = await hs.page.waitForFunction((b) => !b.isConnected, oldQr, { timeout: 8000 }).then(() => true, () => false);
+    const qr9 = oldQrGone && await hs.page.locator('dialog[open] .qrbox .btn').waitFor({ timeout: 8000 }).then(() => true, () => false);
     check(hsCalls > callsBefore9m && qr9, `360-android Connect homeserver: expired after 9 min auto-restarts (${hsCalls - callsBefore9m} new)`);
     pollState = 'failed';
     const why9m = await hs.page.locator('dialog[open] [data-hsagain]').waitFor({ timeout: 12000 }).then(() => hs.page.textContent('dialog[open] #hsbody'), () => '');
