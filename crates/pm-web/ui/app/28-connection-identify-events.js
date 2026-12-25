@@ -336,7 +336,7 @@
   // draws nothing: once, when it is looked at again. On the library's long lists the first change
   // is drawn at once and those that follow within a second with one redraw at its end; a
   // playlist's or an album's own page answers each one (a playlist's rows wait for the read after it)
-  const LIBRARY_LISTS = ['albums', 'tracks', 'artists', 'home', 'favourites', 'genre'];
+  const LIBRARY_LISTS = ['albums', 'tracks', 'artists', 'home', 'favourites', 'genre', 'playlists'];
   // (by the page's own clock, which never goes back: a wall clock set back would hold every redraw)
   let libActed = -1000; let libLater = null; let libMissed = false; let libLastNav = 0;
   const onLibraryChanged = () => {

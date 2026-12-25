@@ -366,6 +366,19 @@ pub fn read_public_playlist(bytes: &[u8], id: &str, edit_id: &str, owner: &Pubky
     Some(p)
 }
 
+/// Whether `bytes` parses as a valid social post that is NOT a music collection (e.g. a note
+/// or link-only list), as opposed to a collection that this node version couldn't decode (`s M6`).
+pub fn is_other_social_post_kind(bytes: &[u8]) -> bool {
+    let Ok(post) = serde_json::from_slice::<PubkySocialPost>(bytes) else {
+        return false;
+    };
+    if post.kind != PubkySocialPostKind::Collection {
+        return true;
+    }
+    serde_json::from_str::<PubkySocialCollectionContent>(&post.content)
+        .is_ok_and(|c| !is_music_collection(&c))
+}
+
 /// A node object read back from a v1 social post (`id` and `edit_id` from its path): a playlist
 /// from a music collection, a text review from a note that embeds a music URL. `None` for
 /// anything else, or anything that does not validate.
@@ -536,6 +549,68 @@ pub fn music_tag_from(path: &str, body: &[u8]) -> Option<(String, PubkySocialTag
     tag.validate(Some(id), &pubky_social_specs::PUB_CTX).ok()?;
     MusicUri::parse(&tag.uri).ok()?;
     Some((id.to_string(), tag))
+}
+
+/// A tag read from `path` for node/listener sync: accepts canonical music URLs as well as public
+/// Pubky post URIs (collections tagged on Pubky).
+pub fn node_tag_from(path: &str, body: &[u8]) -> Option<(String, PubkySocialTag)> {
+    let id = tag_id_of(path)?;
+    let tag: PubkySocialTag = serde_json::from_slice(body).ok()?;
+    tag.validate(Some(id), &pubky_social_specs::PUB_CTX).ok()?;
+    if MusicUri::parse(&tag.uri).is_err() && crate::schemas::post_uri(&tag.uri).is_none() {
+        return None;
+    }
+    Some((id.to_string(), tag))
+}
+
+/// Result of classifying a remote social v1 tag file against `known_posts`.
+#[derive(Debug, Clone)]
+pub enum KnownTagOutcome {
+    /// A valid tag on a music URI or a known public collection post.
+    Music(String, PubkySocialTag),
+    /// A valid tag on a public post URI not currently in `known_posts`, kept with its post URI so
+    /// it can be imported once the post is known or deleted if it belongs to a closed collection.
+    SkippedPost { id: String, post_uri: String },
+    /// Non-music / non-post / invalid tag file, permanently skipped by id.
+    Other(String),
+}
+
+/// Classify a remote social v1 tag file at `path` against `known_posts`.
+pub fn classify_node_tag_known(
+    path: &str,
+    body: &[u8],
+    known_posts: &std::collections::HashSet<String>,
+) -> Option<KnownTagOutcome> {
+    let id = tag_id_of(path)?.to_string();
+    let Ok(tag) = serde_json::from_slice::<PubkySocialTag>(body) else {
+        return Some(KnownTagOutcome::Other(id));
+    };
+    if tag.validate(Some(&id), &pubky_social_specs::PUB_CTX).is_err() {
+        return Some(KnownTagOutcome::Other(id));
+    }
+    if MusicUri::parse(&tag.uri).is_ok() {
+        return Some(KnownTagOutcome::Music(id, tag));
+    }
+    if let Some(post_uri) = crate::schemas::post_uri(&tag.uri) {
+        if known_posts.contains(&post_uri) {
+            return Some(KnownTagOutcome::Music(id, tag));
+        }
+        return Some(KnownTagOutcome::SkippedPost { id, post_uri });
+    }
+    Some(KnownTagOutcome::Other(id))
+}
+
+/// Like [`node_tag_from`], but accepts a public post URI only when it is in `known_posts` (an own
+/// or followed collection the node knows), leaving tags on ordinary notes untouched.
+pub fn node_tag_from_known(
+    path: &str,
+    body: &[u8],
+    known_posts: &std::collections::HashSet<String>,
+) -> Option<(String, PubkySocialTag)> {
+    match classify_node_tag_known(path, body, known_posts)? {
+        KnownTagOutcome::Music(id, tag) => Some((id, tag)),
+        KnownTagOutcome::SkippedPost { .. } | KnownTagOutcome::Other(_) => None,
+    }
 }
 
 /// A timestamp id for `micros`, the same encoding as v1 ids.
@@ -968,6 +1043,7 @@ mod tests {
         let post = format!("pubky://{OWNER}/pub/social/v1/posts/0033SCZXVEPNG");
         let (t, _, p) = music_tag(&post, "nice", 1).unwrap();
         assert!(music_tag_from(&p, &serde_json::to_vec(&t).unwrap()).is_none());
+        assert!(node_tag_from(&p, &serde_json::to_vec(&t).unwrap()).is_some());
     }
 
     /// pubky-social-migrator (npm) copies a person's `/pub/pubky.app/` tree to v1 with these
@@ -1036,5 +1112,31 @@ mod tests {
             serde_json::to_vec(&note).unwrap(),
         );
         assert_eq!(path, PubkySocialPost::create_path_in(Root::Pub, &id, &id, None));
+    }
+
+    #[test]
+    fn node_tag_from_known_keeps_known_posts_and_ignores_unknown_notes() {
+        let col_uri = format!("pubky://{OWNER}/pub/social/v1/posts/{}", id_of(t0()));
+        let note_uri = format!("pubky://{OWNER}/pub/social/v1/posts/{}", id_of(t0() + 10));
+        let mut known = std::collections::HashSet::new();
+        known.insert(col_uri.clone());
+
+        let (tag_col, id_col, path_col) = music_tag(&col_uri, "ambient", t0()).unwrap();
+        let bytes_col = serde_json::to_vec(&tag_col).unwrap();
+        assert_eq!(
+            node_tag_from_known(&path_col, &bytes_col, &known).map(|(id, _)| id),
+            Some(id_col)
+        );
+
+        let (tag_note, _, path_note) = music_tag(&note_uri, "thought", t0() + 1).unwrap();
+        let bytes_note = serde_json::to_vec(&tag_note).unwrap();
+        assert!(node_tag_from_known(&path_note, &bytes_note, &known).is_none());
+
+        let (tag_song, id_song, path_song) = music_tag(SONG, "techno", t0() + 2).unwrap();
+        let bytes_song = serde_json::to_vec(&tag_song).unwrap();
+        assert_eq!(
+            node_tag_from_known(&path_song, &bytes_song, &known).map(|(id, _)| id),
+            Some(id_song)
+        );
     }
 }

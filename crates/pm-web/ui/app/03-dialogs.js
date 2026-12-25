@@ -271,9 +271,9 @@
   });
   // `layer`: opened over Now playing, it gets a history entry of its own, so Back closes it alone
   // `field.select`: what is typed takes the place of the value there now (a name, a number to change)
-  const choiceDialog = ({ title, text, choices, field, layer, onPick }) => new Promise((resolve) => {
+  const choiceDialog = ({ title, text, choices, field, layer, onPick, closeLabel }) => new Promise((resolve) => {
     const d = document.createElement('dialog'); d.className = 'dialog';
-    d.innerHTML = `<h2>${esc(title)}</h2>${text ? `<p class="muted">${esc(text)}</p>` : ''}${field ? `<label class="dialog-field"><span class="muted small">${esc(field.label)}</span><input class="input" data-field value="${esc(field.value || '')}" aria-label="${esc(field.label)}"></label>` : ''}<div class="choices">${choices.map((c, i) => `<button class="btn choice ${c.primary ? 'primary' : ''}${c.danger ? ' danger' : ''}" data-ci="${i}"><span class="choice-label">${esc(c.label)}</span>${c.note ? `<span class="choice-note">${esc(c.note)}</span>` : ''}</button>`).join('')}</div><div class="dialog-actions"><button class="btn ghost" data-ci="-1">Cancel</button></div>`;
+    d.innerHTML = `<h2>${esc(title)}</h2>${text ? `<p class="muted">${esc(text)}</p>` : ''}${field ? `<label class="dialog-field"><span class="muted small">${esc(field.label)}</span><input class="input" data-field value="${esc(field.value || '')}" aria-label="${esc(field.label)}"${field.placeholder ? ` placeholder="${esc(field.placeholder)}"` : ''}></label>` : ''}${choices.length ? `<div class="choices">${choices.map((c, i) => `<button class="btn choice ${c.primary ? 'primary' : ''}${c.danger ? ' danger' : ''}" data-ci="${i}"><span class="choice-label">${esc(c.label)}</span>${c.note ? `<span class="choice-note">${esc(c.note)}</span>` : ''}</button>`).join('')}</div>` : ''}<div class="dialog-actions"><button class="btn ${choices.length ? 'ghost' : 'primary'}" data-ci="-1">${esc(closeLabel || 'Cancel')}</button></div>`;
     document.body.appendChild(d);
     const tr = { layer: !!layer, open: () => d.open, close: (fromBack) => done(null, fromBack) };
     const done = (v, fromBack) => { const k = transients.indexOf(tr); if (k >= 0) transients.splice(k, 1); if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); } d.remove(); if (fromBack !== true) popTransient(!!layer && transients.some((t) => t.open())); resolve(v); };
@@ -294,11 +294,13 @@
     });
     d.addEventListener('cancel', (e) => { e.preventDefault(); done(null); });
     if (field) {
-      showFieldDialog(d, inp, { described: true, select: !!field.select, submit: () => { const go = $('.choice.primary', d) || $('.choice', d); if (go) go.click(); } });
+      const go = $('.choice.primary', d) || $('.choice', d);
+      if (field.required && go) needsText(inp, go);
+      showFieldDialog(d, inp, { described: true, select: !!field.select, submit: () => { if (go && !go.disabled) go.click(); } });
     } else {
       // (a held Enter or Space that opened the dialog presses none of its choices: it focuses the first, a Delete too)
       d.addEventListener('keydown', heldKey);
-      nameDialog(d, true); if (d.showModal) d.showModal(); else d.setAttribute('open', ''); const first = $('.choice', d); if (first) first.focus();
+      nameDialog(d, true); if (d.showModal) d.showModal(); else d.setAttribute('open', ''); const first = $('.choice', d) || $('[data-ci="-1"]', d); if (first) first.focus();
     }
   });
   // Comments (TASK-pinakes-social-ux.md B1): social v1 notes whose parent is the item's link, read

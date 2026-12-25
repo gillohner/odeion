@@ -1,0 +1,996 @@
+// Phase 3 collections redesign verification:
+//   * Collections in sidebar & phone bottom nav (right after Home)
+//   * Covers grid with private/public pills, Following section, and Smart collections grid
+//   * One "+ New" button menu: Empty collection…, From tags…, From the queue…, Import…, Open shared link…
+//   * "Add to collection…" everywhere a song shows: song row ⋯, album/song hero ⋯, Queue ⋯, Now playing ⋯
+//   * One "#plshare" button with Private/Public state + menu (Copy link / Make private)
+//   * Tags on a public/shared collection, plus "Share & tag" prompt when private
+//   * Follow & Duplicate on shared collection page, plus live Following tile updates on Collections
+// At 1280, 412, and 360 px (owner + listener).
+//   node tools/ui-collections-main.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'collections-main-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+
+const KEY = 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy';
+const SHARED_ID = '0035WKVKQDHSM';
+const SHARED_LINK = `pubky://${KEY}/pub/social/v1/posts/${SHARED_ID}`;
+const STREAM_URI = 'https://tidal.com/track/42';
+const ZONES = [{
+  id: 'kitchen',
+  name: 'Kitchen',
+  output: 'upnp:kitchen',
+  queue: [
+    { uri: 'track:1', title: fx.track.title, artist: 'Sefa, Dr. Peacock', duration_ms: 240000, image: null },
+    { uri: 'tidal:track:42', title: 'Stream Song', artist: 'Kiasmos', duration_ms: 190000, image: null, page: STREAM_URI },
+    { uri: 'soundcloud:track:99', title: 'Unidentified Radio Rip', artist: 'Anon', duration_ms: 120000, image: null },
+  ],
+  queue_index: 0,
+  queue_version: 1,
+  transport: 'playing',
+  shuffle: false,
+  repeat: 'off',
+  volume: 50,
+  outputs: [],
+  now_playing: { uri: 'track:1', item: { uri: 'track:1', title: fx.track.title, artist: 'Sefa, Dr. Peacock', duration_ms: 240000, image: null }, position_ms: 1000, length_ms: 240000 },
+}];
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const [width, mobile] of [[1280, false], [412, true], [360, true]]) {
+      const at = `${width}px`;
+      let pub = false;
+      let followed = false;
+      let folMode = 'normal'; // 'normal' | 'fail' | 'mixed'
+      let plTags = [];
+      let shTags = [{ label: 'late-night', uri: 'pubky://tag/1' }];
+      const createdPayloads = [];
+      const visPayloads = [];
+      const fromQueuePayloads = [];
+      const dupPayloads = [];
+      const addedToCol = [];
+      const tagPutPayloads = [];
+      const bookmarkPutPayloads = [];
+      const deletedBookmarks = [];
+      const folFreshFlags = [];
+      const zoneLoadPayloads = [];
+      let folDelayMs = 0;
+      let folGate = null;
+      let delBmGate = null;
+      let plGetGate = null;
+      let plChangedExtra = false;
+      const deletedBookmarkSet = new Set();
+      let bmGate = null;
+      let tagsGate = null;
+      let sharedPlayDelayMs = 0;
+      let smartPlayDelayMs = 0;
+      let delBmDelayMs = 0;
+      let failBookmarksGet = false;
+      let failNextTagPut409 = false;
+      let uncheckedHeader = 0;
+      let sendWsEvent = () => {};
+
+      const mkCol = (isPub) => ({
+        summary: { ...fx.summary, id: 'c1', name: 'Midnight Ambient', visibility: isPub ? 'public' : 'private', synced: true, covers: ['/v1/library/albums/7/cover', '/v1/library/albums/8/cover'] },
+        playlist: { name: 'Midnight Ambient', items: [{ uri: fx.SONG, added_at: 1 }], created_at: 1, updated_at: 2 },
+        tracks: [fx.track],
+        entries: [{ index: 0, uri: fx.SONG, kind: 'track', added_at: 1 }],
+        local_tracks: [],
+      });
+      const sharedDetail = {
+        summary: { id: SHARED_ID, name: 'Late Night Dubs', link: SHARED_LINK, description: 'Curated dub plates', items: 1, visibility: 'public', synced: true, covers: ['/v1/library/albums/7/cover'] },
+        play_from: { items: [{ uri: fx.SONG, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000, image: '/v1/library/albums/7/cover', plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library' } }] },
+        entries: [{ index: 0, uri: fx.SONG, kind: 'track' }],
+      };
+
+      const { page, context, state } = await fx.create(browser, width, {
+        mobile,
+        zone: 'kitchen',
+        tracks: [fx.track],
+        fixtures: {
+          '/pubky': { body: { user: KEY, sync: { running: false } } },
+          '/me': { body: { role: 'owner', key: KEY, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks'] } },
+          '/zones': { body: ZONES },
+          '/zones/kitchen/queue': { body: ZONES[0].queue },
+          '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', available: true }] },
+          '/smart': { body: [{ id: 's1', name: '#ambient', reach: 'all', tags: ['ambient'], rules: [], matches: 'all', sort: 'random', limit: 50 }] },
+          '/smart/s1/tracks': { body: { playlist: { id: 's1', name: '#ambient' }, items: [{ uri: fx.SONG, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000, plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library' } }] } },
+          '/tags/suggestions': { body: { mine: [{ label: 'ambient', count: 3 }], following: [{ label: 'dub', by: [KEY] }], genres: [] } },
+          '/discover/co-tags': { body: { tags: [] } },
+          '/home': { body: { recent_tracks: [fx.track], recent_albums: [], favourites: [] } },
+          '/playlists/c1/play-from': { body: { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, items: [{ index: 0, uri: fx.SONG, track_id: 1, plays_from: { service: 'library', label: 'Your library' }, sources: [] }] } },
+        },
+      });
+      const sharedPlayDelayMs_init = sharedPlayDelayMs; void sharedPlayDelayMs_init;
+      const allTagsList = [
+        { uri: 'https://musicbrainz.org/recording/11111111-1111-1111-1111-111111111111', label: 'mixedtag', created_at: 1, synced: true },
+        { uri: `pubky://${KEY}/pub/social/v1/posts/note1`, label: 'mixedtag', created_at: 2, synced: true, stays: true },
+        { uri: `pubky://${KEY}/pub/social/v1/posts/note2`, label: 'postonly', created_at: 3, synced: true, stays: true },
+      ];
+      state.collections = [mkCol(false).summary];
+      page.on('pageerror', (e) => console.error('PAGEERR:', e.message));
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        sendWsEvent = (ev) => { try { ws.send(JSON.stringify(ev)); } catch {} };
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {} });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: ZONES }));
+      });
+
+      await context.route('**/v1/playlists', async (r) => {
+        if (r.request().method() === 'POST') {
+          const b = JSON.parse(r.request().postData() || '{}');
+          createdPayloads.push(b);
+          return r.fulfill({ json: { ...mkCol(false), summary: { ...mkCol(false).summary, id: 'c-new', name: b.name } } });
+        }
+        if (plGetGate) await plGetGate;
+        return r.fulfill({ json: [mkCol(pub).summary] });
+      });
+      await context.route('**/v1/playlists/c1', async (r) => r.fulfill({ json: mkCol(pub) }));
+      await context.route('**/v1/playlists/c-dup', async (r) => r.fulfill({ json: { ...mkCol(false), summary: { ...mkCol(false).summary, id: 'c-dup', name: 'Late Night Dubs' } } }));
+      await context.route('**/v1/playlists/c-new', async (r) => r.fulfill({ json: { ...mkCol(false), summary: { ...mkCol(false).summary, id: 'c-new', name: 'Empty test' } } }));
+      await context.route('**/v1/playlists/c1/visibility', async (r) => {
+        const b = JSON.parse(r.request().postData() || '{}');
+        visPayloads.push(b);
+        pub = !!b.public;
+        return r.fulfill({ json: mkCol(pub) });
+      });
+      await context.route('**/v1/zones/kitchen/load', async (r) => {
+        const b = JSON.parse(r.request().postData() || '{}');
+        zoneLoadPayloads.push(b);
+        return r.fulfill({ json: ZONES[0] });
+      });
+      await context.route('**/v1/zones/kitchen/queue', async (r) => {
+        if (r.request().method() === 'POST') {
+          const b = JSON.parse(r.request().postData() || '{}');
+          zoneLoadPayloads.push(b);
+          return r.fulfill({ json: ZONES[0] });
+        }
+        return r.fulfill({ json: ZONES[0].queue });
+      });
+      await context.route('**/v1/playlists/c-q', async (r) => r.fulfill({ json: { ...mkCol(false), summary: { ...mkCol(false).summary, id: 'c-q', name: 'Queue mix' } } }));
+      await context.route('**/v1/playlists/from-queue', async (r) => {
+        const b = JSON.parse(r.request().postData() || '{}');
+        fromQueuePayloads.push(b);
+        return r.fulfill({ json: { playlist: { summary: { id: 'c-q', name: b.name || 'Queue mix' } }, skipped: [] } });
+      });
+      await context.route('**/v1/playlists/c1/items', async (r) => {
+        addedToCol.push(JSON.parse(r.request().postData() || '{}'));
+        return r.fulfill({ json: mkCol(pub) });
+      });
+      await context.route('**/v1/smart/s1/tracks', async (r) => {
+        if (smartPlayDelayMs) await new Promise((res) => setTimeout(res, smartPlayDelayMs));
+        return r.fulfill({ json: { playlist: { id: 's1', name: '#ambient' }, items: [{ uri: fx.SONG, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000, plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library' } }] } });
+      });
+      await context.route('**/v1/shared/following*', async (r) => {
+        const u = new URL(r.request().url());
+        folFreshFlags.push(u.searchParams.get('fresh') === '1');
+        if (folGate) await folGate;
+        if (folDelayMs) await new Promise((res) => setTimeout(res, folDelayMs));
+        if (folMode === 'fail') return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Their homeserver didn’t answer' }) });
+        if (folMode === 'empty_unchecked') {
+          const hdrs = uncheckedHeader ? { 'x-unchecked-bookmarks': String(uncheckedHeader), 'access-control-expose-headers': 'x-unchecked-bookmarks' } : {};
+          return r.fulfill({ headers: hdrs, json: [] });
+        }
+        if (folMode === 'mixed') {
+          const hdrs = uncheckedHeader ? { 'x-unchecked-bookmarks': String(uncheckedHeader), 'access-control-expose-headers': 'x-unchecked-bookmarks' } : {};
+          const allMixed = [
+            { user: KEY, id: SHARED_ID, link: SHARED_LINK, name: 'Late Night Dubs', description: 'Curated dub plates', items: 2, covers: ['/v1/library/albums/7/cover'], updated_at: 200, gone: false },
+            { user: KEY, id: '0035WKVKQDHZG', link: `pubky://${KEY}/pub/social/v1/posts/0035WKVKQDHZG`, name: 'Unavailable collection', items: 0, covers: [], updated_at: 0, gone: true, note: 'This collection isn’t shared any more.' },
+            { user: KEY, id: '0035WKVKQDHZH', link: `pubky://${KEY}/pub/social/v1/posts/0035WKVKQDHZH`, name: 'Unknown author offline', items: 0, covers: [], updated_at: 0, gone: false, note: 'Their homeserver didn’t answer' },
+            { user: KEY, id: '0035WKVKQDHZJ', link: `pubky://${KEY}/pub/social/v1/posts/0035WKVKQDHZJ`, name: 'Known collection #51', items: 4, covers: [], updated_at: 0, gone: false, unchecked: true, note: 'Not checked yet' },
+          ];
+          if (plChangedExtra) {
+            allMixed.push({ user: KEY, id: '0035WKVKQDHZK', link: `pubky://${KEY}/pub/social/v1/posts/0035WKVKQDHZK`, name: 'Fresh Arrival', items: 3, covers: [], updated_at: 300, gone: false });
+          }
+          return r.fulfill({ headers: hdrs, json: allMixed.filter((item) => !deletedBookmarkSet.has(item.link)) });
+        }
+        const list = followed ? [{ user: KEY, id: SHARED_ID, link: SHARED_LINK, name: 'Late Night Dubs', description: 'Curated dub plates', items: 2, covers: ['/v1/library/albums/7/cover'], updated_at: 200, gone: false }] : [];
+        return r.fulfill({ json: list });
+      });
+      await context.route(`**/v1/shared/${KEY}/playlists/0035WKVKQDHSN`, async (r) => r.fulfill({
+        json: {
+          summary: { id: '0035WKVKQDHSN', name: 'Mixed Sources', link: `pubky://${KEY}/pub/social/v1/posts/0035WKVKQDHSN`, description: '', items: 2, visibility: 'public', synced: true, covers: [] },
+          play_from: { items: [
+            { index: 0, uri: fx.SONG, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000, plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library' } },
+            { index: 1, uri: 'soundcloud:track:99', title: 'Unidentified Radio Rip', artist: 'Anon', duration_ms: 120000, plays_from: { service: 'soundcloud', label: 'SoundCloud' } },
+          ] },
+          entries: [{ index: 0, uri: fx.SONG, kind: 'track' }, { index: 1, uri: 'soundcloud:track:99', kind: 'track' }],
+        },
+      }));
+      await context.route(`**/v1/shared/${KEY}/playlists/0035WKVKQDHZG`, async (r) => r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'not found' }) }));
+      await context.route(`**/v1/shared/${KEY}/playlists/${SHARED_ID}`, async (r) => {
+        if (sharedPlayDelayMs) await new Promise((res) => setTimeout(res, sharedPlayDelayMs));
+        return r.fulfill({ json: sharedDetail });
+      });
+      await context.route(`**/v1/shared/${KEY}/collections/${SHARED_ID}/duplicate`, async (r) => {
+        dupPayloads.push(true);
+        return r.fulfill({ json: { ...mkCol(false), summary: { ...mkCol(false).summary, id: 'c-dup', name: 'Late Night Dubs' } } });
+      });
+      await context.route('**/v1/bookmarks*', async (r) => {
+        const m = r.request().method();
+        if (m === 'GET' && bmGate) await bmGate;
+        if (m === 'PUT') {
+          const b = JSON.parse(r.request().postData() || '{}');
+          bookmarkPutPayloads.push(b);
+          followed = true;
+          return r.fulfill({ json: { uri: b.uri, bookmarked: true } });
+        }
+        if (m === 'DELETE') {
+          if (delBmGate) await delBmGate;
+          if (delBmDelayMs) await new Promise((res) => setTimeout(res, delBmDelayMs));
+          const u = new URL(r.request().url()).searchParams.get('uri');
+          deletedBookmarks.push(u);
+          deletedBookmarkSet.add(u);
+          if (u === SHARED_LINK) followed = false;
+          return r.fulfill({ json: { uri: u, bookmarked: false } });
+        }
+        if (failBookmarksGet) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'bookmarks down' }) });
+        return r.fulfill({ json: { tracks: [], albums: [], artists: [], posts: followed ? [SHARED_LINK, `pubky://${KEY}/pub/social/v1/posts/0035WKVKQDHZG`] : [], uris: followed ? [SHARED_LINK] : [], other: [] } });
+      });
+      await context.route('**/v1/tags*', async (r) => {
+        const u = new URL(r.request().url());
+        if (u.pathname.endsWith('/tags/suggestions')) return r.fallback();
+        const m = r.request().method();
+        if (m === 'GET' && tagsGate) await tagsGate;
+        const b = m === 'PUT' ? JSON.parse(r.request().postData() || '{}') : null;
+        const qUri = (b && b.uri) || u.searchParams.get('uri') || '';
+        const isShared = qUri === SHARED_LINK;
+        const targetArr = isShared ? shTags : plTags;
+        if (m === 'PUT') {
+          if (failNextTagPut409) {
+            failNextTagPut409 = false;
+            return r.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'make this collection public before tagging it' }) });
+          }
+          tagPutPayloads.push(b);
+          if (!targetArr.some((x) => x.label === b.label)) targetArr.push({ label: b.label, uri: 'pubky://tag/new' });
+          return r.fulfill({ json: { label: b.label, tagged: true, uri: b.uri } });
+        }
+        if (m === 'DELETE') {
+          const lbl = u.searchParams.get('label');
+          if (!qUri) {
+            const rm = allTagsList.filter((t) => t.label === lbl && !t.stays).length;
+            const kp = allTagsList.filter((t) => t.label === lbl && t.stays).length;
+            for (let i = allTagsList.length - 1; i >= 0; i--) {
+              if (allTagsList[i].label === lbl && !allTagsList[i].stays) allTagsList.splice(i, 1);
+            }
+            return r.fulfill({ json: { label: lbl, tagged: false, removed: rm, kept: kp } });
+          }
+          if (isShared) shTags = shTags.filter((x) => x.label !== lbl);
+          else plTags = plTags.filter((x) => x.label !== lbl);
+          return r.fulfill({ json: { label: lbl, tagged: false } });
+        }
+        if (!qUri) return r.fulfill({ json: { tags: allTagsList } });
+        return r.fulfill({ json: { uri: qUri, tags: targetArr } });
+      });
+
+      // 1. Navigation placement (sidebar + bottom nav) & Collections cover grid + New menu
+      // Own collections render immediately even while /shared/following hangs.
+      folDelayMs = 600;
+      await fx.go(page, '/playlists');
+      await page.locator('#pllist .tile[data-pl="c1"]').waitFor();
+      check(await page.locator('#flloading').isVisible(), `${at}: own collections draw right away with Following loading line while /shared/following is in flight`);
+      await page.locator('#flloading').waitFor({ state: 'detached' });
+      folDelayMs = 0;
+      if (!mobile) {
+        const navOrder = await page.evaluate(() => [...document.querySelectorAll('.sidebar .nav-item')].map((el) => el.dataset.view));
+        check(navOrder[0] === 'home' && navOrder[1] === 'search' && navOrder[2] === 'playlists' && navOrder[3] === 'library', `${at}: sidebar places Home, Discover, Collections, Library (${navOrder.slice(0, 4).join(', ')})`);
+      } else {
+        const bnavOrder = await page.evaluate(() => [...document.querySelectorAll('#bottomnav .bnav')].map((el) => el.dataset.bnav));
+        check(bnavOrder.join(',') === 'home,search,playlists,library,zones', `${at}: bottom nav places Home, Discover, Collections, Library, Zones (${bnavOrder.join(', ')})`);
+        const bnavOn = await page.locator('#bottomnav .bnav[data-bnav="playlists"].on').count();
+        check(bnavOn === 1, `${at}: bottom nav highlights Collections`);
+      }
+      check(await page.locator('#pllist.grid .tile[data-pl="c1"] .art').count() === 1, `${at}: collections render in a cover grid`);
+      check(await page.locator('#plnew').count() === 1, `${at}: single New button present`);
+
+      // Snapshot /playlists overflow & grid layout while actually on /playlists
+      check(!(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), `${at}: /playlists no horizontal overflow (${width}px)`);
+      await page.screenshot({ path: path.join(SHOTS, `${width}-collections-grid.png`), fullPage: true });
+
+      // Smart tile Play calls /smart/:id/tracks and loads zone queue once even on two quick clicks
+      const sPlayBtn = page.locator('#plsmart .tile[data-smart="s1"] [data-splay="s1"]');
+      await sPlayBtn.scrollIntoViewIfNeeded();
+      smartPlayDelayMs = 250;
+      const zBeforeSmart = zoneLoadPayloads.length;
+      await sPlayBtn.click();
+      await sPlayBtn.click({ force: true });
+      await page.waitForTimeout(450);
+      smartPlayDelayMs = 0;
+      check(zoneLoadPayloads.length === zBeforeSmart + 1 && zoneLoadPayloads[zBeforeSmart]?.shuffle === false, `${at}: smart collection tile Play loads zone once (shuffle=false)`);
+
+      // Test New -> Import M3U/CSV/Roon triggers real file chooser
+      await page.locator('#plnew').click();
+      const [fc] = await Promise.all([
+        page.waitForEvent('filechooser', { timeout: 5000 }),
+        page.locator('.popover.menu:not([hidden]) button', { hasText: /Import/ }).click(),
+      ]);
+      check(!!fc, `${at}: New -> Import opens file chooser`);
+
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden])').waitFor();
+      const newMenuLabels = await page.locator('.popover.menu:not([hidden]) button').allInnerTexts();
+      check(
+        newMenuLabels.some((t) => /Empty collection/.test(t))
+        && newMenuLabels.some((t) => /From tags/.test(t))
+        && newMenuLabels.some((t) => /From the queue/.test(t)),
+        `${at}: New menu has Empty, From tags, and From the queue (${newMenuLabels.join(' | ')})`,
+      );
+
+      // Test From the queue… from menu
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From the queue' }).click();
+      await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
+      await page.waitForFunction(() => location.pathname === '/playlist/c-q');
+      check(fromQueuePayloads.length === 1 && fromQueuePayloads[0].zone === 'kitchen', `${at}: From the queue… creates collection from zone queue`);
+
+      // Test From tags… from menu
+      await fx.go(page, '/playlists');
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From tags' }).click();
+      await page.locator('#smname').waitFor();
+      check(await page.locator('#smname').isVisible(), `${at}: From tags… opens smart-edit composer`);
+
+      // Test Empty collection… validates non-empty required field, then creates collection
+      await fx.go(page, '/playlists');
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
+      check(await page.locator('dialog.dialog button', { hasText: 'Create' }).isDisabled(), `${at}: Empty collection dialog disables Create when name is empty`);
+      await page.locator('dialog.dialog input').fill('Empty test');
+      await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
+      await page.locator('#plplay').waitFor();
+      check(createdPayloads.some((p) => p.name === 'Empty test'), `${at}: Empty collection… creates collection`);
+
+      // 2. Collection detail: one Share button (private/public state), Cancel leaves private, Share & tag publishes
+      await fx.go(page, '/playlist/c1');
+      await page.locator('#plshare').waitFor();
+      check(await page.locator('#plunshare, #plcopylink').count() === 0, `${at}: Share is a single button (no separate unshare/copylink buttons)`);
+      check((await page.locator('#plshare').getAttribute('aria-pressed')) === 'false' && (await page.locator('#plvis').textContent()).trim() === 'Private', `${at}: initial plain Private state`);
+
+      // Cancel Share & tag keeps collection private (never sends /visibility) and opens no tag dialog
+      const visBeforeCancel = visPayloads.length;
+      await page.locator('#pltag').click();
+      await page.locator('dialog.dialog button', { hasText: 'Cancel' }).click();
+      await page.waitForTimeout(150);
+      check(pub === false && visPayloads.length === visBeforeCancel && await page.locator('dialog.dialog #tdinput').count() === 0, `${at}: Cancel on Share & tag leaves collection private`);
+
+      // Private tag click prompts "Share & tag" and sends public post pubky:// URI; verify 409 surfaced if returned
+      await page.locator('#pltag').click();
+      await page.locator('dialog.dialog button', { hasText: 'Share & tag' }).click();
+      await page.locator('dialog.dialog #tdinput').waitFor();
+      failNextTagPut409 = true;
+      await page.locator('dialog.dialog [data-tsugg="ambient"]').click();
+      await page.locator('#toast.error').waitFor();
+      check((await page.locator('#toast.error').innerText()).includes('public'), `${at}: PUT /tags 409 displays clear conflict message`);
+      await page.locator('dialog.dialog [data-tsugg="ambient"]').click();
+      await page.locator('dialog.dialog #tdclose').click();
+      await page.locator('#pltags [data-pltag-open="ambient"]').waitFor();
+      check(visPayloads.length === visBeforeCancel + 1 && visPayloads[visBeforeCancel]?.public === true, `${at}: Share & tag sends exactly one {public: true} visibility change`);
+      check(tagPutPayloads.some((p) => p.uri === `pubky://${KEY}/pub/social/v1/posts/c1` && p.label === 'ambient'), `${at}: collection tag sent to pubky:// post URI`);
+      check(pub === true && (await page.locator('#plshare').getAttribute('aria-pressed')) === 'true' && (await page.locator('#plvis').textContent()).trim() === 'Public', `${at}: Share & tag publishes collection and attaches #ambient tag`);
+
+      // Public Share button & ⋯ use Copy Pubky link (distinct from Copy node link)
+      await page.locator('#plshare').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Copy Pubky link' }).waitFor();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Make private' }).waitFor();
+      await page.keyboard.press('Escape');
+
+      // 3. Shared collection: Follow, Duplicate, Tags, live Following + retry/gone/offline/unchecked/Unfollow
+      await fx.go(page, `/shared/${KEY}/${SHARED_ID}`);
+      await page.locator('#shfollow').waitFor();
+      await page.locator('#shcopy').waitFor();
+      check((await page.locator('#shcopy').innerText()).trim() === 'Duplicate', `${at}: Duplicate button shown`);
+      await page.locator('#shfollow').click();
+      await page.locator('#shfollow[aria-pressed="true"]').waitFor();
+      check(followed === true && bookmarkPutPayloads.some((p) => p.uri === SHARED_LINK), `${at}: Follow bookmarks the exact shared pubky:// post`);
+
+      await page.locator('#shtag').click();
+      await page.locator('dialog.dialog h2').waitFor();
+      check((await page.locator('dialog.dialog h2').innerText()).trim() === 'Tag Late Night Dubs', `${at}: shared collection tag dialog uses collection title`);
+      await page.locator('dialog.dialog [data-tsugg="ambient"]').click();
+      await page.locator('dialog.dialog #tdclose').click();
+      await page.locator('#shtags [data-shtag-open="ambient"]').waitFor();
+      const shPut = tagPutPayloads.find((p) => p.uri === SHARED_LINK && p.label === 'ambient');
+      check(!!shPut && Object.keys(shPut).every((k) => k === 'uri' || k === 'label'), `${at}: shared collection tag payload has only uri and label (${JSON.stringify(shPut)})`);
+
+      // Test Following failure + Retry (?fresh=1), then mixed states (gone/offline/unchecked) & tile Play/Unfollow
+      folMode = 'fail';
+      await fx.go(page, '/playlists');
+      await page.locator('#flretry').waitFor();
+      folMode = 'mixed';
+      await page.locator('#flretry').click();
+      await page.locator('#plfollowed .tile[data-followed="0"]').waitFor();
+      check(folFreshFlags[folFreshFlags.length - 1] === true, `${at}: Following Try again passes ?fresh=1`);
+      const tilesInfo = await page.locator('#plfollowed .tile').evaluateAll((els) => els.map((el) => ({
+        pill: el.querySelector('.tile-pill')?.textContent?.trim() || '',
+        t: el.querySelector('.t')?.textContent?.trim() || '',
+        a: el.querySelector('.a')?.textContent?.trim() || '',
+      })));
+      check(
+        tilesInfo.length === 4
+        && tilesInfo[0].t === 'Late Night Dubs' && tilesInfo[0].pill === ''
+        && tilesInfo[1].pill === 'Unavailable' && /Removed by author/.test(tilesInfo[1].a)
+        && tilesInfo[2].pill === 'Offline' && /didn’t answer/.test(tilesInfo[2].a)
+        && tilesInfo[3].pill === 'Not checked' && /Not checked yet/.test(tilesInfo[3].a),
+        `${at}: Following distinguishes live, Unavailable, Offline, and Not checked tiles (${JSON.stringify(tilesInfo)})`,
+      );
+      await page.screenshot({ path: path.join(SHOTS, `${width}-collections-following-states.png`), fullPage: true });
+
+      // Tile Play on followed item calls shared collection detail & loads zone queue once
+      const fPlayBtn = page.locator('#plfollowed .tile[data-followed="0"] [data-fplay="0"]');
+      await fPlayBtn.scrollIntoViewIfNeeded();
+      sharedPlayDelayMs = 200;
+      const loadWas = zoneLoadPayloads.length;
+      await fPlayBtn.click();
+      await fPlayBtn.click({ force: true });
+      await page.waitForTimeout(450);
+      sharedPlayDelayMs = 0;
+      check(zoneLoadPayloads.length === loadWas + 1 && zoneLoadPayloads[loadWas]?.shuffle === undefined, `${at}: Following tile Play loads shared playlist into zone once (never forces shuffle=false)`);
+
+      // Two quick Unfollows + library_changed WS redraw during delayed Unfollow neither drops nor revives tiles (`t 11` + `e 1`)
+      let openDel, openPlGet, openFol;
+      delBmGate = new Promise((r) => { openDel = r; });
+      plGetGate = new Promise((r) => { openPlGet = r; });
+      folGate = new Promise((r) => { openFol = r; });
+      await page.evaluate(() => { window.__oldFol = document.querySelector('#plfollowed'); });
+      await page.locator('#plfollowed .tile[data-followed="1"] [data-funfollow]').click();
+      await page.locator('#plfollowed .tile[data-followed="2"] [data-funfollow]').click();
+      sendWsEvent({ type: 'library_changed', library_rev: 2 });
+      // Release DELETEs while GET /playlists + redraw GET /shared/following stay gated -> count drops to 2
+      openDel();
+      delBmGate = null;
+      await page.waitForFunction((n) => document.querySelectorAll('#plfollowed .tile').length === n, 2);
+      // Release GET /playlists, then let slow /shared/following complete with a changed answer while deletedSet stays applied
+      openPlGet();
+      plGetGate = null;
+      await page.waitForTimeout(50);
+      plChangedExtra = true;
+      openFol();
+      folGate = null;
+      await page.locator('#plfollowed .tile[data-followed="0"]').waitFor();
+      await page.locator('#plfollowed', { hasText: 'Fresh Arrival' }).waitFor();
+      plChangedExtra = false;
+      deletedBookmarkSet.clear();
+      const folReplaced = await page.evaluate(() => document.querySelector('#plfollowed') !== window.__oldFol);
+      check(
+        folReplaced
+        && await page.locator('#plfollowed .tile').count() === 3
+        && deletedBookmarks.includes(`pubky://${KEY}/pub/social/v1/posts/0035WKVKQDHZG`)
+        && deletedBookmarks.includes(`pubky://${KEY}/pub/social/v1/posts/0035WKVKQDHZH`),
+        `${at}: two quick Unfollows + redraw replace #plfollowed cleanly with changed response and keep both unfollowed tiles gone`,
+      );
+
+      // 404 Shared page for bookmarked gone collection shows Unfollow & screenshot
+      const delBefore404 = deletedBookmarks.length;
+      await fx.go(page, `/shared/${KEY}/0035WKVKQDHZG`);
+      await page.locator('[data-gone]').waitFor();
+      await page.locator('#shunfollow').waitFor();
+      await page.screenshot({ path: path.join(SHOTS, `${width}-shared-gone.png`), fullPage: true });
+      await page.locator('#shunfollow').click();
+      await page.locator('#shunfollow').waitFor({ state: 'detached' });
+      check(deletedBookmarks[delBefore404] === `pubky://${KEY}/pub/social/v1/posts/0035WKVKQDHZG`, `${at}: 404 page Unfollow sends exact post URI`);
+      folMode = 'normal';
+
+      // Shared page shows "Follow unavailable" + Retry recovery when GET /bookmarks fails,
+      // and draws hero/Play/songs BEFORE gated /bookmarks & /tags answer (`e M4`)
+      failBookmarksGet = true;
+      await fx.go(page, `/shared/${KEY}/${SHARED_ID}`);
+      await page.locator('#main .hero .actions', { hasText: 'Follow unavailable' }).waitFor();
+      failBookmarksGet = false;
+      await page.locator('#shfollowRetry').click();
+      await page.locator('#shfollow[aria-pressed]').waitFor();
+
+      let openBmGate, openTagsGate;
+      bmGate = new Promise((res) => { openBmGate = res; });
+      tagsGate = new Promise((res) => { openTagsGate = res; });
+      await fx.go(page, `/shared/${KEY}/${SHARED_ID}`);
+      await page.locator('#main .hero h1', { hasText: 'Late Night Dubs' }).waitFor();
+      await page.locator('#shplay').waitFor();
+      await page.locator('#shsongs .srow').first().waitFor();
+      check(await page.locator('#shfollow[aria-pressed]').count() === 0 && await page.locator('#shtags [data-shtag-open]').count() === 0, `${at}: /shared hero/Play/songs render while /bookmarks and /tags are still pending`);
+      openBmGate();
+      openTagsGate();
+      bmGate = null;
+      tagsGate = null;
+      await page.locator('#shfollow[aria-pressed]').waitFor();
+      await page.locator('#shtags [data-shtag-open="late-night"]').waitFor();
+
+      // Multi-select "Add to collection…" counts left out songs without a link yet
+      state.searchHits = [
+        { kind: 'song', title: fx.track.title, subtitle: 'Sefa', track_id: 1, id: 'lib-1', uri: 'track:1', sources: ['library'] },
+        { kind: 'song', title: 'Acid Unidentified', subtitle: 'Anon', track_id: null, id: null, uri: 'soundcloud:track:99', sources: ['soundcloud'] },
+      ];
+      if (mobile) await page.locator('#bottomnav [data-bnav="search"]').click();
+      await page.locator('#search').fill('Acid');
+      await page.locator('#search').press('Enter');
+      await page.locator('#sresults [data-skind="song"] [data-selstart]').click();
+      await page.locator('.selbar [data-sel="all"]').click();
+      await page.locator('.selbar [data-sel="playlist"]').click();
+      await page.locator('#pplist .list-row, #pplist button', { hasText: 'Midnight Ambient' }).first().click();
+      await page.locator('#toast', { hasText: '1 song has no address yet and was left out.' }).waitFor();
+
+      // Cached return with changed Following (`e M2`/`e M4`), plus leaving while /shared/following is slow (`e M1`)
+      deletedBookmarkSet.clear();
+      followed = true;
+      folMode = 'normal';
+      await fx.go(page, '/playlists');
+      await page.locator('#plfollowed .tile[data-followed="0"]').waitFor();
+      const homeNav = mobile ? '#bottomnav .bnav[data-bnav="home"]' : '.sidebar [data-view="home"]';
+      const plNav = mobile ? '#bottomnav .bnav[data-bnav="playlists"]' : '.sidebar [data-view="playlists"]';
+      await page.locator(homeNav).click();
+      await page.waitForFunction(() => location.pathname !== '/playlists');
+      folMode = 'mixed';
+      uncheckedHeader = 3;
+      folDelayMs = 400;
+      await page.locator(plNav).click();
+      await page.waitForFunction(() => location.pathname === '/playlists');
+      // Cached single tile appears at once while refreshed answer is still delayed
+      await page.locator('#plfollowed .tile[data-followed="0"]').waitFor();
+      check(await page.locator('#pllist .tile[data-pl]').count() >= 1 && await page.locator('#plfollowed .tile').count() === 1, `${at}: back to Collections by the menu shows the tiles (cached Following + playlist tiles)`);
+      folDelayMs = 0;
+      await page.locator('#plfollowed .tile[data-followed="3"]').waitFor();
+      check((await page.locator('#plfollowedBox .section-head').innerText()).includes('3 bookmarks couldn’t be checked yet'), `${at}: X-Unchecked-Bookmarks shows count on Following`);
+
+      // Empty Following + X-Unchecked-Bookmarks still shows section & count (`e 2`)
+      folMode = 'empty_unchecked';
+      uncheckedHeader = 3;
+      await fx.go(page, '/playlists');
+      await page.locator('#plfollowedBox .section-head', { hasText: '3 bookmarks couldn’t be checked yet' }).waitFor();
+      uncheckedHeader = 0;
+
+      // Leaving Collections while slow /shared/following is in flight keeps the shared in-flight request across visits (`e low 3`)
+      const reqCountBefore = folFreshFlags.length;
+      let releaseSlowFol;
+      folGate = new Promise((r) => { releaseSlowFol = r; });
+      folMode = 'mixed';
+      await fx.go(page, '/playlists');
+      await page.locator('#flloading').waitFor();
+      await page.locator(homeNav).click();
+      await page.waitForFunction(() => location.pathname !== '/playlists');
+      await page.locator(plNav).click();
+      await page.waitForFunction(() => location.pathname === '/playlists');
+      releaseSlowFol();
+      folGate = null;
+      await page.locator('#plfollowed .tile[data-followed="3"]').waitFor();
+      check(folFreshFlags.length === reqCountBefore + 1, `${at}: leaving and returning joins in-flight followed request without duplicate fetch (${folFreshFlags.length - reqCountBefore})`);
+      folMode = 'normal';
+
+      // /tags Remove-everywhere respects `stays` counts & all-stays notice (`e 5`, `e low 5`), and Share & tag synced=false skips dialog (`e 4`)
+      await fx.go(page, '/tags');
+      await page.locator('[data-ytrow="mixedtag"]').waitFor();
+      await page.locator('[data-ytrow="mixedtag"] [data-ytdel="mixedtag"]').click();
+      await page.locator('dialog.dialog p').waitFor();
+      const mixText = await page.locator('dialog.dialog p').innerText();
+      check(/^Deletes the public tag #mixedtag from 1 item[;.]/.test(mixText) && /1 .*outside your collections stay/.test(mixText), `${at}: Remove dialog counts removable (1) vs stays (1) (${mixText})`);
+      await page.locator('dialog.dialog button', { hasText: 'Remove' }).click();
+      await page.locator('#toast').waitFor();
+      const delToast = await page.locator('#toast').innerText();
+      check(/\(1 item\).*1 item left/.test(delToast), `${at}: Remove toast numbers match dialog (${delToast})`);
+      await page.locator('[data-ytrow="postonly"] [data-ytdel="postonly"]').click();
+      await page.locator('dialog.dialog p').waitFor();
+      const postOnlyText = await page.locator('dialog.dialog p').innerText();
+      check(/outside your collections/i.test(postOnlyText) && await page.locator('dialog.dialog button', { hasText: 'Remove' }).count() === 0, `${at}: all-stays tag shows notice instead of Remove action (${postOnlyText})`);
+      await page.locator('dialog.dialog [data-ci="-1"]').click();
+
+      // Nav away while /shared/following is in flight and return with SAME answer -> never stuck on Checking following... (`e 1`, `e M1`)
+      // Reset followedCache by unfollowing+following on /shared while followedDrawn still holds [Late Night Dubs]
+      await fx.go(page, `/shared/${KEY}/${SHARED_ID}`);
+      await page.locator('#shfollow[aria-pressed="true"]').click();
+      await page.locator('#shfollow[aria-pressed="false"]').waitFor();
+      await page.locator('#shfollow').click();
+      await page.locator('#shfollow[aria-pressed="true"]').waitFor();
+      folDelayMs = 200;
+      await fx.go(page, '/playlists');
+      await page.locator('#flloading').waitFor();
+      await fx.go(page, '/genres');
+      await fx.go(page, '/playlists');
+      await page.locator('#plfollowed [data-followed="0"]').waitFor({ timeout: 5000 });
+      check(await page.locator('#plfollowed .tile').count() === 1 && await page.locator('#flloading').count() === 0, `${at}: nav away & back with same /shared/following answer does not leave Checking following... stuck`);
+      folDelayMs = 0;
+
+      // Return Collection c1 back to Private with synced:false Share&tag -> shows toast without opening dialog (`e 4`)
+      await fx.go(page, '/playlist/c1');
+      await page.locator('#plshare').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Make private' }).click();
+      await page.locator('#plvis', { hasText: 'Private' }).waitFor();
+      await context.unroute('**/v1/playlists/c1/visibility');
+      await context.route('**/v1/playlists/c1/visibility', async (r) => {
+        const b = JSON.parse(r.request().postData() || '{}');
+        visPayloads.push(b);
+        pub = !!b.public;
+        return r.fulfill({ json: { ...mkCol(pub), summary: { ...mkCol(pub).summary, visibility: pub ? 'public' : 'private', synced: false } } });
+      });
+      await page.locator('#pltag').click();
+      await page.locator('dialog.dialog button', { hasText: 'Share & tag' }).click();
+      await page.locator('#toast', { hasText: 'once your homeserver has it' }).waitFor();
+      check(await page.locator('dialog.dialog #tdinput').count() === 0, `${at}: Share & tag when synced:false skips tag dialog and shows toast`);
+
+      // Make private & Delete while public copy stays (x-public-kept) show info toasts, not error toasts (`l`, `e`)
+      let keptOnC1 = false;
+      await context.unroute('**/v1/playlists/c1/visibility');
+      await context.route('**/v1/playlists/c1/visibility', async (r) => {
+        const b = JSON.parse(r.request().postData() || '{}');
+        visPayloads.push(b);
+        pub = !!b.public;
+        keptOnC1 = !pub;
+        return r.fulfill({ json: { ...mkCol(pub), summary: { ...mkCol(pub).summary, visibility: pub ? 'public' : 'private', synced: pub, public_kept: keptOnC1 } } });
+      });
+      await context.unroute('**/v1/playlists/c1');
+      await context.route('**/v1/playlists/c1', async (r) => {
+        if (r.request().method() === 'DELETE') {
+          return r.fulfill({
+            status: 204,
+            headers: { 'x-public-kept': '1', 'access-control-expose-headers': 'x-public-kept' },
+            body: '',
+          });
+        }
+        return r.fulfill({ json: { ...mkCol(pub), summary: { ...mkCol(pub).summary, visibility: pub ? 'public' : 'private', synced: !keptOnC1, public_kept: keptOnC1 } } });
+      });
+      // Make public cleanly first, then Make private with public_kept: true
+      pub = true;
+      keptOnC1 = false;
+      await fx.go(page, '/playlist/c1');
+      await page.locator('#plshare').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Make private' }).click();
+      await page.locator('#toast', { hasText: /public copy goes/ }).waitFor();
+      await page.locator('#main p[role="status"]', { hasText: /Private on this node; the public copy goes on the next sync/ }).waitFor();
+      const visKeptOk = await page.evaluate(() => {
+        const t = document.getElementById('toast');
+        const note = document.querySelector('#main p[role="status"]')?.textContent || '';
+        return !!t && /public copy goes/.test(t.textContent || '') && !t.classList.contains('error')
+          && /Private on this node; the public copy goes on the next sync/.test(note);
+      });
+      check(visKeptOk, `${at}: Make private while the public copy is still there says so, not as an error`);
+      // Delete collection returns x-public-kept: 1 -> toast without error class
+      if (!mobile) {
+        await page.locator('#pldel').click();
+        await page.locator('#pldel').click();
+      } else {
+        await page.locator('#plmore').click();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Delete collection' }).click();
+        await page.locator('dialog.dialog button', { hasText: 'Delete' }).click();
+      }
+      await page.locator('#toast', { hasText: /Collection deleted; its public copy goes/ }).waitFor();
+      const delKeptOk = await page.evaluate(() => {
+        const t = document.getElementById('toast');
+        return !!t && /Collection deleted; its public copy goes/.test(t.textContent || '') && !t.classList.contains('error');
+      });
+      check(delKeptOk, `${at}: Delete with x-public-kept says so, not as an error`);
+      await context.unroute('**/v1/playlists/c1');
+      await context.route('**/v1/playlists/c1', async (r) => r.fulfill({ json: mkCol(pub) }));
+
+      // Following 422 newer-version pill ("Can't be read") + focus preserved by link across redraw + Unfollow during held read
+      await context.unroute('**/v1/shared/following*');
+      let folOrder = 0;
+      let heldFolGate = null;
+      let notifyFolAsked = null;
+      const rowC = { user: KEY, id: '0035WKVKQDHZY', link: `pubky://${KEY}/pub/social/v1/posts/0035WKVKQDHZY`, name: 'Offline Set', items: 0, covers: [], updated_at: 0, gone: false, note: 'Their homeserver didn’t answer' };
+      const rowB = { user: KEY, id: '0035WKVKQDHZV', link: `pubky://${KEY}/pub/social/v1/posts/0035WKVKQDHZV`, name: 'Future v2', items: 0, covers: [], updated_at: 0, gone: false, note: 'This collection uses a newer version this node can’t read yet' };
+      await context.route('**/v1/shared/following*', async (r) => {
+        const rows = (folOrder === 0 ? [rowC, rowB] : [rowB, rowC]).filter((x) => !deletedBookmarkSet.has(x.link));
+        if (notifyFolAsked) { const fn = notifyFolAsked; notifyFolAsked = null; fn(); }
+        if (heldFolGate) await heldFolGate;
+        return r.fulfill({ json: rows });
+      });
+      await fx.go(page, '/playlists');
+      await page.locator('#plfollowed [data-followed="1"] .t', { hasText: 'Future v2' }).waitFor();
+      check((await page.locator('#plfollowed [data-followed="1"] .tile-pill').textContent()).trim() === 'Can’t be read', `${at}: 422 newer-version collection shows Can’t be read pill`);
+      await page.locator('#plfollowed [data-funfollow="1"]').focus();
+      folOrder = 1;
+      sendWsEvent({ type: 'library_changed', library_rev: 99 });
+      await page.waitForFunction(() => document.querySelector('#plfollowed .tile .t')?.textContent === 'Future v2');
+      const keptFocus = await page.evaluate(() => {
+        const a = document.activeElement;
+        return !!(a && a.matches('[data-funfollow]') && a.closest('.tile')?.querySelector('.t')?.textContent === 'Future v2');
+      });
+      check(keptFocus, `${at}: focus on Unfollow stays on the same collection after a redraw`);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelectorAll('#plfollowed .tile').length === 1);
+      check(
+        await page.evaluate(() => {
+          const a = document.activeElement;
+          return a && !a.matches('[data-funfollow]');
+        }),
+        `${at}: clicking Unfollow moves focus to remaining tile or #plnew, never another Unfollow button`,
+      );
+
+      // Re-seed two unfollowable followed rows, hold next /shared/following refresh while pressing Unfollow
+      deletedBookmarkSet.delete(rowB.link);
+      deletedBookmarkSet.delete(rowC.link);
+      folOrder = 0;
+      await fx.go(page, '/genres');
+      await fx.go(page, '/playlists');
+      await page.locator('#plfollowed [data-followed="1"]').waitFor();
+      await page.locator(homeNav).click();
+      await page.waitForFunction(() => location.pathname !== '/playlists');
+      let releaseHeldFol;
+      heldFolGate = new Promise((res) => { releaseHeldFol = res; });
+      const folWasAsked = new Promise((res) => { notifyFolAsked = res; });
+      await page.locator(plNav).click();
+      await page.waitForFunction(() => location.pathname === '/playlists');
+      await page.locator('#plfollowed [data-followed="1"]').waitFor();
+      await folWasAsked;
+      await page.locator('#plfollowed [data-funfollow="0"]').click();
+      await page.waitForFunction(() => document.querySelectorAll('#plfollowed .tile').length === 1);
+      releaseHeldFol();
+      heldFolGate = null;
+      await page.waitForTimeout(200);
+      const stayedGone = await page.evaluate((cLink) => {
+        const tiles = [...document.querySelectorAll('#plfollowed .tile')];
+        return tiles.length === 1 && !tiles.some((t) => t.dataset.link === cLink);
+      }, rowC.link);
+      check(stayedGone, `${at}: Unfollow while Following is still being read`);
+
+      // Duplicate makes a copy
+      await fx.go(page, `/shared/${KEY}/${SHARED_ID}`);
+      await page.locator('#shcopy').click();
+      await page.waitForFunction(() => location.pathname === '/playlist/c-dup');
+      check(dupPayloads.length === 1, `${at}: Duplicate calls duplicate endpoint`);
+
+      // 4. Add to collection… from Song row, Item hero ⋯, Album row ⋯, Queue ⋯, and Now playing ⋯
+      await fx.go(page, '/song/lib-1');
+      await page.locator('#imore').waitFor();
+      await page.locator('#imore').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Add to collection' }).waitFor();
+      await page.keyboard.press('Escape');
+
+      await fx.go(page, '/album/lib-7');
+      await page.locator('#main .srow [data-smore]').first().waitFor();
+      await page.locator('#main .srow [data-smore]').first().click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Add to collection' }).waitFor();
+      await page.keyboard.press('Escape');
+
+      await fx.go(page, '/tracks');
+      await page.locator('.track [data-act="more"]').first().waitFor();
+      await page.locator('.track [data-act="more"]').first().click({ force: true });
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Add to collection' }).click();
+      const addedBefore = addedToCol.length;
+      await Promise.all([
+        page.waitForRequest((r) => /\/v1\/playlists\/c1\/items$/.test(r.url()) && r.method() === 'POST', { timeout: 5000 }),
+        page.locator('#pplist .list-row, #pplist button', { hasText: 'Midnight Ambient' }).first().click(),
+      ]);
+      check(addedToCol.length > addedBefore && addedToCol.some((p) => (p.track_ids && p.track_ids.includes(1)) || (p.uris && p.uris.includes(fx.SONG))), `${at}: Add to collection… works from song row menu`);
+
+      // Check Queue ⋯ menu: streaming URI offers & presses Add to collection…, raw soundcloud:track: URI hides it
+      await fx.go(page, '/queue');
+      await page.locator('.qmore').nth(1).waitFor();
+      const qBefore = addedToCol.length;
+      await page.locator('.qmore').nth(1).click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Add to collection' }).click();
+      await page.locator('#pplist .list-row, #pplist button', { hasText: 'Midnight Ambient' }).first().click();
+      await page.waitForTimeout(150);
+      check(addedToCol.length === qBefore + 1 && Array.isArray(addedToCol[qBefore]?.uris) && addedToCol[qBefore].uris.length === 1, `${at}: Add to collection… from streamed Queue row sends uri (${JSON.stringify(addedToCol[qBefore])})`);
+
+      await page.locator('.qmore').nth(2).click();
+      await page.locator('.popover.menu:not([hidden])').waitFor();
+      check(await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Add to collection' }).count() === 0, `${at}: unidentified soundcloud:track: queue item hides Add to collection…`);
+      await page.keyboard.press('Escape');
+
+      // Now playing #npmore offers Add to collection… and sends POST /playlists/c1/items with track_ids
+      const npBefore = addedToCol.length;
+      await page.locator('#np .np-art').click();
+      await page.locator('#nowplaying:not([hidden])').waitFor();
+      await page.locator('#npmore').waitFor();
+      await page.locator('#npmore').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Add to collection' }).click();
+      await Promise.all([
+        page.waitForRequest((r) => /\/v1\/playlists\/c1\/items$/.test(r.url()) && r.method() === 'POST', { timeout: 5000 }),
+        page.locator('#pplist .list-row, #pplist button', { hasText: 'Midnight Ambient' }).first().click(),
+      ]);
+      check(addedToCol.length > npBefore && Array.isArray(addedToCol[npBefore]?.track_ids) && addedToCol[npBefore].track_ids.includes(1), `${at}: Add to collection… from Now playing sends track_ids ([1])`);
+      await page.keyboard.press('Escape');
+
+      check(!(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), `${at}: Queue no horizontal overflow (${width}px)`);
+      check(state.errors.length === 0, `${at}: no page errors (${JSON.stringify(state.errors)})`);
+      await context.close();
+    }
+
+    // Listener view at 1280, 412, and 360 px: + New hides owner-only options, hides Smart collections, shows Following & hs notice
+    for (const [lW, lMob] of [[1280, false], [412, true], [360, true]]) {
+      const { page, context, state: lState } = await fx.create(browser, lW, {
+        mobile: lMob,
+        role: 'listener',
+        fixtures: {
+          '/me/homeserver': { body: { connected: true, lost: false, pending: 0, stale: false } },
+          '/shared/following': { body: [{ user: KEY, id: SHARED_ID, link: SHARED_LINK, name: 'Late Night Dubs', items: 2, covers: [], updated_at: 200, gone: false }] },
+          '/playlists/l1': { body: { summary: { ...fx.summary, id: 'l1', name: 'Listener Mix', visibility: 'private', synced: false, public_kept: true }, playlist: { name: 'Listener Mix', items: [], updated_at: 100 }, tracks: [], entries: [], local_tracks: [] } },
+        },
+        collections: [{ ...fx.summary, id: 'l1', name: 'Listener Mix', synced: false, public_kept: true }],
+      });
+      await fx.go(page, '/playlists');
+      await page.locator('#pllist .tile[data-pl="l1"]').waitFor();
+      await page.locator('#plfollowed .tile[data-followed="0"]').waitFor();
+      check(/waiting/.test(await page.locator('#pllist .tile[data-pl="l1"] .a').innerText()), `listener ${lW}px: unsynced collection shows waiting label`);
+      check(await page.locator('#plsmart, #smartnew').count() === 0, `listener ${lW}px: no Smart collections section`);
+      await page.locator('#plnew').click();
+      const lMenu = await page.locator('.popover.menu:not([hidden])').innerText();
+      check(/Empty collection/.test(lMenu) && /Open shared link/.test(lMenu) && !/From tags|From the queue|Import/.test(lMenu), `listener ${lW}px: New menu hides owner-only actions (${lMenu})`);
+      await page.keyboard.press('Escape');
+      if (lW === 1280) {
+        await fx.go(page, '/playlist/l1');
+        await page.locator('#main p[role="status"]', { hasText: /public copy goes once your homeserver answers/ }).waitFor();
+        check(true, 'listener Make private while the public copy is still there says so on the page');
+      }
+      check(!(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), `listener ${lW}px: no horizontal overflow`);
+      check(lState.errors.length === 0, `listener ${lW}px: no page errors (${JSON.stringify(lState.errors)})`);
+      await context.close();
+    }
+
+    // Owner "waiting" only shown when signed in with Pubky, and appears before description; 404 Unfollow retry (`e M3`/`e Low 1,4`)
+    {
+      let signedPubky = false;
+      let failBookmarksOnce = true;
+      const { page, context, state: oState } = await fx.create(browser, 1280, {
+        mobile: false,
+        role: 'owner',
+        fixtures: {
+          '/shared/following': { body: [] },
+        },
+        collections: [{ ...fx.summary, id: 'ow1', name: 'Owner Unsynced', description: 'Notes here', synced: false }],
+      });
+      await context.route('**/v1/pubky', (r) => r.fulfill({ json: { user: signedPubky ? KEY : null, sync: { running: false } } }));
+      await context.route(`**/v1/shared/${KEY}/playlists/0035WKVKQDHZG`, (r) => r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'not found' }) }));
+      await context.route('**/v1/bookmarks*', (r) => {
+        const m = r.request().method();
+        if (m === 'DELETE') return r.fulfill({ json: { bookmarked: false } });
+        if (failBookmarksOnce) {
+          failBookmarksOnce = false;
+          return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'bookmarks failed' }) });
+        }
+        return r.fulfill({ json: { tracks: [], albums: [], artists: [], posts: [`pubky://${KEY}/pub/social/v1/posts/0035WKVKQDHZG`], uris: [], other: [] } });
+      });
+
+      await fx.go(page, '/playlists');
+      await page.locator('#pllist .tile[data-pl="ow1"]').waitFor();
+      await page.waitForTimeout(150);
+      const subSignedOut = await page.locator('#pllist .tile[data-pl="ow1"] .a').innerText();
+      check(!/waiting/.test(subSignedOut), `owner signed out hides waiting (${subSignedOut})`);
+
+      signedPubky = true;
+      await fx.go(page, '/playlists');
+      await page.locator('#pllist .tile[data-pl="ow1"] .a', { hasText: 'waiting' }).waitFor();
+      const subSignedIn = await page.locator('#pllist .tile[data-pl="ow1"] .a').innerText();
+      check(/waiting\s*·\s*Notes here/.test(subSignedIn), `owner signed in puts waiting before description (${subSignedIn})`);
+
+      await fx.go(page, `/shared/${KEY}/0035WKVKQDHZG`);
+      await page.locator('#shunfollowRetry').waitFor();
+      await page.locator('#shunfollowRetry').click();
+      await page.locator('#shunfollow').waitFor();
+      await page.locator('#shunfollow').click();
+      await page.locator('#shunfollow').waitFor({ state: 'detached' });
+      check(oState.errors.length === 0, `owner retry: no page errors (${JSON.stringify(oState.errors)})`);
+      await context.close();
+    }
+
+    // Now playing note matches real track identity (no canonical check bug) and New collection list fetch does not revive a deleted collection
+    {
+      const matchedNp = { ...fx.track, id: 101, title: 'Matched NP', canonical: [{ kind: 'recording', mbid: fx.track.mbid }] };
+      const unmatchedNp = { ...fx.track, id: 102, title: 'Unmatched NP', mbid: null, canonical_uri: null, canonical: [] };
+      const colKeep = { ...fx.summary, id: 'c-keep', name: 'Keep One', items: 1 };
+      const colDel = { ...fx.summary, id: 'c-del', name: 'Drop While Busy', items: 1 };
+      let cols = [colKeep, colDel];
+      let gateNextGet = false;
+      let relStaleGet = null;
+      let staleGetHit = false;
+      let delDone = false;
+      let sendNpWs = () => {};
+      const npZone = (tid, title) => ({
+        ...ZONES[0],
+        queue: [{ uri: `track:${tid}`, title, artist: 'Sefa', duration_ms: 240000, image: null }],
+        now_playing: { uri: `track:${tid}`, item: { uri: `track:${tid}`, title, artist: 'Sefa', duration_ms: 240000, image: null }, position_ms: 1000, length_ms: 240000 },
+      });
+      const { page, context, state: rState } = await fx.create(browser, 1280, {
+        mobile: false,
+        role: 'owner',
+        zone: 'kitchen',
+        tracks: [matchedNp, unmatchedNp],
+        fixtures: {
+          '/pubky': { body: { user: KEY, sync: { running: false } } },
+          '/me': { body: { role: 'owner', key: KEY, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks'] } },
+          '/shared/following': { body: [] },
+          '/zones': { body: [npZone(101, 'Matched NP')] },
+          '/library/tracks/101': { body: matchedNp },
+          '/library/tracks/102': { body: unmatchedNp },
+        },
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        sendNpWs = (ev) => { try { ws.send(JSON.stringify(ev)); } catch {} };
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {} });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [npZone(101, 'Matched NP')] }));
+      });
+      await context.route('**/v1/library/tracks/103', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'read failed' }) }));
+      await context.route('**/v1/playlists', async (r) => {
+        if (r.request().method() === 'POST') {
+          const b = JSON.parse(r.request().postData() || '{}');
+          const created = { ...fx.summary, id: `c-${cols.length + 1}`, name: b.name || 'New', items: 1 };
+          cols = [...cols, created];
+          if (b.name === 'Race New') gateNextGet = true;
+          return r.fulfill({ json: { summary: created, playlist: { ...created, items: [] }, tracks: [], entries: [], local_tracks: [] } });
+        }
+        const snap = cols.slice();
+        if (gateNextGet) {
+          gateNextGet = false;
+          staleGetHit = true;
+          await new Promise((res) => { relStaleGet = res; });
+        }
+        return r.fulfill({ json: snap });
+      });
+      await context.route('**/v1/playlists/c-del', async (r) => {
+        if (r.request().method() === 'DELETE') {
+          cols = cols.filter((c) => c.id !== 'c-del');
+          delDone = true;
+          return r.fulfill({ json: { ok: true } });
+        }
+        return r.fulfill({ json: { summary: colDel, playlist: { ...colDel, items: [] }, tracks: [], entries: [], local_tracks: [] } });
+      });
+      const npCreateFrom = async (name) => {
+        await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+        await page.locator('#np .np-art').click();
+        await page.locator('#nowplaying:not([hidden])').waitFor();
+        await page.locator('#npmore').click();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Add to collection' }).click();
+        await page.locator('dialog[open] #ppq').fill(name);
+        await page.locator('dialog[open] [data-ppnew]').click();
+      };
+      await fx.go(page, '/tracks');
+      await npCreateFrom('Matched From NP');
+      await page.waitForFunction(() => /Created “Matched From NP”/.test(document.querySelector('#toast')?.textContent || ''));
+      const matchedToast = (await page.locator('#toast').innerText()).trim();
+      check(!/stays on this node/.test(matchedToast), `Now playing matched song shows no node-only note (${matchedToast})`);
+      await page.keyboard.press('Escape');
+
+      sendNpWs({ type: 'zone', seq: 1, state: npZone(102, 'Unmatched NP') });
+      await page.locator('#np .np-title', { hasText: 'Unmatched NP' }).waitFor();
+      await npCreateFrom('Unmatched From NP');
+      await page.waitForFunction(() => /Created “Unmatched From NP”/.test(document.querySelector('#toast')?.textContent || ''));
+      const unmatchedToast = (await page.locator('#toast').innerText()).trim();
+      check(/stays on this node/.test(unmatchedToast), `Now playing unmatched song shows node-only note (${unmatchedToast})`);
+      await page.keyboard.press('Escape');
+
+      sendNpWs({ type: 'zone', seq: 2, state: npZone(103, 'Unreadable NP') });
+      await page.locator('#np .np-title', { hasText: 'Unreadable NP' }).waitFor();
+      await npCreateFrom('Unreadable From NP');
+      await page.waitForFunction(() => /Created “Unreadable From NP”/.test(document.querySelector('#toast')?.textContent || ''));
+      const unreadableToast = (await page.locator('#toast').innerText()).trim();
+      check(!/stays on this node/.test(unreadableToast), `Now playing unreadable song shows no node-only note (${unreadableToast})`);
+      await page.keyboard.press('Escape');
+
+      await fx.go(page, '/playlists');
+      await page.locator('#pllist .tile[data-pl="c-del"]').waitFor();
+      await npCreateFrom('Race New');
+      await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+      await page.locator('#nowplaying .np-head button, #npclose').first().click().catch(() => {});
+      await page.waitForTimeout(30);
+      if (await page.locator('#nowplaying:not([hidden])').count()) await page.keyboard.press('Escape');
+      const endGate = Date.now() + 5000;
+      while (!staleGetHit && Date.now() < endGate) await page.waitForTimeout(20);
+      check(staleGetHit, 'race setup: stale GET /playlists after New collection is in flight');
+      await page.locator('#pllist .tile[data-pl="c-del"]').click();
+      await page.locator('#pldel').waitFor();
+      await page.locator('#pldel').click();
+      await page.locator('#pldel', { hasText: 'Really delete?' }).waitFor();
+      await page.locator('#pldel').click();
+      await page.waitForFunction(() => location.pathname === '/playlists');
+      await page.locator('#pllist .tile[data-pl="c-keep"]').waitFor();
+      await page.waitForTimeout(100);
+      if (relStaleGet) relStaleGet();
+      await page.waitForTimeout(250);
+      await page.locator('#np .np-art').click();
+      await page.locator('#nowplaying:not([hidden])').waitFor();
+      await page.locator('#npmore').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Add to collection' }).click();
+      await page.locator('dialog[open] #pplist [data-ppi]').first().waitFor();
+      const pickerNames = await page.locator('dialog[open] #pplist .name').allTextContents();
+      check(delDone && !pickerNames.includes('Drop While Busy') && pickerNames.includes('Race New'), `delete during New collection list fetch does not revive deleted collection (${pickerNames.join(' | ')})`);
+      check(rState.errors.length === 0, `np/delete race: no page errors (${JSON.stringify(rState.errors)})`);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+  if (failed) { console.error(`${failed} failed`); process.exit(1); }
+})();

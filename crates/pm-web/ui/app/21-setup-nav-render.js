@@ -143,7 +143,7 @@
     if (method !== 'GET' || inHandler) return api(method, path, body, opts);
     // Once the page shows its content (or its code is done), its reads are as before: handlers, polls and
     // slower extras are never held back
-    if (!drawing.on) return api(method, path, body, opts);
+    if (!drawing.on || opts.signal === null) return api(method, path, body, opts);
     if (gen !== navGen) return NEVER();
     return api(method, path, body, { ...opts, signal: opts.signal || ctl.signal, navRead: !!drawing.nav })
       .then((r) => (gen === navGen ? r : NEVER()), (e) => (gen === navGen ? Promise.reject(e) : NEVER()));

@@ -50,37 +50,26 @@ const fixtures = {
   [`/shared/${PK1.slice(3)}/playlists`]: { body: SHARED_LISTS },
 };
 
-const measureRow = (page, sel) => page.evaluate((sel) => {
-  const row = document.querySelector(sel);
-  if (!row) return null;
-  const grow = row.querySelector('.grow');
-  const name = row.querySelector('.name');
-  const pill = row.querySelector('.pill');
-  const play = row.querySelector('[data-plplay]');
-  const rb = row.getBoundingClientRect();
-  const gb = grow.getBoundingClientRect();
-  const nb = name.getBoundingClientRect();
+const measureTile = (page, sel) => page.evaluate((sel) => {
+  const tile = document.querySelector(sel);
+  if (!tile) return null;
+  const art = tile.querySelector('.art');
+  const title = tile.querySelector('.t');
+  const pill = tile.querySelector('.tile-pill');
+  const play = tile.querySelector('.tile-play');
+  const tb = tile.getBoundingClientRect();
+  const ab = art.getBoundingClientRect();
+  const nb = title.getBoundingClientRect();
   const pb = pill ? pill.getBoundingClientRect() : null;
   const plb = play ? play.getBoundingClientRect() : null;
-  const cs = getComputedStyle(name);
+  const cs = getComputedStyle(title);
   return {
-    row: { l: rb.left, r: rb.right, t: rb.top, b: rb.bottom },
-    grow: { l: gb.left, r: gb.right, t: gb.top, b: gb.bottom, w: gb.width },
-    name: { whiteSpace: cs.whiteSpace, scrollW: name.scrollWidth, clientW: name.clientWidth, lines: Math.round(nb.height / parseFloat(cs.lineHeight || '20')) },
+    tile: { l: tb.left, r: tb.right, t: tb.top, b: tb.bottom },
+    art: { l: ab.left, r: ab.right, t: ab.top, b: ab.bottom },
+    name: { whiteSpace: cs.whiteSpace, overflow: cs.overflowX, textOverflow: cs.textOverflow, top: nb.top },
     pill: pb ? { l: pb.left, r: pb.right, t: pb.top, b: pb.bottom } : null,
     play: plb ? { l: plb.left, r: plb.right, t: plb.top, b: plb.bottom } : null,
   };
-}, sel);
-
-const measurePlaceholder = (page, sel) => page.evaluate((sel) => {
-  const el = document.querySelector(sel);
-  const cs = getComputedStyle(el);
-  const c = document.createElement('canvas').getContext('2d');
-  c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-  const need = c.measureText(el.placeholder).width;
-  const room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-  const b = el.getBoundingClientRect();
-  return { ph: el.placeholder, need, room, fits: need <= room + 1, box: { t: b.top, l: b.left, r: b.right, b: b.bottom } };
 }, sel);
 
 async function checkPhone(browser, { width, android = false, zoom = 1, layout = 'auto' }) {
@@ -102,33 +91,18 @@ async function checkPhone(browser, { width, android = false, zoom = 1, layout = 
     check(over.doc <= 0 && over.main <= 0, `${at} /playlists: no horizontal overflow (doc=${over.doc}, main=${over.main})`);
 
     for (const [sel, kind] of [['[data-pl="c1"]', 'collection c1'], ['[data-pl="c2"]', 'collection c2'], ['[data-smart="s1"]', 'smart s1']]) {
-      const r = await measureRow(page, sel);
+      const r = await measureTile(page, sel);
       check(!!r, `${at} /playlists: ${kind} rendered`);
       if (!r) continue;
-      check(r.pill && r.pill.t >= r.grow.b - 1, `${at} /playlists: ${kind} pill sits below text (pill.t=${r.pill?.t.toFixed(0)} >= grow.b=${r.grow.b.toFixed(0)})`);
-      check(r.name.whiteSpace === 'normal' && r.name.scrollW <= r.name.clientW + 1, `${at} /playlists: ${kind} title wraps instead of clipping (${r.name.whiteSpace}, ${r.name.scrollW}/${r.name.clientW})`);
+      check(r.pill && r.pill.t >= r.art.t - 1 && r.pill.l >= r.art.l - 1 && r.pill.r <= r.art.r + 1, `${at} /playlists: ${kind} pill sits cleanly inside cover art`);
+      check(r.name.overflow === 'hidden' && r.name.textOverflow === 'ellipsis' && r.name.top >= r.art.b - 1 && r.tile.r <= width + 1, `${at} /playlists: ${kind} title fits below art with clean ellipsis (${r.name.textOverflow}, tile right=${r.tile.r.toFixed(0)}/${width})`);
       if (r.play) {
-        check(r.play.l >= r.grow.r - 1 && r.play.l >= r.pill.r - 1 && r.play.r <= r.row.r + 1, `${at} /playlists: ${kind} play stays right of text and pill inside row`);
+        check(r.play.l >= r.art.l - 1 && r.play.r <= r.art.r + 1 && r.play.b <= r.art.b + 1, `${at} /playlists: ${kind} play stays inside cover art`);
       }
     }
 
-    const sh = await measurePlaceholder(page, '#plshared');
-    const nm = await measurePlaceholder(page, '#plname');
-    check(sh.ph.startsWith('Shared collection') && sh.fits, `${at} /playlists: #plshared placeholder fits ("${sh.ph}", need=${sh.need.toFixed(0)} <= room=${sh.room.toFixed(0)})`);
-    check(nm.fits, `${at} /playlists: #plname placeholder fits ("${nm.ph}", need=${nm.need.toFixed(0)} <= room=${nm.room.toFixed(0)})`);
-
-    const btnWrap = await page.evaluate(() => {
-      const b = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return { t: r.top, b: r.bottom }; };
-      return {
-        name: b('#plname'), create: b('#plcreate'),
-        shared: b('#plshared'), open: b('#plopenshared'),
-      };
-    });
-    if (zoom >= 1.7) {
-      check(btnWrap.create.t >= btnWrap.name.b - 1 && btnWrap.open.t >= btnWrap.shared.b - 1, `${at} /playlists: Create and Open wrap under fields at ${Math.round(zoom * 100)}% zoom`);
-    } else {
-      check(Math.abs(btnWrap.create.t - btnWrap.name.t) < 2 && Math.abs(btnWrap.open.t - btnWrap.shared.t) < 2, `${at} /playlists: Create and Open stay beside fields at 100% zoom`);
-    }
+    const nb = await page.locator('#plnew').boundingBox();
+    check(!!nb && nb.x >= 0 && nb.x + nb.width <= width + 1, `${at} /playlists: #plnew button fits cleanly inside viewport`);
     await page.screenshot({ path: path.join(SHOTS, `${at}-playlists.png`) });
 
     // Person page: external link chip without underline + shared collection name wraps
@@ -190,18 +164,14 @@ async function checkDesktop(browser) {
   try {
     await fx.go(page, '/playlists');
     await page.waitForSelector('[data-pl="c2"]');
-    const r = await measureRow(page, '[data-pl="c2"]');
-    const ph = await measurePlaceholder(page, '#plshared');
-    check(r.pill.t < r.grow.b && r.pill.l >= r.grow.r, `1280 desktop /playlists: pill stays beside text on one row`);
-    check(ph.ph === 'Shared collection: paste its pubky:// link or a Pubky key', `1280 desktop /playlists: keeps full desktop placeholder`);
+    const r = await measureTile(page, '[data-pl="c2"]');
+    check(!!r && r.pill && r.pill.t >= r.art.t - 1, `1280 desktop /playlists: tile pill renders on cover art`);
     await page.setViewportSize({ width: 360, height: 900 });
     await page.waitForFunction(() => document.documentElement.dataset.shell === 'phone');
-    const phPhone = await page.locator('#plshared').getAttribute('placeholder');
-    check(phPhone === 'Shared collection link', `1280->360 resize /playlists: #plshared placeholder switches to phone hint ("${phPhone}")`);
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `1280->360 resize /playlists: no horizontal overflow`);
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.waitForFunction(() => document.documentElement.dataset.shell === 'desktop');
-    const phBack = await page.locator('#plshared').getAttribute('placeholder');
-    check(phBack === 'Shared collection: paste its pubky:// link or a Pubky key', `360->1280 resize /playlists: #plshared placeholder restores desktop hint ("${phBack}")`);
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `360->1280 resize /playlists: no horizontal overflow`);
     check(!state.errors.length, `1280 desktop: no page errors`);
   } finally {
     await context.close();

@@ -111,6 +111,7 @@ pub(crate) fn summary_of(id: &str, p: &Playlist, visibility: &str, synced: bool)
         updated_at: p.updated_at,
         visibility: visibility.to_string(),
         synced,
+        public_kept: false,
         covers: Vec::new(),
         layout: p.layout.clone().unwrap_or_else(|| "list".into()),
         tracks_only: p.is_tracks_only(),
@@ -167,7 +168,7 @@ fn covers(lib: &Library, row_id: &str, p: &Playlist) -> Vec<String> {
 }
 
 /// The mosaic of a collection with these node-only songs after its items.
-fn covers_with(lib: &Library, p: &Playlist, local: &[Track]) -> Vec<String> {
+pub(crate) fn covers_with(lib: &Library, p: &Playlist, local: &[Track]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let albums = p
         .items
@@ -350,6 +351,7 @@ fn detail(lib: &Library, row: &MusicPostRow, p: &Playlist) -> PlaylistDetail {
     let mut summary = summary(row, p);
     summary.items += local_tracks.len();
     summary.covers = covers(lib, &row.id, p);
+    summary.public_kept = row.visibility != "public" && is_unpublish_pending(lib, &row.id);
     PlaylistDetail {
         summary,
         playlist: p.clone(),
@@ -698,6 +700,215 @@ pub(crate) async fn pin_source(
     Ok(Json(d))
 }
 
+pub(crate) fn owner_z32(s: &NodeState, lib: &Library) -> Option<String> {
+    s.sync_handle()
+        .map(|h| crate::sync::raw_key(h.z32()).to_string())
+        .or_else(|| lib.get_setting(crate::sync::OWNER_Z32_KEY).ok().flatten())
+}
+
+pub(crate) const CLOSED_DELETED_KEY: &str = "pubky.closed_deleted_collections";
+const UNPUBLISH_PENDING_KEY: &str = "pubky.unpublish_pending_collections";
+
+pub(crate) fn set_unpublish_pending(
+    lib: &Library,
+    owner_z32: Option<&str>,
+    id: &str,
+    pending: bool,
+) -> Result<(), ApiError> {
+    let mut set: std::collections::HashSet<String> = lib
+        .get_setting(UNPUBLISH_PENDING_KEY)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let full = owner_z32.map(|o| closed_post_uri(o, id));
+    let mut changed = false;
+    if pending {
+        if let Some(u) = full {
+            changed |= set.insert(u);
+        } else {
+            changed |= set.insert(id.to_string());
+        }
+    } else {
+        changed |= set.remove(id);
+        if let Some(u) = full {
+            changed |= set.remove(&u);
+        }
+        let suffix = format!("/posts/{id}");
+        let before = set.len();
+        set.retain(|u| !u.ends_with(&suffix));
+        changed |= set.len() != before;
+    }
+    if changed {
+        if set.is_empty() {
+            let _ = lib.delete_setting(UNPUBLISH_PENDING_KEY);
+        } else {
+            let mut sorted: Vec<String> = set.into_iter().collect();
+            sorted.sort();
+            lib.set_setting(
+                UNPUBLISH_PENDING_KEY,
+                &serde_json::to_string(&sorted).expect("unpublish_pending serialize"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn is_unpublish_pending(lib: &Library, id: &str) -> bool {
+    let set: std::collections::HashSet<String> = lib
+        .get_setting(UNPUBLISH_PENDING_KEY)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let suffix = format!("/posts/{id}");
+    set.contains(id) || set.iter().any(|u| u.ends_with(&suffix))
+}
+
+/// Mark a playlist closed locally (from `set_visibility(false)` or Subsonic `public=false`)
+/// so its address is on the closed list for tag cleanup.
+pub(crate) fn note_closed_private(s: &NodeState, lib: &Library, id: &str) -> Result<(), ApiError> {
+    let owner = owner_z32(s, lib);
+    add_closed_deleted(lib, owner.as_deref(), id)?;
+    set_unpublish_pending(lib, owner.as_deref(), id, true)
+}
+
+/// Delete a collection locally (used by both `/v1/playlists/{id}` and Subsonic `deletePlaylist`),
+/// keeping its address on `closed_deleted` so its public copy and own tags are cleaned.
+pub(crate) fn delete_local(s: &NodeState, lib: &Library, id: &str) -> Result<(), ApiError> {
+    let (row, _) = load(lib, id)?;
+    let owner = owner_z32(s, lib);
+    add_closed_deleted(lib, owner.as_deref(), id)?;
+    if row.visibility == "public" {
+        set_unpublish_pending(lib, owner.as_deref(), id, true)?;
+    }
+    lib.delete_music_post(id, now_micros())?;
+    set_local_ids(lib, id, &[])?;
+    Ok(())
+}
+
+/// Post id if `raw` addresses any public post of `owner_z32` (`/pub/social/v1/posts/<id>`,
+/// `/pub/music/v1/posts/<id>`, or `/pub/pubky.app/posts/<id>`).
+pub(crate) fn own_post_id(raw: &str, owner_z32: &str) -> Option<String> {
+    let (key, id) = pm_pubky::schemas::post_key_and_id(raw)?;
+    (key == crate::sync::raw_key(owner_z32)).then_some(id)
+}
+
+pub(crate) fn closed_post_uri(owner_z32: &str, id: &str) -> String {
+    format!(
+        "pubky://{}/pub/social/v1/posts/{id}",
+        crate::sync::raw_key(owner_z32)
+    )
+}
+
+pub(crate) fn closed_deleted(lib: &Library) -> std::collections::HashSet<String> {
+    lib.get_setting(CLOSED_DELETED_KEY)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn update_closed_deleted(
+    lib: &Library,
+    mut edit: impl FnMut(&mut std::collections::HashSet<String>) -> bool,
+) -> Result<(), ApiError> {
+    let mut set = closed_deleted(lib);
+    if edit(&mut set) {
+        if set.is_empty() {
+            let _ = lib.delete_setting(CLOSED_DELETED_KEY);
+        } else {
+            let mut sorted: Vec<String> = set.into_iter().collect();
+            sorted.sort();
+            lib.set_setting(
+                CLOSED_DELETED_KEY,
+                &serde_json::to_string(&sorted).expect("closed_deleted serialize"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Full post URIs on the closed list belonging to `owner_z32`, migrating any bare legacy post
+/// ids once into full URIs without touching entries owned by other identities (`s M6`).
+pub(crate) fn closed_deleted_for(
+    lib: &Library,
+    owner_z32: &str,
+) -> Result<std::collections::HashSet<String>, ApiError> {
+    let raw = crate::sync::raw_key(owner_z32);
+    let mut owned = std::collections::HashSet::new();
+    let mut migrate = false;
+    let current = closed_deleted(lib);
+    for entry in &current {
+        if entry.contains("://") {
+            if own_post_id(entry, raw).is_some() {
+                owned.insert(entry.clone());
+            }
+        } else if pm_pubky::v1::micros_of(entry).is_some() {
+            migrate = true;
+            owned.insert(closed_post_uri(raw, entry));
+        }
+    }
+    if migrate {
+        update_closed_deleted(lib, |set| {
+            let mut changed = false;
+            let bare: Vec<String> = set
+                .iter()
+                .filter(|e| !e.contains("://") && pm_pubky::v1::micros_of(e).is_some())
+                .cloned()
+                .collect();
+            for id in bare {
+                set.remove(&id);
+                set.insert(closed_post_uri(raw, &id));
+                changed = true;
+            }
+            changed
+        })?;
+    }
+    Ok(owned)
+}
+
+pub(crate) fn add_closed_deleted(lib: &Library, owner_z32: Option<&str>, id: &str) -> Result<(), ApiError> {
+    let val = match owner_z32 {
+        Some(o) => closed_post_uri(o, id),
+        None => id.to_string(),
+    };
+    update_closed_deleted(lib, |set| set.insert(val.clone()))
+}
+
+pub(crate) fn clear_closed_deleted_id(
+    lib: &Library,
+    owner_z32: Option<&str>,
+    id: &str,
+) -> Result<(), ApiError> {
+    update_closed_deleted(lib, |set| {
+        let mut changed = set.remove(id);
+        if let Some(o) = owner_z32 {
+            if set.remove(&closed_post_uri(o, id)) {
+                changed = true;
+            }
+        }
+        changed
+    })
+}
+
+pub(crate) fn retire_closed_deleted_uris(
+    lib: &Library,
+    owner_z32: &str,
+    retire_uris: &std::collections::HashSet<String>,
+) -> Result<(), ApiError> {
+    update_closed_deleted(lib, |set| {
+        let before = set.len();
+        set.retain(|u| {
+            if own_post_id(u, owner_z32).is_none() {
+                return true;
+            }
+            !retire_uris.contains(u)
+        });
+        set.len() != before
+    })
+}
+
 /// `PUT /v1/collections/{id}/visibility {public}`: share the collection on Pubky (the next sync
 /// publishes its newest version under `/pub/social/v1/posts/`, pubky-social-specs
 /// `plan_publish`) or make it private again (the next sync removes every public version). The
@@ -707,18 +918,35 @@ pub(crate) async fn set_visibility(
     Path(id): Path<String>,
     Json(body): Json<SetVisibility>,
 ) -> ApiResult<PlaylistDetail> {
+    {
+        let lib = s.library.lock().expect("library poisoned");
+        let (prev_row, mut p) = load(&lib, &id)?;
+        let was_public = !prev_row.deleted && prev_row.visibility == "public";
+        p.touch();
+        let post = MusicPost::new(MusicContent::Playlist(p));
+        post.validate(Some(&id))
+            .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+        let visibility = if body.public {
+            Visibility::Public
+        } else {
+            Visibility::Private
+        };
+        store(&lib, &post, &id, visibility)?;
+        let owner = owner_z32(&s, &lib);
+        if body.public {
+            clear_closed_deleted_id(&lib, owner.as_deref(), &id)?;
+            set_unpublish_pending(&lib, owner.as_deref(), &id, false)?;
+        } else {
+            add_closed_deleted(&lib, owner.as_deref(), &id)?;
+            if was_public {
+                set_unpublish_pending(&lib, owner.as_deref(), &id, true)?;
+            }
+        }
+    }
+    if crate::sync::owner_io(&s).is_some() {
+        crate::sync::sync_playlist_press(s.clone(), id.clone(), std::time::Duration::from_secs(5)).await;
+    }
     let lib = s.library.lock().expect("library poisoned");
-    let (_, mut p) = load(&lib, &id)?;
-    p.touch();
-    let post = MusicPost::new(MusicContent::Playlist(p));
-    post.validate(Some(&id))
-        .map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
-    let visibility = if body.public {
-        Visibility::Public
-    } else {
-        Visibility::Private
-    };
-    store(&lib, &post, &id, visibility)?;
     let (row, p) = load(&lib, &id)?;
     let d = detail(&lib, &row, &p);
     drop(lib);
@@ -749,14 +977,25 @@ pub(crate) async fn set_order(
 pub(crate) async fn delete(
     State(s): State<Arc<NodeState>>,
     Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    let lib = s.library.lock().expect("library poisoned");
-    load(&lib, &id)?;
-    lib.delete_music_post(&id, now_micros())?;
-    set_local_ids(&lib, &id, &[])?;
-    drop(lib);
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    {
+        let lib = s.library.lock().expect("library poisoned");
+        delete_local(&s, &lib, &id)?;
+    }
+    if crate::sync::owner_io(&s).is_some() {
+        crate::sync::sync_playlist_press(s.clone(), id.clone(), std::time::Duration::from_secs(5)).await;
+    }
+    let public_kept = is_unpublish_pending(&s.library.lock().expect("library poisoned"), &id);
     s.notify_library();
-    Ok(StatusCode::NO_CONTENT)
+    let mut resp = StatusCode::NO_CONTENT.into_response();
+    if public_kept {
+        resp.headers_mut().insert(
+            axum::http::header::HeaderName::from_static("x-public-kept"),
+            axum::http::HeaderValue::from_static("1"),
+        );
+    }
+    Ok(resp)
 }
 
 /// Queue the collection into a zone, each song from where it plays (its pin, else the

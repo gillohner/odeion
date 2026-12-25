@@ -394,10 +394,10 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
         const o = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         check(o <= 0, `${width}: nothing wider than the screen (${o})`);
 
-        // Playlists' own Import button is in the Tab order too.
+        // Collections' New button (holding Import M3U, CSV or Roon) is in the Tab order too.
         await fx.go(page, '/playlists');
-        await page.waitForSelector('#plimport', { state: 'attached', timeout: 8000 }).catch(() => {});
-        check(await tabTo(page, 'plimport'), `${width}: Tab reaches Collections' Import M3U, CSV or Roon export`);
+        await page.waitForSelector('#plnew', { timeout: 8000 }).catch(() => {});
+        check(await tabTo(page, 'plnew'), `${width}: Tab reaches Collections' New menu button`);
         // And Settings › Backup's Choose a backup file.
         await fx.go(page, '/settings/backup');
         const rs = await page.waitForSelector('#rsfile', { state: 'attached', timeout: 8000 }).then(() => true, () => false);

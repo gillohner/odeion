@@ -256,7 +256,7 @@
     const pid = (t) => (typeof t.id === 'number' ? trackPageId(t) : String(t.id || '')); // (a row of the library itself has its number)
     const at = (t) => (pid(t) && uriOf('song', pid(t))) || '';
     // (a library song's address is its match, or in a collection what the collection has; not its `page`, which can be the node's own library:track:<n>)
-    const addr = (t) => (inLib(t) ? (/^https?:/.test(at(t)) ? at(t) : '') : t.page || at(t)) || null;
+    const addr = (t) => (inLib(t) ? (/^https?:/.test(at(t)) ? at(t) : '') : t.page || t.url || at(t) || (t.uri && /^(https?:\/\/|pubky:\/\/)/.test(t.uri) ? t.uri : '')) || null;
     const allLib = list.every(inLib); const byId = (t) => inLib(t) && (allLib || !addr(t));
     const trackIds = list.filter(byId).map((t) => t.track_id);
     const rowUris = list.filter((t) => !byId(t)).map(addr).filter(Boolean);
@@ -278,10 +278,28 @@
     const head = !fromSelect && col.added === 1 && !col.skipped ? `Added to ${to}` : `${countOf(col.added, col.noun)} added to ${to}`;
     toast(head + col.note);
   };
-  const createCollectionWith = async (name, col) => {
+  const createCollectionWith = async (name, col, fromAnswer = false) => {
     const d = await api('POST', '/playlists', postColBody(col, { name }));
     await collectionMade(d && d.summary);
-    toast(`Created “${name}”${col.note}`);
+    toast(`Created “${fromAnswer && d && d.summary && d.summary.name ? d.summary.name : name}”${col.note}`);
+  };
+  // Check whether a library track lacks a canonical identity (`state.trackCache`, else GET);
+  // unreadable tracks stay silent so no "stays on this node" note is added.
+  const trackIsLocal = async (tid) => {
+    const cached = state.trackCache.get('track:' + tid);
+    const t = cached || await api('GET', `/library/tracks/${encodeURIComponent(tid)}`).then((tr) => { if (tr) state.trackCache.set('track:' + tid, tr); return tr; }).catch(() => null);
+    return !!(t && !trackHasId(t));
+  };
+  // Open the collection picker for one library song, using createCollectionWith so New collection
+  // shares the kept list (collectionMade) and the track identity check.
+  const pickTrackCollection = async (tid, title) => {
+    await readPlaylists();
+    if (signedOut() || accountForgotten) return;
+    const tracks = [{ id: tid, local: await trackIsLocal(tid), title }];
+    const col = { trackIds: [tid], uris: [], note: stayNote(tracks) };
+    return playlistPicker((pl) => addToPlaylist(pl, tracks), title || 'New collection', async (name) => {
+      try { await createCollectionWith(name, col, true); } catch (e) { toast(e.message, 'error'); }
+    });
   };
   // (a collection's links and posts can't be tagged; an album among them, a listener's, can)
   const canBeTagged = (rows) => (rows || []).filter((t) => !t.card || t.canTag);

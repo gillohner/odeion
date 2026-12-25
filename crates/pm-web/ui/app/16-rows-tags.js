@@ -411,7 +411,7 @@
           let p; try { p = await api('GET', `/me/homeserver/connect/poll?id=${encodeURIComponent(f.id)}`); } catch (e) { why = e.status === 502 ? e.message : why; timer = setTimeout(poll, 3000); return; } // (a failed approval is said once, then it has ended)
           if (ended) return;
           if (p.state === 'pending') { why = ''; timer = setTimeout(poll, 2000); return; }
-          if (p.state === 'ok') { toast('Your homeserver is connected: your bookmarks, collections and tags are kept there'); done(false, true); return; }
+          if (p.state === 'ok') { state.followedCache = null; state.followedUnchecked = 0; state.followedReq = null; state.followedGen = (state.followedGen || 0) + 1; toast('Your homeserver is connected: your bookmarks, collections and tags are kept there'); done(false, true); return; }
           if (p.state === 'denied') { setBody(`<p class="notice warn" role="alert">Not kept: ${esc(p.reason || 'Pubky Ring didn’t approve it')}. Approve it with your own identity, for every folder it asks.</p><button class="btn sm again" type="button" data-hsagain>Try again</button>`); return; }
           // (ended long before its 10 minutes: asked again in another tab, or the node started again. Asking by
           // itself here would end that tab's request, and that tab this one's, for as long as both are open)

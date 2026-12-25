@@ -489,6 +489,9 @@ struct Copy {
     /// these, sent late by another device, doesn't bring it back.
     #[serde(default)]
     cleared: Vec<Item>,
+    /// Public post URIs that this node has confirmed (by reading them) to be music collections.
+    #[serde(default, skip_serializing_if = "std::collections::HashSet::is_empty")]
+    known_collections: std::collections::HashSet<String>,
 }
 
 /// How many clears a listener's copy remembers.
@@ -712,7 +715,19 @@ pub(crate) async fn bookmark_uris(
                 Err(_) => stale = true,
             }
         }
+        if !c.known_collections.is_empty() {
+            let legacy: Vec<String> = c.known_collections.drain().collect();
+            let _ = mark_collection_marks(s, key, &legacy, &[]);
+        }
         save(s, key, &c, started).await?;
+        if !c.lost && !stale {
+            let active: std::collections::HashSet<String> = c
+                .items
+                .iter()
+                .filter_map(|i| pm_pubky::schemas::post_uri(&i.uri))
+                .collect();
+            prune_collection_marks(s, key, &active);
+        }
     }
     let mut items = c.items.clone();
     items.sort_by_key(|i| std::cmp::Reverse(i.at));
@@ -795,10 +810,229 @@ pub(crate) async fn set_bookmark(
         }
     };
     c.apply(&uri, on, at);
+    if !on {
+        c.known_collections.remove(&uri);
+    } else if let Some(post) = pm_pubky::schemas::post_uri(&uri) {
+        let lib = s.library.lock().expect("library poisoned");
+        let mut marks = load_col_marks(&lib, key);
+        if marks.not_collections.remove(&post).is_some() {
+            save_col_marks(&lib, key, &marks);
+        }
+    }
     save(s, key, &c, started).await?;
+    crate::shared::invalidate_following_cache(s, Some(key));
     let mut answer = BookmarkChanged::new(uri, on);
     answer.pending = pending;
     Ok(Json(answer).into_response())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum StoredListenerNotCols {
+    Timed(HashMap<String, i64>),
+    Legacy(Vec<String>),
+}
+
+fn deser_listener_not_cols<'de, D>(de: D) -> Result<HashMap<String, i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let now = pm_library::db::now_unix();
+    Ok(match StoredListenerNotCols::deserialize(de)? {
+        StoredListenerNotCols::Timed(m) => m,
+        StoredListenerNotCols::Legacy(v) => v.into_iter().map(|u| (u, now + 86_400)).collect(),
+    })
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct CollectionMarks {
+    #[serde(default)]
+    known: std::collections::HashSet<String>,
+    #[serde(default)]
+    known_recent: HashMap<String, i64>,
+    #[serde(default, deserialize_with = "deser_listener_not_cols")]
+    not_collections: HashMap<String, i64>,
+    #[serde(default)]
+    unknown_tried: HashMap<String, i64>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawColMarksCheck {
+    #[serde(default)]
+    not_collections: Option<StoredListenerNotCols>,
+}
+
+fn col_marks_key(key: &str) -> String {
+    format!("{PERSON_PREFIX}{}.col_marks", key.trim_start_matches("pubky"))
+}
+
+fn load_col_marks(lib: &pm_library::Library, key: &str) -> CollectionMarks {
+    let raw = lib.get_setting(&col_marks_key(key)).ok().flatten();
+    let legacy_not_cols = raw.as_deref().is_some_and(|s| {
+        serde_json::from_str::<RawColMarksCheck>(s)
+            .ok()
+            .and_then(|r| r.not_collections)
+            .is_some_and(|v| matches!(v, StoredListenerNotCols::Legacy(_)))
+    });
+    let mut marks: CollectionMarks = raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    if legacy_not_cols {
+        save_col_marks(lib, key, &marks);
+    }
+    if let Ok(Some(raw)) = lib.get_setting(&copy_key(key)) {
+        if let Ok(c) = serde_json::from_str::<Copy>(&raw) {
+            marks.known.extend(c.known_collections);
+        }
+    }
+    marks
+}
+
+fn save_col_marks(lib: &pm_library::Library, key: &str, marks: &CollectionMarks) {
+    if marks.known.is_empty()
+        && marks.known_recent.is_empty()
+        && marks.not_collections.is_empty()
+        && marks.unknown_tried.is_empty()
+    {
+        let _ = lib.delete_setting(&col_marks_key(key));
+    } else if let Ok(json) = serde_json::to_string(marks) {
+        let _ = lib.set_setting(&col_marks_key(key), &json);
+    }
+}
+
+fn prune_collection_marks(s: &NodeState, key: &str, active: &std::collections::HashSet<String>) {
+    let now = pm_library::db::now_unix();
+    let lib = s.library.lock().expect("library poisoned");
+    let mut marks = load_col_marks(&lib, key);
+    let before = (
+        marks.known.len(),
+        marks.known_recent.len(),
+        marks.not_collections.len(),
+        marks.unknown_tried.len(),
+    );
+    marks.known_recent.retain(|_, until| *until > now);
+    marks
+        .known
+        .retain(|u| active.contains(u) || marks.known_recent.get(u).is_some_and(|until| *until > now));
+    marks
+        .not_collections
+        .retain(|u, until| active.contains(u) && *until > now);
+    marks.unknown_tried.retain(|u, _| active.contains(u));
+    if (
+        marks.known.len(),
+        marks.known_recent.len(),
+        marks.not_collections.len(),
+        marks.unknown_tried.len(),
+    ) != before
+    {
+        save_col_marks(&lib, key, &marks);
+    }
+}
+
+/// Public collection post URIs bookmarked by listener `key` and confirmed as collections once.
+pub(crate) fn bookmarked_known_collections(s: &NodeState, key: &str) -> std::collections::HashSet<String> {
+    let Ok(c) = load(s, key) else {
+        return Default::default();
+    };
+    let active: std::collections::HashSet<String> = c
+        .items
+        .into_iter()
+        .filter_map(|i| pm_pubky::schemas::post_uri(&i.uri))
+        .collect();
+    let lib = s.library.lock().expect("library poisoned");
+    load_col_marks(&lib, key)
+        .known
+        .into_iter()
+        .filter(|u| active.contains(u))
+        .collect()
+}
+
+/// Bookmarked post URIs temporarily skipped as non-collections/unreadable for listener `key`.
+pub(crate) fn bookmarked_not_collections(s: &NodeState, key: &str) -> std::collections::HashSet<String> {
+    let Ok(c) = load(s, key) else {
+        return Default::default();
+    };
+    let active: std::collections::HashSet<String> = c
+        .items
+        .into_iter()
+        .filter_map(|i| pm_pubky::schemas::post_uri(&i.uri))
+        .collect();
+    let now = pm_library::db::now_unix();
+    let lib = s.library.lock().expect("library poisoned");
+    load_col_marks(&lib, key)
+        .not_collections
+        .into_iter()
+        .filter_map(|(u, until)| (active.contains(&u) && until > now).then_some(u))
+        .collect()
+}
+
+pub(crate) fn bookmarked_unknown_tried(s: &NodeState, key: &str) -> HashMap<String, i64> {
+    let lib = s.library.lock().expect("library poisoned");
+    load_col_marks(&lib, key).unknown_tried
+}
+
+pub(crate) fn record_bookmarked_unknown_tried(
+    s: &NodeState,
+    key: &str,
+    tried: &[String],
+    active: Option<&std::collections::HashSet<String>>,
+) {
+    if tried.is_empty() && active.is_none() {
+        return;
+    }
+    let now = pm_library::db::now_unix();
+    let lib = s.library.lock().expect("library poisoned");
+    let mut marks = load_col_marks(&lib, key);
+    let before = marks.unknown_tried.len();
+    for u in tried {
+        marks.unknown_tried.insert(u.clone(), now);
+    }
+    if let Some(active) = active {
+        marks.unknown_tried.retain(|u, _| active.contains(u));
+    }
+    if !tried.is_empty() || marks.unknown_tried.len() != before {
+        save_col_marks(&lib, key, &marks);
+    }
+}
+
+/// Record confirmed collection / timed non-collection post URIs for listener `key` in a dedicated
+/// setting (`person.<key>.col_marks`), never waiting on `person_lock` (l M5 / s M6).
+pub(crate) fn mark_collection_marks(
+    s: &NodeState,
+    key: &str,
+    add_known: &[String],
+    add_not: &[(String, i64)],
+) -> Result<(), ApiError> {
+    if add_known.is_empty() && add_not.is_empty() {
+        return Ok(());
+    }
+    require_access(s, key, request_started(s))?;
+    let now = pm_library::db::now_unix();
+    let lib = s.library.lock().expect("library poisoned");
+    let mut marks = load_col_marks(&lib, key);
+    let mut changed = false;
+    for u in add_known {
+        marks.known.insert(u.clone());
+        marks.known_recent.insert(u.clone(), now + 300);
+        changed = true;
+        if marks.not_collections.remove(u).is_some() {
+            changed = true;
+        }
+    }
+    for (u, ttl_secs) in add_not {
+        if !marks.known.contains(u) {
+            let until = now + (*ttl_secs).max(0);
+            if marks.not_collections.get(u).copied() != Some(until) {
+                marks.not_collections.insert(u.clone(), until);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        save_col_marks(&lib, key, &marks);
+    }
+    Ok(())
 }
 
 // ---- connecting a listener's homeserver ------------------------------------------------------
@@ -905,6 +1139,7 @@ async fn keep_if_current(
         if let Err(e) = save_guarded(s, key, &copy, revision, &roster) {
             return serde_json::json!({"state":"error", "reason":format!("approval kept, but bookmarks could not be updated: {}", e.message)});
         }
+        crate::shared::invalidate_following_cache(s, Some(key));
     }
     answer
 }
@@ -1034,6 +1269,7 @@ pub(crate) async fn disconnect(
         .disconnect(&key)
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    crate::shared::invalidate_following_cache(&s, Some(&key));
     let copy = load(&s, &key)?;
     Ok(Json(PersonalState {
         connected: false,

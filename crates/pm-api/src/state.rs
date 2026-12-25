@@ -174,6 +174,12 @@ pub struct NodeState {
     /// What the Pinakes in use ships (the names of its `/v1/info` limits), asked at most every
     /// ten minutes (`home::pinakes_limits`).
     pub pinakes_caps: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>,
+    /// Short per-viewer cache for `GET /v1/shared/following`, cleared on bookmark changes.
+    /// Stores `(generation, Option<FollowingCacheEntry>)` so stale fetches don't overwrite invalidations.
+    pub(crate) following_cache: Mutex<HashMap<String, (u64, Option<crate::shared::FollowingCacheEntry>)>>,
+    /// Own closed collection posts whose `has_public_post` check timed out, retried last on the
+    /// next tag pass with a longer per-post timeout (`l` closed-clean).
+    pub(crate) closed_clean_timeouts: Mutex<std::collections::HashSet<(String, String)>>,
     /// Copies to the homeserver: the queue, kept across restarts (copy_jobs.rs).
     pub(crate) copy_jobs: crate::copy_jobs::CopyJobs,
     /// A fake homeserver and disk for the copy jobs' tests (copy_guard.rs); none in use.
@@ -245,6 +251,26 @@ pub struct NodeState {
     /// The key of each registered endpoint, by address, shared with its outputs; loaded from
     /// `endpoint-keys.json` on first use.
     endpoint_keys: Mutex<Option<HashMap<String, pm_out_net::KeyCell>>>,
+    #[cfg(test)]
+    pub(crate) owner_hs: Mutex<Option<Arc<dyn crate::sync::OwnerSyncIo>>>,
+    #[cfg(test)]
+    pub(crate) owner_hs_pass: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) following_read_hook: Mutex<
+        Option<
+            Arc<
+                dyn Fn(
+                        String,
+                        String,
+                    ) -> futures_util::future::BoxFuture<
+                        'static,
+                        Result<pm_pubky::Playlist, crate::ApiError>,
+                    > + Send
+                    + Sync,
+            >,
+        >,
+    >,
     /// Cover Art Archive origin; tests point it at a local server.
     pub caa_base: std::sync::RwLock<String>,
     /// Internet Archive origin; tests point it at a local server.
@@ -566,6 +592,12 @@ impl NodeState {
             membership_locks: Default::default(),
             discover: Mutex::new(None),
             endpoint_keys: Mutex::new(None),
+            #[cfg(test)]
+            owner_hs: Mutex::new(None),
+            #[cfg(test)]
+            owner_hs_pass: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(test)]
+            following_read_hook: Mutex::new(None),
             pulls: Mutex::new(HashMap::new()),
             caa_base: std::sync::RwLock::new("https://coverartarchive.org".into()),
             info_bases: std::sync::RwLock::new(crate::artist_info::InfoBases::default()),
@@ -624,6 +656,8 @@ impl NodeState {
             last_scan: Mutex::new(None),
             known_tokens: std::sync::RwLock::new(None),
             sign_ins_seen: Mutex::new(Default::default()),
+            following_cache: Default::default(),
+            closed_clean_timeouts: Default::default(),
         });
         // A queue's links on the node lose their sign-in on the way in (pm_zones::node_link_path),
         // and a link under any other name loses the node's own sign-ins
@@ -2453,6 +2487,7 @@ impl NodeState {
             }
             std::mem::replace(&mut *current, sync)
         });
+        crate::shared::invalidate_following_cache(self, None);
         // A pass of the old session still running writes nothing more, to the library or to its
         // homeserver, and its background loops stop (sync.rs, vault_cache.rs)
         if let Some(old) = &old {
@@ -2542,6 +2577,11 @@ impl NodeState {
     /// Use this client (tests on the testnet bring their own).
     pub fn set_homeserver(&self, h: pm_pubky::homeserver::NodeHomeserver) {
         let _ = self.pubky_client.set(h);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_owner_hs(&self, io: Arc<dyn crate::sync::OwnerSyncIo>) {
+        *self.owner_hs.lock().expect("owner hs lock") = Some(io);
     }
 
     /// The config file the node runs with, when there is one.

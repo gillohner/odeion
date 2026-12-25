@@ -116,7 +116,7 @@ const json = (r, body) => r.fulfill({ status: 200, contentType: 'application/jso
         await page.evaluate(() => { const st = { v: 'playlists' }; history.pushState(st, '', '/playlists'); dispatchEvent(new PopStateEvent('popstate', { state: st })); });
         await page.waitForSelector('#main [data-pl="c3"]');
         const at = asks.length;
-        await page.click('#main [data-pl="c3"] .name');
+        await page.click('#main [data-pl="c3"] .t');
         check(await until(async () => asks.slice(at).includes('c3') && asks.slice(at).includes('c3/play-from'), 2000), `${width}: the first collection is asked for`);
         await sleep(100);
         await page.evaluate(() => { const st = { v: 'playlist', arg: 'c2' }; history.pushState(st, '', '/playlist/c2'); dispatchEvent(new PopStateEvent('popstate', { state: st })); });

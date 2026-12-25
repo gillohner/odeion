@@ -21,7 +21,11 @@ const moreDrawn = (sel) => { const b = document.querySelector(sel); if (!b || !b
 
 const A = [{ id: 11, name: 'Sefa' }, { id: 22, name: 'Dr. Peacock' }, { id: 33, name: 'Angerfist' }];
 const collections = Array.from({ length: 12 }, (_, i) => ({ ...fx.summary, id: `c${i + 1}`, name: `Collection ${i + 1}` }));
-const fixtures = { '/library/artists': { body: A.map((a) => ({ ...a, albums: 1, tracks: 4 })) } };
+const KEY = 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy';
+const fixtures = {
+  '/library/artists': { body: A.map((a) => ({ ...a, albums: 1, tracks: 4 })) },
+  [`/shared/${KEY}/playlists`]: { body: collections },
+};
 
 // The focused element's ring against every box above it that cuts what overflows it
 const ringReport = () => {
@@ -117,10 +121,10 @@ async function expectRing(page, sel, what, shot) {
     await page.keyboard.press('Enter');
     await page.waitForURL(/\/artist\//, { timeout: 5000 }).catch(() => {});
     check(/\/artist\//.test(page.url()), `${w} Artists: Enter on the ringed row still opens the artist (${new URL(page.url()).pathname})`);
-    // Playlists: a row of the list
-    await fx.go(page, '/playlists');
+    // Shared playlists: a row of the clickable list
+    await fx.go(page, `/shared/${KEY}`);
     await page.waitForSelector('.main .list .list-row.clickable');
-    await expectRing(page, '.main .list .list-row.clickable', `${w} Collections, first row`, `playlists-${w}`);
+    await expectRing(page, '.main .list .list-row.clickable', `${w} Shared playlists, first row`, `playlists-${w}`);
     // Add to playlist (a scrolling picker): New playlist, then a playlist
     await fx.go(page, '/tracks');
     await page.waitForFunction(moreDrawn, '#tracklist .track:first-child [data-act="more"]', { timeout: 5000 }).catch(() => {});

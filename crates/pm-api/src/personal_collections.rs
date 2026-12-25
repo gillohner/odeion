@@ -178,6 +178,11 @@ struct Shelf {
     /// homeserver away): `GET /v1/me/homeserver` says `stale`.
     #[serde(default)]
     behind: bool,
+    /// Deleted own collection URIs whose own public tags still need to be verified gone after one
+    /// complete read of the tags folder with no failed delete (`full pubky://.../posts/<id>` URIs;
+    /// bare legacy ids are adopted for `key`).
+    #[serde(default)]
+    closed_deleted: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,6 +205,7 @@ fn fits_now(sh: &Shelf, path: &str, was: usize) -> bool {
 #[derive(Debug, Default)]
 struct Caught {
     stale: bool,
+    closed_newly: bool,
     held_back: std::collections::HashMap<String, Held>,
 }
 
@@ -618,6 +624,8 @@ async fn push(
             }
         }
         sh.items.retain(|x| x.id != id);
+        sh.closed_deleted
+            .insert(crate::playlists::closed_post_uri(key, id));
         save(s, key, sh, work.started).await?;
         return Ok(Pushed::Done);
     }
@@ -725,11 +733,32 @@ async fn observe(
     if remote.private.is_none() && remote.public.is_none() {
         if old.as_ref().is_some_and(|k| !k.pending) {
             sh.items.retain(|k| k.id != id);
+            sh.closed_deleted
+                .insert(crate::playlists::closed_post_uri(key, id));
+            if old.as_ref().is_some_and(|k| !k.deleted) {
+                caught.closed_newly = true;
+            }
         }
         return Ok(caught);
     }
     if old.is_none() && sh.items.len() >= MAX_COLLECTIONS {
         return Ok(caught);
+    }
+    // Always sync public flag & closed_deleted from listing BEFORE returning on held_back so
+    // an un-writable remote collection published/unpublished elsewhere stays accurate (l H1).
+    let remote_public = remote.public.is_some();
+    for k in sh.items.iter_mut() {
+        if k.id == id && !k.pending && !k.deleted {
+            if k.public && !remote_public {
+                caught.closed_newly = true;
+            }
+            k.public = remote_public;
+        }
+    }
+    if remote_public && old.as_ref().is_none_or(|k| !k.deleted) {
+        sh.closed_deleted.remove(id);
+        sh.closed_deleted
+            .remove(&crate::playlists::closed_post_uri(key, id));
     }
     let paths: Vec<String> = remote.heads().map(|h| h.path.clone()).collect();
     sh.other
@@ -822,6 +851,11 @@ async fn observe(
         k.versions = paths;
         if !k.pending {
             k.public = remote.public.is_some();
+            if k.public && !k.deleted {
+                sh.closed_deleted.remove(id);
+                sh.closed_deleted
+                    .remove(&crate::playlists::closed_post_uri(key, id));
+            }
         }
         if let Some(newest) = remote.heads().map(|h| &h.edit_id).max() {
             if k.writing.as_ref().is_some_and(|w| newest > &w.edit) {
@@ -1056,6 +1090,7 @@ async fn refresh(
         }
         let stopped = one.stale || personal::is_lost(s, key)?;
         caught.stale |= one.stale;
+        caught.closed_newly |= one.closed_newly;
         caught.held_back.extend(one.held_back);
         remotes.insert(id, remote);
         if stopped {
@@ -1083,12 +1118,13 @@ async fn rotate_pending(
 }
 
 async fn drain_one_by_one(
-    s: &NodeState,
+    s: &Arc<NodeState>,
     b: &dyn PersonalHomeserver,
     key: &str,
     sh: &mut Shelf,
     skip: Option<&str>,
     work: &mut Work<'_>,
+    held: &tokio::sync::MutexGuard<'_, ()>,
 ) -> Result<(), ApiError> {
     let ids: Vec<String> = sh
         .items
@@ -1097,6 +1133,7 @@ async fn drain_one_by_one(
         .map(|k| k.id.clone())
         .take(READS_PER_REQUEST)
         .collect();
+    let mut closed_newly = false;
     for id in ids {
         if !work.available() || work.reads == 0 {
             sh.behind = true;
@@ -1104,13 +1141,18 @@ async fn drain_one_by_one(
         }
         rotate_pending(s, key, sh, &id, work.started).await?;
         let (mut caught, remote) = catch_up_one(s, b, key, sh, &id, work).await?;
+        closed_newly |= caught.closed_newly;
         if caught.stale || personal::is_lost(s, key)? {
             break;
         }
         replay(b, key, sh, &id, &remote, &mut caught, work).await?;
+        closed_newly |= caught.closed_newly;
         if caught.stale || personal::is_lost(s, key)? {
             break;
         }
+    }
+    if closed_newly {
+        crate::personal_tags::start_closed_clean_locked(s, key, work.started, held).await?;
     }
     Ok(())
 }
@@ -1174,7 +1216,12 @@ fn listener(c: &Caller) -> Option<String> {
 
 /// Their copy, refreshed from their homeserver when it answers; `None` when they haven't
 /// connected it (theirs aren't known here then).
-async fn read(s: &NodeState, key: &str, started: u64) -> Result<Option<Shelf>, ApiError> {
+async fn read(
+    s: &Arc<NodeState>,
+    key: &str,
+    started: u64,
+    held: &tokio::sync::MutexGuard<'_, ()>,
+) -> Result<Option<Shelf>, ApiError> {
     personal::require_access(s, key, started)?;
     let b = personal::backend(s);
     if !b.connected(key) {
@@ -1187,9 +1234,12 @@ async fn read(s: &NodeState, key: &str, started: u64) -> Result<Option<Shelf>, A
         let (caught, _) = refresh(s, b.as_ref(), key, &mut sh, None, false, &mut work).await?;
         sh.behind = caught.stale;
         if caught.stale && !personal::is_lost(s, key)? {
-            drain_one_by_one(s, b.as_ref(), key, &mut sh, None, &mut work).await?;
+            drain_one_by_one(s, b.as_ref(), key, &mut sh, None, &mut work, held).await?;
         }
         save(s, key, &sh, work.started).await?;
+        if caught.closed_newly {
+            crate::personal_tags::start_closed_clean_locked(s, key, started, held).await?;
+        }
     }
     Ok(Some(sh))
 }
@@ -1201,7 +1251,7 @@ fn not_found(id: &str) -> ApiError {
 /// One change to one of their collections (`id` `None`: a new one), written to their homeserver
 /// at once, or kept to be written when it answers again.
 async fn change(
-    s: &NodeState,
+    s: &Arc<NodeState>,
     key: &str,
     id: Option<&str>,
     edit: impl FnOnce(&Library, Option<Kept>) -> Result<Kept, ApiError>,
@@ -1313,23 +1363,33 @@ async fn change(
         let mut candidate = sh.clone();
         if replace(&mut candidate, k.clone()).is_err() {
             // At a full shelf, retain the smaller privacy intent without reserving a new
-            // draft. Published versions can be removed now; the write resumes with room.
+            // draft. Keep old versions (including `/pub/`) if they fit so `public_kept`
+            // stays accurate until `push` removes the published files.
             k.writing = None;
-            k.versions = old
-                .as_ref()
-                .map(|k| {
-                    k.versions
-                        .iter()
-                        .filter(|p| !p.starts_with("/pub/"))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
+            k.versions = old.as_ref().map(|k| k.versions.clone()).unwrap_or_default();
+            let mut with_pub = sh.clone();
+            if replace(&mut with_pub, k.clone()).is_err() {
+                k.versions.retain(|p| !p.starts_with("/pub/"));
+            }
             held = Some(Held::Size);
         }
     }
+    if k.deleted {
+        sh.closed_deleted
+            .insert(crate::playlists::closed_post_uri(key, &k.id));
+    } else if k.public {
+        sh.closed_deleted.remove(&k.id);
+        sh.closed_deleted
+            .remove(&crate::playlists::closed_post_uri(key, &k.id));
+    }
+    let closing = k.unshare || k.deleted;
     replace(&mut sh, k.clone())?;
     save(s, key, &sh, work.started).await?;
+    if closing {
+        crate::personal_tags::mark_closed_clean_locked(s, key, work.started, &_one).await?;
+    } else if caught.closed_newly {
+        crate::personal_tags::start_closed_clean_locked(s, key, work.started, &_one).await?;
+    }
     let remote = remotes.remove(&k.id).unwrap_or_default();
     // An existing collection waits if it couldn't be listed/read first. A new collection has
     // no unseen head to overwrite. All remaining work uses the SAME waiting, time and call
@@ -1363,11 +1423,22 @@ async fn change(
         }
     }
     if !recovering && work.available() && !personal::is_lost(s, key)? {
-        drain_one_by_one(s, b.as_ref(), key, &mut sh, Some(&k.id), &mut work).await?;
+        drain_one_by_one(s, b.as_ref(), key, &mut sh, Some(&k.id), &mut work, &_one).await?;
     }
     save(s, key, &sh, work.started).await?;
     if k.deleted {
-        return Ok(StatusCode::NO_CONTENT.into_response());
+        let public_kept = old
+            .as_ref()
+            .is_some_and(|o| o.public || o.versions.iter().any(|p| p.starts_with("/pub/")))
+            && sh.items.iter().any(|x| x.id == k.id && x.pending);
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        if public_kept {
+            resp.headers_mut().insert(
+                axum::http::header::HeaderName::from_static("x-public-kept"),
+                axum::http::HeaderValue::from_static("1"),
+            );
+        }
+        return Ok(resp);
     }
     let k = sh
         .items
@@ -1375,14 +1446,13 @@ async fn change(
         .find(|x| x.id == k.id)
         .expect("the edited collection is kept");
     let lib = s.library.lock().expect("library poisoned");
-    Ok(Json(playlists::detail_of(
-        &lib,
-        &k.id,
-        &k.playlist,
-        k.public,
-        !k.pending,
-    ))
-    .into_response())
+    Ok(Json(listener_detail(&lib, k)).into_response())
+}
+
+fn listener_detail(lib: &Library, k: &Kept) -> crate::PlaylistDetail {
+    let mut d = playlists::detail_of(lib, &k.id, &k.playlist, k.public, !k.pending);
+    d.summary.public_kept = !k.public && k.pending && k.versions.iter().any(|p| p.starts_with("/pub/"));
+    d
 }
 
 /// An edit of an existing collection: `f` changes its playlist, which is then checked.
@@ -1411,7 +1481,7 @@ pub(crate) async fn list(
     let started = personal::request_started(&s);
     let lock = personal::person_lock(&s, &key);
     let _one = lock.lock().await;
-    let Some(sh) = read(&s, &key, started).await? else {
+    let Some(sh) = read(&s, &key, started, &_one).await? else {
         return Ok(Json(Vec::new()));
     };
     let lib = s.library.lock().expect("library poisoned");
@@ -1437,20 +1507,16 @@ pub(crate) async fn get(
     let started = personal::request_started(&s);
     let lock = personal::person_lock(&s, &key);
     let _one = lock.lock().await;
-    let sh = read(&s, &key, started).await?.ok_or_else(|| not_found(&id))?;
+    let sh = read(&s, &key, started, &_one)
+        .await?
+        .ok_or_else(|| not_found(&id))?;
     let k = sh
         .items
         .iter()
         .find(|k| k.id == id && !k.deleted)
         .ok_or_else(|| not_found(&id))?;
     let lib = s.library.lock().expect("library poisoned");
-    Ok(Json(playlists::detail_of(
-        &lib,
-        &k.id,
-        &k.playlist,
-        k.public,
-        !k.pending,
-    )))
+    Ok(Json(listener_detail(&lib, k)))
 }
 
 /// `POST /v1/collections`.
@@ -1590,6 +1656,207 @@ pub(crate) async fn remove_item(
     change(&s, &key, Some(&id), edit).await
 }
 
+/// Public collection post URIs owned by listener `key` in the node's copy.
+pub(crate) fn known_collection_uris(s: &NodeState, key: &str) -> std::collections::HashSet<String> {
+    let bare = key.trim_start_matches("pubky");
+    load(s, key)
+        .map(|sh| {
+            sh.items
+                .into_iter()
+                .filter(|k| !k.deleted && k.public)
+                .map(|k| format!("pubky://{bare}/pub/social/v1/posts/{}", k.id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn closed_collection_uris(s: &NodeState, key: &str) -> std::collections::HashSet<String> {
+    load(s, key)
+        .map(|sh| {
+            let mut out: std::collections::HashSet<String> = sh
+                .closed_deleted
+                .into_iter()
+                .map(|entry| {
+                    if entry.contains("://") {
+                        entry
+                    } else {
+                        crate::playlists::closed_post_uri(key, &entry)
+                    }
+                })
+                .collect();
+            for k in sh.items {
+                if k.deleted || !k.public {
+                    out.insert(crate::playlists::closed_post_uri(key, &k.id));
+                }
+            }
+            out
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn closed_deleted_uris(s: &NodeState, key: &str) -> std::collections::HashSet<String> {
+    load(s, key)
+        .map(|sh| {
+            sh.closed_deleted
+                .into_iter()
+                .map(|entry| {
+                    if entry.contains("://") {
+                        entry
+                    } else {
+                        crate::playlists::closed_post_uri(key, &entry)
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn is_collection_public_here(s: &NodeState, key: &str, id: &str) -> bool {
+    load(s, key).is_ok_and(|sh| sh.items.iter().any(|k| k.id == id && !k.deleted && k.public))
+}
+
+/// Returns `still_pending` for collection `id` without hitting the homeserver.
+pub(crate) fn close_status(s: &NodeState, key: &str, id: &str) -> bool {
+    load(s, key).is_ok_and(|sh| sh.items.iter().any(|k| k.id == id && k.pending))
+}
+
+/// Retires deleted own collection URIs only after one complete tag read with nothing remaining.
+pub(crate) async fn retire_closed_deleted_locked(
+    s: &NodeState,
+    key: &str,
+    started: u64,
+    done_uris: &std::collections::HashSet<String>,
+    _held: &tokio::sync::MutexGuard<'_, ()>,
+) -> Result<(), ApiError> {
+    if done_uris.is_empty() {
+        return Ok(());
+    }
+    let mut sh = load(s, key)?;
+    let before = sh.closed_deleted.len();
+    sh.closed_deleted.retain(|entry| {
+        let canon = if entry.contains("://") {
+            entry.clone()
+        } else {
+            crate::playlists::closed_post_uri(key, entry)
+        };
+        !done_uris.contains(&canon)
+    });
+    if sh.closed_deleted.len() != before {
+        save(s, key, &sh, started).await?;
+    }
+    Ok(())
+}
+
+/// Ensures the listener's own collection `id` is currently public (checked live on their
+/// Ensures the listener's own collection `id` is currently public on their homeserver before
+/// a public tag is written for it (`l M4`): asks `has_public_post` first and allows `Yes` even
+/// when this node can't read/rewrite that version; pushes locally pending public collections
+/// when not held back. Caller must hold `personal::person_lock(s, key)`.
+pub(crate) async fn ensure_public_for_tag_locked(
+    s: &Arc<NodeState>,
+    key: &str,
+    id: &str,
+    started: u64,
+    held: &tokio::sync::MutexGuard<'_, ()>,
+) -> Result<Option<Response>, ApiError> {
+    let b = personal::backend(s);
+    personal::require_access(s, key, started)?;
+    let mut sh = load(s, key)?;
+    let canon = crate::playlists::closed_post_uri(key, id);
+    let known =
+        sh.items.iter().any(|k| k.id == id && !k.deleted) || known_collection_uris(s, key).contains(&canon);
+    if !known {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "make this collection public before tagging it",
+        ));
+    }
+    let connected = b.connected(key) && !personal::is_lost(s, key)?;
+    if connected {
+        match crate::personal_tags::has_public_post_now(s, key, started, id).await? {
+            (pm_pubky::homeserver::PublicPostState::Yes, None) => return Ok(None),
+            (_, Some(true)) => return Ok(Some(personal::needs_connect(true))),
+            (_, Some(false)) => {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "couldn’t confirm this collection is public on your homeserver",
+                ));
+            }
+            (pm_pubky::homeserver::PublicPostState::Unknown, None) => {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "your homeserver didn’t answer to confirm this collection is public; try again",
+                ));
+            }
+            (pm_pubky::homeserver::PublicPostState::No, None) => {}
+        }
+        let mut work = Work::new(s, key, started);
+        let (caught, rem) = catch_up_one(s, b.as_ref(), key, &mut sh, id, &mut work).await?;
+        if caught.closed_newly {
+            crate::personal_tags::start_closed_clean_locked(s, key, started, held).await?;
+        }
+        if personal::is_lost(s, key)? {
+            return Ok(Some(personal::needs_connect(true)));
+        }
+        if rem.public.is_some() {
+            return Ok(None);
+        }
+        let Some(k) = sh.items.iter().find(|k| k.id == id && !k.deleted).cloned() else {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "make this collection public before tagging it",
+            ));
+        };
+        if !k.public {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "make this collection public before tagging it",
+            ));
+        }
+        if caught.held_back.contains_key(id) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "another app updated this collection; open Collections to resolve it first",
+            ));
+        }
+        if caught.stale {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "couldn’t confirm this collection is public on your homeserver",
+            ));
+        }
+        let mut work = Work::new(s, key, started);
+        match push(b.as_ref(), key, &mut sh, id, &rem, None, &mut work).await? {
+            Pushed::Done => {}
+            _ => {
+                save(s, key, &sh, started).await?;
+                if personal::is_lost(s, key)? {
+                    return Ok(Some(personal::needs_connect(true)));
+                }
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "this collection isn’t public on your homeserver yet",
+                ));
+            }
+        }
+        save(s, key, &sh, started).await?;
+        return Ok(None);
+    }
+    let Some(k) = sh.items.iter().find(|k| k.id == id && !k.deleted) else {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "make this collection public before tagging it",
+        ));
+    };
+    if !k.public {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "make this collection public before tagging it",
+        ));
+    }
+    Ok(None)
+}
+
 /// `PUT /v1/collections/{id}/visibility {public}`: published on their homeserver, or private again.
 pub(crate) async fn set_visibility(
     State(s): State<Arc<NodeState>>,
@@ -1603,14 +1870,20 @@ pub(crate) async fn set_visibility(
             .into_response());
     };
     let public = body.public;
-    change(&s, &key, Some(&id), |_, k| {
+    let res = change(&s, &key, Some(&id), |_, k| {
         let mut k = k.ok_or_else(|| not_found(&id))?;
         k.public = public;
         k.unshare = !public;
         k.playlist.touch();
         Ok(k)
     })
-    .await
+    .await?;
+    if !public && res.status().is_success() {
+        if let Err(e) = crate::personal_tags::clean_closed(&s, &key, &id).await {
+            tracing::warn!(%key, %id, error = %e.message, "post-close tag cleanup failed");
+        }
+    }
+    Ok(res)
 }
 
 /// `DELETE /v1/collections/{id}`: from their homeserver too, every version.
@@ -1622,12 +1895,18 @@ pub(crate) async fn delete(
     let Some(key) = listener(&c) else {
         return Ok(playlists::delete(State(s), Path(id)).await?.into_response());
     };
-    change(&s, &key, Some(&id), |_, k| {
+    let res = change(&s, &key, Some(&id), |_, k| {
         let mut k = k.ok_or_else(|| not_found(&id))?;
         k.deleted = true;
         Ok(k)
     })
-    .await
+    .await?;
+    if res.status().is_success() {
+        if let Err(e) = crate::personal_tags::clean_closed(&s, &key, &id).await {
+            tracing::warn!(%key, %id, error = %e.message, "post-close tag cleanup failed");
+        }
+    }
+    Ok(res)
 }
 
 /// `POST /v1/collections/{id}/play {zone, replace?}`: a listener's queues what the library has
