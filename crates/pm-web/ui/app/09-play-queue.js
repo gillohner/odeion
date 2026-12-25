@@ -808,7 +808,7 @@
   // focused row button keeps the focus and a drag in progress still lands. Other changes redraw it.
   const queueKey = () => {
     const z = currentZone(); const q = isBrowser() ? state.browserQueue : state.queue;
-    return JSON.stringify([state.zone, z ? z.name : '', !!(z && z.radio), isListener(), zoneList().some((o) => o.id !== state.zone), q.map((it) => [it.id, it.uri, itemName(it), it.artist, it.album, it.duration_ms])]);
+    return JSON.stringify([state.zone, z ? z.name : '', !!(z && z.radio), isListener(), zoneList().some((o) => o.id !== state.zone), !q.length && canShuffleMine() && queueEmpty(state.zone), q.map((it) => [it.id, it.uri, itemName(it), it.artist, it.album, it.duration_ms])]);
   };
   const markQueue = () => {
     const z = currentZone(); const at = z ? z.queue_index : null;

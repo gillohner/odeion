@@ -31,6 +31,9 @@
           const qkey = (it) => (it && !isBrowser() && it.id != null ? it.id : it);
           if (place && place.k) { const was = (state.qDrawn || [])[place.i]; const at = was ? q.findIndex((it) => qkey(it) === qkey(was)) : -1; if (at >= 0) place.i = at; }
           state.qDrawn = q.slice();
+          const qrf = state.qRadioFallback && state.qRadioFallback.gen === navGen && state.qRadioFallback.zone === state.zone && !state.qRadioFallback.acted ? state.qRadioFallback : null;
+          if (state.qRadioFallback && state.qRadioFallback.stop) state.qRadioFallback.stop();
+          state.qRadioFallback = null;
           // The page's buttons and rows are for the zone it shows. The zone can change before the page
           // is drawn again (following the host to another device redraws only once its queue is in,
           // the zone gone, the Android app's USB DAC plugged in): a tap then sends nothing (it would
@@ -264,12 +267,29 @@
             const n = $$('[data-qrow]', main).length; const i = Math.min(place.i, n - 1);
             const alt = { qup: 'qdown', qdown: 'qup' }[place.k];
             const head = $('.page-head h2', main);
-            const el = place.head ? head : place.id ? $('#' + place.id, main) : n ? [place.k, alt, 'qrm', 'qmore', 'qgrip'].filter(Boolean).map((k) => $(`[data-${k}="${i}"]`, main)).find((b) => b && !b.disabled && b.getClientRects().length) : null;
+            const mine = $('#qmine', main);
+            const el = place.head ? head : (place.id === 'qradio' && qrf && mine) ? mine : place.id ? $('#' + place.id, main) : n ? [place.k, alt, 'qrm', 'qmore', 'qgrip'].filter(Boolean).map((k) => $(`[data-${k}="${i}"]`, main)).find((b) => b && !b.disabled && b.getClientRects().length) : null;
             // (Clear, or removing the last song, takes the button or row away: then the empty page's
             // Shuffle my music, Radio, or the heading, which then keeps the focus on the next draw)
-            const to = el || $('#qmine', main) || $('#qradio', main) || head;
+            const to = el || mine || qr || head;
             if (to && to === head) head.tabIndex = -1;
             if (to) to.focus();
+            if (to && to === qr && (!el || (place.id === 'qradio' && qrf)) && !mine && !q.length && !isBrowser() && !!z && canShuffleMine()) {
+              const rf = { gen: navGen, zone: drawnZone, acted: false };
+              const clear = (ev) => {
+                if (ev.type === 'keydown' && ev.repeat) return;
+                rf.acted = true;
+                if (state.qRadioFallback === rf) state.qRadioFallback = null;
+                rf.stop();
+              };
+              rf.stop = () => {
+                document.removeEventListener('pointerdown', clear, true);
+                document.removeEventListener('keydown', clear, true);
+              };
+              document.addEventListener('pointerdown', clear, { capture: true, passive: true, signal: navCtl.signal });
+              document.addEventListener('keydown', clear, { capture: true, passive: true, signal: navCtl.signal });
+              state.qRadioFallback = rf;
+            }
           }
           state.queueKey = queueKey(); state.qPage = main.firstElementChild;
           // (the queue could not be read: Try again asks again, the button busy meanwhile)
@@ -336,6 +356,15 @@
             return [{ z: lead, ways: fam }];
           });
           const phone = shellMode() === 'phone';
+          const again = redrawing('zones');
+          const fa = document.activeElement;
+          const faCard = fa && main.contains(fa) ? fa.closest('[data-zcard]') : null;
+          const faZid = faCard ? faCard.dataset.zcard : null;
+          const faIdx = faCard ? $$('[data-zcard]', main).indexOf(faCard) : -1;
+          const selZone = fa && main.contains(fa) && fa.matches('.btn[data-zsel]') ? fa.dataset.zsel : null;
+          const ctrlAttr = fa && main.contains(fa) ? ['zt', 'volmute', 'zvol', 'zoneDel', 'zsel'].find((k) => fa.dataset && fa.dataset[k] != null) : null;
+          const ctrlVal = ctrlAttr ? fa.dataset[ctrlAttr] : null;
+          const place = again ? keepPlace() : null;
           main.innerHTML = pageHead('Zones', cards.length, `<button class="btn iconic" id="zgroup" aria-label="Group outputs">${icon('plus')}<span class="btn-label">Group outputs…</span></button>`) + `<div class="cards">${cards.map(({ z, ways }) => {
             const np = z.now_playing; const it = np && np.item; const caps = capsOf(z); const zv = zoneVolume(z); const hv = caps && caps.hw_volume && caps.hw_volume.kind === 'db' ? caps.hw_volume : null;
             const members = np && np.members && np.members.length ? `<span class="pill">${np.members.length} outputs</span>` : '';
@@ -382,13 +411,34 @@
           $$('[data-zsel]', main).forEach((b) => b.onclick = () => { selectZone(b.dataset.zsel, true); renderZoneName(); renderBar(); refreshQueue(); render(); });
           $$('[data-zone-del]', main).forEach((b) => b.onclick = async () => { try { const zid = b.dataset.zoneDel; await api('DELETE', `/zones/${encodeURIComponent(zid)}`); toast('Group removed'); state.removeLocalGroup(zid); render(); } catch (e) { toast(e.message, 'error'); } });
           $('#zgroup').onclick = () => settingsAt('playback', 'group');
+          state.drawnPage = 'zones';
+          if (place) place();
+          // Restore focus cleanly to the card by zone id (if a card above disappeared) or fallback after Play to / Ungroup
+          if (again && (faZid || selZone)) {
+            const targetCard = faZid ? ($(`[data-zcard="${cssStr(faZid)}"]`, main) || $(`[data-zsel="${cssStr(faZid)}"]`, main)?.closest('[data-zcard]')) : null;
+            const curCard = document.activeElement && main.contains(document.activeElement) ? document.activeElement.closest('[data-zcard]') : null;
+            let to = null;
+            if (selZone && lostFocus()) {
+              const c = $(`[data-zcard="${cssStr(selZone)}"]`, main) || $(`[data-zsel="${cssStr(selZone)}"]`, main)?.closest('[data-zcard]');
+              to = c && ($('[data-zt="toggle"]', c) || $('[data-zsel]', c));
+            }
+            if (!to && targetCard && ctrlAttr && (!curCard || curCard !== targetCard)) {
+              const attrName = ctrlAttr === 'zoneDel' ? 'data-zone-del' : `data-${ctrlAttr}`;
+              to = $(`[${attrName}="${cssStr(ctrlVal)}"]`, targetCard) || (ctrlAttr === 'zsel' && $('[data-zt="toggle"]', targetCard));
+            }
+            if (!to && lostFocus() && faIdx >= 0) {
+              const rem = $$('[data-zcard]', main);
+              const c = rem[Math.min(faIdx, rem.length - 1)];
+              to = (c && ($('[data-zt="toggle"]', c) || $('[data-zsel]', c))) || $('#zgroup', main);
+            }
+            if (to) { if (state.placeHold) state.placeHold(); to.focus({ preventScroll: true }); }
+          }
           // Zones opened on a phone (a tab, a link, a reload; not Back or Forward): the zone in use
           // is on screen, not under the mini player (five zones put it a screen down). Once, when
           // its card is first drawn, and not after they touched or scrolled the page: a redraw,
           // a Play to, or a place they scrolled to stays where it is.
           const inUse = $('.zone-card.on', main);
-          if (inUse && !redrawing('zones')) {
-            state.drawnPage = 'zones';
+          if (inUse && !again) {
             if (phone && state.zoneInView) {
               // (from where the card is in the page)
               const m = main.getBoundingClientRect(); const r = inUse.getBoundingClientRect(); const gap = 14;
