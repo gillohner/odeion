@@ -15,6 +15,8 @@
 //     the screen's bottom, and the filter row and the quality chips are at least 12 px apart;
 //   * on a small phone (320x640 with the system's bars) a finger that swipes up from just above the seek
 //     bar opens Up next and doesn't seek (the emulator's phone tour does the same swipe).
+//   * the quality line's words stay inside its box: a converted stream's are whole at 320, 360 and 412 px,
+//     longer ones than the screen end in "…".
 //   node tools/ui-nowplaying-phone.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -139,6 +141,23 @@ const fixtures = { '/library/albums/formats': { body: formats }, '/library/track
     const opened = await page.waitForFunction(() => (document.querySelector('#nowplaying .np-sheet-tabs')?.getBoundingClientRect().height || 0) > 0, null, { timeout: 5000 }).then(() => true, () => false);
     check(on.steps === 2 && on.vol <= 20 && on.seek > 358 && on.seek < 370 && opened && !seeks.length, `320x640: the volume row with − and + is as low as its slider, and a swipe up from just above the seek bar opens Up next and doesn't seek (${JSON.stringify({ ...on, down: await page.evaluate(() => window.__down), opened, seeks })})`);
     await context.close();
+  }
+  // The quality line: the box is as wide as its words (the player bar's 150 px limit cut it), at most the screen
+  for (const w of [320, 360, 412]) {
+    const hi = { ...fmt, rate_hz: 96000, bits: 24 }; const out = { ...fmt, rate_hz: 48000, bits: 24 };
+    for (const [service, tier, whole] of [['stream', '', true], ['qobuz', 'a tier with a name that is far too long for any phone', false]]) {
+      const z = { ...zone, now_playing: { ...np, source_format: hi, output_format: out, format: { codec: 'FLAC', lossless: true, service, tier } } };
+      const { page, context } = await fx.create(browser, w, { mobile: true, fixtures: { ...fixtures, '/zones': { body: [z] } } });
+      await page.setViewportSize({ width: w, height: 800 });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [z] })); });
+      await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+      await fx.go(page, '/albums'); await page.waitForSelector('#main .grid .tile');
+      await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) #npquality'); await sleep(500);
+      const q = await page.$eval('#npquality', (e) => { const s = e.lastElementChild; const b = e.getBoundingClientRect(); const r = s.getBoundingClientRect(); const pad = parseFloat(getComputedStyle(e).paddingRight); return { text: s.textContent, inside: r.left >= b.left && r.right <= b.right - pad + 1, spill: Math.round(e.scrollWidth - e.clientWidth), cut: s.scrollWidth > s.clientWidth, right: Math.round(b.right), box: Math.round(b.width) }; });
+      check(q.inside && q.spill <= 0 && q.right <= w - 16 && q.cut === !whole && (!whole || q.text === 'FLAC 96/24 → 48 kHz · stream'), `${w}: the quality line's words stay inside its box, ${whole ? 'whole' : 'the end as "…"'} (${JSON.stringify(q)})`);
+      await page.screenshot({ path: path.join(SHOTS, `quality-${whole ? 'stream' : 'long'}-${w}.png`) });
+      await context.close();
+    }
   }
   await browser.close();
   console.log(failed ? `${failed} failed` : 'all passed'); console.log(`screenshots: ${SHOTS}`);
