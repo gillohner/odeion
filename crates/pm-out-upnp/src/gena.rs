@@ -6,6 +6,7 @@
 //! through, so the numbers agree), and the OpenHome `Volume` service (properties `Volume` and
 //! `Mute`) for a renderer that only events there. Both are taken as 0–100, as the setter is.
 
+use crate::guard::Http;
 use crate::UpnpError;
 use std::time::Duration;
 
@@ -34,14 +35,10 @@ pub struct Subscription {
 
 const ASK_FOR: &str = "Second-300";
 
-fn client() -> Result<reqwest::blocking::Client, UpnpError> {
-    Ok(reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()?)
-}
-
-fn method(name: &str) -> reqwest::Method {
-    reqwest::Method::from_bytes(name.as_bytes()).expect("a GENA method name")
+/// A request `name` (`SUBSCRIBE`, `UNSUBSCRIBE`) to `url`.
+fn request(name: &str, url: &str) -> Result<reqwest::blocking::RequestBuilder, UpnpError> {
+    let method = reqwest::Method::from_bytes(name.as_bytes()).expect("a GENA method name");
+    Http::new(Duration::from_secs(5))?.request(method, url)
 }
 
 fn granted(resp: &reqwest::blocking::Response) -> Result<Subscription, UpnpError> {
@@ -75,8 +72,7 @@ pub fn parse_timeout(t: &str) -> Duration {
 
 /// Subscribe `callback` (the node's own URL) to the events at `event_url`. Blocking.
 pub fn subscribe(event_url: &str, callback: &str) -> Result<Subscription, UpnpError> {
-    let resp = client()?
-        .request(method("SUBSCRIBE"), event_url)
+    let resp = request("SUBSCRIBE", event_url)?
         .header("CALLBACK", format!("<{callback}>"))
         .header("NT", "upnp:event")
         .header("TIMEOUT", ASK_FOR)
@@ -92,8 +88,7 @@ pub fn subscribe(event_url: &str, callback: &str) -> Result<Subscription, UpnpEr
 
 /// Renew `sid`. `Ok(None)` when the renderer no longer knows it (412): subscribe again.
 pub fn renew(event_url: &str, sid: &str) -> Result<Option<Subscription>, UpnpError> {
-    let resp = client()?
-        .request(method("SUBSCRIBE"), event_url)
+    let resp = request("SUBSCRIBE", event_url)?
         .header("SID", sid)
         .header("TIMEOUT", ASK_FOR)
         .send()?;
@@ -111,10 +106,7 @@ pub fn renew(event_url: &str, sid: &str) -> Result<Option<Subscription>, UpnpErr
 
 /// End `sid` (the zone went away); a failure is only logged by the caller.
 pub fn unsubscribe(event_url: &str, sid: &str) -> Result<(), UpnpError> {
-    client()?
-        .request(method("UNSUBSCRIBE"), event_url)
-        .header("SID", sid)
-        .send()?;
+    request("UNSUBSCRIBE", event_url)?.header("SID", sid).send()?;
     Ok(())
 }
 
@@ -325,6 +317,30 @@ mod tests {
             "the space between the attributes is kept: {}",
             lc[0].1
         );
+    }
+
+    #[test]
+    fn a_subscription_stays_on_the_renderers_host() {
+        use crate::guard::tests::{device, whole};
+        use std::sync::atomic::Ordering;
+        let sid = "SID: uuid:1\r\n";
+        let (other, asked) = device("127.0.0.2", move |_, s| whole(s, "200 OK", sid, ""));
+        let (d, _) = device("127.0.0.1", move |req, s| {
+            if req.contains("/away") {
+                let to = format!("Location: http://{other}/ev\r\n");
+                whole(s, "307 Temporary Redirect", &to, "")
+            } else {
+                whole(s, "200 OK", sid, "")
+            }
+        });
+        let (ev, away) = (format!("http://{d}/ev"), format!("http://{d}/away"));
+        assert_eq!(subscribe(&ev, "http://node/cb").unwrap().sid, "uuid:1");
+        assert!(subscribe(&away, "http://node/cb").is_err());
+        assert!(renew(&away, "uuid:1").is_err());
+        assert!(unsubscribe(&away, "uuid:1").is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the other host was never asked");
+        let named = format!("http://here.test:{}/ev", d.port());
+        assert!(subscribe(&named, "http://node/cb").is_err());
     }
 
     #[test]

@@ -28,7 +28,7 @@ use axum::routing::{any, get, post};
 use axum::Extension;
 use axum::Router;
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,8 +41,14 @@ pub struct Peer(pub IpAddr);
 /// reach itself. LAN and public addresses pass (a NAS media server, Music Assistant's stream);
 /// loopback only for a controller on this machine; link-local (169.254.169.254, the cloud
 /// metadata service), unspecified, multicast and broadcast never. A name that does not resolve
-/// is refused. The zone resolves the name again when it fetches.
+/// is refused. The zone resolves the name again when it fetches, and checks it again.
 pub async fn reachable_for(url: &str, peer: Option<IpAddr>) -> Result<(), String> {
+    addresses_for(url, peer).await.map(|_| ())
+}
+
+/// The addresses `url`'s host has now, all of them allowed for `peer` ([`reachable_for`]): what is
+/// connected to is what was checked.
+async fn addresses_for(url: &str, peer: Option<IpAddr>) -> Result<Vec<SocketAddr>, String> {
     let (host, port) = host_port(url).ok_or("only http(s) URIs play here")?;
     let addrs: Vec<IpAddr> = match host.parse::<IpAddr>() {
         Ok(ip) => vec![ip],
@@ -61,7 +67,7 @@ pub async fn reachable_for(url: &str, peer: Option<IpAddr>) -> Result<(), String
     }
     match addrs.iter().find(|ip| !allowed(**ip, peer)) {
         Some(ip) => Err(format!("{host} is {ip}, which this renderer does not fetch from")),
-        None => Ok(()),
+        None => Ok(addrs.into_iter().map(|ip| SocketAddr::new(ip, port)).collect()),
     }
 }
 
@@ -319,7 +325,7 @@ impl Renderer {
 
     async fn notify_changes(&self) {
         let now = Instant::now();
-        let mut out: Vec<(String, Vec<String>, u32, String)> = Vec::new();
+        let mut out = Vec::new();
         {
             let mut subs = self.subs.lock().expect("subs");
             subs.retain(|_, s| s.expires > now);
@@ -330,13 +336,13 @@ impl Renderer {
                 let body = xml::propertyset(&s.service, &view);
                 if body != s.last {
                     s.last = body.clone();
-                    out.push((sid.clone(), s.callbacks.clone(), s.seq, body));
+                    out.push((sid.clone(), s.peer, s.callbacks.clone(), s.seq, body));
                     s.seq = s.seq.wrapping_add(1).max(1);
                 }
             }
         }
-        for (sid, callbacks, seq, body) in out {
-            tokio::spawn(async move { send_notify(&callbacks, &sid, seq, &body).await });
+        for (sid, peer, callbacks, seq, body) in out {
+            tokio::spawn(async move { send_notify(&callbacks, peer, &sid, seq, &body).await });
         }
     }
 
@@ -350,8 +356,9 @@ impl Renderer {
 }
 
 /// `NOTIFY` to the first callback that answers (GENA). Failures are dropped: the next change
-/// is sent again, and a dead subscriber expires.
-async fn send_notify(callbacks: &[String], sid: &str, seq: u32, body: &str) {
+/// is sent again, and a dead subscriber expires. A callback's name is looked up for each, and it goes
+/// only where its subscriber at `peer` could still send it itself.
+async fn send_notify(callbacks: &[String], peer: Option<IpAddr>, sid: &str, seq: u32, body: &str) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     for cb in callbacks {
         let Some(rest) = cb.strip_prefix("http://") else {
@@ -367,8 +374,15 @@ async fn send_notify(callbacks: &[String], sid: &str, seq: u32, body: &str) {
              CONNECTION: close\r\n\r\n{body}",
             body.len()
         );
+        let to = match addresses_for(cb, peer).await {
+            Ok(to) => to,
+            Err(e) => {
+                tracing::debug!(%cb, %sid, "renderer event not sent: {e}");
+                continue;
+            }
+        };
         let sent = tokio::time::timeout(Duration::from_secs(3), async {
-            let mut s = tokio::net::TcpStream::connect(hostport).await?;
+            let mut s = tokio::net::TcpStream::connect(&to[..]).await?;
             s.write_all(req.as_bytes()).await?;
             let mut buf = [0u8; 64];
             let _ = s.read(&mut buf).await?;

@@ -11,18 +11,37 @@
 //! Follows Music Assistant's `heos` provider (Apache-2.0; see NOTICE), which groups the same way.
 
 use crate::output::UpnpOutput;
-use crate::{Renderer, UpnpError};
+use crate::{guard, Renderer, UpnpError};
 use async_trait::async_trait;
 use pm_model::{AudioFormat, OutputCaps, Volume};
 use pm_zones::{AudioSink, Output, OutputId, QueueItem, SinkError};
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The HEOS CLI port.
 pub const CLI_PORT: u16 = 1255;
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long one command may take, its interim answers included.
+const COMMAND_FOR: Duration = Duration::from_secs(30);
+
+/// A connection read until `end`, however slowly it sends.
+struct Until {
+    stream: TcpStream,
+    end: Instant,
+}
+
+impl Read for Until {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left.min(TIMEOUT)))?;
+        self.stream.read(buf)
+    }
+}
 
 /// A Denon or Marantz renderer, or one that names HEOS in its model: worth asking the CLI.
 pub fn is_heos(r: &Renderer) -> bool {
@@ -46,18 +65,24 @@ pub struct Player {
 
 /// One CLI command (`player/get_players`, `group/set_group?pid=1,2`) to `host:port`, blocking.
 /// Skips the interim "command under process" answers and the change events a connection may
-/// carry, and fails unless the answer says `success`.
+/// carry, and fails unless the answer says `success` within half a minute and a megabyte.
 pub fn command(host: &str, port: u16, cmd: &str) -> Result<serde_json::Value, UpnpError> {
-    let addr = (host, port)
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| UpnpError::Other(format!("HEOS: no address for {host}")))?;
+    command_within(host, port, cmd, COMMAND_FOR)
+}
+
+fn command_within(
+    host: &str,
+    port: u16,
+    cmd: &str,
+    within: Duration,
+) -> Result<serde_json::Value, UpnpError> {
+    let end = Instant::now() + within;
+    let addr = guard::addresses(host, port)?[0];
     let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     stream.write_all(format!("heos://{cmd}\r\n").as_bytes())?;
     let name = cmd.split('?').next().unwrap_or(cmd);
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(Until { stream, end }.take(guard::ANSWER_MAX as u64));
     let mut line = String::new();
     loop {
         line.clear();
@@ -311,7 +336,6 @@ impl Drop for GroupSink {
 mod tests {
     use super::*;
     use pm_zones::outputs::PullOutput;
-    use std::io::Read;
     use std::sync::Mutex;
 
     /// A fake HEOS CLI: logs each command, answers `get_players` after an interim "command under
@@ -350,6 +374,30 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn a_cli_that_talks_without_end_is_given_up() {
+        let (d, _) = crate::guard::tests::device("127.0.0.1", |_, s| {
+            let _ = s.write_all(&vec![b' '; 2 * guard::ANSWER_MAX]);
+            let done = r#"{"heos": {"command": "player/get_players", "result": "success", "message": ""}}"#;
+            let _ = s.write_all(format!("\n{done}\n").as_bytes());
+        });
+        assert!(players("127.0.0.1", d.port()).is_err());
+        assert!(players("here.test", d.port()).is_err());
+        // Nor one that sends a little at a time
+        let (d, _) = crate::guard::tests::device("127.0.0.1", |_, s| {
+            for _ in 0..200 {
+                if s.write_all(b" ").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let since = Instant::now();
+        let r = command_within("127.0.0.1", d.port(), "x/y", Duration::from_millis(500));
+        assert!(r.is_err());
+        assert!(since.elapsed() < Duration::from_secs(5), "{:?}", since.elapsed());
     }
 
     /// A fake UPnP renderer: logs `"<name> <action>"` (lower case) and answers every SOAP call.

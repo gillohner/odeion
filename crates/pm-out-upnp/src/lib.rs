@@ -11,12 +11,13 @@
 
 pub mod dlna;
 pub mod gena;
+mod guard;
 pub mod heos;
 pub mod output;
 pub mod soap;
 pub mod sonos;
 
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 pub use output::UpnpOutput;
@@ -85,7 +86,7 @@ pub fn discover_except(
         if skip(&loc, uuid.as_deref()) {
             continue;
         }
-        match describe(&loc) {
+        match describe_found(&loc, None) {
             Ok(Some(r)) => out.push(r),
             Ok(None) => tracing::debug!(%loc, "not a renderer"),
             // (said at info: a renderer that answered but couldn't be described gets no zone)
@@ -113,10 +114,31 @@ pub fn search_mx(timeout: Duration) -> u64 {
 
 /// [`describe`] with its own `timeout` (a remembered renderer that is off shouldn't hold a pass).
 pub fn describe_within(location: &str, timeout: Duration) -> Result<Option<Renderer>, UpnpError> {
-    let client = reqwest::blocking::Client::builder().timeout(timeout).build()?;
-    let xml = client.get(location).send()?.error_for_status()?.text()?;
+    let (status, xml) = guard::Http::new(timeout)?.get(location)?;
+    if status.is_client_error() || status.is_server_error() {
+        return Err(UpnpError::Description {
+            url: location.into(),
+            reason: format!("the device answered {status}"),
+        });
+    }
     parse_description(location, &xml)
 }
+
+/// [`describe`] for a `location` a device on the network named: only where a speaker can be, or at
+/// `asked`, the address the owner had asked.
+fn describe_found(location: &str, asked: Option<IpAddr>) -> Result<Option<Renderer>, UpnpError> {
+    if !guard::found_at(location) && !asked.is_some_and(|ip| guard::is_at(location, ip)) {
+        return Err(UpnpError::Description {
+            url: location.into(),
+            reason: "not an address a speaker on this network has; one elsewhere can be added by its address"
+                .into(),
+        });
+    }
+    describe(location)
+}
+
+/// The most answers of one search that are looked at.
+const ANSWERS_MAX: usize = 256;
 
 /// One SSDP answer, for diagnostics: who answered, what it claims to be,
 /// and what its description says when it can be fetched.
@@ -153,7 +175,9 @@ pub fn ssdp_probe(timeout: Duration) -> Result<Vec<SsdpAnswer>, UpnpError> {
                     let Some(location) = header(&text, "LOCATION") else {
                         continue;
                     };
-                    if found.iter().any(|a| a.location.eq_ignore_ascii_case(&location)) {
+                    if found.len() >= ANSWERS_MAX
+                        || found.iter().any(|a| a.location.eq_ignore_ascii_case(&location))
+                    {
                         continue;
                     }
                     found.push(SsdpAnswer {
@@ -176,7 +200,7 @@ pub fn ssdp_probe(timeout: Duration) -> Result<Vec<SsdpAnswer>, UpnpError> {
         }
     }
     for a in &mut found {
-        match describe(&a.location) {
+        match describe_found(&a.location, None) {
             Ok(Some(r)) => {
                 a.friendly_name = Some(r.friendly_name);
                 a.renderer = true;
@@ -194,6 +218,7 @@ pub fn ssdp_probe(timeout: Duration) -> Result<Vec<SsdpAnswer>, UpnpError> {
 pub fn probe_address(addr: &str, timeout: Duration) -> Result<Vec<Renderer>, UpnpError> {
     let addr = addr.trim();
     if addr.starts_with("http://") || addr.starts_with("https://") {
+        guard::typed(addr);
         return Ok(describe(addr)?.into_iter().collect());
     }
     // "ip mac [serial]": a Linn whose UDN is derived from its MAC and serial
@@ -234,7 +259,9 @@ pub fn probe_address(addr: &str, timeout: Duration) -> Result<Vec<Renderer>, Upn
             Ok((n, _)) => {
                 let text = String::from_utf8_lossy(&buf[..n]);
                 if let Some(loc) = header(&text, "LOCATION") {
-                    if !locations.iter().any(|l| l.eq_ignore_ascii_case(&loc)) {
+                    if locations.len() < ANSWERS_MAX
+                        && !locations.iter().any(|l| l.eq_ignore_ascii_case(&loc))
+                    {
                         locations.push(loc);
                     }
                 }
@@ -261,7 +288,7 @@ pub fn probe_address(addr: &str, timeout: Duration) -> Result<Vec<Renderer>, Upn
     }
     let mut out: Vec<Renderer> = Vec::new();
     for loc in locations {
-        match describe(&loc) {
+        match describe_found(&loc, Some(dest.ip())) {
             Ok(Some(r)) if !out.iter().any(|x| x.udn == r.udn) => out.push(r),
             Ok(_) => {}
             Err(e) => tracing::debug!(%loc, "skipping: {e}"),
@@ -327,21 +354,17 @@ fn linn_by_mac(ip: std::net::IpAddr, mac: &str, serial: Option<&str>) -> Result<
     std::thread::scope(|sc| {
         for _ in 0..8 {
             sc.spawn(|| {
-                let client = reqwest::blocking::Client::builder()
-                    .timeout(Duration::from_secs(4))
-                    .build()
-                    .expect("client");
+                let http = guard::Http::new(Duration::from_secs(4)).expect("client");
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let Some(udn) = candidates.get(i) else { break };
                     let url = format!("{base}/{udn}/Upnp/device.xml");
-                    let Ok(resp) = client.get(&url).send() else {
+                    let Ok((status, xml)) = http.get(&url) else {
                         continue;
                     };
-                    if !resp.status().is_success() {
+                    if !status.is_success() {
                         continue;
                     }
-                    let Ok(xml) = resp.text() else { continue };
                     if let Ok(Some(r)) = parse_description(&url, &xml) {
                         found.lock().expect("found").push(r);
                     }
@@ -408,17 +431,9 @@ fn tcp_fallback_on(ip: std::net::IpAddr, ports: &[u16]) -> Option<Result<Rendere
     open.map(Err)
 }
 
-/// Follow `.xml` links on a page (some stacks list their devices at `/`).
+/// Follow the `.xml` links on a page that stay on its host (some stacks list their devices at `/`).
 fn linked_description(url: &str) -> Option<Renderer> {
-    let text = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .ok()?
-        .get(url)
-        .send()
-        .ok()?
-        .text()
-        .ok()?;
+    let (_, text) = guard::Http::new(Duration::from_secs(3)).ok()?.get(url).ok()?;
     let base = url::Url::parse(url).ok()?;
     for cand in text
         .split(['"', '\'', '<', '>', ' '])
@@ -426,7 +441,7 @@ fn linked_description(url: &str) -> Option<Renderer> {
         .filter(|t| t.ends_with(".xml"))
         .take(20)
     {
-        if let Ok(full) = base.join(cand) {
+        if let Some(full) = base.join(cand).ok().filter(|u| u.host() == base.host()) {
             if let Ok(Some(r)) = describe(full.as_str()) {
                 return Some(r);
             }
@@ -437,14 +452,9 @@ fn linked_description(url: &str) -> Option<Renderer> {
 
 /// The `friendlyName` of any device description (not only renderers).
 fn friendly_name_of(location: &str) -> Option<String> {
-    let text = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
+    let (_, text) = guard::Http::new(Duration::from_secs(3))
         .ok()?
         .get(location)
-        .send()
-        .ok()?
-        .text()
         .ok()?;
     let start = text.find("<friendlyName>")? + "<friendlyName>".len();
     let end = text[start..].find("</friendlyName>")? + start;
@@ -476,7 +486,9 @@ pub fn ssdp_search_usn(timeout: Duration) -> Result<Vec<(String, Option<String>)
                 Ok((n, _)) => {
                     let text = String::from_utf8_lossy(&buf[..n]);
                     if let Some(loc) = header(&text, "LOCATION") {
-                        if !found.iter().any(|(l, _)| l.eq_ignore_ascii_case(&loc)) {
+                        if found.len() < ANSWERS_MAX
+                            && !found.iter().any(|(l, _)| l.eq_ignore_ascii_case(&loc))
+                        {
                             found.push((loc, header(&text, "USN").and_then(|u| usn_uuid(&u))));
                         }
                     }
@@ -565,21 +577,22 @@ fn header(resp: &str, name: &str) -> Option<String> {
 /// Fetch and parse a device description; `None` when it is not a renderer
 /// with an AVTransport service.
 pub fn describe(location: &str) -> Result<Option<Renderer>, UpnpError> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()?;
-    let xml = client.get(location).send()?.error_for_status()?.text()?;
-    parse_description(location, &xml)
+    describe_within(location, Duration::from_secs(5))
 }
 
-/// Parse a device description XML (any device nesting) into a [`Renderer`].
+/// The deepest a description's elements go; a real one's reach some 8.
+const DEPTH_MAX: usize = 64;
+
+/// Parse a device description XML (any device nesting) into a [`Renderer`]. Its services are on the
+/// host the description came from, whichever host it names for them.
 pub fn parse_description(location: &str, xml: &str) -> Result<Option<Renderer>, UpnpError> {
     use quick_xml::events::Event;
     use quick_xml::Reader;
-    let base = url::Url::parse(location).map_err(|e| UpnpError::Description {
+    let bad = |reason: String| UpnpError::Description {
         url: location.into(),
-        reason: e.to_string(),
-    })?;
+        reason,
+    };
+    let own = url::Url::parse(location).map_err(|e| bad(e.to_string()))?;
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut path: Vec<String> = Vec::new();
@@ -602,6 +615,9 @@ pub fn parse_description(location: &str, xml: &str) -> Result<Option<Renderer>, 
             Ok(Event::Start(e)) => {
                 let name = e.local_name().as_ref().to_string();
                 path.push(name.clone());
+                if path.len() > DEPTH_MAX {
+                    return Err(bad("nested too deep".into()));
+                }
                 if name == "service" {
                     in_service = Some((None, None, None));
                 }
@@ -676,40 +692,32 @@ pub fn parse_description(location: &str, xml: &str) -> Result<Option<Renderer>, 
                 text_target = None;
             }
             Ok(Event::Eof) => break,
-            Err(e) => {
-                return Err(UpnpError::Description {
-                    url: location.into(),
-                    reason: e.to_string(),
-                })
-            }
+            Err(e) => return Err(bad(e.to_string())),
             _ => {}
         }
     }
     let Some(av) = av else {
         return Ok(None);
     };
-    let base = match url_base.as_deref().and_then(|b| url::Url::parse(b).ok()) {
-        Some(b) => b,
-        None => base,
-    };
-    let abs = |u: &str| {
-        base.join(u)
-            .map(|x| x.to_string())
-            .unwrap_or_else(|_| u.to_string())
-    };
+    let base = url_base
+        .as_deref()
+        .and_then(|b| url::Url::parse(b).ok())
+        .unwrap_or_else(|| own.clone());
+    let abs = |u: String| guard::on_its_host(&own, base.join(&u).ok()?).map(|x| x.to_string());
+    let av_transport = abs(av).ok_or_else(|| bad("its AVTransport has no http address".into()))?;
     Ok(Some(Renderer {
         udn: udn.unwrap_or_else(|| location.to_string()),
         friendly_name: friendly.unwrap_or_else(|| "UPnP renderer".into()),
         manufacturer,
         model,
-        av_transport: abs(&av),
-        rendering_control: rc.map(|c| abs(&c)),
-        connection_manager: cm.map(|c| abs(&c)),
-        zone_group_topology: zgt.map(|c| abs(&c)),
+        av_transport,
+        rendering_control: rc.and_then(abs),
+        connection_manager: cm.and_then(abs),
+        zone_group_topology: zgt.and_then(abs),
         location: location.to_string(),
         events: RendererEvents {
-            rendering_control: rc_event.map(|c| abs(&c)),
-            openhome_volume: oh_volume_event.map(|c| abs(&c)),
+            rendering_control: rc_event.and_then(abs),
+            openhome_volume: oh_volume_event.and_then(abs),
         },
     }))
 }
@@ -868,6 +876,127 @@ mod tests {
             other => panic!("expected a renderer, got {other:?}"),
         };
         assert_eq!(r.friendly_name, "Living Room DSM");
+    }
+
+    use crate::guard::tests::{device, whole};
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn a_descriptions_services_are_on_its_own_host() {
+        let loc = "http://192.168.1.20:55178/Ds/device.xml";
+        let parse = |xml: &str| parse_description(loc, xml).unwrap().unwrap();
+        // Another port of the same device
+        let r = parse(&DESC.replace("/RenderingControl/control", "http://192.168.1.20:8080/rc?a=1"));
+        assert_eq!(
+            r.rendering_control.as_deref(),
+            Some("http://192.168.1.20:8080/rc?a=1")
+        );
+        // Another host: this machine, a cloud's metadata service, elsewhere
+        for host in [
+            "127.0.0.1:7788",
+            "169.254.169.254:7788",
+            "example.com:7788",
+            "[::1]:7788",
+        ] {
+            let r = parse(
+                &DESC
+                    .replace("AVTransport/control", &format!("http://{host}/av"))
+                    .replace("/Volume/event", &format!("//{host}/ev")),
+            );
+            assert_eq!(r.av_transport, "http://192.168.1.20:7788/av", "{host}");
+            assert_eq!(
+                r.events.openhome_volume.as_deref(),
+                Some("http://192.168.1.20:7788/ev"),
+                "{host}"
+            );
+            let base = format!("<URLBase>http://{host}/b/</URLBase>  <device>");
+            let r = parse(&DESC.replacen("<device>", &base, 1));
+            assert_eq!(r.av_transport, "http://192.168.1.20:7788/b/AVTransport/control");
+            assert_eq!(
+                r.events.rendering_control.as_deref(),
+                Some("http://192.168.1.20:7788/RenderingControl/event")
+            );
+        }
+        // Not http at all
+        let r = parse(&DESC.replace("/RenderingControl/control", "file:///etc/passwd"));
+        assert_eq!(r.rendering_control, None);
+        let ftp = DESC.replace("AVTransport/control", "ftp://192.168.1.20/a");
+        assert!(parse_description(loc, &ftp).is_err());
+    }
+
+    #[test]
+    fn a_description_nested_without_end_is_refused() {
+        let deep = DESC.replacen("<device>", &format!("{}<device>", "<a>".repeat(1000)), 1);
+        let e = parse_description("http://h/d.xml", &deep).unwrap_err();
+        assert!(e.to_string().contains("nested too deep"), "{e}");
+    }
+
+    #[test]
+    fn an_answer_to_a_search_is_followed_only_to_a_speaker() {
+        let (d, asked) = device("127.0.0.1", |_, s| whole(s, "200 OK", "", DESC));
+        let loc = format!("http://{d}/desc.xml");
+        let e = describe_found(&loc, None).unwrap_err().to_string();
+        assert!(e.contains("not an address a speaker"), "{e}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        // The owner had asked this address
+        assert!(describe_found(&loc, Some(d.ip())).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_device_asked_by_address_speaks_for_itself_only() {
+        let (other, asked) = device("127.0.0.2", |_, s| whole(s, "200 OK", "", DESC));
+        let (own, _) = device("127.0.0.1", |_, s| whole(s, "200 OK", "", DESC));
+        for (at, found) in [(own, 1), (other, 0)] {
+            let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let dest = udp.local_addr().unwrap();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 1024];
+                while let Ok((_, from)) = udp.recv_from(&mut buf) {
+                    let a = format!("HTTP/1.1 200 OK\r\nLOCATION: http://{at}/desc.xml\r\n\r\n");
+                    let _ = udp.send_to(a.as_bytes(), from);
+                }
+            });
+            let r = probe_address(&dest.to_string(), Duration::from_millis(1500)).unwrap();
+            assert_eq!(r.len(), found, "{at}");
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the other host was never asked");
+    }
+
+    #[test]
+    fn descriptions_are_read_up_to_a_size_and_not_over_a_redirect_elsewhere() {
+        let (other, asked) = device("127.0.0.2", |_, s| whole(s, "200 OK", "", DESC));
+        let (d, _) = device("127.0.0.1", move |req, s| match req.split(' ').nth(1) {
+            Some("/large.xml") => {
+                let pad = format!("{DESC}<!--{}-->", " ".repeat(guard::ANSWER_MAX));
+                whole(s, "200 OK", "", &pad)
+            }
+            Some("/away.xml") => {
+                let to = format!("Location: http://{other}/d.xml\r\n");
+                whole(s, "302 Found", &to, "")
+            }
+            Some("/") => whole(s, "200 OK", "", &format!("<a href=\"http://{other}/d.xml\">")),
+            _ => whole(s, "404 Not Found", "", DESC),
+        });
+        for path in ["/large.xml", "/away.xml", "/none.xml"] {
+            assert!(describe(&format!("http://{d}{path}")).is_err(), "{path}");
+        }
+        assert!(linked_description(&format!("http://{d}/")).is_none());
+        assert!(friendly_name_of(&format!("http://{d}/away.xml")).is_none());
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the other host was never asked");
+    }
+
+    #[test]
+    fn a_renderer_on_this_machine_can_be_typed_by_name() {
+        let (d, _) = device("127.0.0.1", |_, s| whole(s, "200 OK", "", DESC));
+        let typed = format!("http://own.test:{}/desc.xml", d.port());
+        assert!(describe_found(&typed, None).is_err());
+        let r = probe_address(&typed, Duration::from_millis(100)).unwrap();
+        assert_eq!(r[0].location, typed);
+        assert!(describe(&typed).unwrap().is_some(), "asked again later");
+        assert!(
+            describe_found(&typed, None).is_err(),
+            "not when the network names it"
+        );
     }
 
     #[test]

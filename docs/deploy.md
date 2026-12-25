@@ -361,6 +361,11 @@ Network speakers play in their own protocols: UPnP/OpenHome renderers (Sonos and
 with their own grouping), Chromecast, AirPlay, BluOS, MPD and Snapcast (`[outputs]` and Settings ›
 Playback).
 
+A UPnP speaker the network scan finds is used when its address is one of the home network: private,
+link-local (a network without DHCP), or in the subnet of one of the node's interfaces. The node
+controls it on the host its description came from, on whatever port. For a speaker somewhere else,
+or on the node's own machine at `127.0.0.1`, add its address in Settings (*Add a renderer by address*).
+
 The computer the Odeion app runs on is a zone through the app's **built-in player** (ADR 0007).
 It answers only its own node: each time the app starts it makes a random key and registers the
 player with the node it is connected to (`POST /v1/outputs/endpoints {address, key}`); the node
