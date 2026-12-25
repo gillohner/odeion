@@ -486,6 +486,7 @@
       }
     } catch { /* storage unavailable */ }
   };
+  let updateSetupPlayWhere = () => {};
   const renderZoneName = () => {
     if (!isBrowser() && typeof clearPreload === 'function') clearPreload();
     const z = currentZone();
@@ -502,6 +503,7 @@
     const name = (!state.zonesSeen && !state.zonePicked && barKept().zone) || (z ? z.name : gone ? 'Pick a zone' : unavail ? (state.zoneChoice.name ? `${state.zoneChoice.name} (unavailable)` : 'Zone (unavailable)') : 'Zone');
     wordsIn($('#zonename'), name); $('#zonebtn').setAttribute('aria-label', gone ? 'No zone selected: choose where to play' : `Playing on ${name}: choose where to play`); $('#zonebtn').title = gone ? 'Choose where to play' : `Playing on ${name}`;
     syncVolumeSliders(z); if (!volPop().hidden && volPop().dataset.drawn !== volPopKey()) drawVolPop();
+    updateSetupPlayWhere();
   };
   // ---- One volume, one source (TASK-volume-one-source) ----
   // Every slider for a zone reads the same thing: the level the node read back from the output

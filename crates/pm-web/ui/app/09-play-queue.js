@@ -54,10 +54,15 @@
     const sw = state.starting;
     if (!(sw && sw.zone === BROWSER && (sw.it === it || (sw.reads && !press)))) { startWait('play', BROWSER, it.title || '', false, false, press); state.starting.it = it; }
     nativeAhead();
+    const pSeq = browserPauseSeq;
     audio.play().catch(async (e) => {
       // (the app's own player says its failures through its events: nativefailed, nativerefused)
       if (e.name === 'AbortError') { if (state.starting && state.starting.zone === BROWSER && !state.starting.reads && (audio.paused || state.ytOn)) startDone(); return; }
       if (usedBlob) {
+        if (browserPauseSeq !== pSeq) {
+          if (state.starting && state.starting.zone === BROWSER && !state.starting.reads && (audio.paused || state.ytOn)) startDone();
+          return;
+        }
         if (state.browserQueue[state.browserIndex] === it) {
           it.moved = true;
           browserPlay(state.browserIndex, startAt, press, null);
@@ -150,6 +155,15 @@
     const remMs = Math.max(0, (dur - (audioEl.currentTime || 0)) * 1000);
     return (at - Date.now()) <= remMs;
   };
+  const bufferedEndTarget = (dur) => (dur <= 1 ? dur * 0.95 : dur - 0.5);
+  const bufferedHasRange = (from, to, startMargin = 0.05, endMargin = 0.05) => {
+    const b = audioEl.buffered;
+    if (!b || !b.length) return false;
+    for (let k = 0; k < b.length; k++) {
+      if (b.start(k) <= from + startMargin && b.end(k) >= to - endMargin) return true;
+    }
+    return false;
+  };
   const currentTrackBuffered = () => {
     const src = audioEl.getAttribute('src') || '';
     if (!src) return false;
@@ -158,13 +172,7 @@
     if (audioEl.networkState === 2 && !audioEl.ended) return false;
     const dur = audioEl.duration;
     const cur = audioEl.currentTime || 0;
-    if (Number.isFinite(dur) && dur > 0 && audioEl.buffered && audioEl.buffered.length) {
-      const target = dur <= 1 ? dur * 0.95 : dur - 0.5;
-      for (let k = 0; k < audioEl.buffered.length; k++) {
-        if (audioEl.buffered.start(k) <= cur + 0.5 && audioEl.buffered.end(k) >= target) return true;
-      }
-    }
-    return false;
+    return Number.isFinite(dur) && dur > 0 && bufferedHasRange(cur, bufferedEndTarget(dur), 0.5, 0);
   };
   const nextBrowserTrack = () => {
     const q = state.browserQueue; const r = browserRepeat(); const i = state.browserIndex;
@@ -285,15 +293,7 @@
     if (r === 'one') {
       const cur = state.browserQueue[state.browserIndex];
       const dur = audioEl.duration;
-      const b = audioEl.buffered;
-      const target = Number.isFinite(dur) && dur > 0 ? (dur <= 1 ? dur * 0.95 : dur - 0.5) : 0;
-      const fullRangeZero = (() => {
-        if (!cur || !Number.isFinite(dur) || dur <= 0 || !b) return false;
-        for (let k = 0; k < b.length; k++) {
-          if (b.start(k) <= 0.05 && b.end(k) >= target) return true;
-        }
-        return false;
-      })();
+      const fullRangeZero = !!cur && Number.isFinite(dur) && dur > 0 && bufferedHasRange(0, bufferedEndTarget(dur), 0.05, 0);
       if (cur && !state.natOn && !state.ytOn && (String(audioEl.getAttribute('src') || '').startsWith('blob:') || fullRangeZero)) {
         if (state.midRetry) { clearTimeout(state.midRetry.timer); state.midRetry = null; }
         recordBrowserListen(cur);
@@ -338,16 +338,27 @@
   // A pick-up still due is off when the listener pauses (the bar, a media key, the sleep timer, a
   // Move): before, 1.5 s later the song went back to where it broke off and played. A seek or
   // Previous takes it to the place asked for at once (before, it was pulled back there too)
+  let browserPauseSeq = 0;
+  let pauseFromApp = 0;
+  audio.addEventListener('pause', () => {
+    if (pauseFromApp > 0) { pauseFromApp--; return; }
+    browserPauseSeq++;
+  });
   const cancelPickUp = () => { const m = state.midRetry; if (!m || !m.timer) return null; clearTimeout(m.timer); m.timer = null; return m; };
-  const browserPause = () => { clearPreload(); if (cancelPickUp()) state.midRetry = null; audio.pause(); };
+  const browserPause = () => {
+    browserPauseSeq++;
+    clearPreload();
+    if (cancelPickUp()) state.midRetry = null;
+    if (!audio.paused) pauseFromApp++;
+    audio.pause();
+  };
   // (a song brought back that hasn't opened, or one that couldn't play here: a seek moves the
   // place Play starts it from)
   const bufferedAt = (t) => {
     if (String(audioEl.getAttribute('src') || '').startsWith('blob:')) return true;
-    const b = audioEl.buffered;
-    if (!b || !b.length) return false;
-    for (let k = 0; k < b.length; k++) if (t >= b.start(k) - 0.05 && t <= b.end(k) + 0.05) return true;
-    return false;
+    if (bufferedHasRange(t, t, 0.05, 0.05)) return true;
+    const dur = audioEl.duration;
+    return Number.isFinite(dur) && dur > 0 && t <= dur + 0.05 && bufferedHasRange(t, bufferedEndTarget(dur), 0.05, 0);
   };
   const browserSeek = (t) => { const r = state.restoredAt; if (r && r.it === state.browserQueue[state.browserIndex]) r.pos = t; const g = state.browserRetry; if (g && g.it === state.browserQueue[state.browserIndex]) { if (g.gaveUp) g.gaveUp.at = t; if (g.asking) g.asking.at = t; } const m = cancelPickUp(); const up = m && state.browserQueue[state.browserIndex] === m.it && !(state.natOn && nat.held); if (up) { if (!String(m.src || '').startsWith('blob:') && activeBlobUrl) releaseActiveBlob(); audio.src = m.src; } else if (!state.natOn && !state.ytOn && !bufferedAt(t)) clearPreload(); audio.currentTime = t; if (up) audio.play().catch(() => {}); };
   // Play on a song whose stream broke off opens it again where it was: at once when its pick-up is
@@ -367,7 +378,8 @@
       if (audio.error) { it.moved = true; browserPlay(i, r.pos, press); return; }
       // (its file still opening: if the open then fails, this Play becomes that start, from the
       // place held then; before, it went quiet and only a second Play said anything)
-      audio.play().catch((e) => { const h = state.restoredAt; if (e.name !== 'NotSupportedError' || !h || h.it !== it || state.browserQueue[state.browserIndex] !== it) return; it.moved = true; browserPlay(state.browserIndex, h.pos, press); });
+      const pSeq = browserPauseSeq;
+      audio.play().catch((e) => { const h = state.restoredAt; if (e.name !== 'NotSupportedError' || browserPauseSeq !== pSeq || !h || h.it !== it || state.browserQueue[state.browserIndex] !== it) return; it.moved = true; browserPlay(state.browserIndex, h.pos, press); });
       return;
     }
     // A song whose failed start is still asking why, or that couldn't play here, its retry used
@@ -380,8 +392,9 @@
     const at = m && m.it === it ? m.at : audio.error && audio.error.code !== 4 ? audio.currentTime : null;
     if (it && at != null) { it.moved = true; browserPlay(i, at, press); return; }
     if (it && !state.natOn && !state.ytOn && !audioEl.getAttribute('src')) { it.moved = true; browserPlay(i, audio.currentTime || 0, press); return; }
+    const pSeq = browserPauseSeq;
     audio.play().catch((e) => {
-      if (e && e.name === 'NotSupportedError' && activeBlobUrl && state.browserQueue[state.browserIndex] === it) {
+      if (e && e.name === 'NotSupportedError' && browserPauseSeq === pSeq && activeBlobUrl && state.browserQueue[state.browserIndex] === it) {
         it.moved = true;
         browserPlay(state.browserIndex, audio.currentTime || 0, press);
       }
