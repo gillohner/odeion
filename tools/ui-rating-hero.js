@@ -167,6 +167,107 @@ const layout = (page) => page.evaluate(() => {
     check(none && !l.state.hits.some((h) => h.v === '/reviews'), 'a listener gets no rating row and no /reviews request');
     await l.context.close();
   }
+  // With a comment being typed, one star saved and a second still on its way, an earlier redraw
+  // finishing keeps the saved star's rating instead of flashing the older rating; and a failed
+  // save never marks `by` on the draw.
+  {
+    const albumWithComments = { ...pages.album, link: 'https://musicbrainz.org/release/0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d07' };
+    const cFixtures = { ...fixtures, '/item/album/lib-7': { body: albumWithComments }, '/pubky': { body: { user: { key: 'pk1', name: 'Owner' } } } };
+    const { page, context, state } = await fx.create(browser, 1385, { fixtures: cFixtures });
+    let holdGet = null; let getHeld = null; let getHits = 0;
+    let holdPut = null; let putHeld = null; let failPut = false;
+    let saved = null;
+    await page.route(/\/v1\/comments(\?.*)?$/, (r) => r.fulfill({ json: { comments: [] } }));
+    await page.route(/\/v1\/reviews(\?.*)?$/, async (r) => {
+      const m = r.request().method();
+      if (m === 'GET') {
+        getHits++;
+        if (getHits === 2 && holdGet) {
+          const snap = saved ? [saved] : [];
+          await holdGet;
+          return r.fulfill({ json: { reviews: snap } });
+        }
+        return r.fulfill({ json: { reviews: saved ? [saved] : [] } });
+      }
+      if (m === 'PUT') {
+        const b = JSON.parse(r.request().postData());
+        if (failPut) return r.fulfill({ status: 500, json: { error: 'save failed' } });
+        if (holdPut) await holdPut;
+        saved = { rating: b.rating, text: b.text || '' };
+        return r.fulfill({ json: {} });
+      }
+      return r.fulfill({ json: {} });
+    });
+    await page.route(/\/v1\/favourites$/, (r) => r.fulfill({ json: { ok: true } }));
+    await fx.go(page, '/album/lib-7');
+    await page.waitForSelector('#stars');
+    await page.waitForSelector('.comment-form textarea');
+    await page.fill('.comment-form textarea', 'Draft comment');
+    holdGet = new Promise((res) => { getHeld = res; });
+    await page.click('#ifav'); // starts earlier redraw D1 while GET /reviews is held
+    for (let i = 0; i < 60 && getHits < 2; i++) await sleep(20);
+    // Star 1 saves while D1 is still reading
+    await page.click('[data-rate="6"]');
+    const firstSaved = await until(page, () => (document.querySelector('#ratingval') || {}).textContent === '3 of 5');
+    // Star 2 starts and stays in flight (kept.n > 0) while D1 finishes
+    holdPut = new Promise((res) => { putHeld = res; });
+    await page.click('[data-rate="8"]');
+    await sleep(100);
+    getHeld();
+    await sleep(300);
+    await page.mouse.move(0, 0);
+    const duringInflight = await page.evaluate(() => ({
+      val: (document.querySelector('#ratingval') || {}).textContent || '',
+      fills: [...document.querySelectorAll('#stars .star')].map((x) => x.className.replace('star ', '')).join(','),
+      pressed: [...document.querySelectorAll('#stars [aria-pressed="true"]')].map((b) => b.dataset.rate).join(','),
+    }));
+    check(!!firstSaved && duringInflight.val === '3 of 5' && duringInflight.fills === 'f2,f2,f2,f0,f0' && duringInflight.pressed === '6', `comment typing + in-flight second star keeps saved rating across earlier redraw (${JSON.stringify(duringInflight)})`);
+    putHeld();
+    await page.fill('.comment-form textarea', '');
+    await page.locator('.comment-form textarea').blur();
+    await until(page, () => (document.querySelector('#ratingval') || {}).textContent === '4 of 5');
+    await context.close();
+
+    // Failed save must not mark `by`: an earlier redraw finishing keeps the node's rating (3 of 5, not 2 of 5)
+    saved = { rating: 4, text: '' }; getHits = 0; holdGet = null; holdPut = null;
+    const r2 = await fx.create(browser, 1385, { fixtures: cFixtures });
+    await r2.page.route(/\/v1\/comments(\?.*)?$/, (r) => r.fulfill({ json: { comments: [] } }));
+    await r2.page.route(/\/v1\/reviews(\?.*)?$/, async (r) => {
+      const m = r.request().method();
+      if (m === 'GET') {
+        getHits++;
+        if (getHits === 2 && holdGet) {
+          const snap = saved ? [saved] : [];
+          await holdGet;
+          return r.fulfill({ json: { reviews: snap } });
+        }
+        return r.fulfill({ json: { reviews: saved ? [saved] : [] } });
+      }
+      if (m === 'PUT') {
+        if (failPut) return r.fulfill({ status: 500, json: { error: 'save failed' } });
+        const b = JSON.parse(r.request().postData());
+        saved = { rating: b.rating, text: b.text || '' };
+        return r.fulfill({ json: {} });
+      }
+      return r.fulfill({ json: {} });
+    });
+    await r2.page.route(/\/v1\/favourites$/, (r) => r.fulfill({ json: { ok: true } }));
+    await fx.go(r2.page, '/album/lib-7');
+    await r2.page.waitForSelector('#stars');
+    holdGet = new Promise((res) => { getHeld = res; });
+    failPut = true;
+    saved = { rating: 6, text: '' };
+    await r2.page.click('#ifav');
+    for (let i = 0; i < 60 && getHits < 2; i++) await sleep(20);
+    await r2.page.click('[data-rate="10"]');
+    await sleep(200);
+    getHeld();
+    await sleep(300);
+    const afterFail = await r2.page.evaluate(() => (document.querySelector('#ratingval') || {}).textContent || '');
+    check(afterFail === '3 of 5', `failed star save never sets by on draw (${JSON.stringify(afterFail)})`);
+    check(!r2.state.errors.length, `failed-save by check: no page errors (${r2.state.errors.join('; ')})`);
+    await r2.context.close();
+  }
   await browser.close();
   console.log(failed ? `${failed} failed` : 'all passed'); console.log(`screenshots: ${SHOTS}`);
   process.exit(failed ? 1 : 0);

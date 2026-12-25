@@ -932,8 +932,9 @@
   const bindReviewRow = (ref, r, readSeq = 0) => {
     const stars = $('#stars'); if (!stars) return;
     const key = Object.entries(ref).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('&');
-    // (drawn anew: drop only when its /reviews read began after the last save landed)
-    reviewKey = key; const kept = reviewSaving.get(key); const older = !!kept && !kept.n && readSeq < kept.savedSeq; if (kept && !kept.n && !older) reviewSaving.delete(key);
+    // (drawn anew: drop only when its /reviews read began after the last save landed; an older one shows what was
+    // saved, also while the next star is on its way)
+    reviewKey = key; const kept = reviewSaving.get(key); const older = !!kept && readSeq < kept.savedSeq; if (kept && !kept.n && !older) reviewSaving.delete(key);
     // (no notes while a star is saved: the redraw would take them)
     const notesOff = () => { const nb = $('#notesbtn'); if (nb && reviewKey === key) nb.disabled = !!(reviewSaving.get(key) || {}).rates; };
     notesOff();
