@@ -167,6 +167,8 @@ const okReach = (m, label, minW = 43.5, minH = 43.5) => {
         await fx.go(page, '/tracks');
         await page.waitForSelector('.track .row-actions [data-act="more"]');
         okReach(await measureReach(page, '.track .row-actions [data-act="more"]', 0), `${at} Songs row More`);
+        const songsIdmark = await page.locator('.tracks .track .idmark').evaluateAll((els) => els.filter((e) => e.getClientRects().length).length);
+        check(songsIdmark === 0, `${at} Songs hides small .idmark Match pill in Layout > Phone (${songsIdmark})`);
 
         await fx.go(page, '/albums');
         await page.waitForSelector('.listbar [data-lfav]');
@@ -185,6 +187,12 @@ const okReach = (m, label, minW = 43.5, minH = 43.5) => {
         await page.waitForSelector('#favother [data-dplay]');
         okReach(await measureReach(page, '#favother [data-dplay]'), `${at} Bookmarks discover Play`);
         okReach(await measureReach(page, '#favother [data-dmore]'), `${at} Bookmarks discover More`);
+        const favIdmark = await page.locator('.tracks .track .idmark').evaluateAll((els) => els.filter((e) => e.getClientRects().length).length);
+        check(favIdmark === 0, `${at} Bookmarks hides small .idmark Match pill in Layout > Phone (${favIdmark})`);
+        if (width === 800) {
+          const albPe = await page.locator('.tracks .track .album-col .lnk').first().evaluate((e) => getComputedStyle(e).pointerEvents);
+          check(albPe === 'none', `${at} Bookmarks album-col link ignores taps in Layout > Phone (${albPe})`);
+        }
 
         await fx.go(page, '/zones');
         await page.waitForSelector('.zone-card[data-zcard="living"]');
@@ -242,12 +250,26 @@ const okReach = (m, label, minW = 43.5, minH = 43.5) => {
       const { page, context, state } = await fx.create(browser, 900, { mobile: false, touch, fixtures, tracks: [track1, track2] });
       try {
         await context.addInitScript(() => localStorage.setItem('pm.layout', 'phone'));
+        await page.route('**/v1/favourites*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: favBody }));
         await page.setViewportSize({ width: 900, height: 740 });
         await fx.go(page, '/playlist/c1');
         await page.waitForSelector('#plsongs .q-actions [data-pdown]');
         okReach(await measureReach(page, '#plsongs .q-actions [data-pdown]', 0), `${tag} Collection Move down`);
         okReach(await measureReach(page, '#plsongs .q-actions [data-pup]', 1), `${tag} Collection Move up`);
         okReach(await measureReach(page, '#plsongs .q-actions [data-rm]', 0), `${tag} Collection Remove`);
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('.tracks .track .row-actions [data-act="more"]');
+        const wideIdmark = await page.locator('.tracks .track .idmark').evaluateAll((els) => els.filter((e) => e.getClientRects().length).length);
+        const wideAlbPe = await page.locator('.tracks .track .album-col .lnk').first().evaluate((e) => getComputedStyle(e).pointerEvents);
+        check(wideIdmark === 0 && wideAlbPe === 'none', `${tag} Bookmarks hides .idmark (${wideIdmark}) and disables album-col link taps (${wideAlbPe})`);
+        const albBox = await page.locator('.tracks .track .album-col .lnk').first().boundingBox();
+        check(!!albBox, `${tag} Bookmarks album-col link has layout box`);
+        if (albBox) {
+          await page.mouse.click(albBox.x + albBox.width / 2, albBox.y + albBox.height / 2);
+          await page.waitForFunction(() => !!document.querySelector('.tracks .track.cur'), null, { timeout: 3000 }).catch(() => {});
+        }
+        const played = await page.evaluate(() => ({ path: location.pathname, cur: !!document.querySelector('.tracks .track.cur'), bar: document.querySelector('#np')?.textContent || '' }));
+        check(played.path === '/favourites' && played.cur && played.bar.includes('Journey Through Time'), `${tag} clicking Bookmarks album-col link plays row instead of opening album (${JSON.stringify(played)})`);
         check(!state.errors.length, `${tag}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
@@ -267,6 +289,11 @@ const okReach = (m, label, minW = 43.5, minH = 43.5) => {
         await page.waitForSelector('.set-tab');
         const st = await measureReach(page, '.set-tab', 0);
         check(st && st.h < 44, `desktop-1280 Settings tab stays compact (${st?.h.toFixed(1)})`);
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('.tracks .track .idmark', { state: 'attached' });
+        const dskIdmark = await page.locator('.tracks .track .idmark').evaluateAll((els) => els.filter((e) => e.getClientRects().length).length);
+        const dskAlbPe = await page.locator('.tracks .track .album-col .lnk').first().evaluate((e) => getComputedStyle(e).pointerEvents);
+        check(dskIdmark > 0 && dskAlbPe !== 'none', `desktop-1280 keeps .idmark (${dskIdmark}) and album-col link taps (${dskAlbPe})`);
         check(!state.errors.length, `desktop-1280: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }

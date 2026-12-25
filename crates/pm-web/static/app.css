@@ -3792,8 +3792,9 @@ html[data-shell="phone"] #main > .hero.item-hero { container: ihero / inline-siz
 html[data-shell="phone"] .sk-srow > .icon-btn { display: none; }
 /* (a song row is one tap target on a phone: it plays; its song, artist and album pages are in its ⋯) */
 html[data-shell="phone"] .srow:not(.card-row) :is(.name, .sub) .lnk:not(.vmark) { pointer-events: none; }
-/* (so is a library song row: Songs, Favourites, a genre; its ⋯ has Go to song page, artist and album) */
-html[data-shell="phone"] .track .main-col .lnk { pointer-events: none; }
+/* (so is a library song row: Songs, Favourites, a genre; its ⋯ has Go to song page, artist, album and Which song is this?) */
+html[data-shell="phone"] .track :is(.main-col, .album-col) .lnk { pointer-events: none; }
+html[data-shell="phone"] .track .idmark { display: none; }
 /* Phone: a library list's running number (Songs, Favourites, a genre, Downloads: 1, 2, 3…) goes, as
    in the other song rows (title, artist, length and ⋯; docs/ux/responsive.md), and the title takes its
    width. An album's track numbers stay. The row's play button stays for the keyboard: it shows over
