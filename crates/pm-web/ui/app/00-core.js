@@ -43,8 +43,9 @@
     const name = zone && zone !== BROWSER ? (initReadLS('pm.zoneName') || barZone || '') : '';
     const groupId = initReadLS('pm.zoneGroup') || '';
     const gone = initReadLS('pm.zoneGone') || '';
+    const appZone = appPlatform() && !zone && !gone && !barZone ? BROWSER : zone;
     return {
-      zone,
+      zone: appZone,
       // One in-memory page choice filled once from storage at start; other tabs do not steer this page mid-flight.
       zoneChoice: {
         zone,

@@ -768,7 +768,7 @@
     main.insertAdjacentHTML('afterbegin', `<div class="stickyhead" hidden><strong>${esc(title)}</strong><button class="btn sm primary" data-sticky-play>${icon('play')} Play</button></div>`);
     const bar = $('.stickyhead', main);
     $('[data-sticky-play]', bar).onclick = (e) => onPlay(e.currentTarget);
-    const io = new IntersectionObserver(([en]) => { if (!document.body.contains(bar)) { io.disconnect(); return; } bar.hidden = en.isIntersecting; }, { root: main, threshold: 0 });
+    const io = new IntersectionObserver(([en]) => { if (!document.body.contains(bar)) { io.disconnect(); return; } if (bar.hidden !== en.isIntersecting) { bar.hidden = en.isIntersecting; placeConnbar(); } }, { root: main, threshold: 0 });
     io.observe(hero);
   };
   // (the click before this one: clickWas, by rowSpot, above bindTrackRows)

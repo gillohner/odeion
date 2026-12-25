@@ -95,9 +95,17 @@
         case 'radio': {
           const radioGen = navGen;
           const wantedR = state.viewArg && state.viewArg.q;
+          if (wantedR) state.radioSearchNav = Math.max(state.radioSearchNav || 0, radioGen);
           if (wantedR && (!state.radioResults || state.radioResults.q !== wantedR)) {
-            try { const r = await api('GET', '/radio/search?limit=40&q=' + encodeURIComponent(wantedR)); state.radioResults = { q: wantedR, stations: r.stations, nav: radioGen }; } catch (e) { toast(e.message, 'error'); state.radioResults = { q: wantedR, stations: [], nav: radioGen }; }
-            if (radioGen !== navGen || state.view !== 'radio') return;
+            try {
+              const r = await api('GET', '/radio/search?limit=40&q=' + encodeURIComponent(wantedR));
+              if (radioGen !== navGen || state.view !== 'radio') return;
+              state.radioResults = { q: wantedR, stations: r.stations, nav: radioGen };
+            } catch (e) {
+              if (radioGen !== navGen || state.view !== 'radio') return;
+              toast(e.message, 'error');
+              state.radioResults = { q: wantedR, stations: [], nav: radioGen };
+            }
           }
           const saved = (await api('GET', '/radio/stations')).stations;
           if (radioGen !== navGen || state.view !== 'radio') return;
@@ -124,6 +132,7 @@
           // stands: the box being typed in stays the same one)
           const clearResults = () => {
             if (state.radioAsk) state.radioAsk.abort();
+            state.radioSearchNav = Math.max(state.radioSearchNav || 0, radioGen);
             if (!state.radioResults) return;
             state.radioResults = null;
             if (state.viewArg && state.viewArg.q) { state.viewArg = undefined; try { history.replaceState({ ...(history.state || {}), arg: null }, '', '/radio'); } catch { /* sandboxed */ } }
@@ -135,17 +144,18 @@
             if (!q) { clearResults(); return; }
             if (state.radioAsk) state.radioAsk.abort();
             const ask = state.radioAsk = new AbortController(); ask.q = q;
+            state.radioSearchNav = Math.max(state.radioSearchNav || 0, radioGen);
             try {
               const r = await api('GET', '/radio/search?limit=40&q=' + encodeURIComponent(q), undefined, { signal: ask.signal });
               if (ask.signal.aborted) return;
               // (Radio left meanwhile: its results wait there for a later visit, and no other page's address changes;
-              // opened again since with a search of its own, a link's: that one stands)
-              if (radioGen !== navGen && state.view === 'radio' && state.viewArg && state.viewArg.q) return;
+              // opened again since with a search of its own, a link's, or cleared: that newer visit stands)
+              if ((state.radioResults && (state.radioResults.nav || 0) > radioGen) || (state.radioSearchNav || 0) > radioGen || (radioGen !== navGen && state.view === 'radio' && state.viewArg && state.viewArg.q)) return;
               state.radioResults = { q, stations: r.stations, nav: radioGen };
               if (state.view !== 'radio') return;
               if (radioGen === navGen && state.viewArg && state.viewArg.q && state.viewArg.q !== q) { state.viewArg = { q }; try { history.replaceState({ ...(history.state || {}), arg: { q } }, '', `/radio?q=${encodeURIComponent(q)}`); } catch { /* sandboxed */ } }
               render();
-            } catch (e) { if (!ask.signal.aborted) toast(e.message, 'error'); }
+            } catch (e) { if (!ask.signal.aborted && radioGen === navGen && state.view === 'radio') toast(e.message, 'error'); }
           };
           const rqEl = $('#rq');
           if (typedRq && typedRq.val !== results.q) rqEl.value = typedRq.val;

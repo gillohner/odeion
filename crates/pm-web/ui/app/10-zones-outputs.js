@@ -381,16 +381,20 @@
     const cur = state.zones[state.zone];
     const prevNpId = prevActive && prevActive.now_playing && prevActive.now_playing.item.id;
     const curNpId = cur && cur.now_playing && cur.now_playing.item.id;
-    const queueChanged = zoneChanged || !prevActive || !cur || prevActive.queue_version !== cur.queue_version || prevNpId !== curNpId;
-    if (reason === 'wake' || reason === 'snapshot' || zoneChanged || (prevActive && !cur) || (cur && queueChanged)) {
+    const queueChanged = isBrowser()
+      ? zoneChanged
+      : (zoneChanged || !prevActive || !cur || prevActive.queue_version !== cur.queue_version || prevNpId !== curNpId);
+    if (zoneChanged || (!isBrowser() && (reason === 'wake' || reason === 'snapshot' || (prevActive && !cur) || (cur && queueChanged)))) {
       refreshQueue(queueChanged || state.view === 'queue');
+    } else if (isBrowser() && state.view === 'queue') {
+      queueShown();
     }
     renderBar();
     followZonePop();
     const npChanged = zoneChanged || (!isBrowser() && (prevActive || cur)
       ? (!prevActive || !cur || prevActive.transport !== cur.transport || prevActive.error !== cur.error || prevNpId !== curNpId)
       : false);
-    if (!overlay.hidden && (npChanged || reason === 'wake' || reason === 'snapshot')) {
+    if (!overlay.hidden && (npChanged || (!isBrowser() && (reason === 'wake' || reason === 'snapshot')))) {
       if ($('#npseek[data-dragging], #npvol[data-dragging]', overlay)) state.npNeedsRedraw = true;
       else renderNowPlaying();
     }
@@ -447,16 +451,22 @@
     const hadFocus = !!focusKey || (keyedLast && wrap.contains(ae));
     const keepKey = focusKey || (hadFocus ? (ae.dataset.alongkey || null) : null);
     const others = (state.presence || []).filter((l) => !l.you);
-    if (!others.length) { wrap.innerHTML = ''; if (hadFocus && (!document.activeElement || document.activeElement === document.body || wrap.contains(document.activeElement))) focusPage(); return; }
-    wrap.innerHTML = `<section class="section" id="h-listening"><div class="section-head"><h3>Listening now</h3></div><div class="list">${others.map((l, k) => {
+    const html = others.length ? `<section class="section" id="h-listening"><div class="section-head"><h3>Listening now</h3></div><div class="list">${others.map((l, k) => {
       const name = personName(l);
       const face = l.avatar ? `<img class="thumb round" src="${esc(imgSrc(l.avatar))}" alt="" loading="lazy" data-err="hide">` : `<div class="avatar" aria-hidden="true">${esc(initials(name))}</div>`;
       const what = l.title ? ` to <b>${esc(l.title)}</b>${l.artist ? ` <span class="muted">· ${esc(l.artist)}</span>` : ''}` : '';
       const joining = state.joiningAlong === l.key;
       const act = l.mine ? '<span class="pill ok">Listening along</span>' : l.zone && l.can_join ? `<button class="btn sm${joining ? ' is-busy' : ''}" data-alongjoin="${k}" data-alongkey="${esc(l.key)}" ${joining ? 'aria-busy="true" aria-disabled="true" aria-label="Joining…"' : state.joiningAlong ? `aria-disabled="true" aria-label="Listen along with ${esc(name)}"` : `aria-label="Listen along with ${esc(name)}"`}>${joining ? '<span class="spin"></span> Joining…' : `${icon('zone')} Listen along`}</button>` : '';
       return `<div class="list-row listening">${face}${l.image ? `<img class="thumb" src="${esc(imgSrc(l.image))}" alt="" loading="lazy" data-err="hide">` : ''}<div class="grow"><div class="name">${esc(name)} is listening${what}</div>${l.zone ? `<div class="sub">on ${esc(l.zone.name)}${l.playing === false ? ' · paused' : ''}</div>` : ''}</div>${act}</div>`;
-    }).join('')}</div></section>`;
-    $$('[data-alongjoin]', wrap).forEach((b) => b.onclick = () => joinAlong(others[Number(b.dataset.alongjoin)], b));
+    }).join('')}</div></section>` : '';
+    if (html === wrap._listenHtml || (!html && !wrap.innerHTML)) { wrap._listenHtml = html; return; }
+    wrap._listenHtml = html;
+    if (!others.length) { wrap.innerHTML = ''; if (hadFocus && (!document.activeElement || document.activeElement === document.body || wrap.contains(document.activeElement))) focusPage(); return; }
+    wrap.innerHTML = html;
+    $$('[data-alongjoin]', wrap).forEach((b) => b.onclick = () => {
+      const cur = (state.presence || []).filter((l) => !l.you)[Number(b.dataset.alongjoin)];
+      if (cur) joinAlong(cur, b);
+    });
     if (hadFocus && (!document.activeElement || document.activeElement === document.body || wrap.contains(document.activeElement))) {
       // (the same person's button; gone, the heading: never someone else's, one press stops what you play)
       const btn = keepKey && $(`[data-alongjoin][data-alongkey="${CSS.escape(keepKey)}"]`, wrap);
@@ -578,7 +588,7 @@
       state.zones[zs.id] = zs;
       // (a presence read on its way since is older than this answer: dropped. Home's "Listening now"
       // no longer marks the one you left)
-      alongReads++; state.along = null; state.presence = (state.presence || []).map((l) => (l.mine ? { ...l, mine: false } : l));
+      alongReads++; alongInFlight = false; state.along = null; state.presence = (state.presence || []).map((l) => (l.mine ? { ...l, mine: false } : l));
       if (a.your_zone && state.zones[a.your_zone]) { selectZone(a.your_zone, false); }
       renderAlong(); renderZoneName(); renderBar(); refreshQueue(); renderListening();
       toast(`You left ${personName(a)}'s music`); left = true;

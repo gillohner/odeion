@@ -603,6 +603,187 @@ const K_CAROL = 'c'.repeat(52);
     } finally { await context.close(); }
   });
 
+  // Leave while an older GET /presence read is still in flight clears alongInFlight so a later fallback poll reads /presence immediately
+  await check('1280: leaveAlong clears alongInFlight so fallback poll reads /presence immediately', async () => {
+    const zones = [Z1, Z2];
+    let presence = [
+      { key: 'owner', you: true, hosting: true, name: 'You' },
+      { key: K_ALICE, name: 'Alice', you: false, mine: true, your_zone: 'z1', playing: true, title: 'Afterglow', artist: 'Wilkinson', zone: { id: 'z3', name: 'Studio' }, can_join: true },
+    ];
+    let holdPresence = false;
+    let holdLeave = false;
+    let releaseLeave = null;
+    let heldRoutes = [];
+    let presenceHits = 0;
+    let failZonesOnce = false;
+    let caps = ['along'];
+    let infoReads = 0;
+    const { context, page, state } = await fx.create(browser, 1280, {
+      zone: 'z1',
+      fixtures: {
+        '/zones/z1': { body: Z1 }, '/zones/z2': { body: Z2 },
+        '/outputs': { body: outputs }, '/zones/z1/queue': { body: q },
+        '/me/presence': { body: { visible: 'hidden' } },
+      },
+    });
+    // Close WS immediately without snapshot so link.boot stays null and HTTP fallback polling starts within ~2 s
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.close({ code: 1006, reason: 'down' }); });
+    await page.route('**/v1/info', (r) => {
+      infoReads++;
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'Fixture node', offline: false, capabilities: caps, library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } }) });
+    });
+    await page.route('**/v1/zones', (r) => {
+      if (failZonesOnce) { failZonesOnce = false; return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) }); }
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zones) });
+    });
+    await page.route('**/v1/presence', (r) => {
+      presenceHits++;
+      if (holdPresence) { heldRoutes.push(r); return; }
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(presence) });
+    });
+    await page.route('**/v1/presence/along', async (r) => {
+      if (holdLeave) await new Promise((res) => { releaseLeave = res; });
+      presence = presence.map((p) => ({ ...p, mine: false }));
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Z1) });
+    });
+    try {
+      await fx.go(page, '/queue');
+      await until(() => page.evaluate(() => !document.querySelector('#along').hidden));
+      // Wait for HTTP fallback poll to start an in-flight GET /presence and hold it
+      holdPresence = true;
+      const beforeInFlight = presenceHits;
+      assert.ok(await until(() => presenceHits > beforeInFlight, 8000), 'fallback poll started in-flight GET /presence');
+      const staleReq = heldRoutes[0];
+      holdLeave = true;
+      await page.click('#alongleave');
+      assert.ok(await until(() => typeof releaseLeave === 'function'), 'DELETE /presence/along in flight');
+      // Refresh state.info with capabilities: [] while Leave is in flight so leaveAlong's trailing refreshAlong() returns early on !offers('along')
+      caps = [];
+      const infoBeforeOff = infoReads;
+      failZonesOnce = true;
+      assert.ok(await until(() => infoReads > infoBeforeOff, 6000), 'GET /info read capabilities=[] before Leave settled');
+      await sleep(50);
+      holdPresence = false;
+      releaseLeave();
+      await until(() => page.evaluate(() => document.querySelector('#along').hidden));
+      // Restore capabilities: ['along'] via one failing /zones poll, then confirm the very next 2.5 s poll calls GET /presence
+      caps = ['along'];
+      const infoBeforeOn = infoReads;
+      const hitsBeforeOn = presenceHits;
+      failZonesOnce = true;
+      assert.ok(await until(() => infoReads > infoBeforeOn, 6000), 'GET /info restored capabilities=[along]');
+      assert.ok(await until(() => presenceHits > hitsBeforeOn, 6000), `next 2.5 s fallback poll started fresh GET /presence (${presenceHits} > ${hitsBeforeOn}) despite older read still held`);
+      await staleReq.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(presence) }).catch(() => {});
+      assert.deepEqual(state.errors, [], `no page errors: ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  });
+
+  // applyZoneSyncUi skips refreshQueue and Now playing redraws for This browser when !zoneChanged, and renderListening skips unchanged DOM rewrites
+  await check('1280: This browser Now playing and unchanged Listening now keep DOM across syncs', async () => {
+    let zones = [Z1, Z2];
+    let presence = [
+      { key: 'owner', you: true, name: 'You' },
+      { key: K_ALICE, name: 'Alice', you: false, mine: false, playing: true, title: 'Afterglow', artist: 'Wilkinson', zone: { id: 'z3', name: 'Studio' }, can_join: true },
+    ];
+    let wsRef = null;
+    const { context, page, state } = await fx.create(browser, 1280, {
+      zone: 'browser',
+      fixtures: {
+        '/zones': { body: zones }, '/zones/z1': { body: Z1 }, '/zones/z2': { body: Z2 },
+        '/outputs': { body: outputs }, '/me/presence': { body: { visible: 'hidden' } },
+      },
+    });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      wsRef = ws;
+      ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
+    });
+    await page.route('**/v1/presence', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(presence) }));
+    try {
+      await fx.go(page, '/');
+      await page.waitForSelector('#h-listening [data-alongjoin]');
+      await page.evaluate(() => { window.__listenSec = document.querySelector('#h-listening'); });
+      const hitsBeforeSame = state.hits.filter((h) => h.v === '/presence' && h.m === 'GET').length;
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 1, boot: 'fixture-boot', library_rev: 0, zones }));
+      await until(() => state.hits.filter((h) => h.v === '/presence' && h.m === 'GET').length > hitsBeforeSame);
+      await sleep(100);
+      assert.ok(await page.evaluate(() => document.querySelector('#h-listening') === window.__listenSec), 'unchanged presence keeps #h-listening DOM node');
+
+      // When only zone.id changes (same rendered name/song), cached click handler still opens the Listen from picker dynamically
+      presence = [
+        presence[0],
+        { ...presence[1], zone: { id: 'z4', name: 'Studio' } },
+      ];
+      const hitsBeforeZoneId = state.hits.filter((h) => h.v === '/presence' && h.m === 'GET').length;
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 2, boot: 'fixture-boot', library_rev: 0, zones }));
+      await until(() => state.hits.filter((h) => h.v === '/presence' && h.m === 'GET').length > hitsBeforeZoneId);
+      await sleep(100);
+      assert.ok(await page.evaluate(() => document.querySelector('#h-listening') === window.__listenSec), 'zone.id-only change still keeps #h-listening DOM node');
+      await page.click('#h-listening [data-alongjoin]');
+      await page.waitForSelector('.popover.menu:not([hidden])');
+      await page.keyboard.press('Escape');
+
+      presence = [
+        presence[0],
+        { ...presence[1], title: 'New Song' },
+      ];
+      const hitsBeforeDiff = state.hits.filter((h) => h.v === '/presence' && h.m === 'GET').length;
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 3, boot: 'fixture-boot', library_rev: 0, zones }));
+      await until(() => state.hits.filter((h) => h.v === '/presence' && h.m === 'GET').length > hitsBeforeDiff);
+      assert.ok(await until(() => page.evaluate(() => /New Song/.test(document.querySelector('#h-listening')?.textContent || ''))), 'changed presence updates #h-listening');
+
+      // Start playback in This browser and open Now playing; snapshot & wake must not rebuild #nowplaying DOM
+      await fx.go(page, '/album/lib-7');
+      await page.click('#iplay');
+      await until(() => page.evaluate(() => /Journey Through Time/.test(document.querySelector('#np .np-title')?.textContent || '')));
+      await page.locator('#np .np-art').click();
+      await page.waitForSelector('#nowplaying:not([hidden]) #npclose');
+      await page.evaluate(() => { window.__npTitle = document.querySelector('#nowplaying .np-titles h1'); });
+      assert.ok(await page.evaluate(() => !!window.__npTitle), 'Now playing title element captured');
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 4, boot: 'fixture-boot', library_rev: 0, zones }));
+      await sleep(150);
+      assert.ok(await page.evaluate(() => document.querySelector('#nowplaying .np-titles h1') === window.__npTitle), 'This browser Now playing DOM node is preserved across snapshot');
+      const zHitsBeforeWake = state.hits.filter((h) => h.v === '/zones' && h.m === 'GET').length;
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('pageshow'));
+      });
+      assert.ok(await until(() => state.hits.filter((h) => h.v === '/zones' && h.m === 'GET').length > zHitsBeforeWake, 5000), 'wake triggered GET /zones');
+      await sleep(150);
+      assert.ok(await page.evaluate(() => document.querySelector('#nowplaying .np-titles h1') === window.__npTitle), 'This browser Now playing DOM node is preserved across wake');
+
+      // Queue page on This browser still updates Move to… (#qtransfer) via queueShown() when node zones go away
+      await page.click('#npclose');
+      await fx.go(page, '/queue');
+      await page.waitForSelector('#qtransfer');
+      zones = [];
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 5, boot: 'fixture-boot', library_rev: 0, zones }));
+      assert.ok(await until(() => page.evaluate(() => !document.querySelector('#qtransfer'))), 'This browser Queue updates #qtransfer when node zones go away');
+      assert.deepEqual(state.errors, [], `no page errors: ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  });
+
+  // The app's Zones page: Play on This phone's own card leaves the speaker in use, and the bar goes on naming it
+  await check('390 app: Play on the This phone card leaves the bar on the speaker in use', async () => {
+    const { context, page, state } = await fx.create(browser, 390, {
+      mobile: true, touch: true, zone: 'z1',
+      fixtures: { '/zones': { body: [Z1, Z2] }, '/zones/z1': { body: Z1 }, '/zones/z2': { body: Z2 }, '/outputs': { body: outputs }, '/zones/z1/queue': { body: q }, '/presence': { body: [] }, '/me/presence': { body: { visible: 'hidden' } } },
+    });
+    await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [Z1, Z2] })); });
+    try {
+      await fx.go(page, '/zones');
+      await page.waitForSelector('[data-zcard="browser"] [data-zt="toggle"]');
+      const name = () => page.evaluate(() => document.querySelector('#zonename').textContent);
+      assert.ok(await until(async () => await name() === Z1.name), `the bar names ${Z1.name} (${await name()})`);
+      await page.click('[data-zcard="browser"] [data-zt="toggle"]');
+      await sleep(200);
+      assert.equal(await name(), Z1.name, 'after Play on the This phone card');
+      assert.deepEqual(state.errors, [], `no page errors: ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  });
+
   await browser.close();
   console.log(fails ? `${fails} FAIL` : 'all ok');
   process.exit(fails ? 1 : 0);

@@ -269,7 +269,13 @@
     $$('[data-connect-svc]', main).forEach((b) => b.onclick = () => setView('settings', { tab: 'services', source: b.dataset.connectSvc }));
     bindShuffleMine(main);
     const anySvcShown = () => SVC_HOME_ROWS.some(([k]) => { const el = document.getElementById('h-' + k); return el && !el.hidden; });
-    const sourcesDone = state.sources ? Promise.resolve(state.sources) : api('GET', '/sources').then((l) => { if (!state.sources) state.sources = l; return state.sources; }).catch(() => []);
+    // (a service switched meanwhile, or tried: that list is older, asked for once more while Home is open)
+    const readSources = async () => {
+      const gen = state.svcRankGen || 0; const l = await api('GET', '/sources');
+      if (state.sources) return;
+      if (gen === (state.svcRankGen || 0)) { state.sources = l; applySourcesOff(); } else if (state.view === 'home') await readSources();
+    };
+    const sourcesDone = state.sources ? Promise.resolve() : readSources().catch(() => {});
     const infoTracks = !!(state.info && state.info.library && state.info.library.tracks > 0);
     const songsDone = (infoTracks || !offers('songs')) ? Promise.resolve(infoTracks) : api('GET', '/offline').then((d) => !!(d && Array.isArray(d.tracks) && d.tracks.length)).catch(() => false);
     let hasPhoneSongs = infoTracks;

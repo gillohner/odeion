@@ -140,6 +140,23 @@ const fixtures = { '/library/albums/formats': { body: formats }, '/library/track
     check(on.steps === 2 && on.vol <= 20 && on.seek > 358 && on.seek < 370 && opened && !seeks.length, `320x640: the volume row with − and + is as low as its slider, and a swipe up from just above the seek bar opens Up next and doesn't seek (${JSON.stringify({ ...on, down: await page.evaluate(() => window.__down), opened, seeks })})`);
     await context.close();
   }
+  // Landscape with a notch: .overlay adds env(safe-area-inset-left/right), so .np2.compact must not double it
+  {
+    const { page, context } = await fx.create(browser, 740, { mobile: true, touch: true, fixtures });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+    await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+    await page.setViewportSize({ width: 740, height: 360 });
+    await fx.go(page, '/albums'); await page.waitForSelector('#np');
+    await page.evaluate(async () => { const s = new CSSStyleSheet(); s.replaceSync((await (await fetch('/app.css')).text()).replace(/env\(safe-area-inset-(left|right)(, 0px)?\)/g, '48px')); document.adoptedStyleSheets = [s]; });
+    await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-transport');
+    const pad = await page.evaluate(() => {
+      const ov = getComputedStyle(document.querySelector('#nowplaying'));
+      const np = getComputedStyle(document.querySelector('#nowplaying .np2.compact'));
+      return { ovL: parseFloat(ov.paddingLeft), ovR: parseFloat(ov.paddingRight), npL: parseFloat(np.paddingLeft), npR: parseFloat(np.paddingRight) };
+    });
+    check(pad.ovL === 48 && pad.ovR === 48 && pad.npL <= 20 && pad.npR <= 20, `740x360 landscape notch: .overlay applies 48 px safe area once without .np2.compact doubling it (${JSON.stringify(pad)})`);
+    await context.close();
+  }
   await browser.close();
   console.log(failed ? `${failed} failed` : 'all passed'); console.log(`screenshots: ${SHOTS}`);
   process.exit(failed ? 1 : 0);

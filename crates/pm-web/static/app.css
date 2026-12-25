@@ -3838,8 +3838,9 @@ html[data-shell="phone"] .sk-srow > .icon-btn { display: none; }
 html[data-shell="phone"] .srow:not(.card-row) :is(.name, .sub) .lnk:not(.vmark):not(.hactor) { pointer-events: none; }
 html[data-shell="phone"] .srow .sub.hreason { overflow: visible; white-space: normal; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0; margin-top: var(--sp-0h); }
 html[data-shell="phone"] .srow .hactor { pointer-events: auto; position: relative; z-index: var(--z-above); display: inline-flex; align-items: center; font: inherit; line-height: inherit; min-width: 44px; min-height: 44px; max-width: 100%; overflow-wrap: anywhere; text-align: left; vertical-align: baseline; padding: 0 var(--sp-1); margin: -13px 0; margin-block: min(0px, calc((1lh - 44px) / 2)); outline-offset: -2px; }
-/* (so is a library song row: Songs, Favourites, a genre; its ⋯ has Go to song page, artist and album) */
-html[data-shell="phone"] .track .main-col .lnk { pointer-events: none; }
+/* (so is a library song row: Songs, Favourites, a genre; its ⋯ has Go to song page, artist, album and Which song is this?) */
+html[data-shell="phone"] .track :is(.main-col, .album-col) .lnk { pointer-events: none; }
+html[data-shell="phone"] .track .idmark { display: none; }
 /* Phone: a library list's running number (Songs, Favourites, a genre, Downloads: 1, 2, 3…) goes, as
    in the other song rows (title, artist, length and ⋯; docs/ux/responsive.md), and the title takes its
    width. An album's track numbers stay. The row's play button stays for the keyboard: it shows over
@@ -4114,7 +4115,6 @@ body.kb-open .bottomnav { padding-bottom: var(--sp-0h); }
   html[data-shell="phone"] body:not(.kiosk) .main > .stickyhead { margin-left: calc(-1 * var(--main-l)); margin-right: calc(-1 * var(--main-r)); padding-left: var(--main-l); padding-right: var(--main-r); }
   html[data-shell="phone"] .player { padding-left: max(var(--sp-3), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-1), env(safe-area-inset-right, 0px)); }
   html[data-shell="phone"] .bottomnav { padding-left: max(var(--sp-1), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-1), env(safe-area-inset-right, 0px)); }
-  .np2.compact { padding-left: max(var(--sp-4), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-4), env(safe-area-inset-right, 0px)); }
 }
 @media (orientation: landscape) and (max-width: 720px) {
   .topbar { padding-right: max(var(--sp-3h), env(safe-area-inset-right, 0px)); }

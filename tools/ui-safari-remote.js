@@ -4331,6 +4331,108 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
           `safari-remote: playOnMenu stays on picked zone after snapshot and Pause [${ENGINE}]: afterSnap=${JSON.stringify(zoneAfterSnap)}, studyTr=${JSON.stringify(studyTr)}`);
         await cPl.close();
       }
+
+      // 11s) FIX1225abc Part 3 #13 + Joined #6:
+      // (a) Android app with no room ever picked: Play and Next right after start work immediately even when /zones never resolves.
+      {
+        let zonesAsked = false;
+        const { context: cApp, page: pApp } = await fx.create(browser, 390, {
+          mobile: true,
+          zone: '',
+          fixtures: { '/me': { body: { role: 'owner', key: null, zones: null } }, '/presence': { body: [] } },
+        });
+        await cApp.addInitScript(() => {
+          window.pmDesktop = { platform: 'android', version: 'fixture' };
+          localStorage.removeItem('pm.zone');
+          localStorage.removeItem('pm.zoneName');
+          localStorage.removeItem('pm.zonePicked');
+          localStorage.removeItem('pm.bar');
+          localStorage.setItem('pm.browserQueue', JSON.stringify([
+            { id: 931, uri: 'track:931', track_id: 931, title: 'App Startup Song', artist: 'Artist', duration_ms: 180000 },
+            { id: 932, uri: 'track:932', track_id: 932, title: 'App Next Song', artist: 'Artist', duration_ms: 180000 },
+          ]));
+          localStorage.setItem('pm.browserAt', JSON.stringify({ index: 0, id: 931, pos: 0 }));
+          window.__appPlays = [];
+          const hookAudio = (el) => {
+            let pausedVal = true;
+            Object.defineProperty(el, 'paused', { get: () => pausedVal, configurable: true });
+            Object.defineProperty(el, 'ended', { get: () => false, configurable: true });
+            el.play = () => { window.__appPlays.push(el.getAttribute('src') || el.src || ''); pausedVal = false; el.dispatchEvent(new Event('play')); el.dispatchEvent(new Event('playing')); return Promise.resolve(); };
+            el.pause = () => { pausedVal = true; el.dispatchEvent(new Event('pause')); };
+          };
+          const a = document.getElementById('browser');
+          if (a) hookAudio(a);
+          else {
+            const mo = new MutationObserver(() => { const el = document.getElementById('browser'); if (el) { mo.disconnect(); hookAudio(el); } });
+            mo.observe(document, { subtree: true, childList: true });
+          }
+        });
+        await cApp.route(/\/v1\/zones(\/.*)?$/, (r) => {
+          const u = new URL(r.request().url());
+          if (u.pathname === '/v1/zones') { zonesAsked = true; return new Promise(() => {}); }
+          return r.fallback();
+        });
+        await pApp.setViewportSize({ width: 390, height: 844 });
+        const navP = fx.go(pApp, '/').catch(() => {});
+        await until(() => (zonesAsked ? pApp.evaluate(() => typeof document.querySelector('#toggle')?.onclick === 'function') : false), 4000);
+        await pApp.click('#toggle');
+        const played = await until(() => pApp.evaluate(() => (window.__appPlays.length ? window.__appPlays.slice() : null)), 1500);
+        await pApp.click('#np');
+        await until(() => pApp.evaluate(() => !document.querySelector('#nowplaying').hidden && !!document.querySelector('.np-transport [data-npt="next"]')), 2000);
+        await pApp.click('.np-transport [data-npt="next"]');
+        const playedNext = await until(() => pApp.evaluate(() => (window.__appPlays.length >= 2 ? window.__appPlays.slice() : null)), 1500);
+        await pApp.click('.np-transport [data-npt="prev"]');
+        const playedPrev = await until(() => pApp.evaluate(() => (window.__appPlays.length >= 3 ? window.__appPlays.slice() : null)), 1500);
+        const toastApp = await pApp.evaluate(() => document.querySelector('#toast')?.textContent || '');
+        check(!!played && !!playedNext && !!playedPrev && /931/.test(played[0]) && /932/.test(playedNext[1]) && /931/.test(playedPrev[2]) && !/changed while reconnecting|Still connecting/i.test(toastApp),
+          `safari-remote: app with no picked zone plays and steps Next/Previous immediately before /zones [${ENGINE}]: played=${JSON.stringify(playedPrev)}, toast="${toastApp}"`);
+        await cApp.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
+        await pApp.goto('about:blank').catch(() => {});
+        await navP;
+        await cApp.close();
+      }
+
+      // (b) Phone with a stored zone that is unavailable in /zones: first press says unavailable and opens zone picker.
+      {
+        const zOther = makeZone('other', 'Study', 'upnp:other', 'stopped', null, { percent: 25, muted: false }, []);
+        let releaseUnZ = null;
+        const { context: cUn, page: pUn } = await fx.create(browser, 390, {
+          mobile: true,
+          zone: 'kitchen',
+          fixtures: { '/me': { body: { role: 'owner', key: null, zones: null } }, '/presence': { body: [] } },
+        });
+        await cUn.addInitScript(() => {
+          localStorage.setItem('pm.zone', 'kitchen');
+          localStorage.setItem('pm.zoneName', 'Kitchen');
+          localStorage.removeItem('pm.zonePicked');
+          localStorage.setItem('pm.bar', JSON.stringify({ zone: 'Kitchen', title: 'Kettle Song', sub: 'Artist', transport: 'playing' }));
+        });
+        await cUn.route(/\/v1\/zones(\/.*)?$/, async (r) => {
+          const u = new URL(r.request().url());
+          if (u.pathname === '/v1/zones') { await new Promise((res) => { releaseUnZ = res; }); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([zOther]) }); }
+          return r.fallback();
+        });
+        await cUn.routeWebSocket(/\/v1\/events/, (ws) => {
+          ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+          ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'unavail6', library_rev: 0, zones: [zOther] }));
+        });
+        await pUn.setViewportSize({ width: 390, height: 844 });
+        const navP = fx.go(pUn, '/').catch(() => {});
+        await until(() => (releaseUnZ ? pUn.evaluate(() => document.querySelector('#zonename')?.textContent === 'Kitchen' && typeof document.querySelector('#toggle')?.onclick === 'function') : false), 4000);
+        await pUn.click('#toggle');
+        await sleep(50);
+        if (releaseUnZ) releaseUnZ();
+        const unavailRes = await until(() => pUn.evaluate(() => {
+          const t = document.querySelector('#toast')?.textContent || '';
+          const pop = document.querySelector('#zonepop');
+          return t && pop && !pop.hidden ? { toast: t, open: !pop.hidden } : null;
+        }), 3000);
+        const curToast = await pUn.evaluate(() => ({ toast: document.querySelector('#toast')?.textContent || '', open: !document.querySelector('#zonepop')?.hidden }));
+        check(!!unavailRes && /isn’t available right now/i.test(unavailRes.toast) && unavailRes.open,
+          `safari-remote: stored unavailable zone opens zone picker on first press [${ENGINE}]: ${JSON.stringify(unavailRes || curToast)}`);
+        await navP;
+        await cUn.close();
+      }
     }
   } finally {
     await browser.close();

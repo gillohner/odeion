@@ -50,8 +50,10 @@
       lift = low - top;
       if (!cb.hidden) bottom = Math.max(window.innerHeight - top + 8, kbHeight() + 8);
       if (bottom != null) {
-        const tb = document.querySelector('.topbar');
-        const floor = tb && tb.getClientRects().length ? tb.getBoundingClientRect().bottom : 0;
+        const floor = Math.max(0, ...['.topbar', '#main > .stickyhead:not([hidden])', '#main > .libnav']
+          .map((q) => document.querySelector(q))
+          .filter((el) => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden')
+          .map((el) => el.getBoundingClientRect().bottom));
         if (window.innerHeight - bottom - cb.offsetHeight < floor + 8) bottom = null;
       }
     }

@@ -27,7 +27,7 @@
     const load = (async () => {
       try {
         const [srcs, po] = await Promise.all([api('GET', '/sources'), api('GET', '/play-order').catch(() => ({ order: [], services: [] }))]);
-        if (gen === (state.svcRankGen || 0)) state.sources = srcs; // (not over a source switched since)
+        if (gen === (state.svcRankGen || 0)) { state.sources = srcs; applySourcesOff(); } // (not over a source switched since)
         // The play order knows who can play right now; fall back to each service's status
         const connected = new Map((po.services || []).map((x) => [x.id, x.connected]));
         const ok = (x) => srcHealthy(x) && connected.get(x.id) !== false;
@@ -317,7 +317,15 @@
     const savedFocus = sameRun ? captureSearchFocus(box, run.lastShown) : null;
     shownSearch = run;
     const scope = run.scope;
-    if (!state.sources && !state.sourcesLoading) { state.sourcesLoading = true; api('GET', '/sources').then((l) => { state.sources = l; state.sourcesLoading = false; applySourcesOff(); renderSearchBody(displayedSearch()); }).catch(() => { state.sourcesLoading = false; }); }
+    if (!state.sources && (!state.sourcesLoading || state.sourcesLoading.gen !== (state.svcRankGen || 0))) {
+      const gen = state.svcRankGen || 0; const load = { gen }; state.sourcesLoading = load;
+      api('GET', '/sources').then((l) => {
+        if (state.sourcesLoading === load) state.sourcesLoading = null;
+        // (a service switched meanwhile, or tried: this list is older, the search on screen asks again)
+        if (gen === (state.svcRankGen || 0)) { state.sources = l; applySourcesOff(); }
+        renderSearchBody(displayedSearch());
+      }).catch(() => { if (state.sourcesLoading === load) state.sourcesLoading = null; });
+    }
     if (phoneMode() && (!state.svcRank || Date.now() - state.svcRank.at > 60000) && !state.svcRankLoading) loadSvcRank().then(() => { if (state.svcRank) renderSearchBody(displayedSearch()); }).catch(() => {});
     const allKinds = mergeSearch(run);
     run.facets = run.facets || {};
@@ -359,7 +367,7 @@
     const tg = run.tags;
     if (tg && ((tg.mine || []).length || (tg.others || []).length)) {
       const mineLabels = new Set((tg.mine || []).map((t) => t.label));
-      const otherTags = (tg.others || []).filter((l) => !mineLabels.has(l));
+      const otherTags = [...new Set(tg.others || [])].filter((l) => !mineLabels.has(l));
       sections.push(`<section class="section fadein" id="stags"><div class="section-head"><h3>Tags</h3><span class="muted small">on Pubky</span></div><div class="chips">${(tg.mine || []).map((t) => tagChip(t.label, { own: true, count: t.count, attrs: `data-stag="${esc(t.label)}"`, title: `Your tag · ${countOf(t.count, 'items')}` })).join('')}${otherTags.map((l) => tagChip(l, { attrs: `data-stag="${esc(l)}"` })).join('')}</div></section>`);
     }
     // (an exact copy left without a page is listed below, so this would be untrue)
