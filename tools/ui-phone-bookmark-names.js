@@ -578,6 +578,48 @@ function makeMeta(uri, idx) {
       } finally { await context.close(); }
     }
 
+    // 9b. Broken links between good ones never pause the service, also in a list of 50 or fewer; Try again asks in batches too
+    {
+      const uris = Array.from({ length: 50 }, (_, i) => `https://tidal.com/track/${13500 + i}`);
+      const at = new Map(uris.map((u, i) => [u, i]));
+      const asked = [];
+      let mended = false;
+      const { context, page, state } = await fx.create(browser, 412, {
+        mobile: true,
+        fixtures: {
+          '/info': { body: { name: 'This phone', mode: 'phone', capabilities: PHONE_CAPABILITIES, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } },
+          '/favourites': { body: { uris, tracks: [], albums: [], artists: [], other: uris } },
+        },
+      });
+      await page.route('**/v1/discover/describe', (r) => {
+        const body = JSON.parse(r.request().postData() || '{}');
+        const reqUris = body.uris || [];
+        if (!body.cached_only) asked.push(reqUris);
+        const none = (u) => ({ uri: u, page: u, title: null, site: 'TIDAL', kind: 'track', also_on: [] });
+        return r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(reqUris.map((u) => (body.cached_only ? none(u) : !mended && at.get(u) % 2 ? { ...none(u), error: 'Unavailable on TIDAL' } : makeMeta(u, at.get(u))))),
+        });
+      });
+      const rows = () => page.evaluate(() => {
+        const all = [...document.querySelectorAll('#favother .list-row')].map((r) => r.textContent);
+        return { n: all.length, loading: all.filter((t) => /Loading/.test(t)).length, named: all.filter((t) => /TIDAL Song/.test(t)).length };
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await until(async () => { const x = await rows(); return x.n === 50 && !x.loading && await page.locator('#favother [data-favretry]').count() === 1; }, 8000);
+        const first = await rows();
+        check(new Set(asked.flat()).size === 50 && first.named === 25, `412 phone every second link broken: all 50 are asked for, the 25 good ones get their names (${new Set(asked.flat()).size} asked, ${JSON.stringify(first)})`);
+        mended = true; asked.length = 0;
+        await page.click('#favother [data-favretry]');
+        await until(async () => (await rows()).named === 50, 8000);
+        const sizes = asked.map((x) => x.length);
+        check((await rows()).named === 50 && sizes.length > 1 && Math.max(...sizes) <= 16, `412 phone Try again: the 25 failed ones are asked for in batches and get their names (${sizes.join(', ')}, ${JSON.stringify(await rows())})`);
+        check(!state.errors.length, `412 phone every second link broken: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
     // 10. MusicBrainz bookmark opens its site on phone without a node, local MB song stays in app, and kept site normalizes musicbrainz / This phone
     {
       const MB_URI = 'https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111';
