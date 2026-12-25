@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **The bookmark heart on song, album and artist pages names the item** for screen readers, both when the page opens and right after you press it (including albums from streaming sources). Adding a tag on those pages now confirms `#<tag>`, and pressing Enter in an empty tag box says *Enter a tag* while keeping focus there. Tests: `tools/ui-item-redraw.js`, `tools/ui-song-heart.js`, `tools/ui-hero-tags-picker-focus.js`.
+
 ### 2026-12-24
 
 - **Music no longer stops when you leave the Android app while the next song is loading.** Leaving the app or turning the screen off while a song opens keeps audio focus and playback active until it plays, and a stalled stream no longer holds up a new choice. With a USB DAC or USB-C headset that can play unchanged, a notification now pauses the music for its length instead of lowering it. Settings also offers Copy and Share for a short timestamped playback log (no addresses, names or tokens). Tests: `pm-app-player`, `pm-desktop`, `tools/ui-native-player.js`, and `tools/android-phone-mode.py`.

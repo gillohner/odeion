@@ -325,6 +325,33 @@ const tidalSong = () => ({
       await page.click('#notescancel');
       putStatus = 200;
 
+      // 3b. Empty or #-only Enter in hero tag box warns "Enter a tag" and keeps focus without sending;
+      //     a valid tag toasts "Tagged #<label>"
+      const putsBeforeEmpty = puts;
+      await page.focus('input[data-htag-add="song"]');
+      await page.fill('input[data-htag-add="song"]', '   ');
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => /Enter a tag/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 2000 }).catch(() => {});
+      const emptyToast = await page.evaluate(() => document.querySelector('#toast')?.textContent || '');
+      a = await active();
+      check(/Enter a tag/.test(emptyToast) && puts === putsBeforeEmpty && a.add === 'song', `${at}: empty Enter in hero tag box warns and keeps focus (${emptyToast}, puts=${puts - putsBeforeEmpty}, ${JSON.stringify(a)})`);
+
+      await page.fill('input[data-htag-add="song"]', '#');
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => /Enter a tag/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 2000 }).catch(() => {});
+      const hashToast = await page.evaluate(() => document.querySelector('#toast')?.textContent || '');
+      a = await active();
+      check(/Enter a tag/.test(hashToast) && puts === putsBeforeEmpty && a.add === 'song', `${at}: #-only Enter in hero tag box warns and keeps focus (${hashToast}, puts=${puts - putsBeforeEmpty}, ${JSON.stringify(a)})`);
+
+      await page.fill('input[data-htag-add="song"]', 'ambient');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => /Tagged #ambient/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      const tagToast = await page.evaluate(() => document.querySelector('#toast')?.textContent || '');
+      check(/Tagged #ambient/.test(tagToast), `${at}: hero tag add toasts Tagged #ambient (${tagToast})`);
+      await page.waitForSelector('#htags [data-htag-plus="song"]', { timeout: 3000 });
+
       // 4. Review notes: saving with keyboard returns focus to #notesbtn
       await page.focus('#notesbtn');
       await page.keyboard.press('Enter');
