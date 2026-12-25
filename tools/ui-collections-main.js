@@ -567,7 +567,7 @@ const ZONES = [{
       await page.locator('[data-ytrow="mixedtag"] [data-ytdel="mixedtag"]').click();
       await page.locator('dialog.dialog p').waitFor();
       const mixText = await page.locator('dialog.dialog p').innerText();
-      check(/^Deletes the public tag #mixedtag from 1 item[;.]/.test(mixText) && /1 .*outside your collections stay/.test(mixText), `${at}: Remove dialog counts removable (1) vs stays (1) (${mixText})`);
+      check(/^Deletes the public tag #mixedtag from 1 item[;.]/.test(mixText) && /1 .*not in your collections stay/.test(mixText), `${at}: Remove dialog counts removable (1) vs stays (1) (${mixText})`);
       await page.locator('dialog.dialog button', { hasText: 'Remove' }).click();
       await page.locator('#toast').waitFor();
       const delToast = await page.locator('#toast').innerText();
@@ -575,7 +575,7 @@ const ZONES = [{
       await page.locator('[data-ytrow="postonly"] [data-ytdel="postonly"]').click();
       await page.locator('dialog.dialog p').waitFor();
       const postOnlyText = await page.locator('dialog.dialog p').innerText();
-      check(/outside your collections/i.test(postOnlyText) && await page.locator('dialog.dialog button', { hasText: 'Remove' }).count() === 0, `${at}: all-stays tag shows notice instead of Remove action (${postOnlyText})`);
+      check(/isn’t in your collections/.test(postOnlyText) && await page.locator('dialog.dialog button', { hasText: 'Remove' }).count() === 0, `${at}: all-stays tag shows notice instead of Remove action (${postOnlyText})`);
       await page.locator('dialog.dialog [data-ci="-1"]').click();
 
       // Nav away while /shared/following is in flight and return with SAME answer -> never stuck on Checking following... (`e 1`, `e M1`)

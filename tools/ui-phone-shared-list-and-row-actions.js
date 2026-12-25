@@ -116,22 +116,32 @@ const fixtures = {
         }
         // The collection's own page: nothing of its header lies over another part or runs out of the screen, also with a
         // long title and large text; the author's link, Play and the others keep 44 px on a phone
+        await page.route(/\/v1\/tags\?uri=/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: ['late night ambient', 'mmmmmmmmmmmmmmmmmmmm', 'drone'].map((label) => ({ label })) }) }));
         await fx.go(page, `/shared/${PK}/0035WKVKQDHSM`);
         await page.waitForSelector('#shsongs [data-srow="0"]');
+        await page.waitForSelector('#shtags [data-shtag-open="drone"]');
         if (cfg.zoom > 1) { await textZoom(page, cfg.zoom); await page.waitForTimeout(100); }
         const hero = await page.evaluate(() => {
           const h = document.querySelector('#main > .hero'); const m = document.querySelector('#main'); const hr = h.getBoundingClientRect();
           const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
-          const parts = { art: h.querySelector('.art'), eyebrow: h.querySelector('.eyebrow'), h1: h.querySelector('h1'), sub: h.querySelector('.sub'), ...Object.fromEntries([...h.querySelectorAll('.actions button')].map((b) => [b.id, b])) };
+          const parts = { art: h.querySelector('.art'), eyebrow: h.querySelector('.eyebrow'), h1: h.querySelector('h1'), sub: h.querySelector('.sub'), tags: h.querySelector('#shtags'), ...Object.fromEntries([...h.querySelectorAll('.actions button')].map((b) => [b.id, b])) };
           const names = Object.keys(parts); const b = Object.fromEntries(names.map((n) => [n, box(parts[n])]));
           const over = []; for (let i = 0; i < names.length; i++) for (let k = i + 1; k < names.length; k++) { const p = b[names[i]]; const q = b[names[k]]; if (Math.min(p.r, q.r) - Math.max(p.l, q.l) > 0.5 && Math.min(p.b, q.b) - Math.max(p.t, q.t) > 0.5) over.push(`${names[i]}/${names[k]}`); }
-          const out = names.filter((n) => b[n].l < hr.left - 0.5 || b[n].r > hr.right + 0.5 || (n !== 'eyebrow' && parts[n].scrollWidth > parts[n].clientWidth + 1));
+          const out = names.filter((n) => b[n].l < hr.left - 0.5 || b[n].r > hr.right + 0.5 || (n !== 'eyebrow' && n !== 'tags' && parts[n].scrollWidth > parts[n].clientWidth + 1)); if ([...parts.tags.children].some((c) => { const r = box(c); return r.l < hr.left - 0.5 || r.r > hr.right + 0.5 || c.scrollWidth > c.clientWidth + 5; })) out.push('a tag');
           const a = document.querySelector('#shauthor').getBoundingClientRect(); if (a.left < hr.left - 0.5 || a.right > hr.right + 0.5) out.push('author'); const code = document.querySelector('#shauthor code'); if (code.scrollWidth > code.clientWidth + 1) out.push('author cut'); const cy = a.top + a.height / 2; const cx = a.left + a.width / 2;
           const on = (y) => { const t = document.elementFromPoint(cx, y); return !!t && !!t.closest('#shauthor'); };
-          return { art: Math.round(b.art.r - b.art.l), beside: b.h1.l >= b.art.r, over, out, small: names.filter((n) => n.startsWith('sh') && b[n].b - b[n].t < 43.5), author: on(cy - 21) && on(cy + 21), doc: document.documentElement.scrollWidth - document.documentElement.clientWidth, main: m.scrollWidth - m.clientWidth };
+          return { art: Math.round(b.art.r - b.art.l), beside: b.h1.l >= b.art.r, tagsLine: Math.abs(b.tags.l - b.art.l) < 1 && Math.abs(b.tags.r - hr.right) < 1 && b.tags.t >= Math.max(b.art.b, ...names.filter((n) => n.startsWith('sh')).map((n) => b[n].b)), over, out, small: names.filter((n) => n.startsWith('sh') && b[n].b - b[n].t < 43.5), author: on(cy - 21) && on(cy + 21), doc: document.documentElement.scrollWidth - document.documentElement.clientWidth, main: m.scrollWidth - m.clientWidth };
         });
         const phone = cfg.mobile || cfg.layoutPhone;
         check(hero.art === (phone ? 112 : 220) && hero.beside && !hero.over.length && !hero.out.length && hero.doc <= 0 && hero.main <= 0, `${cfg.name}: a shared collection's header with a long title fits, no part over another (${JSON.stringify(hero)})`);
+        if (phone) check(hero.tagsLine, `${cfg.name}: its tags have a line of their own under the buttons, as wide as the header (${JSON.stringify(hero)})`);
+        // (the tags stand in several lines at 320 px: each reaches 44 px, at most half of the 8 px to the line above and under it)
+        const tagReach = await page.evaluate(() => [...document.querySelectorAll('#shtags .chip')].map((c) => {
+          c.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = c.getBoundingClientRect(); const x = r.left + r.width / 2; const on = (y) => { const t = document.elementFromPoint(x, y); return !!t && c.contains(t); };
+          let up = 0; while (up < 40 && on(r.top - up - 0.5)) up += 0.5; let down = 0; while (down < 40 && on(r.bottom + down + 0.5)) down += 0.5;
+          return { top: Math.round(r.top + scrollY), all: on(r.top + 1) && on(r.bottom - 0.75), h: r.height + up + down, up, down };
+        }));
+        if (phone) check(tagReach.length === 4 && tagReach.every((t) => t.all && t.h >= 43.5 && t.up <= 4 && t.down <= 4) && (cfg.name !== '320-phone' || new Set(tagReach.map((t) => t.top)).size > 1), `${cfg.name}: every tag takes a press on all of its height and reaches 44 px, also in several lines (${JSON.stringify(tagReach)})`);
         if (phone) check(!hero.small.length && hero.author, `${cfg.name}: its buttons and the author's link are 44 px (${JSON.stringify(hero)})`);
         await page.screenshot({ path: path.join(SHOTS, `shared-one-${cfg.name}.png`) });
       } finally { await context.close(); }

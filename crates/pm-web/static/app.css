@@ -627,6 +627,7 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 2; margin-top: 0; min-width: 0; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > :is(.eyebrow:not(:has(#shauthor)), h1, .sub) { margin-bottom: 0; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > .actions { grid-column: 1 / -1; margin-top: var(--sp-3) !important; gap: var(--sp-2); flex-wrap: wrap; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > .pl-tags { grid-column: 1 / -1; margin-top: var(--sp-1); }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .sub { font-size: var(--fs-md); }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow { font-size: var(--fs-2xs); }
@@ -1227,8 +1228,9 @@ html[data-shell="phone"] #plhead > .count { flex-basis: 100%; text-align: right;
 .tile .art .tile-pill { position: absolute; left: 8px; top: 8px; margin: 0; background: rgba(0, 0, 0, 0.72); color: #fff; border: 0; font-size: var(--fs-xs); }
 .tile .art .tile-pill.ok { background: var(--accent); color: var(--on-accent); }
 .pl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }
-.pl-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h); margin-top: var(--sp-2h); }
+.pl-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2h); }
 .pl-tags .chips { margin: 0; }
+html[data-shell="phone"] .pl-tags .chip { max-width: 100%; min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .plshare-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
 .pl-vis-tabs { display: flex; flex-wrap: wrap; gap: var(--sp-1h); margin-bottom: var(--sp-3); }
 .src-badge.ico { width: 24px; height: 24px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.72); color: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.4); }
@@ -2765,7 +2767,7 @@ html[data-shell="phone"] .yourtag-sel { min-width: 44px; }
 html[data-shell="phone"] #ytagain { min-height: 44px; }
 html[data-shell="phone"] .yourtag-open { position: relative; min-height: 44px; justify-content: center; }
 @media (max-width: 720px) {
-  .yourtag-row { flex-wrap: wrap; row-gap: var(--sp-1); }
+  .yourtag-row { flex-wrap: wrap; row-gap: var(--sp-2); }
   .yourtag-open, html[data-shell="phone"] .yourtag-open { padding-block: 0; min-height: 0; }
   html[data-shell="phone"] .yourtag-open::before { content: ""; position: absolute; inset: calc(-1 * var(--sp-1h)) 0 calc(-1 * var(--sp-0h)); min-height: 44px; }
   .yourtag-acts { width: 100%; justify-content: flex-end; }
@@ -3485,8 +3487,8 @@ html[data-shell="phone"] .list-row > .row-actions.yourtag-acts { gap: var(--sp-2
    section-head sm buttons, row actions, and zone card transport/mute/Play to the same >= 44 px hit area
    without enlarging what is drawn (avoiding areas owned by open PRs). */
 @media not all and (pointer: coarse) {
-  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm, .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > :is(.icon-btn:not([data-smore], [data-cmore]), .btn.sm), .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, .zone-card .zc-controls .icon-btn, .zone-card .zc-now > [data-zsel], .tagdlg-head .icon-btn) { position: relative; isolation: isolate; }
-  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm:not(.selstart), .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > .btn.sm, .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, .zone-card .zc-now > [data-zsel])::before { content: ''; position: absolute; inset: -4px -2px; z-index: var(--z-below); }
+  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .pl-tags .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm, .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > :is(.icon-btn:not([data-smore], [data-cmore]), .btn.sm), .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, .zone-card .zc-controls .icon-btn, .zone-card .zc-now > [data-zsel], .tagdlg-head .icon-btn) { position: relative; isolation: isolate; }
+  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .pl-tags .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm:not(.selstart), .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > .btn.sm, .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, .zone-card .zc-now > [data-zsel])::before { content: ''; position: absolute; inset: -4px -2px; z-index: var(--z-below); }
   html[data-shell="phone"] :is(.list-row:not([data-st-row]) > .icon-btn:not(:where([data-smore], [data-cmore])), .tagdlg-head .icon-btn)::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
   /* (Now playing's buttons stay above the taller volume slider under them, as on touch: in a low window
      it reached over Play's bottom edge) */
@@ -3994,7 +3996,7 @@ html[data-shell="phone"] .list-row[data-st-row] > :is([data-st-del], [data-st-sa
    screens while leaving room between chips so a lower or later chip never steals taps from an earlier one.
    .zc-ways keeps the default -8px -4px reach so zone way chips keep >= 48 px / 5 px vertical reach. */
 @media (pointer: coarse) {
-  .chips:not(.libnav, .scopechips, .qualchips, .np-jump-chips, .tabs, .win, .facets, .zc-ways) .chip::before { inset: -4px; }
+  :is(.chips:not(.libnav, .scopechips, .qualchips, .np-jump-chips, .tabs, .win, .facets, .zc-ways), .pl-tags) .chip::before { inset: -4px; }
   .chips:is(.layoutswitch, .themeswitch) .chip::before { inset: -3px; }
   html[data-shell="phone"] .np-tagsugg .chip::before { content: none; }
 }
