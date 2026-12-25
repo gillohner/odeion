@@ -2771,6 +2771,7 @@ html[data-shell="phone"] .dash-find { display: inline-flex; }
 .selbox { display: inline-flex; align-items: center; padding: 0 var(--sp-1h) 0 var(--sp-0h); cursor: pointer; }
 .selbox input { width: 18px; height: 18px; }
 .selbar { position: fixed; left: calc(50% + var(--sidebar) / 2); transform: translateX(-50%); width: max-content; bottom: calc(var(--player) + 14px); z-index: var(--z-bar); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); max-width: calc(100vw - var(--sidebar) - 24px); padding: var(--sp-2h) var(--sp-3); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow); }
+#scrim:not([hidden]) ~ .selbar, #nowplaying:not([hidden]) ~ .selbar { z-index: var(--z-sticky); }
 /* (the ☰ sidebar's width is set on .shell, which the bar is not in) */
 .shell.collapsed ~ .selbar { --sidebar: 72px; }
 @media (max-width: 1100px) { .shell.expanded ~ .selbar { --sidebar: 232px; } }

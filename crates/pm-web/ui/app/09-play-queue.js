@@ -450,8 +450,9 @@
   // (on: a random song first, the rest shuffled after it; the node keeps the order for shuffle off);
   // the zone's repeat and radio stay
   const loadZoneQueue = async (items, shuffle, o = {}) => {
+    const gen = o.gen ?? navGen;
     const zid = zoneOf(o);
-    if (!needZone(zid, { play: true })) return false;
+    if (!needZone(zid, { play: true, gen, ref: o.ref })) return false;
     const index = shuffle ? Math.floor(Math.random() * items.length) : 0;
     const wait = startWait('play', zid, items[index].title || '', true, true);
     const mine = o.mode || askMode(shufflePending, zid, shuffle);
@@ -471,6 +472,7 @@
   // first song when on). (true once it is in, false when it failed and said so: Start radio then
   // turns no radio on)
   const playTracks = async (tracks, replace = true, at = 'end', o = {}) => {
+    const gen = o.gen ?? navGen;
     tracks = (tracks || []).filter((t) => t && t.id != null);
     if (!tracks.length) return false;
     rememberTracks(tracks);
@@ -488,9 +490,9 @@
       if (state.view === 'queue') render();
       return true;
     }
-    if (replace && o.shuffle !== undefined) return loadZoneQueue(tracks.map((t) => ({ uri: `track:${t.id}`, title: t.title || null, artist: artists(t) || null, album: t.album ? t.album.title : null, duration_ms: t.duration_ms || null })), o.shuffle, o);
+    if (replace && o.shuffle !== undefined) return loadZoneQueue(tracks.map((t) => ({ uri: `track:${t.id}`, title: t.title || null, artist: artists(t) || null, album: t.album ? t.album.title : null, duration_ms: t.duration_ms || null })), o.shuffle, { ...o, gen });
     const zid = zoneOf(o);
-    if (!needZone(zid, { play: true })) return false;
+    if (!needZone(zid, { play: true, gen, ref: o.ref })) return false;
     const wait = replace ? startWait('play', zid, tracks[0].title, true, true) : null;
     try {
       await zoneOp(zid, (t) => { if (replace) startSending(wait, zid); return api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { track_ids: tracks.map((t) => t.id), replace, play: replace, at }, { signal: t.signal }); }, o.turn);
@@ -519,6 +521,7 @@
   const hasSongs = () => !!(state.info && state.info.library && state.info.library.tracks > 0);
   const canShuffleMine = () => !isOffline() && hasSongs();
   const shuffleMyMusic = (zid = state.zone) => {
+    const gen = navGen;
     if (zid === BROWSER ? startComing(BROWSER) : (shuffling.has(zid) && shuffling.get(zid) === zoneOps.get(zid))) { toast(`Songs are on their way${onZoneWords(zid)}`); return Promise.resolve(); }
     // (This browser still busy with a start a song's or album's Play overtook, its songs still read:
     // this shuffle waits until those reads end (a minute at most), so the bar says "Starting on…" from the
@@ -533,7 +536,7 @@
         const r = await api('GET', '/library/tracks?limit=200', undefined, { signal: turn.signal });
         { const s = mineWait(); if (s) s.reads = false; }
         // (no songs, or something asked there since: no shuffle starts, the wait ends)
-        if (!(await playTracks(r.tracks, true, 'end', { shuffle: true, turn, ask })) && mineWait()) startDone();
+        if (!(await playTracks(r.tracks, true, 'end', { shuffle: true, turn, ask, gen })) && mineWait()) startDone();
       } catch (e) { if (mineWait()) startFail(e.message, true, wait); throw e; }
     }, undefined, ask);
     const mine = zoneOps.get(zid); shuffling.set(zid, mine);
@@ -932,7 +935,7 @@
   // A page's Play or Shuffle on a node zone: its mode is asked for when its turn is, and goes with the
   // turn to what it loads (the library read, the finding of songs, the load itself)
   // (the press is a change asked for that zone: `ask`, from now)
-  const withTurn = (zid, o, fn) => { const ask = ownAsk(o, zid) || askQueue(zid); const mode = o.shuffle !== undefined && !o.mode ? askMode(shufflePending, zid, o.shuffle) : null; return zoneOp(zid, (turn) => fn({ ...o, ask, turn, mode: o.mode || mode }), undefined, ask).finally(() => { if (mode) doneMode(shufflePending, zid, mode); }); };
+  const withTurn = (zid, o, fn) => { const gen = o.gen ?? navGen; const ask = ownAsk(o, zid) || askQueue(zid); const mode = o.shuffle !== undefined && !o.mode ? askMode(shufflePending, zid, o.shuffle) : null; return zoneOp(zid, (turn) => fn({ ...o, ask, turn, gen, mode: o.mode || mode }), undefined, ask).finally(() => { if (mode) doneMode(shufflePending, zid, mode); }); };
   const browserRepeat = () => { try { return localStorage.getItem('pm.repeat') || 'off'; } catch { return 'off'; } };
   const zoneRepeat = () => (isBrowser() ? browserRepeat() : (state.zones[state.zone] || {}).repeat || 'off');
   const browserShuffle = () => { try { return localStorage.getItem('pm.shuffle') === 'on'; } catch { return false; } };

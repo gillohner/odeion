@@ -295,8 +295,8 @@
     const waitHtml = st ? `<div class="np-art placeholder np-art-wait"><span class="spin" aria-hidden="true"></span></div><div class="np-text"><div class="np-title np-wait" role="status">${st.what === 'move' ? 'Moving to' : 'Starting on'} ${esc(z ? z.name : 'the zone')}…</div><div class="np-sub">${esc(st.title || '')}</div></div>` : '';
     const errHtml = se ? `<div class="np-art placeholder"></div><div class="np-text"><div class="np-title">Couldn’t start</div><div class="np-sub"><span class="warn-text" role="alert" title="${esc(se.msg)}">${esc(se.msg)}</span></div></div>` : '';
     const playerEl = $('.player');
-    const kept = barKept();
-    const staleBar = !np && !state.zonesSeen && !state.zonePicked && !!kept.title && !waitHtml && !errHtml;
+    const kept = !state.zonesSeen && !state.zonePicked ? barKept() : null;
+    const staleBar = !np && !state.zonesSeen && !state.zonePicked && !!(kept && kept.title) && !waitHtml && !errHtml;
     if (playerEl) { if (staleBar) playerEl.dataset.stale = '1'; else delete playerEl.dataset.stale; }
     const playing = staleBar ? !isBrowser() && kept.transport === 'playing' : z && z.transport === 'playing';
     { const tg = $('#toggle'); if (put(tg, '_barIcon', playing ? 'pause' : 'play', (v) => { tg.innerHTML = icon(v); })) tg.setAttribute('aria-label', playing ? 'Pause' : 'Play'); }
@@ -325,7 +325,7 @@
       put(npEl, '_barName', 'Now playing', (v) => { npEl.setAttribute('aria-label', v); });
       putText($('#pos'), '0:00'); putText($('#dur'), '0:00'); seek.value = 0; setFill(seek); miniProgress(0); put(seek, '_barWords', '', () => { seek.removeAttribute('aria-valuetext'); });
       // (nothing playing: the pill says what it opens, "Sound", not a grey dot or a dash)
-      pill('quality idle', '', 'Sound', false, `<span class="qidle">Sound</span><span class="qdev">${esc(z ? z.name : gone ? 'Pick a zone' : '')}</span>`, `Sound. Nothing playing on ${z ? z.name : 'this zone'}. Open the sound panel`, 'Sound: where it plays from, how it gets to you, and DSP');
+      pill('quality idle', '', 'Sound', false, `<span class="qidle">Sound</span><span class="qdev">${esc(z ? z.name : gone ? 'Pick a zone' : '')}</span>`, gone || !state.zone ? 'Sound. No zone selected. Open the sound panel' : `Sound. Nothing playing on ${z ? z.name : 'this zone'}. Open the sound panel`, 'Sound: where it plays from, how it gets to you, and DSP');
       syncQPanel();
       return;
     }
@@ -456,6 +456,7 @@
   // right away, while letting a press on a node zone follow a switch to This browser mid-fetch.
   const readAndPlay = async (title, load, play, secs = 20) => {
     const ask = pressAsk();
+    const gen = navGen;
     const browser = ask.zid === BROWSER;
     const turn = browser ? hereTurn() : null;
     const rw = readWait(ask.zid, title || '', null, secs);
@@ -473,7 +474,7 @@
       // (a Spotify Connect play is called off by a later Play only, not by an add: spotifyPlay)
       if (data && data.plays_from && data.plays_from.mode === 'connect' ? lastStart > ask.n : stale()) return false;
       rw.keep();
-      return await play(data, ask, turn);
+      return await play(data, ask, turn, gen);
     } catch (er) {
       if ((!er || er.name !== 'AbortError') && !stale()) toast(er.message, 'error');
       return false;

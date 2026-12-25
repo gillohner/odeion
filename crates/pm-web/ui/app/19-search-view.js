@@ -497,7 +497,7 @@
     if (tp) {
       if (keepTpAnchor) state.startAnchor.el = tp;
       if (keepTpSpin) { tp.classList.add('starting'); state.starting.anchor = tp; }
-      tp.onclick = (e) => { const btn = e.currentTarget; if (top.kind === 'song') return playSongs([{ ...top, artist: top.subtitle }], 0, 'replace', null, btn); return readAndPlay(top.title || '', (signal) => api('GET', `/item/${top.kind}/${encodeURIComponent(top.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn) => playSongs(pg.songs || [], 0, 'replace', pg.plays_from, btn.isConnected ? btn : (state.startAnchor && state.startAnchor.el) || btn, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, ...(turn ? { turn } : {}) })); };
+      tp.onclick = (e) => { const btn = e.currentTarget; if (top.kind === 'song') return playSongs([{ ...top, artist: top.subtitle }], 0, 'replace', null, btn); return readAndPlay(top.title || '', (signal) => api('GET', `/item/${top.kind}/${encodeURIComponent(top.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn, gen) => playSongs(pg.songs || [], 0, 'replace', pg.plays_from, btn.isConnected ? btn : (state.startAnchor && state.startAnchor.el) || btn, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, gen, ...(turn ? { turn } : {}) })); };
     }
     $$('[data-sretry]', box).forEach((b) => b.onclick = () => { searchRuns.delete(searchKey(run.q, run.scope)); startSearch(run.q, run.scope).rowLeft = run.rowLeft; render(); search.focus(); });
     // (Settings › Discover holds the node's contact: its field takes the keyboard, ready to type)

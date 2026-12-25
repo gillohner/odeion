@@ -57,19 +57,26 @@
   const setConn = (kind, text) => {
     if (kind === true) kind = 'ok'; else if (kind === false) kind = 'bad';
     const c = $('#conn');
-    c.className = 'node-status ' + kind;
-    c.dataset.state = kind === 'ok' ? 'connected' : kind === 'wait' ? 'reconnecting' : 'offline';
+    const cls = 'node-status ' + kind;
+    const st = kind === 'ok' ? 'connected' : kind === 'wait' ? 'reconnecting' : 'offline';
     const ms = kind === 'ok' && link.rtt != null ? ` · ${link.rtt} ms` : '';
+    const title = kind === 'ok' ? (link.rtt != null ? `${text}. Round trip ${link.rtt} ms.` : text) : `${text}. Click to retry now.`;
+    if (c.className !== cls) c.className = cls;
+    if (c.dataset.state !== st) c.dataset.state = st;
     wordsIn($('.node-text', c), text + ms);
-    c.title = kind === 'ok' ? (link.rtt != null ? `${text}. Round trip ${link.rtt} ms.` : text) : `${text}. Click to retry now.`;
+    if (c.title !== title) c.title = title;
     const bar = $('#connbar');
     if (bar) {
       const was = bar.hidden;
-      bar.hidden = kind === 'ok'; bar.className = 'connbar ' + kind + (bar.classList.contains('low') ? ' low' : ''); wordsIn($('.connbar-text', bar), text);
-      // (on a phone it sits above the mini player: placed each time, and a toast on screen moves
-      // above it or back down. It keeps .low meanwhile: placeConnbar decides where it goes)
-      placeConnbar();
-      if (was !== bar.hidden && toastBox.classList.contains('show')) placeToast(toastBox);
+      const hide = kind === 'ok';
+      const bcls = 'connbar ' + kind + (bar.classList.contains('low') ? ' low' : '');
+      if (bar.hidden !== hide) bar.hidden = hide;
+      if (bar.className !== bcls) bar.className = bcls;
+      wordsIn($('.connbar-text', bar), text);
+      // (on a phone it sits above the mini player: placed when visible or toggling, and a toast on
+      // screen moves above it or back down. It keeps .low meanwhile: placeConnbar decides where it goes)
+      if (!hide || was !== hide) placeConnbar();
+      if (was !== hide && toastBox.classList.contains('show')) placeToast(toastBox);
     }
   };
   const whenConnected = (startedAt = Date.now()) => {

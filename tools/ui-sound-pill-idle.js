@@ -85,6 +85,97 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
         check(!state.errors.length, `${w} playing: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+    // Steady ticks/events do not re-read pm.bar or mutate unchanged #connbar / volume slider / step attributes;
+    // and with no zone selected (after group zone_removed in phone mode), idle Sound pill says "No zone selected"
+    {
+      let zonePolls = 0;
+      const singleSpeaker = { ...PLAYING, id: 'z1', name: 'Kitchen', output: 'upnp:k', volume: { percent: 40, muted: false } };
+      const { page, context, state } = await fx.create(browser, 1024, {
+        zone: 'z1',
+        fixtures: {
+          '/zones/z1': { body: singleSpeaker },
+          '/outputs': { body: [{ id: 'upnp:k', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+        },
+      });
+      await context.route('**/v1/zones', (r) => { zonePolls++; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([singleSpeaker]) }); });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.close();
+      });
+      try {
+        await fx.go(page, '/zones');
+        await page.waitForSelector('#volbtn', { timeout: 5000 });
+        await page.click('#volbtn');
+        await page.waitForSelector('#volpop:not([hidden]) #volpopvol', { timeout: 5000 });
+        await page.waitForSelector('#volpop [data-volstep="1"]:not([hidden])', { timeout: 5000 });
+        // Wait for HTTP fallback poll (ws.close() triggers startHttpFallback) to settle at connected state
+        await until(() => zonePolls >= 2 && page.evaluate(() => document.querySelector('#conn')?.dataset?.state === 'connected' && document.querySelector('#connbar')?.hidden === true), 15000);
+        const beforePolls = zonePolls;
+        await page.evaluate(() => {
+          window.__barReads = 0;
+          const orig = Storage.prototype.getItem;
+          Storage.prototype.getItem = function (k) {
+            if (k === 'pm.bar') window.__barReads++;
+            return orig.call(this, k);
+          };
+          window.__muts = [];
+          const mo = new MutationObserver((list) => {
+            for (const m of list) window.__muts.push(`${m.target.id || m.target.dataset?.volstep || m.target.className}:${m.attributeName}`);
+          });
+          for (const el of [document.querySelector('#conn'), document.querySelector('#connbar'), document.querySelector('#volpopvol'), document.querySelector('[data-zvol="z1"]'), ...document.querySelectorAll('#volpop [data-volstep]')]) {
+            if (el) mo.observe(el, { attributes: true });
+          }
+          window.__mo = mo;
+        });
+        await until(() => zonePolls > beforePolls, 6000);
+        await sleep(100);
+        const steady = await page.evaluate(() => { window.__mo.disconnect(); return { barReads: window.__barReads, muts: window.__muts }; });
+        check(zonePolls > beforePolls && steady.barReads === 0, `1024 steady state: renderBar does not read pm.bar after zonesSeen (polls ${beforePolls}->${zonePolls}, reads ${steady.barReads})`);
+        check(zonePolls > beforePolls && steady.muts.length === 0, `1024 steady state: unchanged HTTP poll causes 0 #connbar/slider/volstep attribute mutations (${JSON.stringify(steady.muts)})`);
+        check(!state.errors.length, `1024 steady: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
+    {
+      let wsSend = null;
+      const zoneGrp = { ...PLAYING, id: 'grp:1', name: 'Kitchen', output: 'group:grp:1', members: ['upnp:k', 'upnp:l'], sync: 'group', volume: { percent: 40, muted: false } };
+      const zonePlain = { ...PLAYING, id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'stopped', now_playing: null, volume: { percent: 40, muted: false } };
+      let wsZones = [zoneGrp];
+      const { page, context, state } = await fx.create(browser, 412, {
+        mobile: true,
+        zone: 'grp:1',
+        fixtures: {
+          '/outputs': { body: [{ id: 'upnp:k', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }, { id: 'upnp:l', name: 'Hall', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+        },
+      });
+      await context.route('**/v1/zones', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(wsZones) }));
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        wsSend = (m) => ws.send(JSON.stringify(m));
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: wsZones }));
+      });
+      try {
+        await fx.go(page, '/');
+        await until(async () => (await pillState(page)).label.includes('Playing on Kitchen'), 5000);
+        wsZones = [];
+        wsSend({ type: 'zone_removed', seq: 2, zone: 'grp:1' });
+        const gone = await until(async () => {
+          const v = await pillState(page);
+          const qdev = await page.evaluate(() => document.querySelector('#quality .qdev')?.textContent.trim() || '');
+          return v.idle && qdev === 'Pick a zone' ? { ...v, qdev } : null;
+        });
+        check(!!gone && gone.label === 'Sound. No zone selected. Open the sound panel', `412 no zone: idle Sound label says No zone selected (${gone && gone.label})`);
+        // Unavailable stored zone (state.zone set, !z): still says "Nothing playing on this zone"
+        wsZones = [zonePlain];
+        await page.evaluate(() => { localStorage.setItem('pm.zone', 'z2'); localStorage.setItem('pm.zoneName', 'Study'); localStorage.removeItem('pm.zoneGone'); });
+        await fx.go(page, '/');
+        const unavail = await until(async () => {
+          const v = await pillState(page);
+          const zn = await page.evaluate(() => document.querySelector('#zonename')?.textContent.trim() || '');
+          return v.idle && /unavailable/.test(zn) ? v : null;
+        });
+        check(!!unavail && unavail.label === 'Sound. Nothing playing on this zone. Open the sound panel', `412 unavailable zone: idle Sound label says Nothing playing on this zone (${unavail && unavail.label})`);
+        check(!state.errors.length, `412 no-zone: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} failed`);
   process.exit(failed ? 1 : 0);

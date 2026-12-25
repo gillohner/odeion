@@ -385,9 +385,192 @@ async function run(browser, width) {
   } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
 }
 
+// Select Play/Queue with no/unavailable zone keeps selection open, opens #zonepop once, skips track reads,
+// and keeps #zonepop open if already open; stale readAndPlay after navigating away does not pop #zonepop;
+// Spotify Connect Select Play still closes selection.
+async function runZoneRefusalChecks(browser) {
+  const z1 = { id: 'grp:1', name: 'Living room', output: 'group:grp:1', members: ['upnp:k', 'upnp:l'], sync: 'group', transport: 'stopped', now_playing: null, queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 0, volume: { percent: 40 } };
+  let zonesNow = [z1];
+  let wsSend = null;
+  const { context, page, state } = await fx.create(browser, 412, {
+    mobile: true,
+    zone: 'grp:1',
+    fixtures: {
+      ...albumOfTwo,
+      '/playlists': { body: [fx.summary] },
+      '/sources/spotify/devices': { body: [] },
+    },
+    collections: [fx.summary],
+  });
+  await context.route('**/v1/zones', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zonesNow) }));
+  await context.routeWebSocket(/\/v1\/events/, (ws) => {
+    wsSend = (m) => ws.send(JSON.stringify(m));
+    ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+    ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: zonesNow }));
+  });
+  let releaseAlbum = null;
+  try {
+    let trackHits = 0;
+    let holdTrack1 = false;
+    let track1Seen = null;
+    const track1SeenP = new Promise((res) => { track1Seen = res; });
+    const track1Gate = new Promise((res) => { releaseAlbum = res; });
+    await context.route('**/v1/library/tracks/*', async (r) => {
+      trackHits++;
+      if (holdTrack1 && /\/library\/tracks\/1$/.test(new URL(r.request().url()).pathname)) {
+        if (track1Seen) { track1Seen(); track1Seen = null; }
+        await track1Gate;
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fx.track) });
+      }
+      return r.fallback();
+    });
+    await context.route('**/v1/item/album/lib-7', async (r) => {
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(albumOfTwo['/item/album/lib-7'].body) });
+    });
+
+    // 1. Select + Play with unavailable/removed zone keeps Select open, opens #zonepop, and reads 0 tracks
+    await fx.go(page, '/album/lib-7');
+    await page.waitForSelector('#isongs [data-selstart]', { timeout: 5000 });
+    await page.waitForFunction(() => /Living room/.test(document.querySelector('#zonebtn')?.getAttribute('aria-label') || ''), null, { timeout: 5000 });
+    zonesNow = [];
+    wsSend({ type: 'zone_removed', seq: 1, zone: 'grp:1' });
+    await page.waitForFunction(() => /No zone selected/.test(document.querySelector('#zonebtn')?.getAttribute('aria-label') || ''), null, { timeout: 5000 });
+    await page.click('#isongs [data-selstart]');
+    await page.waitForSelector('.selbar');
+    await page.locator('#isongs .selbox input').first().check();
+    trackHits = 0;
+    await page.click('.selbar [data-sel="play"]');
+    await page.waitForFunction(() => !document.querySelector('#zonepop')?.hidden, null, { timeout: 5000 });
+    const afterPlay = await page.evaluate(() => ({
+      bar: !!document.querySelector('.selbar'),
+      ticked: document.querySelectorAll('#isongs .selbox input:checked').length,
+      zonePopOpen: !document.querySelector('#zonepop').hidden,
+      toast: document.querySelector('#toast')?.textContent || '',
+    }));
+    check(afterPlay.bar && afterPlay.ticked === 1 && afterPlay.zonePopOpen && /isn’t available|Pick a zone/.test(afterPlay.toast), `Select Play with refused zone keeps selection open and opens #zonepop (${JSON.stringify(afterPlay)})`);
+    check(trackHits === 0, `Select Play with refused zone skips /library/tracks fetches before needZone (${trackHits})`);
+
+    // 2. Select + Queue with refused zone also keeps selection open and does not toggle an open #zonepop closed
+    if (afterPlay.bar) {
+      await page.evaluate(() => document.querySelector('.selbar [data-sel="queue"]').click());
+      await page.waitForTimeout(150);
+      const afterQueue = await page.evaluate(() => ({
+        bar: !!document.querySelector('.selbar'),
+        ticked: document.querySelectorAll('#isongs .selbox input:checked').length,
+        zonePopOpen: !document.querySelector('#zonepop').hidden,
+      }));
+      check(afterQueue.bar && afterQueue.ticked === 1 && afterQueue.zonePopOpen, `Select Queue with refused zone keeps selection and already-open #zonepop open (${JSON.stringify(afterQueue)})`);
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('#zonepop').hidden, null, { timeout: 3000 });
+
+    // 3. Stale menu Play next refusal after navigating away does not open #zonepop on the new page
+    await page.evaluate(() => document.querySelector('.selbar [data-sel="cancel"]')?.click());
+    zonesNow = [z1];
+    await page.evaluate(() => { localStorage.setItem('pm.zone', 'grp:1'); localStorage.removeItem('pm.zoneGone'); });
+    await fx.go(page, '/album/lib-7');
+    await page.waitForSelector('#isongs [data-smore]', { timeout: 5000 });
+    await page.waitForFunction(() => /Living room/.test(document.querySelector('#zonebtn')?.getAttribute('aria-label') || ''), null, { timeout: 5000 });
+    holdTrack1 = true;
+    await page.click('#isongs [data-smore]');
+    await page.waitForSelector('.popover.menu:not([hidden]) .pop-item', { timeout: 5000 });
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Play next' }).click();
+    await Promise.race([track1SeenP, new Promise((_, rej) => setTimeout(() => rej(new Error('track 1 request not sent')), 10000))]);
+    await page.evaluate(() => document.querySelector('#bottomnav [data-bnav="library"]').click());
+    await page.waitForFunction(() => location.pathname !== '/album/lib-7', null, { timeout: 5000 });
+    zonesNow = [];
+    wsSend({ type: 'zone_removed', seq: 2, zone: 'grp:1' });
+    await page.waitForFunction(() => /No zone selected/.test(document.querySelector('#zonebtn')?.getAttribute('aria-label') || ''), null, { timeout: 5000 });
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    releaseAlbum();
+    await page.waitForFunction(() => /isn’t available/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
+    await page.waitForTimeout(150);
+    const staleOpen = await page.evaluate(() => !document.querySelector('#zonepop').hidden);
+    check(!staleOpen, `stale menu Play next refusal after navigating away does not open #zonepop (${staleOpen})`);
+
+    // 4. Spotify Connect Select Play still closes selection
+    const spSong = { uri: 'spotify:track:123', title: 'Connect Song', artist: 'Sefa', duration_ms: 180000 };
+    await context.route('**/v1/playlists/c1', (r) => r.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({
+        summary: { ...fx.summary, items: 2 },
+        playlist: { ...fx.summary, items: [{ uri: spSong.uri }, { uri: 'spotify:track:456' }] },
+        tracks: [null, null],
+        entries: [{ kind: 'track', uri: spSong.uri }, { kind: 'track', uri: 'spotify:track:456' }],
+        local_tracks: [],
+      }),
+    }));
+    await context.route('**/v1/playlists/c1/play-from', (r) => r.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({
+        order: { order: ['spotify'], services: [{ id: 'spotify', name: 'Spotify', connected: true }] },
+        own_order: false,
+        mode: 'connect',
+        items: [
+          { index: 0, uri: spSong.uri, title: 'Connect Song 1', artist: 'Sefa', plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' } },
+          { index: 1, uri: 'spotify:track:456', title: 'Connect Song 2', artist: 'Sefa', plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' } },
+        ],
+      }),
+    }));
+    await fx.go(page, '/playlist/c1');
+    await page.waitForSelector('#plsongs [data-selstart]', { timeout: 5000 });
+    await page.click('#plsongs [data-selstart]');
+    await page.waitForSelector('.selbar');
+    await page.locator('#plsongs .selbox input').first().check();
+    await page.click('.selbar [data-sel="play"]');
+    await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+    check(!(await page.$('.selbar')), 'Spotify Connect Select Play closes selection even though playSongs returns false');
+    check(!state.errors.length, `zone refusal checks: no page errors (${state.errors.join(' | ')})`);
+  } finally {
+    if (releaseAlbum) releaseAlbum();
+    await context.close();
+  }
+  // Desktop 768 and 1280 px: when #zonepop opens over #scrim while .selbar is open, #scrim and #zonepop sit above .selbar
+  for (const w of [768, 1280]) {
+    const { context: dCtx, page: dPage, state: dState } = await fx.create(browser, w, {
+      zone: 'browser',
+      fixtures: { ...albumOfTwo, '/playlists': { body: [fx.summary] } },
+      collections: [fx.summary],
+    });
+    try {
+      await fx.go(dPage, '/album/lib-7');
+      await dPage.waitForSelector('#isongs [data-selstart]', { timeout: 5000 });
+      await dPage.click('#isongs [data-selstart]');
+      await dPage.waitForSelector('.selbar');
+      await dPage.locator('#isongs .selbox input').first().check();
+      await dPage.click('#zonebtn');
+      await dPage.waitForFunction(() => !document.querySelector('#zonepop')?.hidden, null, { timeout: 5000 });
+      const stack = await dPage.evaluate(() => {
+        const z = (el) => Number(getComputedStyle(el).zIndex);
+        const sel = document.querySelector('.selbar');
+        const scrim = document.querySelector('#scrim');
+        const pop = document.querySelector('#zonepop');
+        const sb = sel.getBoundingClientRect();
+        const pb = pop.getBoundingClientRect();
+        const ox0 = Math.max(sb.left, pb.left);
+        const ox1 = Math.min(sb.right, pb.right);
+        const oy0 = Math.max(sb.top, pb.top);
+        const oy1 = Math.min(sb.bottom, pb.bottom);
+        const overlap = ox1 > ox0 + 2 && oy1 > oy0 + 2;
+        const hit = overlap ? document.elementFromPoint((ox0 + ox1) / 2, (oy0 + oy1) / 2) : null;
+        return {
+          selZ: z(sel), scrimZ: z(scrim), popZ: z(pop),
+          overlap,
+          popWins: !overlap || (!!hit && (hit === pop || pop.contains(hit))),
+        };
+      });
+      check(stack.selZ < stack.scrimZ && stack.scrimZ < stack.popZ && stack.popWins, `${w}px desktop: #scrim and #zonepop sit above .selbar (${JSON.stringify(stack)})`);
+      check(!dState.errors.length, `${w}px desktop .selbar stack: no page errors (${dState.errors.join(' | ')})`);
+    } finally { await dCtx.close(); }
+  }
+}
+
 (async () => {
   const browser = await chromium.launch();
-  try { for (const w of [360, 412, 1280]) await run(browser, w); } finally { await browser.close(); }
+  try {
+    for (const w of [360, 412, 1280]) await run(browser, w);
+    await runZoneRefusalChecks(browser);
+  } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);
 })();

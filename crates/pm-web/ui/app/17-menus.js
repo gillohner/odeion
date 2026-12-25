@@ -412,7 +412,7 @@
     $$('.tile[data-album] [data-tileplay]', main).forEach((p) => p.onclick = (e) => {
       e.stopPropagation();
       const tile = p.closest('.tile[data-album]');
-      return readAndPlay(tile ? tile.getAttribute('title') : '', (signal) => api('GET', `/library/albums/${p.dataset.tileplay}/tracks`, undefined, signal ? { signal } : {}), (r, ask, turn) => playTracks(r.tracks, true, 'end', { ask, ...(turn ? { turn } : {}) }));
+      return readAndPlay(tile ? tile.getAttribute('title') : '', (signal) => api('GET', `/library/albums/${p.dataset.tileplay}/tracks`, undefined, signal ? { signal } : {}), (r, ask, turn, gen) => playTracks(r.tracks, true, 'end', { ask, gen, ...(turn ? { turn } : {}) }));
     });
     $$('.tile[data-album]', main).forEach((el) => {
       el.onclick = () => setView('album', Number(el.dataset.album));

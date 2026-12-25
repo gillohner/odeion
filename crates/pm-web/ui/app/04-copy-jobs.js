@@ -463,7 +463,7 @@
         + (files.length < st.count ? `<div id="mmmorebox"><div class="row-btns"><button class="btn ghost" data-mmmore>Show more <span class="muted small">(${fmtCount(st.count - files.length)} more)</span></button></div></div>` : '');
       $$('[data-mplay]', list).forEach((b) => b.onclick = () => {
         const row = b.closest('.mrow'); const f = row && files[Number(row.dataset.mrow)];
-        return readAndPlay(f && f.song ? f.song.title || '' : '', (signal) => api('GET', `/library/tracks/${b.dataset.mplay}`, undefined, signal ? { signal } : {}), (t, ask, turn) => playTracks([t], true, 'end', { ask, ...(turn ? { turn } : {}) }));
+        return readAndPlay(f && f.song ? f.song.title || '' : '', (signal) => api('GET', `/library/tracks/${b.dataset.mplay}`, undefined, signal ? { signal } : {}), (t, ask, turn, gen) => playTracks([t], true, 'end', { ask, gen, ...(turn ? { turn } : {}) }));
       });
       if (spinningPath != null && state.starting) {
         const row = $$('.mrow', list).find((r) => r.dataset.mpath === spinningPath);
