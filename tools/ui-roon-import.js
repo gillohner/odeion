@@ -354,6 +354,35 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
         const plMade = await page.waitForFunction(() => { const s = document.querySelector('#roonout [data-roonstate]')?.textContent || ''; const say = document.querySelector('#roonsay')?.textContent || ''; return /Imported: 1 collection/.test(s) && /Imported: 1 collection/.test(say) && { s, say }; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
         check(!!plMade && plMade.s === 'Imported: 1 collection.' && /Imported: 1 collection/.test(plMade.say), `${width}: playlist export with Collections ticked says 1 collection made (${JSON.stringify(plMade)})`);
 
+        // When GET /v1/playlists fails after importing a Roon playlist, Add to collection still keeps it first.
+        state.collections = [{ ...fx.summary, updated_at: Date.now() * 1000 - 60000000 }];
+        await fx.go(page, '/playlists');
+        await page.waitForSelector('#pllist [data-pl="c1"]');
+        await page.click(width < 600 ? '[data-bnav="library"]' : '.sidebar .nav-item[data-view="library"]');
+        await page.waitForSelector('#libtab-import');
+        await page.click('#libtab-import');
+        await page.waitForSelector('#roonfiles', { state: 'attached' });
+        const failList = async (r) => (r.request().method() === 'GET' ? r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'The node is busy' }) }) : r.fallback());
+        await page.route('**/v1/playlists', failList);
+        await page.locator('#roonfiles').setInputFiles({ ...FILE, name: 'mix.xlsx' });
+        await page.waitForFunction(() => /Checked: nothing changed yet/.test(document.querySelector('#roonout').textContent) && !document.querySelector('#roongo').disabled, null, { timeout: 5000 });
+        await page.click('#roongo');
+        await page.waitForFunction(() => /Imported: 1 collection/.test(document.querySelector('#roonout [data-roonstate]')?.textContent || ''), null, { timeout: 5000 });
+        await page.click('#main .libnav [data-libnav="tracks"]');
+        await page.waitForSelector('#tracklist .track [data-act="more"]');
+        await page.click('#tracklist .track [data-act="more"]', { force: true });
+        await page.locator('[data-mi]:has-text("Add to collection")').click();
+        await page.waitForSelector('dialog[open] #pplist');
+        const roonPickerNames = await page.locator('dialog[open] [data-ppi] .name').allInnerTexts();
+        check(roonPickerNames[0] === 'Mix' && roonPickerNames.includes('Music and notes'), `${width}: Add to collection keeps Roon-imported collection first when GET /playlists fails (${JSON.stringify(roonPickerNames)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('dialog[open]', { state: 'detached' });
+        await page.unroute('**/v1/playlists', failList);
+        await page.click('#main .libnav [data-libnav="library"]');
+        await page.waitForSelector('#libtab-import');
+        await page.click('#libtab-import');
+        await page.waitForSelector('#roonfiles', { state: 'attached' });
+
         // A file moved or deleted since it was chosen can't be read: that is said, not "Can’t reach the node".
         { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roon-')); const p = path.join(dir, 'gone.xlsx'); fs.writeFileSync(p, 'PK fixture');
           await page.locator('#roonfiles').setInputFiles(p);

@@ -147,6 +147,10 @@
     }
     return null;
   };
+  const isNodeSettingsArg = (raw) => {
+    const k = raw && typeof raw === 'object' ? (raw.tab || (raw.source ? 'services' : '')) : raw;
+    return typeof k === 'string' && SETTINGS_ALIAS[k]?.tab === 'node';
+  };
   // ---- paths and back (navigation brief): real URLs, back/forward restore view and scroll ----
   // Which speakers the node finds and how to add squeezelite, MPD and Snapcast (Home's setup card, Settings › Zones and outputs)
   const SPEAKERS_GUIDE = 'https://github.com/gillohner/pubky-music-node/blob/main/docs/guides/speakers.md';
@@ -340,7 +344,11 @@
     { const t = toItem(v, arg); if (t) { v = 'item'; arg = t; } }
     if (v === 'sources') { v = 'settings'; arg = arg && arg.source ? { tab: 'services', source: arg.source } : { tab: 'services' }; }
     if (v === 'discover') { if (arg && arg.tag) { v = 'tag'; arg = arg.tag; } else { v = 'search'; } }
-    if (v === 'settings' && arg) { arg = resolveSettingsArg(arg, isOwner() && !phoneMode()) || arg; }
+    if (v === 'settings' && arg) {
+      const ownerOnly = isListener() && isNodeSettingsArg(arg);
+      arg = resolveSettingsArg(arg, isOwner() && !phoneMode()) || arg;
+      if (ownerOnly) toast('Those settings belong to the node’s owner');
+    }
     // A section of its own starts with an empty search box (second review: "queen" stayed after leaving Search)
     const asked = v; // (usage insights: a page sent elsewhere below is a redirect)
     if (isListener() && LISTENER_VIEWS_OFF.has(v)) { v = 'albums'; arg = undefined; }

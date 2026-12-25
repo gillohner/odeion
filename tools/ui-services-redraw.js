@@ -283,6 +283,32 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       if (again) { check(logins === 1, `${who}: code sign-in pressed again on the button drawn anew: one code asked for (${logins})`); await context.close(); continue; }
       const put = await page.evaluate(() => `${location.href} ${JSON.stringify(history.state)} ${document.querySelector('.toast')?.textContent || ''} ${JSON.stringify({ ...localStorage, ...sessionStorage })}`);
       check(!/ABCDE/.test(put) && !logged.some((l) => /ABCDE/.test(l)), `${who}: the code is in no address, note or log`);
+      // Copy when the clipboard is refused: falls back to execCommand when available, and never shows the code in a toast.
+      await page.evaluate(() => {
+        window.__origClipDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        window.__origExec = document.execCommand;
+        window.__execCopied = [];
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('denied'); } } });
+        document.execCommand = (cmd) => { if (cmd === 'copy') { window.__execCopied.push(document.activeElement?.value || ''); return true; } return false; };
+      });
+      await page.locator('#tfpending [data-copylink]').click();
+      await page.waitForFunction(() => document.querySelector('#toast')?.classList.contains('show'), null, { timeout: 3000 });
+      const copyOk = await page.evaluate(() => ({ toast: document.querySelector('#toast')?.textContent?.trim() || '', copied: window.__execCopied.slice() }));
+      check(copyOk.toast === 'Copied' && copyOk.copied[0] === 'ABCDE', `${who}: Copy falls back to execCommand when clipboard rejects (${JSON.stringify(copyOk)})`);
+      await page.evaluate(() => {
+        const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; }
+        document.execCommand = () => false;
+      });
+      await page.locator('#tfpending [data-copylink]').click();
+      await page.waitForFunction(() => document.querySelector('#toast')?.classList.contains('show'), null, { timeout: 3000 });
+      const copyFail = await page.evaluate(() => {
+        const t = document.querySelector('#toast');
+        const out = { toast: t?.textContent?.trim() || '', err: !!t?.classList.contains('error') };
+        if (window.__origClipDesc) Object.defineProperty(navigator, 'clipboard', window.__origClipDesc); else delete navigator.clipboard;
+        document.execCommand = window.__origExec;
+        return out;
+      });
+      check(copyFail.err && copyFail.toast === 'Couldn’t copy to clipboard' && !/ABCDE/.test(copyFail.toast), `${who}: Copy when clipboard is refused never shows the sign-in code in a toast (${JSON.stringify(copyFail)})`);
       // Another way opened while the sign-in is being read after the press: the code is there again under its own way
       pending = null; await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfin').waitFor();
       let freeSign; signGate = new Promise((res) => { freeSign = res; }); const signSeen = within(new Promise((res) => { signAsked = res; }));
@@ -336,14 +362,14 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       const back7 = await page.locator('#tfcode').waitFor({ timeout: 6000 }).then(() => true, () => false);
       check(reading7 && said7 && old7 && back7, `${who}: a newer read failed: said, and the look that was on its way brings the code back (${reading7}, ${said7}, ${old7}, ${back7})`);
       // The list drawn again reads the sign-in, the look every 3 s asks after it, neither gets an answer: said, no empty box
-      // (the look can come first when a scan's tick was just missed: that proves nothing, so once more then)
+      // (the look can come first when a scan's tick was just missed: that proves nothing, so once more then;
+      //  no extra go * 300 delay before the scan ends so later tries keep the full window on slow runners)
       let listFirst8 = false; let reading8 = false; let both8 = false; let said8 = false;
       for (let go = 0; go < 6 && !listFirst8; go++) {
         await fx.go(page, '/settings/playback'); state.fixtures['/info'] = info(true); await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfcode').waitFor();
         await mark(page); signGate = new Promise((res) => { freeSign = res; }); const signSeen8 = within(new Promise((res) => { signAsked = res; })); signBroken = true; const n8 = signReads;
         // (noted in the page as the first read is asked: is the list the new one already?)
         await page.evaluate(() => { const f = window.fetch; window.__listFirst = null; window.fetch = (u, o) => { if (window.__listFirst === null && /\/sources\/tidal\/signin$/.test(String((u && u.url) || u)) && ((o && o.method) || 'GET') === 'GET') { const d = document.querySelector('#servicesbox details'); window.__listFirst = !!d && !d.dataset.before; } return f.call(window, u, o); }; });
-        await new Promise((res) => setTimeout(res, go * 300)); // (another distance between the scan's tick and the look each time)
         state.fixtures['/info'] = info(false); reading8 = await signSeen8;
         listFirst8 = await page.evaluate(() => window.__listFirst === true);
         for (let i = 0; i < 750 && listFirst8 && signReads < n8 + 2; i++) await new Promise((res) => setTimeout(res, 20));

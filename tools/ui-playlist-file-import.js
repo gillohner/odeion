@@ -189,6 +189,38 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
             await page.evaluate(() => document.activeElement && document.activeElement.blur());
             answer();
             check(await until(() => page.evaluate(() => location.pathname === '/playlist/c1')), `${tag}: with nothing else started, the new collection opens`);
+            // 8. When GET /v1/playlists fails after the import, Add to collection still keeps the made collection first.
+            state.collections = [{ ...fx.summary, updated_at: Date.now() * 1000 - 60000000 }];
+            await fx.go(page, '/playlists');
+            await page.waitForSelector('#pllist [data-pl="c1"]');
+            await page.click('.sidebar .nav-item[data-view="library"]');
+            await page.waitForSelector('#libtab-import');
+            await page.click('#libtab-import');
+            await page.waitForSelector(pl.input, { state: 'attached' });
+            const offlinePl = { id: 'c-imp-fail', name: 'Offline list', items: 2, covers: [], visibility: 'private', synced: false, layout: 'list', tracks_only: true };
+            const failList = async (r) => (r.request().method() === 'GET' ? r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'The node is busy' }) }) : r.fallback());
+            const okFailPl = async (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: offlinePl, playlist: { ...offlinePl, items: [{ uri: fx.SONG }] }, tracks: [fx.track], entries: [{ kind: 'track', uri: fx.SONG }], local_tracks: [] }) });
+            const okFailPf = async (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ order: { order: ['library'], services: [] }, own_order: false, items: [{ index: 0, uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', track_id: 1, plays_from: { service: 'library', label: 'Your library' }, sources: [] }] }) });
+            await page.route('**/v1/playlists', failList);
+            await page.route('**/v1/playlists/c-imp-fail', okFailPl);
+            await page.route('**/v1/playlists/c-imp-fail/play-from', okFailPf);
+            net.status = 200; net.wait = 50; net.body = { id: 'c-imp-fail', name: 'Offline list', parsed: 2, imported: 2, kept: 0, unresolved: [] };
+            await page.locator(pl.input).setInputFiles(FILE);
+            await until(() => page.evaluate(() => location.pathname === '/playlist/c-imp-fail'));
+            await page.click('.sidebar .nav-item[data-view="library"]');
+            await page.waitForSelector('#main .libnav [data-libnav="tracks"]');
+            await page.click('#main .libnav [data-libnav="tracks"]');
+            await page.waitForSelector('#tracklist .track [data-act="more"]', { state: 'attached' });
+            await page.click('#tracklist .track [data-act="more"]', { force: true });
+            await page.locator('[data-mi]:has-text("Add to collection")').click();
+            await page.waitForSelector('dialog[open] #pplist');
+            const pickerNames = await page.locator('dialog[open] [data-ppi] .name').allInnerTexts();
+            check(pickerNames[0] === 'Offline list' && pickerNames.includes('Music and notes'), `${tag}: Add to collection lists the imported collection first even when GET /playlists fails (${JSON.stringify(pickerNames)})`);
+            await page.keyboard.press('Escape');
+            await page.waitForSelector('dialog[open]', { state: 'detached' });
+            await page.unroute('**/v1/playlists', failList);
+            await page.unroute('**/v1/playlists/c-imp-fail', okFailPl);
+            await page.unroute('**/v1/playlists/c-imp-fail/play-from', okFailPf);
           }
           check(!state.errors.length, `${tag}: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
