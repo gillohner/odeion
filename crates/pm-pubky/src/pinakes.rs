@@ -1,5 +1,7 @@
 //! Read-only client for the Pinakes card API (`/v1`), typed against
-//! `docs/pinakes-openapi.json` (Pinakes 0.1.0, exported 2026-10-19).
+//! `docs/pinakes-openapi.json` (Pinakes 0.1.0, exported 2026-10-19). The parameters
+//! `GET /v1/search` takes today are in `tests/fixtures/pinakes/search-parameters.json`
+//! (0.3.1): it refuses any other with 400.
 //!
 //! Facts from §12 and the live instance:
 //! * no auth, CORS open; per-IP budget 120 requests/min, `POST /v1/resolve` 30/min;
@@ -581,6 +583,8 @@ pub struct SearchQuery {
     /// One schema.org type or up to 10, comma separated; ancestors match (`Event`
     /// matches `MusicEvent`).
     pub type_: Option<String>,
+    /// Types to leave out, up to 50, comma separated, each with its subtypes.
+    pub exclude_type: Option<String>,
     /// Up to 5 labels, comma separated.
     pub tags: Option<String>,
     /// `all` to require every tag (at most 3), default any.
@@ -593,7 +597,6 @@ pub struct SearchQuery {
     /// refuses `wot_2`.
     pub boost: Option<String>,
     pub viewer: Option<String>,
-    pub scheme: Option<String>,
     pub host: Option<String>,
     /// `activity`, `recent`, `distance` or `start`; `trending` with `window`
     /// arrives with Pinakes's music step (answers §3).
@@ -639,6 +642,18 @@ impl SearchQuery {
         }
     }
 
+    /// The newest playlists that are no albums. For Pinakes an album is a playlist too, and
+    /// without this the albums fill the pages. Collections on Pubky are among what is left.
+    pub fn recent_playlists(limit: usize) -> Self {
+        Self {
+            type_: Some("MusicPlaylist".to_string()),
+            exclude_type: Some("MusicAlbum,MusicRelease".to_string()),
+            sort: Some("recent".to_string()),
+            limit: Some(limit),
+            ..Default::default()
+        }
+    }
+
     /// A chart: `type_` (`MusicRecording` or `MusicAlbum`) ranked by tags made
     /// inside `window` (`24h`, `7d`, `30d`), one song across services one row.
     pub fn trending(type_: &str, window: &str) -> Self {
@@ -660,13 +675,13 @@ impl SearchQuery {
         };
         push("q", &self.q);
         push("type", &self.type_);
+        push("exclude_type", &self.exclude_type);
         push("tags", &self.tags);
         push("match", &self.match_);
         push("author", &self.author);
         push("reach", &self.reach);
         push("boost", &self.boost);
         push("viewer", &self.viewer);
-        push("scheme", &self.scheme);
         push("host", &self.host);
         push("sort", &self.sort);
         push("window", &self.window);
@@ -1001,6 +1016,46 @@ mod tests {
         assert!(pairs.contains(&("match", "all".into())));
         assert!(pairs.contains(&("limit", "500".into())));
         assert!(!pairs.iter().any(|(k, _)| *k == "q"));
+    }
+
+    /// Pinakes refuses a search with a parameter it doesn't know (400). Every field is named here
+    /// on purpose: a new one doesn't compile until it is in this test too.
+    #[test]
+    fn a_search_sends_only_parameters_pinakes_takes() {
+        let x = || Some("x".to_string());
+        let q = SearchQuery {
+            q: x(),
+            type_: x(),
+            exclude_type: x(),
+            tags: x(),
+            match_: x(),
+            author: x(),
+            reach: x(),
+            boost: x(),
+            viewer: x(),
+            host: x(),
+            sort: x(),
+            window: x(),
+            key: x(),
+            from: x(),
+            to: x(),
+            facet: x(),
+            near: x(),
+            related: x(),
+            radius: x(),
+            collapse: x(),
+            cursor: x(),
+            limit: Some(1),
+        };
+        let taken: Vec<String> =
+            serde_json::from_str(include_str!("../tests/fixtures/pinakes/search-parameters.json")).unwrap();
+        let refused: Vec<&str> = q
+            .to_pairs()
+            .into_iter()
+            .map(|(k, _)| k)
+            .filter(|k| !taken.iter().any(|t| t == k))
+            .collect();
+        assert!(refused.is_empty(), "Pinakes takes no {refused:?}");
     }
 
     #[test]

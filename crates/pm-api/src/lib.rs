@@ -3977,6 +3977,27 @@ mod tests {
     pub(crate) static HOME_TEST_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
         std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
+    /// A layer for a stand-in of Pinakes: `/v1/search` refuses a parameter the real one doesn't
+    /// take, with 400 as it does. Without it a stand-in answers a query Pinakes never would.
+    pub(crate) async fn pinakes_search_parameters(
+        req: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> axum::response::Response {
+        if req.uri().path() == "/v1/search" {
+            let taken: Vec<String> = serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../pm-pubky/tests/fixtures/pinakes/search-parameters.json"
+            )))
+            .unwrap();
+            let Query(asked) = Query::<Vec<(String, String)>>::try_from_uri(req.uri()).unwrap();
+            if asked.iter().any(|(k, _)| !taken.contains(k)) {
+                let error = "the path or a query parameter could not be read";
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": error}))).into_response();
+            }
+        }
+        next.run(req).await
+    }
+
     fn write_wav(path: &std::path::Path, frames: u32) {
         let spec = hound::WavSpec {
             channels: 2,

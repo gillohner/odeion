@@ -5023,7 +5023,8 @@ async fn home_people_rows_and_discover_explore_work_for_owner_and_listener() {
                     }
                 }
             }),
-        );
+        )
+        .layer(axum::middleware::from_fn(pinakes_search_parameters));
     tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
 
     let dir = tempfile::tempdir().unwrap();
