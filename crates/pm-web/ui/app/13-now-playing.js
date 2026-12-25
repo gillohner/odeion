@@ -9,6 +9,7 @@
     if (open && !was) { const a = document.activeElement; npReturn = a && a !== document.body && !overlay.contains(a) ? a : null; }
     overlay.hidden = !open;
     document.body.classList.toggle('np-open', open);
+    if (open && !was) npPanes().forEach((el) => { el.scrollTop = 0; }); // (opened anew: from its top)
     // (what it covers is out of reach for Tab and screen readers while it is open: the side bar, the
     // page and the phone's tabs; a desktop's player bar is not under it and stays)
     $$('.shell > .sidebar, .shell > .content, .shell > .bottomnav').forEach((el) => { el.inert = open; });
@@ -182,11 +183,12 @@
   }) : null;
   // On a phone with enlarged text, Now playing's body may exceed its box above the dock: turn on
   // vertical touch scrolling only then so 100 % layouts keep zero overflow clipping and cover swipes.
+  const npPanes = () => $$('.np2.compact, .np2.compact .np-body', overlay); // (what scrolls: the whole of it on a short screen, its body with large text)
   const syncNpBodyScroll = () => {
     const pg = !overlay.hidden && npCompact() && $('.np2.compact:not(.np-idle)', overlay);
     const body = pg && $('.np-body', pg);
     const player = body && $('.np-player', body);
-    if (pg && body && player) pg.classList.toggle('np-scroll', player.scrollHeight > body.clientHeight + 1);
+    if (pg && body && player) pg.classList.toggle('np-scroll', player.offsetHeight > body.clientHeight + 1); // (its box, never lower than its content: scrollHeight counts the buttons' reach too, and turned this on and off for good)
   };
   const npBodySized = window.ResizeObserver ? new ResizeObserver(syncNpBodyScroll) : null;
   // (on a phone Details, Sources and Tags are parts of More: asking for one opens More at it; More
@@ -207,7 +209,7 @@
     const m = !!(r ? r.muted : z && z.id === BROWSER && audio.muted);
     return `<button class="icon-btn" id="npmute" data-volmute="${esc(z.id)}" aria-pressed="${m}" title="${m ? 'Unmute' : 'Mute'}" aria-label="Mute">${icon('volume')}</button>`;
   };
-  // What a re-render keeps: the sheet's scroll and the focused control
+  // What a re-render keeps: how far the player and its sheet are scrolled, and the focused control
   const npKeep = () => {
     const a = document.activeElement; const body = $('.np-sheet-body', overlay);
     let focus = null; let sel = null;
@@ -224,7 +226,7 @@
     const w = state.npWant && state.npWant.gen === npGen && Date.now() - state.npWant.at <= 3000 ? state.npWant : null;
     const scroll = body ? (w && w.scroll != null ? w.scroll : body.scrollTop) : 0;
     const lyric = lines ? (w && w.lyric != null ? w.lyric : lines.scrollTop) : 0;
-    return { sheet: overlay.dataset.sheet || '', scroll, lyric, focus, sel, inside: !!a && overlay.contains(a) };
+    return { sheet: overlay.dataset.sheet || '', panes: npPanes().map((el) => el.scrollTop), scroll, lyric, focus, sel, inside: !!a && overlay.contains(a) };
   };
   // The sheet over a phone's player is a layer of its own for back: back closes it first, then Now playing
   const npSheetTr = { layer: true, open: () => !overlay.hidden && npCompact() && !!state.npSheet && !!$('.np-bsheet:not([hidden])', overlay), close: () => closeNpSheet(true) };
@@ -608,6 +610,7 @@
     const focus = wasIdle && keep.focus && !$(keep.focus, overlay) ? '#npclose' : (keep.focus || (pendingWant && pendingWant.focus) || null);
     const sel = keep.focus ? (keep.sel || null) : (pendingWant && pendingWant.sel) || null;
     state.npWant = { gen, song: songKey, at: pendingWant ? pendingWant.at : Date.now(), scroll: sheet && keep.sheet === sheet ? keep.scroll : null, lyric: sheet === 'lyrics' && keep.sheet === 'lyrics' ? keep.lyric : null, focus, sel, kept: !!keep.focus };
+    if (one) npPanes().forEach((el, i) => { if (keep.panes[i]) el.scrollTop = keep.panes[i]; }); // (its rows are as high as they get by now)
     npRestore();
     if ((sheet === 'sources' || (one && sheet === 'more')) && songPage) fillNpSources(songPage, gen);
     // Back closes an open sheet first: its layer is registered whenever one shows (a resize into the

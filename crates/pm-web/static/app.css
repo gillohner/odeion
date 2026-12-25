@@ -2971,12 +2971,10 @@ html:not([data-shell="desktop"]) .pagebar .crumbs { display: none; }
 /* The bar takes no room in the flow (its margins cancel its height), so the page starts where it would without it */
 .main > .stickyhead + * { margin-top: 0; }
 .stickyhead strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-html[data-shell="phone"] .stickyhead { height: auto; min-height: 52px; }
-html[data-shell="phone"] .stickyhead [data-sticky-play] { min-height: 44px; flex: none; }
-@media (max-width: 720px) {
-  .stickyhead { height: 46px; margin: -18px -14px -28px; padding: 0 var(--sp-3h); top: -18px; }
-  html[data-shell="phone"] .stickyhead { height: auto; min-height: 46px; }
-}
+/* (as high at any text size: a bar higher than its margins take back pushes the page down, the header comes
+   back into view and the bar goes again) */
+html[data-shell="phone"] .stickyhead [data-sticky-play] { height: 44px; padding-block: 0; line-height: 1; flex: none; }
+@media (max-width: 720px) { .stickyhead { height: 46px; margin: -18px -14px -28px; padding: 0 var(--sp-3h); top: -18px; } }
 @media (max-width: 720px) { .main:has(> .stickyhead) { scroll-padding-top: 54px; } }
 /* A song title that is a link (matched or not) is a flex row whose link cuts itself with "…": a link
    running on past the title's "…" lost the right side of its keyboard focus ring */
@@ -3634,7 +3632,7 @@ html[data-shell="phone"] .player .np-art-wait .spin { width: 20px; height: 20px;
 .np2.compact .np-zone { border: 0; background: none; min-height: 48px; max-width: 64%; padding: 0 var(--sp-2h); font-size: var(--fs-sm); color: var(--fg-2); gap: var(--sp-1h); }
 .np2.compact .np-zone .ic { width: 18px; height: 18px; }
 .np2.compact .np-body { display: flex; flex: 1 1 auto; min-height: 0; }
-.np2.compact.np-scroll .np-body { margin-inline: calc(-1 * var(--sp-2)); padding: 0 var(--sp-2) var(--sp-1); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; touch-action: pan-y; }
+.np2.compact.np-scroll .np-body { margin-inline: calc(-1 * var(--sp-2)); padding: 0 var(--sp-2) var(--sp-1); overflow-y: auto; overflow-x: hidden; scrollbar-width: none; overscroll-behavior: contain; touch-action: pan-y; } /* (a scrollbar would make the cover smaller, and then nothing scrolls) */
 .np2.compact .np-player { flex: 1; min-height: min-content; max-width: 520px; margin: 0 auto; justify-content: space-evenly; gap: var(--sp-1h); }
 .np2.compact .np-big { width: min(100%, max(140px, calc(100dvh - 450px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)))); flex: none; margin: 0 auto; }
 .np2.compact .np-titlerow { margin-top: var(--sp-1); }
@@ -3936,7 +3934,7 @@ html[data-shell="phone"] .track .no .rowplay::before { content: ''; position: ab
 
 /* (review round 1) A desktop window up to 720 px wide: the old one-screen minimum height goes, and the
    sheet ends above the player bar */
-html:not([data-shell="phone"]) .np2.compact .np-player { min-height: 0; }
+html:not([data-shell="phone"]) .np2.compact .np-player { min-height: min-content; }
 html:not([data-shell="phone"]) .np-bsheet { bottom: max(var(--kb, 0px), var(--player)); }
 /* The sheet's own scroll keeps vertical panning for the browser and leaves sideways drags to the page
    (a scroller allows both by itself, and a sideways drag was taken as a pan and cancelled) */

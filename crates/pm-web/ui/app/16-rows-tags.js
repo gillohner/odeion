@@ -95,7 +95,8 @@
       const who = artists(t);
       // (said only when it takes a moment: a quick answer opens its dialog with no flash of words first)
       const looking = `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => { if (still() && !slot.ac.signal.aborted) toast(looking, 'wait'); }, 400);
-      let c; try { c = await inAMinute('MusicBrainz', 'GET', `/library/tracks/${t.id}/candidates`, slot.ac.signal); } catch (e) { if (still() && !(e && e.silent)) toast(e.message, 'error'); return null; } finally { clearTimeout(slow); toastDone(looking); toastDone(whichWait(slot.name)); }
+      const page = navCtl.signal; const left = () => { if (!still()) toastDone(looking); }; page.addEventListener('abort', left, { once: true }); // (its words don't stay on the next page)
+      let c; try { c = await inAMinute('MusicBrainz', 'GET', `/library/tracks/${t.id}/candidates`, slot.ac.signal); } catch (e) { if (still() && !(e && e.silent)) toast(e.message, 'error'); return null; } finally { clearTimeout(slow); page.removeEventListener('abort', left); toastDone(looking); toastDone(whichWait(slot.name)); }
       if (!still() || slot.ac.signal.aborted) return null;
       const about = `“${songTitle(t)}”${who ? ` by ${who}` : ''}`;
       if (c.needs_contact) {

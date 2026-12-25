@@ -54,7 +54,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
       let delGate = null;
       let failGet = false;
       let indexedTop = true;
-      let failReplyGet = false;
+      let failReplyGet = false; let staleReplyGet = false;
       let hangReplyGet = false;
       let failPost = false;
       let failDel = false;
@@ -100,7 +100,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
           if (p && replyGetGate) await replyGetGate;
           if (!p && getGate) await getGate;
           if (failGet || (p && failReplyGet)) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Nexus unavailable' }) });
-          if (p) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: p, indexed: true, comments: snapReplies }) });
+          if (p) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(staleReplyGet ? { parent: p, indexed: false, comments: [] } : { parent: p, indexed: true, comments: snapReplies }) });
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: fx.SONG, indexed: indexedTop, comments: snapTop }) });
         }
         if (req.method() === 'POST') {
@@ -1041,6 +1041,30 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await newSec('7y all deleted redraw', false);
         await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && !!s.querySelector('li.comment'); }, '7y all deleted');
         check((await annBtn.count()) === 0, `${at}: closed/empty thread after deleting all replies keeps 0 count across lagging redraw (${await annBtn.count()})`);
+        // Someone else replies: Nexus has dropped the deleted one meanwhile and counts 1 again. A minute on, that is a new reply
+        annReplies = [{ post: post(THEM, '0034Y3'), id: '0034Y3', author: THEM, name: 'Ann', content: 'New one by Ann', at: Date.now(), replies: 0, mine: false, parent: NEST_P }];
+        await page.evaluate(() => { const real = Date.now.bind(Date); Date.now = () => real() + 61000; });
+        await newSec('7y a new reply', false);
+        await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && !!s.querySelector('li.comment'); }, '7y a new reply');
+        const newOne = await annBtn.count() ? (await annBtn.textContent()).trim() : 'no button';
+        if (newOne !== 'no button') await annBtn.click();
+        const newSeen = await annRow.locator('.comment-replies li.comment', { hasText: 'New one by Ann' }).waitFor({ timeout: 5000 }).then(() => true, () => false);
+        check(newOne === '1 reply' && newSeen, `${at}: after the last reply is deleted, someone's new reply can be opened (${newOne}, ${newSeen})`);
+
+        // 7y2. The only reply is deleted and has a reply itself: Nexus keeps it as [DELETED] and counts it, so it stays within reach at once
+        const Y4 = post(ME, '0034Y4');
+        annReplies = [{ post: Y4, id: '0034Y4', author: ME, name: 'Me', content: 'Mine with a reply', at: Date.now(), replies: 1, mine: true, parent: NEST_P }]; const kept4 = annReplies;
+        await visit(1);
+        await annRow.locator(`.comment-replies li.comment[data-cpost="${Y4}"] > .toolbar [data-cdel]`).click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await annRow.locator(`.comment-replies li.comment[data-cpost="${Y4}"]`).waitFor({ state: 'detached' });
+        annReplies = kept4.map((x) => ({ ...x, content: '[DELETED]' })); count(1);
+        await newSec('7y2 the only reply is a deleted one with replies', false);
+        await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && !!s.querySelector('li.comment'); }, '7y2 drawn again');
+        const stub = await annBtn.count() ? (await annBtn.textContent()).trim() : 'no button';
+        if (stub !== 'no button') await annBtn.click();
+        const stubSeen = await annRow.locator('.comment-replies li.comment', { hasText: '[DELETED]' }).waitFor({ timeout: 5000 }).then(() => true, () => false);
+        check(stub === '1 reply' && stubSeen, `${at}: a deleted only reply that has a reply stays within reach (${stub}, ${stubSeen})`);
 
         // 7z. Thread of exactly 20 replies with 1 deleted keeps "19 replies" across redraw AND reopen
         annReplies = Array.from({ length: 20 }, (_, i) => ({ post: post(ME, `0034Z${i}`), id: `0034Z${i}`, author: ME, name: 'Me', content: `Twenty reply ${i}`, at: Date.now() - 20000 + i, replies: 0, mine: true, parent: NEST_P }));
@@ -1076,14 +1100,27 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
         await annRow.locator(`.comment-replies li.comment[data-cpost="${post(ME, '0034Z2_1')}"]`).waitFor({ state: 'detached' });
         annReplies = over20Lagging; count(21);
+        await newSec('7z2 before the reopen after the 2nd delete', true);
+        const readsZ = postGetsAsked;
         await annBtn.click(); await annBtn.click();
+        for (let k = 0; k < 200 && postGetsAsked === readsZ; k++) await sleep(40);
+        const readZ = postGetsAsked - readsZ;
         await until(page, () => !document.querySelector('#icomments [data-rloading]'), '7z2 reopened after 2nd delete');
         const nineteenOver20Reopen = (await annBtn.textContent()).trim();
         // Whole-page redraw while Nexus still counts one deleted reply keeps "19 replies" (over20 protects unlisted reply)
         annReplies = over20Lagging.slice(1); count(20);
         await newSec('7z2 partial nexus catchup redraw', true);
         const nineteenOver20Redraw = (await annBtn.textContent()).trim();
-        check(twentyOneRedraw === '20 replies' && twentyOneReopen === '20 replies' && nineteenOver20Reopen === '19 replies' && nineteenOver20Redraw === '19 replies', `${at}: thread of 21 replies with 1/2 deleted keeps lowered counts on redraw (${twentyOneRedraw}, ${nineteenOver20Redraw}) and reopen (${twentyOneReopen}, after2=${nineteenOver20Reopen})`);
+        check(readZ === 1 && twentyOneRedraw === '20 replies' && twentyOneReopen === '20 replies' && nineteenOver20Reopen === '19 replies' && nineteenOver20Redraw === '19 replies', `${at}: thread of 21 replies with 1/2 deleted keeps lowered counts on redraw (${twentyOneRedraw}, ${nineteenOver20Redraw}) and reopen (${twentyOneReopen}, after2=${nineteenOver20Reopen})`);
+        // Read again while Nexus is away (this node's own only): the reply not listed here still counts at the next redraw
+        staleReplyGet = true; const readsAway = postGetsAsked;
+        await annBtn.click(); await annBtn.click();
+        await annRow.locator('[data-runread]').waitFor({ timeout: 8000 }).catch(() => {});
+        const awayRead = postGetsAsked - readsAway; const awayNote = await annRow.locator('[data-runread]').count();
+        staleReplyGet = false;
+        await newSec('7z2 redraw after a read without Nexus', true);
+        const afterAway = (await annBtn.textContent()).trim();
+        check(awayRead === 1 && awayNote === 1 && afterAway === '19 replies', `${at}: a read without Nexus keeps the count of a thread of 21 with 2 deleted (${awayRead} read, note ${awayNote}, ${afterAway})`);
 
         // 7aa. Post in thread > 20 replies while a lagging show() is in flight keeps +1 count (26 replies)
         annReplies = Array.from({ length: 20 }, (_, i) => ({ post: post(THEM, `0034AA${i}`), id: `0034AA${i}`, author: THEM, name: 'Ann', content: `Over20 reply ${i}`, at: Date.now() - 20000 + i, replies: 0, mine: false, parent: NEST_P }));

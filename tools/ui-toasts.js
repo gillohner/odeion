@@ -123,6 +123,16 @@ const ADDED = /^Added to (favourites|Bookmarks)/;
         if (relCand) relCand();
         await wfx.page.locator('dialog[open]').waitFor({ timeout: 5000 }).catch(() => {});
         await wfx.page.keyboard.press('Escape');
+        // Left meanwhile, its words go with the page (MusicBrainz still hasn't answered)
+        relCand = null;
+        await wfx.page.click('#main .track [data-act="more"]');
+        await wfx.page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Which song is this?' }).click();
+        const mbAgain = await until(async () => { const t = await now(wfx.page); return t.shown && /Looking up.*MusicBrainz/.test(t.text) ? t : null; }, 4000);
+        await wfx.page.click('.nav-item[data-view="settings"]');
+        await wfx.page.waitForFunction(() => location.pathname.startsWith('/settings'), null, { timeout: 5000 });
+        const mbLeft = await until(async () => { const t = await now(wfx.page); return t.shown && /Looking up/.test(t.text) ? null : 'gone'; }, 3000);
+        check(!!mbAgain && !!relCand && mbLeft === 'gone', `1280px: Looking up … goes when the page is left (${JSON.stringify([!!mbAgain, !!relCand, mbLeft])})`);
+        if (relCand) relCand();
 
         let relPf = null;
         await wfx.page.route(/\/v1\/playlists\/c1\/play-from(\?|$)/, async (r) => { await Promise.race([new Promise((res) => { relPf = res; }), sleep(15000)]); return r.fallback(); });

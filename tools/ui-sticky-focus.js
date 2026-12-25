@@ -181,10 +181,11 @@ const where = () => {
         const s = await page.evaluate(() => {
           const sh = document.querySelector('.stickyhead'); const bt = sh.querySelector('[data-sticky-play]');
           const sr = sh.getBoundingClientRect(); const br = bt.getBoundingClientRect();
-          return { shH: Math.round(sr.height * 10) / 10, btnW: Math.round(br.width * 10) / 10, btnH: Math.round(br.height * 10) / 10, topCut: Math.round((sr.top - br.top) * 10) / 10, botCut: Math.round((br.bottom - sr.bottom) * 10) / 10, ov: document.documentElement.scrollWidth - innerWidth };
+          return { shH: Math.round(sr.height * 10) / 10, flow: Math.round((sh.offsetHeight + parseFloat(getComputedStyle(sh).marginTop) + parseFloat(getComputedStyle(sh).marginBottom)) * 10) / 10, btnW: Math.round(br.width * 10) / 10, btnH: Math.round(br.height * 10) / 10, topCut: Math.round((sr.top - br.top) * 10) / 10, botCut: Math.round((br.bottom - sr.bottom) * 10) / 10, ov: document.documentElement.scrollWidth - innerWidth };
         });
         check(s.btnH >= 44 && s.btnW >= 44, `${at}: sticky Play is >= 44 px (${s.btnW}x${s.btnH})`);
         check(s.topCut <= 0.5 && s.botCut <= 0.5 && s.ov <= 0, `${at}: sticky Play fits inside .stickyhead without clipping or overflow (${JSON.stringify(s)})`);
+        check(s.flow === 0, `${at}: the bar takes no room in the page, so showing it moves nothing (${s.flow} px)`);
         check(state.errors.length === 0, `${at}: no page errors`);
         await context.close();
       }

@@ -189,6 +189,8 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     await page.setViewportSize({ width: w, height: h });
     await fx.go(page, '/albums'); await page.waitForSelector('#main .grid .tile');
     await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) #npseek');
+    const seen = await page.evaluate(async () => { const out = new Set(); for (let i = 0; i < 40; i++) { out.add(document.querySelector('#nowplaying .np2').className); await new Promise((r) => requestAnimationFrame(r)); } return [...out]; });
+    check(seen.length === 1 && !/np-scroll/.test(seen[0]), `${w}x${h}: at the usual text size Now playing doesn't scroll, and doesn't turn that on and off (${JSON.stringify(seen)})`);
     await waitNpSettled(page);
     const volReach = await page.evaluate(() => {
       const dock = document.querySelector('#nowplaying .np-dock').getBoundingClientRect();
@@ -351,9 +353,9 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     ] } };
     const longZone = { ...zone, now_playing: longNp };
     for (const [w, zoom] of [[320, 1], [360, 1], [360, 2]]) {
-      const at = `${w}x640${zoom > 1 ? ' zoom200' : ''}`;
+      const at = `${w}x640${zoom > 1 ? ' zoom200' : ''}`; let sock = null;
       const { page, context, state } = await fx.create(browser, w, { mobile: true, touch: true, fixtures: { ...fixtures, '/zones': { body: [longZone] } } });
-      await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [longZone] })); });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => { sock = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [longZone] })); });
       await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
       await page.setViewportSize({ width: w, height: 640 });
       await fx.go(page, '/albums'); await page.waitForSelector('#main .grid .tile');
@@ -373,6 +375,12 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
         await sleep(200);
         const sc1 = await page.evaluate(() => ({ top: document.querySelector('#nowplaying .np-body').scrollTop, sheetHidden: document.querySelector('#nowplaying .np-bsheet').hidden }));
         check(sc0.hasClass && sc0.ovY === 'auto' && sc0.ta === 'pan-y' && sc1.top > sc0.top && sc1.sheetHidden, `${at}: touch drag inside overflowing .np-body scrolls without opening Up next (${JSON.stringify({ sc0, sc1 })})`);
+        // The next song starts: Now playing is drawn again and stays where it was scrolled
+        await page.evaluate(() => { document.querySelector('#nowplaying .np-body').dataset.before = '1'; });
+        sock.send(JSON.stringify({ type: 'zone', seq: 1, state: { ...longZone, queue_index: 1, now_playing: { ...longNp, index: 1, position_ms: 0, item: { ...longItem, id: 2, uri: 'track:2', title: 'Flowing River (Extended Festival Mix)' } } } }));
+        const anew = await page.waitForFunction(() => /Flowing River/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || '') && !document.querySelector('#nowplaying .np-body').dataset.before, null, { timeout: 5000 }).then(() => true, () => false);
+        const top2 = await page.$eval('#nowplaying .np-body', (b) => b.scrollTop);
+        check(anew && sc1.top > 0 && Math.abs(top2 - sc1.top) <= 1, `${at}: the next song leaves Now playing where it was scrolled (${anew}, ${sc1.top} -> ${top2})`);
       }
       const npCheck = await page.evaluate(() => {
         const body = document.querySelector('#nowplaying .np-body');
@@ -439,6 +447,12 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       });
       check(shCheck.shSw <= shCheck.shCw + 1 && shCheck.headSw <= shCheck.headCw + 1 && shCheck.playRight <= w + 0.5 && shCheck.tabsRight <= w + 0.5 && shCheck.tabOk && shCheck.pathOk,
         `${at}: Now playing sheet head, Play, tabs, and signal path fit within ${w} px (${JSON.stringify(shCheck)})`);
+      if (zoom > 1) {
+        const left = await page.evaluate(() => { const t = document.querySelector('#nowplaying .np-body').scrollTop; document.querySelector('#npclose').click(); return { t, shut: document.querySelector('#nowplaying').hidden }; });
+        await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-body');
+        const top3 = await page.$eval('#nowplaying .np-body', (b) => b.scrollTop);
+        check(left.t > 0 && left.shut && top3 === 0, `${at}: opened again it starts at its top (${JSON.stringify(left)} -> ${top3})`);
+      }
       check(!state.errors.length, `${at}: no page errors${state.errors.length ? ': ' + state.errors.join(' | ') : ''}`);
       await context.close();
     }

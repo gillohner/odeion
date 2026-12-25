@@ -332,8 +332,11 @@
   const closedReplies = new Set();
   // (open reply threads per item: kept across same-visit redraws from the last answer without extra reads)
   const openReplies = new Set();
-  const replyCache = new Map(); // "${uri}|${post}" -> { items, stale, delSeq, readSeq, nexus, n, over20, again, gone, lastDelSeq }
+  const replyCache = new Map(); // "${uri}|${post}" -> { items, stale, delSeq, readSeq, nexus, n, over20, again, gone, goneAt, lastDelSeq }
   const replyDeletedSeqs = new Map(); // "${uri}|${post}" -> commentDelSeq[]
+  // (Nexus drops a deleted reply within seconds: a count that is still higher after a minute is someone's new reply)
+  const GONE_MS = 60000;
+  const goneOf = (c) => (c && c.gone && Date.now() - c.goneAt < GONE_MS ? c.gone : 0);
   const replyPostSeqs = new Map(); // "${uri}|${post}" -> postSeq[]
   let openRepliesNav = -1;
   let commentShowSeq = 0; let replyReadSeq = 0; const replyReadLast = new Map(); // (per thread, its newest read: an older one that answers later says nothing)
@@ -463,9 +466,9 @@
         // (one too many only because Nexus still counts a reply deleted here: clear `gone` only on an
         // indexed Nexus read asked after the latest delete whose count matches the kept rows)
         if (rowMeta.nexus && !cached.stale && !staleDels && rowDelSeq >= (cached.lastDelSeq || 0) && was <= expected) cached.gone = 0;
-        const reconciled = !cached.over20 && now < 20 && was > now && was - now <= (cached.gone || 0)
+        const reconciled = !cached.over20 && now < 20 && was > now && was - now <= goneOf(cached)
           ? now
-          : cached.over20 && cached.gone && was > cached.n && was - cached.n <= cached.gone
+          : cached.over20 && was > cached.n && was - cached.n <= goneOf(cached)
             ? cached.n
             : was;
         if (!openReplies.has(rkey)) {
@@ -626,12 +629,12 @@
       const stamped = items.map((c) => ({ ...c, delSeq: delSeq0, readSeq: seq, nexus: !sub.stale }));
       const cachedItems = sub.stale && seen.size ? [...prevCached.filter((c) => !goneHere(c)), ...stamped.filter((c) => !prevIds.has(c.post))] : stamped;
       const goneInRead = raw.filter(goneHere).length;
-      const gone = sub.stale ? Math.max(prev ? prev.gone || 0 : 0, goneInRead) : goneInRead;
+      const gone = sub.stale ? Math.max(goneOf(prev), goneInRead) : goneInRead;
       const was = repliesNow(li); const now = rows().length;
-      const over20 = !!(was > 20 || (prev && prev.over20 && now + goneInRead >= 20));
+      const over20 = !!(was > 20 || (prev && prev.over20 && (sub.stale || now + goneInRead >= 20))); // (a read without Nexus can't tell that the rest is gone)
       const keep = sub.stale || ((was >= 20 || over20) && !(posted && typeof posted === 'object' && posted.was < 20 && posted.post && rows().some((x) => x.dataset.cpost === posted.post)) && !(now < 20 && !over20 && was - now <= gone));
       const shownCount = keep ? Math.max(was, now) : now;
-      replyCache.set(rkey, { items: cachedItems, stale: sub.stale, delSeq: delSeq0, readSeq: seq, nexus: !sub.stale, n: shownCount, over20, gone, lastDelSeq: prev ? prev.lastDelSeq || 0 : 0 });
+      replyCache.set(rkey, { items: cachedItems, stale: sub.stale, delSeq: delSeq0, readSeq: seq, nexus: !sub.stale, n: shownCount, over20, gone, goneAt: goneInRead || !prev ? Date.now() : prev.goneAt, lastDelSeq: prev ? prev.lastDelSeq || 0 : 0 });
       setReplies(li, shownCount);
       shownReplies(li);
     };
@@ -751,8 +754,9 @@
           openReplies.delete(key); replyCache.delete(key);
           if (over0) {
             const pk = `${uri}|${over0.dataset.cpost}`; const ce = replyCache.get(pk);
-            if (ce) { ce.items = ce.items.filter((x) => x.post !== d.dataset.cdel); ce.gone = (ce.gone || 0) + 1; ce.lastDelSeq = commentDelSeq; if (!ce.items.length) { openReplies.delete(pk); ce.n = Math.max(0, repliesNow(over0) - 1); if (!ce.n) ce.stale = false; } }
-            else replyCache.set(pk, { items: [], stale: false, delSeq: commentDelSeq, readSeq: 0, nexus: false, n: Math.max(0, repliesNow(over0) - 1), over20: repliesNow(over0) > 20, gone: 1, lastDelSeq: commentDelSeq });
+            const gone = goneOf(ce) + (repliesNow(li0) ? 0 : 1); const goneAt = Date.now(); // (one with replies stays listed as "[DELETED]", and counted)
+            if (ce) { ce.items = ce.items.filter((x) => x.post !== d.dataset.cdel); Object.assign(ce, { gone, goneAt }); ce.lastDelSeq = commentDelSeq; if (!ce.items.length) { openReplies.delete(pk); ce.n = Math.max(0, repliesNow(over0) - 1); if (!ce.n) ce.stale = false; } }
+            else replyCache.set(pk, { items: [], stale: false, delSeq: commentDelSeq, readSeq: 0, nexus: false, n: Math.max(0, repliesNow(over0) - 1), over20: repliesNow(over0) > 20, gone, goneAt, lastDelSeq: commentDelSeq });
             const seqs = replyDeletedSeqs.get(pk) || []; seqs.push(commentDelSeq); replyDeletedSeqs.set(pk, seqs);
           }
           // (the list or the whole page may have been drawn again meanwhile, still with it)

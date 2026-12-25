@@ -731,9 +731,10 @@ const armGate = (sim, kind) => {
           const retryFocused = await im.page.evaluate((s) => document.activeElement?.matches?.(s), retrySel);
           let retryAgainFocused = true;
           if (svc.id === 'soundcloud') {
+            await im.page.evaluate((s) => { document.querySelector(s).dataset.before = '1'; }, retrySel);
             await im.page.keyboard.press('Enter');
-            await until(() => im.page.evaluate((s) => !document.querySelector('#srcmine [data-loading]') && !!document.querySelector(s), retrySel));
-            retryAgainFocused = await until(() => im.page.evaluate((s) => document.activeElement?.matches?.(s), retrySel));
+            const drawnAnew = await until(() => im.page.evaluate((s) => !document.querySelector('#srcmine [data-loading]') && !!document.querySelector(`${s}:not([data-before])`), retrySel));
+            retryAgainFocused = !!drawnAnew && await until(() => im.page.evaluate((s) => document.activeElement?.matches?.(s), retrySel));
           }
           check(!!gap && cameFail && !(await im.page.$('dialog[open]')) && /Couldn’t load|Service down|try again|SoundCloud likes:|Spotify library:/i.test(errToast) && retryFocused && retryAgainFocused, `${at} importPlaylist (${svc.id}): failed list reload before question opens says why (${JSON.stringify(errToast)}, retryFocused=${retryFocused}, retryAgainFocused=${retryAgainFocused})`);
           await im.context.close(); continue;
