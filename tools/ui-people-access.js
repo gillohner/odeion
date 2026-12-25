@@ -267,6 +267,36 @@ const atLoopback = async (context) => {
         await strayP('the people');
         await cleanCopy(page);
         await shot(page, width, `owner-${width}.png`);
+        // Copying a key falls back to execCommand when clipboard rejects, and shows an error toast without leaking the key when refused.
+        await page.evaluate(() => {
+          window.__origClipDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+          window.__origExec = document.execCommand;
+          window.__execCopied = [];
+          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('denied'); } } });
+          document.execCommand = (cmd) => { if (cmd === 'copy') { window.__execCopied.push(document.activeElement?.value || ''); return true; } return false; };
+        });
+        await person(BO).locator('[data-copykey]').click();
+        await until(() => page.evaluate(() => document.querySelector('#toast')?.classList.contains('show')), 'copy key toast');
+        const keyCopyOk = await page.evaluate(() => ({ toast: document.querySelector('#toast')?.textContent?.trim() || '', copied: window.__execCopied.slice() }));
+        assert.equal(keyCopyOk.toast, 'Key copied');
+        assert.equal(keyCopyOk.copied[0], BO);
+        await page.evaluate(() => {
+          const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; }
+          document.execCommand = () => false;
+        });
+        await person(BO).locator('[data-copykey]').click();
+        await until(() => page.evaluate(() => document.querySelector('#toast')?.classList.contains('show')), 'copy key refused toast');
+        const keyCopyFail = await page.evaluate(() => {
+          const t = document.querySelector('#toast');
+          const out = { toast: t?.textContent?.trim() || '', err: !!t?.classList.contains('error') };
+          if (t) { t.classList.remove('show'); t.textContent = ''; }
+          if (window.__origClipDesc) Object.defineProperty(navigator, 'clipboard', window.__origClipDesc); else delete navigator.clipboard;
+          document.execCommand = window.__origExec;
+          return out;
+        });
+        assert.equal(keyCopyFail.err, true);
+        assert.equal(keyCopyFail.toast, 'Couldn’t copy to clipboard');
+        assert.equal(keyCopyFail.toast.includes(BO), false);
 
         // Their sign-ins: how many, then the list with what each said it is, since when, and from where
         assert.equal(await person(BO).locator('[data-pnone]').innerText(), 'Not signed in anywhere.');
@@ -672,6 +702,28 @@ const atLoopback = async (context) => {
         assert.equal(await box.locator('#tokenout code').innerText(), NEW_TOKEN, 'the new password is still shown after the lists were read again');
         assert.equal(await box.locator('#tokennew').isDisabled(), true, 'one new password per visit');
         assert.equal(await page.evaluate(() => localStorage.getItem('pm.token')), NEW_TOKEN, 'this browser goes on with the new one');
+        // When copying the new password is refused, show an error and keep the password on screen instead of reloading.
+        await page.evaluate(() => {
+          window.__noReload = true;
+          window.__origClipDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+          window.__origExec = document.execCommand;
+          const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; }
+          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('denied'); } } });
+          document.execCommand = () => false;
+        });
+        await box.locator('#tokendone').click();
+        await until(() => page.evaluate(() => document.querySelector('#toast')?.classList.contains('show')), 'tokendone error toast');
+        const tokFail = await page.evaluate(() => {
+          const t = document.querySelector('#toast');
+          const out = { toast: t?.textContent?.trim() || '', err: !!t?.classList.contains('error'), kept: window.__noReload === true };
+          if (window.__origClipDesc) Object.defineProperty(navigator, 'clipboard', window.__origClipDesc); else delete navigator.clipboard;
+          document.execCommand = window.__origExec;
+          return out;
+        });
+        assert.equal(tokFail.kept, true, 'refused copy does not reload and discard the one-time password');
+        assert.equal(tokFail.err, true);
+        assert.equal(tokFail.toast, 'Couldn’t copy to clipboard');
+        assert.equal(await box.locator('#tokenout code').innerText(), NEW_TOKEN);
         await cleanCopy(page);
         await saidWords(page, 'the owner’s dialogs and toasts', 20);
         assert.deepEqual(state.errors, [], 'no page errors');

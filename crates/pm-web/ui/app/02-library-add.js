@@ -190,6 +190,10 @@
     lab.classList.toggle('is-busy', on); lab.classList.toggle('is-spinning', on && !!plImport.spin);
     if (on) { lab.setAttribute('aria-busy', 'true'); input.setAttribute('aria-disabled', 'true'); } else { lab.removeAttribute('aria-busy'); input.removeAttribute('aria-disabled'); }
   });
+  const madeSummary = (p) => {
+    const now = Date.now() * 1000;
+    return { id: p.id, name: p.name, items: (p.imported || 0) + (p.kept || 0), tracks_only: !p.kept, visibility: 'private', synced: false, covers: [], layout: 'list', created_at: now, updated_at: now };
+  };
   const importPlaylistFile = async (input, outId) => {
     const f = input.files[0]; if (!f || plImport) { input.value = ''; return; }
     const from = location.pathname; const focused = document.activeElement === input; const started = pageWork.started[from] || 0;
@@ -208,6 +212,7 @@
         libWrote(); importIds.delete(upKey(f)); return b;
       })().catch((e) => { throw ac.signal.aborted ? new Error('The node stopped answering, so the collection may not be in. Collections shows whether it is.') : e; });
       const said = `Imported “${j.name}”: ${j.imported} of ${j.parsed} matched${j.kept ? ` · ${countOf(j.kept, 'kept as links')}` : ''}${(j.unresolved || []).length ? ` · not matched: ${j.unresolved.slice(0, 4).map((d) => d.title).join(', ')}` : ''}`;
+      keepMade(madeSummary(j));
       askPlaylists().catch(() => {});
       { const o = out(); if (o) o.textContent = ''; }
       // Still here, doing nothing else? Asked again after a menu's history entry is popped, just before it opens.
@@ -301,7 +306,7 @@
               const r = await res.json().catch(() => null);
               if (!res.ok) { if (r && r.error) throw new Error(humanError(r.error)); if (res.status < 500) throw new Error(noFile(res.status)); noAnswer(`The node answered ${res.status}.`); }
               if (!r || typeof r !== 'object') noAnswer('The node sent an unreadable answer.');
-              if (!dry) { libWrote(); roonLost.delete(upKey(f)); importIds.delete(upKey(f)); }
+              if (!dry) { libWrote(); roonLost.delete(upKey(f)); importIds.delete(upKey(f)); if (r.playlist && r.playlist.id) keepMade(madeSummary(r.playlist)); }
               if (dry) roonMatches.set(f, r.matched || 0);
               const fFavs = r.favourites || r.bookmarks || 0; const fTags = r.tags_added || 0; const fPl = r.playlist ? 1 : 0;
               favs += fFavs; tags += fTags; pls += fPl; if (r.kind !== 'playlist' || plOn) unknown += r.not_identified || 0; // (a playlist with collections off: that is why, not its songs)

@@ -259,9 +259,20 @@ const visibleNav = (page, width) => page.evaluate((w) => {
           await page.waitForSelector('.set-nav');
           const ltabs = await page.$$eval('#main [data-stab]', (ts) => ts.map((t) => t.dataset.stab));
           check(JSON.stringify(ltabs) === JSON.stringify(['accounts', 'services', 'playback', 'device']), `${at} listener sees exact 4 Settings tabs (${ltabs.join(', ')})`);
-          await fx.go(page, '/settings/node');
+          await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; } });
+          await fx.go(page, '/settings/accounts');
           await page.waitForSelector('#set-accounts:not([hidden])', { timeout: 5000 });
-          check(true, `${at} listener visiting /settings/node falls back safely to Account`);
+          await sleep(150);
+          const ownAccToast = await page.evaluate(() => (document.querySelector('#toast')?.textContent || '').trim());
+          check(!/node’s owner/.test(ownAccToast), `${at} listener visiting /settings/accounts shows no owner-only notice (${JSON.stringify(ownAccToast)})`);
+          for (const addr of ['/settings/node', '/settings/backup', '/settings/usage', '/settings/nodehome']) {
+            await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; } });
+            await fx.go(page, addr);
+            await page.waitForSelector('#set-accounts:not([hidden])', { timeout: 5000 });
+            const msg = await page.waitForFunction(() => { const t = document.querySelector('#toast'); return t && t.classList.contains('show') && /node’s owner/.test(t.textContent || '') ? t.textContent.trim() : null; }, null, { timeout: 3000 }).then((h) => h.jsonValue(), () => '');
+            const landed = new URL(page.url()).pathname;
+            check(landed === '/settings/accounts' && /Those settings belong to the node’s owner/.test(msg), `${at} listener visiting ${addr} lands on ${landed} and says "${msg}"`);
+          }
           check(!state.errors.length, `${at} listener no page errors`);
         } finally { await context.close(); }
       }
@@ -457,6 +468,23 @@ const visibleNav = (page, width) => page.evaluate((w) => {
             await page.focus('#pmdlogcopy'); await page.keyboard.press('Enter');
             const got = await page.waitForFunction(() => window.__copied[0] === 'Odeion playback log' && document.activeElement && document.activeElement.id === 'pmdlogcopy', null, { timeout: 5000 }).then(() => true, () => false);
             check(got, `${at} ${who}: Copy takes the log and keeps the focus`);
+            await page.evaluate(() => {
+              window.__origClip = navigator.clipboard;
+              window.__origExec = document.execCommand;
+              window.__execCopied = [];
+              const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; }
+              Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('denied'); } } });
+              document.execCommand = (cmd) => { if (cmd === 'copy') { window.__execCopied.push(document.activeElement?.value || ''); return true; } return false; };
+            });
+            await page.click('#pmdlogcopy');
+            await page.waitForFunction(() => document.querySelector('#toast')?.classList.contains('show'), null, { timeout: 3000 });
+            const logFallbackOk = await page.evaluate(() => ({ toast: document.querySelector('#toast')?.textContent?.trim() || '', copied: window.__execCopied.slice() }));
+            check(logFallbackOk.toast === 'Playback log copied' && logFallbackOk.copied[0] === 'Odeion playback log', `${at} ${who}: Copy playback log falls back to execCommand (${JSON.stringify(logFallbackOk)})`);
+            await page.evaluate(() => {
+              const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; }
+              Object.defineProperty(navigator, 'clipboard', { configurable: true, value: window.__origClip });
+              document.execCommand = window.__origExec;
+            });
             const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
             check(over <= 0, `${at} ${who}: This device fits the screen (${over})`);
           }

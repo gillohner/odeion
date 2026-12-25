@@ -61,6 +61,38 @@ const pubkyGroup = (page) => page.evaluate(() => {
           if (!signedIn) check(g.bare.length === 0, `${size}, ${name}: every row has something to press (bare: ${g.bare.join(', ') || 'none'})`);
           check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${size}, ${name}: no sideways scroll`);
           await page.screenshot({ path: path.join(shots, `accounts-${name.replace(/[^a-z]+/g, '-')}-${size.replace(/ /g, '-')}.png`) });
+          if (w === 1280 && name === 'signed out') {
+            const authUrl = 'pubkyauth://fixture/SECRET_RING_TOKEN';
+            await page.route('**/v1/pubky/login', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(r.request().method() === 'POST' ? { url: authUrl, qr_svg: '<svg/>' } : { status: 'pending' }) }));
+            await page.click('#pklogin');
+            await page.waitForSelector('#pkcopy');
+            await page.evaluate(() => {
+              window.__origClipDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+              window.__origExec = document.execCommand;
+              window.__execCopied = [];
+              Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('denied'); } } });
+              document.execCommand = (cmd) => { if (cmd === 'copy') { window.__execCopied.push(document.activeElement?.value || ''); return true; } return false; };
+            });
+            await page.click('#pkcopy');
+            await page.waitForFunction(() => document.querySelector('#toast')?.classList.contains('show'), null, { timeout: 3000 });
+            const pkOk = await page.evaluate(() => ({ toast: document.querySelector('#toast')?.textContent?.trim() || '', copied: window.__execCopied.slice() }));
+            check(pkOk.toast === 'Link copied' && pkOk.copied[0] === authUrl, `${size}, ${name}: #pkcopy falls back to execCommand when clipboard rejects (${JSON.stringify(pkOk)})`);
+            await page.evaluate(() => {
+              const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; }
+              document.execCommand = () => false;
+            });
+            await page.click('#pkcopy');
+            await page.waitForFunction(() => document.querySelector('#toast')?.classList.contains('show'), null, { timeout: 3000 });
+            const pkFail = await page.evaluate(() => {
+              const t = document.querySelector('#toast');
+              const out = { toast: t?.textContent?.trim() || '', err: !!t?.classList.contains('error') };
+              if (window.__origClipDesc) Object.defineProperty(navigator, 'clipboard', window.__origClipDesc); else delete navigator.clipboard;
+              document.execCommand = window.__origExec;
+              return out;
+            });
+            check(pkFail.err && pkFail.toast === 'Couldn’t copy to clipboard' && !/SECRET_RING_TOKEN|pubkyauth/.test(pkFail.toast), `${size}, ${name}: #pkcopy shows error toast instead of leaking link when clipboard is refused (${JSON.stringify(pkFail)})`);
+            await page.unroute('**/v1/pubky/login');
+          }
           check(state.errors.length === 0, `${size}, ${name}: no page errors (${state.errors.join('; ')})`);
         } catch (e) { failed++; console.log(`FAIL ${size}, ${name}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
       }

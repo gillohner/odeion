@@ -171,9 +171,31 @@
   const bareKey = (k) => { const s = String(k || '').replace(/^pk:/i, ''); const b = s.replace(/^pubky:?\/*/i, ''); return b.split(/[/?#]/)[0].length === 52 || /^pubky:/i.test(s) ? b : s; };
   const shortKey = (k) => { const b = bareKey(k); return b.length > 20 ? `${b.slice(0, 6)}…${b.slice(-10)}` : b; };
   const keyHtml = (k) => `<span class="pkey"><code title="${esc(bareKey(k))}">${esc(shortKey(k))}</code><button class="icon-btn sm" data-copykey="${esc(bareKey(k))}" title="Copy the whole key" aria-label="Copy the whole key">${icon('copy')}</button></span>`;
-  document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-copylink]'); if (!b) return; e.preventDefault(); const v = b.dataset.copylink; (navigator.clipboard ? navigator.clipboard.writeText(v) : Promise.reject()).then(() => toast('Copied')).catch(() => toast(v)); }, true);
+  const fallbackCopy = (v) => {
+    const prev = document.activeElement;
+    const ta = document.createElement('textarea');
+    ta.value = v; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+    document.body.appendChild(ta); ta.select();
+    const ok = !!(document.execCommand && document.execCommand('copy'));
+    ta.remove();
+    if (prev && prev.focus) prev.focus({ preventScroll: true });
+    return ok;
+  };
+  const copyText = async (v) => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(v); return true; }
+    } catch { /* fall back below on insecure HTTP origins or refused clipboard */ }
+    return fallbackCopy(v);
+  };
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('[data-copylink]');
+    if (!b) return;
+    e.preventDefault();
+    copyText(b.dataset.copylink).then((ok) => toast(ok ? 'Copied' : 'Couldn’t copy to clipboard', ok ? '' : 'error'));
+  }, true);
   document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-addmusic]'); if (!b) return; e.preventDefault(); setView('add-music'); });
-  document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-copykey]'); if (!b) return; e.preventDefault(); e.stopPropagation(); const k = b.dataset.copykey; (navigator.clipboard ? navigator.clipboard.writeText(k) : Promise.reject()).then(() => toast('Key copied')).catch(() => toast(k)); }, true);
+  document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-copykey]'); if (!b) return; e.preventDefault(); e.stopPropagation(); copyText(b.dataset.copykey).then((ok) => toast(ok ? 'Key copied' : 'Couldn’t copy to clipboard', ok ? '' : 'error')); }, true);
   const artists = (t) => (t.artists || []).map((a) => a.name).join(', ');
   const hue = (s) => { let h = 0; for (const c of String(s || '')) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
   // The credit Wikipedia's text (CC BY-SA) and a Commons picture need: source, licence and a link to each

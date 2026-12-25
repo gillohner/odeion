@@ -42,24 +42,10 @@
               const msg = (er && er.message) || String(er);
               return /not found|not allowed|unknown command/i.test(msg) ? 'Update the Odeion app to use this.' : msg;
             };
-            const fallbackCopy = (txt) => {
-              const prev = document.activeElement;
-              const ta = document.createElement('textarea');
-              ta.value = txt; ta.setAttribute('readonly', '');
-              ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
-              document.body.appendChild(ta); ta.select();
-              const ok = document.execCommand && document.execCommand('copy');
-              ta.remove();
-              if (prev && prev.focus) prev.focus({ preventScroll: true });
-              return !!ok;
-            };
             if (copy) copy.onclick = (ev) => busy(copy, async () => {
               try {
                 const txt = await inv('playback_log');
-                try {
-                  if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(txt); toast('Playback log copied'); return; }
-                } catch { /* fall back below on insecure HTTP origins */ }
-                if (fallbackCopy(txt)) toast('Playback log copied');
+                if (await copyText(txt)) toast('Playback log copied');
                 else toast('Couldn’t copy to clipboard', 'error');
               } catch (er) { toast(diagErr(er), 'error'); }
             }, ev);
@@ -897,7 +883,7 @@
             const showToken = () => {
               const out = $('#tokenout', box); if (!out || !state.tokenShown) return;
               out.innerHTML = `<p class="small pa-newpass">The new password for apps, shown only now. Copy it into your apps; the page then reloads, so its streams and covers use it too.</p><div class="toolbar"><code class="pa-code">${esc(state.tokenShown)}</code><button class="btn sm primary" id="tokendone">Copy and reload</button></div>`;
-              $('#tokendone', box).onclick = async () => { try { await navigator.clipboard.writeText(state.tokenShown); } catch { /* copied by hand */ } location.reload(); };
+              $('#tokendone', box).onclick = async () => { if (await copyText(state.tokenShown)) location.reload(); else toast('Couldn’t copy to clipboard', 'error'); };
               if (tn) tn.disabled = true;
             };
             if (tn) tn.onclick = async () => {
@@ -973,7 +959,7 @@
               const r = await api('POST', path);
               $('#pkurl').innerHTML = `<div class="notice qrbox" style="margin-top:12px">${r.qr_svg ? `<div class="qr">${r.qr_svg}</div>` : ''}<div><p>Scan with Pubky Ring, or open the link on this device and approve${what}. This page updates by itself.</p><p class="muted small">Pubky Ring is the free app (iPhone and Android, from your app store) that holds your Pubky identity; this node never sees your keys.</p><a class="btn sm" href="${esc(ringOpenUrl(r.url))}">Open in Pubky Ring</a> <button class="btn sm ghost" id="pkcopy">Copy link</button></div></div>`;
               $('#pkurl').scrollIntoView({ behavior: glide(), block: 'center' }); // the QR, not below the fold
-              const pc = $('#pkcopy'); if (pc) pc.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(r.url).then(() => toast('Link copied')).catch(() => toast(r.url)); };
+              const pc = $('#pkcopy'); if (pc) pc.onclick = () => copyText(r.url).then((ok) => toast(ok ? 'Link copied' : 'Couldn’t copy to clipboard', ok ? '' : 'error'));
               const t = setInterval(async () => { try { const st = await api('GET', '/pubky/login'); if (st.status === 'signed_in') { clearInterval(t); forgetPubkyUser(); toast('Signed in as ' + shortKey(st.user)); render(); } } catch (e) { clearInterval(t); toast(e.message, 'error'); } }, 2000);
             } catch (e) { toast(e.message, 'error'); }
           };
