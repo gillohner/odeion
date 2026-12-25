@@ -389,7 +389,7 @@
           }
         }, 350);
       };
-      main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit') && e.target.id !== 'smtagq') preview(); };
+      main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit') && e.target.id !== 'smtagq' && e.target.id !== 'smname') preview(); };
       main.onchange = (e) => {
         if (state.view !== 'smart-edit') { main.onchange = null; return; }
         if (e.target.id === 'smtagmatch') { sync(); overTags(); }
@@ -445,7 +445,12 @@
         try {
           const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body());
           toast(`Saved “${saved.name}”`);
-          if (editor()) setView('smart', saved.id);
+          if (editor()) {
+            // Replace the new-collection editor so Back returns to where it was opened (never the empty form);
+            // when editing an existing one from its page, pop back to that page instead of stacking a duplicate.
+            if (sid !== 'new' && saved.id === sid && navDepth > 0 && history.state?.fromPath === pathFor('smart', saved.id)) goBack('playlists');
+            else setView('smart', saved.id, 'replace');
+          }
         } catch (e) { failEdit(e, '#smsave', had, wa); } finally { if (wa) wa.stop(); }
       };
       const del = $('#smdel');

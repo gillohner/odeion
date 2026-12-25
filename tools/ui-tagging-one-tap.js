@@ -474,8 +474,11 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
         if (onPollStart) { const cb = onPollStart; onPollStart = null; cb(); }
         if (pollGate) await pollGate;
         if (phase === 'fail') return r.fulfill({ status: 502, json: { error: 'homeserver busy' } });
-        const synced = phase === 'done';
-        return r.fulfill({ json: { tags: synced ? [...baseTags, extraTag] : phase === 'more' ? [...baseTags, { ...extraTag, id: 't8', label: 'news' }] : baseTags, homeserver: { connected: true, lost: false, stale: !synced, pending: synced ? 0 : 1 } } });
+        const synced = phase === 'done' || phase === 'ro';
+        const tags = phase === 'ro'
+          ? [...baseTags.map((t) => (t.label === 'ambient' ? { ...t, read_only: true } : t)), extraTag]
+          : synced ? [...baseTags, extraTag] : phase === 'more' ? [...baseTags, { ...extraTag, id: 't8', label: 'news' }] : baseTags;
+        return r.fulfill({ json: { tags, homeserver: { connected: true, lost: false, pending: synced ? 0 : 1, stale: !synced } } });
       });
 
       // 5a. Auto-polls while stale/pending and preserves #filter value + middle caret across redraw
@@ -571,6 +574,30 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       phase = 'done';
       const recoveredAuto = await page.waitForFunction(() => !document.querySelector('#ytagain') && !!document.querySelector('[data-ytrow="zonal"]'), null, { timeout: 8000 }).then(() => true, () => false);
       check(recoveredAuto, 'Your tags: auto-poll recovers automatically after a transient error');
+
+      // 5d. A ticked tag whose last changeable item becomes read_only during a redraw drops from Merge selection
+      phase = 'stale';
+      await fx.go(page, '/tags');
+      await page.waitForSelector('#ytagain', { timeout: 8000 });
+      await page.locator('[data-ytpick="ambient"]').check();
+      await page.locator('[data-ytpick="chill"]').check();
+      check((await page.textContent('#ytmerge')).trim() === 'Merge 2 tags…', 'Your tags: ticking ambient and chill enables Merge 2 tags…');
+      let roMergeBody = null;
+      await page.route('**/v1/tags/merge', async (r) => {
+        roMergeBody = r.request().postDataJSON();
+        return r.fulfill({ json: { to: roMergeBody.to, updated: 2, waiting: 0, kept: 0 } });
+      });
+      phase = 'ro';
+      await page.waitForFunction(() => document.querySelector('[data-ytrow="ambient"] [data-ytpick]') === null && !!document.querySelector('[data-ytrow="zonal"]'), null, { timeout: 8000 });
+      const mergeAfterRo = await page.evaluate(() => ({ dis: document.querySelector('#ytmerge')?.disabled, text: document.querySelector('#ytmerge')?.textContent?.trim(), chillChecked: !!document.querySelector('[data-ytpick="chill"]')?.checked }));
+      check(mergeAfterRo.dis && mergeAfterRo.text === 'Merge…' && mergeAfterRo.chillChecked, `Your tags: tag turning read-only drops from Merge selection without checkbox (${JSON.stringify(mergeAfterRo)})`);
+      await page.locator('[data-ytpick="deep"]').check();
+      await page.click('#ytmerge');
+      await page.waitForSelector('dialog[open] .btn.primary');
+      await page.click('dialog[open] .btn.primary');
+      await waitUntil(() => !!roMergeBody, 5000);
+      check(!!roMergeBody && roMergeBody.sources.join(',') === 'chill,deep', `Your tags: Merge sends only editable checked tags (${JSON.stringify(roMergeBody)})`);
+      await page.unroute('**/v1/tags/merge');
       phase = 'stale';
       await fx.go(page, '/tags');
       await page.waitForSelector('#ytagain', { timeout: 8000 });

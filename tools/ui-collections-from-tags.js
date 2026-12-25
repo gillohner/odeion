@@ -62,6 +62,7 @@ const TAGGED_COL = {
       const at = `${width}px`;
       let savedPayloads = [];
       let queueRequests = [];
+      let previewReqs = 0;
       const Z = { id: 'living', name: 'Living', output: 'upnp:living', queue: [], queue_index: 0, queue_version: 1, transport: 'stopped', shuffle: false, repeat: 'off', volume: 50, outputs: [] };
       const fixtures = {
         '/discover/tags/ambient': { body: TAG_INFO },
@@ -70,6 +71,7 @@ const TAGGED_COL = {
         '/zones': { body: [Z] },
         '/outputs': { body: [{ id: 'upnp:living', name: 'Living', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
         '/zones/living/queue': { body: [] },
+        '/smart': { body: [WITH_RULE] },
         '/smart/s-rule': { body: WITH_RULE },
         '/smart/s-new': { body: TAGGED_COL },
         '/smart/s-rule/tracks': { body: { playlist: WITH_RULE, matched: 0, tracks: [], items: [] } },
@@ -80,11 +82,14 @@ const TAGGED_COL = {
         ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
         ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [Z] }));
       });
-      await page.route('**/v1/smart/preview', (route) => route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(PREVIEW_MIX),
-      }));
+      await page.route('**/v1/smart/preview', (route) => {
+        previewReqs++;
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(PREVIEW_MIX),
+        });
+      });
       await page.route('**/v1/smart', (route) => {
         if (route.request().method() === 'POST') {
           const body = JSON.parse(route.request().postData() || '{}');
@@ -162,6 +167,10 @@ const TAGGED_COL = {
       const uncheckText = await page.textContent('#smuncheck') || '';
       check(uncheckText.includes('left out'), `${at}: unchecked count shown (${uncheckText})`);
       check((await page.$$('#smprev [data-srow]')).length === 4, `${at}: preview renders unified library + streaming rows`);
+      const prevBeforeName = previewReqs;
+      await page.fill('#smname', 'My ambient');
+      await page.waitForTimeout(450);
+      check(previewReqs === prevBeforeName && (await page.$$('#smprev [data-srow]')).length === 4, `${at}: editing #smname does not re-run preview (${prevBeforeName} -> ${previewReqs})`);
       // (the page scrolls inside #main: what is too wide widens that, not the document)
       const wide = () => page.evaluate(() => { const m = document.getElementById('main'); return Math.max(m.scrollWidth - m.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth); });
       check(await wide() <= 0, `${at}: the editor is no wider than the screen (${await wide()})`);
@@ -236,6 +245,8 @@ const TAGGED_COL = {
       saveMode = 'ok';
       await page.click('#smsave');
       await page.waitForSelector('#smsongs [data-srow]');
+      const backAfterNew = (await page.textContent('[data-back]') || '').trim();
+      check(/#ambient/.test(backAfterNew), `${at}: after saving new smart collection from #ambient, Back shows #ambient (got "${backAfterNew}")`);
       check(savedPayloads.length === 1, `${at}: Save sent POST once`);
       const sent = savedPayloads[0] || {};
       check((sent.tags || []).join() === `ambient,ambi,dusk,${'🌙'.repeat(12)},late` && sent.reach === 'following' && sent.match === 'any', `${at}: Save sent the tags, the one still in the box too, and who tagged (${JSON.stringify([sent.tags, sent.reach, sent.match])})`);
@@ -275,7 +286,9 @@ const TAGGED_COL = {
       check(stickyName === await page.textContent('#main .hero h1') && queueRequests[2] && queueRequests[2].shuffle === false && JSON.stringify(q2) === JSON.stringify(q0), `${at}: the Play that stays on top queues what Play does (${JSON.stringify([stickyName, queueRequests[2]])})`);
 
       // 6. Existing rule-based collection opens More rules automatically
-      await fx.go(page, '/smart/s-rule');
+      await fx.go(page, '/playlists');
+      await page.waitForSelector('[data-smart="s-rule"]');
+      await page.click('[data-smart="s-rule"]');
       await page.waitForSelector('#smedit');
       await page.click('#smedit');
       await page.waitForSelector('#smmore');
@@ -336,6 +349,26 @@ const TAGGED_COL = {
       await page.click('[data-smseedrm="1"]');
       await page.click('#smsave');
       for (let i = 0; i < 100 && !put; i++) await page.waitForTimeout(50);
+      await page.waitForSelector('#smplay');
+      const backAfterEdit = (await page.textContent('[data-back]') || '').trim();
+      check(/Collections/.test(backAfterEdit), `${at}: after saving edited smart collection, Back still shows Collections (got "${backAfterEdit}")`);
+      await page.click('[data-back]');
+      const backOk = await page.waitForSelector('#smartnew', { timeout: 5000 }).then(() => true, () => false);
+      check(backOk && new URL(page.url()).pathname === '/playlists', `${at}: Back after editing smart collection returns to /playlists (got ${new URL(page.url()).pathname})`);
+      if (backOk) {
+        // Creating from Collections (+ From tags) -> Save -> Back returns to /playlists without returning to empty editor
+        await page.click('#smartnew');
+        await page.waitForSelector('#smname');
+        await page.fill('#smname', 'From Cols');
+        await page.fill('#smtagq', 'ambient');
+        await page.click('#smsave');
+        await page.waitForSelector('#smsongs [data-srow]');
+        const backFromCols = (await page.textContent('[data-back]') || '').trim();
+        check(/Collections/.test(backFromCols), `${at}: after saving new smart collection from Collections, Back shows Collections (got "${backFromCols}")`);
+        await page.click('[data-back]');
+        const colsBackOk = await page.waitForSelector('#smartnew', { timeout: 5000 }).then(() => true, () => false);
+        check(colsBackOk && new URL(page.url()).pathname === '/playlists', `${at}: Back after creating smart collection returns to /playlists (got ${new URL(page.url()).pathname})`);
+      }
       check(put && JSON.stringify(put.exclude.tracks) === '[77]' && put.network_limit === 40 && put.seeds.length === 1 && put.rules.length === 2 && put.rules[1].field === 'favourite' && put.rules[1].value === true, `${at}: an edit keeps what the page doesn't show (${JSON.stringify(put)})`);
       check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ') || 'none'})`);
       await context.close();
