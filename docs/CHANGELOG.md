@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **Playing a song in *My music* keeps its spinner** when you filter *Find in your files* or leave and return while it loads. Test: `tools/ui-copy-jobs-retry.js`.
+- **Adding to a collection waits 15 seconds at most for your collections,** keeps a newly created collection in the picker when made from a page menu or *Select* even if the refresh fails, and keeps a collection's new name and latest item count across overlapping renames and adds. Test: `tools/ui-collection-picker-first.js`.
+
 ### 2026-12-24
 
 - **Back works while a menu's choice is still running.** One press leaves the page; before, the first one did nothing. A dialog or menu that opens a moment later still closes with Back and the page stays. Closing a sheet of Now playing right before Now playing itself no longer leaves an extra step for Back. Tests: `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-phone-dialog-actions.js`, `tools/ui-np-stop.js`.

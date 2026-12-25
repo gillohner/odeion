@@ -598,11 +598,11 @@ async function runWidth(browser, width) {
       check(await until(async () => new URL(page.url()).pathname === '/albums'), `${tag} Copy dialog: Escape while start is in flight does not double-pop history (${new URL(page.url()).pathname})`);
       await fx.go(page, '/library');
 
-      // My music [data-mplay]: shows Starting… immediately via readAndPlay, survives savePoll redraw, and ignores stale node-zone Play
+      // My music [data-mplay]: shows Starting… immediately via readAndPlay, survives savePoll redraw, #mmq search redraw, and leaving/reopening the page, and ignores stale node-zone Play
       let trackHold = null;
       await page.route('**/v1/library/tracks/*', async (r) => {
         const id = Number(/\/library\/tracks\/(\d+)/.exec(r.request().url())[1]);
-        if (id === 1 && trackHold) await Promise.race([trackHold.p, sleep(10000)]);
+        if (id === 1 && trackHold) await Promise.race([trackHold.p, sleep(25000)]);
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fx.track, id, title: `Song ${id}` }) });
       });
       stateCfg.saving = true;
@@ -613,6 +613,17 @@ async function runWidth(browser, width) {
       check(await until(() => page.evaluate(() => !!document.querySelector('[data-mrow="0"] [data-mplay].starting') && /Starting/.test(document.querySelector('#np .np-wait')?.textContent || ''))), `${tag} My music [data-mplay]: spins and shows "Starting…" while /library/tracks/1 loads`);
       await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
       check(await until(() => page.evaluate(() => { const m = document.querySelector('#mmfiles'); return !!m && !m.dataset.mark && !!document.querySelector('[data-mrow="0"] [data-mplay].starting'); }), 9000), `${tag} My music [data-mplay]: keeps .starting across savePoll redraw`);
+      await page.click('#mmq');
+      await page.fill('#mmq', 'Song 20');
+      check(await until(() => page.evaluate(() => !document.querySelector('[data-mpath="/priv/pubky.music/files/0.flac"]'))), `${tag} My music [data-mplay]: #mmq filter redraw hides Song 0`);
+      await page.fill('#mmq', '');
+      await page.waitForSelector('[data-mpath="/priv/pubky.music/files/0.flac"]', { timeout: 5000 });
+      check(await page.evaluate(() => !!document.querySelector('[data-mpath="/priv/pubky.music/files/0.flac"] [data-mplay].starting')), `${tag} My music [data-mplay]: keeps .starting after #mmq search redraw restores row`);
+      await page.locator('.nav-item[data-view="home"]').first().click();
+      await until(() => page.evaluate(() => !document.querySelector('#mmfiles')));
+      await page.goBack();
+      await page.waitForSelector('[data-mpath="/priv/pubky.music/files/0.flac"]', { timeout: 5000 });
+      check(await page.evaluate(() => !!document.querySelector('[data-mpath="/priv/pubky.music/files/0.flac"] [data-mplay].starting')), `${tag} My music [data-mplay]: keeps .starting after leaving and reopening My music`);
       trackHold.go(); trackHold = null; stateCfg.saving = false;
       check(await until(() => page.evaluate(() => /\/library\/tracks\/1\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''))), `${tag} My music [data-mplay]: loads track 1 on This browser`);
 
@@ -657,6 +668,31 @@ async function runWidth(browser, width) {
         check(await until(async () => qPosts.length === 1 && JSON.stringify(qPosts[0]) === '[2]'), `${tag} My music [data-mplay] on Kitchen: newer track 2 queued (${JSON.stringify(qPosts)})`);
         await fx.landed(kp, /\/library\/tracks\/1$/, () => kHold.go());
         check(qPosts.length === 1 && !/stale track err/.test(await kp.locator('#toast').innerText()), `${tag} My music [data-mplay] on Kitchen: stale failing track 1 read stays silent and queues nothing`);
+
+        // Leaving and reopening My music while track 1 loads, then resolving track 1 while queue POST waits: live row keeps .starting
+        let k2Hold = hold(); let k2QHold = hold(); let k2Asked = () => {}; const k2First = new Promise((res) => { k2Asked = res; }); let k2QAsked = () => {}; const k2QFirst = new Promise((res) => { k2QAsked = res; });
+        await kp.unroute('**/v1/library/tracks/*');
+        await kp.route('**/v1/library/tracks/*', async (r) => {
+          const id = Number(/\/library\/tracks\/(\d+)/.exec(r.request().url())[1]);
+          if (id === 1) { k2Asked(); await Promise.race([k2Hold.p, sleep(25000)]); }
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fx.track, id, title: `Song ${id}` }) });
+        });
+        await kp.unroute('**/v1/zones/kitchen/queue');
+        await kp.route('**/v1/zones/kitchen/queue', async (r) => {
+          if (r.request().method() === 'POST') { k2QAsked(); await Promise.race([k2QHold.p, sleep(25000)]); qPosts.push(JSON.parse(r.request().postData()).track_ids); return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }); }
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+        });
+        await kp.click('[data-mrow="0"] [data-mplay]');
+        await k2First;
+        await kp.locator('.nav-item[data-view="home"]').first().click();
+        await until(() => kp.evaluate(() => !document.querySelector('#mmfiles')));
+        await kp.goBack();
+        await kp.waitForSelector('[data-mpath="/priv/pubky.music/files/0.flac"]', { timeout: 5000 });
+        k2Hold.go();
+        await k2QFirst;
+        check(await kp.evaluate(() => !!document.querySelector('[data-mpath="/priv/pubky.music/files/0.flac"] [data-mplay].starting')), `${tag} My music [data-mplay] on Kitchen: live row keeps .starting across track->queue transition after reopen`);
+        k2QHold.go();
+        check(await until(async () => qPosts.length === 2), `${tag} My music [data-mplay] on Kitchen: queued after reopen`);
       } finally { await kCtx.context.close(); }
     }
 

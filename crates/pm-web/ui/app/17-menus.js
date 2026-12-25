@@ -192,10 +192,10 @@
   // (what the node answers has the collection's count and date as they are now: Add to collection… lists it
   // with them. One no longer in the list, deleted meanwhile, isn't put back: the list is read again)
   const postPlaylistItems = async (plId, body) => {
+    const seq = playlistWriteSeq();
     const d = await api('POST', `/playlists/${encodeURIComponent(plId)}/items`, body);
     if (signedOut() || accountForgotten) return;
-    const i = d && d.summary ? state.playlists.findIndex((x) => x.id === plId) : -1;
-    if (i >= 0) editPlaylists((l) => l.map((x, k) => (k === i ? d.summary : x))); else await readPlaylists(true);
+    await applyPlaylistSummary(plId, seq, d && d.summary);
   };
   const addToPlaylist = async (pl, tracks, uris) => {
     const to = pl.name ? `“${pl.name}”` : 'collection';

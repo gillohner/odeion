@@ -428,8 +428,6 @@
     const kept = was && (redrawing('library:mine') || was.next || Date.now() - was.at < 15000) ? was : null;
     const st = kept || { q: '', files: [], count: 0, bytes: 0, gen: 0, local: null, at: 0, loaded: false };
     state.mineSt = st;
-    const oldSpinAnchor = redrawing('library:mine') && state.starting && state.starting.anchor && state.starting.anchor.hasAttribute('data-mplay') ? state.starting.anchor : null;
-    const oldSpinPath = oldSpinAnchor ? oldSpinAnchor.closest('.mrow')?.dataset.mpath : null;
     // (the search field stays while a search asked before waits: the next letters go into it)
     box.innerHTML = `<div class="toolbar mmsearch"${st.typed != null || st.q || st.count > 20 ? '' : ' hidden'}><label class="sr-only" for="mmq">Find in your files</label><input class="input" id="mmq" type="search" placeholder="Find in your files" autocomplete="off"></div><div id="mmlist"></div>`;
     const list = $('#mmlist', box);
@@ -452,9 +450,7 @@
       // (more rows under the ones shown: a row's button that has the focus keeps it)
       const on = document.activeElement; const onRow = st.moreAt != null && on && list.contains(on) ? on.closest('.mrow') : null;
       const place = !onRow ? null : on.dataset.mdel != null ? `[data-mdel="${on.dataset.mdel}"]` : `[data-mrow="${onRow.dataset.mrow}"] [${on.hasAttribute('data-mplay') ? 'data-mplay' : 'data-mmore'}]`;
-      const spinningPath = state.starting && state.starting.anchor && state.starting.anchor.hasAttribute('data-mplay')
-        ? (list.contains(state.starting.anchor) ? state.starting.anchor.closest('.mrow')?.dataset.mpath : (state.starting.anchor === oldSpinAnchor ? oldSpinPath : null))
-        : null;
+      const spinningPath = state.starting && state.starting.mpath ? state.starting.mpath : null;
       const files = st.files; const songs = files.filter((f) => f.song); const loose = files.filter((f) => !f.song);
       if (!st.count && !st.q) { list.innerHTML = `<div class="card mmempty"><p>No music on your homeserver yet.</p><div class="row-btns"><button class="btn primary" data-libup>${icon('upload')} Upload files</button><button class="btn" data-mmcopy>${icon('upload')} Copy from this node…</button></div></div>`; }
       else if (!files.length) list.innerHTML = '<p class="muted">Nothing matches.</p>';
@@ -463,7 +459,23 @@
         + (files.length < st.count ? `<div id="mmmorebox"><div class="row-btns"><button class="btn ghost" data-mmmore>Show more <span class="muted small">(${fmtCount(st.count - files.length)} more)</span></button></div></div>` : '');
       $$('[data-mplay]', list).forEach((b) => b.onclick = () => {
         const row = b.closest('.mrow'); const f = row && files[Number(row.dataset.mrow)];
-        return readAndPlay(f && f.song ? f.song.title || '' : '', (signal) => api('GET', `/library/tracks/${b.dataset.mplay}`, undefined, signal ? { signal } : {}), (t, ask, turn) => playTracks([t], true, 'end', { ask, ...(turn ? { turn } : {}) }));
+        const path = f ? f.path : null;
+        const p = readAndPlay(f && f.song ? f.song.title || '' : '', (signal) => api('GET', `/library/tracks/${b.dataset.mplay}`, undefined, signal ? { signal } : {}), (t, ask, turn) => {
+          const hadMpath = path && state.starting && state.starting.mpath === path;
+          const out = playTracks([t], true, 'end', { ask, ...(turn ? { turn } : {}) });
+          if (hadMpath && state.starting && !state.starting.mpath) {
+            state.starting.mpath = path;
+            if (!state.starting.anchor) {
+              const live = list.isConnected ? list : $('#mmlist', main);
+              const cur = live ? $$('.mrow', live).find((r) => r.dataset.mpath === path) : null;
+              const nb = cur && $('[data-mplay]', cur);
+              if (nb) { nb.classList.add('starting'); state.starting.anchor = nb; }
+            }
+          }
+          return out;
+        });
+        if (path && state.starting && state.starting.anchor === b) state.starting.mpath = path;
+        return p;
       });
       if (spinningPath != null && state.starting) {
         const row = $$('.mrow', list).find((r) => r.dataset.mpath === spinningPath);
