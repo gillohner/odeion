@@ -149,6 +149,32 @@ pub fn url_of_page(kind: &str, id: &str) -> Option<String> {
     url::Url::parse(&u).ok().map(|_| u)
 }
 
+/// The service a URL belongs to, as people say it.
+pub fn site_of(u: &str) -> Option<String> {
+    let host = url::Url::parse(u)
+        .ok()?
+        .host_str()?
+        .trim_start_matches("www.")
+        .to_string();
+    Some(
+        match host.as_str() {
+            "tidal.com" | "listen.tidal.com" => "TIDAL",
+            "qobuz.com" | "open.qobuz.com" | "play.qobuz.com" => "Qobuz",
+            "open.spotify.com" => "Spotify",
+            "deezer.com" => "Deezer",
+            "music.apple.com" => "Apple Music",
+            "musicbrainz.org" => "MusicBrainz",
+            "youtube.com" | "music.youtube.com" | "m.youtube.com" | "youtu.be" => "YouTube",
+            "bandcamp.com" => "Bandcamp",
+            "jamendo.com" => "Jamendo",
+            "music.amazon.com" => "Amazon Music",
+            h if h.ends_with(".bandcamp.com") => "Bandcamp",
+            other => return Some(other.to_string()),
+        }
+        .to_string(),
+    )
+}
+
 /// The service page of a queue URI (`tidal:track:1` → `https://tidal.com/track/1`).
 pub fn page_of_queue_uri(uri: &str) -> Option<String> {
     let (svc, rest) = uri.split_once(':')?;

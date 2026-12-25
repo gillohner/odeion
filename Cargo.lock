@@ -4095,6 +4095,7 @@ dependencies = [
  "pm-endpoint",
  "pm-library",
  "pm-model",
+ "pm-offline",
  "pm-pubky",
  "pm-sources",
  "pm-web",

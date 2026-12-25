@@ -2038,8 +2038,7 @@ mod merge_tests {
             plays_from: None,
             connect: Vec::new(),
             versions: 0,
-            reason: None,
-            actor: None,
+            ..Default::default()
         }
     }
 

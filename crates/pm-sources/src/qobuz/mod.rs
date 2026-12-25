@@ -934,7 +934,71 @@ pub async fn get_json(
             message(&v)
         ))),
         404 => Err(SourceError::not_found("not on Qobuz").into()),
+        429 => Err(SourceError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Qobuz answered 429: {}", message(&v)),
+        )
+        .into()),
         _ => Err(upstream(format!("{path} answered {status}: {}", message(&v))).into()),
+    }
+}
+
+/// Lightweight metadata (title, artist, cover/portrait) for one Qobuz track, album, or artist,
+/// fetched in a single API call without loading discographies.
+pub async fn describe_item(
+    http: &reqwest::Client,
+    app: &App,
+    token: &str,
+    kind: &str,
+    id: &str,
+) -> Result<DescribeMeta, CallError> {
+    match kind {
+        "track" => {
+            let t = get_json(
+                http,
+                app,
+                token,
+                "track/get",
+                &[("track_id", numeric(id)?.to_string())],
+            )
+            .await?;
+            Ok(DescribeMeta {
+                title: t["title"].as_str().unwrap_or_default().to_string(),
+                artist: artist_of(&t),
+                image: image_of(&t["album"]),
+            })
+        }
+        "album" => {
+            let a = get_json(
+                http,
+                app,
+                token,
+                "album/get",
+                &[("album_id", album_id(id)?.to_string())],
+            )
+            .await?;
+            Ok(DescribeMeta {
+                title: a["title"].as_str().unwrap_or_default().to_string(),
+                artist: artist_of(&a),
+                image: image_of(&a),
+            })
+        }
+        "artist" => {
+            let a = get_json(
+                http,
+                app,
+                token,
+                "artist/get",
+                &[("artist_id", numeric(id)?.to_string())],
+            )
+            .await?;
+            Ok(DescribeMeta {
+                title: a["name"].as_str().unwrap_or_default().to_string(),
+                artist: None,
+                image: image_of(&a),
+            })
+        }
+        _ => Err(SourceError::bad_request("kind is track, album or artist").into()),
     }
 }
 

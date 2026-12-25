@@ -1522,64 +1522,7 @@ pub struct DiscoverQuery {
     pub uri: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct DiscoverItem {
-    /// Canonical music URL.
-    pub uri: String,
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub description: Option<String>,
-    pub image: Option<String>,
-    pub taggers: Option<u32>,
-    /// The matching library track, when the user owns it.
-    pub in_library: Option<Track>,
-    /// `track`, `album`, `artist` or `playlist` (from the card's type).
-    #[serde(default)]
-    pub kind: String,
-    /// The service the card is from ("TIDAL", "Bandcamp", …).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub site: Option<String>,
-    /// Pinakes resource id, for `/v1/discover/item`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pinakes_id: Option<String>,
-    /// How many services carry the same thing (the Pinakes group).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_size: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_id: Option<String>,
-    /// Queue URI when the node can stream the card's own page (TIDAL, Deezer).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub playable: Option<String>,
-    /// "Play on…" / "Open on…": the same thing on other services, tagged first.
-    #[serde(default)]
-    pub also_on: Vec<Version>,
-    /// The card's own page (a service URL), when it is one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page: Option<String>,
-    /// Where Play will take this from, resolved through the node's connected
-    /// services: the library, else the best service link. `None` with
-    /// `connect` naming the services that have it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plays_from: Option<PlaysFrom>,
-    /// Services that have this item but are not connected to this node.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub connect: Vec<String>,
-    /// Other listings of the same song merged into this one (two Pinakes groups, a remaster).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub versions: u32,
-    /// Why this item appears here (e.g. `"tagged #dub by Ana"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    /// Person who tagged or shared it, when attributed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub actor: Option<crate::profiles::PersonCard>,
-}
-
-/// `POST /v1/discover/describe`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DescribeRequest {
-    pub uris: Vec<String>,
-}
+// `POST /v1/discover/describe` and `DiscoverItem` live in `pm_sources::types` (re-exported above).
 
 /// A link from an item page to another one (artist, album).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1791,24 +1734,6 @@ pub struct ItemContents {
     /// restricts): the page shows it instead of an empty list, with Play off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
-}
-
-/// Where an item plays from (the "Plays from" chip).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlaysFrom {
-    /// `library`, `tidal`, `deezer`, `spotify`.
-    pub service: String,
-    /// `track` or `album`.
-    pub kind: String,
-    /// Source item id (`track:<id>` / `album:<id>`); the library track or album id.
-    pub id: String,
-    /// Short text for the chip ("TIDAL", "Deezer · 30 s preview", "Your library · FLAC").
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    /// `preview` when the service only gives excerpts, `connect` when the
-    /// service plays on its own device (Spotify Connect), else `full`.
-    pub mode: String,
 }
 
 /// `GET /v1/discover/play`: what to queue for an item.
@@ -2252,10 +2177,6 @@ pub struct ListenImport {
 pub struct ListenImportQuery {
     #[serde(default)]
     pub public: Option<bool>,
-}
-
-fn is_zero(n: &u32) -> bool {
-    *n == 0
 }
 
 // ---- bulk upload to the homeserver's private storage (files.rs) ----

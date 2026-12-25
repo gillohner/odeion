@@ -443,7 +443,18 @@
   // ("album", "song", never the describer's "other"), and an album's Play says it is the album. On a
   // phone it stays in the line under the title: next to a plays chip a row-end word left the
   // title no room.
-  const discoverRows = (items) => `<div class="list">${items.map((it, i) => { const kind = it.kind && it.kind !== 'other' ? homeKind(it) : ''; const plays = playsChip(it); const lead = it.image ? `<span class="thumbwrap"><span class="thumb mono" aria-hidden="true" style="background:linear-gradient(135deg, hsl(${hue(it.title || it.uri)} 38% 30%), hsl(${(hue(it.title || it.uri) + 40) % 360} 42% 18%))">${esc(initials(it.title || 'M'))}</span><img class="thumb" src="${esc(imgSrc(it.image))}" alt="" loading="lazy" data-err="remove"></span>` : `<div class="avatar" style="background:hsl(${hue(it.title || it.uri)} 35% 28%)">${esc(initials(it.title || 'M'))}</div>`; return `<div class="list-row clickable${plays ? ' has-plays' : ''}" data-ditem="${i}"${it.uri ? ` data-uri="${esc(it.uri)}"` : ''}>${lead}<div class="grow"><div class="name">${esc(itemName(it))} ${it.site ? `<span class="src-badge">${esc(it.site.toUpperCase())}</span>` : ''}${it.in_library ? '<span class="pill ok">in library</span>' : ''}</div><div class="sub">${esc([it.artist, it.group_size ? `on ${it.group_size} services` : null, it.taggers ? `${it.taggers} tagger${it.taggers === 1 ? '' : 's'}` : null].filter(Boolean).join(' · '))}${kind ? `<span class="subkind">${it.artist || it.group_size || it.taggers ? ' · ' : ''}${esc(kind)}</span>` : ''}</div></div>${kind ? `<span class="muted small rowkind">${esc(kind)}</span>` : ''}${plays}<span class="row-actions"><button class="icon-btn" data-dplay="${i}" title="Play" aria-label="Play ${it.kind === 'album' ? 'the album ' : ''}${esc(itemName(it))}">${icon('play')}</button><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-dmore="${i}" title="More" aria-label="More for ${esc(itemName(it))}">${icon('more')}</button></span></div>`; }).join('')}</div>`;
+  const discoverRowHtml = (it, i) => {
+    const kind = it.kind && it.kind !== 'other' ? homeKind(it) : '';
+    const plays = playsChip(it);
+    const label = itemName(it);
+    const hint = it.title || it.uri;
+    const lead = it.image
+      ? `<span class="thumbwrap"><span class="thumb mono" aria-hidden="true" style="background:linear-gradient(135deg, hsl(${hue(hint)} 38% 30%), hsl(${(hue(hint) + 40) % 360} 42% 18%))">${esc(initials(it.title || 'M'))}</span><img class="thumb" src="${esc(imgSrc(it.image))}" alt="" loading="lazy" data-err="remove"></span>`
+      : `<div class="avatar" style="background:hsl(${hue(hint)} 35% 28%)">${esc(initials(it.title || 'M'))}</div>`;
+    const subParts = [it.artist, !it.title && !it.gone ? it.error : null, it.loading ? 'Loading\u2026' : null, it.group_size ? `on ${it.group_size} services` : null, it.taggers ? `${it.taggers} tagger${it.taggers === 1 ? '' : 's'}` : null].filter(Boolean);
+    return `<div class="list-row clickable${plays ? ' has-plays' : ''}" data-ditem="${i}"${it.uri ? ` data-uri="${esc(it.uri)}"` : ''} tabindex="0" role="button">${lead}<div class="grow"><div class="name">${esc(label)} ${it.site ? `<span class="src-badge">${esc(it.site.toUpperCase())}</span>` : ''}${it.in_library ? '<span class="pill ok">in library</span>' : ''}</div><div class="sub">${esc(subParts.join(' \u00b7 '))}${kind ? `<span class="subkind">${subParts.length ? ' \u00b7 ' : ''}${esc(kind)}</span>` : ''}</div></div>${kind ? `<span class="muted small rowkind">${esc(kind)}</span>` : ''}${plays}<span class="row-actions"><button class="icon-btn" data-dplay="${i}" title="Play" aria-label="Play ${it.kind === 'album' ? 'the album ' : ''}${esc(label)}">${icon('play')}</button><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-dmore="${i}" title="More" aria-label="More for ${esc(label)}">${icon('more')}</button></span></div>`;
+  };
+  const discoverRows = (items) => `<div class="list">${items.map(discoverRowHtml).join('')}</div>`;
   // Charts and search as artwork tiles (Roon-style), with the same play/menu actions as the rows.
   // Service marks for badges: simple monochrome glyphs in the spirit of each
   // service's logo (no trademarked artwork copied), a note for the rest.
@@ -512,13 +523,38 @@
   const siteName = (site) => { const k = knownSvc(srcSvc(site)); return (k && k !== 'library' && SERVICE_NAMES[k]) || site; };
   const itemName = (it) => {
     if (it.title) return it.title;
+    if (it.loading) return 'Loading name\u2026';
+    if (it.gone) {
+      const on = it.site ? siteName(it.site) : untitledOn(it);
+      return on ? `No longer on ${on}` : 'No longer available';
+    }
+    if (it.error) {
+      const on = it.site ? siteName(it.site) : untitledOn(it);
+      return on ? `Couldn\u2019t load name on ${on}` : 'Couldn\u2019t load name';
+    }
     if (/^track:/.test(it.uri || '')) return 'Untitled';
     const on = it.site ? siteName(it.site) : untitledOn(it);
     return on === '' ? 'Untitled' : `Untitled on ${on || 'another service'}`;
   };
   // Describe music URLs that are not in the library (favourites, playlists, history).
   const fallbackKind = (u) => (noPageHere(u) ? 'other' : discoverLinkKind(u));
-  const describe = async (uris) => { if (!uris.length) return []; try { return (await api('POST', '/discover/describe', { uris }) || []).map((it) => (!it.kind || it.kind === 'other' ? { ...it, kind: fallbackKind(it.uri || it.page) } : it)); } catch { return uris.map((u) => ({ uri: u, page: u, title: null, site: null, also_on: [], kind: fallbackKind(u) })); } };
+  const describeFailItems = (uris, msg) => uris.map((u) => {
+    const svc = serviceOfUrl(u);
+    return {
+      uri: u, page: u, title: null, site: svc ? SERVICE_NAMES[svc] || svc : null,
+      also_on: [], kind: fallbackKind(u), stop: true,
+      error: msg || (isOffline() ? 'Offline \u2014 name couldn\u2019t be loaded' : 'Name couldn\u2019t be loaded'),
+    };
+  });
+  const describe = async (uris, opts = {}) => {
+    if (!uris.length) return [];
+    try {
+      const body = opts && opts.cachedOnly ? { uris, cached_only: true } : { uris };
+      return (await api('POST', '/discover/describe', body) || []).map((it) => (!it.kind || it.kind === 'other' ? { ...it, kind: fallbackKind(it.uri || it.page) } : it));
+    } catch (e) {
+      return describeFailItems(uris, isOffline() ? 'Offline \u2014 name couldn\u2019t be loaded' : (e && e.message) || 'Name couldn\u2019t be loaded');
+    }
+  };
   // A source's state for its tab's dot: connected, not set up, an error, or switched off.
   const srcState = (x) => {
     if (!x.enabled) return { cls: 'off', label: 'Turned off', long: 'Turned off.' };

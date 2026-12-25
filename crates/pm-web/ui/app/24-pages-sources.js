@@ -55,7 +55,7 @@
           const ah = $('#aheart'); if (ah) ah.onclick = async () => {
             const on = state.favUris.has(it.url);
             try {
-              if (!await setFavourite({ uri: it.url }, !on)) return;
+              if (!await setFavourite({ uri: it.url }, !on, true, false, favMeta({ title: it.title, artist: it.creator, image: it.image, kind: 'album', site: srcName || source }))) return;
               // (this page drawn again, or left and opened again, meanwhile: the heart on it now)
               const now = state.view === 'source-item' && state.viewArg && state.viewArg.id === id && state.viewArg.source === source ? $('#aheart', main) : null;
               if (now) setHeart(now, state.favUris.has(it.url), it.title || 'this album');

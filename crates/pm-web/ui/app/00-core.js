@@ -163,7 +163,7 @@
   // (a collection that also holds links, albums, artists or posts). The same words on every list of playlists.
   const plCount = (p) => countOf(p.items || 0, p.tracks_only ? 'songs' : 'items');
   // Which service a page link belongs to ("Open in Audius", not "Open in")
-  const SERVICE_HOSTS = { 'audius.co': 'audius', 'archive.org': 'archive', 'deezer.com': 'deezer', 'tidal.com': 'tidal', 'listen.tidal.com': 'tidal', 'open.spotify.com': 'spotify', 'jamendo.com': 'jamendo', 'musicbrainz.org': 'musicbrainz' };
+  const SERVICE_HOSTS = { 'audius.co': 'audius', 'archive.org': 'archive', 'deezer.com': 'deezer', 'tidal.com': 'tidal', 'listen.tidal.com': 'tidal', 'qobuz.com': 'qobuz', 'open.qobuz.com': 'qobuz', 'play.qobuz.com': 'qobuz', 'open.spotify.com': 'spotify', 'jamendo.com': 'jamendo', 'musicbrainz.org': 'musicbrainz' };
   const serviceOfUrl = (u) => { try { return SERVICE_HOSTS[new URL(u).hostname.replace(/^www\./, '')] || ''; } catch { return ''; } };
   // A Pubky key as people read it: no "pubky" prefix, shortened in the middle; the copy button
   // copies all of it (owner, 2026-10-22)

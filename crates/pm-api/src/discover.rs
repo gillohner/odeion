@@ -73,8 +73,7 @@ pub(crate) fn card_item(acc: &ServiceAccess, lib: &Library, c: &pm_pubky::pinake
         page: Some(c.uri.clone()),
         plays_from: None,
         connect: Vec::new(),
-        reason: None,
-        actor: None,
+        ..Default::default()
     }
 }
 
@@ -125,8 +124,7 @@ fn item(acc: &ServiceAccess, lib: &Library, d: &DiscoveredItem) -> DiscoverItem 
         page: Some(d.card.uri.clone()),
         plays_from: None,
         connect: Vec::new(),
-        reason: None,
-        actor: None,
+        ..Default::default()
     };
     let r = resolve(acc, &it, None);
     it.plays_from = r.plays_from;
@@ -688,7 +686,7 @@ pub(crate) async fn describe(
     State(s): State<Arc<NodeState>>,
     Json(req): Json<DescribeRequest>,
 ) -> ApiResult<Vec<DiscoverItem>> {
-    Ok(Json(describe_uris(&s, &req.uris).await))
+    Ok(Json(describe_uris_with(&s, &req.uris, req.cached_only).await))
 }
 
 fn miss_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
@@ -879,12 +877,35 @@ pub(crate) fn described_before(
 
 /// The rows behind [`describe`], one per URL in order (at most 500).
 pub(crate) async fn describe_uris(s: &Arc<NodeState>, uris: &[String]) -> Vec<DiscoverItem> {
+    describe_uris_with(s, uris, false).await
+}
+
+async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], cached_only: bool) -> Vec<DiscoverItem> {
     let uris: Vec<String> = uris
         .iter()
         .map(|u| u.trim().to_string())
         .filter(|u| !u.is_empty())
         .take(500)
         .collect();
+    if cached_only {
+        let now = pm_library::db::now_unix();
+        let lib = s.library.lock().expect("library poisoned");
+        return uris
+            .iter()
+            .map(|u| {
+                lib.get_setting(&format!("describe2.{u}"))
+                    .ok()
+                    .flatten()
+                    .and_then(|j| serde_json::from_str::<(i64, DiscoverItem)>(&j).ok())
+                    .filter(|(at, it)| {
+                        let ttl = if it.pinakes_id.is_some() { 86_400 } else { 600 };
+                        now - *at < ttl
+                    })
+                    .map(|(_, it)| it)
+                    .unwrap_or_else(|| bare_item(u))
+            })
+            .collect();
+    }
     let (mut found, missing, now) = pinakes_cached_lookup(s, &uris, None, false).await;
     let mut fresh: Vec<(String, DiscoverItem)> = Vec::new();
     let mut unknown_to_pinakes = Vec::new();
@@ -947,37 +968,15 @@ pub(crate) async fn describe_uris(s: &Arc<NodeState>, uris: &[String]) -> Vec<Di
                 page: Some(u.clone()),
                 plays_from: None,
                 connect: Vec::new(),
-                reason: None,
-                actor: None,
+                ..Default::default()
             })
         })
         .collect()
 }
 
-/// The service a URL belongs to, as people say it.
+/// The service a URL belongs to, as people say it (shared with phone mode via `pm_sources::pages`).
 pub(crate) fn site_of(u: &str) -> Option<String> {
-    let host = url::Url::parse(u)
-        .ok()?
-        .host_str()?
-        .trim_start_matches("www.")
-        .to_string();
-    Some(
-        match host.as_str() {
-            "tidal.com" | "listen.tidal.com" => "TIDAL",
-            "qobuz.com" | "open.qobuz.com" | "play.qobuz.com" => "Qobuz",
-            "open.spotify.com" => "Spotify",
-            "deezer.com" => "Deezer",
-            "music.apple.com" => "Apple Music",
-            "musicbrainz.org" => "MusicBrainz",
-            "youtube.com" | "music.youtube.com" | "m.youtube.com" | "youtu.be" => "YouTube",
-            "bandcamp.com" => "Bandcamp",
-            "jamendo.com" => "Jamendo",
-            "music.amazon.com" => "Amazon Music",
-            h if h.ends_with(".bandcamp.com") => "Bandcamp",
-            other => return Some(other.to_string()),
-        }
-        .to_string(),
-    )
+    pm_sources::pages::site_of(u)
 }
 
 /// One URL through its own provider's API (no Pinakes card yet).
@@ -1036,8 +1035,7 @@ pub(crate) async fn describe_from_provider(s: &NodeState, u: &str) -> Option<Dis
         page: Some(u.to_string()),
         plays_from: None,
         connect: Vec::new(),
-        reason: None,
-        actor: None,
+        ..Default::default()
     };
     let r = resolve(&acc, &it, None);
     it.plays_from = r.plays_from;
@@ -2089,8 +2087,7 @@ fn bare_item(u: &str) -> DiscoverItem {
         page: Some(u.to_string()),
         plays_from: None,
         connect: Vec::new(),
-        reason: None,
-        actor: None,
+        ..Default::default()
     }
 }
 
@@ -2170,8 +2167,7 @@ fn detail_item(s: &NodeState, r: &pm_pubky::pinakes::ResourceDetail) -> (Discove
         page: Some(r.card.uri.clone()),
         plays_from: None,
         connect: Vec::new(),
-        reason: None,
-        actor: None,
+        ..Default::default()
     };
     drop(lib);
     let res = resolve(&acc, &item, album.filter(|_| kind == "album"));

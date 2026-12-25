@@ -341,7 +341,7 @@
       ...(canTag() && (tagTarget || (o.kind === 'playlist' && canBeTagged(o.songs).length)) ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || canBeTagged(o.songs), o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
-      ...(song && (song.track_id != null || songUri) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'heart-fill' : 'heart', run: () => keepItemFocus(async () => { try { if (await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri }, !singleFav)) { if (['favourites', 'item', 'smart'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
+      ...(song && (song.track_id != null || songUri) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'heart-fill' : 'heart', run: () => keepItemFocus(async () => { try { if (await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri }, !singleFav, true, false, favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }))) { if (['favourites', 'item', 'smart'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
       // (as a song row's Start radio, trackMenu: the radio goes on for the zone whose queue the song
       // replaced, also when you switch zone while it is sent, and the toast then names that zone;
       // before, the zone switched to got the radio and the one playing the song had none)
@@ -829,7 +829,7 @@
       const ref = t.track_id != null ? { track_id: t.track_id } : { uri: t.page || (t.id ? uriOf('song', t.id) : null) };
       if (ref.uri == null && ref.track_id == null) { toast('This song has no address to save yet'); return; }
       const on = !b.classList.contains('on');
-      if (await setFavourite(ref, on)) setHeart(b, on, t.title);
+      if (await setFavourite(ref, on, true, false, favMeta({ title: t.title, artist: t.artist, image: t.image, kind: 'track', site: serviceOfUrl(t.page || '') }))) setHeart(b, on, t.title);
     }; });
     $$('[data-ssong]', box).forEach((a) => a.onclick = (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); const t = all[Number(a.dataset.ssong)]; if (songSite(t)) return openWebOrTell(songSite(t)); setView('item', { kind: 'song', id: t.id }); });
     hydrateArtistCredits(box);

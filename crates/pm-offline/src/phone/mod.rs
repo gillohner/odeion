@@ -11,6 +11,7 @@
 pub mod account;
 pub mod collections;
 pub mod data;
+pub mod describe;
 pub mod files;
 pub mod home;
 pub mod item;
@@ -121,6 +122,8 @@ pub struct Phone {
     pub(crate) downloads: svc_downloads::Downloads,
     /// Songs added to the phone.
     pub(crate) songs: songs::Songs,
+    /// Cached names of bookmarked links (`bookmark-names.json`, separate from `data.json`).
+    pub(crate) names: describe::NameCache,
     /// The person's Pubky account, once its session is restored.
     account: tokio::sync::RwLock<Option<Arc<account::Account>>>,
     /// Asks the vault sync to run now (a sign-in made or ended here).
@@ -196,6 +199,7 @@ impl Phone {
         let store = Arc::new(store::FileStore::open(&c.dir)?);
         let streams = stream::Streams::open(&c.cache)?;
         let songs = songs::Songs::open(&c.dir)?;
+        let names = describe::NameCache::open(&c.dir);
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
@@ -212,6 +216,7 @@ impl Phone {
             streams,
             downloads: Default::default(),
             songs,
+            names,
             account: Default::default(),
             sync_now: Default::default(),
             data_now: Default::default(),
@@ -420,6 +425,7 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/play-order", get(play_order).put(put_play_order))
         .route("/v1/sources", get(sources))
         .route("/v1/search", get(search::search))
+        .route("/v1/discover/describe", post(describe::describe))
         .route(
             "/v1/favourites",
             get(data::bookmarks).put(data::add).delete(data::remove),

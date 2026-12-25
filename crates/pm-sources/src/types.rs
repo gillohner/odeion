@@ -209,3 +209,182 @@ pub struct CheckResult {
     pub ok: bool,
     pub detail: String,
 }
+
+/// Where an item plays from (the "Plays from" chip).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaysFrom {
+    /// `library`, `tidal`, `deezer`, `spotify`, `qobuz`.
+    pub service: String,
+    /// `track`, `album`, or `artist`.
+    pub kind: String,
+    /// Source item id (`track:<id>` / `album:<id>`); the library track or album id.
+    pub id: String,
+    /// Short text for the chip ("TIDAL", "Deezer · 30 s preview", "Your library · FLAC").
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// `preview` when the service only gives excerpts, `connect` when the
+    /// service plays on its own device (Spotify Connect), else `full`.
+    pub mode: String,
+}
+
+/// A person on a tag chip or in a list.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PersonCard {
+    /// Raw z32 key.
+    pub id: String,
+    /// Their name, or a short form of the key when Nexus doesn't know them yet.
+    pub name: String,
+    /// `/v1/profiles/<id>/avatar`, when they have a picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    /// The person signed in on this node.
+    #[serde(default)]
+    pub you: bool,
+    /// You follow them.
+    #[serde(default)]
+    pub following: bool,
+    /// Nexus has indexed them.
+    #[serde(default)]
+    pub known: bool,
+    /// Whether `following` is known (`false` when Nexus failed/timed out and no fresh local note exists).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub follow_known: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+impl Default for PersonCard {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            avatar: None,
+            you: false,
+            following: false,
+            known: false,
+            follow_known: true,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PersonCard {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            id: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            avatar: Option<String>,
+            #[serde(default)]
+            you: bool,
+            #[serde(default)]
+            following: bool,
+            #[serde(default)]
+            known: bool,
+            #[serde(default = "default_true")]
+            follow_known: bool,
+        }
+        let r = Raw::deserialize(d)?;
+        Ok(Self {
+            id: r.id,
+            name: r.name,
+            avatar: r.avatar,
+            you: r.you,
+            following: r.following,
+            known: r.known,
+            follow_known: r.follow_known,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DiscoverItem {
+    /// Canonical music URL.
+    pub uri: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub description: Option<String>,
+    pub image: Option<String>,
+    pub taggers: Option<u32>,
+    /// The matching library track, when the user owns it.
+    pub in_library: Option<pm_model::Track>,
+    /// `track`, `album`, `artist` or `playlist` (from the card's type).
+    #[serde(default)]
+    pub kind: String,
+    /// The service the card is from ("TIDAL", "Bandcamp", …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// Pinakes resource id, for `/v1/discover/item`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinakes_id: Option<String>,
+    /// How many services carry the same thing (the Pinakes group).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    /// Queue URI when the node can stream the card's own page (TIDAL, Deezer, Qobuz).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playable: Option<String>,
+    /// "Play on…" / "Open on…": the same thing on other services, tagged first.
+    #[serde(default)]
+    pub also_on: Vec<Version>,
+    /// The card's own page (a service URL), when it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    /// Where Play will take this from, resolved through the node's connected
+    /// services: the library, else the best service link. `None` with
+    /// `connect` naming the services that have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plays_from: Option<PlaysFrom>,
+    /// Services that have this item but are not connected to this node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connect: Vec<String>,
+    /// Other listings of the same song merged into this one (two Pinakes groups, a remaster).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub versions: u32,
+    /// Why this item appears here (e.g. `"tagged #dub by Ana"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Person who tagged or shared it, when attributed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<PersonCard>,
+    /// Why naming this link failed (`None` when named or not looked up).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// `true` when the service answered 404 (no longer on the service).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+    /// `true` when the service refused with HTTP 429 (rate-limited).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rate_limited: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// `POST /v1/discover/describe`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DescribeRequest {
+    pub uris: Vec<String>,
+    /// Return only locally cached names without querying upstream services.
+    #[serde(default)]
+    pub cached_only: bool,
+}
+
+/// Lightweight metadata for describing a bookmarked song, album, or artist link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DescribeMeta {
+    pub title: String,
+    pub artist: Option<String>,
+    pub image: Option<String>,
+}

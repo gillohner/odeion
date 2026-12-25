@@ -496,10 +496,20 @@ fn canonical(uri: &str) -> Result<pm_model::MusicUri, SourceError> {
     pm_model::MusicUri::parse(&link).map_err(|e| SourceError::bad_request(format!("{uri}: {e}")))
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(crate) struct Item {
     uri: Option<String>,
     track_id: Option<i64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    image: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    site: Option<String>,
 }
 
 /// Resolve an item reference (`track_id` or `uri`) to a taggable/collectable canonical URL.
@@ -613,6 +623,18 @@ async fn bookmark(p: &Arc<Phone>, it: &Item, on: bool) -> Response {
     if let Err(e) = kept {
         return not_kept(e);
     }
+    if on {
+        p.names
+            .remember_hint(
+                &url,
+                it.title.as_deref(),
+                it.artist.clone(),
+                it.image.clone(),
+                it.kind.clone(),
+                it.site.clone(),
+            )
+            .await;
+    }
     p.data_soon();
     Json(json!({ "uri": url, "favourite": on, "pending": true })).into_response()
 }
@@ -640,6 +662,7 @@ pub(crate) async fn played(State(p): State<Arc<Phone>>, Json(b): Json<Played>) -
     let it = Item {
         uri: b.uri,
         track_id: b.track_id,
+        ..Default::default()
     };
     let uri = match uri_of(&p, &it).and_then(|u| canonical(&u)) {
         Ok(u) => u,
@@ -2732,6 +2755,7 @@ mod tests {
             Json(Item {
                 uri: Some("tidal:track:1".into()),
                 track_id: None,
+                ..Default::default()
             }),
         )
         .await;
@@ -2763,6 +2787,7 @@ mod tests {
         let item = || Item {
             uri: Some("tidal:track:1".into()),
             track_id: None,
+            ..Default::default()
         };
         let r = add(State(p.clone()), Json(item())).await;
         assert_eq!(r.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
@@ -2821,6 +2846,7 @@ mod tests {
             Json(Item {
                 uri: Some("tidal:track:2".into()),
                 track_id: None,
+                ..Default::default()
             }),
         )
         .await;

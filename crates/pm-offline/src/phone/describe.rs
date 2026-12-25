@@ -1,0 +1,669 @@
+//! Naming bookmarks from other services in phone mode (`POST /v1/discover/describe`):
+//!
+//! - Reads and persists a local cache (`phone/<pubky>/bookmark-names.json`), separate from
+//!   `data.json` so losing or corrupting the cache never loses a bookmark or touches `data.json`'s
+//!   safety rules.
+//! - Only asks the service each link belongs to (TIDAL or Qobuz) with the person's own sign-in;
+//!   never sends the bookmark list to Pinakes, MusicBrainz, or another service.
+//! - Fetches uncached entries at most a few at a time per service (`CONCURRENCY = 4`) and stops
+//!   for that service on HTTP 429 or ended session.
+//! - Never turns a failed lookup or 404 into "Untitled": sets `error` (and `gone` on 404) so the
+//!   UI says plainly what happened and retries on reopen or when back online.
+
+use super::item::service_item_of_url;
+use super::{qobuz, tidal, Phone};
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::Json;
+use futures_util::future::join_all;
+use pm_sources::pages::site_of;
+use pm_sources::types::{DescribeMeta, DescribeRequest, DiscoverItem, PlaysFrom};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const CACHE_FILE: &str = "bookmark-names.json";
+const MAX_URIS_PER_CALL: usize = 500;
+const MAX_CACHE_ENTRIES: usize = 10_000;
+const CONCURRENCY: usize = 4;
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct CachedName {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playable: Option<String>,
+    #[serde(default)]
+    pub at: i64,
+}
+
+/// Separate on-disk name cache for bookmarks in phone mode (`bookmark-names.json`).
+#[derive(Clone)]
+pub(crate) struct NameCache {
+    inner: Arc<NameCacheInner>,
+}
+
+struct NameCacheInner {
+    path: PathBuf,
+    entries: Mutex<BTreeMap<String, CachedName>>,
+    write_lock: Mutex<()>,
+}
+
+fn cap_str(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn valid_image_url(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() || t.chars().count() > 2048 {
+        return None;
+    }
+    let ok = t.starts_with("https://")
+        || t.starts_with("http://")
+        || t.starts_with("/v1/")
+        || t.starts_with("data:image/");
+    ok.then(|| t.to_string())
+}
+
+impl NameCache {
+    pub fn open(dir: &std::path::Path) -> Self {
+        let path = dir.join(CACHE_FILE);
+        let entries = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<BTreeMap<String, CachedName>>(&bytes) {
+                Ok(map) => map,
+                Err(e) => {
+                    tracing::warn!(
+                        "phone mode: {} couldn't be read ({e}); starting with empty name cache",
+                        path.display()
+                    );
+                    BTreeMap::new()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) => {
+                tracing::warn!(
+                    "phone mode: {} couldn't be read ({e}); starting with empty name cache",
+                    path.display()
+                );
+                BTreeMap::new()
+            }
+        };
+        Self {
+            inner: Arc::new(NameCacheInner {
+                path,
+                entries: Mutex::new(entries),
+                write_lock: Mutex::new(()),
+            }),
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<CachedName> {
+        self.inner
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
+    }
+
+    pub async fn put_many(&self, items: Vec<(String, CachedName)>) {
+        if items.is_empty() {
+            return;
+        }
+        let inner = self.inner.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _w = inner.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let snapshot = {
+                let mut map = inner.entries.lock().unwrap_or_else(|e| e.into_inner());
+                for (k, v) in items {
+                    map.insert(k, v);
+                }
+                if map.len() > MAX_CACHE_ENTRIES {
+                    let mut by_age: Vec<(i64, String)> = map.iter().map(|(k, v)| (v.at, k.clone())).collect();
+                    by_age.sort_by_key(|(at, _)| *at);
+                    let drop_n = map.len() - MAX_CACHE_ENTRIES;
+                    for (_, k) in by_age.into_iter().take(drop_n) {
+                        map.remove(&k);
+                    }
+                }
+                map.clone()
+            };
+            if let Err(e) = save_cache(&inner.path, &snapshot) {
+                tracing::warn!("phone mode: {} couldn't be saved ({e})", inner.path.display());
+            }
+        })
+        .await;
+    }
+
+    /// Saves the title/artist/cover an item was shown with when bookmarked in the app.
+    pub async fn remember_hint(
+        &self,
+        uri: &str,
+        title: Option<&str>,
+        artist: Option<String>,
+        image: Option<String>,
+        kind: Option<String>,
+        site: Option<String>,
+    ) {
+        let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) else {
+            return;
+        };
+        let key = cache_key(uri);
+        let svc_info = service_item_of_url(&key).or_else(|| service_item_of_url(uri));
+        let resolved_kind = kind
+            .map(|k| if k == "song" { "track".into() } else { k })
+            .filter(|k| matches!(k.as_str(), "track" | "album" | "artist"))
+            .or_else(|| svc_info.as_ref().map(|(_, k, _)| (*k).to_string()))
+            .unwrap_or_else(|| "track".into());
+        let resolved_site = site
+            .map(|s| cap_str(s.trim(), 64))
+            .filter(|s| !s.is_empty())
+            .or_else(|| site_of(&key))
+            .or_else(|| site_of(uri));
+        let playable = svc_info
+            .filter(|(_, k, _)| *k == "track")
+            .map(|(svc, _, id)| format!("{svc}:track:{id}"));
+        self.put_many(vec![(
+            key,
+            CachedName {
+                title: cap_str(title, 512),
+                artist: artist.map(|a| cap_str(a.trim(), 512)).filter(|a| !a.is_empty()),
+                image: image.as_deref().and_then(valid_image_url),
+                kind: resolved_kind,
+                site: resolved_site,
+                playable,
+                at: pm_sources::now_unix(),
+            },
+        )])
+        .await;
+    }
+}
+
+fn save_cache(path: &std::path::Path, map: &BTreeMap<String, CachedName>) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    let body = serde_json::to_vec(map).map_err(std::io::Error::other)?;
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&body)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+fn cache_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    pm_model::MusicUri::parse(trimmed)
+        .map(|u| u.to_url())
+        .unwrap_or_else(|_| trimmed.to_string())
+}
+
+fn service_label(svc: &str) -> &'static str {
+    if svc == "tidal" {
+        "TIDAL"
+    } else {
+        "Qobuz"
+    }
+}
+
+fn access_fields(
+    svc: &str,
+    kind: &str,
+    id: &str,
+    page: &str,
+    tidal_on: bool,
+    qobuz_on: bool,
+) -> (Option<PlaysFrom>, Vec<String>) {
+    let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
+    if on {
+        (
+            Some(PlaysFrom {
+                service: svc.to_string(),
+                kind: kind.to_string(),
+                id: format!("{kind}:{id}"),
+                label: service_label(svc).to_string(),
+                url: Some(page.to_string()),
+                mode: "full".into(),
+            }),
+            Vec::new(),
+        )
+    } else {
+        (None, vec![svc.to_string()])
+    }
+}
+
+fn base_item(uri: &str, tidal_on: bool, qobuz_on: bool) -> DiscoverItem {
+    let svc_info = service_item_of_url(uri);
+    let (kind, playable, plays_from, connect) = match &svc_info {
+        Some((svc, k, id)) => {
+            let (pf, conn) = access_fields(svc, k, id, uri, tidal_on, qobuz_on);
+            (
+                (*k).to_string(),
+                (*k == "track").then(|| format!("{svc}:track:{id}")),
+                pf,
+                conn,
+            )
+        }
+        None => ("other".to_string(), None, None, Vec::new()),
+    };
+    DiscoverItem {
+        uri: uri.to_string(),
+        kind,
+        site: site_of(uri),
+        playable,
+        page: Some(uri.to_string()),
+        plays_from,
+        connect,
+        ..Default::default()
+    }
+}
+
+fn cached_item(uri: &str, c: &CachedName, tidal_on: bool, qobuz_on: bool) -> DiscoverItem {
+    let (plays_from, connect) = match service_item_of_url(uri) {
+        Some((svc, k, id)) => access_fields(svc, k, &id, uri, tidal_on, qobuz_on),
+        None => (None, Vec::new()),
+    };
+    DiscoverItem {
+        uri: uri.to_string(),
+        title: Some(c.title.clone()),
+        artist: c.artist.clone(),
+        image: c.image.clone(),
+        kind: c.kind.clone(),
+        site: c.site.clone().or_else(|| site_of(uri)),
+        playable: c.playable.clone(),
+        page: Some(uri.to_string()),
+        plays_from,
+        connect,
+        ..Default::default()
+    }
+}
+
+fn named_item(
+    uri: &str,
+    svc: &str,
+    kind: &str,
+    id: &str,
+    meta: DescribeMeta,
+    tidal_on: bool,
+    qobuz_on: bool,
+) -> (DiscoverItem, Option<(String, CachedName)>) {
+    let (plays_from, connect) = access_fields(svc, kind, id, uri, tidal_on, qobuz_on);
+    let site = service_label(svc).to_string();
+    let playable = (kind == "track").then(|| format!("{svc}:track:{id}"));
+    let title = (!meta.title.trim().is_empty()).then_some(meta.title);
+    let error = title.is_none().then(|| format!("{site} gave no title"));
+    let cached = title.as_ref().map(|t| {
+        (
+            cache_key(uri),
+            CachedName {
+                title: t.clone(),
+                artist: meta.artist.clone(),
+                image: meta.image.clone(),
+                kind: kind.to_string(),
+                site: Some(site.clone()),
+                playable: playable.clone(),
+                at: pm_sources::now_unix(),
+            },
+        )
+    });
+    let item = DiscoverItem {
+        uri: uri.to_string(),
+        title,
+        artist: meta.artist,
+        image: meta.image,
+        kind: kind.to_string(),
+        site: Some(site),
+        playable,
+        page: Some(uri.to_string()),
+        plays_from,
+        connect,
+        error,
+        ..Default::default()
+    };
+    (item, cached)
+}
+
+type ServiceFetchResult = (Vec<(usize, DiscoverItem)>, Vec<(String, CachedName)>);
+
+struct Failure {
+    msg: String,
+    gone: bool,
+    rate_limited: bool,
+}
+
+fn failed_item(j: &Job, svc: &str, tidal_on: bool, qobuz_on: bool, err: Failure) -> DiscoverItem {
+    let (plays_from, connect) = access_fields(svc, j.kind, &j.id, &j.uri, tidal_on, qobuz_on);
+    DiscoverItem {
+        uri: j.uri.clone(),
+        kind: j.kind.to_string(),
+        site: Some(service_label(svc).to_string()),
+        playable: (j.kind == "track").then(|| format!("{svc}:track:{}", j.id)),
+        page: Some(j.uri.clone()),
+        plays_from,
+        connect,
+        error: Some(err.msg),
+        gone: err.gone,
+        rate_limited: err.rate_limited,
+        ..Default::default()
+    }
+}
+
+struct Job {
+    idx: usize,
+    uri: String,
+    kind: &'static str,
+    id: String,
+}
+
+enum FetchErr {
+    Stop(String, bool),
+    Gone(String),
+    Other(String),
+}
+
+async fn fetch_service<F, Fut>(
+    jobs: Vec<Job>,
+    svc: &'static str,
+    tidal_on: bool,
+    qobuz_on: bool,
+    call: F,
+) -> ServiceFetchResult
+where
+    F: Fn(&'static str, &str) -> Fut,
+    Fut: std::future::Future<Output = Result<DescribeMeta, FetchErr>>,
+{
+    let mut out = Vec::with_capacity(jobs.len());
+    let mut to_cache = Vec::new();
+    // Deduplicate identical (kind, id) within the request so duplicate bookmarks ask once.
+    let mut unique: Vec<(&'static str, String)> = Vec::new();
+    let mut by_key: HashMap<(&'static str, String), Vec<Job>> = HashMap::new();
+    for j in jobs {
+        let key = (j.kind, j.id.clone());
+        if !by_key.contains_key(&key) {
+            unique.push(key.clone());
+        }
+        by_key.entry(key).or_default().push(j);
+    }
+
+    let mut stop_msg: Option<(String, bool)> = None;
+    for chunk in unique.chunks(CONCURRENCY) {
+        if let Some((msg, rl)) = &stop_msg {
+            for key in chunk {
+                if let Some(group) = by_key.remove(key) {
+                    for j in group {
+                        out.push((
+                            j.idx,
+                            failed_item(
+                                &j,
+                                svc,
+                                tidal_on,
+                                qobuz_on,
+                                Failure {
+                                    msg: msg.clone(),
+                                    gone: false,
+                                    rate_limited: *rl,
+                                },
+                            ),
+                        ));
+                    }
+                }
+            }
+            continue;
+        }
+        let results = join_all(chunk.iter().map(|(kind, id)| call(kind, id))).await;
+        for (key, res) in chunk.iter().zip(results) {
+            let group = by_key.remove(key).unwrap_or_default();
+            match res {
+                Ok(meta) => {
+                    for j in group {
+                        let (item, cached) =
+                            named_item(&j.uri, svc, j.kind, &j.id, meta.clone(), tidal_on, qobuz_on);
+                        if let Some(c) = cached {
+                            to_cache.push(c);
+                        }
+                        out.push((j.idx, item));
+                    }
+                }
+                Err(err) => {
+                    let (msg, gone, rl) = match err {
+                        FetchErr::Stop(m, rl) => {
+                            stop_msg = Some((m.clone(), rl));
+                            (m, false, rl)
+                        }
+                        FetchErr::Gone(m) => (m, true, false),
+                        FetchErr::Other(m) => (m, false, false),
+                    };
+                    for j in group {
+                        out.push((
+                            j.idx,
+                            failed_item(
+                                &j,
+                                svc,
+                                tidal_on,
+                                qobuz_on,
+                                Failure {
+                                    msg: msg.clone(),
+                                    gone,
+                                    rate_limited: rl,
+                                },
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    (out, to_cache)
+}
+
+fn fail_all(
+    jobs: Vec<Job>,
+    svc: &str,
+    msg: &str,
+    rate_limited: bool,
+    tidal_on: bool,
+    qobuz_on: bool,
+) -> ServiceFetchResult {
+    let out = jobs
+        .into_iter()
+        .map(|j| {
+            (
+                j.idx,
+                failed_item(
+                    &j,
+                    svc,
+                    tidal_on,
+                    qobuz_on,
+                    Failure {
+                        msg: msg.to_string(),
+                        gone: false,
+                        rate_limited,
+                    },
+                ),
+            )
+        })
+        .collect();
+    (out, Vec::new())
+}
+
+async fn fetch_tidal(p: &Arc<Phone>, jobs: Vec<Job>, tidal_on: bool, qobuz_on: bool) -> ServiceFetchResult {
+    if jobs.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let sess = match tidal::session(p).await {
+        Ok(s) => s,
+        Err(e) => {
+            return fail_all(
+                jobs,
+                "tidal",
+                &e.message,
+                e.status == StatusCode::TOO_MANY_REQUESTS,
+                tidal_on,
+                qobuz_on,
+            );
+        }
+    };
+    fetch_service(jobs, "tidal", tidal_on, qobuz_on, |kind, id| {
+        let http = p.http.clone();
+        let base = p.tidal.v1_base.clone();
+        let sess = sess.clone();
+        let id = id.to_string();
+        async move {
+            let fut = pm_sources::tidal::catalog::describe_item(&http, &base, &sess, kind, &id);
+            match tokio::time::timeout(LOOKUP_TIMEOUT, fut).await {
+                Ok(Ok(meta)) => Ok(meta),
+                Ok(Err(e)) if e.status == StatusCode::NOT_FOUND => {
+                    Err(FetchErr::Gone("No longer on TIDAL".into()))
+                }
+                Ok(Err(e)) if e.status == StatusCode::TOO_MANY_REQUESTS => Err(FetchErr::Stop(
+                    "TIDAL is busy; try again in a moment".into(),
+                    true,
+                )),
+                Ok(Err(e))
+                    if e.status == StatusCode::PRECONDITION_FAILED || e.status == StatusCode::BAD_GATEWAY =>
+                {
+                    Err(FetchErr::Stop(e.message, false))
+                }
+                Ok(Err(e)) => Err(FetchErr::Other(e.message)),
+                Err(_) => Err(FetchErr::Stop("TIDAL took too long to answer".into(), false)),
+            }
+        }
+    })
+    .await
+}
+
+async fn fetch_qobuz(p: &Arc<Phone>, jobs: Vec<Job>, tidal_on: bool, qobuz_on: bool) -> ServiceFetchResult {
+    if jobs.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let (app, sess) = match qobuz::ready(p) {
+        Ok(pair) => pair,
+        Err(e) => {
+            return fail_all(
+                jobs,
+                "qobuz",
+                &e.message,
+                e.status == StatusCode::TOO_MANY_REQUESTS,
+                tidal_on,
+                qobuz_on,
+            );
+        }
+    };
+    fetch_service(jobs, "qobuz", tidal_on, qobuz_on, |kind, id| {
+        let http = p.http.clone();
+        let app = app.clone();
+        let token = sess.token.clone();
+        let id = id.to_string();
+        async move {
+            let fut = pm_sources::qobuz::describe_item(&http, &app, &token, kind, &id);
+            match tokio::time::timeout(LOOKUP_TIMEOUT, fut).await {
+                Ok(Ok(meta)) => Ok(meta),
+                Ok(Err(call_err)) => {
+                    let ended = matches!(&call_err, pm_sources::qobuz::CallError::Ended(_));
+                    let e = qobuz::failed(p, call_err);
+                    if e.status == StatusCode::NOT_FOUND {
+                        Err(FetchErr::Gone("No longer on Qobuz".into()))
+                    } else if e.status == StatusCode::TOO_MANY_REQUESTS {
+                        Err(FetchErr::Stop(
+                            "Qobuz is busy; try again in a moment".into(),
+                            true,
+                        ))
+                    } else if ended
+                        || e.status == StatusCode::PRECONDITION_FAILED
+                        || e.status == StatusCode::BAD_GATEWAY
+                    {
+                        Err(FetchErr::Stop(e.message, false))
+                    } else {
+                        Err(FetchErr::Other(e.message))
+                    }
+                }
+                Err(_) => Err(FetchErr::Stop("Qobuz took too long to answer".into(), false)),
+            }
+        }
+    })
+    .await
+}
+
+/// `POST /v1/discover/describe {uris, cached_only?}`: names bookmarked TIDAL and Qobuz links in
+/// phone mode from the local cache or the person's own sign-in on that service.
+pub(crate) async fn describe(
+    State(p): State<Arc<Phone>>,
+    Json(req): Json<DescribeRequest>,
+) -> Json<Vec<DiscoverItem>> {
+    let uris: Vec<String> = req
+        .uris
+        .into_iter()
+        .take(MAX_URIS_PER_CALL)
+        .map(|u| u.trim().to_string())
+        .collect();
+    let (tidal_on, qobuz_on) = (tidal::streams(&p), qobuz::ready(&p).is_ok());
+
+    let mut out: Vec<Option<DiscoverItem>> = vec![None; uris.len()];
+    let mut tidal_jobs = Vec::new();
+    let mut qobuz_jobs = Vec::new();
+
+    for (idx, u) in uris.iter().enumerate() {
+        if u.is_empty() {
+            out[idx] = Some(base_item("", tidal_on, qobuz_on));
+            continue;
+        }
+        let key = cache_key(u);
+        if let Some(c) = p.names.get(&key) {
+            out[idx] = Some(cached_item(u, &c, tidal_on, qobuz_on));
+            continue;
+        }
+        if req.cached_only {
+            out[idx] = Some(base_item(u, tidal_on, qobuz_on));
+            continue;
+        }
+        match service_item_of_url(&key).or_else(|| service_item_of_url(u)) {
+            Some(("tidal", kind, id)) => tidal_jobs.push(Job {
+                idx,
+                uri: u.clone(),
+                kind,
+                id,
+            }),
+            Some(("qobuz", kind, id)) => qobuz_jobs.push(Job {
+                idx,
+                uri: u.clone(),
+                kind,
+                id,
+            }),
+            _ => {
+                out[idx] = Some(base_item(u, tidal_on, qobuz_on));
+            }
+        }
+    }
+
+    if !tidal_jobs.is_empty() || !qobuz_jobs.is_empty() {
+        let ((t_rows, t_cache), (q_rows, q_cache)) = tokio::join!(
+            fetch_tidal(&p, tidal_jobs, tidal_on, qobuz_on),
+            fetch_qobuz(&p, qobuz_jobs, tidal_on, qobuz_on),
+        );
+        for (idx, item) in t_rows.into_iter().chain(q_rows) {
+            out[idx] = Some(item);
+        }
+        let mut combined_cache = t_cache;
+        combined_cache.extend(q_cache);
+        p.names.put_many(combined_cache).await;
+    }
+
+    let items = out
+        .into_iter()
+        .enumerate()
+        .map(|(i, it)| it.unwrap_or_else(|| base_item(&uris[i], tidal_on, qobuz_on)))
+        .collect();
+    Json(items)
+}

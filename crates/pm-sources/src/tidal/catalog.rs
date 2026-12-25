@@ -186,6 +186,16 @@ pub async fn get(
     match status.as_u16() {
         200..=299 => Ok(v),
         404 => Err(SourceError::not_found("not on TIDAL")),
+        429 => Err(SourceError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "TIDAL answered 429{}",
+                v["userMessage"]
+                    .as_str()
+                    .map(|m| format!(": {m}"))
+                    .unwrap_or_default()
+            ),
+        )),
         401 | 403 => Err(SourceError::new(
             StatusCode::PRECONDITION_FAILED,
             "TIDAL refused the sign-in: sign in to TIDAL again",
@@ -200,6 +210,45 @@ pub async fn get(
                     .unwrap_or_default()
             ),
         )),
+    }
+}
+
+/// Lightweight metadata (title, artist, cover/portrait) for one TIDAL track, album, or artist,
+/// fetched in a single API call without loading tracklists or discographies.
+pub async fn describe_item(
+    http: &reqwest::Client,
+    v1_base: &str,
+    sess: &Session,
+    kind: &str,
+    id: &str,
+) -> Result<DescribeMeta, SourceError> {
+    let id = numeric(id)?;
+    match kind {
+        "track" => {
+            let t = get(http, v1_base, sess, &format!("/tracks/{id}"), &[]).await?;
+            Ok(DescribeMeta {
+                title: t["title"].as_str().unwrap_or_default().to_string(),
+                artist: artists_of(&t),
+                image: image(t["album"]["cover"].as_str(), "640x640"),
+            })
+        }
+        "album" => {
+            let a = get(http, v1_base, sess, &format!("/albums/{id}"), &[]).await?;
+            Ok(DescribeMeta {
+                title: a["title"].as_str().unwrap_or_default().to_string(),
+                artist: artists_of(&a),
+                image: image(a["cover"].as_str(), "640x640"),
+            })
+        }
+        "artist" => {
+            let a = get(http, v1_base, sess, &format!("/artists/{id}"), &[]).await?;
+            Ok(DescribeMeta {
+                title: a["name"].as_str().unwrap_or_default().to_string(),
+                artist: None,
+                image: image(a["picture"].as_str(), "750x750"),
+            })
+        }
+        _ => Err(SourceError::bad_request("kind is track, album or artist")),
     }
 }
 
