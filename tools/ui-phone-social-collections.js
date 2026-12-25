@@ -2,8 +2,8 @@
 //   1. Person page: Copy the whole key (.icon-btn.sm) keeps its 28 px look while reaching >= 44 px
 //      to tap on phones (both touch screens and Layout > Phone), without overlapping other buttons;
 //      desktop keeps its compact 28 px hit box.
-//   2. Shared collection: the author's short Pubky key (.eyebrow code) stays on one line instead of
-//      splitting mid-key at 320 px or under 200% Android text zoom.
+//   2. Shared collection: the author's short Pubky key (.eyebrow code) stays on one line at 320 px. Where it
+//      has no room (200% Android text zoom) it goes on in a second line of its own box, never cut off.
 //   3. Item page "In collections" (#icollections): a long collection name truncates with an ellipsis
 //      while keeping the "Yours" pill inside the row and viewport, the author's short key stays on
 //      one line, and the heading wraps cleanly under 200% text zoom.
@@ -82,6 +82,22 @@ const fixtures = {
   '/reviews': { body: { reviews: [] } },
 };
 
+// How the author's key in a shared collection's header is drawn: its box, its lines, and whether some of it is cut off or runs out
+const authorKey = (page, words) => page.evaluate((w) => {
+  const c = document.querySelector('.eyebrow code');
+  if (w) c.textContent = w;
+  const range = document.createRange(); range.selectNodeContents(c);
+  return {
+    rects: c.getClientRects().length,
+    lines: new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size,
+    cut: c.scrollWidth > c.clientWidth + 1,
+    right: c.getBoundingClientRect().right,
+    heroRight: document.querySelector('#main > .hero').getBoundingClientRect().right,
+    // (the page scrolls inside #main, and a phone's innerWidth grows with a page too wide)
+    overflow: Math.max(...[document.documentElement, document.getElementById('main')].map((n) => n.scrollWidth - n.clientWidth)) > 0,
+  };
+}, words);
+
 const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
   el.scrollIntoView({ block: 'center', behavior: 'instant' });
   const b = el.getBoundingClientRect();
@@ -143,35 +159,13 @@ async function checkSharedAndItem(browser, width, zoom, label, mobile = true) {
     await fx.go(page, `/shared/${PK2}/${SHID}`);
     await page.waitForSelector('.eyebrow code');
     if (zoom > 1) { await textZoom(page, zoom); await sleep(250); }
-    const eb = await page.evaluate(() => {
-      const c = document.querySelector('.eyebrow code');
-      const r = c.getBoundingClientRect();
-      return {
-        rects: c.getClientRects().length,
-        w: r.width,
-        h: r.height,
-        right: r.right,
-        // (the page scrolls inside #main, and a phone's innerWidth grows with a page too wide)
-        innerW: document.documentElement.clientWidth,
-        docOverflow: Math.max(...[document.documentElement, document.getElementById('main')].map((n) => n.scrollWidth - n.clientWidth)) > 0,
-      };
-    });
-    check(eb.rects === 1 && eb.right <= eb.innerW + 0.5 && !eb.docOverflow, `${label} Shared: author key stays on one line inside viewport (rects=${eb.rects}, right=${eb.right.toFixed(1)}/${eb.innerW})`);
+    const whole = (k) => k.rects === 1 && !k.cut && !k.overflow && k.right <= k.heroRight + 0.5;
+    const eb = await authorKey(page);
+    check(whole(eb) && eb.lines <= (zoom > 1 ? 2 : 1), `${label} Shared: author key whole on ${zoom > 1 ? 'at most two lines' : 'one line'} inside the header (${JSON.stringify(eb)})`);
     await page.screenshot({ path: path.join(SHOTS, `shared-${label}.png`) });
     if (width <= 360) {
-      const longKey = await page.evaluate(() => {
-        const c = document.querySelector('.eyebrow code');
-        c.textContent = 'unshortenedkeyexample12345678901234567890';
-        const r = c.getBoundingClientRect();
-        return {
-          rects: c.getClientRects().length,
-          clipped: c.scrollWidth > c.clientWidth,
-          overflow: Math.max(...[document.documentElement, document.getElementById('main')].map((n) => n.scrollWidth - n.clientWidth)) > 0,
-          right: r.right,
-          innerW: document.documentElement.clientWidth,
-        };
-      });
-      check(longKey.rects === 1 && longKey.clipped && !longKey.overflow && longKey.right <= longKey.innerW + 0.5, `${label} Shared: long key truncates on 1 line inside hero without overflowing (rects=${longKey.rects}, clipped=${longKey.clipped}, ${longKey.right.toFixed(1)}/${longKey.innerW})`);
+      const longKey = await authorKey(page, 'unshortenedkeyexample12345678901234567890');
+      check(whole(longKey) && longKey.lines > 1, `${label} Shared: a key too long for a line goes on in the next one, whole and inside the header (${JSON.stringify(longKey)})`);
     }
 
     await fx.go(page, '/song/lib-1');

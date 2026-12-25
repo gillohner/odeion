@@ -495,7 +495,7 @@
         const from = b.dataset.ytrename;
         const tr = ytPress(b);
         const item = entries.find((x) => x.label === from);
-        const keptNote = item && item.kept > 0 ? ` (${countOf(item.kept, 'items')} on posts outside your collections stay unchanged.)` : '';
+        const keptNote = item && item.kept > 0 ? ` (${countOf(item.kept, 'items')} on posts not in your collections stay unchanged.)` : '';
         try {
           const r = await choiceDialog({
             title: `Rename #${from}`,
@@ -538,7 +538,7 @@
           if (item && rmCount === 0 && keptCount > 0 && !partial) {
             await choiceDialog({
               title: `#${lbl}`,
-              text: `Every item with #${lbl} (${countOf(keptCount, 'items')}) is a post outside your collections, so removing it everywhere won’t change anything. Open that post to remove the tag there.`,
+              text: `Every item with #${lbl} (${countOf(keptCount, 'items')}) is a post that isn’t in your collections, so removing it everywhere won’t change anything. Open that post to remove the tag there.`,
               choices: [],
               closeLabel: 'OK',
             });
@@ -549,11 +549,11 @@
             title: `Remove #${lbl}?`,
             text: keptCount > 0
               ? (partial
-                ? `Deletes the public tag #${lbl} from your tagged items; ${countOf(keptCount, 'items')} on posts outside your collections stay.`
-                : `Deletes the public tag #${lbl} from ${countOf(rmCount, 'items')}; ${countOf(keptCount, 'items')} on posts outside your collections stay.`)
+                ? `Deletes the public tag #${lbl} from your tagged items; ${countOf(keptCount, 'items')} on posts not in your collections stay.`
+                : `Deletes the public tag #${lbl} from ${countOf(rmCount, 'items')}; ${countOf(keptCount, 'items')} on posts not in your collections stay.`)
               : (partial
-                ? `Deletes the public tag #${lbl} from your tagged items (posts outside your collections aren’t changed).`
-                : `Deletes the public tag #${lbl} from ${countOf(item ? rmCount : 1, 'items')} (posts outside your collections aren’t changed).`),
+                ? `Deletes the public tag #${lbl} from your tagged items (posts not in your collections aren’t changed).`
+                : `Deletes the public tag #${lbl} from ${countOf(item ? rmCount : 1, 'items')} (posts not in your collections aren’t changed).`),
             choices: [{ label: 'Remove', value: true, primary: true, danger: true }],
           });
           if (!ok) { tr.restore(); return; }
@@ -562,8 +562,8 @@
             const rep = await apiFn('DELETE', `/tags?label=${encodeURIComponent(lbl)}`);
             const rm = rep && rep.removed != null ? rep.removed : null;
             const kept = (rep && rep.kept) || 0;
-            if (kept > 0 && rm === 0) toast(`Left #${lbl} on ${countOf(kept, 'items')} (posts outside your collections aren’t changed)`, 'error');
-            else if (kept > 0) toast(`Removed #${lbl} (${countOf(rm || 0, 'items')}) · ${countOf(kept, 'items')} left (posts outside your collections)`);
+            if (kept > 0 && rm === 0) toast(`Left #${lbl} on ${countOf(kept, 'items')} (posts not in your collections aren’t changed)`, 'error');
+            else if (kept > 0) toast(`Removed #${lbl} (${countOf(rm || 0, 'items')}) · ${countOf(kept, 'items')} left (posts not in your collections)`);
             else if (rm != null) toast(`Removed #${lbl} (${countOf(rm, 'items')})`);
             else toast(`Removed #${lbl}`);
             if (tr.mine()) ytPendingFocus = { gen: tr.gen, focus: nextDel ? ['del', nextDel] : ['empty', ''] };
@@ -603,7 +603,7 @@
         if (sources.length < 2 || sources.length > most) return;
         const tr = ytPress(mb);
         const keptTotal = sources.reduce((sum, s) => sum + ((entries.find((x) => x.label === s)?.kept) || 0), 0);
-        const keptNote = keptTotal > 0 ? ` Posts outside your collections stay unchanged (${countOf(keptTotal, 'items')}).` : '';
+        const keptNote = keptTotal > 0 ? ` Posts not in your collections stay unchanged (${countOf(keptTotal, 'items')}).` : '';
         try {
           const r = await choiceDialog({
             title: `Merge ${sources.length} tags`,
