@@ -2687,7 +2687,13 @@ html[data-shell="phone"] .list.queue :is([data-qi], .qmore) { position: relative
 html[data-shell="phone"] .smmore > summary { padding-block: var(--sp-3h); }
 .smmore-body { padding-top: var(--sp-2); }
 .smmeta-tags { margin: var(--sp-2) 0 var(--sp-1); align-items: center; }
-.smtaghits .chips { margin-bottom: var(--sp-1); }
+.smtaghits { min-width: 0; max-width: 100%; }
+.smtaghits .chips { margin-bottom: var(--sp-1); max-width: 100%; }
+.smtaghits .chip { max-width: 100%; flex-wrap: wrap; text-align: left; overflow-wrap: anywhere; }
+.smtaghits .chip .count { margin-left: 0; }
+html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
+#smtagq { flex: 1 1 160px; min-width: 0; max-width: 100%; }
+#smseedq { flex: 1 1 220px; min-width: 0; max-width: 100%; }
 .lyric-nudge { display: inline-flex; align-items: center; gap: var(--sp-1); margin-left: var(--sp-2); vertical-align: middle; }
 /* Phase 2: one-tap tag suggestions, D1 notice, and /tags Your tags page */
 .tag-d1 { margin: var(--sp-2) 0; padding: var(--sp-2) var(--sp-2h); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-md); }
@@ -2719,6 +2725,7 @@ html[data-shell="phone"] .smmore > summary { padding-block: var(--sp-3h); }
 html[data-shell="phone"] :is(.chip.tag-sugg, .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn, .np-pubky .btn.sm) { min-height: 44px; }
 html[data-shell="phone"] .np-tagform .btn { min-width: 44px; justify-content: center; }
 html[data-shell="phone"] .yourtag-sel { min-width: 44px; }
+html[data-shell="phone"] #ytagain { min-height: 44px; }
 @media (max-width: 720px) {
   .yourtag-row { flex-wrap: wrap; }
   .yourtag-acts { width: 100%; justify-content: flex-end; }

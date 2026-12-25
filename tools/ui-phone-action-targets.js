@@ -108,6 +108,7 @@ const okReach = (m, label, minW = 43.5, minH = 43.5) => {
       try {
         if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
         await page.route('**/v1/favourites*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: favBody }));
+        await page.route('**/v1/tags?include_pending=1', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [{ label: 'ambient', count: 2, pending: 1 }], homeserver: { connected: true, stale: false, pending: 1, lost: false } }) }));
         await page.setViewportSize({ width, height: 740 });
 
         await fx.go(page, '/favourites');
@@ -139,6 +140,7 @@ const okReach = (m, label, minW = 43.5, minH = 43.5) => {
           ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: zonesList }));
         });
         await page.route('**/v1/favourites*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: favBody }));
+        await page.route('**/v1/tags?include_pending=1', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [{ label: 'ambient', count: 2, pending: 1 }], homeserver: { connected: true, stale: false, pending: 1, lost: false } }) }));
         await page.setViewportSize({ width, height: 740 });
 
         await fx.go(page, '/');
@@ -149,6 +151,10 @@ const okReach = (m, label, minW = 43.5, minH = 43.5) => {
         await page.waitForSelector('[data-plplay]');
         okReach(await measureReach(page, '[data-plplay]'), `${at} Collections Play`);
         okReach(await measureReach(page, '#smartnew'), `${at} Collections New smart collection`);
+
+        await fx.go(page, '/tags');
+        await page.waitForSelector('#ytagain');
+        okReach(await measureReach(page, '#ytagain'), `${at} Your tags Look again`);
 
         await fx.go(page, '/playlist/c1');
         await page.waitForSelector('#plsongs .srcchip');
