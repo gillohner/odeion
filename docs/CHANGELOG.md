@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **Tagging a song in *Now playing* keeps your place across redraws and song changes.** Saving a suggestion or removing a tag still moves focus to the next chip when the player redraws while tags are loading, a tag can't be sent twice before the updated list arrives, and focus in the tag box no longer carries over a stream song to the next song. Tests: `tools/ui-phone-np-tags.js`.
+- **Two menu choices running together keep the menu's Back step until both finish.** Test: `tools/ui-menu-keys.js`.
+
 ### 2026-12-24
 
 - **Back works while a menu's choice is still running.** One press leaves the page; before, the first one did nothing. A dialog or menu that opens a moment later still closes with Back and the page stays. Closing a sheet of Now playing right before Now playing itself no longer leaves an extra step for Back. Tests: `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-phone-dialog-actions.js`, `tools/ui-np-stop.js`.

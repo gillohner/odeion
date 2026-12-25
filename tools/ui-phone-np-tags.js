@@ -49,6 +49,7 @@ const CONFIGS = [
       let putCalls = 0;
       let holdPut = false;
       let releasePut = null;
+      let delMode = 'ok';
       let holdDel = false;
       let releaseDel = null;
       let holdSugg = false;
@@ -89,7 +90,7 @@ const CONFIGS = [
         '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', state: 'ok' }] },
         '/library/tracks/2': { body: track2 },
         '/library/tracks/1/lyrics': { body: null },
-        ...Object.fromEntries([1, 2].map((id) => [`/item/song/lib-${id}`, { body: { kind: 'song', id: `lib-${id}`, target: { track_id: id }, source: 'Your library', section: 'albums', songs: [], albums: [], versions: [], about: [], open_on: [], also_on: [{ source: 'library', label: 'The other file', uri: 'track:9', url: '' }] } }])),
+        ...Object.fromEntries([1, 2].map((id) => [`/item/song/lib-${id}`, { body: { kind: 'song', id: `lib-${id}`, target: { track_id: id }, source: 'Your library', section: 'albums', songs: [], albums: [], versions: [], about: [], open_on: [], also_on: [{ source: 'library', label: 'The other file', uri: 'track:9', url: 'https://example.com/other' }] } }])),
       };
 
       const { context, page, state } = await fx.create(browser, cfg.w, {
@@ -144,6 +145,7 @@ const CONFIGS = [
         }
         if (m === 'DELETE') {
           if (holdDel) await new Promise((res) => { releaseDel = res; });
+          if (delMode === 'fail') return json(r, { error: 'Homeserver rejected delete' }, 500);
           const lbl = String(u.searchParams.get('label') || '').trim().toLowerCase();
           tags = tags.filter((t) => t.label !== lbl);
           return json(r, { ok: true });
@@ -436,6 +438,178 @@ const CONFIGS = [
           : null
       )));
       check(retryDone && retryDone.open === 'ambient', `${at}: successful #nptagretry moves focus to loaded tag (${JSON.stringify(retryDone)})`);
+
+      // 8. saveNpTag keeps job until GET /tags draws new list (blocks duplicate PUT after redraw while allowing another tag)
+      getFail = false; holdGet = false; putMode = 'ok'; holdPut = false;
+      tags = [{ label: 'ambient', synced: true }];
+      await redraw(20, { ...second, stream_title: 'Tag job wait' });
+      await page.waitForSelector('#nppubky #nptagadd');
+      holdGet = true;
+      const putBeforeHold = putCalls;
+      await page.fill('#nptagadd', 'dusk');
+      await page.focus('#nptagbtn');
+      await page.keyboard.press('Enter');
+      const goGet1 = await until(() => releaseGet); releaseGet = null;
+      // Redraw overtakes GET /tags after PUT succeeded: form is unlocked for another tag, yet #dusk is blocked until list is drawn
+      await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 21, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Tag job redraw' } }] }));
+      const goGet2 = await until(() => releaseGet); releaseGet = null;
+      holdGet = false;
+      if (goGet2) goGet2();
+      await page.waitForFunction(() => { const b = document.querySelector('#nppubky'); return b && !b.dataset.before && !!b.querySelector('#nptagadd'); }, null, { timeout: 5000 });
+      const roBetween = await page.evaluate(() => document.querySelector('#nptagadd')?.readOnly);
+      await page.fill('#nptagadd', 'dusk');
+      await page.focus('#nptagbtn');
+      await page.keyboard.press('Enter');
+      await sleep(80);
+      const putDup = putCalls;
+      if (goGet1) goGet1();
+      await sleep(80);
+      check(!roBetween && putDup === putBeforeHold + 1, `${at}: saveNpTag unlocks form for new tags while blocking duplicate #dusk until its read finishes (ro=${roBetween}, puts=${putDup - putBeforeHold})`);
+
+      // 9. Redraw overtaking GET /tags after saving a suggestion or removing a tag still advances focus (no drop to body)
+      await redraw(22, { ...second, stream_title: 'Sugg overtake' });
+      await page.waitForSelector('#nptagsugg [data-tsugg="electronic"]');
+      holdGet = true;
+      await page.locator('#nptagsugg [data-tsugg="electronic"]').focus();
+      await page.keyboard.press('Enter');
+      const goSugGet = await until(() => releaseGet); releaseGet = null;
+      await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 23, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Sugg overtake 2' } }] }));
+      const goSugGet2 = await until(() => releaseGet); releaseGet = null;
+      holdGet = false;
+      if (goSugGet) goSugGet();
+      if (goSugGet2) goSugGet2();
+      const sugOvertake = await until(() => page.evaluate(() => {
+        const b = document.querySelector('#nppubky');
+        return b && !b.dataset.before && b.querySelector('[data-np-tag="electronic"]') ? {
+          tsugg: document.activeElement?.dataset?.tsugg || null,
+          id: document.activeElement?.id || null,
+          body: document.activeElement === document.body,
+        } : null;
+      }));
+      check(sugOvertake && !sugOvertake.body && (sugOvertake.tsugg === 'live' || sugOvertake.tsugg === 'Hardstyle'), `${at}: redraw overtaking suggestion save still moves focus to next chip (${JSON.stringify(sugOvertake)})`);
+
+      holdGet = true;
+      await page.locator('#nppubky [data-nptagrm="electronic"]').focus();
+      await page.keyboard.press('Enter');
+      const goRmGet = await until(() => releaseGet); releaseGet = null;
+      await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 24, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Rm overtake 2' } }] }));
+      const goRmGet2 = await until(() => releaseGet); releaseGet = null;
+      holdGet = false;
+      if (goRmGet) goRmGet();
+      if (goRmGet2) goRmGet2();
+      const rmOvertake = await until(() => page.evaluate(() => {
+        const b = document.querySelector('#nppubky');
+        return b && !b.dataset.before && b.querySelector('[data-nptagrm]') && !b.querySelector('[data-np-tag="electronic"]') ? {
+          rm: document.activeElement?.dataset?.nptagrm || null,
+          id: document.activeElement?.id || null,
+          body: document.activeElement === document.body,
+        } : null;
+      }));
+      check(rmOvertake && !rmOvertake.body && rmOvertake.rm === 'dusk', `${at}: redraw overtaking tag removal still moves focus to next remove button (${JSON.stringify(rmOvertake)})`);
+
+      // 10. Failed tag removal: (a) player drawn again after DELETE fails while retry GET /tags is in flight restores focus; (b) song changed leaves new song alone
+      delMode = 'fail'; holdDel = true;
+      await page.locator('#nppubky [data-nptagrm="dusk"]').focus();
+      await page.keyboard.press('Enter');
+      const goFailDel = await until(() => releaseDel); releaseDel = null;
+      holdGet = true;
+      await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 25, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Del fail redraw' } }] }));
+      const goDelRedrawGet = await until(() => releaseGet); releaseGet = null;
+      // Fail DELETE before GET /tags draws #dusk's remove button, then overtake the retry GET /tags with another redraw
+      if (goFailDel) goFailDel();
+      const goDelRetryGet = await until(() => releaseGet, 1200); releaseGet = null;
+      check(!!goDelRetryGet, `${at}: failed tag removal during redraw triggers retry GET /tags`);
+      if (goDelRetryGet) {
+        wsRef.send(JSON.stringify({ type: 'snapshot', seq: 125, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Del fail redraw 2' } }] }));
+        const goDelRetryGet2 = await until(() => releaseGet, 1200); releaseGet = null;
+        holdGet = false;
+        if (goDelRedrawGet) goDelRedrawGet();
+        goDelRetryGet();
+        if (goDelRetryGet2) goDelRetryGet2();
+      } else {
+        holdGet = false;
+        if (goDelRedrawGet) goDelRedrawGet();
+      }
+      const delFailRefocus = await until(() => page.evaluate(() => {
+        const t = document.querySelector('#toast')?.textContent || '';
+        const rm = document.activeElement?.dataset?.nptagrm || null;
+        return t.includes('rejected') && rm === 'dusk' ? rm : null;
+      }));
+      check(delFailRefocus === 'dusk', `${at}: failed tag removal during redraw restores focus to [data-nptagrm="dusk"] (${delFailRefocus})`);
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+
+      // (b) Song changed while DELETE is in flight: new song keeps its own focus
+      await page.locator('#nppubky [data-nptagrm="dusk"]').focus();
+      await page.keyboard.press('Enter');
+      const goFailDel2 = await until(() => releaseDel); releaseDel = null;
+      await redraw(26, { stream_title: 'Song 1 again' });
+      await page.focus('#nptagadd');
+      if (goFailDel2) goFailDel2();
+      await until(() => page.evaluate(() => (document.querySelector('#toast')?.textContent || '').includes('rejected')));
+      const afterSongDelFail = await page.evaluate(() => document.activeElement?.id || null);
+      check(afterSongDelFail === 'nptagadd', `${at}: failed tag removal after song changed leaves new song focus on #nptagadd (${afterSongDelFail})`);
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      delMode = 'ok'; holdDel = false;
+
+      // 11. Tag field focus does NOT carry over a song without a tag form (stream) to the next song within 3 s, and !keep.inside / 3 s limit on #nptagretry
+      await page.focus('#nptagadd');
+      const streamSong = { item: { id: 99, uri: '', stream: true, title: 'Live Radio', artist: 'FM', album: 'Internet radio', duration_ms: 0 }, position_ms: 0, duration_ms: 0 };
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 27, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: streamSong }] }));
+      await page.waitForFunction(() => /live stream/i.test(document.querySelector('#nppubky')?.textContent || ''), null, { timeout: 5000 });
+      await redraw(28, { ...second, stream_title: 'Back to song 2' });
+      await page.waitForSelector('#nppubky #nptagadd');
+      const carriedAcrossStream = await page.evaluate(() => document.activeElement?.id || null);
+      check(carriedAcrossStream !== 'nptagadd', `${at}: #nptagadd focus is not carried over a stream song to the next song (${carriedAcrossStream || 'none'})`);
+
+      // !keep.inside in pendingWant: focus on an untracked element inside overlay (keep.focus === null, keep.inside === true)
+      // while GET /tags is pending must not get pulled back to #nptagretry
+      getFail = true;
+      await redraw(29, { ...second });
+      await page.waitForSelector('#nptagretry');
+      await page.focus('#nptagretry');
+      holdGet = true;
+      await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 30, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second } }] }));
+      const goInsideGet1 = await until(() => releaseGet); releaseGet = null;
+      const untrackedSel = cfg.phoneShell ? '#npsources a.icon-btn' : '#nowplaying [data-np-song]';
+      await page.focus(untrackedSel);
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 31, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second } }] }));
+      const goInsideGet2 = await until(() => releaseGet); releaseGet = null;
+      holdGet = false;
+      if (goInsideGet1) goInsideGet1();
+      if (goInsideGet2) goInsideGet2();
+      await page.waitForSelector('#nptagretry');
+      const stayedInside = await page.evaluate(() => document.activeElement?.id !== 'nptagretry');
+      check(stayedInside, `${at}: pendingWant respects !keep.inside when focus moved to untracked element inside overlay (${untrackedSel})`);
+
+      // 3 s limit on #nptagretry waiting focus (trigger #nptagretry so npTagWait is created, detach via redraw, advance clock > 3 s, then resolve GET /tags)
+      await page.evaluate(() => {
+        window.__npOrigNow = Date.now;
+        window.__npClock = window.__npOrigNow();
+        Date.now = () => window.__npClock;
+      });
+      await page.focus('#nptagretry');
+      holdGet = true;
+      await page.keyboard.press('Enter');
+      const goRetryTry = await until(() => releaseGet); releaseGet = null;
+      await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 32, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Retry 3s' } }] }));
+      const goLateGet = await until(() => releaseGet); releaseGet = null;
+      await page.evaluate(() => { window.__npClock += 3500; });
+      holdGet = false;
+      if (goRetryTry) goRetryTry();
+      if (goLateGet) goLateGet();
+      await page.waitForFunction(() => { const b = document.querySelector('#nppubky'); return b && !b.dataset.before && !!b.querySelector('#nptagretry'); }, null, { timeout: 5000 });
+      const lateRetryFocus = await page.evaluate(() => document.activeElement?.id || null);
+      await page.evaluate(() => { if (window.__npOrigNow) { Date.now = window.__npOrigNow; delete window.__npOrigNow; delete window.__npClock; } });
+      check(lateRetryFocus !== 'nptagretry', `${at}: expired (>3 s) #nptagretry waiting focus does not steal focus (${lateRetryFocus || 'none'})`);
+      getFail = false;
+      await redraw(33, { ...second, stream_title: 'Back to song 2' });
+      await page.waitForSelector('#nppubky #nptagadd');
 
       // (Play from here belongs to its song too)
       holdGet = false;
