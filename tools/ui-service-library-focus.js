@@ -645,12 +645,16 @@ const armGate = (sim, kind) => {
         { id: 'tidal', name: 'TIDAL', btnAttr: 'data-tpl', plId: 'tp1', plName: 'Night Drive' },
         { id: 'soundcloud', name: 'SoundCloud', btnAttr: 'data-scpl', plId: 'sc1', plName: 'Late Set', then: 'closed' },
         { id: 'spotify', name: 'Spotify', btnAttr: 'data-spl', plId: 'sp1', plName: 'Road Trip', then: 'left and opened again' },
+        { id: 'tidal', name: 'TIDAL', btnAttr: 'data-tpl', plId: 'tp1', plName: 'Night Drive', then: 'failed' },
+        { id: 'spotify', name: 'Spotify', btnAttr: 'data-spl', plId: 'sp1', plName: 'Road Trip', then: 'failed' },
+        { id: 'soundcloud', name: 'SoundCloud', btnAttr: 'data-scpl', plId: 'sc1', plName: 'Late Set', then: 'failed' },
+        { id: 'spotify', name: 'Spotify', btnAttr: 'data-spl', plId: 'sp1', plName: 'Road Trip', then: 'goneWithDeviceFail' },
       ]) {
         const im = await setup(browser, w, { live: true });
         let relOrder = null; let onOrderAsked = null; let holdOrder = false; let heldOrder = null;
         const orderGate = new Promise((res) => { relOrder = res; });
         const orderAsked = new Promise((res) => { onOrderAsked = res; });
-        let relPlaylists = null; let holdPlaylists = false;
+        let relPlaylists = null; let holdPlaylists = false; let failPlaylists = false; let plCalls = 0;
         let onPlAsked = null; const plAsked = new Promise((res) => { onPlAsked = res; });
         let importedCount = 0;
         let scanning = true;
@@ -665,29 +669,33 @@ const armGate = (sim, kind) => {
           await im.page.route(/\/v1\/sources\/spotify\/signin$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ source: 'spotify', ways: [], details: { status: { signed_in: true } } }) }));
           await im.page.route(/\/v1\/sources\/spotify\/status$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ signed_in: true }) }));
           await im.page.route(/\/v1\/sources\/spotify\/collection$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [] }) }));
-          await im.page.route(/\/v1\/sources\/spotify\/devices$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) }));
+          await im.page.route(/\/v1\/sources\/spotify\/devices$/, (r) => r.fulfill(svc.then === 'goneWithDeviceFail' ? { status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Device error' }) } : { status: 200, contentType: 'application/json', body: JSON.stringify([]) }));
           await im.page.route(/\/v1\/sources\/spotify\/unofficial$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ enabled: false }) }));
           await im.page.route(/\/v1\/sources\/spotify\/playlists$/, async (r) => {
-            if (holdPlaylists) { onPlAsked(); await new Promise((res) => { relPlaylists = res; }); }
-            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.plId, name: svc.plName, items: 4 }]) });
+            plCalls++;
+            if (holdPlaylists) { onPlAsked(); await Promise.race([new Promise((res) => { relPlaylists = res; }), sleep(15000)]); }
+            if (failPlaylists) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Service down' }) });
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(svc.then === 'goneWithDeviceFail' && plCalls > 1 ? [] : [{ id: svc.plId, name: svc.plName, items: 4 }]) });
           });
         } else if (svc.id === 'soundcloud') {
           await im.page.route(/\/v1\/sources\/soundcloud\/unofficial$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ enabled: false }) }));
           await im.page.route(/\/v1\/sources\/soundcloud\/likes$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tracks: [], playlists: [] }) }));
           await im.page.route(/\/v1\/sources\/soundcloud\/playlists$/, async (r) => {
-            if (holdPlaylists) { onPlAsked(); await new Promise((res) => { relPlaylists = res; }); }
+            if (holdPlaylists) { onPlAsked(); await Promise.race([new Promise((res) => { relPlaylists = res; }), sleep(15000)]); }
+            if (failPlaylists) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Service down' }) });
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.plId, name: svc.plName, items: 4 }]) });
           });
         } else {
           await im.page.route(/\/v1\/sources\/tidal\/signin$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ source: 'tidal', ways: [], details: { status: { signed_in: true } } }) }));
           await im.page.route(/\/v1\/sources\/tidal\/collection$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ albums: [], tracks: [] }) }));
           await im.page.route(/\/v1\/sources\/tidal\/playlists$/, async (r) => {
-            if (holdPlaylists) { onPlAsked(); await new Promise((res) => { relPlaylists = res; }); }
+            if (holdPlaylists) { onPlAsked(); await Promise.race([new Promise((res) => { relPlaylists = res; }), sleep(15000)]); }
+            if (failPlaylists) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Service down' }) });
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.plId, name: svc.plName, items: 4 }]) });
           });
         }
         await im.page.route(/\/v1\/play-order$/, async (r) => {
-          if (holdOrder) { heldOrder = r.request(); onOrderAsked(); await orderGate; }
+          if (holdOrder) { heldOrder = r.request(); onOrderAsked(); await Promise.race([orderGate, sleep(15000)]); }
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ order: ['library', svc.id], services: [] }) });
         });
         await im.page.route(new RegExp(`/v1/sources/${svc.id}/playlists/${svc.plId}/import`), (r) => {
@@ -711,6 +719,37 @@ const armGate = (sim, kind) => {
         const gap = await until(() => im.page.evaluate((s) => !document.querySelector(s) && !!document.querySelector('#srcmine [data-loading]'), sel));
         // (Import's own question for the play order answered, not another one's: what the page does then, it has done)
         const orderIn = async () => { const a = await heldOrder.response(); if (a) await a.finished(); return !!a; };
+        if (svc.then === 'failed') {
+          failPlaylists = true;
+          holdPlaylists = false;
+          if (relPlaylists) relPlaylists();
+          await until(() => im.page.evaluate((id) => !document.querySelector('#srcmine [data-loading]') && !!(id === 'tidal' ? document.querySelector('#tidalpls [data-tretry]') : document.querySelector('#srcmine [data-failed] [data-retry]')), svc.id));
+          relOrder();
+          const cameFail = await orderIn();
+          const errToast = await until(() => im.page.evaluate(() => { const t = document.querySelector('#toast'); return !!t && t.classList.contains('show') && t.classList.contains('error') ? t.textContent.trim() : ''; }));
+          const retrySel = svc.id === 'tidal' ? '#tidalpls [data-tretry]' : `#${svc.id === 'spotify' ? 'spretry' : 'scmineretry'}`;
+          const retryFocused = await im.page.evaluate((s) => document.activeElement?.matches?.(s), retrySel);
+          let retryAgainFocused = true;
+          if (svc.id === 'soundcloud') {
+            await im.page.keyboard.press('Enter');
+            await until(() => im.page.evaluate((s) => !document.querySelector('#srcmine [data-loading]') && !!document.querySelector(s), retrySel));
+            retryAgainFocused = await until(() => im.page.evaluate((s) => document.activeElement?.matches?.(s), retrySel));
+          }
+          check(!!gap && cameFail && !(await im.page.$('dialog[open]')) && /Couldn’t load|Service down|try again|SoundCloud likes:|Spotify library:/i.test(errToast) && retryFocused && retryAgainFocused, `${at} importPlaylist (${svc.id}): failed list reload before question opens says why (${JSON.stringify(errToast)}, retryFocused=${retryFocused}, retryAgainFocused=${retryAgainFocused})`);
+          await im.context.close(); continue;
+        }
+        if (svc.then === 'goneWithDeviceFail') {
+          holdPlaylists = false;
+          if (relPlaylists) relPlaylists();
+          await until(() => im.page.evaluate(() => !document.querySelector('#srcmine [data-loading]') && !!document.querySelector('#spdevretry')));
+          relOrder();
+          const cameGone = await orderIn();
+          const goneToast = await until(() => im.page.evaluate(() => { const t = document.querySelector('#toast'); return !!t && t.classList.contains('show') ? t.textContent.trim() : ''; }));
+          const devFocused = await im.page.evaluate(() => document.activeElement?.id === 'spdevretry');
+          const sumFocused = await im.page.evaluate(() => document.activeElement?.matches?.('details[data-svc="spotify"] > summary'));
+          check(!!gap && cameGone && !(await im.page.$('dialog[open]')) && /isn’t on Spotify any more/i.test(goneToast) && !devFocused && sumFocused, `${at} importPlaylist (spotify removed while devices failed): says playlist gone, not devices error (${JSON.stringify(goneToast)}, dev=${devFocused}, sum=${sumFocused})`);
+          await im.context.close(); continue;
+        }
         if (svc.then) {
           if (svc.then === 'closed') await im.page.click(`details[data-svc="${svc.id}"] > summary`);
           else {

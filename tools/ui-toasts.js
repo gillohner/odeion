@@ -40,8 +40,13 @@ const ADDED = /^Added to (favourites|Bookmarks)/;
   {
     const src = require('./ui-src').appJs(path.join(path.resolve(process.argv[2] || path.join(__dirname, '..')), 'crates/pm-web/static')).toString('utf8');
     const plain = [...src.matchAll(/\btoast\((['"`])((?:(?!\1)[^\\]|\\.)*…)\1\s*\)/g)].map((m) => m[2]).filter((w) => !/ Trying again…$/.test(w));
+    const varEllipsis = new Map();
+    for (const m of src.matchAll(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(['"`])((?:(?!\2)[^\\]|\\.)*…)\2/g)) varEllipsis.set(m[1], m[3]);
+    const plainVars = [...src.matchAll(/\btoast\(\s*([A-Za-z_$][\w$]*)\s*\)/g)]
+      .filter((m) => varEllipsis.has(m[1]) && !/ Trying again…$/.test(varEllipsis.get(m[1])))
+      .map((m) => `${m[1]} (${varEllipsis.get(m[1])})`);
     const said = [...src.matchAll(/said = `Moving to [^`]*…`; toast\(said(, '[a-z]+')?\)/g)].map((m) => m[1] || '');
-    check(!plain.length, `a toast that says it is under way ("…") is shown as one that waits (${plain.length ? plain.join(' | ') : 'all are'})`);
+    check(!plain.length && !plainVars.length, `a toast that says it is under way ("…") is shown as one that waits (${[...plain, ...plainVars].length ? [...plain, ...plainVars].join(' | ') : 'all are'})`);
     check(said.length === 1 && said[0] === ", 'wait'", `"Moving to …" is shown at once, also right after an error (${JSON.stringify(said)})`);
   }
   for (const width of [390, 1280]) {
@@ -99,6 +104,37 @@ const ADDED = /^Added to (favourites|Bookmarks)/;
     // ---- a message that waits for an answer shows that it does
     const spin = await page.evaluate(() => { const d = document.createElement('div'); d.className = 'toast wait show'; d.textContent = 'Bringing the songs back…'; document.body.appendChild(d); const b = getComputedStyle(d, '::before'); const out = { name: b.animationName, shape: b.borderTopStyle, w: b.width }; d.remove(); return out; });
     check(spin.shape === 'solid' && spin.w === '14px' && (spin.name === 'spin' || spin.name === 'none'), `${at}: a waiting message has a spinner (${JSON.stringify(spin)}; the fixture asks for less motion)`);
+    if (width === 1280) {
+      // Looking up … on MusicBrainz… and Finding where these songs play… must be 'wait' toasts so they show over errors and clear via toastDone
+      const unmatched = { ...fx.track, id: 9, title: 'Unmatched Song', mbid: null, canonical_uri: null, canonical: [] };
+      const wfx = await fx.create(browser, 1280, {
+        tracks: [unmatched],
+        collections: [fx.summary],
+        fixtures: { '/playlists': { body: [fx.summary] } },
+      });
+      try {
+        let relCand = null;
+        await wfx.page.route(/\/v1\/library\/tracks\/9\/candidates(\?|$)/, async (r) => { await Promise.race([new Promise((res) => { relCand = res; }), sleep(15000)]); return r.fulfill({ json: { suggestions: [] } }); });
+        await fx.go(wfx.page, '/tracks'); await wfx.page.waitForSelector('#main .track');
+        await wfx.page.click('#main .track [data-act="more"]');
+        await wfx.page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Which song is this?' }).click();
+        const mbWait = await until(async () => { const t = await now(wfx.page); return t.shown && /Looking up.*MusicBrainz/.test(t.text) ? t : null; }, 4000);
+        check(!!mbWait && /\bwait\b/.test(mbWait.kind), `1280px: Looking up … on MusicBrainz… is a wait toast (${JSON.stringify(mbWait)})`);
+        if (relCand) relCand();
+        await wfx.page.locator('dialog[open]').waitFor({ timeout: 5000 }).catch(() => {});
+        await wfx.page.keyboard.press('Escape');
+
+        let relPf = null;
+        await wfx.page.route(/\/v1\/playlists\/c1\/play-from(\?|$)/, async (r) => { await Promise.race([new Promise((res) => { relPf = res; }), sleep(15000)]); return r.fallback(); });
+        await fx.go(wfx.page, '/playlists'); await wfx.page.waitForSelector('[data-plplay="c1"]');
+        await wfx.page.click('[data-plplay="c1"]');
+        const pfWait = await until(async () => { const t = await now(wfx.page); return t.shown && /Finding where these songs play/.test(t.text) ? t : null; }, 4000);
+        check(!!pfWait && /\bwait\b/.test(pfWait.kind), `1280px: Finding where these songs play… is a wait toast (${JSON.stringify(pfWait)})`);
+        if (relPf) relPf();
+        await sleep(100);
+        check(!wfx.state.errors.length, `1280px wait-toast page: no page error (${wfx.state.errors.join(' | ') || 'none'})`);
+      } finally { await wfx.context.close(); }
+    }
     check(!state.errors.length, `${at}: no page error (${state.errors.join(' | ') || 'none'})`);
     await context.close();
   }

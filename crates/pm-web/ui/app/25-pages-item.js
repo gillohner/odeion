@@ -204,6 +204,7 @@
           let detailsOpen = prevDetails ? prevDetails.open : window.innerWidth >= 600;
           const wasBlurbOpen = again ? !!($('#iblurbmore', main) && $('#iblurb', main) && !$('#iblurb', main).classList.contains('clamp')) : false;
           const wasNotesOpen = again ? !!($('#notesmore', main) && $('#notes', main) && !$('#notes', main).classList.contains('clamp')) : false;
+          if (again) saveCommentPlace();
           const place = again ? keepPlace() : null;
           main.innerHTML = `<div class="pagebar">${backBtn(parent ? `item:${parent.kind}:${parent.id}` : pg.section, parent ? parent.name : sectionName)}${crumbBar}</div>`
             + (pg.reading ? `<p class="muted small reading">Reading this link on Pinakes… versions and tags appear in a moment.</p>` : '')

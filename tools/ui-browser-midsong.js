@@ -375,12 +375,60 @@ async function failedMoveInTheWait(browser, width) {
   } finally { await context.close(); }
 }
 
+async function barDrawsPauseOnRetry(browser, width) {
+  // 11. Song 2 breaks off mid-song; when the 1.5 s retry opens it again (even while the node hasn't
+  // sent the first audio bytes yet), the visible toggle (bar or compact Now playing at 768 px)
+  // already says Pause so a press pauses it instead of only swapping Play -> Pause
+  const { page, context, state, playRow } = await open(browser, width);
+  try {
+    await playRow(1);
+    await past(page, 2);
+    const inNp = width <= 900;
+    const toggleSel = inNp ? '#nowplaying .np-transport [data-npt="toggle"]' : '#toggle';
+    if (inNp) {
+      await page.click('#npart');
+      await page.locator('#nowplaying:not([hidden]) .np-transport [data-npt="toggle"]').waitFor();
+    }
+    let holdRetry = false;
+    let releaseRetry = null;
+    let retryAsked = null;
+    const retrySeen = new Promise((res) => { retryAsked = res; });
+    await page.unroute(/\/v1\/library\/tracks\/\d+\/file/);
+    await page.route(/\/v1\/library\/tracks\/\d+\/file/, async (r) => {
+      if (holdRetry && /\/tracks\/2\/file/.test(r.request().url())) {
+        holdRetry = false;
+        retryAsked();
+        await Promise.race([new Promise((res) => { releaseRetry = res; }), sleep(15000)]);
+      }
+      return serveWav(r);
+    });
+    holdRetry = true;
+    await breakOffBroken(page, true);
+    const toggle = page.locator(toggleSel);
+    await page.waitForFunction((s) => document.querySelector(s)?.getAttribute('aria-label') === 'Play', toggleSel);
+    assert.equal(await toggle.getAttribute('aria-label'), 'Play', `${width}: toggle shows Play while broken`);
+    await Promise.race([retrySeen, sleep(10000).then(() => { throw new Error('timed out waiting for mid-song retry'); })]);
+    const labelDuringOpen = await toggle.getAttribute('aria-label');
+    assert.equal(labelDuringOpen, 'Pause', `${width}: toggle switches to Pause as soon as mid-song retry opens (${labelDuringOpen})`);
+    // Pressing Pause while the retry is still opening pauses playback and updates button back to Play
+    await toggle.click();
+    const afterPress = await now(page);
+    const labelAfterPress = await toggle.getAttribute('aria-label');
+    assert.equal(afterPress.paused, true, `${width}: pressing Pause during retry open pauses playback`);
+    assert.equal(labelAfterPress, 'Play', `${width}: and updates button back to Play (${labelAfterPress})`);
+    if (releaseRetry) releaseRetry();
+    await sleep(200);
+    assert.equal((await now(page)).paused, true, `${width}: stays paused once stream answer arrives`);
+    assert.deepEqual(state.errors, [], `${width}: no page errors`);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   let failed = 0;
   try {
     for (const width of (process.env.UI_WIDTHS ? process.env.UI_WIDTHS.split(',').map(Number) : [1280, 1024, 768])) {
-      for (const [name, fn] of [['a song started meanwhile keeps playing', staleMidSong], ['a later song at the same place is picked up', laterSongPickedUp], ['the same song started again', samePlayedAgain], ['Pause in the wait stays paused', pausedStaysPaused], ['Previous in the wait', previousInTheWait], ['a seek in the wait', seekInTheWait], ['an earlier song removed in the wait', earlierSongRemoved], ['a saved song that does not open', savedNotOpened], ['Pause then Play in the wait', pauseThenPlay], ['Play in the wait', playInTheWait], ['a failed Move in the wait', failedMoveInTheWait]]) {
+      for (const [name, fn] of [['a song started meanwhile keeps playing', staleMidSong], ['a later song at the same place is picked up', laterSongPickedUp], ['the same song started again', samePlayedAgain], ['Pause in the wait stays paused', pausedStaysPaused], ['Previous in the wait', previousInTheWait], ['a seek in the wait', seekInTheWait], ['an earlier song removed in the wait', earlierSongRemoved], ['a saved song that does not open', savedNotOpened], ['Pause then Play in the wait', pauseThenPlay], ['Play in the wait', playInTheWait], ['a failed Move in the wait', failedMoveInTheWait], ['bar draws Pause when mid-song retry opens', barDrawsPauseOnRetry]]) {
         try { await Promise.race([fn(browser, width), sleep(60000).then(() => { throw new Error('timed out after 60 s'); })]); console.log(`PASS ${width} ${name}`); } catch (e) { failed++; console.log(`FAIL ${width} ${name}: ${e.message}`); }
       }
     }

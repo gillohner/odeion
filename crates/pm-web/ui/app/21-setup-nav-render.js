@@ -573,6 +573,14 @@
       const tf = $('#sctoken', scm); if (tf) tf.onsubmit = (e) => { e.preventDefault(); return put({ token: String(new FormData(tf).get('token') || '').trim() }, 'Signed in to SoundCloud'); };
       const tg = $('#sctokenforget', scm); if (tg) tg.onclick = () => put({ token: '' }, 'Signed out of SoundCloud');
     })();
+    const srcRetryDone = (box, retrySel = null) => { if (srcRetryHold && srcRetryHold.id === box.id && srcRetryHold.gen === navGen) { const fn = srcRetryHold.fn; srcRetryHold = null; fn(retrySel, box); } };
+    const srcMineFailed = (box, id, msg) => {
+      if (!box.isConnected) return;
+      box.innerHTML = failedHtml({ message: msg }, id);
+      const sr = $(`#${id}`, box);
+      if (sr) sr.onclick = () => { srcRetryHold = { id: box.id, gen: navGen, fn: holdFocus(box) }; return render(); };
+      srcRetryDone(box, `#${id}`);
+    };
     if (cur.id === 'soundcloud' && cur.enabled && cur.status === 'signed in') {
       const box = document.createElement('div'); box.id = 'scmine'; stillLoading(box, 'Still loading from SoundCloud… the first time can take a while.', () => !!box.querySelector('[data-loading]')); box.innerHTML = '<p class="muted small" data-loading>Loading your SoundCloud likes…</p>'; ($('#srcmine', bodyEl) || bodyEl).appendChild(box);
       (async () => {
@@ -585,11 +593,12 @@
           $$('[data-sitem]', box).forEach((b) => b.onclick = () => setView('source-item', { source: 'soundcloud', id: b.dataset.sitem }));
           $('#scfav', box).onclick = async () => { try { const r = await api('POST', '/sources/soundcloud/likes/import'); toast(`${r.imported} bookmarks imported${r.skipped ? `, ${r.skipped} skipped` : ''}`); loadFavourites().catch(() => {}); } catch (e) { toast(e.message, 'error'); } };
           $$('[data-scpl]', box).forEach((b) => b.onclick = () => importPlaylist(b, 'soundcloud', b.dataset.scpl));
-        } catch (e) { if (box.isConnected) box.innerHTML = `<p class="muted small">SoundCloud likes: ${esc(e.message)}</p>`; }
+          srcRetryDone(box);
+        } catch (e) { srcMineFailed(box, 'scmineretry', `SoundCloud likes: ${e.message}`); }
       })();
     }
     if (spot && spot.signed_in && cur.enabled) {
-      const box = document.createElement('div'); stillLoading(box, 'Still loading from Spotify… the first time can take a while.', () => !!box.querySelector('[data-loading]')); box.innerHTML = '<p class="muted small" data-loading>Loading your Spotify library…</p>'; ($('#srcmine', bodyEl) || bodyEl).appendChild(box);
+      const box = document.createElement('div'); box.id = 'spotmine'; stillLoading(box, 'Still loading from Spotify… the first time can take a while.', () => !!box.querySelector('[data-loading]')); box.innerHTML = '<p class="muted small" data-loading>Loading your Spotify library…</p>'; ($('#srcmine', bodyEl) || bodyEl).appendChild(box);
       (async () => {
         try {
           const [col, pls, devs] = await Promise.all([api('GET', '/sources/spotify/collection'), api('GET', '/sources/spotify/playlists'), api('GET', '/sources/spotify/devices').catch((e) => ({ failed: e }))]);
@@ -604,7 +613,8 @@
           { const dr = $('#spdevretry', box); if (dr) dr.onclick = (ev) => busy(dr, () => render(), ev); }
           $('#spotfav', box).onclick = async () => { try { const r = await api('POST', '/sources/spotify/collection/import'); toast(`${r.imported} bookmarks imported${r.skipped ? `, ${r.skipped} skipped` : ''}`); loadFavourites().catch(() => {}); } catch (e) { toast(e.message, 'error'); } };
           $$('[data-spl]', box).forEach((b) => b.onclick = () => importPlaylist(b, 'spotify', b.dataset.spl));
-        } catch (e) { if (box.isConnected) box.innerHTML = `<p class="muted small">Spotify library: ${esc(e.message)}</p>`; }
+          srcRetryDone(box);
+        } catch (e) { srcMineFailed(box, 'spretry', `Spotify library: ${e.message}`); }
       })();
     }
     if (tidal && tidal.signed_in && cur.enabled) {
@@ -673,6 +683,7 @@
         .catch((e) => { view.plsErr = e.message; view.fresh.pls = true; drawPls(); settled(); });
     }
   };
+  let srcRetryHold = null;
   // The service open in Music services: in the address too, so Back, Reload and a copied link open it again.
   // Another one opened: its sign-in starts at its usual way, not at one picked earlier (Change)
   const svcPick = (id) => {
