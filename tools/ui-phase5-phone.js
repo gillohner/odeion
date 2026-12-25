@@ -510,6 +510,46 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
           }
         }
 
+        // 6a1b. Own collection with a MusicBrainz song while play-from is pending keeps /song/mb-… until play-from answers
+        {
+          const MB_ID = '11111111-2222-4333-8444-777777777777';
+          const MB_URL = `https://musicbrainz.org/recording/${MB_ID}`;
+          const PENDING_COL = '0035WKVKQDPND';
+          const colSummary = { id: PENDING_COL, name: 'Pending MB', items: 1, covers: [], visibility: 'private', synced: true, layout: 'list', tracks_only: true };
+          let releasePendingPf = null;
+          await context.route(`**/v1/playlists/${PENDING_COL}`, (r) => r.fulfill({
+            json: {
+              summary: colSummary,
+              playlist: { ...colSummary, items: [{ uri: MB_URL }] },
+              tracks: [null],
+              entries: [{ index: 0, uri: MB_URL, kind: 'track' }],
+              local_tracks: [],
+            },
+          }));
+          await context.route(`**/v1/playlists/${PENDING_COL}/play-from`, async (r) => {
+            await new Promise((res) => { releasePendingPf = res; });
+            return r.fulfill({
+              json: {
+                order: { order: ['tidal'], services: [] },
+                own_order: false,
+                items: [{ index: 0, uri: MB_URL, title: 'Pending MB Song', artist: 'Artist', plays_from: null, reason: 'Not on your connected services', sources: [] }],
+              },
+            });
+          });
+          await fx.go(page, `/playlist/${PENDING_COL}`);
+          await page.locator('#plsongs [data-ssong="0"]').waitFor();
+          const hrefWhilePending = await page.locator('#plsongs [data-ssong="0"]').getAttribute('href');
+          for (let i = 0; i < 200 && !releasePendingPf; i++) await page.waitForTimeout(20);
+          if (!releasePendingPf) throw new Error(`playlists/${PENDING_COL}/play-from request did not start in time`);
+          await fx.landed(page, new RegExp(`/playlists/${PENDING_COL}/play-from$`), releasePendingPf);
+          await page.waitForFunction(() => (document.querySelector('#plsongs [data-ssong="0"]')?.getAttribute('href') || '').startsWith('https://musicbrainz.org/'));
+          const hrefAfterPf = await page.locator('#plsongs [data-ssong="0"]').getAttribute('href');
+          check(
+            hrefWhilePending === `/song/mb-${MB_ID}` && hrefAfterPf === MB_URL,
+            `${at}: MusicBrainz song href stays /song/mb-… while play-from is pending (${hrefWhilePending}), then switches to ${hrefAfterPf}`,
+          );
+        }
+
         // 6a2. A person's pk: key or Pubky profile link in the search box opens their page without a node too
         for (const said of [`pk:${BEN}`, `https://pubky.app/profile/${BEN}`]) {
           await fx.go(page, '/search');

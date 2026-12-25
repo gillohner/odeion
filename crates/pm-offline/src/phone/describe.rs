@@ -161,9 +161,7 @@ impl NameCache {
         // The link says what it is. One this phone can't read (Spotify's, YouTube's, a shared
         // collection's) stays "other", as without a name: the page then opens it where it belongs.
         let resolved_kind = svc_info.as_ref().map_or("other", |(_, k, _)| *k).to_string();
-        let resolved_site = site
-            .map(|s| cap_str(s.trim(), 64))
-            .filter(|s| !s.is_empty())
+        let resolved_site = clean_site(site)
             .or_else(|| site_of(&key))
             .or_else(|| site_of(uri));
         let playable = svc_info
@@ -200,11 +198,38 @@ fn save_cache(path: &std::path::Path, map: &BTreeMap<String, CachedName>) -> std
     })
 }
 
+fn clean_site(site: Option<String>) -> Option<String> {
+    site.map(|s| s.trim().to_string())
+        .filter(|s| {
+            !s.is_empty()
+                && !s.eq_ignore_ascii_case("this phone")
+                && !s.eq_ignore_ascii_case("library")
+                && !s.eq_ignore_ascii_case("your library")
+        })
+        .map(|s| {
+            if s.eq_ignore_ascii_case("musicbrainz") {
+                "MusicBrainz".to_string()
+            } else {
+                cap_str(&s, 64)
+            }
+        })
+}
+
+fn page_url(uri: &str, key: &str) -> String {
+    if super::item::song_page(uri).is_some() {
+        key.to_string()
+    } else {
+        uri.to_string()
+    }
+}
+
 fn cache_key(raw: &str) -> String {
     let trimmed = raw.trim();
-    pm_model::MusicUri::parse(trimmed)
+    let page = super::item::song_page(trimmed);
+    let cand = page.as_deref().unwrap_or(trimmed);
+    pm_model::MusicUri::parse(cand)
         .map(|u| u.to_url())
-        .unwrap_or_else(|_| trimmed.to_string())
+        .unwrap_or_else(|_| cand.to_string())
 }
 
 fn service_label(svc: &str) -> &'static str {
@@ -242,10 +267,12 @@ fn access_fields(
 }
 
 fn base_item(uri: &str, tidal_on: bool, qobuz_on: bool) -> DiscoverItem {
-    let svc_info = service_item_of_url(uri);
+    let key = cache_key(uri);
+    let page = page_url(uri, &key);
+    let svc_info = service_item_of_url(&key).or_else(|| service_item_of_url(uri));
     let (kind, playable, plays_from, connect) = match &svc_info {
         Some((svc, k, id)) => {
-            let (pf, conn) = access_fields(svc, k, id, uri, tidal_on, qobuz_on);
+            let (pf, conn) = access_fields(svc, k, id, &page, tidal_on, qobuz_on);
             (
                 (*k).to_string(),
                 (*k == "track").then(|| format!("{svc}:track:{id}")),
@@ -258,18 +285,46 @@ fn base_item(uri: &str, tidal_on: bool, qobuz_on: bool) -> DiscoverItem {
     DiscoverItem {
         uri: uri.to_string(),
         kind,
-        site: site_of(uri),
+        site: site_of(&key).or_else(|| site_of(uri)),
         playable,
-        page: Some(uri.to_string()),
+        page: Some(page),
         plays_from,
         connect,
         ..Default::default()
     }
 }
 
+fn local_song_item(p: &Phone, uri: &str, s: &super::songs::Song) -> DiscoverItem {
+    let artist = (!s.artists.is_empty()).then(|| s.artists.join(", "));
+    let image = s
+        .album_id()
+        .filter(|a| p.songs.cover(*a).is_some())
+        .map(|a| format!("/v1/library/albums/{a}/cover"));
+    DiscoverItem {
+        uri: uri.to_string(),
+        title: Some(s.title.clone()),
+        artist,
+        image,
+        kind: "track".into(),
+        playable: Some(format!("track:{}", s.id)),
+        page: Some(uri.to_string()),
+        plays_from: Some(PlaysFrom {
+            service: "library".into(),
+            kind: "track".into(),
+            id: format!("track:{}", s.id),
+            label: "This phone".into(),
+            url: None,
+            mode: "full".into(),
+        }),
+        ..Default::default()
+    }
+}
+
 fn cached_item(uri: &str, c: &CachedName, tidal_on: bool, qobuz_on: bool) -> DiscoverItem {
-    let (plays_from, connect) = match service_item_of_url(uri) {
-        Some((svc, k, id)) => access_fields(svc, k, &id, uri, tidal_on, qobuz_on),
+    let key = cache_key(uri);
+    let page = page_url(uri, &key);
+    let (plays_from, connect) = match service_item_of_url(&key).or_else(|| service_item_of_url(uri)) {
+        Some((svc, k, id)) => access_fields(svc, k, &id, &page, tidal_on, qobuz_on),
         None => (None, Vec::new()),
     };
     DiscoverItem {
@@ -278,9 +333,11 @@ fn cached_item(uri: &str, c: &CachedName, tidal_on: bool, qobuz_on: bool) -> Dis
         artist: c.artist.clone(),
         image: c.image.clone(),
         kind: c.kind.clone(),
-        site: c.site.clone().or_else(|| site_of(uri)),
+        site: clean_site(c.site.clone())
+            .or_else(|| site_of(&key))
+            .or_else(|| site_of(uri)),
         playable: c.playable.clone(),
-        page: Some(uri.to_string()),
+        page: Some(page),
         plays_from,
         connect,
         ..Default::default()
@@ -296,14 +353,16 @@ fn named_item(
     tidal_on: bool,
     qobuz_on: bool,
 ) -> (DiscoverItem, Option<(String, CachedName)>) {
-    let (plays_from, connect) = access_fields(svc, kind, id, uri, tidal_on, qobuz_on);
+    let key = cache_key(uri);
+    let page = page_url(uri, &key);
+    let (plays_from, connect) = access_fields(svc, kind, id, &page, tidal_on, qobuz_on);
     let site = service_label(svc).to_string();
     let playable = (kind == "track").then(|| format!("{svc}:track:{id}"));
     let title = (!meta.title.trim().is_empty()).then_some(meta.title);
     let error = title.is_none().then(|| format!("{site} gave no title"));
     let cached = title.as_ref().map(|t| {
         (
-            cache_key(uri),
+            key,
             CachedName {
                 title: t.clone(),
                 artist: meta.artist.clone(),
@@ -323,7 +382,7 @@ fn named_item(
         kind: kind.to_string(),
         site: Some(site),
         playable,
-        page: Some(uri.to_string()),
+        page: Some(page),
         plays_from,
         connect,
         error,
@@ -341,13 +400,15 @@ struct Failure {
 }
 
 fn failed_item(j: &Job, svc: &str, tidal_on: bool, qobuz_on: bool, err: Failure) -> DiscoverItem {
-    let (plays_from, connect) = access_fields(svc, j.kind, &j.id, &j.uri, tidal_on, qobuz_on);
+    let key = cache_key(&j.uri);
+    let page = page_url(&j.uri, &key);
+    let (plays_from, connect) = access_fields(svc, j.kind, &j.id, &page, tidal_on, qobuz_on);
     DiscoverItem {
         uri: j.uri.clone(),
         kind: j.kind.to_string(),
         site: Some(service_label(svc).to_string()),
         playable: (j.kind == "track").then(|| format!("{svc}:track:{}", j.id)),
-        page: Some(j.uri.clone()),
+        page: Some(page),
         plays_from,
         connect,
         error: Some(err.msg),
@@ -528,6 +589,14 @@ async fn fetch_tidal(p: &Arc<Phone>, jobs: Vec<Job>, tidal_on: bool, qobuz_on: b
                     "TIDAL is busy; try again in a moment".into(),
                     true,
                 )),
+                Ok(Err(e)) if e.status == StatusCode::FORBIDDEN => {
+                    Err(FetchErr::Other("Unavailable on TIDAL".into()))
+                }
+                Ok(Err(e))
+                    if e.status == StatusCode::BAD_GATEWAY && e.message.starts_with("TIDAL answered ") =>
+                {
+                    Err(FetchErr::Other("TIDAL isn't answering right now".into()))
+                }
                 Ok(Err(e))
                     if e.status == StatusCode::PRECONDITION_FAILED || e.status == StatusCode::BAD_GATEWAY =>
                 {
@@ -606,6 +675,12 @@ pub(crate) async fn describe(
         .map(|u| u.trim().to_string())
         .collect();
     let (tidal_on, qobuz_on) = (tidal::streams(&p), qobuz::ready(&p).is_ok());
+    let local_songs: HashMap<String, super::songs::Song> = p
+        .songs
+        .list()
+        .into_iter()
+        .filter_map(|s| s.canonical.clone().map(|u| (cache_key(&u), s)))
+        .collect();
 
     let mut out: Vec<Option<DiscoverItem>> = vec![None; uris.len()];
     let mut tidal_jobs = Vec::new();
@@ -617,6 +692,10 @@ pub(crate) async fn describe(
             continue;
         }
         let key = cache_key(u);
+        if let Some(s) = local_songs.get(&key) {
+            out[idx] = Some(local_song_item(&p, u, s));
+            continue;
+        }
         if let Some(c) = p.names.get(&key) {
             out[idx] = Some(cached_item(u, &c, tidal_on, qobuz_on));
             continue;

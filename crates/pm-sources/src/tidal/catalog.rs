@@ -196,9 +196,19 @@ pub async fn get(
                     .unwrap_or_default()
             ),
         )),
-        401 | 403 => Err(SourceError::new(
+        401 => Err(SourceError::new(
             StatusCode::PRECONDITION_FAILED,
             "TIDAL refused the sign-in: sign in to TIDAL again",
+        )),
+        403 => Err(SourceError::new(
+            StatusCode::FORBIDDEN,
+            format!(
+                "TIDAL answered 403{}",
+                v["userMessage"]
+                    .as_str()
+                    .map(|m| format!(": {m}"))
+                    .unwrap_or_default()
+            ),
         )),
         _ => Err(SourceError::new(
             StatusCode::BAD_GATEWAY,

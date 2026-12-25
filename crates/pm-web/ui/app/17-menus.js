@@ -452,7 +452,8 @@
       ? `<span class="thumbwrap"><span class="thumb mono" aria-hidden="true" style="background:linear-gradient(135deg, hsl(${hue(hint)} 38% 30%), hsl(${(hue(hint) + 40) % 360} 42% 18%))">${esc(initials(it.title || 'M'))}</span><img class="thumb" src="${esc(imgSrc(it.image))}" alt="" loading="lazy" data-err="remove"></span>`
       : `<div class="avatar" style="background:hsl(${hue(hint)} 35% 28%)">${esc(initials(it.title || 'M'))}</div>`;
     const subParts = [it.artist, !it.title && !it.gone ? it.error : null, it.loading ? 'Loading\u2026' : null, it.group_size ? `on ${it.group_size} services` : null, it.taggers ? `${it.taggers} tagger${it.taggers === 1 ? '' : 's'}` : null].filter(Boolean);
-    return `<div class="list-row clickable${plays ? ' has-plays' : ''}" data-ditem="${i}"${it.uri ? ` data-uri="${esc(it.uri)}"` : ''} tabindex="0" role="button">${lead}<div class="grow"><div class="name">${esc(label)} ${it.site ? `<span class="src-badge">${esc(it.site.toUpperCase())}</span>` : ''}${it.in_library ? '<span class="pill ok">in library</span>' : ''}</div><div class="sub">${esc(subParts.join(' \u00b7 '))}${kind ? `<span class="subkind">${subParts.length ? ' \u00b7 ' : ''}${esc(kind)}</span>` : ''}</div></div>${kind ? `<span class="muted small rowkind">${esc(kind)}</span>` : ''}${plays}<span class="row-actions"><button class="icon-btn" data-dplay="${i}" title="Play" aria-label="Play ${it.kind === 'album' ? 'the album ' : ''}${esc(label)}">${icon('play')}</button><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-dmore="${i}" title="More" aria-label="More for ${esc(label)}">${icon('more')}</button></span></div>`;
+    const badgeSite = it.site ? siteName(it.site) : '';
+    return `<div class="list-row clickable${plays ? ' has-plays' : ''}" data-ditem="${i}"${it.uri ? ` data-uri="${esc(it.uri)}"` : ''} tabindex="0" role="button">${lead}<div class="grow"><div class="name">${esc(label)} ${badgeSite ? `<span class="src-badge">${esc(badgeSite.toUpperCase())}</span>` : ''}${it.in_library ? '<span class="pill ok">in library</span>' : ''}</div><div class="sub">${esc(subParts.join(' \u00b7 '))}${kind ? `<span class="subkind">${subParts.length ? ' \u00b7 ' : ''}${esc(kind)}</span>` : ''}</div></div>${kind ? `<span class="muted small rowkind">${esc(kind)}</span>` : ''}${plays}<span class="row-actions"><button class="icon-btn" data-dplay="${i}" title="Play" aria-label="Play ${it.kind === 'album' ? 'the album ' : ''}${esc(label)}">${icon('play')}</button><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-dmore="${i}" title="More" aria-label="More for ${esc(label)}">${icon('more')}</button></span></div>`;
   };
   const discoverRows = (items) => `<div class="list">${items.map(discoverRowHtml).join('')}</div>`;
   // Charts and search as artwork tiles (Roon-style), with the same play/menu actions as the rows.
@@ -514,13 +515,19 @@
   };
   // Now playing: the node's own word on the service once it carries it (#94), else the item.
   const npSvc = (np) => (np && np.format && np.format.service ? srcSvc(np.format.service) : coverSvc(np && np.item));
-  const discoverTiles = (items) => `<div class="grid">${items.map((it, i) => { const h = hue(it.title || it.uri); const playable = true; return `<button class="tile" data-ditem="${i}" title="${esc(itemName(it))}"><div class="art" style="background:linear-gradient(135deg, hsl(${h} 38% 30%), hsl(${(h + 40) % 360} 42% 18%))"><span>${esc(initials(it.title || 'M'))}</span>${it.image ? `<img loading="lazy" alt="" src="${esc(it.image)}" data-err="remove">` : ''}${coverBadge(it.site, true) || svcBadge(it.site)}${playable ? `<span class="tile-play" data-dplay="${i}" role="button" title="Play">${icon('play')}</span>` : ''}</div><div class="t">${esc(itemName(it))}${it.in_library ? ' <span class="pill ok">owned</span>' : ''}</div><div class="a">${esc([it.artist, it.group_size ? `${it.group_size} services` : null].filter(Boolean).join(' · '))}</div></button>`; }).join('')}</div>`;
+  const discoverTiles = (items) => `<div class="grid">${items.map((it, i) => { const h = hue(it.title || it.uri); const playable = true; const site = it.site ? siteName(it.site) : ''; return `<button class="tile" data-ditem="${i}" title="${esc(itemName(it))}"><div class="art" style="background:linear-gradient(135deg, hsl(${h} 38% 30%), hsl(${(h + 40) % 360} 42% 18%))"><span>${esc(initials(it.title || 'M'))}</span>${it.image ? `<img loading="lazy" alt="" src="${esc(it.image)}" data-err="remove">` : ''}${coverBadge(site, true) || svcBadge(site)}${playable ? `<span class="tile-play" data-dplay="${i}" role="button" title="Play">${icon('play')}</span>` : ''}</div><div class="t">${esc(itemName(it))}${it.in_library ? ' <span class="pill ok">owned</span>' : ''}</div><div class="a">${esc([it.artist, it.group_size ? `${it.group_size} services` : null].filter(Boolean).join(' · '))}</div></button>`; }).join('')}</div>`;
   // A row's name: the title, never a URL ("Untitled on TIDAL" when unknown; a library song's,
   // track:<id>, is "Untitled", as on Songs). With no site (a queue item), the service is the one in
   // its id or address (tidal:…, plex:…), so "another service" is only for an address we can't name.
   // A site the node gives as a bare host ("soundcloud.com") reads as the service's name too.
   const untitledOn = (it) => { const k = coverSvc(it) || (/^([a-z]+)(?::(?!\d+\/)|-[^./:]+$)/.exec(String(it.uri || '')) || [])[1]; return k === 'library' ? '' : (k && k !== 'musicbrainz' && SERVICE_NAMES[k]) || null; };
-  const siteName = (site) => { const k = knownSvc(srcSvc(site)); return (k && k !== 'library' && SERVICE_NAMES[k]) || site; };
+  const siteName = (site) => {
+    const raw = String(site || '').trim();
+    if (!raw) return site;
+    const k = srcSvc(raw);
+    if (k === 'library' || /^(this ?phone|your ?library)$/i.test(raw)) return '';
+    return (k && SERVICE_NAMES[k]) || site;
+  };
   const itemName = (it) => {
     if (it.title) return it.title;
     if (it.loading) return 'Loading name\u2026';
