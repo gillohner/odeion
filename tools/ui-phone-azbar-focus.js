@@ -83,6 +83,26 @@ const focused = () => {
         check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
+    // Landscape phone (740x360) and Layout > Phone (800x900): keep all 26 letters on one scrolling row
+    // so row 1's downward ::before reach never overlaps a wrapped second row.
+    for (const [label, w, h, mobile, layoutPhone] of [['740-landscape', 740, 360, true, false], ['800-layout-phone', 800, 900, false, true]]) {
+      const { context, page, state } = await fx.create(browser, w, { mobile, fixtures });
+      try {
+        if (layoutPhone) await context.addInitScript(() => localStorage.setItem('pm.layout', 'phone'));
+        await page.setViewportSize({ width: w, height: h });
+        await fx.go(page, '/artists');
+        await page.waitForSelector('.azbar .az');
+        await sleep(200);
+        const m = await page.evaluate(() => {
+          const az = [...document.querySelectorAll('.azbar .az')];
+          const bar = document.querySelector('.azbar');
+          const rows = new Set(az.map((b) => Math.round(b.getBoundingClientRect().top))).size;
+          return { shell: document.documentElement.dataset.shell, rows, clips: getComputedStyle(bar).overflowX !== 'visible' };
+        });
+        check(m.shell === 'phone' && m.rows === 1 && m.clips, `${label}: phone A–Z bar stays one scrolling row (${JSON.stringify(m)})`);
+        check(!state.errors.length, `${label}: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`\n${passed} ok, ${failed} failed`);
   process.exit(failed ? 1 : 0);

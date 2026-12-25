@@ -101,6 +101,7 @@ const inspectTargets = (page, selectors) => page.evaluate((sels) => {
       { w: 320, h: 640, mobile: true, phone: true, zoom: 100, tag: '320' },
       { w: 360, h: 640, mobile: true, phone: true, zoom: 100, tag: '360' },
       { w: 412, h: 640, mobile: true, phone: true, zoom: 100, tag: '412' },
+      { w: 740, h: 360, mobile: true, phone: true, zoom: 100, tag: '740-landscape' },
       { w: 360, h: 640, mobile: true, phone: true, zoom: 170, tag: '360-zoom170' },
       { w: 800, h: 700, mobile: false, phone: true, zoom: 100, tag: '800-layout-phone' },
       { w: 480, h: 700, mobile: true, phone: false, zoom: 100, tag: '480-layout-desktop' },
@@ -148,6 +149,14 @@ const inspectTargets = (page, selectors) => page.evaluate((sels) => {
       if (cfg.phone) {
         check(repCheck.results.length === 6 && repCheck.results.every((r) => r.w >= 44 && r.h >= 44 && r.hits),
           `${cfg.tag} report dialog: kinds/tick/buttons >= 44x44 and reachable (${repCheck.results.map((r) => `${r.txt}:${r.w}x${r.h}:${r.hits}`).join(', ')})`);
+        if (cfg.tag === '740-landscape') {
+          const compact = await page.evaluate(() => {
+            const d = document.querySelector('.fb-dialog');
+            const t = document.querySelector('.fb-text');
+            return { padTop: parseFloat(getComputedStyle(d).paddingTop), h: t.getBoundingClientRect().height };
+          });
+          check(compact.padTop <= 16 && compact.h <= 80, `${cfg.tag} report dialog: compact padding (${compact.padTop}) and textarea height (${compact.h.toFixed(1)}) on landscape phone`);
+        }
       } else {
         check(repCheck.results.filter((r) => r.sel !== '.fb-dialog .dialog-actions .btn').every((r) => r.h < 44),
           `${cfg.tag} report dialog: desktop kinds/tick stay compact (${repCheck.results.map((r) => `${r.w}x${r.h}`).join(', ')})`);
@@ -173,6 +182,7 @@ const inspectTargets = (page, selectors) => page.evaluate((sels) => {
       { w: 320, h: 640, mobile: true, phone: true, zoom: 100, tag: '320' },
       { w: 360, h: 640, mobile: true, phone: true, zoom: 100, tag: '360' },
       { w: 412, h: 640, mobile: true, phone: true, zoom: 100, tag: '412' },
+      { w: 740, h: 360, mobile: true, phone: true, zoom: 100, tag: '740-landscape' },
       { w: 360, h: 640, mobile: true, phone: true, zoom: 170, tag: '360-zoom170' },
       { w: 800, h: 700, mobile: false, phone: true, zoom: 100, tag: '800-layout-phone' },
       { w: 480, h: 700, mobile: true, phone: false, zoom: 100, tag: '480-layout-desktop' },

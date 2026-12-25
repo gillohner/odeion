@@ -66,6 +66,7 @@
     if (changed) { const pb = $('#peoplebox'); if (pb && pb.reshell) pb.reshell(); }
     // (a list's filter box says just "Filter" on a phone and its list's name elsewhere, as filterBox draws it)
     if (changed) { const f = $('#filter.filter'); if (f && f.getAttribute('aria-label')) f.placeholder = now === 'phone' ? 'Filter' : f.getAttribute('aria-label'); const sh = $('#plshared'); if (sh) sh.placeholder = now === 'phone' ? 'Shared collection link' : 'Shared collection: paste its pubky:// link or a Pubky key'; }
+    { const sb = $('#search'); if (sb && (sb.placeholder === 'Search music' || sb.placeholder === 'Search library, services and Pubky')) { const ph = now === 'phone' ? 'Search music' : 'Search library, services and Pubky'; if (sb.placeholder !== ph) sb.placeholder = ph; } }
     // (Dense lists hides in the phone shell: a keyboard focus on its switch goes to the chosen layout)
     if (changed && now === 'phone' && document.activeElement && document.activeElement.id === 'densepick') { const on = $('[data-layout-pick][aria-checked="true"]'); if (on) on.focus(); }
     if (changed && state.zonesSeen && typeof ensureZone === 'function') {

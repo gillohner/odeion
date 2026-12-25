@@ -1950,6 +1950,7 @@ html[data-shell="phone"] .scanerrs[open] > ul { margin-top: 0; }
   .srow .sub.hreason { overflow: hidden; white-space: normal; min-width: 0; }
   .search kbd, .search .kbd { display: none; }
 }
+html[data-shell="phone"] .search kbd, html[data-shell="phone"] .search .kbd { display: none; }
 /* The narrowest phones keep the zone's name, shortened: the sound pill doesn't name it there */
 @media (max-width: 420px) {
   html[data-shell="phone"] .player .player-right { gap: var(--sp-1); }
@@ -2682,6 +2683,11 @@ html[data-shell="phone"] #jobpop, html[data-shell="phone"] #volpop { width: auto
   .scopechips::-webkit-scrollbar { display: none; }
   .scopechips .chip { flex: none; }
 }
+@media (max-height: 500px) {
+  html[data-shell="phone"] .scopechips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: calc(-1 * var(--main-l, var(--sp-3h))); margin-right: calc(-1 * var(--main-r, var(--sp-3h))); padding: var(--sp-2) var(--main-r, var(--sp-3h)) var(--sp-2) var(--main-l, var(--sp-3h)); margin-top: -4px; margin-bottom: var(--sp-2); scroll-padding-inline: var(--main-l, var(--sp-3h)) var(--main-r, var(--sp-3h)); }
+  html[data-shell="phone"] .scopechips::-webkit-scrollbar { display: none; }
+  html[data-shell="phone"] .scopechips .chip { flex: none; }
+}
 /* Search on a phone: the words stay in the search box at the top, so "Results for …" is said only to
    screen readers (the page keeps its heading) and the results start right under the source chips */
 html[data-shell="phone"] .page-head.shead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -2714,7 +2720,7 @@ html[data-shell="phone"] .qualchips .chip { flex: none; scroll-snap-align: cente
 /* On a phone the A–Z strip fades at its end like the other sideways rows (letters past the edge
    are there, not missing), and its letters sit edge to edge, 28 px wide, so a tap between two
    letters still lands on one */
-html[data-shell="phone"] .azbar { gap: 0; scrollbar-width: none; }
+html[data-shell="phone"] .azbar { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; gap: 0; scrollbar-width: none; }
 html[data-shell="phone"] .azbar::-webkit-scrollbar { display: none; }
 html[data-shell="phone"] .az { flex: none; min-width: 28px; }
 /* On a phone the Sort select is a 44 px target (it was 27 px beside the 40 px Favourites chip); a

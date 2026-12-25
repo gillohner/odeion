@@ -1,5 +1,4 @@
   const search = $('#search');
-  if (window.matchMedia && matchMedia('(max-width: 600px)').matches) search.placeholder = 'Search music';
   let searchTimer = null;
   // ---- one search, scoped, streamed per source (STEWARD-UX-HOME.md "Search") ----
   const searchRuns = new Map(); // `${q}|${scope}` → { q, scope, sources, answers, startedAt, firstAt, doneAt, ctrl }
