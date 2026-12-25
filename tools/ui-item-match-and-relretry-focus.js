@@ -7,7 +7,8 @@
 //      [data-failed] [data-retry], #ialbums .relsec h3, or the page heading once the latest draw
 //      settles, unless the user acted elsewhere or navigated away.
 //   3. One "Which song is this?" at a time: one asked for meanwhile (menu or row) is told which song is being looked
-//      up, a page left calls its lookup off, and a song whose match is being saved isn't asked or saved twice.
+//      up, a page left calls its lookup off, and a song whose match is being saved isn't asked or saved twice: it says
+//      that it is being saved, with a spinner, until the save has ended, whether it worked or not.
 //   node tools/ui-item-match-and-relretry-focus.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -492,8 +493,9 @@ const artistPayload = (mode) => {
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 
         // 4f. A match being saved on the node: the same song asked for again waits for it, with no second question or save
-        let relSave; const saveGate = new Promise((r) => { relSave = r; }); const saves = [];
-        await context.route('**/v1/library/suggestions/*/accept*', async (r) => { saves.push(new URL(r.request().url()).searchParams.get('track_id')); await saveGate; return json(r, { ...looseB, canonical: [{ kind: 'recording', mbid: MBID }], canonical_uri: fx.SONG }); });
+        let relSave; let saveGate = new Promise((r) => { relSave = r; }); let saveFails = false; const saves = [];
+        const toastNow = () => page.evaluate(() => { const t = document.querySelector('.toast'); return { shown: t.classList.contains('show'), waits: t.classList.contains('wait'), text: t.textContent }; });
+        await context.route('**/v1/library/suggestions/*/accept*', async (r) => { saves.push(new URL(r.request().url()).searchParams.get('track_id')); await saveGate; if (saveFails) return json(r, { error: 'The node could not save it' }, 500); return json(r, { ...looseB, canonical: [{ kind: 'recording', mbid: MBID }], canonical_uri: fx.SONG }); });
         candCalls = [];
         await fx.go(page, '/album/lib-7');
         await page.waitForSelector('.srow[data-srow="1"] [data-smore="1"]');
@@ -505,14 +507,43 @@ const artistPayload = (mode) => {
         await hush(page); await openRowMatch(1);
         check(await said(page, 'Saving the match for “Loose Song 2”'), 'a match being saved: the same song asked for again says so');
         check(candCalls.length === 1 && !(await page.$('dialog[open]')), `a match being saved: no second lookup, no second question (${JSON.stringify(candCalls)})`);
+        // (a plain toast goes after 3.8 s: a timer of the page set after that one can't end before it)
+        await page.evaluate(() => new Promise((r) => { setTimeout(r, 4500); }));
+        const during = await toastNow();
+        check(during.shown && during.waits && /^Saving the match for “Loose Song 2”…$/.test(during.text), `a match being saved: the words stay, with a spinner, while it is saved (${JSON.stringify(during)})`);
         await openRowMatch(0);
         await page.waitForSelector('dialog[open] [data-ci="0"]');
         check(candCalls.length === 2 && candCalls[1] === 77, `a match being saved: another song can be looked up meanwhile (${JSON.stringify(candCalls)})`);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
-        await hush(page); relSave();
+        relSave();
         check(await said(page, 'Identified: Loose Song 2'), 'a match being saved: said once it is there');
+        const saved = await toastNow();
+        check(!saved.waits && !/Saving the match/.test(saved.text), `a match being saved: its words are gone once it is saved (${JSON.stringify(saved)})`);
+        check(await until(async () => !(await toastNow()).shown, 9000), 'a match being saved: no message stays on after it');
         check(saves.length === 1 && saves[0] === '78', `a match being saved: one save (${JSON.stringify(saves)})`);
+
+        // 4g. The save fails: the song asked for again meanwhile stops waiting, the error takes the words' place, and it can be asked again
+        saveFails = true; saveGate = new Promise((r) => { relSave = r; }); candCalls = [];
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('.srow[data-srow="0"] [data-smore="0"]');
+        await openRowMatch(0);
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        await page.click('dialog[open] [data-ci="0"]');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        check(!!(await until(async () => saves.length === 2)), 'a save that fails: it is sent once picked');
+        await openRowMatch(0);
+        check(await said(page, 'Saving the match for “Loose Song 1”') && (await toastNow()).waits, 'a save that fails: the same song asked for again says it is being saved, with a spinner');
+        relSave();
+        check(await said(page, 'The node could not save it'), 'a save that fails: the error is said');
+        const refused = await toastNow();
+        check(!refused.waits && !/Saving the match/.test(refused.text), `a save that fails: its words are gone (${JSON.stringify(refused)})`);
+        check(await until(async () => !(await toastNow()).shown, 12000), 'a save that fails: no message stays on after the error');
+        await openRowMatch(0);
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        check(candCalls.length === 2 && saves.length === 2, `a save that fails: the song can be asked for again (${JSON.stringify(candCalls)}, ${saves.length} saves)`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 
         check(!state.errors.length, `single-flight: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }

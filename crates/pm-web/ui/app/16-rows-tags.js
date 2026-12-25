@@ -87,7 +87,11 @@
     try {
       if (!still() || slot.ac.signal.aborted) return null;
       const saving = whichSaving.get(t.id);
-      if (saving) { if (whichActive === slot) whichActive = null; toast(`Saving the match for “${songTitle(t)}”…`); return await saving; }
+      if (saving) {
+        if (whichActive === slot) whichActive = null;
+        const words = `Saving the match for “${songTitle(t)}”…`; toast(words, 'wait');
+        try { return await saving; } finally { toastDone(words); }
+      }
       const who = artists(t);
       // (said only when it takes a moment: a quick answer opens its dialog with no flash of words first)
       const looking = `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => { if (still() && !slot.ac.signal.aborted) toast(looking); }, 400);
