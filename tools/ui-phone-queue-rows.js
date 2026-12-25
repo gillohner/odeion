@@ -100,12 +100,14 @@ async function desktop(browser, width) {
         await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
         await page.setViewportSize({ width, height: 640 });
         await fx.go(page, '/queue');
-        // (the grip's ⋮ as wide as in a font that draws it a full square, as on GitHub's machines or a phone with a Chinese font)
-        await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; } html .list.queue .list-row > .qgrip { letter-spacing: 0.7em; }' });
+        await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }' });
         await page.waitForSelector('.list.queue .list-row');
+        // (W for the grip's ⋮: as wide as in a font that draws ⋮ a full square, as on GitHub's machines or a phone with a Chinese font)
+        await page.evaluate(() => document.querySelectorAll('.list.queue .qgrip').forEach((g) => { g.textContent = 'WW'; }));
         await page.waitForTimeout(300);
         const z = await page.evaluate(() => {
           const row = document.querySelector('.list.queue .list-row');
+          const gripW = Math.round(row.querySelector('.qgrip').getBoundingClientRect().width);
           const mn = document.querySelector('#main');
           const grow = row.querySelector('.grow').getBoundingClientRect();
           const dur = row.querySelector('span.muted.small').getBoundingClientRect();
@@ -120,6 +122,7 @@ async function desktop(browser, width) {
           };
           return {
             growW: Math.round(grow.width),
+            gripW,
             durBelow: dur.top >= grow.bottom - 1,
             grip: reach('.qgrip'),
             play: reach('[data-qi]'),
@@ -129,7 +132,7 @@ async function desktop(browser, width) {
           };
         });
         const minTitle = width >= 412 ? 220 : width >= 360 ? 170 : 130;
-        check(z.growW >= minTitle && z.durBelow, `${width} 200% zoom: queue row puts duration below title so title has room (${JSON.stringify(z)})`);
+        check(z.growW >= minTitle && z.durBelow && z.gripW <= 36, `${width} 200% zoom: queue row puts duration below title, the grip keeps its size, so title has room (${JSON.stringify(z)})`);
         check(z.grip.w >= 44 && z.grip.h >= 44 && z.play.w >= 44 && z.play.h >= 44 && z.more.w >= 44 && z.more.h >= 44 && z.ov <= 0 && z.mainOv <= 0, `${width} 200% zoom: grip/play/more keep 44 px reach with no overflow (${JSON.stringify(z)})`);
         check(!state.errors.length, `${width} 200% zoom: no page errors`);
       } finally { await context.close(); }
