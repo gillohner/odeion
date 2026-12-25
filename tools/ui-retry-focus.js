@@ -31,6 +31,11 @@ const focusNow = (page) => page.evaluate(() => {
   return `${a.tagName.toLowerCase()}${a.id ? '#' + a.id : ''}${main.contains(a) ? ' in the page' : ''}`;
 });
 const notice = (page) => page.evaluate(() => !!document.querySelector('#main [data-failed] [data-retry]'));
+const markRetry = (page) => page.evaluate(() => { window.__prevRetry = document.querySelector('#main [data-failed] [data-retry]'); });
+const waitNewRetry = (page, state, read, asked) => until(async () => state.hits.filter((h) => h.v === read).length > asked && await page.evaluate(() => {
+  const b = document.querySelector('#main [data-failed] [data-retry]');
+  return !!b && b !== window.__prevRetry && !b.hasAttribute('aria-busy');
+}));
 
 (async () => {
   const browser = await chromium.launch();
@@ -50,16 +55,18 @@ const notice = (page) => page.evaluate(() => !!document.querySelector('#main [da
       if (!n) { await context.close(); continue; }
       // Still failing: Enter on Try again asks again, and the focus is on the new Try again
       const asked = state.hits.filter((h) => h.v === read).length;
+      await markRetry(page);
       await page.focus('#main [data-failed] [data-retry]');
       await page.keyboard.press('Enter');
-      await until(async () => state.hits.filter((h) => h.v === read).length > asked && (await notice(page)));
+      await waitNewRetry(page, state, read, asked);
       const f1 = await until(async () => ((await focusNow(page)) === 'retry' ? 'retry' : null), 2000) || await focusNow(page);
       check(f1 === 'retry', `${at} ${name}: failing again, the focus is on the new Try again (${f1})`);
       if (width === 1280 && name === 'an album') await page.screenshot({ path: path.join(SHOTS, `album-failed-again-${width}.png`) });
       // Enter again works from there (the keyboard never left the page)
       const asked2 = state.hits.filter((h) => h.v === read).length;
+      await markRetry(page);
       await page.keyboard.press('Enter');
-      const again = await until(async () => state.hits.filter((h) => h.v === read).length > asked2 && (await notice(page)));
+      const again = await waitNewRetry(page, state, read, asked2);
       check(!!again, `${at} ${name}: Enter again asks again (${state.hits.filter((h) => h.v === read).length - asked2} more)`);
       await until(async () => (await focusNow(page)) === 'retry', 2000);
       // Once it answers: the page is drawn and the focus is on its heading
@@ -120,6 +127,34 @@ const notice = (page) => page.evaluate(() => !!document.querySelector('#main [da
     const f = await focusNow(page);
     check(!f.startsWith('heading'), `1280px slow Try again: a click meanwhile keeps the focus where it put it, not on the heading (${f})`);
     check(!state.errors.length, `1280px slow Try again: no page error (${state.errors.join(' | ') || 'none'})`);
+    await context.close();
+  }
+  // ---- delayed failing retry on a node zone's queue waits for the new Try again before pressing Enter again ----
+  {
+    let delayRetry = false;
+    const fixtures = { '/zones/kitchen/queue': DOWN, '/zones': { body: [zone] }, '/outputs': { body: outputs } };
+    const { context, page, state } = await fx.create(browser, 1024, {
+      zone: 'kitchen', fixtures,
+      delay: (v) => (delayRetry && v === '/zones/kitchen/queue' ? 350 : 0),
+    });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+    await fx.go(page, '/queue');
+    await until(() => notice(page));
+    delayRetry = true;
+    const asked = state.hits.filter((h) => h.v === '/zones/kitchen/queue').length;
+    await markRetry(page);
+    await page.focus('#main [data-failed] [data-retry]');
+    await page.keyboard.press('Enter');
+    await waitNewRetry(page, state, '/zones/kitchen/queue', asked);
+    const f1 = await until(async () => ((await focusNow(page)) === 'retry' ? 'retry' : null), 2000) || await focusNow(page);
+    check(f1 === 'retry', `1024px delayed queue retry: focus moves to the new Try again (${f1})`);
+    const asked2 = state.hits.filter((h) => h.v === '/zones/kitchen/queue').length;
+    delayRetry = false;
+    await markRetry(page);
+    await page.keyboard.press('Enter');
+    const again = await waitNewRetry(page, state, '/zones/kitchen/queue', asked2);
+    check(!!again, `1024px delayed queue retry: Enter again asks again (${state.hits.filter((h) => h.v === '/zones/kitchen/queue').length - asked2} more)`);
+    check(!state.errors.length, `1024px delayed queue retry: no page error (${state.errors.join(' | ') || 'none'})`);
     await context.close();
   }
   await browser.close();
