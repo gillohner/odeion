@@ -602,7 +602,7 @@
     const steps = ['toggle', 'play', 'next', 'previous'].includes(action.action);
     // (the same on a node's zone: see browserStep)
     if (action.action !== 'toggle') state.startAnchor = null;
-    const shownZone = state.zone;
+    const shownZone = state.zone || (appPlatform() || !phoneRemoteMode() ? BROWSER : '');
     const shownZoneName = !state.zonesSeen && !state.zonePicked && barKept().zone ? barKept().zone : null;
     const playerEl = $('.player');
     const shownStale = !!(playerEl && playerEl.dataset.stale === '1');
@@ -611,14 +611,15 @@
     const shownAction = shownLabel === 'Pause' ? 'pause' : shownLabel === 'Play' ? 'play' : null;
     // (the app is a player of its own: with no speaker ever picked it plays at once, before the node's rooms are in)
     const appOwnDefault = !!(appPlatform() && isBrowser() && !state.zoneChoice.gone && !state.alongPending && (!shownZoneName || isHereLabel(shownZoneName)));
-    if (!state.zonesSeen && !isOffline() && !phoneMode() && !appOwnDefault && !(isBrowser() && state.zoneChoice.browserPicked)) {
+    if ((!state.zonesSeen || (state.alongPending && !isBrowser())) && !isOffline() && !phoneMode() && !appOwnDefault && !(isBrowser() && state.zoneChoice.browserPicked)) {
       const ok = await state.whenZonesReady(5000);
+      if (state.alongPending && state.alongPending.done) await Promise.race([state.alongPending.done, new Promise((r) => setTimeout(r, 5000))]);
       if (!state.alongPending) ensureZone();
       if (!ok) { toast('Still connecting to the node. Try again in a moment.'); return; }
       const nowZ = currentZone();
-      const changed = state.zone !== shownZone || (shownZoneName && nowZ && nowZ.name !== shownZoneName);
+      const changed = state.zone !== shownZone || (shownZoneName && (!nowZ || nowZ.name !== shownZoneName));
+      if (nowZ && changed) { renderBar(); toast('That zone changed while reconnecting — press again'); return; }
       if (changed) renderBar();
-      if (changed && state.zone) { toast('That zone changed while reconnecting — press again'); return; }
     }
     const curZ = currentZone();
     if (curZ && !(shownStale && isBrowser()) && ((shownAction === 'pause' && curZ.transport !== 'playing') || (shownAction === 'play' && curZ.transport === 'playing'))) {

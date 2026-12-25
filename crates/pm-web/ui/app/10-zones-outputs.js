@@ -418,7 +418,7 @@
         const req = { zid: missingZid, pick0 };
         pendingGroupPresence = req;
         state.alongPending = req;
-        refreshAlong({ quiet: true }).finally(() => {
+        req.done = refreshAlong({ quiet: true }).finally(() => {
           if (pendingGroupPresence === req) pendingGroupPresence = null;
           if (state.alongPending === req) state.alongPending = null;
           if (signedOut() || accountForgotten || (state.userZonePickSeq || 0) !== req.pick0 || state.zones[req.zid]) return;

@@ -774,6 +774,22 @@ async function runJobCases(browser) {
     await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await page.keyboard.up('Enter');
     check(await page.evaluate(() => document.querySelector('#jobpop').hidden), 'copy card: Enter still held from Hide does not open it again');
 
+    // A bring job after a copy changes the chip's icon from upload to download
+    const beforeBring = await page.evaluate(() => {
+      const c = document.querySelector('#jobchip');
+      window.__jcSvgBefore = c.querySelector('svg');
+      return { icon: c.dataset.jcIcon, hasSvg: !!window.__jcSvgBefore };
+    });
+    cfg.current = J('j4', 25, { kind: 'bring' });
+    await page.clock.fastForward(2500);
+    check(await until(async () => page.evaluate(() => {
+      const c = document.querySelector('#jobchip');
+      return c && !c.hidden && c.dataset.jcIcon === 'download' && c.querySelector('svg') !== window.__jcSvgBefore && /^Bringing/.test(c.title || '');
+    })), `copy card: bring after copy updates #jobchip icon (${beforeBring.icon} -> download)`);
+    cfg.current = J('j3', 44);
+    await page.clock.fastForward(2500);
+    await until(async () => page.evaluate(() => document.querySelector('#jobchip')?.dataset.jcIcon === 'upload'));
+
     // A copy that ends (by itself, or on your Cancel) leaves nobody on Dismiss, nor on the next copy's Cancel
     const done = (id) => J(id, 20, { state: 'finished', finished: true, done: 17, failed: 3, failed_retryable: 3 });
     const heading = async () => { const a = await on(); return !a.act && a.tag === 'H2'; };
