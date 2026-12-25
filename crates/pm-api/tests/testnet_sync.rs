@@ -2195,7 +2195,6 @@ async fn profiles_and_follows_are_social_v1() {
                         return Json(serde_json::json!({"items": []}));
                     }
                     if q.get("reach").map(String::as_str) == Some("following")
-                        && q.get("type").map(String::as_str) != Some("MusicPlaylist")
                         && fr.load(Ordering::SeqCst)
                     {
                         return Json(serde_json::json!({
@@ -2212,6 +2211,7 @@ async fn profiles_and_follows_are_social_v1() {
                 }
             }),
         )
+        .route("/nexus/v0/stream/posts", get(|| async { Json(serde_json::json!([])) }))
         .route(
             "/nexus/v0/user/{id}",
             get(move || {

@@ -43,8 +43,8 @@ This replaces the earlier version of this file. Real answers from the build that
   - Fixture: `search-key-isrc.json` (GBUM71029604, Bohemian Rhapsody).
 - **Charts:** `GET /v1/search?sort=trending&window=24h|7d|30d&collapse=group&type=MusicRecording`
   (or `MusicAlbum`). `collapse=group` makes one song across services one row.
-- **Collections and playlists without the albums:** `type=MusicPlaylist&exclude_type=MusicAlbum,MusicRelease`.
-  An album is a kind of playlist there and would fill the pages.
+- **Collections:** Pinakes lists none. *New collections* and the collections of people you follow come from
+  Nexus (`GET /v0/stream/posts?kind=collection`); the node keeps those with a music link in them.
 - **Unknown parameters:** a search with one is refused with 400. What it takes is in `/v1/openapi.json`;
   the tests' list is `crates/pm-pubky/tests/fixtures/pinakes/search-parameters.json`.
 - **Groups:**

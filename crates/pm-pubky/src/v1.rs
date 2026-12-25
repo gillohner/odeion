@@ -373,6 +373,14 @@ pub fn is_music_collection(content: &PubkySocialCollectionContent) -> bool {
         || content.items.iter().any(|i| MusicUri::parse(&i.uri).is_ok())
 }
 
+/// Does this collection hold music: is one of its items a song, album, artist or playlist link?
+/// `content` is the post's content as Nexus answers it. Unlike [`is_music_collection`], an empty
+/// one doesn't count: there is nothing in it to show to others.
+pub fn holds_music(content: &str) -> bool {
+    serde_json::from_str::<PubkySocialCollectionContent>(content)
+        .is_ok_and(|c| c.items.iter().any(|i| MusicUri::parse(&i.uri).is_ok()))
+}
+
 /// Someone's public playlist, read from the bytes of one version of a social post: it must
 /// pass the spec's public-root validation (with its author in scope), be a music collection,
 /// and fit the node's own playlist rules. Anything else is `None`: other people's data is
@@ -1025,6 +1033,31 @@ mod tests {
             from_social(&empty, &id, &id),
             Some(MusicContent::Playlist(_))
         ));
+    }
+
+    #[test]
+    fn a_collection_holds_music_when_one_of_its_items_is_music() {
+        let post =
+            "pubky://operrr8wsbpr3ue9d4qj41ge1kcc6r7fdiy6o3ugjrrhi4y77rdo/pub/social/v1/posts/0034A0X7NJ52A";
+        let holds = |items: serde_json::Value| {
+            holds_music(&serde_json::json!({"name": "Mix", "items": items}).to_string())
+        };
+        for link in [
+            SONG,
+            "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
+            "https://tidal.com/browse/track/50850120",
+        ] {
+            assert!(holds(serde_json::json!([{"uri": post}, {"uri": link}])), "{link}");
+        }
+        assert!(!holds(serde_json::json!([])), "an empty one has nothing to show");
+        // A post keeps no music by being added in Odeion, which marks every item
+        assert!(!holds(serde_json::json!([
+            {"uri": post, "ext": {"music": {"added_at": 1}}},
+            {"uri": "https://example.com/article"}
+        ])));
+        // The older shape (plain strings) and what is no collection at all
+        assert!(!holds(serde_json::json!([SONG])));
+        assert!(!holds_music("") && !holds_music("just words"));
     }
 
     #[test]

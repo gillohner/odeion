@@ -1,7 +1,7 @@
 //! Home: one page for everything Pinakes knows about music (owner,
-//! 2026-10-21; STEWARD-UX-HOME.md). Each section is one Pinakes call, cached
-//! sixty seconds, answering items, or a one-line reason it is empty, or its
-//! own error; the UI renders each as it arrives.
+//! 2026-10-21; STEWARD-UX-HOME.md), and the collections with music that Nexus
+//! lists. Each section is cached sixty seconds and answers items, or a one-line
+//! reason it is empty, or its own error; the UI renders each as it arrives.
 
 use crate::discover::{card_item, kind_of_card, service_access};
 use crate::profiles::PersonCard;
@@ -1395,105 +1395,59 @@ async fn to_home_collections(
         .map(|(v, _)| v)
 }
 
-async fn playlist_pairs_from_pinakes(
+/// How many pages of collections one row reads at most ([`pm_pubky::nexus::STREAM_PAGE`] each):
+/// music is rare among them, so the newest page alone may hold none.
+const COLLECTION_PAGES: u32 = 6;
+
+/// Public collections with music in them, newest first, as `(author, id)`: everyone's, or those
+/// of the people `follower` follows, without `skip_author`'s. Nexus lists collections of
+/// everything, so what counts is what is in them. `Err` when Nexus gave nothing at all, the
+/// message beside the list when it failed later.
+async fn music_collections(
     d: &pm_pubky::Discovery,
-    mut query: SearchQuery,
-    want: usize,
+    follower: Option<&str>,
     skip_author: Option<&str>,
-    only_followed: Option<(&NodeState, &str)>,
-) -> Result<(Vec<(String, String)>, HashMap<String, PersonCard>, Option<String>), String> {
+    want: usize,
+) -> Result<(Vec<(String, String)>, Option<String>), String> {
     let mut pairs = Vec::new();
-    let mut cards: HashMap<String, PersonCard> = HashMap::new();
     let mut seen = HashSet::new();
-    let mut first_err: Option<String> = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
-    for _ in 0..3 {
-        let page = match tokio::time::timeout_at(deadline, d.pinakes().search(&query)).await {
-            Ok(Ok(p)) => p,
-            Ok(Err(e)) => {
-                let err = clean_pinakes_err("pinakes collection search", &e);
-                return if pairs.is_empty() {
-                    Err(err)
-                } else {
-                    Ok((pairs, cards, Some(first_err.unwrap_or(err))))
+    for page in 0..COLLECTION_PAGES {
+        let ask = d
+            .nexus()
+            .collections(follower, page * pm_pubky::nexus::STREAM_PAGE);
+        let posts = match tokio::time::timeout_at(deadline, ask).await {
+            Ok(Ok(posts)) => posts,
+            failed => {
+                let err = match failed {
+                    Ok(Err(e)) => clean_nexus_err("nexus collections", &e),
+                    _ => "Pubky did not answer in time.".to_string(),
                 };
-            }
-            Err(_) => {
-                let err = "Pubky did not answer in time.".to_string();
                 return if pairs.is_empty() {
                     Err(err)
                 } else {
-                    Ok((pairs, cards, Some(first_err.unwrap_or(err))))
+                    Ok((pairs, Some(err)))
                 };
             }
         };
-        let mut page_pairs = Vec::new();
-        for c in page.items {
-            if !c.is_ok() {
+        if posts.is_empty() {
+            break;
+        }
+        for post in posts {
+            if !pm_pubky::v1::holds_music(&post.details.content) {
                 continue;
             }
-            if let Some(pair) = crate::shared::parse_social_post(&c.uri) {
+            if let Some(pair) = crate::shared::parse_social_post(&post.details.uri) {
                 if skip_author.is_none_or(|m| m != pair.0) && seen.insert(pair.clone()) {
-                    page_pairs.push(pair);
+                    pairs.push(pair);
                 }
             }
-        }
-        if let Some((s, me)) = only_followed {
-            let need_authors: Vec<String> = page_pairs
-                .iter()
-                .map(|(u, _)| u.clone())
-                .filter(|u| !cards.contains_key(u))
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect();
-            let mut lookup_failed = false;
-            if !need_authors.is_empty() {
-                let lookup = match tokio::time::timeout_at(
-                    deadline,
-                    crate::profiles::cards_for_viewer_checked(s, &need_authors, Some(me)),
-                )
-                .await
-                {
-                    Ok(lookup) => lookup,
-                    Err(_) => {
-                        let err = "Pubky did not answer in time.".to_string();
-                        return if pairs.is_empty() {
-                            Err(err)
-                        } else {
-                            Ok((pairs, cards, Some(first_err.unwrap_or(err))))
-                        };
-                    }
-                };
-                lookup_failed = lookup.error.is_some();
-                if first_err.is_none() {
-                    first_err = lookup.error;
-                }
-                cards.extend(lookup.cards);
-            }
-            for p in page_pairs {
-                if cards.get(&p.0).is_some_and(|c| c.following) {
-                    pairs.push(p);
-                }
-            }
-            if lookup_failed {
-                return if pairs.is_empty() {
-                    Err(first_err.unwrap_or_else(|| "Pubky did not answer.".into()))
-                } else {
-                    Ok((pairs, cards, first_err))
-                };
-            }
-        } else {
-            pairs.extend(page_pairs);
         }
         if pairs.len() >= want {
             break;
         }
-        let Some(next) = page.cursor else {
-            break;
-        };
-        query.cursor = Some(next);
     }
-    Ok((pairs, cards, first_err))
+    Ok((pairs, None))
 }
 
 async fn viewer_follows_anyone(s: &NodeState, d: &pm_pubky::Discovery, me: &str) -> Result<bool, String> {
@@ -1542,14 +1496,9 @@ async fn build_following_with_err(
         limit: Some(limit * 3),
         ..Default::default()
     };
-    let q_cols = SearchQuery {
-        reach: Some("following".into()),
-        viewer: Some(me.clone()),
-        ..SearchQuery::recent_playlists(limit * 2)
-    };
     let (res_items, res_cols) = tokio::join!(
         d.pinakes().search(&q_items),
-        playlist_pairs_from_pinakes(d, q_cols, limit, Some(&me), Some((s.as_ref(), &me)))
+        music_collections(d, Some(&me), Some(&me), limit)
     );
     let mut first_err: Option<String> = posts_err;
     let listed: Vec<(Option<String>, DiscoverItem)> = match res_items {
@@ -1590,13 +1539,11 @@ async fn build_following_with_err(
 
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     let mut candidates: Vec<(String, String)> = Vec::new();
-    let mut pre_cards: HashMap<String, PersonCard> = HashMap::new();
     match res_cols {
-        Ok((list, cards, partial_err)) => {
+        Ok((list, partial_err)) => {
             if first_err.is_none() {
                 first_err = partial_err;
             }
-            pre_cards.extend(cards);
             for p in list {
                 if p.0 != me && seen_pairs.insert(p.clone()) {
                     candidates.push(p);
@@ -1616,30 +1563,28 @@ async fn build_following_with_err(
             }
         }
     }
-    // Filter remaining candidates (e.g. from bookmarks) before fetching or truncating (Rule 2).
+    // Bookmarks can be anyone's, and Nexus can be behind an unfollow made here: only collections
+    // of people followed now are fetched or counted.
     let (collections, followed_any) = if candidates.is_empty() {
         (Vec::new(), false)
     } else {
-        let missing_authors: Vec<String> = candidates
+        let authors: Vec<String> = candidates
             .iter()
             .map(|(u, _)| u.clone())
-            .filter(|u| !pre_cards.contains_key(u))
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
-        if !missing_authors.is_empty() {
-            let lookup = crate::profiles::cards_for_viewer_checked(s, &missing_authors, Some(&me)).await;
-            if first_err.is_none() {
-                first_err = lookup.error;
-            }
-            pre_cards.extend(lookup.cards);
+        let lookup = crate::profiles::cards_for_viewer_checked(s, &authors, Some(&me)).await;
+        if first_err.is_none() {
+            first_err = lookup.error;
         }
+        let cards = lookup.cards;
         let filtered: Vec<(String, String)> = candidates
             .into_iter()
-            .filter(|(author, _)| pre_cards.get(author).is_some_and(|c| c.following))
+            .filter(|(author, _)| cards.get(author).is_some_and(|c| c.following))
             .collect();
         let any_followed = !filtered.is_empty();
-        match to_home_collections_with_cards(s, filtered, limit, Some(&me), Some(&pre_cards)).await {
+        match to_home_collections_with_cards(s, filtered, limit, Some(&me), Some(&cards)).await {
             Ok((cols, partial_err)) => {
                 if first_err.is_none() {
                     first_err = partial_err;
@@ -1703,18 +1648,16 @@ async fn build_new_collections_only(
     me: Option<String>,
     limit: usize,
 ) -> HomeSection {
-    let q = SearchQuery::recent_playlists(limit * 3);
-    let (pairs, _cards, mut first_err) =
-        match playlist_pairs_from_pinakes(d, q, limit, me.as_deref(), None).await {
-            Ok(res) => res,
-            Err(e) => {
-                return HomeSection {
-                    section: "new-collections".into(),
-                    error: Some(e),
-                    ..Default::default()
-                };
-            }
-        };
+    let (pairs, mut first_err) = match music_collections(d, None, me.as_deref(), limit).await {
+        Ok(res) => res,
+        Err(e) => {
+            return HomeSection {
+                section: "new-collections".into(),
+                error: Some(e),
+                ..Default::default()
+            };
+        }
+    };
     let collections = match to_home_collections_with_cards(s, pairs, limit, me.as_deref(), None).await {
         Ok((c, partial_err)) => {
             if first_err.is_none() {
@@ -2098,9 +2041,6 @@ mod social_tests {
             .route(
                 "/v1/search",
                 get(|Query(q): Query<HashMap<String, String>>| async move {
-                    if q.get("type").map(String::as_str) == Some("MusicPlaylist") {
-                        return Json(serde_json::json!({"items":[]}));
-                    }
                     if q.get("reach").map(String::as_str) == Some("following")
                         || q.get("tags").map(String::as_str) == Some("dub")
                     {
@@ -2117,6 +2057,10 @@ mod social_tests {
                     }
                     Json(serde_json::json!({"items":[]}))
                 }),
+            )
+            .route(
+                "/nexus/v0/stream/posts",
+                get(|| async { Json(serde_json::json!([])) }),
             )
             .route(
                 "/nexus/v0/resource/by-uri",
@@ -2222,66 +2166,64 @@ mod social_tests {
         assert!(empty.note.as_deref().is_some_and(|n| !n.is_empty()));
     }
 
-    /// What Pinakes answers today: many albums (a kind of playlist there) and no collection. The
-    /// rows say so in their own words; a collection behind all those albums is still found.
+    /// Nexus lists collections of everything, most without music: those with some fill the rows,
+    /// also when they come after a page of others. With none the rows say so in their own words,
+    /// and only an unanswered request is an error.
     #[tokio::test]
-    async fn collections_rows_are_empty_without_an_error_and_albums_do_not_fill_them() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+    async fn collections_rows_show_the_collections_with_music_nexus_lists() {
+        use std::sync::atomic::{AtomicU32, Ordering};
         let _home_lock = crate::tests::HOME_TEST_LOCK.lock().await;
         const ME: &str = "wgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
         const ANA: &str = "bgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
-        let post_id = pm_pubky::ids::timestamp_id(1_792_552_000_000_000);
-        let link = format!("pubky://{ANA}/pub/social/v1/posts/{post_id}");
-        let shared = Arc::new(AtomicBool::new(false));
-        let shared_c = shared.clone();
+        const BEN: &str = "ngjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        let id = |n: i64| pm_pubky::ids::timestamp_id(1_792_552_000_000_000 + n * 1_000_000);
+        let a_post = format!("pubky://{BEN}/pub/social/v1/posts/{}", id(0));
+        let listed: Arc<std::sync::Mutex<Vec<serde_json::Value>>> = Arc::default();
+        // Pages from this place on answer 503
+        let fails_from = Arc::new(AtomicU32::new(u32::MAX));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let mock = Router::new()
             .route(
                 "/v1/search",
-                get(move |Query(q): Query<HashMap<String, String>>| {
-                    let mut cards: Vec<serde_json::Value> = Vec::new();
-                    if q.get("type").map(String::as_str) == Some("MusicPlaylist") {
-                        let without = q.get("exclude_type").cloned().unwrap_or_default();
-                        for (kind, count) in [("MusicAlbum", 200), ("MusicRelease", 200)] {
-                            if !without.split(',').any(|t| t == kind) {
-                                cards.extend((0..count).map(|i| {
-                                    serde_json::json!({"id": format!("{kind}{i}"), "status": "ok", "type": kind,
-                                        "uri": format!("https://example.org/{kind}/{i}"), "name": "An album"})
-                                }));
-                            }
+                get(|| async { Json(serde_json::json!({"items": []})) }),
+            )
+            .route(
+                "/nexus/v0/stream/posts",
+                get({
+                    let (listed, fails_from) = (listed.clone(), fails_from.clone());
+                    move |Query(q): Query<HashMap<String, String>>| async move {
+                        let skip: u32 = q.get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
+                        if skip >= fails_from.load(Ordering::SeqCst) {
+                            return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
                         }
-                        if shared_c.load(Ordering::SeqCst) {
-                            cards.push(serde_json::json!({"id": "c1", "uri": link, "status": "ok",
-                                "type": "MusicPlaylist", "name": "Ana's mix"}));
-                        }
+                        let posts = listed.lock().unwrap().clone();
+                        crate::tests::nexus_posts(&q, &posts, ME, &[ANA])
                     }
-                    let from: usize = q.get("cursor").and_then(|c| c.parse().ok()).unwrap_or(0);
-                    let limit: usize = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(20);
-                    let to = from + limit;
-                    let cursor = (to < cards.len()).then(|| to.to_string());
-                    let items: Vec<_> = cards.into_iter().skip(from).take(limit).collect();
-                    async move { Json(serde_json::json!({"items": items, "cursor": cursor})) }
                 }),
             )
             .route(
                 "/nexus/v0/user/{id}",
                 get(|| async {
-                    Json(serde_json::json!({"details": {"id": ME, "name": "Me", "links": []},
-                        "counts": {"followers": 0, "following": 1}}))
+                    Json(
+                        serde_json::json!({"details": {"id": ME, "name": "Me", "links": []},
+                        "counts": {"followers": 0, "following": 1}}),
+                    )
                 }),
             )
             .route(
                 "/nexus/v0/stream/users/by_ids",
                 post(|| async {
-                    Json(serde_json::json!([{"details": {"id": ANA, "name": "Ana", "links": []},
-                        "relationship": {"following": true, "followed_by": false}}]))
+                    Json(serde_json::json!([
+                        {"details": {"id": ANA, "name": "Ana", "links": []},
+                            "relationship": {"following": true, "followed_by": false}},
+                        {"details": {"id": BEN, "name": "Ben", "links": []},
+                            "relationship": {"following": false, "followed_by": false}}
+                    ]))
                 }),
             )
-            .layer(axum::middleware::from_fn(
-                crate::tests::pinakes_search_parameters,
-            ));
+            .layer(axum::middleware::from_fn(crate::tests::pinakes_search_parameters));
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
 
         let dir = tempfile::tempdir().unwrap();
@@ -2295,9 +2237,21 @@ mod social_tests {
         s.set_contact("test@example.org").unwrap();
         s.set_test_owner(Some(ME));
         let app = crate::router(s.clone());
+        // Every collection can be read: what a row shows is what it picked from Nexus's list
+        let reader = Arc::new(
+            |key: &str, id: &str| -> Result<pm_pubky::schemas::Playlist, ApiError> {
+                Ok(pm_pubky::schemas::Playlist::new(
+                    format!("{key} {id}"),
+                    None,
+                    None,
+                    Vec::new(),
+                ))
+            },
+        );
         let read = |uri: &'static str| {
             let app = app.clone();
-            async move {
+            invalidate_all();
+            crate::shared::MOCK_READ_ONE.scope(reader.clone(), async move {
                 let ask = axum::http::Request::builder()
                     .uri(uri)
                     .header("authorization", "Bearer owner-tok")
@@ -2306,10 +2260,25 @@ mod social_tests {
                 let resp = tower::ServiceExt::oneshot(app, ask).await.unwrap();
                 let body = http_body_util::BodyExt::collect(resp.into_body()).await.unwrap();
                 serde_json::from_slice::<serde_json::Value>(&body.to_bytes()).unwrap()
-            }
+            })
+        };
+        let names = |row: &serde_json::Value| {
+            let mut v: Vec<String> = row["collections"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| c["name"].as_str().unwrap().to_string())
+                .collect();
+            v.sort();
+            v
         };
 
-        invalidate_all();
+        // Posts only, more than one page of them, and an empty one: no music
+        let mut without: Vec<serde_json::Value> = (1..=60)
+            .map(|n| crate::tests::nexus_collection(ANA, &id(n), &[&a_post]))
+            .collect();
+        without.push(crate::tests::nexus_collection(ANA, &id(61), &[]));
+        *listed.lock().unwrap() = without.clone();
         let explore = read("/v1/discover/explore").await;
         for (row, note) in [
             (
@@ -2331,26 +2300,72 @@ mod social_tests {
         ] {
             assert!(row["error"].is_null() && row["partial"].is_null(), "{row}");
             assert!(row["note"].as_str().is_some_and(|n| n.starts_with(note)), "{row}");
+            assert!(names(&row).is_empty(), "{row}");
         }
 
-        shared.store(true, Ordering::SeqCst);
-        invalidate_all();
-        let reader = Arc::new(
-            |_: &str, _: &str| -> Result<pm_pubky::schemas::Playlist, ApiError> {
-                Ok(pm_pubky::schemas::Playlist::new(
-                    "Ana's mix",
-                    None,
-                    None,
-                    Vec::new(),
-                ))
-            },
-        );
+        // Three with music behind them all: Ana's, whom I follow, Ben's and my own
+        let (ana, ben, mine) = (id(71), id(72), id(73));
+        let mut all = without;
+        all.extend([
+            crate::tests::nexus_collection(
+                ANA,
+                &ana,
+                &[&a_post, "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"],
+            ),
+            crate::tests::nexus_collection(BEN, &ben, &["https://tidal.com/browse/track/50850120"]),
+            crate::tests::nexus_collection(
+                ME,
+                &mine,
+                &["https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69"],
+            ),
+        ]);
+        *listed.lock().unwrap() = all.clone();
+        let (ana, ben) = (format!("{ANA} {ana}"), format!("{BEN} {ben}"));
+        let explore = read("/v1/discover/explore").await;
+        for (row, want) in [
+            (read("/v1/home/following").await, vec![ana.clone()]),
+            (explore["following"].clone(), vec![ana.clone()]),
+            (
+                read("/v1/home/new-collections").await,
+                vec![ana.clone(), ben.clone()],
+            ),
+            (explore["collections"].clone(), vec![ana.clone(), ben.clone()]),
+        ] {
+            assert_eq!(names(&row), want, "{row}");
+            assert!(row["error"].is_null() && row["partial"].is_null(), "{row}");
+        }
+
+        // Hers behind more of Ben's than a row reads: the people I follow are asked for by
+        // themselves, and "New collections" stops looking
+        let mut behind: Vec<serde_json::Value> = (101..=400)
+            .map(|n| crate::tests::nexus_collection(BEN, &id(n), &[&a_post]))
+            .collect();
+        behind.extend(all.iter().rev().nth(2).cloned());
+        *listed.lock().unwrap() = behind;
+        let row = read("/v1/home/following").await;
+        assert_eq!(names(&row), vec![ana.clone()], "{row}");
+        let row = read("/v1/home/new-collections").await;
+        assert!(row["note"].is_string() && row["error"].is_null(), "{row}");
+
+        // The second page fails: what the first one had stays, marked as incomplete
+        all.rotate_right(3);
+        *listed.lock().unwrap() = all;
+        fails_from.store(50, Ordering::SeqCst);
+        for (uri, want) in [
+            ("/v1/home/following", vec![ana.clone()]),
+            ("/v1/home/new-collections", vec![ana, ben]),
+        ] {
+            let row = read(uri).await;
+            assert_eq!(names(&row), want, "{uri}: {row}");
+            assert!(row["error"].is_null() && row["partial"] == true, "{uri}: {row}");
+        }
+
+        // Nexus doesn't answer at all: the error, not "none yet"
+        fails_from.store(0, Ordering::SeqCst);
         for uri in ["/v1/home/following", "/v1/home/new-collections"] {
-            let row = crate::shared::MOCK_READ_ONE
-                .scope(reader.clone(), read(uri))
-                .await;
-            assert_eq!(row["collections"][0]["name"], "Ana's mix", "{uri}: {row}");
-            assert!(row["error"].is_null() && row["partial"].is_null(), "{uri}: {row}");
+            let row = read(uri).await;
+            assert_eq!(row["error"], "Pubky did not answer.", "{uri}: {row}");
+            assert!(row["note"].is_null(), "{uri}: {row}");
         }
         invalidate_all();
     }
@@ -2368,9 +2383,6 @@ mod social_tests {
             .route(
                 "/v1/search",
                 get(|Query(q): Query<HashMap<String, String>>| async move {
-                    if q.get("type").map(String::as_str) == Some("MusicPlaylist") {
-                        return (axum::http::StatusCode::BAD_GATEWAY, "pinakes down").into_response();
-                    }
                     if q.get("reach").map(String::as_str) == Some("following") {
                         return Json(serde_json::json!({
                             "items": [{
@@ -2385,6 +2397,10 @@ mod social_tests {
                     }
                     (axum::http::StatusCode::BAD_GATEWAY, "pinakes down").into_response()
                 }),
+            )
+            .route(
+                "/nexus/v0/stream/posts",
+                get(|| async { (axum::http::StatusCode::SERVICE_UNAVAILABLE, "nexus down") }),
             )
             .route(
                 "/nexus/v0/resource/by-uri",
@@ -2438,7 +2454,7 @@ mod social_tests {
         assert_eq!(fol.items[0].kind, "playlist");
         assert!(fol.collections.is_empty());
 
-        // New collections returns error when Pinakes fails (not empty "No public collections yet")
+        // New collections returns error when Nexus fails (not empty "No public collections yet")
         let nc = build_new_collections_only(&s, &d, Some(ME.into()), 12).await;
         assert!(nc.error.is_some(), "{nc:?}");
         assert!(nc.note.is_none(), "{nc:?}");
@@ -2544,8 +2560,6 @@ mod social_tests {
         let pinakes_down_c = pinakes_down.clone();
         let resource_down_c = resource_down.clone();
         let two_pages_c = two_pages.clone();
-        let ana_pin_u = format!("pubky://{ANA}/pub/social/v1/posts/{ana_pin_id}");
-        let stranger_pin_u = format!("pubky://{STRANGER}/pub/social/v1/posts/{stranger_pin_id}");
         let ana_bm_u = format!("pubky://{ANA}/pub/social/v1/posts/{ana_bm_id}");
         let stranger_bm_u = format!("pubky://{STRANGER}/pub/social/v1/posts/{stranger_bm_id}");
 
@@ -2555,43 +2569,12 @@ mod social_tests {
             .route(
                 "/v1/search",
                 get({
-                    let ana_pin_u = ana_pin_u.clone();
-                    let stranger_pin_u = stranger_pin_u.clone();
                     let pd = pinakes_down_c.clone();
-                    let tp = two_pages_c.clone();
-                    move |Query(q): Query<HashMap<String, String>>| {
-                        let ana_pin_u = ana_pin_u.clone();
-                        let stranger_pin_u = stranger_pin_u.clone();
+                    move || {
                         let pd = pd.clone();
-                        let tp = tp.clone();
                         async move {
                             if pd.load(Ordering::SeqCst) {
                                 return (axum::http::StatusCode::BAD_GATEWAY, "pinakes down").into_response();
-                            }
-                            if q.get("type").map(String::as_str) == Some("MusicPlaylist") {
-                                if tp.load(Ordering::SeqCst) {
-                                    if q.get("cursor").map(String::as_str) == Some("p2") {
-                                        return Json(serde_json::json!({
-                                            "items": [
-                                                {"id": "p1", "uri": ana_pin_u, "status": "ok", "type": "MusicPlaylist"}
-                                            ]
-                                        })).into_response();
-                                    }
-                                    // Page 1 has ONLY strangers + cursor `p2`: `want` must reach page 2 (`t 9`).
-                                    return Json(serde_json::json!({
-                                        "items": [
-                                            {"id": "s1", "uri": stranger_pin_u, "status": "ok", "type": "MusicPlaylist"},
-                                            {"id": "s2", "uri": format!("pubky://{STRANGER}/pub/social/v1/posts/{}", pm_pubky::ids::timestamp_id(1_792_540_899_000_000)), "status": "ok", "type": "MusicPlaylist"}
-                                        ],
-                                        "cursor": "p2"
-                                    })).into_response();
-                                }
-                                return Json(serde_json::json!({
-                                    "items": [
-                                        {"id": "p1", "uri": ana_pin_u, "status": "ok", "type": "MusicPlaylist"},
-                                        {"id": "p2", "uri": stranger_pin_u, "status": "ok", "type": "MusicPlaylist"}
-                                    ]
-                                })).into_response();
                             }
                             Json(serde_json::json!({"items": []})).into_response()
                         }
@@ -2615,6 +2598,24 @@ mod social_tests {
                             .into_response()
                         }
                     }
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/posts",
+                get(move |Query(q): Query<HashMap<String, String>>| async move {
+                    let ana = crate::tests::nexus_collection(ANA, &ana_pin_id, &[SONG_URI]);
+                    // Nexus is behind an unfollow: it still counts the stranger as followed
+                    let stranger = crate::tests::nexus_collection(STRANGER, &stranger_pin_id, &[SONG_URI]);
+                    let posts = if two_pages_c.load(Ordering::SeqCst) {
+                        // A first page without music: the row must go on to the second (`t 9`)
+                        let empty = crate::tests::nexus_collection(ANA, "0035WKVKQDHSM", &[]);
+                        let mut v = vec![empty; 50];
+                        v.push(ana);
+                        v
+                    } else {
+                        vec![ana, stranger]
+                    };
+                    crate::tests::nexus_posts(&q, &posts, ME, &[ANA, STRANGER])
                 }),
             )
             .route(
@@ -2703,7 +2704,7 @@ mod social_tests {
         assert_eq!(
             fol.collections.len(),
             2,
-            "only Ana's Pinakes & bookmark collections allowed: {fol:?}"
+            "only Ana's Nexus & bookmark collections allowed: {fol:?}"
         );
         assert!(fol
             .collections
@@ -2738,7 +2739,7 @@ mod social_tests {
         );
         users_down.store(false, Ordering::SeqCst);
 
-        // Two-page Pinakes pagination when page 1 is full of strangers (`t 9`)
+        // The row reads Nexus's second page when the first has no music (`t 9`)
         two_pages.store(true, Ordering::SeqCst);
         let fol_p2 = crate::shared::MOCK_READ_ONE
             .scope(reader.clone(), async {
@@ -2748,7 +2749,7 @@ mod social_tests {
         two_pages.store(false, Ordering::SeqCst);
         assert!(
             fol_p2.collections.iter().any(|c| c.user == ANA),
-            "must paginate to page 2 when page 1 has only strangers (`t 9`): {fol_p2:?}"
+            "must read page 2 when page 1 has no music (`t 9`): {fol_p2:?}"
         );
 
         // (2) resource/by-uri + pinakes down -> `similar-people` returns error (no note), error text checked directly (`t 7`)
@@ -3532,22 +3533,15 @@ mod social_tests {
         let mock = Router::new()
             .route(
                 "/v1/search",
-                get(move |Query(q): Query<HashMap<String, String>>| {
-                    let (pa, pb, pc) = (pa.clone(), pb.clone(), pc.clone());
-                    async move {
-                        if q.get("type").map(String::as_str) == Some("MusicPlaylist")
-                            && q.get("reach").map(String::as_str) != Some("following")
-                        {
-                            return Json(serde_json::json!({
-                                "items": [
-                                    {"id": "1", "uri": format!("pubky://{A}/pub/social/v1/posts/{pa}"), "status": "ok", "type": "MusicPlaylist", "name": "Col A"},
-                                    {"id": "2", "uri": format!("pubky://{B}/pub/social/v1/posts/{pb}"), "status": "ok", "type": "MusicPlaylist", "name": "Col B"},
-                                    {"id": "3", "uri": format!("pubky://{C}/pub/social/v1/posts/{pc}"), "status": "ok", "type": "MusicPlaylist", "name": "Col C"}
-                                ]
-                            }));
-                        }
-                        Json(serde_json::json!({"items": [], "facets": {"tags": [], "years": []}}))
-                    }
+                get(|| async { Json(serde_json::json!({"items": [], "facets": {"tags": [], "years": []}})) }),
+            )
+            .route(
+                "/nexus/v0/stream/posts",
+                get(move |Query(q): Query<HashMap<String, String>>| async move {
+                    let song = "https://tidal.com/browse/track/50850120";
+                    let posts =
+                        [(A, &pa), (B, &pb), (C, &pc)].map(|(k, id)| crate::tests::nexus_collection(k, id, &[song]));
+                    crate::tests::nexus_posts(&q, &posts, L_KEY, &[])
                 }),
             )
             .route(

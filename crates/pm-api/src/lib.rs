@@ -4000,6 +4000,79 @@ mod tests {
         next.run(req).await
     }
 
+    /// A public collection as Nexus's post stream lists it, holding `items`.
+    pub(crate) fn nexus_collection(author: &str, id: &str, items: &[&str]) -> serde_json::Value {
+        let items: Vec<_> = items.iter().map(|uri| serde_json::json!({"uri": uri})).collect();
+        let content = serde_json::json!({"name": "Mix", "items": items, "layout": "list"}).to_string();
+        serde_json::json!({
+            "details": {"id": id, "author": author, "kind": "collection", "indexed_at": 1, "content": content,
+                "uri": format!("pubky://{author}/pub/social/v1/posts/{id}"), "attachments": [], "deleted": false},
+            "counts": {"replies": 0}, "tags": [], "relationships": {"replied": null}, "bookmark": null
+        })
+    }
+
+    /// `GET /v0/stream/posts` for a stand-in of Nexus: `posts`, newest first, paged and refused
+    /// (400) as the real one does it. `observer` follows the authors in `follows`. It refuses a
+    /// parameter Nexus doesn't have too, which the real one leaves unsaid.
+    pub(crate) fn nexus_posts(
+        q: &std::collections::HashMap<String, String>,
+        posts: &[serde_json::Value],
+        observer: &str,
+        follows: &[&str],
+    ) -> axum::response::Response {
+        const TAKEN: [&str; 18] = [
+            "source",
+            "author_id",
+            "observer_id",
+            "post_id",
+            "skip",
+            "limit",
+            "start",
+            "end",
+            "order",
+            "sorting",
+            "viewer_id",
+            "tags",
+            "depth",
+            "domain_tags",
+            "kind",
+            "exclude_kinds",
+            "locked",
+            "include_attachment_metadata",
+        ];
+        let refuse = |error: String| {
+            (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": error}))).into_response()
+        };
+        if let Some(k) = q.keys().find(|k| !TAKEN.contains(&k.as_str())) {
+            return refuse(format!("no parameter {k}"));
+        }
+        let number = |k: &str, or: usize| q.get(k).map_or(Ok(or), |v| v.parse::<usize>());
+        let (Ok(skip), Ok(limit)) = (number("skip", 0), number("limit", 10)) else {
+            return refuse("skip and limit are numbers".into());
+        };
+        if skip > 10_000 || limit > 50 {
+            return refuse("limit exceeds maximum of 50".into());
+        }
+        let source = q.get("source").map_or("all", String::as_str);
+        let of: Option<&[&str]> = match (source, q.get("observer_id")) {
+            ("all", _) => None,
+            ("following", Some(o)) => Some(if o == observer { follows } else { &[] }),
+            _ => {
+                return refuse(format!(
+                    "source '{source}' is not answered here, or needs 'observer_id'"
+                ))
+            }
+        };
+        let page: Vec<_> = posts
+            .iter()
+            .filter(|p| q.get("kind").is_none_or(|k| p["details"]["kind"] == k.as_str()))
+            .filter(|p| of.is_none_or(|a| a.contains(&p["details"]["author"].as_str().unwrap())))
+            .skip(skip)
+            .take(limit)
+            .collect();
+        Json(page).into_response()
+    }
+
     fn write_wav(path: &std::path::Path, frames: u32) {
         let spec = hound::WavSpec {
             channels: 2,
