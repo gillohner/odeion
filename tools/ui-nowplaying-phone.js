@@ -24,6 +24,19 @@ fs.mkdirSync(SHOTS, { recursive: true });
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitNpSettled = (page) => page.waitForFunction(() => {
+  const ov = document.querySelector('#nowplaying');
+  const sk = document.querySelector('#npseek');
+  if (!ov || ov.hidden || !sk) return false;
+  const cur = `${Math.round(ov.getBoundingClientRect().top * 10)}:${Math.round(sk.getBoundingClientRect().top * 10)}`;
+  if (window.__npPos === cur && Math.abs(ov.getBoundingClientRect().top) <= 0.5) {
+    window.__npStable = (window.__npStable || 0) + 1;
+    return window.__npStable >= 2;
+  }
+  window.__npPos = cur;
+  window.__npStable = 0;
+  return false;
+}, null, { timeout: 5000 });
 
 const fmt = { kind: 'pcm', rate_hz: 44100, bits: 16, channels: 2 };
 const TITLES = ['Come On', 'Flowing River', 'Illusions', 'Bad Dreams', 'Shine', 'Gone', 'Nights', 'Days'];
@@ -128,7 +141,8 @@ const fixtures = { '/library/albums/formats': { body: formats }, '/library/track
     await page.setViewportSize({ width: 320, height: 640 }); await fx.go(page, '/albums'); await page.waitForSelector('#main .grid .tile');
     // (24 px put in for the status bar and the gesture bar)
     await page.evaluate(async () => { const s = new CSSStyleSheet(); s.replaceSync((await (await fetch('/app.css')).text()).replace(/env\(safe-area-inset-(top|bottom)(, 0px)?\)/g, '24px')); document.adoptedStyleSheets = [s]; });
-    await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-transport'); await sleep(500);
+    await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-transport');
+    await waitNpSettled(page);
     const seeks = []; page.on('request', (r) => { if (r.method() === 'POST' && /"seek"/.test(r.postData() || '')) seeks.push(r.postData()); });
     const on = await page.evaluate(() => { window.addEventListener('pointerdown', (e) => { window.__down = e.target.id || String(e.target.className); }, { capture: true, once: true }); const r = (s) => document.querySelector(`#nowplaying ${s}`).getBoundingClientRect(); return { seek: Math.round(r('#npseek').top), vol: Math.round(r('.np-vol').height), steps: document.querySelectorAll('#nowplaying .np-vol .vol-step').length }; });
     const cdp = await context.newCDPSession(page); const finger = (y) => [{ x: 160, y, radiusX: 12, radiusY: 12, force: 1 }];
@@ -136,8 +150,113 @@ const fixtures = { '/library/albums/formats': { body: formats }, '/library/track
     for (let i = 1; i <= 12; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: finger(352 - i * 18) }); await sleep(16); }
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     // (the finger starts at 352, as in the emulator: that is "just above" only while the bar's touch area begins at about 363)
-    const opened = await page.waitForFunction(() => (document.querySelector('#nowplaying .np-sheet-tabs')?.getBoundingClientRect().height || 0) > 0, null, { timeout: 5000 }).then(() => true, () => false);
+    const opened = await page.waitForFunction(() => {
+      const sh = document.querySelector('#nowplaying .np-bsheet');
+      const tabs = document.querySelector('#nowplaying .np-sheet-tabs');
+      return !!sh && !sh.hidden && sh.dataset.tab === 'queue' && (tabs?.getBoundingClientRect().height || 0) > 0;
+    }, null, { timeout: 5000 }).then(() => true, () => false);
     check(on.steps === 2 && on.vol <= 20 && on.seek > 358 && on.seek < 370 && opened && !seeks.length, `320x640: the volume row with − and + is as low as its slider, and a swipe up from just above the seek bar opens Up next and doesn't seek (${JSON.stringify({ ...on, down: await page.evaluate(() => window.__down), opened, seeks })})`);
+    await context.close();
+  }
+  // 360x640 & 360x800: vertical swipes starting on #npseek open Up next / close Now playing without seeking,
+  // horizontal drags and taps on #npseek still seek, and .np-vol .vol-step keeps 44 px clear of .np-dock
+  for (const [w, h] of [[360, 640], [360, 800]]) {
+    const { page, context, state } = await fx.create(browser, w, { mobile: true, touch: true, fixtures });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+    await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+    await page.setViewportSize({ width: w, height: h });
+    await fx.go(page, '/albums'); await page.waitForSelector('#main .grid .tile');
+    await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) #npseek');
+    await waitNpSettled(page);
+    const volReach = await page.evaluate(() => {
+      const dock = document.querySelector('#nowplaying .np-dock').getBoundingClientRect();
+      const trBot = Math.max(...[...document.querySelectorAll('#nowplaying .np-transport [data-npt="next"], #nowplaying .np-transport [data-npt="repeat"]')].map((b) => {
+        const br = b.getBoundingClientRect();
+        const bb = getComputedStyle(b, '::before');
+        return br.bottom - (parseFloat(bb.bottom) || 0);
+      }));
+      return [...document.querySelectorAll('#nowplaying .np-vol .vol-step')].map((b) => {
+        const r = b.getBoundingClientRect();
+        const bef = getComputedStyle(b, '::before');
+        const top = Math.max(trBot, r.top + (parseFloat(bef.top) || 0));
+        const bot = Math.min(dock.top, r.bottom - (parseFloat(bef.bottom) || 0));
+        const cx = r.left + r.width / 2;
+        const topHit = document.elementFromPoint(cx, top + 1)?.closest('button') === b;
+        const botHit = document.elementFromPoint(cx, bot - 1)?.closest('button') === b;
+        return { text: b.textContent.trim(), freeH: Math.round(bot - top), topHit, botHit, inset: bef.inset };
+      });
+    });
+    check(volReach.length === 2 && volReach.every((v) => v.freeH >= 44 && v.topHit && v.botHit), `${w}x${h}: volume -/+ keeps 44 px touch area clear of transport above and Up next/Lyrics/More below (${JSON.stringify(volReach)})`);
+    if (h === 640) {
+      const seeks = [];
+      page.on('request', (r) => { if (r.method() === 'POST' && /"seek"/.test(r.postData() || '')) seeks.push(JSON.parse(r.postData())); });
+      const sb = await page.$eval('#npseek', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 8, left: r.left, width: r.width, val: el.value }; });
+      const cdp = await context.newCDPSession(page);
+      const touch = (x, y) => [{ x, y, radiusX: 12, radiusY: 12, force: 1 }];
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touch(sb.x, sb.y) });
+      for (let i = 1; i <= 10; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touch(sb.x, sb.y - i * 16) }); await sleep(16); }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      const upOpened = await page.waitForFunction(() => document.querySelector('#nowplaying .np-bsheet:not([hidden])')?.dataset.tab === 'queue', null, { timeout: 5000 }).then(() => true, () => false);
+      const valAfterUp = await page.$eval('#npseek', (el) => el.value);
+      check(upOpened && !seeks.length && valAfterUp === sb.val, `360x640: swipe up starting on #npseek opens Up next without seeking (${JSON.stringify({ upOpened, seeks, before: sb.val, after: valAfterUp })})`);
+      if (upOpened) {
+        await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying')?.dataset.swiped || 0) >= 420, null, { timeout: 2000 });
+        await page.click('#npgrab');
+        await page.waitForFunction(() => document.querySelector('#nowplaying .np-bsheet')?.hidden, null, { timeout: 5000 });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touch(sb.x, sb.y) });
+        for (let i = 1; i <= 10; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touch(sb.x, sb.y + i * 16) }); await sleep(16); }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        const closedBySeekSwipe = await page.waitForFunction(() => document.querySelector('#nowplaying')?.hidden, null, { timeout: 5000 }).then(() => true, () => false);
+        check(closedBySeekSwipe && !seeks.length, `360x640: swipe down starting on #npseek closes Now playing without seeking (${JSON.stringify({ closedBySeekSwipe, seeks })})`);
+        await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) #npseek');
+        await waitNpSettled(page);
+      }
+      const waitSeek1 = page.waitForRequest((r) => r.method() === 'POST' && /"seek"/.test(r.postData() || ''), { timeout: 10000 }).catch(() => null);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touch(sb.x, sb.y) });
+      for (let i = 1; i <= 8; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touch(sb.x + i * 12, sb.y) }); await sleep(16); }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      const seek1 = await waitSeek1;
+      const afterHoriz = await page.evaluate(() => ({ hidden: document.querySelector('#nowplaying').hidden, sheet: !document.querySelector('#nowplaying .np-bsheet').hidden }));
+      check(!!seek1 && seeks.length === 1 && seeks[0].position_ms > 115000 && !afterHoriz.hidden && !afterHoriz.sheet, `360x640: horizontal drag on #npseek seeks without opening a sheet (${JSON.stringify({ seeks, afterHoriz })})`);
+      const tapX = sb.left + sb.width * 0.25;
+      const waitSeek2 = page.waitForRequest((r) => r.method() === 'POST' && /"seek"/.test(r.postData() || ''), { timeout: 10000 }).catch(() => null);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touch(tapX, sb.y) });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      const seek2 = await waitSeek2;
+      check(!!seek2 && seeks.length === 2 && seeks[1].position_ms < 90000, `360x640: touch tap on #npseek still seeks (${JSON.stringify({ seeks })})`);
+    }
+    check(!state.errors.length, `${w}x${h}: no page errors${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
+    await context.close();
+  }
+  // 844x390 landscape with notch and Layout: Desktop on a phone: sidebar and player clear safe areas
+  {
+    const { page, context, state } = await fx.create(browser, 844, { mobile: true, touch: true, fixtures });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+    await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); localStorage.setItem('pm.layout', 'desktop'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+    await page.setViewportSize({ width: 844, height: 390 });
+    await fx.go(page, '/albums'); await page.waitForSelector('#main .grid .tile');
+    await page.evaluate(async () => { const s = new CSSStyleSheet(); s.replaceSync((await (await fetch('/app.css')).text()).replace(/env\(safe-area-inset-(left|right)(, 0px)?\)/g, '47px')); document.adoptedStyleSheets = [s]; });
+    await page.screenshot({ path: path.join(SHOTS, 'desktop-landscape-notch-844x390.png') });
+    const notch = await page.evaluate(() => {
+      const pl = getComputedStyle(document.querySelector('.player'));
+      const mn = getComputedStyle(document.querySelector('.main'));
+      const sb = document.querySelector('.sidebar');
+      const sbCs = getComputedStyle(sb);
+      const nav = document.querySelector('.sidebar .nav-item').getBoundingClientRect();
+      return {
+        shell: document.documentElement.dataset.shell,
+        playerPadL: parseFloat(pl.paddingLeft),
+        playerPadR: parseFloat(pl.paddingRight),
+        mainPadR: parseFloat(mn.paddingRight),
+        sidebarW: Math.round(sb.getBoundingClientRect().width),
+        sidebarPadL: parseFloat(sbCs.paddingLeft),
+        sidebarPadR: parseFloat(sbCs.paddingRight),
+        navW: Math.round(nav.width),
+        navLeft: Math.round(nav.left),
+      };
+    });
+    check(notch.shell === 'desktop' && notch.playerPadL >= 47 && notch.playerPadR >= 47 && notch.mainPadR >= 47 && notch.sidebarW >= 106 && notch.navLeft >= 47 && notch.navW >= 44, `844x390 landscape notch + Layout: Desktop keeps sidebar and player clear of 47 px notch (${JSON.stringify(notch)})`);
+    check(!state.errors.length, `844x390 desktop notch: no page errors${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
     await context.close();
   }
   await browser.close();

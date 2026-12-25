@@ -39,39 +39,72 @@
   // and previous"), with Pointer Events: a finger (or pen) only, never a mouse. The first 10 px decide
   // the direction; sideways, `move` follows the finger and past 40 px (or a quick flick) `left` or
   // `right` runs as it slides out, else it snaps back; up and down run `up` / `down` past 40 / 60 px.
-  // A drag that starts on a slider or a field is the slider's. The tap a swipe leaves is dropped.
+  // A drag that starts on a slider (unless `o.seek` handles it for vertical swipes) or a field is the slider's. The tap a swipe leaves is dropped.
   const calmMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   // (how a scripted scroll moves: at once for people who asked for less motion)
   const glide = () => (calmMotion() ? 'auto' : 'smooth');
   const swipeable = (el, o) => {
     let s = null;
-    const reset = () => { if (s && s.move) { s.move.classList.remove('dragging'); s.move.style.transform = ''; s.move.style.opacity = ''; } s = null; };
+    const seekVal = (rect, x) => String(Math.round(Math.max(0, Math.min(1, (x - rect.left) / (rect.width || 1))) * 1000));
+    const reset = () => {
+      const hadSeek = !!(s && s.seek);
+      if (hadSeek) {
+        delete s.seek.dataset.dragging;
+        if (s.seek.isConnected && s.seek.value !== s.seekStart) {
+          s.seek.value = s.seekStart;
+          s.seek.dispatchEvent(new Event('input', { bubbles: true }));
+          delete s.seek.dataset.dragging;
+        }
+      }
+      if (s && s.move) { s.move.classList.remove('dragging'); s.move.style.transform = ''; s.move.style.opacity = ''; }
+      s = null;
+      if (hadSeek && el === overlay && !overlay.hidden && state.npNeedsRedraw) npStale();
+    };
     // (a second finger is not primary and is ignored; a new primary press replaces a gesture whose end
     // never came here)
   const isIOSUa = () => /iPhone|iPad|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    el.addEventListener('touchstart', (e) => {
+      if (!o.seek || (o.when && !o.when(e))) return;
+      if (e.touches.length !== 1) { if (s && s.seek) reset(); return; }
+      if (o.seek(e)) e.preventDefault();
+    }, { passive: false });
     el.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' || !e.isPrimary) return;
       reset();
-      if ((o.when && !o.when(e)) || e.target.closest('input, textarea, select, [data-noswipe]')) return;
+      const seek = o.seek ? o.seek(e) : null;
+      if ((o.when && !o.when(e)) || (!seek && e.target.closest('input, textarea, select, [data-noswipe]'))) return;
       const edgeIOS = isIOSUa() && (e.clientX < 24 || e.clientX > window.innerWidth - 24);
-      s = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId, dir: null, from: o.origin ? o.origin(e) : null, move: o.move ? o.move(e) : null, xok: !edgeIOS && (o.x ? o.x(e) : true) };
+      s = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId, dir: null, from: o.origin ? o.origin(e) : null, move: o.move ? o.move(e) : null, xok: !seek && !edgeIOS && (o.x ? o.x(e) : true), seek, seekRect: seek ? seek.getBoundingClientRect() : null, seekStart: seek ? seek.value : null };
     });
     el.addEventListener('pointermove', (e) => {
       if (!s || e.pointerId !== s.id) return;
       const dx = e.clientX - s.x; const dy = e.clientY - s.y;
       if (!s.dir && Math.hypot(dx, dy) > 10) {
         s.dir = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
+        if (s.dir === 'x' && s.seek) s.seek.dataset.dragging = '1';
         // The rest of the gesture comes here even when a redraw replaces what the finger pressed
         // (the mini player redraws several times a second while it plays); not on the press, or a
         // tap on a button in it would land here instead
         try { el.setPointerCapture(e.pointerId); } catch { /* not a live pointer (a test's) */ }
       }
-      if (s.dir === 'x' && s.xok && s.move && (o.left || o.right) && !calmMotion()) { s.move.classList.add('dragging'); s.move.classList.remove('snap'); s.move.style.transform = `translateX(${dx}px)`; s.move.style.opacity = String(Math.max(0.35, 1 - Math.abs(dx) / 320)); }
+      if (s.dir === 'x' && s.seek) {
+        if (s.seek.isConnected) { s.seek.value = seekVal(s.seekRect, e.clientX); s.seek.dispatchEvent(new Event('input', { bubbles: true })); }
+      } else if (s.dir === 'x' && s.xok && s.move && (o.left || o.right) && !calmMotion()) { s.move.classList.add('dragging'); s.move.classList.remove('snap'); s.move.style.transform = `translateX(${dx}px)`; s.move.style.opacity = String(Math.max(0.35, 1 - Math.abs(dx) / 320)); }
     });
     el.addEventListener('pointerup', (e) => {
       if (!s || e.pointerId !== s.id) return;
       const dx = e.clientX - s.x; const dy = e.clientY - s.y; const v = Math.abs(dx) / Math.max(1, e.timeStamp - s.t);
       const g = s; s = null;
+      if (g.seek && g.dir !== 'y') {
+        if (g.seek.isConnected) {
+          g.seek.value = seekVal(g.seekRect, e.clientX);
+          g.seek.dispatchEvent(new Event('input', { bubbles: true }));
+          delete g.seek.dataset.dragging;
+          g.seek.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        if (el === overlay && !overlay.hidden && state.npNeedsRedraw) npStale();
+        return;
+      }
       let run = null;
       if (g.dir === 'x' && g.xok && (Math.abs(dx) > 40 || (v > 0.5 && Math.abs(dx) > 20))) run = dx < 0 ? o.left : o.right;
       else if (g.dir === 'y') run = dy < -40 ? o.up : dy > 60 ? o.down : null;
@@ -545,6 +578,7 @@
     swipeable(overlay, {
       when: () => npCompact() && !!$('.np2.compact:not(.np-idle)', overlay),
       origin,
+      seek: (e) => (!state.npSheet ? e.target.closest('#npseek') : null),
       move: (e) => (!state.npSheet && origin(e) === 'cover' ? $('.np-big', overlay) : null),
       x: (e) => (state.npSheet ? inSheet(origin(e)) : origin(e) === 'cover'),
       left: (o) => { if (inSheet(o)) npStep(1); else if (o === 'cover') { $('#next').click(); setTimeout(renderNowPlaying, 400); } },

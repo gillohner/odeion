@@ -4071,6 +4071,25 @@ body.kb-open .bottomnav { padding-bottom: var(--sp-0h); }
   .topbar { padding-right: max(var(--sp-3h), env(safe-area-inset-right, 0px)); }
   html[data-shell="phone"] body:not(.kiosk) .main { --main-x: var(--sp-3h); }
 }
+@media (orientation: landscape) {
+  /* Keep desktop sidebar width and player/main padding clear of side notches even under <= 1100 px rules. */
+  :root { --side-notch: max(0px, env(safe-area-inset-left, 0px) - var(--sp-3)); --sidebar: calc(232px + var(--side-notch)); }
+  .shell.collapsed, .shell.collapsed ~ .selbar { --sidebar: calc(72px + var(--side-notch)); }
+  html[data-shell="desktop"] .player { padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
+  html[data-shell="desktop"] body:not(.kiosk) .main { --main-r: max(var(--sp-5), env(safe-area-inset-right, 0px)); padding-right: var(--main-r); }
+  html[data-shell="desktop"] body:not(.kiosk) .main > .stickyhead { margin-right: calc(-1 * var(--main-r)); padding-right: var(--main-r); }
+}
+@media (orientation: landscape) and (max-width: 1100px) {
+  :root { --sidebar: calc(72px + var(--side-notch)); }
+  .shell.expanded, .shell.expanded ~ .selbar { --sidebar: calc(232px + var(--side-notch)); }
+  html[data-shell="desktop"] .player { padding-left: max(var(--sp-4), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-4), env(safe-area-inset-right, 0px)); }
+}
+@media (orientation: landscape) and (max-width: 759px) {
+  html[data-shell="desktop"] .player { padding-left: max(var(--sp-3), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-3), env(safe-area-inset-right, 0px)); }
+}
+@media (orientation: landscape) and (max-width: 720px) {
+  html[data-shell="desktop"] body:not(.kiosk) .main { --main-r: max(var(--sp-3h), env(safe-area-inset-right, 0px)); }
+}
 
 @supports (-webkit-touch-callout: none) {
   @media (hover: none) and (pointer: coarse) {
@@ -4083,6 +4102,6 @@ body.kb-open .bottomnav { padding-bottom: var(--sp-0h); }
   [data-zvol] { touch-action: pan-y; }
   /* (the row stays as low as its slider, 20px: a taller one lifts the seek bar under a swipe up on a small phone) */
   .np-vol .vol-step { width: 40px; height: 32px; margin-block: -6px; position: relative; isolation: isolate; }
-  .np-vol .vol-step::before { content: ''; position: absolute; inset: 0 -2px -12px; z-index: var(--z-below); }
+  .np-vol .vol-step::before { content: ''; position: absolute; inset: -4px -2px -8px; z-index: var(--z-below); }
   #volpop .vol-step { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 }
