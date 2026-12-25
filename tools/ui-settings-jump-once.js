@@ -58,6 +58,7 @@ const picker = (page) => page.evaluate(() => {
       ['Sign in', noHs, ['music', 'play'], '#setupsignin', 'accounts', '/pubky/login'],
       ['Restore it from a backup', noHs, [], '#setuprestore', 'node', null],
     ]) {
+      const wantPath = btn === '#setuprestore' ? '/settings/backup' : `/settings/${tab}`;
       const at = `${tag} ${what}`;
       const { context, page, state } = await fx.create(browser, width, { mobile: phone, tracks: doneIds.includes('music') ? undefined : [], albums: doneIds.includes('music') ? undefined : [], fixtures: FIX(hs, ['music', 'play', 'pubky'], doneIds) });
       if (phone) await page.setViewportSize({ width, height: 740 }); // (a common phone, shorter than the fixture's 900)
@@ -72,7 +73,7 @@ const picker = (page) => page.evaluate(() => {
         // 1. The press itself
         await fx.go(page, '/');
         await press(page, phone, btn);
-        await page.waitForFunction((t) => location.pathname === `/settings/${t}`, tab);
+        await page.waitForFunction((p) => location.pathname === p, wantPath);
         check(await done() === 1, `${at}: the press opens Settings › ${tab} and ${v ? `starts Pubky Ring (one POST ${v})` : 'puts the focus on Choose a backup file'}`);
         if (!v) {
           const w = await where(page); const k = await picker(page);
@@ -86,7 +87,7 @@ const picker = (page) => page.evaluate(() => {
         await page.waitForSelector(btn, { timeout: 15000 }); // (Home's Get started reads /info too)
         state.fixtures['/info'] = { body: { error: 'fixture: no answer' }, status: 500 };
         await press(page, phone, btn);
-        await page.waitForFunction((t) => location.pathname === `/settings/${t}`, tab);
+        await page.waitForFunction((p) => location.pathname === p, wantPath);
         await page.waitForSelector('#navretry', { timeout: 15000 });
         const none = v ? posts(state, v) - b0 : ((await where(page)).focus === '#rsfile' ? 1 : 0);
         delete state.fixtures['/info'];
@@ -100,7 +101,7 @@ const picker = (page) => page.evaluate(() => {
         const before = v ? posts(state, v) : 0;
         state.delay = (p) => (p === '/node/settings' ? 1500 : 0);
         await press(page, phone, btn);
-        await page.waitForFunction((t) => location.pathname === `/settings/${t}`, tab);
+        await page.waitForFunction((p) => location.pathname === p, wantPath);
         await page.goBack(); await page.waitForSelector(btn, { timeout: 15000 });
         await page.waitForTimeout(1800);
         state.delay = 0;
@@ -123,7 +124,7 @@ const picker = (page) => page.evaluate(() => {
           const b2 = await now();
           state.delay = (p) => (p === '/node/settings' ? 1500 : 0);
           await press(page, phone, btn);
-          await page.waitForFunction((t) => location.pathname === `/settings/${t}`, tab);
+          await page.waitForFunction((p) => location.pathname === p, wantPath);
           await page.goBack(); await page.waitForFunction(() => location.pathname === '/');
           await page.goBack(); await page.waitForFunction(() => location.pathname === '/settings/device');
           await page.waitForTimeout(2200);
@@ -134,7 +135,7 @@ const picker = (page) => page.evaluate(() => {
           const b3 = await now();
           // and the note is gone for good: Forward twice to the tab asked for does nothing by itself
           await page.goForward(); await page.waitForFunction(() => location.pathname === '/');
-          await page.goForward(); await page.waitForFunction((t) => location.pathname === `/settings/${t}`, tab);
+          await page.goForward(); await page.waitForFunction((p) => location.pathname === p, wantPath);
           await page.waitForSelector(v ? '#pklogin' : '#rsfile', { state: 'attached', timeout: 15000 }); await page.waitForTimeout(800);
           const n3 = await now();
           check(n3 === b3, `${at}: after that, Settings › ${tab} does nothing by itself (${n3 - b3} ${did})`);
@@ -149,7 +150,7 @@ const picker = (page) => page.evaluate(() => {
           state.fixtures['/pubky'] = { body: { user: 'fixturekey' } };
           const b4 = posts(state, v);
           await press(page, phone, btn);
-          await page.waitForFunction((t) => location.pathname === `/settings/${t}`, tab);
+          await page.waitForFunction((p) => location.pathname === p, wantPath);
           await page.waitForSelector('#pkurl', { state: 'attached', timeout: 15000 });
           const without = await page.evaluate(() => !document.querySelector('#pklogin') && !document.querySelector('#pkhscreate'));
           delete state.fixtures['/pubky'];

@@ -61,11 +61,26 @@
   // What a Check answered, in place: OK in green, the problem in red
   const showCheck = (out, r) => { if (!out) return; out.textContent = r.detail; out.classList.toggle('ok', !!r.ok); out.classList.toggle('bad', !r.ok); };
   const runCheck = async (btn, out, path, body) => { btn.disabled = true; out.textContent = 'Checking…'; out.className = 'check-out small'; try { showCheck(out, await api('POST', path, body)); } catch (e) { showCheck(out, { ok: false, detail: e.message }); } btn.disabled = false; };
+  const liveBox = (el, src) => {
+    if (typeof el === 'string') return $(el);
+    if (el && !el.isConnected) {
+      if (el.id) return document.getElementById(el.id);
+      if (src) {
+        const det = $(`details[data-svc="${CSS.escape(src)}"]`);
+        if (det && det.open) return $('.svc-body > div', det);
+      }
+    }
+    return el;
+  };
   const signinChooser = async (cfg, si) => {
-    const el = typeof cfg.el === 'string' ? $(cfg.el) : cfg.el; if (!el || !el.isConnected) return;
-    if (!si) { try { si = await api('GET', `/sources/${cfg.source}/signin`); } catch (e) { if (el.isConnected) { el.innerHTML = `<div class="notice warn retry" role="alert">${esc(e.message)} <button class="btn sm" type="button" data-sg="retry">Try again</button></div>`; const r = el.querySelector('[data-sg="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(el, () => signinChooser(cfg), '[data-sg="retry"]'), ev); } return; } }
-    if (!el.isConnected) return;
+    let el = liveBox(cfg.el, cfg.source); if (!el || !el.isConnected) return;
+    if (typeof cfg.el !== 'string') cfg.el = el;
     const mem = state.signin = state.signin || {}; const m = mem[cfg.source] = mem[cfg.source] || {};
+    const seq = (m.seq = (m.seq || 0) + 1);
+    if (!si) { try { si = await api('GET', `/sources/${cfg.source}/signin`); } catch (e) { el = liveBox(cfg.el, cfg.source); if (seq === m.seq && el && el.isConnected) { if (typeof cfg.el !== 'string') cfg.el = el; el.innerHTML = `<div class="notice warn retry" role="alert">${esc(e.message)} <button class="btn sm" type="button" data-sg="retry">Try again</button></div>`; const r = el.querySelector('[data-sg="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(el, () => signinChooser(cfg), '[data-sg="retry"]'), ev); } return; } }
+    if (seq !== m.seq) return;
+    el = liveBox(cfg.el, cfg.source); if (!el || !el.isConnected) return;
+    if (typeof cfg.el !== 'string') cfg.el = el;
     const wayOf = (id) => si.ways.find((w) => w.id === id) || {};
     const inUse = cfg.inUse ? cfg.inUse(si) : si.in_use;
     // Only the ways that work here (owner, 2026-11-08): no greyed rows; the everyday ones first
@@ -285,10 +300,13 @@
   const tidalCodeBox = (p) => `<div class="codebox" id="tfpending"><p class="small">Open link.tidal.com, sign in to TIDAL and enter this code. The button opens it with the code filled in. This page continues by itself once TIDAL says yes.</p><div class="toolbar"><code class="tf-code big" id="tfcode">${esc(p.user_code)}</code><button class="btn ghost sm" type="button" data-copylink="${esc(p.user_code)}" aria-label="Copy the code">${icon('copy')} Copy</button></div><div class="toolbar"><a class="btn primary" id="tfopen" href="${esc(webUrl(p.uri))}" target="_blank" rel="noopener">${icon('external')} Open link.tidal.com</a><span class="muted small" id="tfcount" role="status"></span></div></div>`;
   // ---- Qobuz: one account card; web-player app discovery happens on the node ----
   const qobuzSetup = async (el) => {
+    el = liveBox(el, 'qobuz');
     if (!el || !el.isConnected) return;
+    const seq = (state.qobuzSeq = (state.qobuzSeq || 0) + 1);
     let u;
-    try { u = await api('GET', '/sources/qobuz/unofficial'); } catch (e) { if (el.isConnected) el.innerHTML = `<div class="notice warn" role="alert">${esc(e.message)}</div>`; return; }
-    if (!el.isConnected) return;
+    try { u = await api('GET', '/sources/qobuz/unofficial'); } catch (e) { el = liveBox(el, 'qobuz'); if (seq === state.qobuzSeq && el && el.isConnected) el.innerHTML = `<div class="notice warn" role="alert">${esc(e.message)}</div>`; return; }
+    el = liveBox(el, 'qobuz');
+    if (seq !== state.qobuzSeq || !el || !el.isConnected) return;
     const broke = !!(u.health && !u.health.ok);
     const quality = u.quality === 'mp3' ? 'MP3 320 kbps' : u.quality === 'cd' || !u.hires ? 'up to 16-bit/44.1 kHz' : 'up to 24-bit/192 kHz';
     const st = !u.signed_in ? { cls: '', label: 'Needs sign-in', text: 'Sign in with your Qobuz account below.' }

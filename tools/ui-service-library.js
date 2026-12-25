@@ -206,8 +206,10 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await p.waitForSelector('#h-trending-songs:not([hidden]) [data-srow]', { timeout: 5000 }).catch(() => {});
     check(await shown(p, '#h-trending-songs'), `${at} phone Home: Trending songs from Pinakes`);
     await p.waitForSelector('#h-svc-discover:not([hidden]) [data-srow]', { timeout: 5000 }).catch(() => {});
+    const discHead = await p.$eval('#h-svc-discover h3', (e) => e.textContent.trim()).catch(() => '');
+    check(discHead === 'Suggested on TIDAL', `${at} phone Home: TIDAL suggestions row is titled "Suggested on TIDAL", not "Discover" (${discHead})`);
     const disc = await p.$eval('#h-svc-discover', (e) => e.textContent).catch(() => '');
-    check(disc.includes('Near Song') && disc.includes('Because you saved “Fixture Song”'), `${at} phone Home: Discover, each song with why (${disc.slice(0, 120)})`);
+    check(disc.includes('Near Song') && disc.includes('Because you saved “Fixture Song”'), `${at} phone Home: Suggested on TIDAL, each song with why (${disc.slice(0, 120)})`);
     check(!(await shown(p, '#h-new')), `${at} phone Home: a row with nothing is not shown`);
     // The reason is a line of its own under the song's (inside its text), the artist line has no
     // reason in it, and the song links to its own TIDAL song page

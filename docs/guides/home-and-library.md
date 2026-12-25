@@ -26,7 +26,7 @@ Home starts with your services' rows, then what people on Pubky play:
 
 - **New from artists you like**: albums and singles from the last six months by the artists you
   saved (the 15 you saved most recently), newest first.
-- **Discover**: songs in the vein of the songs you saved on TIDAL that you haven't saved, each with
+- **Suggested on TIDAL**: songs in the vein of the songs you saved on TIDAL that you haven't saved, each with
   why it is there on the line under it ("Because you saved “Says”"); none of your latest 1000 saved
 songs comes up. It is the same all week and changes the next.
 - **Your collections on TIDAL** (or Qobuz).

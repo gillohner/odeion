@@ -278,8 +278,8 @@ const measureAll = (page, selector) => page.evaluate((sel) => {
             await page.locator('#setuprestore').evaluate((n) => n.scrollIntoView({ block: 'center', behavior: 'instant' }));
             const rb = await page.locator('#setuprestore').boundingBox();
             await page.mouse.click(rb.x + rb.width / 2, rb.y + rb.height / 2 - 18);
-            const backed = await page.waitForFunction(() => location.pathname === '/settings/node', null, { timeout: 4000 }).then(() => true, () => false);
-            check(backed, `${at} Get started: pressing top reach of Restore opens Settings › This node`);
+            const backed = await page.waitForFunction(() => location.pathname === '/settings/backup', null, { timeout: 4000 }).then(() => true, () => false);
+            check(backed, `${at} Get started: pressing top reach of Restore opens Settings › Backup`);
           }
           check(!state.errors.length, `${at} Get started: no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }

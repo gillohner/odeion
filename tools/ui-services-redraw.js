@@ -238,6 +238,39 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       check(!state.errors.length, `${at}: listener: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
+    // 8. Code sign-in pressed while the list refreshes still draws the pending code into the live box (owner and listener)
+    for (const asListener of [false, true]) {
+      let pending = null;
+      let releaseLogin = null;
+      let loginAsked = null;
+      const loginGate = new Promise((res) => { releaseLogin = res; });
+      const loginSeen = within(new Promise((res) => { loginAsked = res; }));
+      const tidalSignin = () => ({ source: 'tidal', chosen: 'device', in_use: null, ways: [{ id: 'device', label: 'A code', note: 'Enter it', available: true, recommended: true }, { id: 'paste', label: 'Paste', note: 'Paste it', action: 'paste', available: true }], details: { status: {}, unofficial: { pending, signed_in: false, enabled: false } }, imports: [], places: [] });
+      const own = ['tidal', 'qobuz', 'spotify'].map((source) => ({ source, name: source, connected: false, available: true }));
+      const { context, page, state } = asListener
+        ? await fx.create(browser, width, { mobile: width < 600, role: 'listener', token: 'pml_fixture-listener', fixtures: { '/info': info(true), '/me/sources': { body: { plays_with: 'own', use: 'own', may_choose: false, policy: 'own' } }, '/me/services': { body: own }, '/sources/tidal/signin': { body: tidalSignin() } } })
+        : await open({ '/info': info(true), '/sources/tidal/signin': { body: tidalSignin() } });
+      await context.route('**/v1/sources/tidal/signin', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(tidalSignin()) }));
+      await context.route('**/v1/sources/tidal/unofficial/login', async (r) => {
+        if (loginAsked) loginAsked();
+        await loginGate;
+        pending = { user_code: 'ABCDE', uri: 'https://link.tidal.com/ABCDE', expires_at: Math.floor(Date.now() / 1000) + 300 };
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify(pending) });
+      });
+      await fx.go(page, '/settings/services?source=tidal');
+      await page.locator('#tfin').waitFor();
+      await mark(page);
+      await page.locator('#tfin').click();
+      const asked = await loginSeen;
+      state.fixtures['/info'] = info(false);
+      const drew = await drawnAgain(page);
+      await page.locator('#tfin').waitFor();
+      releaseLogin();
+      const code = await page.waitForSelector('#tfcode', { timeout: 6000 }).then((e) => e.textContent(), () => null);
+      check(asked && drew && code === 'ABCDE', `${at} (${asListener ? 'listener' : 'owner'}): code sign-in pressed during list refresh shows code (${asked}, ${drew}, ${code})`);
+      check(!state.errors.length, `${at} (${asListener ? 'listener' : 'owner'}): code-refill: no page errors (${state.errors.join('; ')})`);
+      await context.close();
+    }
   }
   await browser.close();
   console.log(`\n${passed} ok, ${failed} FAIL`);

@@ -187,9 +187,9 @@
   // merged. A row with nothing in it is not shown (no empty or greyed row); the last answer (per
   // person) paints first. Mixes and "recently played" are left out: no endpoint answers them for
   // these sign-ins.
-  // (Discover: songs in the vein of the ones you saved on TIDAL that you haven't saved, each with
-  // its reason, the same all week)
-  const SVC_HOME_ROWS = [['svc-new', 'New from artists you like', 'new'], ['svc-discover', 'Discover', 'discover'], ['svc-lists', 'Your collections on your services', 'playlists']];
+  // (Suggested on TIDAL: songs in the vein of the ones you saved on TIDAL that you haven't saved,
+  // each with its reason, the same all week)
+  const SVC_HOME_ROWS = [['svc-new', 'New from artists you like', 'new'], ['svc-discover', 'Suggested on TIDAL', 'discover'], ['svc-lists', 'Your collections on your services', 'playlists']];
   const svcHomeAsk = (svc, kind) => (kind === 'discover'
     ? (svc === 'tidal' ? api('GET', '/sources/tidal/discover').then((p) => (p.items || []).map((h, i) => ({ ...h, _svc: svc, _reason: (p.reasons || [])[i] || '' }))) : Promise.resolve(null))
     : api('GET', `/sources/${svc}/library/${kind}?limit=12`).then((p) => (p.items || []).map((h) => ({ ...h, _svc: svc }))));

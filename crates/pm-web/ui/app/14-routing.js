@@ -190,6 +190,8 @@
     if (v === 'settings') {
       const tab = typeof arg === 'string' ? arg : (arg && arg.tab);
       if (tab === 'services' && arg && arg.source) return `/settings/services?source=${encodeURIComponent(arg.source)}`;
+      const alias = arg && typeof arg === 'object' && arg.jump ? Object.keys(SETTINGS_ALIAS).find((k) => SETTINGS_ALIAS[k].tab === tab && SETTINGS_ALIAS[k].jump === arg.jump) : null;
+      if (alias) return `/settings/${alias}`;
       if (tab && SETTINGS_TABS.some(([k]) => k === tab)) return `/settings/${tab}`;
     }
     return NAV_VIEWS.includes(v) ? '/' + v : null;
@@ -289,7 +291,7 @@
         // (an id with `/`, `../` or `%` in it stays one segment of the address: its page, not another)
         ['item', { kind: 'album', id: 'mb-x/../../playlists' }], ['item', { kind: 'song', id: 'mb-100%/x' }], ['releases', { id: 'mb-x/../../y', section: 'albums' }],
         ['home-section', { section: 'trending-songs' }], ['home-section', { section: 'trending-albums', window: '30d' }], ['tag', 'hip-hop,german'],
-        ['playlist', 'abc123'], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o' }], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o', id: '0035WKVKQDHSM' }], ['genre', 4], ['settings', { tab: 'services', source: 'tidal' }], ['search', { q: 'queen' }], ['search', { q: 'queen', in: 'tidal' }]];
+        ['playlist', 'abc123'], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o' }], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o', id: '0035WKVKQDHSM' }], ['genre', 4], ['settings', { tab: 'services', source: 'tidal' }], ['settings', { tab: 'accounts', adv: true, jump: 'privacy' }], ['settings', { tab: 'node', adv: true, jump: 'restore' }], ['search', { q: 'queen' }], ['search', { q: 'queen', in: 'tidal' }]];
       const saved = location.pathname + location.search;
       const out = cases.map(([v, arg]) => {
         const path = pathFor(v, arg); if (!path) return `FAIL ${v}: no path`;
