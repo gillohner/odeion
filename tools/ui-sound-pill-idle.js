@@ -79,7 +79,7 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
       await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [PLAYING] })); });
       try {
         await fx.go(page, '/');
-        const s = await until(async () => { const v = await pillState(page); return v.shown && !v.idle && /Journey/.test(await page.evaluate(() => document.querySelector('#np').textContent)) ? v : null; });
+        const s = await until(async () => { const np = await page.evaluate(() => document.querySelector('#np').textContent); const v = await pillState(page); return v.shown && !v.idle && /Journey/.test(np) ? v : null; });
         check(!!s && !/\bSound\b/.test(s.words) && s.dot, `${w} playing: the pill shows the quality dot, not the word "Sound" (${JSON.stringify(s)})`);
         await page.screenshot({ path: path.join(SHOTS, `playing-${w}.png`) });
         check(!state.errors.length, `${w} playing: no page errors (${state.errors.join('; ')})`);
@@ -158,8 +158,9 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
         wsZones = [];
         wsSend({ type: 'zone_removed', seq: 2, zone: 'grp:1' });
         const gone = await until(async () => {
-          const v = await pillState(page);
+          // The words first, the pill after them: read the other way round, a redraw between the two gives the pill as it was before
           const qdev = await page.evaluate(() => document.querySelector('#quality .qdev')?.textContent.trim() || '');
+          const v = await pillState(page);
           return v.idle && qdev === 'Pick a zone' ? { ...v, qdev } : null;
         });
         check(!!gone && gone.label === 'Sound. No zone selected. Open the sound panel', `412 no zone: idle Sound label says No zone selected (${gone && gone.label})`);
@@ -168,8 +169,8 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
         await page.evaluate(() => { localStorage.setItem('pm.zone', 'z2'); localStorage.setItem('pm.zoneName', 'Study'); localStorage.removeItem('pm.zoneGone'); });
         await fx.go(page, '/');
         const unavail = await until(async () => {
-          const v = await pillState(page);
           const zn = await page.evaluate(() => document.querySelector('#zonename')?.textContent.trim() || '');
+          const v = await pillState(page);
           return v.idle && /unavailable/.test(zn) ? v : null;
         });
         check(!!unavail && unavail.label === 'Sound. Nothing playing on this zone. Open the sound panel', `412 unavailable zone: idle Sound label says Nothing playing on this zone (${unavail && unavail.label})`);
