@@ -37,8 +37,11 @@ const formats = albums.map((a, i) => ({ album_id: a.id, label: i % 2 ? '24/96 FL
 const lyrics = { synced: true, source: 'file', lines: Array.from({ length: 40 }, (_, i) => ({ ms: i * 2000, text: `Line ${i + 1} of the song` })) };
 const fixtures = { '/library/albums/formats': { body: formats }, '/library/tracks/1/lyrics': { body: lyrics }, '/zones': { body: [zone] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/linn/queue': { body: queue }, '/library/albums': { body: albums } };
 
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
+
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
   for (const [w, h] of [[360, 800], [390, 844], [412, 915]]) {
     for (const theme of ['dark', 'light']) {
       const at = `${w} ${theme}`;
@@ -139,6 +142,109 @@ const fixtures = { '/library/albums/formats': { body: formats }, '/library/track
     const opened = await page.waitForFunction(() => (document.querySelector('#nowplaying .np-sheet-tabs')?.getBoundingClientRect().height || 0) > 0, null, { timeout: 5000 }).then(() => true, () => false);
     check(on.steps === 2 && on.vol <= 20 && on.seek > 358 && on.seek < 370 && opened && !seeks.length, `320x640: the volume row with − and + is as low as its slider, and a swipe up from just above the seek bar opens Up next and doesn't seek (${JSON.stringify({ ...on, down: await page.evaluate(() => window.__down), opened, seeks })})`);
     await context.close();
+  }
+  // Long title sheet overflow at 360x640, volume −/+ 44 px touch reach at 360x640 & 320x640, and
+  // 200% text size layout on Now playing and its sheet (no .np-vol/.np-dock overlap, no horizontal overflow).
+  {
+    const longItem = { id: 1, uri: 'track:1', title: 'Journey Through Time (Extended Festival Mix)', artist: 'Dr. Peacock, Sefa', album: 'Frenchcore Worldwide 02', duration_ms: 230000 };
+    const hiFmt = { kind: 'pcm', rate_hz: 96000, bits: 24, channels: 2 };
+    const longNp = { ...np, item: longItem, source_format: hiFmt, output_format: fmt, signal_path: { quality: 'lossless', stages: [
+      { name: 'Your library', in_format: hiFmt, out_format: hiFmt, quality: 'bit_perfect', note: '' },
+      { name: 'Linn Klimax DS3:UPnP AV', in_format: hiFmt, out_format: fmt, quality: 'lossless', note: 'Shared mixer converted 96000Hz_24bit_stereo_unbroken_pipeline_tag_for_narrow_phone' },
+    ] } };
+    const longZone = { ...zone, now_playing: longNp };
+    for (const [w, zoom] of [[320, 1], [360, 1], [360, 2]]) {
+      const at = `${w}x640${zoom > 1 ? ' zoom200' : ''}`;
+      const { page, context, state } = await fx.create(browser, w, { mobile: true, touch: true, fixtures: { ...fixtures, '/zones': { body: [longZone] } } });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [longZone] })); });
+      await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+      await page.setViewportSize({ width: w, height: 640 });
+      await fx.go(page, '/albums'); await page.waitForSelector('#main .grid .tile');
+      if (zoom > 1) { await textZoom(page, zoom); await sleep(200); }
+      await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-transport'); await sleep(400);
+      if (zoom > 1) {
+        const sc0 = await page.evaluate(() => {
+          const pg = document.querySelector('#nowplaying .np2.compact');
+          const b = document.querySelector('#nowplaying .np-body');
+          return { hasClass: pg.classList.contains('np-scroll'), top: b.scrollTop, ovY: getComputedStyle(b).overflowY, ta: getComputedStyle(b).touchAction, sh: b.scrollHeight, ch: b.clientHeight };
+        });
+        const cdp = await context.newCDPSession(page);
+        const finger = (y) => [{ x: Math.round(w / 2), y, radiusX: 12, radiusY: 12, force: 1 }];
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: finger(380) });
+        for (let i = 1; i <= 10; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: finger(380 - i * 18) }); await sleep(16); }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await sleep(200);
+        const sc1 = await page.evaluate(() => ({ top: document.querySelector('#nowplaying .np-body').scrollTop, sheetHidden: document.querySelector('#nowplaying .np-bsheet').hidden }));
+        check(sc0.hasClass && sc0.ovY === 'auto' && sc0.ta === 'pan-y' && sc1.top > sc0.top && sc1.sheetHidden, `${at}: touch drag inside overflowing .np-body scrolls without opening Up next (${JSON.stringify({ sc0, sc1 })})`);
+      }
+      const npCheck = await page.evaluate(() => {
+        const body = document.querySelector('#nowplaying .np-body');
+        const vol = document.querySelector('#nowplaying .np-vol');
+        const dock = document.querySelector('#nowplaying .np-dock');
+        const bb = body.getBoundingClientRect();
+        const db = dock.getBoundingClientRect();
+        const dockHit = [...dock.querySelectorAll('.np-dockbtn')].every((b) => {
+          const r = b.getBoundingClientRect();
+          const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return !!h && (h === b || b.contains(h));
+        });
+        const steps = [...document.querySelectorAll('#nowplaying .np-vol .vol-step')].map((el) => {
+          const b = el.getBoundingClientRect(); const cx = b.left + b.width / 2; const cy = b.top + b.height / 2;
+          const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === el || el.contains(h)); };
+          const out = (sx, sy) => { let d = 0; while (d < 40 && on(cx + sx * (d + 0.5), cy + sy * (d + 0.5))) d += 0.5; return d; };
+          return { id: el.textContent.trim(), w: out(-1, 0) + out(1, 0), h: out(0, -1) + out(0, 1) };
+        });
+        const transportBelow = ['next', 'repeat'].map((k) => {
+          const t = document.querySelector(`#nowplaying .np-transport [data-npt="${k}"]`);
+          const q = t.getBoundingClientRect();
+          const h = document.elementFromPoint(q.left + q.width / 2, q.bottom + 5.5);
+          return { k, own: !!h && (h === t || t.contains(h)) };
+        });
+        const vb = vol.getBoundingClientRect();
+        const ovY = getComputedStyle(body).overflowY;
+        return {
+          bodyAboveDock: bb.bottom <= db.top + 0.5,
+          volClearOfDock: vb.bottom <= db.top + 0.5 || (ovY === 'auto' && dockHit),
+          dockHit,
+          dockFits: dock.scrollWidth <= dock.clientWidth + 1 && db.right <= innerWidth + 0.5,
+          dockNoMidBreak: [...dock.querySelectorAll('.np-dockbtn')].every((b) => {
+            const sp = b.querySelector('span');
+            return !sp || (sp.textContent.trim().includes(' ') || Math.round(sp.getBoundingClientRect().height / parseFloat(getComputedStyle(sp).lineHeight)) <= 1);
+          }),
+          steps,
+          transportBelow,
+        };
+      });
+      check(npCheck.bodyAboveDock && npCheck.volClearOfDock && npCheck.dockHit && npCheck.dockFits && npCheck.dockNoMidBreak, `${at}: Now playing .np-body/.np-vol clear .np-dock and .np-dock fits without mid-word breaks (${JSON.stringify(npCheck)})`);
+      check(npCheck.steps.length === 2 && npCheck.steps.every((s) => s.w >= 44 && s.h >= 44), `${at}: volume −/+ reach >= 44x44 px (${JSON.stringify(npCheck.steps)})`);
+      check(npCheck.transportBelow.every((t) => t.own), `${at}: 5-6 px below Next and Repeat still hits those buttons (${JSON.stringify(npCheck.transportBelow)})`);
+      await page.click('#nowplaying .np-dock [data-npsheet="more"]');
+      await page.waitForSelector('.np-bsheet[data-tab="more"] #nppart-details'); await sleep(300);
+      const shCheck = await page.evaluate(() => {
+        const sh = document.querySelector('#nowplaying .np-bsheet');
+        const head = sh.querySelector('.np-sheet-head');
+        const strip = sh.querySelector('.np-strip');
+        const play = sh.querySelector('.np-strip .icon-btn.play');
+        const tabs = sh.querySelector('.np-stabs');
+        const tabRects = [...sh.querySelectorAll('.np-stab')].map((t) => ({ txt: t.textContent.trim(), r: t.getBoundingClientRect().right, sw: t.scrollWidth, cw: t.clientWidth }));
+        const pathRows = [...sh.querySelectorAll('.path-row')].map((pr) => ({ sw: pr.scrollWidth, cw: pr.clientWidth, right: pr.getBoundingClientRect().right }));
+        return {
+          shSw: sh.scrollWidth, shCw: sh.clientWidth,
+          headSw: head.scrollWidth, headCw: head.clientWidth,
+          stripRight: strip.getBoundingClientRect().right,
+          playRight: play.getBoundingClientRect().right,
+          tabsRight: tabs.getBoundingClientRect().right,
+          tabOk: tabRects.every((t) => t.r <= innerWidth + 0.5 && t.sw <= t.cw + 1),
+          pathOk: pathRows.length === 2 && pathRows.every((pr) => pr.sw <= pr.cw + 1 && pr.right <= innerWidth + 0.5),
+          tabRects,
+          pathRows,
+        };
+      });
+      check(shCheck.shSw <= shCheck.shCw + 1 && shCheck.headSw <= shCheck.headCw + 1 && shCheck.playRight <= w + 0.5 && shCheck.tabsRight <= w + 0.5 && shCheck.tabOk && shCheck.pathOk,
+        `${at}: Now playing sheet head, Play, tabs, and signal path fit within ${w} px (${JSON.stringify(shCheck)})`);
+      check(!state.errors.length, `${at}: no page errors${state.errors.length ? ': ' + state.errors.join(' | ') : ''}`);
+      await context.close();
+    }
   }
   await browser.close();
   console.log(failed ? `${failed} failed` : 'all passed'); console.log(`screenshots: ${SHOTS}`);
