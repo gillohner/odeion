@@ -321,7 +321,23 @@
         blocked = !!cur.needs_match && (isListener() || target.track_id == null);
         paint();
       } catch (er) {
-        if (!closed && !applied) $('#tdbody', d).innerHTML = `<p class="muted small warn-text">${esc(er.message)}</p>`;
+        if (!closed && !applied) {
+          const body = $('#tdbody', d);
+          body.innerHTML = `<p class="muted small warn-text">${esc(er.message)} <button type="button" class="btn sm again" id="tdretry">Try again</button></p>`;
+          const r = $('#tdretry', body);
+          if (r) r.onclick = () => {
+            const had = document.activeElement === r;
+            const wa = had ? watchAct(true, r) : null;
+            body.innerHTML = '<p class="muted small"><span class="spin"></span> Loading tags…</p>';
+            loadDlg().then(() => {
+              if (closed || (wa && wa.acted())) return;
+              if (had && lostFocus()) {
+                const to = $('#tdretry', d) || $('[data-tdrm]', d) || $('[data-tsugg]', d) || (!blocked ? $('#tdinput', d) : null) || $('#tdclose', d);
+                if (to) to.focus({ preventScroll: true });
+              }
+            }).finally(() => { if (wa) wa.stop(); });
+          };
+        }
       } finally { reading = false; }
     };
     loadDlg();
