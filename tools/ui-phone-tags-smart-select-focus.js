@@ -343,6 +343,41 @@ const makeTracks = () => [
       const escFilter = await page.evaluate(() => ({ val: document.querySelector('#filter')?.value, on: document.activeElement?.id, rows: document.querySelectorAll('[data-ytrow]').length }));
       check(escFilter.val === '' && escFilter.on !== 'filter' && escFilter.rows > 1, `${cfg.tag}: #filter Escape clears it and shows every tag (${JSON.stringify(escFilter)})`);
 
+      if (cfg.mobile) {
+        const tagTargets = await page.evaluate(() => {
+          const hit = (el) => {
+            const r = el.getBoundingClientRect();
+            const ps = getComputedStyle(el, '::before');
+            let top = r.top, bottom = r.bottom, left = r.left, right = r.right;
+            if (ps && ps.content && ps.content !== 'none' && ps.position === 'absolute') {
+              const pt = parseFloat(ps.top), pb = parseFloat(ps.bottom), pl = parseFloat(ps.left), pr = parseFloat(ps.right);
+              if (!Number.isNaN(pt) && !Number.isNaN(pb)) { top += pt; bottom -= pb; }
+              if (!Number.isNaN(pl) && !Number.isNaN(pr)) { left += pl; right -= pr; }
+            }
+            return { top, bottom, left, right, w: right - left, h: bottom - top };
+          };
+          const row = document.querySelector('.yourtag-row');
+          const rr = row.getBoundingClientRect();
+          const open = row.querySelector('.yourtag-open').getBoundingClientRect();
+          const ren = hit(row.querySelector('[data-ytrename]'));
+          const rem = hit(row.querySelector('[data-ytdel]'));
+          return {
+            renW: Math.round(ren.w * 10) / 10,
+            renH: Math.round(ren.h * 10) / 10,
+            remW: Math.round(rem.w * 10) / 10,
+            remH: Math.round(rem.h * 10) / 10,
+            gapX: Math.round((rem.left - ren.right) * 10) / 10,
+            clearOpenY: Math.round((Math.min(ren.top, rem.top) - open.bottom) * 10) / 10,
+            insideRowBot: Math.max(ren.bottom, rem.bottom) <= rr.bottom + 0.5,
+          };
+        });
+        check(
+          tagTargets.renW >= 44 && tagTargets.renH >= 44 && tagTargets.remW >= 44 && tagTargets.remH >= 44
+            && tagTargets.gapX >= 7.5 && tagTargets.clearOpenY >= 7.5 && tagTargets.insideRowBot,
+          `${cfg.tag}: Your tags Rename/Remove reach >= 44 px without overlapping each other or adjacent rows (${JSON.stringify(tagTargets)})`,
+        );
+      }
+
       // Rename via keyboard restores focus to renamed [data-ytrename]
       await page.focus('[data-ytrename="electro"]');
       await page.keyboard.press('Enter');
