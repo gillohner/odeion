@@ -298,6 +298,35 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
     check(atLogIn && left.why === 'You logged out.', `${at}: it starts over at Log in, saying "You logged out." (${atLogIn}, ${left.why})`);
     check(left.token === null, `${at}: and this browser's saved session is gone (${left.token})`);
 
+    {
+      let meMode = '503';
+      await page.route(/\/v1\/me$/, (r) => {
+        if (meMode === '503') return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'node starting' }) });
+        if (meMode === '401') return r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'unauthorized' }) });
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ role: 'owner', name: 'Owner' }) });
+      });
+      await page.click('#logintoken > summary');
+      await page.fill('#tok', '   ');
+      await page.click('#tokform button[type="submit"]');
+      await page.waitForTimeout(100);
+      const emptyTok = await page.evaluate(() => ({ err: (document.querySelector('#tokerr') || {}).textContent || '', focus: document.activeElement?.id === 'tok' }));
+      check(emptyTok.err.length > 0 && emptyTok.focus, `${at}: empty token warns in #tokerr and focuses #tok (${JSON.stringify(emptyTok)})`);
+      await page.fill('#tok', 'bad-token');
+      await page.click('#tokform button[type="submit"]');
+      await page.waitForTimeout(150);
+      const err503 = await page.evaluate(() => ({ err: (document.querySelector('#tokerr') || {}).textContent || '', visible: !document.querySelector('#loginpage').hidden }));
+      check(err503.visible && /node starting/i.test(err503.err), `${at}: non-401 /v1/me error keeps login screen and shows error (${JSON.stringify(err503)})`);
+      meMode = '401';
+      await page.fill('#tok', 'wrong-token');
+      await page.click('#tokform button[type="submit"]');
+      await page.waitForTimeout(150);
+      check(/doesn.t take that token/i.test(await page.textContent('#tokerr')), `${at}: 401 sets #tokerr`);
+      meMode = 'ok';
+      await page.fill('#tok', 'good-token');
+      await page.click('#tokform button[type="submit"]');
+      await page.waitForSelector('#me', { state: 'visible', timeout: 5000 });
+    }
+
     check(native.length === 0, `${at}: never a browser box (${JSON.stringify(native)})`);
     check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
     await context.close();

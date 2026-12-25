@@ -250,14 +250,17 @@ async function runWidth(browser, width) {
       stateCfg.musicHold.go(); stateCfg.musicHold = null; stateCfg.searchHold.go(); stateCfg.searchHold = null;
       check(await until(async () => (await page.locator('#mmlist .mrow').count()) === 1 && /\b1 match\b/.test(await page.locator('#mmlist').innerText())), `${tag} My music: the matches are shown, with their own count (${await page.locator('#mmlist .mrow').count()})`);
 
-      // A Show more that failed still says so in the page drawn again
+      // A Show more that failed still says so in the page drawn again (and keeps focus on Try again)
       await fx.go(page, '/library');
       await page.waitForSelector('[data-mmmore]:not([disabled])', { timeout: 15000 });
       stateCfg.musicMoreFail = true;
-      await page.click('[data-mmmore]');
+      await page.locator('[data-mmmore]').focus();
+      await page.keyboard.press('Enter');
       await page.waitForSelector('[data-mmretry]', { timeout: 15000 });
+      check(await page.evaluate(() => document.activeElement?.hasAttribute('data-mmretry')), `${tag} My music: failed Show more moves focus to Try again`);
       await page.evaluate(() => { document.querySelector('#mmfiles').dataset.mark = '1'; });
       check(await until(() => page.evaluate(() => { const m = document.querySelector('#mmfiles'); return !!m && !m.dataset.mark && !!m.querySelector('.mrow'); })) && await page.locator('[data-mmretry]').count() === 1, `${tag} My music: a failed Show more keeps its message and Try again in the page drawn again`);
+      check(await until(() => page.evaluate(() => document.activeElement?.hasAttribute('data-mmretry')), 2000), `${tag} My music: Try again keeps keyboard focus across the page redraw`);
       stateCfg.musicMoreFail = false;
 
       // A first read with no answer: the page drawn again waits for it, the page opened again asks anew
@@ -394,6 +397,53 @@ async function runWidth(browser, width) {
       check(await drop() && await until(async () => (await page.locator('#mmlist .mrow').count()) === 200), `${tag} My music: a failed list is read again when the connection comes back`);
       check(await until(() => page.evaluate(() => document.activeElement?.closest('[data-mrow]')?.dataset?.mrow === '0'), 2000), `${tag} My music: the keyboard is then on the first song (${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80))})`);
       stateCfg.saving = false;
+    }
+
+    // Bring files here keeps the dialog open on blank or failed submit, preserves edited Folder,
+    // and still handles the started job if cancelled while the request is in flight (all widths)
+    {
+      await fx.go(page, '/library');
+      const mirrorSummary = page.locator('details.set-adv summary', { hasText: 'Copy between this node and your homeserver' });
+      await mirrorSummary.waitFor({ timeout: 15000 });
+      const mirrorCalls = [];
+      let mirrorFailOnce = true;
+      let slowMirrorHold = null;
+      await page.route('**/v1/pubky/files/mirror', async (r) => {
+        const body = JSON.parse(r.request().postData() || '{}');
+        if (body.dry_run) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ total: 2, bytes_total: 4000, skipped: 0, broken: 0, unchecked: 0, dest: '/music/from-pubky' }) });
+        mirrorCalls.push(body);
+        if (mirrorFailOnce) { mirrorFailOnce = false; return r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Cannot write to /bad/dir' }) }); }
+        if (slowMirrorHold) { await slowMirrorHold.p; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'b2', kind: 'bring', finished: true, skipped: 2 }) }); }
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'b1', kind: 'bring', state: 'running', total: 2, done: 1, failed: 0, skipped: 0, bytes_total: 4000, bytes_done: 2000 }) });
+      });
+      await mirrorSummary.click();
+      await page.click('#pkmirror');
+      const bringDlg = page.locator('dialog.dialog[open]');
+      await bringDlg.waitFor();
+      await bringDlg.locator('[data-field]').fill('   ');
+      await bringDlg.locator('.choice.primary').click();
+      await sleep(150);
+      check(await bringDlg.isVisible() && mirrorCalls.length === 0 && await page.evaluate(() => document.activeElement === document.querySelector('dialog.dialog[open] [data-field]')), `${tag} bringFiles: blank Folder keeps dialog open, sends nothing, and focuses Folder (${mirrorCalls.length})`);
+      await bringDlg.locator('[data-field]').fill('/bad/dir');
+      await bringDlg.locator('.choice.primary').click();
+      await sleep(200);
+      check(await bringDlg.isVisible() && mirrorCalls.length === 1 && await bringDlg.locator('[data-field]').inputValue() === '/bad/dir', `${tag} bringFiles: error keeps dialog open with typed Folder (${mirrorCalls.length})`);
+      await bringDlg.locator('[data-field]').fill('/good/dir');
+      await bringDlg.locator('.choice.primary').click();
+      await bringDlg.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+      check(!(await bringDlg.count()) && mirrorCalls.length === 2 && mirrorCalls[1].dest === '/good/dir', `${tag} bringFiles: fixed Folder submits and closes (${JSON.stringify(mirrorCalls)})`);
+
+      // Cancel mid-flight still handles the resolved mirror job
+      slowMirrorHold = hold();
+      await page.click('#pkmirror');
+      await bringDlg.waitFor();
+      await bringDlg.locator('.choice.primary').click();
+      await until(async () => mirrorCalls.length === 3);
+      await bringDlg.locator('[data-ci="-1"]').click();
+      await bringDlg.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+      slowMirrorHold.go(); slowMirrorHold = null;
+      check(await until(async () => /Nothing to bring: 2 files already here/.test(await page.textContent('#toast').catch(() => '')), 4000), `${tag} bringFiles: cancelling mid-flight still handles resolved mirror response`);
+      await page.unroute('**/v1/pubky/files/mirror');
     }
 
     // 2. Job popover preserves focus and error scroll across 2s poll redraws, overlapping failed action + jobs error, and Pause -> Resume transition
