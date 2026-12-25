@@ -743,7 +743,8 @@
     // Cards (web pages, posts) and unmatched lines don't play: play the songs only, from the one
     // clicked; a click on one that doesn't play does nothing
     const songs = all.filter((t) => !t.card); const at = (k) => Math.max(0, songs.indexOf(all[k]));
-    $$('[data-splay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); playSongs(songs, at(Number(b.dataset.splay)), 'replace', ctx.plays_from, b, ctx.fallback, { row: true }); });
+    const goPlay = ctx.play || playSongs;
+    $$('[data-splay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); goPlay(songs, at(Number(b.dataset.splay)), 'replace', ctx.plays_from, b, ctx.fallback, { row: true }); });
     // While selecting, a tap on a row ticks it (on phones a long press starts selecting, and the
     // next taps add songs): it never plays and replaces the queue then. Its box ticks itself.
     // The second click of a double click doesn't start the song again and selects no word of the row,
@@ -764,7 +765,7 @@
         const again = e.detail > 1 && clickWas === srowSpot(r);
         const s = getSelection(); if (again || (String(s) !== '' && (r.contains(s.anchorNode) || r.contains(s.focusNode)))) return;
         state.startAnchor = null; // (a tap on the row, not a press of a Play: no spinner on one pressed before)
-        playSongs(songs, at(Number(r.dataset.srow)), 'replace', ctx.plays_from, r, ctx.fallback, { row: true });
+        goPlay(songs, at(Number(r.dataset.srow)), 'replace', ctx.plays_from, r, ctx.fallback, { row: true });
       };
     });
     fillCards(box);

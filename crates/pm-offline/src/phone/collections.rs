@@ -148,7 +148,7 @@ async fn hydrate_service_tracks_bounded(
                     (uri, meta)
                 }
             })
-            .buffered(4);
+            .buffer_unordered(8);
         while let Some((uri, meta)) = stream.next().await {
             if let Some(m) = meta {
                 out.insert(uri, m);
@@ -304,6 +304,7 @@ pub(crate) async fn create(State(p): State<Arc<Phone>>, Json(b): Json<CreatePlay
         priv_head: None,
         pub_head: None,
         base: None,
+        pub_retry: false,
     };
     let detail = detail_json(&p, &col);
     if let Err(e) = data::change(&p, |l| {
@@ -363,6 +364,7 @@ pub(crate) async fn from_queue(State(p): State<Arc<Phone>>, Json(b): Json<FromQu
         priv_head: None,
         pub_head: None,
         base: None,
+        pub_retry: false,
     };
     let detail = detail_json(&p, &col);
     if let Err(e) = data::change(&p, |l| {
@@ -500,6 +502,9 @@ pub(crate) async fn visibility(
             "private".into()
         };
         col.synced = false;
+        if !b.public {
+            col.pub_retry = false;
+        }
         updated = Some(col.clone());
         data::queue_collection_op(l, id.clone(), data::CollectionOp::Visibility { public: b.public });
         if !b.public {
@@ -801,7 +806,7 @@ pub(crate) async fn get_shared(
     let Ok(owner) = v1::PubkyId::try_from(key.as_str()) else {
         return err(StatusCode::BAD_REQUEST, "invalid Pubky key");
     };
-    let Some(hs) = data::homeserver() else {
+    let Some(hs) = p.test_homeserver().or(data::homeserver()) else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "Pubky unavailable");
     };
     let pl = match read_one_public(hs, &key, &owner, &id, ListBounds::SHARED).await {
@@ -847,6 +852,28 @@ pub(crate) async fn get_shared(
     .into_response()
 }
 
+/// `GET /v1/shared/{user}/playlists/{id}/play-from` (and `/collections/{id}/play-from`).
+pub(crate) async fn shared_play_from(
+    State(p): State<Arc<Phone>>,
+    Path((user, id)): Path<(String, String)>,
+) -> Response {
+    let Some((key, _)) = parse_link(&user) else {
+        return err(StatusCode::BAD_REQUEST, "not a Pubky key");
+    };
+    let Ok(owner) = v1::PubkyId::try_from(key.as_str()) else {
+        return err(StatusCode::BAD_REQUEST, "invalid Pubky key");
+    };
+    let Some(hs) = p.test_homeserver().or(data::homeserver()) else {
+        return err(StatusCode::SERVICE_UNAVAILABLE, "Pubky unavailable");
+    };
+    let pl = match read_one_public(hs, &key, &owner, &id, ListBounds::SHARED).await {
+        Ok(pl) => pl,
+        Err(e) => return read_err_resp(e),
+    };
+    let svc_meta = hydrate_service_tracks_bounded(&p, &pl.items, 50, std::time::Duration::from_secs(4)).await;
+    Json(play_from_items_with_meta(&p, &pl.items, &svc_meta)).into_response()
+}
+
 /// `POST /v1/shared/{user}/collections/{id}/duplicate`.
 pub(crate) async fn duplicate(
     State(p): State<Arc<Phone>>,
@@ -881,6 +908,7 @@ pub(crate) async fn duplicate(
         priv_head: None,
         pub_head: None,
         base: None,
+        pub_retry: false,
     };
     let detail = detail_json(&p, &col);
     if let Err(e) = data::change(&p, |l| {

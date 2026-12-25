@@ -959,6 +959,7 @@ pub(crate) async fn push_single_playlist(
     io: &dyn OwnerSyncIo,
     library: &Arc<pm_library::LibraryLock>,
     id: &str,
+    pressed_share: bool,
 ) -> bool {
     let Ok(owner) = io.owner_id() else {
         return false;
@@ -981,12 +982,26 @@ pub(crate) async fn push_single_playlist(
         let Ok((entries, true)) = io.list_dir(vis, &dir).await else {
             return false;
         };
+        if root == v1::Root::Priv {
+            heads.deleted.extend(v1::deleted_marks(entries.iter().cloned()));
+        }
         heads
             .posts
             .insert((is_pub(root), v1::SOCIAL_NAMESPACE), v1::heads(entries));
     }
+    if heads.is_deleted(id) {
+        if let Ok(lib) = checked_lib(io, library) {
+            if row.visibility == "public" {
+                let _ = crate::playlists::add_closed_deleted(&lib, Some(io.owner_z32()), id);
+            }
+            let now = now_micros();
+            let _ = lib.delete_music_post(id, now);
+            let _ = lib.mark_music_post_synced(id, now);
+        }
+        return false;
+    }
     let mut rep = SyncReport::default();
-    let _ = push_one_post(io, library, &row, &owner, &mut heads, &mut rep).await;
+    let _ = push_one_post(io, library, &row, &owner, &mut heads, &mut rep, pressed_share).await;
     rep.errors.is_empty() && rep.pushed > 0
 }
 
@@ -1092,7 +1107,7 @@ pub(crate) async fn unpublish_and_clean_post(
         let _ = crate::playlists::set_unpublish_pending(&lib, Some(owner_z32), id, next);
     }
     if !also_private && !delete_failed {
-        let _ = push_single_playlist(io, library, id).await;
+        let _ = push_single_playlist(io, library, id, false).await;
     }
     if delete_failed {
         return;
@@ -1126,14 +1141,15 @@ pub(crate) async fn sync_playlist_press(
     s: Arc<crate::state::NodeState>,
     id: String,
     wait: std::time::Duration,
+    pressed_share: bool,
 ) {
-    let rx = spawn_playlist_hs_task(s, id);
+    let rx = spawn_playlist_hs_task(s, id, pressed_share);
     let _ = tokio::time::timeout(wait, rx).await;
 }
 
 /// Fire-and-forget version for Subsonic (`deletePlaylist` / `public=false`).
 pub(crate) fn sync_playlist_press_bg(s: Arc<crate::state::NodeState>, id: String) {
-    drop(spawn_playlist_hs_task(s, id));
+    drop(spawn_playlist_hs_task(s, id, false));
 }
 
 fn mark_old_public_collections_once(lib: &pm_library::Library) -> Result<(), SyncError> {
@@ -1148,7 +1164,11 @@ fn mark_old_public_collections_once(lib: &pm_library::Library) -> Result<(), Syn
     Ok(())
 }
 
-fn spawn_playlist_hs_task(s: Arc<crate::state::NodeState>, id: String) -> tokio::sync::oneshot::Receiver<()> {
+fn spawn_playlist_hs_task(
+    s: Arc<crate::state::NodeState>,
+    id: String,
+    pressed_share: bool,
+) -> tokio::sync::oneshot::Receiver<()> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         if let Some((_pass, io)) = owner_lock_and_io(&s).await {
@@ -1175,7 +1195,7 @@ fn spawn_playlist_hs_task(s: Arc<crate::state::NodeState>, id: String) -> tokio:
                         let _ =
                             crate::playlists::set_unpublish_pending(&lib, Some(io.owner_z32()), &id, false);
                     }
-                    let _ = push_single_playlist(io.as_ref(), &s.library, &id).await;
+                    let _ = push_single_playlist(io.as_ref(), &s.library, &id, pressed_share).await;
                 }
                 Some(_) => {
                     unpublish_and_clean_post(io.as_ref(), &s.library, &id, false).await;
@@ -1494,8 +1514,12 @@ async fn push_one_post(
     owner: &v1::PubkyId,
     heads: &mut Heads,
     report: &mut SyncReport,
+    pressed_share: bool,
 ) -> Result<bool, SyncError> {
     let public = row.visibility == "public";
+    let mut effective_public = public;
+    let mut merged_content: Option<MusicContent> = None;
+    let orig_stamp = (row.updated_at, row.synced_at, row.deleted);
     let moves = row.kind == TYPE_ACTIVITY;
     let root = if moves && public {
         v1::Root::Pub
@@ -1542,7 +1566,17 @@ async fn push_one_post(
             report.deleted += 1;
         }
     } else {
-        let content = match serde_json::from_str::<pubky_app_specs::PubkyAppPost>(&row.json)
+        if row.kind == pm_pubky::schemas::post::TYPE_PLAYLIST && heads.is_deleted(&row.id) {
+            let lib = checked_lib(io, library)?;
+            if public {
+                let _ = crate::playlists::add_closed_deleted(&lib, Some(io.owner_z32()), &row.id);
+            }
+            let now = now_micros();
+            lib.delete_music_post(&row.id, now)?;
+            lib.mark_music_post_synced(&row.id, now)?;
+            return Ok(false);
+        }
+        let mut content = match serde_json::from_str::<pubky_app_specs::PubkyAppPost>(&row.json)
             .map_err(|e| e.to_string())
             .and_then(|p| MusicPost::from_post(p, Some(&row.id)).map_err(|e| e.to_string()))
         {
@@ -1553,6 +1587,57 @@ async fn push_one_post(
                 return Ok(false);
             }
         };
+        if let MusicContent::Playlist(local_pl) = &content {
+            let priv_head = heads
+                .posts
+                .get(&(false, v1::SOCIAL_NAMESPACE))
+                .and_then(|m| m.get(&row.id))
+                .cloned();
+            if let Some(rh) = priv_head
+                .as_ref()
+                .filter(|rh| row.synced_at.is_none_or(|sa| rh.edited_micros() > sa))
+            {
+                let bytes = match io.get_bytes(Visibility::Private, &rh.path).await {
+                    Ok(b) => b,
+                    Err(e) => {
+                        report.errors.push(format!("{}: read {}: {e}", row.id, rh.path));
+                        return Ok(false);
+                    }
+                };
+                let Some(rem_pl) = v1::read_own_playlist(&bytes, &row.id, &rh.edit_id) else {
+                    report
+                        .errors
+                        .push(format!("{}: remote playlist unreadable", row.id));
+                    return Ok(false);
+                };
+                let base = if let Some(sa) = row.synced_at {
+                    let base_ver = rh
+                        .versions
+                        .iter()
+                        .filter_map(|p| {
+                            v1::parse_version(p)
+                                .and_then(|(_, eid)| v1::micros_of(&eid).map(|t| (t, eid, p.as_str())))
+                        })
+                        .filter(|(t, _, _)| *t <= sa)
+                        .max_by_key(|(t, _, _)| *t);
+                    if let Some((_, base_eid, base_path)) = base_ver {
+                        match io.get_bytes(Visibility::Private, base_path).await {
+                            Ok(b) => v1::read_own_playlist(&b, &row.id, &base_eid),
+                            Err(_) => None,
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let merged = pm_pubky::collections_util::merge_playlists(base.as_ref(), local_pl, &rem_pl);
+                let remote_has_pub = heads.has_in(v1::Root::Pub, v1::SOCIAL_NAMESPACE, &row.id);
+                effective_public = public && (pressed_share || remote_has_pub);
+                content = MusicContent::Playlist(merged);
+                merged_content = Some(content.clone());
+            }
+        }
         match v1::to_v1(&content) {
             Ok(post) => {
                 let ns = post.namespace();
@@ -1578,15 +1663,46 @@ async fn push_one_post(
                     let _ = io.delete_quietly(&stale).await;
                 }
                 heads.record(root, ns, &row.id, &path);
+                let mut stored_merged = false;
+                if let Some(mc) = merged_content.take() {
+                    let lib = checked_lib(io, library)?;
+                    if lib.music_post_stamp(&row.id)? == Some(orig_stamp) {
+                        let vis = if effective_public {
+                            Visibility::Public
+                        } else {
+                            Visibility::Private
+                        };
+                        crate::playlists::store(&lib, &MusicPost::new(mc), &row.id, vis)
+                            .map_err(|e| SyncError::Store(e.message))?;
+                        if public && !effective_public {
+                            let _ = crate::playlists::add_closed_deleted(&lib, Some(io.owner_z32()), &row.id);
+                        }
+                        stored_merged = true;
+                    }
+                }
                 let done = if moves {
                     io_leave_other_root(io, root, ns, &row.id, heads).await
                 } else {
-                    io_publish_or_unpublish(io, &post, public, &row.id, &path, owner, heads).await
+                    io_publish_or_unpublish(io, &post, effective_public, &row.id, &path, owner, heads).await
                 };
                 if let Err(e) = done {
                     let stop = is_forbidden(&e);
                     report.errors.push(namespace_hint(e));
                     return Ok(stop);
+                }
+                if stored_merged {
+                    let lib = checked_lib(io, library)?;
+                    if !effective_public {
+                        let _ = crate::playlists::set_unpublish_pending(
+                            &lib,
+                            Some(io.owner_z32()),
+                            &row.id,
+                            false,
+                        );
+                    }
+                    lib.mark_music_post_synced(&row.id, now_micros())?;
+                    report.pushed += 1;
+                    return Ok(false);
                 }
             }
             Err(e) => {
@@ -1597,7 +1713,7 @@ async fn push_one_post(
         report.pushed += 1;
     }
     let lib = checked_lib(io, library)?;
-    if !public || row.deleted {
+    if !effective_public || row.deleted {
         let _ = crate::playlists::set_unpublish_pending(&lib, Some(io.owner_z32()), &row.id, false);
     }
     lib.mark_music_post_synced_if_unchanged(row, now_micros())?;
@@ -1619,7 +1735,7 @@ async fn push_posts(
             break;
         }
         io.check_current()?;
-        if push_one_post(io, library, &row, owner, heads, report).await? {
+        if push_one_post(io, library, &row, owner, heads, report, false).await? {
             break;
         }
     }
@@ -4751,6 +4867,349 @@ mod tests {
             "deletion mark stays"
         );
     }
+
+    #[tokio::test]
+    async fn a_waiting_edit_on_the_node_keeps_a_song_the_phone_added() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let song_a = pm_model::MusicUri::parse("https://tidal.com/track/1001").unwrap();
+        let song_b = pm_model::MusicUri::parse("https://tidal.com/track/1002").unwrap();
+        let t1 = 1_792_550_000_000_000i64;
+        let t2 = 1_792_550_005_000_000i64;
+        let t3 = 1_792_550_010_000_000i64;
+        let id = pm_pubky::ids::timestamp_id(t1);
+        let e1 = pm_pubky::ids::timestamp_id(t1);
+        let e2 = pm_pubky::ids::timestamp_id(t2);
+
+        let mut pl_v1 = pm_pubky::schemas::Playlist::new(
+            "Shared Mix",
+            None,
+            None,
+            vec![pm_pubky::schemas::PlaylistItem::new(&song_a)],
+        );
+        pl_v1.created_at = t1;
+        pl_v1.updated_at = t1;
+
+        let mut pl_phone = pm_pubky::schemas::Playlist::new(
+            "Shared Mix",
+            None,
+            None,
+            vec![
+                pm_pubky::schemas::PlaylistItem::new(&song_a),
+                pm_pubky::schemas::PlaylistItem::new(&song_b),
+            ],
+        );
+        pl_phone.created_at = t1;
+        pl_phone.updated_at = t2;
+
+        let mut pl_node = pm_pubky::schemas::Playlist::new(
+            "Node Renamed Mix",
+            None,
+            None,
+            vec![pm_pubky::schemas::PlaylistItem::new(&song_a)],
+        );
+        pl_node.created_at = t1;
+        pl_node.updated_at = t3;
+
+        {
+            let l = s.library.lock().unwrap();
+            let mp = MusicPost::new(MusicContent::Playlist(pl_node));
+            l.upsert_music_post(&pm_library::posts::MusicPostRow {
+                id: id.clone(),
+                kind: TYPE_PLAYLIST.into(),
+                visibility: "public".into(),
+                json: serde_json::to_string(&mp.post).unwrap(),
+                created_at: t1,
+                updated_at: t3,
+                synced_at: Some(t1),
+                deleted: false,
+            })
+            .unwrap();
+        }
+
+        let io = FakeOwnerHs::new(ME);
+        let v1_obj = v1::to_v1(&MusicContent::Playlist(pl_v1)).unwrap();
+        let phone_obj = v1::to_v1(&MusicContent::Playlist(pl_phone)).unwrap();
+        io.write_priv(
+            &format!("/priv/social/v1/posts/{id}/{e1}.json"),
+            &serde_json::to_vec(&v1_obj.to_json()).unwrap(),
+        );
+        io.write_priv(
+            &format!("/priv/social/v1/posts/{id}/{e2}.json"),
+            &serde_json::to_vec(&phone_obj.to_json()).unwrap(),
+        );
+        io.write_pub(
+            &format!("/pub/social/v1/posts/{id}/{e2}.json"),
+            &serde_json::to_vec(&phone_obj.to_json()).unwrap(),
+        );
+
+        let mut rep = SyncReport::default();
+        super::sync_posts_and_tags(&io, &s.library, true, false, false, None, None, &mut rep)
+            .await
+            .unwrap();
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+
+        let row = s.library.lock().unwrap().get_music_post(&id).unwrap().unwrap();
+        let raw: pubky_app_specs::PubkyAppPost = serde_json::from_str(&row.json).unwrap();
+        let MusicContent::Playlist(merged) = MusicPost::from_post(raw, Some(&id)).unwrap().unwrap().content
+        else {
+            panic!("playlist expected");
+        };
+        assert_eq!(merged.name, "Node Renamed Mix");
+        let uris: Vec<String> = merged.items.iter().map(|i| i.uri.clone()).collect();
+        assert!(uris.contains(&song_a.to_string()), "song A kept: {uris:?}");
+        assert!(
+            uris.contains(&song_b.to_string()),
+            "phone's song B kept: {uris:?}"
+        );
+        let priv_newest = io
+            .priv_files
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| k.starts_with(&format!("/priv/social/v1/posts/{id}/")))
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .unwrap();
+        let (_, edit_id) = v1::parse_version(&priv_newest.0).unwrap();
+        let remote_pl = v1::read_own_playlist(&priv_newest.1, &id, &edit_id).unwrap();
+        assert_eq!(remote_pl.name, "Node Renamed Mix");
+        assert!(remote_pl.items.iter().any(|i| i.uri == song_b.to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_waiting_edit_on_the_node_does_not_publish_what_the_phone_made_private() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(super::OWNER_Z32_KEY, ME)
+            .unwrap();
+
+        let song_a = pm_model::MusicUri::parse("https://tidal.com/track/2001").unwrap();
+        let t1 = 1_792_551_000_000_000i64;
+        let t2 = 1_792_551_005_000_000i64;
+        let t3 = 1_792_551_010_000_000i64;
+        let id = pm_pubky::ids::timestamp_id(t1);
+        let e1 = pm_pubky::ids::timestamp_id(t1);
+        let e2 = pm_pubky::ids::timestamp_id(t2);
+
+        let mut pl = pm_pubky::schemas::Playlist::new(
+            "Now Private",
+            None,
+            None,
+            vec![pm_pubky::schemas::PlaylistItem::new(&song_a)],
+        );
+        pl.created_at = t1;
+        pl.updated_at = t1;
+        let v1_obj = v1::to_v1(&MusicContent::Playlist(pl.clone())).unwrap();
+        pl.updated_at = t2;
+        let phone_priv_obj = v1::to_v1(&MusicContent::Playlist(pl.clone())).unwrap();
+        io.write_priv(
+            &format!("/priv/social/v1/posts/{id}/{e1}.json"),
+            &serde_json::to_vec(&v1_obj.to_json()).unwrap(),
+        );
+        io.write_priv(
+            &format!("/priv/social/v1/posts/{id}/{e2}.json"),
+            &serde_json::to_vec(&phone_priv_obj.to_json()).unwrap(),
+        );
+
+        pl.name = "Offline Node Name".into();
+        pl.updated_at = t3;
+        {
+            let l = s.library.lock().unwrap();
+            let mp = MusicPost::new(MusicContent::Playlist(pl.clone()));
+            l.upsert_music_post(&pm_library::posts::MusicPostRow {
+                id: id.clone(),
+                kind: TYPE_PLAYLIST.into(),
+                visibility: "public".into(),
+                json: serde_json::to_string(&mp.post).unwrap(),
+                created_at: t1,
+                updated_at: t3,
+                synced_at: Some(t1),
+                deleted: false,
+            })
+            .unwrap();
+        }
+
+        let mut rep = SyncReport::default();
+        super::sync_posts_and_tags(io.as_ref(), &s.library, true, false, false, None, None, &mut rep)
+            .await
+            .unwrap();
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .all(|k| !k.starts_with(&format!("/pub/social/v1/posts/{id}/"))),
+            "waiting node edit must not re-publish what phone made private"
+        );
+        let row = s.library.lock().unwrap().get_music_post(&id).unwrap().unwrap();
+        assert_eq!(row.visibility, "private");
+
+        // Explicit Share pressed on the node DOES publish.
+        {
+            let l = s.library.lock().unwrap();
+            let mut r = l.get_music_post(&id).unwrap().unwrap();
+            r.visibility = "public".into();
+            r.updated_at = t3 + 5_000_000;
+            l.upsert_music_post(&r).unwrap();
+        }
+        assert!(super::push_single_playlist(io.as_ref(), &s.library, &id, true).await);
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|k| k.starts_with(&format!("/pub/social/v1/posts/{id}/"))),
+            "explicit Share pressed on node must publish"
+        );
+    }
+
+    #[tokio::test]
+    async fn one_node_without_a_phone_makes_no_extra_request() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        {
+            let l = s.library.lock().unwrap();
+            l.set_setting(super::OWNER_Z32_KEY, ME).unwrap();
+            l.set_setting(super::TIMES_IN_MICROS, "1").unwrap();
+        }
+        let song_a = pm_model::MusicUri::parse("https://tidal.com/track/3001").unwrap();
+        let t1 = 1_792_552_000_000_000i64;
+        let t2 = 1_792_552_005_000_000i64;
+        let id = pm_pubky::ids::timestamp_id(t1);
+        let e1 = pm_pubky::ids::timestamp_id(t1);
+
+        let mut pl = pm_pubky::schemas::Playlist::new(
+            "Solo Node",
+            None,
+            None,
+            vec![pm_pubky::schemas::PlaylistItem::new(&song_a)],
+        );
+        pl.created_at = t1;
+        pl.updated_at = t1;
+        let v1_obj = v1::to_v1(&MusicContent::Playlist(pl.clone())).unwrap();
+        let io = FakeOwnerHs::new(ME);
+        io.write_priv(
+            &format!("/priv/social/v1/posts/{id}/{e1}.json"),
+            &serde_json::to_vec(&v1_obj.to_json()).unwrap(),
+        );
+        io.write_pub(
+            &format!("/pub/social/v1/posts/{id}/{e1}.json"),
+            &serde_json::to_vec(&v1_obj.to_json()).unwrap(),
+        );
+
+        pl.name = "Solo Node Edit".into();
+        pl.updated_at = t2;
+        {
+            let l = s.library.lock().unwrap();
+            let mp = MusicPost::new(MusicContent::Playlist(pl));
+            l.upsert_music_post(&pm_library::posts::MusicPostRow {
+                id: id.clone(),
+                kind: TYPE_PLAYLIST.into(),
+                visibility: "public".into(),
+                json: serde_json::to_string(&mp.post).unwrap(),
+                created_at: t1,
+                updated_at: t2,
+                synced_at: Some(t1),
+                deleted: false,
+            })
+            .unwrap();
+        }
+        io.get_hits.store(0, std::sync::atomic::Ordering::SeqCst);
+        let mut rep = SyncReport::default();
+        super::sync_posts_and_tags(&io, &s.library, true, false, false, None, None, &mut rep)
+            .await
+            .unwrap();
+        assert_eq!(
+            io.get_hits.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "one node with no newer phone version must make 0 extra GET requests: {:?}",
+            io.get_paths.lock().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_a_collection_on_the_node_leaves_the_mark() {
+        const ME: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let io = Arc::new(FakeOwnerHs::new(ME));
+        s.set_owner_hs(io.clone());
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(super::OWNER_Z32_KEY, ME)
+            .unwrap();
+
+        let song_a = pm_model::MusicUri::parse("https://tidal.com/track/4001").unwrap();
+        let t1 = 1_792_553_000_000_000i64;
+        let id = pm_pubky::ids::timestamp_id(t1);
+        let e1 = pm_pubky::ids::timestamp_id(t1);
+        let mut pl = pm_pubky::schemas::Playlist::new(
+            "Node Deleted",
+            None,
+            None,
+            vec![pm_pubky::schemas::PlaylistItem::new(&song_a)],
+        );
+        pl.created_at = t1;
+        pl.updated_at = t1;
+        let v1_obj = v1::to_v1(&MusicContent::Playlist(pl.clone())).unwrap();
+        io.write_priv(
+            &format!("/priv/social/v1/posts/{id}/{e1}.json"),
+            &serde_json::to_vec(&v1_obj.to_json()).unwrap(),
+        );
+        io.write_pub(
+            &format!("/pub/social/v1/posts/{id}/{e1}.json"),
+            &serde_json::to_vec(&v1_obj.to_json()).unwrap(),
+        );
+        {
+            let l = s.library.lock().unwrap();
+            let mp = MusicPost::new(MusicContent::Playlist(pl));
+            l.upsert_music_post(&pm_library::posts::MusicPostRow {
+                id: id.clone(),
+                kind: TYPE_PLAYLIST.into(),
+                visibility: "public".into(),
+                json: serde_json::to_string(&mp.post).unwrap(),
+                created_at: t1,
+                updated_at: t1 + 5_000_000,
+                synced_at: Some(t1),
+                deleted: true,
+            })
+            .unwrap();
+        }
+        let mut rep = SyncReport::default();
+        super::sync_posts_and_tags(io.as_ref(), &s.library, true, false, false, None, None, &mut rep)
+            .await
+            .unwrap();
+        assert!(
+            io.priv_files
+                .lock()
+                .unwrap()
+                .contains_key(&v1::deleted_mark_path(&id)),
+            "deleting on node must leave deleted.json mark"
+        );
+        assert!(
+            io.pub_files
+                .lock()
+                .unwrap()
+                .keys()
+                .all(|k| !k.starts_with(&format!("/pub/social/v1/posts/{id}/"))),
+            "public files removed on delete"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -4771,6 +5230,8 @@ mod fake_hs {
         pub(crate) fail_get_sub: Mutex<Option<String>>,
         pub(crate) too_large_sub: Mutex<Option<String>>,
         pub(crate) get_fail_hits: std::sync::atomic::AtomicUsize,
+        pub(crate) get_hits: std::sync::atomic::AtomicUsize,
+        pub(crate) get_paths: Mutex<Vec<String>>,
         pub(crate) fail_write_sub: Mutex<Option<String>>,
         pub(crate) fail_write_hits: std::sync::atomic::AtomicUsize,
         pub(crate) fail_delete_sub: Mutex<Option<String>>,
@@ -4790,6 +5251,8 @@ mod fake_hs {
                 fail_get_sub: Default::default(),
                 too_large_sub: Default::default(),
                 get_fail_hits: Default::default(),
+                get_hits: Default::default(),
+                get_paths: Default::default(),
                 fail_write_sub: Default::default(),
                 fail_write_hits: Default::default(),
                 fail_delete_sub: Default::default(),
@@ -4906,6 +5369,8 @@ mod fake_hs {
             Ok((v, complete))
         }
         async fn get_bytes(&self, visibility: Visibility, path: &str) -> Result<Vec<u8>, HomeserverError> {
+            self.get_hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.get_paths.lock().unwrap().push(path.to_string());
             if self
                 .too_large_sub
                 .lock()

@@ -151,6 +151,7 @@ pub struct Phone {
     pub(crate) sync_error: std::sync::Mutex<Option<String>>,
     /// Capabilities missing from the restored Pubky session relative to `PHONE_CAPABILITIES`.
     pub(crate) missing_caps: std::sync::Mutex<Vec<String>>,
+    hs_override: std::sync::OnceLock<pm_pubky::homeserver::NodeHomeserver>,
 }
 
 #[derive(Default)]
@@ -225,6 +226,7 @@ impl Phone {
             life: Default::default(),
             sync_error: Default::default(),
             missing_caps: Default::default(),
+            hs_override: std::sync::OnceLock::new(),
         });
         if p.songs.needs_repair() {
             // Songs kept before their length could be read (they showed 0:00): worked out beside
@@ -333,6 +335,15 @@ impl Phone {
     /// The key every `/v1` request needs (made at start, never stored).
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    #[doc(hidden)]
+    pub fn set_homeserver_for_test(&self, hs: pm_pubky::homeserver::NodeHomeserver) {
+        let _ = self.hs_override.set(hs);
+    }
+
+    pub(crate) fn test_homeserver(&self) -> Option<&pm_pubky::homeserver::NodeHomeserver> {
+        self.hs_override.get()
     }
 
     /// Phone mode's folder on the phone.
@@ -456,6 +467,14 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/shared/{user}/collections", get(collections::list_shared))
         .route("/v1/shared/{user}/playlists/{id}", get(collections::get_shared))
         .route("/v1/shared/{user}/collections/{id}", get(collections::get_shared))
+        .route(
+            "/v1/shared/{user}/playlists/{id}/play-from",
+            get(collections::shared_play_from),
+        )
+        .route(
+            "/v1/shared/{user}/collections/{id}/play-from",
+            get(collections::shared_play_from),
+        )
         .route(
             "/v1/shared/{user}/collections/{id}/duplicate",
             post(collections::duplicate),

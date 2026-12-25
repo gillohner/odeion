@@ -1741,4 +1741,30 @@ mod tests {
         let (res_ok, _) = evaluate_pool(&s, &r_ok).await.unwrap();
         assert_eq!(res_ok.matched, 1);
     }
+
+    #[tokio::test]
+    async fn a_left_out_artist_keeps_songs_without_an_artist_on_the_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        {
+            let lib = s.library.lock().unwrap();
+            lib.add_bookmark(
+                "0035WKVKQDHBM",
+                "https://tidal.com/track/99887766",
+                1_792_550_000_000_000,
+            )
+            .unwrap();
+        }
+        let r: Rules = serde_json::from_value(serde_json::json!({
+            "rules": [{"field": "bookmark", "value": true}],
+            "exclude": {"artists": ["Left Out Artist"]}
+        }))
+        .unwrap();
+        let (res, _) = evaluate_pool(&s, &r).await.unwrap();
+        assert_eq!(
+            res.matched, 1,
+            "node keeps bookmarked/tagged song without known artist when artist is excluded"
+        );
+        assert_eq!(res.unchecked, 0);
+    }
 }

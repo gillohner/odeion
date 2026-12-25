@@ -269,6 +269,9 @@ struct Kept {
     /// The exact version being sent. Retrying an interrupted write uses the same path/body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     writing: Option<Writing>,
+    /// Set when `observe` empties `head` after a remote wipe without a mark (`b 2`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    was_on_homeserver: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -762,6 +765,7 @@ async fn push(
     k.pending = false;
     k.unshare = false;
     k.writing = None;
+    k.was_on_homeserver = false;
     replace(sh, k)?;
     save(s, key, sh, work.started).await?;
     Ok(Pushed::Done)
@@ -831,20 +835,23 @@ async fn observe(
         }
         if old.as_ref().is_some_and(|k| !k.deleted) {
             caught.closed_newly = true;
+            sh.closed_deleted
+                .insert(crate::playlists::closed_post_uri(key, id));
         }
         sh.items.retain(|k| k.id != id);
-        sh.closed_deleted
-            .insert(crate::playlists::closed_post_uri(key, id));
         return Ok(caught);
     }
     if remote.private.is_none() && remote.public.is_none() {
         if let Some(mut k) = old.filter(|k| !k.deleted && (!k.pending || !k.head.is_empty() || k.public)) {
-            if k.public {
+            if k.public && !k.head.is_empty() {
                 caught.closed_newly = true;
                 sh.closed_deleted
                     .insert(crate::playlists::closed_post_uri(key, id));
             }
             if !k.head.is_empty() || !k.pending {
+                if !k.head.is_empty() {
+                    k.was_on_homeserver = true;
+                }
                 k.public = false;
                 k.head.clear();
                 k.versions.clear();
@@ -943,6 +950,7 @@ async fn observe(
             deleted: false,
             unshare: false,
             writing: None,
+            was_on_homeserver: false,
         };
         let mut trial = sh.clone();
         if replace(&mut trial, remote_k.clone()).is_err() {
@@ -1057,8 +1065,14 @@ async fn catch_up_one(
 fn discard_rejected(sh: &mut Shelf, id: &str) {
     if let Some(k) = sh.items.iter_mut().find(|k| k.id == id) {
         // A reserved path is not proof that a draft landed. For an existing collection,
-        // re-read its actual remote state; a rejected never-written new one is dropped.
-        if k.head.is_empty() {
+        // re-read its actual remote state; one that had lived on a homeserver keeps its
+        // place as unsynced (`b 2`). A rejected never-written new one is dropped.
+        if k.head.is_empty() && k.was_on_homeserver {
+            k.pending = true;
+            k.writing = None;
+            k.unshare = false;
+            k.public = false;
+        } else if k.head.is_empty() {
             sh.items.retain(|k| k.id != id);
         } else {
             k.pending = false;
@@ -1690,6 +1704,7 @@ pub(crate) async fn create(
             deleted: false,
             unshare: false,
             writing: None,
+            was_on_homeserver: false,
         })
     })
     .await

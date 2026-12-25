@@ -88,7 +88,7 @@ fn track_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, 
 
 /// Synchronous cache-only lookup for a TIDAL or Qobuz track (no network call).
 pub(crate) fn cached_service_track_now(svc: &str, sid: &str) -> Option<SvcTrackMeta> {
-    const TTL: std::time::Duration = std::time::Duration::from_secs(600);
+    const TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
     let key = format!("{svc}:{sid}");
     match track_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         Some(CachedTrack::Ok(at, meta)) if at.elapsed() < TTL => Some(meta.clone()),
@@ -114,7 +114,7 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    const TTL: Duration = Duration::from_secs(600);
+    const TTL: Duration = Duration::from_secs(86_400);
     const FAIL_TTL: Duration = Duration::from_secs(60);
     type Inflight = Mutex<HashMap<String, tokio::sync::watch::Sender<Option<Option<SvcTrackMeta>>>>>;
     static INFLIGHT: OnceLock<Inflight> = OnceLock::new();

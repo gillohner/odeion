@@ -894,15 +894,17 @@ impl NodeHomeserver {
     /// The same, without downloading the bookmarks the caller already knows: `known` maps a
     /// bookmark's file name to its URI and time, and a listed file of that name is taken
     /// from it. A sync then costs a listing, not one request per bookmark.
-    pub async fn read_v1_bookmarks_except(
+    /// Like [`Self::read_v1_bookmarks_except`], also returning whether the `/priv/social/v1/bookmarks/`
+    /// directory listing was complete (`ListBounds::OWNER`).
+    pub async fn read_v1_bookmarks_except_checked(
         &self,
         session: &PubkySession,
         known: &std::collections::HashMap<String, (String, i64)>,
-    ) -> Result<Vec<(String, String, i64)>, HomeserverError> {
+    ) -> Result<(Vec<(String, String, i64)>, bool), HomeserverError> {
         let user = session.public_key();
         let mut out = Vec::new();
         let mut unknown = Vec::new();
-        for path in self
+        let listing = self
             .list_dir(
                 &user,
                 &crate::v1::bookmarks_dir(),
@@ -910,9 +912,8 @@ impl NodeHomeserver {
                 Some(session),
                 ListBounds::OWNER,
             )
-            .await?
-            .entries
-        {
+            .await?;
+        for path in listing.entries {
             match known.get(file_name(&path)) {
                 Some((uri, created_at)) => out.push((path, uri.clone(), *created_at)),
                 None => unknown.push(path),
@@ -927,7 +928,15 @@ impl NodeHomeserver {
                 out.push((path, uri, created_at));
             }
         }
-        Ok(out)
+        Ok((out, listing.complete))
+    }
+
+    pub async fn read_v1_bookmarks_except(
+        &self,
+        session: &PubkySession,
+        known: &std::collections::HashMap<String, (String, i64)>,
+    ) -> Result<Vec<(String, String, i64)>, HomeserverError> {
+        Ok(self.read_v1_bookmarks_except_checked(session, known).await?.0)
     }
 
     /// Fetch many paths [`FETCH_AT_ONCE`] at a time, results in the order of `paths`: a sync of

@@ -434,7 +434,18 @@ fn run_rename_merge(p: &Phone, from: &[String], to: &str) -> Response {
                     if let Some(removed) = l.tags.remove(&old_id) {
                         updated_uris.insert(removed.uri.clone());
                         removed_count += 1;
-                        let after = added_by_uri.get(&removed.uri).cloned();
+                        let after = added_by_uri.get(&removed.uri).cloned().or_else(|| {
+                            l.tags
+                                .iter()
+                                .find(|(_, t)| t.uri == removed.uri && t.label == to_label)
+                                .filter(|(tid, t)| {
+                                    !t.synced
+                                        || l.pending.iter().any(|op| {
+                                            matches!(op, data::Pending::Tag { id: x, on: true, .. } if x == *tid)
+                                        })
+                                })
+                                .map(|(tid, _)| tid.clone())
+                        });
                         data::queue_tag_op(
                             l,
                             old_id,

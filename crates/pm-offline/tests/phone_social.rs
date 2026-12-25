@@ -348,6 +348,54 @@ impl MockHomeserver {
     }
 }
 
+async fn ensure_nexus_standin() {
+    static INIT: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+    INIT.get_or_init(|| async {
+        let app = axum::Router::new()
+            .route(
+                "/v0/resource/by-uri",
+                axum::routing::get(
+                    |axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| async move {
+                        let uri = q.get("uri").cloned().unwrap_or_default();
+                        if uri.contains("999991") {
+                            return (StatusCode::NOT_FOUND, axum::Json(json!({ "error": "not found" })))
+                                .into_response();
+                        }
+                        if uri.contains("999992") {
+                            return (
+                                StatusCode::BAD_GATEWAY,
+                                axum::Json(json!({ "error": "upstream" })),
+                            )
+                                .into_response();
+                        }
+                        axum::Json(json!({
+                            "resource": {
+                                "id": "00112233445566778899aabbccddeeff",
+                                "uri": uri,
+                            },
+                            "tags": [{
+                                "label": "dub",
+                                "taggers": ["pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy"],
+                                "taggers_count": 1
+                            }]
+                        }))
+                        .into_response()
+                    },
+                ),
+            )
+            .route(
+                "/v0/stream/users/by_ids",
+                axum::routing::post(|| async { axum::Json(json!([])) }),
+            )
+            .fallback(|| async { StatusCode::NOT_FOUND });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        pm_offline::phone::data::set_discovery_urls_for_test(&base, &base);
+    })
+    .await;
+}
+
 fn open_phone(dir: &std::path::Path, pubky: &str) -> Arc<Phone> {
     Phone::open(Config {
         dir: dir.to_path_buf(),
@@ -455,7 +503,8 @@ async fn phone_mode_supports_tags_collections_smart_and_follow() {
     assert_eq!(search_t["mine"][0]["count"], 2);
     assert!(search_t["others"].is_array());
 
-    // /v1/discover/uri does not 503 (`c8`)
+    // /v1/discover/uri against a local stand-in (200, "not found", and 502)
+    ensure_nexus_standin().await;
     let (st, disc_u) = call(
         &http,
         &base,
@@ -466,6 +515,31 @@ async fn phone_mode_supports_tags_collections_smart_and_follow() {
     )
     .await;
     assert_eq!(st, 200, "{disc_u}");
+    assert_eq!(disc_u["indexed"], true, "{disc_u}");
+    assert_eq!(disc_u["tags"][0][0], "dub", "{disc_u}");
+
+    let (st_nf, disc_nf) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        "/v1/discover/uri?uri=https://tidal.com/browse/track/999991",
+        None,
+    )
+    .await;
+    assert_eq!(st_nf, 200, "{disc_nf}");
+    assert_eq!(disc_nf["indexed"], false, "{disc_nf}");
+
+    let (st_502, disc_502) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        "/v1/discover/uri?uri=https://tidal.com/browse/track/999992",
+        None,
+    )
+    .await;
+    assert_eq!(st_502, 502, "{disc_502}");
 
     let (st, tag_home) = call(&http, &base, &key, Method::GET, "/v1/home/tag?labels=", None).await;
     assert_eq!(st, 200, "{tag_home}");
@@ -2146,11 +2220,7 @@ async fn a_tag_added_and_removed_while_the_homeserver_is_full_is_never_published
         "neither tag nor bookmark written: {:?}",
         hs.store.put_paths.lock().unwrap()
     );
-    assert!(
-        hs.store.delete_paths.lock().unwrap().is_empty(),
-        "neither sent a delete: {:?}",
-        hs.store.delete_paths.lock().unwrap()
-    );
+    // Rule 2: a delete may go out (404 counts as done), and nothing is there at the end.
     assert!(hs.store.files.lock().unwrap().is_empty());
     srv.abort();
 }
@@ -2632,4 +2702,793 @@ async fn a_first_tag_sync_cut_off_goes_on_where_it_stopped() {
         );
     }
     srv.abort();
+}
+
+#[tokio::test]
+async fn a_failed_public_copy_keeps_the_song_added_elsewhere() {
+    let (_dir, hs, acct, p1, base1, key1, srv1) = phone_env().await;
+    let dir2 = tempfile::tempdir().unwrap();
+    let p2 = open_phone(dir2.path(), &hs.owner_z32());
+    let key2 = p2.key().to_string();
+    let (addr2, srv2) = pm_offline::phone::serve(p2.clone()).await.unwrap();
+    let base2 = format!("http://{addr2}");
+    let http = reqwest::Client::new();
+
+    let s1 = "https://tidal.com/track/1101";
+    let s2 = "https://tidal.com/track/1102";
+    let s3 = "https://tidal.com/track/1103";
+
+    let (_, made) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({ "name": "Shared Retry", "uris": [s1] })),
+    )
+    .await;
+    let cid = made["summary"]["id"].as_str().unwrap().to_string();
+    call(
+        &http,
+        &base1,
+        &key1,
+        Method::PUT,
+        &format!("/v1/playlists/{cid}/visibility"),
+        Some(json!({ "public": true })),
+    )
+    .await;
+    data::sync(&p1, &acct).await;
+
+    // Second phone syncs and adds S2 remotely.
+    data::sync(&p2, &acct).await;
+    call(
+        &http,
+        &base2,
+        &key2,
+        Method::POST,
+        &format!("/v1/playlists/{cid}/items"),
+        Some(json!({ "uris": [s2] })),
+    )
+    .await;
+    data::sync(&p2, &acct).await;
+
+    // Phone 1 adds S3 before syncing, and its /pub/ copy gets 507 on write.
+    call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        &format!("/v1/playlists/{cid}/items"),
+        Some(json!({ "uris": [s3] })),
+    )
+    .await;
+    *hs.store.fail_put_507_sub.lock().unwrap() = Some(format!("/pub/social/v1/posts/{cid}/"));
+    let rep1 = data::sync(&p1, &acct).await;
+    assert!(rep1.error.is_some());
+
+    let (_, mid) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::GET,
+        &format!("/v1/playlists/{cid}"),
+        None,
+    )
+    .await;
+    assert_eq!(mid["summary"]["synced"], false);
+    let mid_uris: Vec<&str> = mid["playlist"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["uri"].as_str().unwrap())
+        .collect();
+    assert!(
+        mid_uris.contains(&s2),
+        "merged S2 kept after failed /pub/: {mid_uris:?}"
+    );
+    assert!(
+        mid_uris.contains(&s3),
+        "phone S3 kept after failed /pub/: {mid_uris:?}"
+    );
+
+    // Next pass: /pub/ succeeds, and NO second /priv/ version is written (reuses edit id).
+    *hs.store.fail_put_507_sub.lock().unwrap() = None;
+    hs.store.put_paths.lock().unwrap().clear();
+    let rep2 = data::sync(&p1, &acct).await;
+    assert_eq!(rep2.left, 0, "{:?}", rep2.error);
+    let puts = hs.store.put_paths.lock().unwrap().clone();
+    assert!(
+        puts.iter()
+            .any(|p| p.starts_with(&format!("/pub/social/v1/posts/{cid}/"))),
+        "next pass writes the public file: {puts:?}"
+    );
+    assert!(
+        puts.iter()
+            .all(|p| !p.starts_with(&format!("/priv/social/v1/posts/{cid}/"))),
+        "next pass writes ONLY the public file, no second /priv/ version: {puts:?}"
+    );
+
+    let (_, fin) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::GET,
+        &format!("/v1/playlists/{cid}"),
+        None,
+    )
+    .await;
+    assert_eq!(fin["summary"]["synced"], true);
+    let fin_uris: Vec<&str> = fin["playlist"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["uri"].as_str().unwrap())
+        .collect();
+    assert!(fin_uris.contains(&s1) && fin_uris.contains(&s2) && fin_uris.contains(&s3));
+    srv1.abort();
+    srv2.abort();
+}
+
+#[tokio::test]
+async fn make_private_goes_out_beside_a_version_that_cannot_be_read() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+    let (_, made) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({ "name": "Unreadable Draft", "uris": ["https://tidal.com/track/1201"] })),
+    )
+    .await;
+    let cid = made["summary"]["id"].as_str().unwrap().to_string();
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        &format!("/v1/playlists/{cid}/visibility"),
+        Some(json!({ "public": true })),
+    )
+    .await;
+    data::sync(&p, &acct).await;
+    assert!(hs
+        .store
+        .files
+        .lock()
+        .unwrap()
+        .keys()
+        .any(|k| k.starts_with(&format!("/pub/social/v1/posts/{cid}/"))));
+
+    // A newer private version cannot be read (unreadable bytes).
+    let newer_edit = pm_pubky::ids::timestamp_id(pm_pubky::ids::now_micros() + 10_000_000);
+    let bad_path = format!("/priv/social/v1/posts/{cid}/{newer_edit}.json");
+    hs.store
+        .files
+        .lock()
+        .unwrap()
+        .insert(bad_path.clone(), b"{not-json".to_vec());
+
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        &format!("/v1/playlists/{cid}/visibility"),
+        Some(json!({ "public": false })),
+    )
+    .await;
+    let _rep = data::sync(&p, &acct).await;
+    assert!(
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .keys()
+            .all(|k| !k.starts_with(&format!("/pub/social/v1/posts/{cid}/"))),
+        "Make private deletes /pub/ even when the newer private version cannot be read"
+    );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn a_tag_taken_back_while_its_write_is_on_the_way_is_gone_at_the_end() {
+    // 1. Tag removed while its PUT is in flight.
+    {
+        let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+        let http = reqwest::Client::new();
+        let song = "https://tidal.com/track/1301";
+        call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/tags",
+            Some(json!({ "uri": song, "label": "dub" })),
+        )
+        .await;
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *hs.store.hold_put.lock().unwrap() =
+            Some(("/pub/social/v1/tags/".into(), entered.clone(), release.clone()));
+        let task = tokio::spawn({
+            let p = p.clone();
+            let a = hs.full_account().await;
+            async move { data::sync(&p, &a).await }
+        });
+        entered.notified().await;
+        call(
+            &http,
+            &base,
+            &key,
+            Method::DELETE,
+            &format!("/v1/tags?uri={song}&label=dub"),
+            None,
+        )
+        .await;
+        release.notify_one();
+        let _ = task.await;
+        data::sync(&p, &acct).await;
+        assert!(
+            hs.store
+                .files
+                .lock()
+                .unwrap()
+                .keys()
+                .all(|k| !k.starts_with("/pub/social/v1/tags/")),
+            "tag taken back during in-flight write must be gone at the end"
+        );
+        srv.abort();
+    }
+
+    // 2. Own collection made private while its tag PUT is in flight.
+    {
+        let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+        let http = reqwest::Client::new();
+        let (_, made) = call(
+            &http,
+            &base,
+            &key,
+            Method::POST,
+            "/v1/playlists",
+            Some(json!({ "name": "Tag Race", "uris": ["https://tidal.com/track/1302"] })),
+        )
+        .await;
+        let cid = made["summary"]["id"].as_str().unwrap().to_string();
+        call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            &format!("/v1/playlists/{cid}/visibility"),
+            Some(json!({ "public": true })),
+        )
+        .await;
+        data::sync(&p, &acct).await;
+
+        let curi = format!("pubky://{}/pub/social/v1/posts/{cid}", hs.owner_z32());
+        call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/tags",
+            Some(json!({ "uri": curi, "label": "ambient" })),
+        )
+        .await;
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *hs.store.hold_put.lock().unwrap() =
+            Some(("/pub/social/v1/tags/".into(), entered.clone(), release.clone()));
+        let task = tokio::spawn({
+            let p = p.clone();
+            let a = hs.full_account().await;
+            async move { data::sync(&p, &a).await }
+        });
+        entered.notified().await;
+        call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            &format!("/v1/playlists/{cid}/visibility"),
+            Some(json!({ "public": false })),
+        )
+        .await;
+        release.notify_one();
+        let _ = task.await;
+        data::sync(&p, &acct).await;
+        assert!(
+            hs.store
+                .files
+                .lock()
+                .unwrap()
+                .keys()
+                .all(|k| !k.starts_with("/pub/social/v1/tags/")),
+            "collection tag closed by Make private during in-flight PUT must be gone at the end"
+        );
+        srv.abort();
+    }
+
+    // 3. Bookmark removed while its PUT is in flight.
+    {
+        let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+        let http = reqwest::Client::new();
+        let song = "https://tidal.com/track/1303";
+        call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/favourites",
+            Some(json!({ "uri": song })),
+        )
+        .await;
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *hs.store.hold_put.lock().unwrap() = Some((
+            "/priv/social/v1/bookmarks/".into(),
+            entered.clone(),
+            release.clone(),
+        ));
+        let task = tokio::spawn({
+            let p = p.clone();
+            let a = hs.full_account().await;
+            async move { data::sync(&p, &a).await }
+        });
+        entered.notified().await;
+        call(
+            &http,
+            &base,
+            &key,
+            Method::DELETE,
+            &format!("/v1/favourites?uri={song}"),
+            None,
+        )
+        .await;
+        release.notify_one();
+        let _ = task.await;
+        data::sync(&p, &acct).await;
+        assert!(
+            hs.store
+                .files
+                .lock()
+                .unwrap()
+                .keys()
+                .all(|k| !k.starts_with("/priv/social/v1/bookmarks/")),
+            "bookmark removed during in-flight PUT must be gone at the end"
+        );
+        srv.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_new_homeserver_gets_all_tags_again_after_one_new_tag() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+    let s1 = "https://tidal.com/track/1401";
+    let s2 = "https://tidal.com/track/1402";
+    let s3 = "https://tidal.com/track/1403";
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": s1, "label": "dub" })),
+    )
+    .await;
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": s2, "label": "ambient" })),
+    )
+    .await;
+    data::sync(&p, &acct).await;
+
+    // Homeserver wiped / moved to a new empty homeserver.
+    hs.store.files.lock().unwrap().clear();
+    // Person tags one new song before full sync.
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": s3, "label": "techno" })),
+    )
+    .await;
+    data::sync(&p, &acct).await;
+    data::sync(&p, &acct).await;
+
+    let (_, all_tags) = call(&http, &base, &key, Method::GET, "/v1/tags", None).await;
+    let labels: Vec<&str> = all_tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert!(
+        labels.contains(&"dub") && labels.contains(&"ambient") && labels.contains(&"techno"),
+        "all tags preserved: {labels:?}"
+    );
+    let tag_files = hs
+        .store
+        .files
+        .lock()
+        .unwrap()
+        .keys()
+        .filter(|k| k.starts_with("/pub/social/v1/tags/"))
+        .count();
+    assert_eq!(tag_files, 3, "all 3 tags uploaded to new homeserver");
+    srv.abort();
+}
+
+#[tokio::test]
+async fn a_tag_removed_elsewhere_goes_while_others_are_still_there() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+    let s1 = "https://tidal.com/track/1501";
+    let s2 = "https://tidal.com/track/1502";
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": s1, "label": "keep" })),
+    )
+    .await;
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": s2, "label": "gone" })),
+    )
+    .await;
+    data::sync(&p, &acct).await;
+
+    // Remove the "gone" tag file on the homeserver while "keep" remains in seen.
+    let gone_path = hs
+        .store
+        .files
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(k, v)| k.starts_with("/pub/social/v1/tags/") && String::from_utf8_lossy(v).contains("gone"))
+        .map(|(k, _)| k.clone())
+        .unwrap();
+    hs.store.files.lock().unwrap().remove(&gone_path);
+    data::sync(&p, &acct).await;
+
+    let (_, all_tags) = call(&http, &base, &key, Method::GET, "/v1/tags", None).await;
+    let labels: Vec<&str> = all_tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["keep"],
+        "removed tag dropped while kept one stayed: {labels:?}"
+    );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn one_new_smart_collection_does_not_delete_the_others() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+    let (_, s1) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Mix 1", "reach": "me", "tags": ["dub"] })),
+    )
+    .await;
+    let (_, s2) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Mix 2", "reach": "me", "tags": ["ambient"] })),
+    )
+    .await;
+    let s1_id = s1["id"].as_str().unwrap().to_string();
+    let s2_id = s2["id"].as_str().unwrap().to_string();
+    data::sync(&p, &acct).await;
+
+    // 1. Remote prefs.json written without Mix 2 (missing), PLUS an older copy of Mix 1.
+    let prefs_path = "/priv/pubky.music/prefs.json";
+    hs.store.files.lock().unwrap().insert(
+        prefs_path.into(),
+        serde_json::to_vec(&json!({
+            "updated_at": (pm_pubky::ids::now_micros() / 1_000_000) + 120,
+            "smart_collections": {
+                s1_id.clone(): {
+                    "id": s1_id,
+                    "name": "Mix 1 Old Copy",
+                    "reach": "me",
+                    "tags": ["dub"],
+                    "updated_at": 1
+                }
+            }
+        }))
+        .unwrap(),
+    );
+
+    // 2. Person adds Mix 3 locally and syncs.
+    let _ = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Mix 3", "reach": "me", "tags": ["techno"] })),
+    )
+    .await;
+    data::sync(&p, &acct).await;
+
+    let (_, smarts) = call(&http, &base, &key, Method::GET, "/v1/smart", None).await;
+    let names: Vec<&str> = smarts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"Mix 1") && names.contains(&"Mix 2") && names.contains(&"Mix 3"),
+        "missing/older smart collections kept: {names:?}"
+    );
+    let _ = s2_id;
+    srv.abort();
+}
+
+#[tokio::test]
+async fn a_smart_collection_deleted_on_one_phone_goes_on_the_other() {
+    let (_dir, hs, acct, p1, base1, key1, srv1) = phone_env().await;
+    let dir2 = tempfile::tempdir().unwrap();
+    let p2 = open_phone(dir2.path(), &hs.owner_z32());
+    let key2 = p2.key().to_string();
+    let (addr2, srv2) = pm_offline::phone::serve(p2.clone()).await.unwrap();
+    let base2 = format!("http://{addr2}");
+    let http = reqwest::Client::new();
+
+    let (_, s1) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Delete Me", "reach": "me", "tags": ["dub"] })),
+    )
+    .await;
+    let sid = s1["id"].as_str().unwrap().to_string();
+    data::sync(&p1, &acct).await;
+    data::sync(&p2, &acct).await;
+
+    let (_, list2) = call(&http, &base2, &key2, Method::GET, "/v1/smart", None).await;
+    assert_eq!(list2.as_array().unwrap().len(), 1);
+
+    // Delete on Phone 1 and sync -> tombstone written; Phone 2 deletes it on next sync.
+    call(
+        &http,
+        &base1,
+        &key1,
+        Method::DELETE,
+        &format!("/v1/smart/{sid}"),
+        None,
+    )
+    .await;
+    data::sync(&p1, &acct).await;
+    data::sync(&p2, &acct).await;
+
+    let (_, list2_after) = call(&http, &base2, &key2, Method::GET, "/v1/smart", None).await;
+    assert!(
+        list2_after.as_array().unwrap().is_empty(),
+        "smart collection deleted on other phone: {list2_after}"
+    );
+    srv1.abort();
+    srv2.abort();
+}
+
+#[tokio::test]
+async fn deleting_a_collection_on_the_phone_leaves_the_mark() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+    let (_, made) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({ "name": "Mark Check", "uris": ["https://tidal.com/track/1601"] })),
+    )
+    .await;
+    let cid = made["summary"]["id"].as_str().unwrap().to_string();
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        &format!("/v1/playlists/{cid}/visibility"),
+        Some(json!({ "public": true })),
+    )
+    .await;
+    data::sync(&p, &acct).await;
+
+    let (st_d, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::DELETE,
+        &format!("/v1/playlists/{cid}"),
+        None,
+    )
+    .await;
+    assert_eq!(st_d, 204);
+    data::sync(&p, &acct).await;
+
+    let files = hs.store.files.lock().unwrap();
+    assert!(
+        files.contains_key(&pm_pubky::v1::deleted_mark_path(&cid)),
+        "deleting on phone must leave deleted.json mark"
+    );
+    assert!(
+        files.keys().all(|k| v1_is_only_mark(k, &cid)),
+        "all versions removed beside mark"
+    );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn a_first_sync_of_collections_cut_off_goes_on_where_it_stopped() {
+    let (dir, hs, acct, p, _base, _key, srv) = phone_env().await;
+    let mut ids = Vec::new();
+    {
+        let mut files = hs.store.files.lock().unwrap();
+        for i in 1..=12i64 {
+            let ts = 1_792_555_000_000_000 + i * 1_000_000;
+            let cid = pm_pubky::ids::timestamp_id(ts);
+            let mut pl = pm_pubky::schemas::Playlist::new(format!("Col {i}"), None, None, vec![]);
+            pl.created_at = ts;
+            pl.updated_at = ts;
+            let obj = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Playlist(pl)).unwrap();
+            let path = format!("/priv/social/v1/posts/{cid}/{cid}.json");
+            files.insert(path.clone(), serde_json::to_vec(&obj.to_json()).unwrap());
+            ids.push((cid, path));
+        }
+    }
+    ids.sort_by(|a, b| a.0.cmp(&b.0));
+    let held_path = ids[9].1.clone();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *hs.store.hold_get.lock().unwrap() = Some((held_path, entered.clone(), release.clone()));
+
+    let first = tokio::spawn({
+        let p = p.clone();
+        let a = hs.full_account().await;
+        async move { data::sync(&p, &a).await }
+    });
+    entered.notified().await;
+    first.abort();
+    let _ = first.await;
+
+    let mid: data::Local =
+        serde_json::from_slice(&std::fs::read(dir.path().join("data.json")).unwrap()).unwrap();
+    assert_eq!(mid.playlists.len(), 8, "first batch of 8 saved before cut-off");
+
+    hs.store.get_paths.lock().unwrap().clear();
+    data::sync(&p, &acct).await;
+
+    let done: data::Local =
+        serde_json::from_slice(&std::fs::read(dir.path().join("data.json")).unwrap()).unwrap();
+    assert_eq!(
+        done.playlists.len(),
+        12,
+        "remaining collections fetched on resume"
+    );
+    let second_gets = hs.store.get_paths.lock().unwrap().clone();
+    for (_, path) in &ids[..8] {
+        assert!(
+            !second_gets.contains(path),
+            "first batch collection {path} must not be fetched again"
+        );
+    }
+    srv.abort();
+}
+
+#[tokio::test]
+async fn a_shared_collection_gets_its_song_names() {
+    let tidal_srv = axum::Router::new().route(
+        "/tracks/{id}",
+        axum::routing::get(
+            |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                axum::Json(json!({
+                    "id": id.parse::<u64>().unwrap_or(1),
+                    "title": format!("Shared Track {id}"),
+                    "duration": 185,
+                    "artists": [{ "id": 1, "name": "Shared Artist" }],
+                    "album": { "id": 10, "title": "Shared Single", "releaseDate": "2024-01-01" }
+                }))
+            },
+        ),
+    );
+    let t_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tidal_base = format!("http://{}", t_listener.local_addr().unwrap());
+    let tidal_handle = tokio::spawn(async move { axum::serve(t_listener, tidal_srv).await.unwrap() });
+
+    let hs = MockHomeserver::start().await;
+    let acct = hs.full_account().await;
+    let dir = tempfile::tempdir().unwrap();
+    let p = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "test".into(),
+        pubky: Some(hs.owner_z32()),
+        tidal: pm_offline::phone::TidalConf {
+            v1_base: tidal_base,
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    p.set_homeserver_for_test(acct.hs.clone());
+    pm_sources::tidal::full::update(p.store().as_ref(), |st| {
+        st.enabled = true;
+        st.quality = "high".into();
+        st.session = serde_json::from_value(json!({
+            "access_token": "tok",
+            "refresh_token": "rt",
+            "expires_at": pm_sources::now_unix() + 3600,
+            "country_code": "US"
+        }))
+        .unwrap();
+    });
+    let ts = 1_792_556_000_000_000i64;
+    let cid = pm_pubky::ids::timestamp_id(ts);
+    let song = pm_model::MusicUri::parse("https://tidal.com/track/555").unwrap();
+    let mut pl = pm_pubky::schemas::Playlist::new(
+        "Shared Names",
+        None,
+        None,
+        vec![pm_pubky::schemas::PlaylistItem::new(&song)],
+    );
+    pl.created_at = ts;
+    pl.updated_at = ts;
+    let obj = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Playlist(pl)).unwrap();
+    hs.store.files.lock().unwrap().insert(
+        format!("/pub/social/v1/posts/{cid}/{cid}.json"),
+        serde_json::to_vec(&obj.to_json()).unwrap(),
+    );
+
+    let key = p.key().to_string();
+    let (addr, srv) = pm_offline::phone::serve(p).await.unwrap();
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+
+    let (st_pf, pf) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/shared/{}/playlists/{cid}/play-from", hs.owner_z32()),
+        None,
+    )
+    .await;
+    assert_eq!(st_pf, 200, "{pf}");
+    assert_eq!(pf["items"][0]["title"], "Shared Track 555", "{pf}");
+    assert_eq!(pf["items"][0]["artist"], "Shared Artist", "{pf}");
+
+    srv.abort();
+    tidal_handle.abort();
 }

@@ -16,7 +16,7 @@ use pm_pubky::smart_rules::{
 use pm_pubky::SearchQuery;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Deserialize)]
@@ -188,6 +188,116 @@ pub(crate) async fn preview(State(p): State<Arc<Phone>>, Json(rules): Json<Rules
     Json(evaluate(&p, &l, &rules).await).into_response()
 }
 
+struct Cand {
+    uri: String,
+    title: Option<String>,
+    artist: Option<String>,
+    year: Option<i32>,
+    image: Option<String>,
+    duration_ms: Option<u64>,
+    song: Option<super::songs::Song>,
+    stream_uri: Option<String>,
+    plays_from: Option<Value>,
+    reason: Option<String>,
+    sites: Vec<String>,
+    tags: HashSet<String>,
+    network_tags: HashSet<String>,
+    from_network: bool,
+    bookmarked: bool,
+    service_lookup: Option<(&'static str, String)>,
+}
+
+impl RuleTarget for Cand {
+    fn has_genres(&self) -> bool {
+        false
+    }
+    fn has_play_stats(&self) -> bool {
+        false
+    }
+    fn has_artists(&self) -> bool {
+        self.song.is_some()
+    }
+    fn local_track_id(&self) -> Option<i64> {
+        self.song.as_ref().map(|s| s.id)
+    }
+    fn genres(&self) -> &[String] {
+        &[]
+    }
+    fn artist_names(&self) -> Vec<&str> {
+        self.song
+            .as_ref()
+            .map(|s| s.artists.iter().map(String::as_str).collect())
+            .unwrap_or_default()
+    }
+    fn album_artist(&self) -> Option<&str> {
+        self.song.as_ref().and_then(|s| s.album_artist.as_deref())
+    }
+    fn artist_display(&self) -> Option<&str> {
+        self.artist.as_deref()
+    }
+    fn year(&self) -> Option<i32> {
+        self.year
+    }
+    fn is_bookmarked(&self) -> bool {
+        self.bookmarked
+    }
+    fn play_count(&self) -> u64 {
+        0
+    }
+    fn last_played_at(&self) -> Option<i64> {
+        None
+    }
+    fn user_tags(&self) -> &HashSet<String> {
+        &self.tags
+    }
+    fn network_tags(&self) -> &HashSet<String> {
+        &self.network_tags
+    }
+    fn unknown_artist_is_unchecked(&self) -> bool {
+        true
+    }
+}
+
+async fn hydrate_cands(
+    p: &Arc<Phone>,
+    cands: &mut [Cand],
+    reqs: Vec<(usize, String, String)>,
+) -> Vec<(String, String)> {
+    if reqs.is_empty() {
+        return Vec::new();
+    }
+    let mut unfinished: BTreeMap<usize, (String, String)> = reqs
+        .iter()
+        .map(|(idx, svc, sid)| (*idx, (svc.clone(), sid.clone())))
+        .collect();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
+    let mut stream = futures_util::stream::iter(reqs)
+        .map(|(idx, svc, sid)| {
+            let p = p.clone();
+            async move { (idx, item::cached_service_track(&p, &svc, &sid).await) }
+        })
+        .buffer_unordered(8);
+    while let Ok(Some((idx, meta))) = tokio::time::timeout_at(deadline, stream.next()).await {
+        unfinished.remove(&idx);
+        if let Some((title, artist, image, duration_ms)) = meta {
+            let c = &mut cands[idx];
+            if c.title.is_none() {
+                c.title = Some(title);
+            }
+            if c.artist.is_none() {
+                c.artist = artist;
+            }
+            if c.image.is_none() {
+                c.image = image;
+            }
+            if c.duration_ms.is_none() {
+                c.duration_ms = duration_ms;
+            }
+        }
+    }
+    unfinished.into_values().collect()
+}
+
 async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     if !rules.seeds.is_empty() {
         return json!({
@@ -216,73 +326,6 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         ent.1.insert(norm_tag(&t.label));
     }
     let bm_urls: HashMap<String, String> = l.bookmarks.keys().map(|u| (norm_url(u), u.clone())).collect();
-
-    struct Cand {
-        uri: String,
-        title: Option<String>,
-        artist: Option<String>,
-        year: Option<i32>,
-        image: Option<String>,
-        duration_ms: Option<u64>,
-        song: Option<super::songs::Song>,
-        stream_uri: Option<String>,
-        plays_from: Option<Value>,
-        reason: Option<String>,
-        sites: Vec<String>,
-        tags: HashSet<String>,
-        network_tags: HashSet<String>,
-        from_network: bool,
-        bookmarked: bool,
-        service_lookup: Option<(&'static str, String)>,
-    }
-
-    impl RuleTarget for Cand {
-        fn has_genres(&self) -> bool {
-            false
-        }
-        fn has_play_stats(&self) -> bool {
-            false
-        }
-        fn has_artists(&self) -> bool {
-            self.song.is_some()
-        }
-        fn local_track_id(&self) -> Option<i64> {
-            self.song.as_ref().map(|s| s.id)
-        }
-        fn genres(&self) -> &[String] {
-            &[]
-        }
-        fn artist_names(&self) -> Vec<&str> {
-            self.song
-                .as_ref()
-                .map(|s| s.artists.iter().map(String::as_str).collect())
-                .unwrap_or_default()
-        }
-        fn album_artist(&self) -> Option<&str> {
-            self.song.as_ref().and_then(|s| s.album_artist.as_deref())
-        }
-        fn artist_display(&self) -> Option<&str> {
-            self.artist.as_deref()
-        }
-        fn year(&self) -> Option<i32> {
-            self.year
-        }
-        fn is_bookmarked(&self) -> bool {
-            self.bookmarked
-        }
-        fn play_count(&self) -> u64 {
-            0
-        }
-        fn last_played_at(&self) -> Option<i64> {
-            None
-        }
-        fn user_tags(&self) -> &HashSet<String> {
-            &self.tags
-        }
-        fn network_tags(&self) -> &HashSet<String> {
-            &self.network_tags
-        }
-    }
 
     let mut by_key: HashMap<String, Cand> = HashMap::new();
 
@@ -561,52 +604,38 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         }
     }
 
-    let needs_meta = rules.rules.iter().any(|r| r.field == "artist")
-        || !excl_artists.is_empty()
-        || rules.sort == "title"
-        || rules.minutes.is_some_and(|m| m > 0);
-    if needs_meta {
-        let pre_lookups: Vec<(usize, String, String)> = tag_matched
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, c)| {
-                (c.title.is_none() || c.artist.is_none() || c.duration_ms.is_none())
-                    .then_some(c.service_lookup.as_ref())
-                    .flatten()
-                    .filter(|(svc, sid)| !item::recently_failed_service_track(svc, sid))
-                    .map(|(svc, sid)| (idx, (*svc).to_string(), sid.clone()))
-            })
-            .take(50)
-            .collect();
-        if !pre_lookups.is_empty() {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(4), async {
-                let hydrated: Vec<_> = futures_util::stream::iter(pre_lookups)
-                    .map(|(idx, svc, sid)| {
-                        let p = p.clone();
-                        async move { (idx, item::cached_service_track(&p, &svc, &sid).await) }
-                    })
-                    .buffered(4)
-                    .collect()
-                    .await;
-                for (idx, meta) in hydrated {
-                    if let Some((title, artist, image, duration_ms)) = meta {
-                        let c = &mut tag_matched[idx];
-                        if c.title.is_none() {
-                            c.title = Some(title);
-                        }
-                        if c.artist.is_none() {
-                            c.artist = artist;
-                        }
-                        if c.image.is_none() {
-                            c.image = image;
-                        }
-                        if c.duration_ms.is_none() {
-                            c.duration_ms = duration_ms;
-                        }
-                    }
-                }
-            })
-            .await;
+    let needs_artist = rules.rules.iter().any(|r| r.field == "artist") || !excl_artists.is_empty();
+    let needs_title = rules.sort == "title";
+    let needs_duration = rules.minutes.is_some_and(|m| m > 0);
+    let mut bg_remaining: Vec<(String, String)> = Vec::new();
+    let mut bg_seen: HashSet<(String, String)> = HashSet::new();
+    let pre_all: Vec<(usize, String, String)> = tag_matched
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, c)| {
+            ((needs_artist && c.artist.is_none())
+                || (needs_title && c.title.is_none())
+                || (needs_duration && c.duration_ms.is_none()))
+            .then_some(c.service_lookup.as_ref())
+            .flatten()
+            .filter(|(svc, sid)| !item::recently_failed_service_track(svc, sid))
+            .map(|(svc, sid)| (idx, (*svc).to_string(), sid.clone()))
+        })
+        .collect();
+    if !pre_all.is_empty() {
+        let (head, tail) = if pre_all.len() > 50 {
+            pre_all.split_at(50)
+        } else {
+            (pre_all.as_slice(), &[][..])
+        };
+        let unfinished = hydrate_cands(p, &mut tag_matched, head.to_vec()).await;
+        for (svc, sid) in unfinished
+            .into_iter()
+            .chain(tail.iter().map(|(_, svc, sid)| (svc.clone(), sid.clone())))
+        {
+            if bg_seen.insert((svc.clone(), sid.clone())) {
+                bg_remaining.push((svc, sid));
+            }
         }
     }
 
@@ -655,7 +684,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     }
 
     // Fill titles, artists, covers, and durations for kept TIDAL / Qobuz songs (`c1`).
-    let lookups: Vec<(usize, String, String)> = kept
+    let lookups_all: Vec<(usize, String, String)> = kept
         .iter()
         .enumerate()
         .filter_map(|(idx, c)| {
@@ -665,37 +694,35 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 .filter(|(svc, sid)| !item::recently_failed_service_track(svc, sid))
                 .map(|(svc, sid)| (idx, (*svc).to_string(), sid.clone()))
         })
-        .take(50)
         .collect();
-    if !lookups.is_empty() {
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(4), async {
-            let hydrated: Vec<_> = futures_util::stream::iter(lookups)
-                .map(|(idx, svc, sid)| {
-                    let p = p.clone();
-                    async move { (idx, item::cached_service_track(&p, &svc, &sid).await) }
-                })
-                .buffered(4)
-                .collect()
-                .await;
-            for (idx, meta) in hydrated {
-                if let Some((title, artist, image, duration_ms)) = meta {
-                    let c = &mut kept[idx];
-                    if c.title.is_none() {
-                        c.title = Some(title);
-                    }
-                    if c.artist.is_none() {
-                        c.artist = artist;
-                    }
-                    if c.image.is_none() {
-                        c.image = image;
-                    }
-                    if c.duration_ms.is_none() {
-                        c.duration_ms = duration_ms;
-                    }
-                }
+    if !lookups_all.is_empty() {
+        let (head, tail) = if lookups_all.len() > 50 {
+            lookups_all.split_at(50)
+        } else {
+            (lookups_all.as_slice(), &[][..])
+        };
+        let unfinished = hydrate_cands(p, &mut kept, head.to_vec()).await;
+        for (svc, sid) in unfinished
+            .into_iter()
+            .chain(tail.iter().map(|(_, svc, sid)| (svc.clone(), sid.clone())))
+        {
+            if bg_seen.insert((svc.clone(), sid.clone())) {
+                bg_remaining.push((svc, sid));
             }
-        })
-        .await;
+        }
+    }
+    if !bg_remaining.is_empty() {
+        let p_bg = p.clone();
+        tokio::spawn(async move {
+            let _ = futures_util::stream::iter(bg_remaining)
+                .map(|(svc, sid)| {
+                    let p = p_bg.clone();
+                    async move { item::cached_service_track(&p, &svc, &sid).await }
+                })
+                .buffer_unordered(8)
+                .collect::<Vec<_>>()
+                .await;
+        });
     }
 
     let items: Vec<Value> = kept

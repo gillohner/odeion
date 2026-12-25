@@ -39,7 +39,7 @@ const PHONE_ROUTES = [
   /^\/playlists\/[^/]+\/items\/\d+$/, /^\/collections\/[^/]+\/items\/\d+$/,
   /^\/playlists\/[^/]+\/play-from$/, /^\/collections\/[^/]+\/play-from$/,
   /^\/shared\/following$/, /^\/shared\/resolve$/,
-  /^\/shared\/[^/]+\/(?:playlists|collections)(?:\/[^/]+(?:\/duplicate)?)?$/,
+  /^\/shared\/[^/]+\/(?:playlists|collections)(?:\/[^/]+(?:\/duplicate|\/play-from)?)?$/,
   /^\/profiles$/, /^\/profiles\/[^/]+(?:\/follow)?$/,
   /^\/smart$/, /^\/smart\/preview$/, /^\/smart\/[^/]+(?:\/tracks)?$/,
   /^\/tags$/, /^\/tags\/(?:tracks|bulk|rename|merge|suggestions)$/, /^\/search\/tags$/,
@@ -189,6 +189,9 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
               entries: [{ kind: 'track', uri: TIDAL_TRACK }],
               play_from: { order: { order: ['tidal'], services: [] }, own_order: false, items: [{ index: 0, uri: TIDAL_TRACK, title: 'Midnight Echo', artist: 'Rhythm & Sound', stream_uri: 'tidal:track:123', plays_from: { service: 'tidal', label: 'TIDAL' }, sources: [] }] },
             },
+          },
+          [`/shared/${BEN}/playlists/${SHARED_ID}/play-from`]: {
+            body: { order: { order: ['tidal'], services: [] }, own_order: false, items: [{ index: 0, uri: TIDAL_TRACK, title: 'Midnight Echo', artist: 'Rhythm & Sound', stream_uri: 'tidal:track:123', plays_from: { service: 'tidal', label: 'TIDAL' }, sources: [] }] },
           },
         },
       });
@@ -492,6 +495,33 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
         check(
           /public copy goes/i.test(await page.locator('#toast').innerText()),
           `${at}: Delete while the public copy is still up says so`,
+        );
+
+        // 8e. Make private while offline says the public copy is still up
+        pubKeptOnDel = true; pub = false; synced = false;
+        syncError = 'Offline (check your connection)';
+        await fx.go(page, `/playlist/${COL.id}`);
+        await page.locator('#plsyncretry').waitFor();
+        const privOffNote = await page.locator('#plsyncnote').innerText();
+        check(
+          /The public copy is still up\./.test(privOffNote) && /Sync paused:/.test(privOffNote),
+          `${at}: Make private while offline says the public copy is still up`,
+        );
+        pubKeptOnDel = false; syncError = null; synced = true;
+
+        // 8f. Play waits for the names
+        releaseBigPf = null;
+        await fx.go(page, `/playlist/${BIG_COL_ID}`);
+        await page.waitForFunction(() => document.querySelectorAll('#plsongs [data-srow]').length === 200);
+        await page.locator('#plplay').click();
+        const busyDuring = await page.locator('#plplay.is-busy').count();
+        const falseToast = /play only elsewhere|Nothing here plays/i.test(await page.locator('#toast').innerText().catch(() => ''));
+        if (releaseBigPf) releaseBigPf();
+        await page.waitForFunction(() => /Loaded Title 0/.test(document.querySelector('#np')?.textContent || ''));
+        await page.waitForFunction(() => !document.querySelector('#plplay.is-busy'));
+        check(
+          busyDuring > 0 && !falseToast && /Loaded Title 0/.test(await page.locator('#np').innerText()),
+          `${at}: Play waits for the names`,
         );
         pubKeptOnDel = false;
 

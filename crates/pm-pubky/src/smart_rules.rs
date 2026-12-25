@@ -265,6 +265,9 @@ pub trait RuleTarget {
     fn last_played_at(&self) -> Option<i64>;
     fn user_tags(&self) -> &std::collections::HashSet<String>;
     fn network_tags(&self) -> &std::collections::HashSet<String>;
+    fn unknown_artist_is_unchecked(&self) -> bool {
+        false
+    }
 }
 
 pub fn eval_rule(rule: &Rule, e: &dyn RuleTarget, now: i64) -> Check {
@@ -462,7 +465,8 @@ pub fn entry_keeps(
     }
     if (!e.has_genres() && !r.exclude.genres.is_empty())
         || (!e.has_play_stats() && r.exclude.played_within_days.is_some())
-        || (!excl_artists.is_empty()
+        || (e.unknown_artist_is_unchecked()
+            && !excl_artists.is_empty()
             && !e.has_artists()
             && e.artist_display().is_none_or(|a| a.trim().is_empty()))
     {

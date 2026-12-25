@@ -130,10 +130,7 @@ pub(crate) async fn section(
             return Json(json!({ "section": "tag", "items": [], "tags": [], "note": "No tag given." }))
                 .into_response();
         }
-        let key = format!(
-            "tag|{labels}|{limit}|{tidal_on}|{qobuz_on}|{}",
-            order.join(",")
-        );
+        let key = format!("tag|{labels}|{limit}|{tidal_on}|{qobuz_on}|{}", order.join(","));
         if let Some((at, v)) = kept().lock().expect("home kept").get(&key) {
             if at.elapsed() < TTL {
                 return Json(v.clone()).into_response();

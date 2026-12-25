@@ -913,7 +913,13 @@ pub(crate) async fn set_visibility(
         }
     }
     if crate::sync::owner_io(&s).is_some() {
-        crate::sync::sync_playlist_press(s.clone(), id.clone(), std::time::Duration::from_secs(5)).await;
+        crate::sync::sync_playlist_press(
+            s.clone(),
+            id.clone(),
+            std::time::Duration::from_secs(5),
+            body.public,
+        )
+        .await;
     }
     let lib = s.library.lock().expect("library poisoned");
     let (row, p) = load(&lib, &id)?;
@@ -953,7 +959,8 @@ pub(crate) async fn delete(
         delete_local(&s, &lib, &id)?;
     }
     if crate::sync::owner_io(&s).is_some() {
-        crate::sync::sync_playlist_press(s.clone(), id.clone(), std::time::Duration::from_secs(5)).await;
+        crate::sync::sync_playlist_press(s.clone(), id.clone(), std::time::Duration::from_secs(5), false)
+            .await;
     }
     let public_kept = is_unpublish_pending(&s.library.lock().expect("library poisoned"), &id);
     s.notify_library();

@@ -594,19 +594,83 @@
           }
           if (!live()) return;
           state.itemTitle = sp.summary.name;
-          const songs = sharedSongs(sp);
-          const playable = songs.filter((t) => !t.unavailable && !t.card);
-          const songCount = songs.filter((t) => !t.card).length; const linkCount = songs.length - songCount;
+          let shCurSp = sp;
+          const shHasSongs = (sp.entries || []).some((e) => !e || (e.kind !== 'link' && e.kind !== 'post'));
+          let shPfDone = !phoneMode() || !shHasSongs;
           const chip = (t) => t.unavailable ? `<span class="chip srcchip none" title="${esc(t.unavailable)}">${icon('close')}<span>Unavailable</span></span>` : t.plays ? `<span class="chip srcchip${t.pinned ? ' pinned' : ''}" title="${esc(t.plays.label)}${t.pinned ? ' · the author’s pick' : ''}">${svcBadge(t.plays.service)}<span>${esc(srcName(t.plays.service))}</span>${t.pinned ? icon('pin') : ''}</span>` : '';
           const byAuthor = /^[a-z0-9]{52}$/.test(a.user || '') ? `<a class="lnk" id="shauthor" href="/person/${esc(a.user)}" title="Open profile"><code>${esc(who)}</code></a>` : `<code>${esc(who)}</code>`;
           const shTagsP = canTag() && sp.summary.link ? api('GET', `/tags?uri=${encodeURIComponent(sp.summary.link)}`).catch(() => null) : Promise.resolve(null);
-          main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic((sp.play_from.items || []).map((r) => r.image), sp.summary.name)}<div><div class="eyebrow">Shared collection · by ${byAuthor}</div><h1>${esc(sp.summary.name)}</h1><p class="sub">${countOf(songCount, 'songs')}${linkCount ? ` · ${countOf(linkCount, 'links')}` : ''} · ${playable.length} play here</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${playable.length ? '' : `disabled title="${songCount ? 'None of these songs is on your services' : 'Nothing to play yet'}"`}>${icon('play')} Play</button>${canFollow ? `<button class="btn" id="shfollow" disabled style="visibility:hidden">${icon('plus')} Follow</button>` : ''}${can('owner_music') ? `<button class="btn" id="shcopy">${icon('copy')} Duplicate</button>` : ''}<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button></div>${canTag() ? '<div class="pl-tags" id="shtags"></div>' : ''}</div></div>`
-            + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on ${phoneMode() ? 'this phone' : 'your node'}</span></div>${songs.length ? songRows(songs, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
+          const shPlayTitle = (curSongs, songCount, pending) => (curSongs.some((t) => !t.unavailable && !t.card) || pending ? '' : `disabled title="${songCount ? 'None of these songs is on your services' : 'Nothing to play yet'}"`);
+          let shPfP = Promise.resolve(null);
+          const playSharedAt = (index, how, anchorEl, opts) => {
+            const spinEl = anchorEl && anchorEl.matches && anchorEl.matches('[data-srow]') ? ($('[data-splay]', anchorEl) || anchorEl) : anchorEl;
+            const go = async () => {
+              if (!shPfDone) await shPfP;
+              if (!live()) return;
+              const cur = sharedSongs(shCurSp);
+              const curPlayable = cur.filter((t) => !t.unavailable && !t.card);
+              if (!curPlayable.length) {
+                const hasSongs = cur.some((t) => !t.card);
+                return toast(hasSongs ? 'None of these songs is on your services' : 'Nothing to play yet', 'error');
+              }
+              if (index != null) {
+                return playSongs(cur.filter((t) => !t.card), index, how || 'replace', null, anchorEl, undefined, opts);
+              }
+              return playSongs(curPlayable, 0, 'replace', null, anchorEl);
+            };
+            return !shPfDone ? busy(spinEl, go) : go();
+          };
+          const playSharedRow = (_list, idx, how, _pf, anchorEl, _fb, opts) => playSharedAt(idx, how, anchorEl, opts);
+          const songs0 = sharedSongs(shCurSp);
+          const playable0 = songs0.filter((t) => !t.unavailable && !t.card);
+          const songCount0 = songs0.filter((t) => !t.card).length; const linkCount0 = songs0.length - songCount0;
+          main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic((shCurSp.play_from.items || []).map((r) => r.image), sp.summary.name)}<div><div class="eyebrow">Shared collection · by ${byAuthor}</div><h1>${esc(sp.summary.name)}</h1><p class="sub" id="shsub">${countOf(songCount0, 'songs')}${linkCount0 ? ` · ${countOf(linkCount0, 'links')}` : ''} · ${playable0.length} play here</p>
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${shPlayTitle(songs0, songCount0, !shPfDone)}>${icon('play')} Play</button>${canFollow ? `<button class="btn" id="shfollow" disabled style="visibility:hidden">${icon('plus')} Follow</button>` : ''}${can('owner_music') ? `<button class="btn" id="shcopy">${icon('copy')} Duplicate</button>` : ''}<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button></div>${canTag() ? '<div class="pl-tags" id="shtags"></div>' : ''}</div></div>`
+            + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on ${phoneMode() ? 'this phone' : 'your node'}</span></div>${songs0.length ? songRows(songs0, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
             + (sp.summary.description ? `<section class="section"><div class="section-head"><h3>About</h3></div><p>${esc(sp.summary.description)}</p></section>` : '');
-          bindSongRows($('#shsongs'), songs, {});
-          $('#shplay').onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget);
-          if (playable.length) stickyHead(sp.summary.name, (el) => playSongs(playable, 0, 'replace', null, el));
+          bindSongRows($('#shsongs'), songs0, { play: playSharedRow });
+          $('#shplay').onclick = (e) => playSharedAt(null, 'replace', e.currentTarget);
+          if (playable0.length || !shPfDone) stickyHead(sp.summary.name, (el) => playSharedAt(null, 'replace', el));
+          if (!shPfDone) {
+            shPfP = api('GET', `/shared/${a.user}/playlists/${a.id}/play-from`).then((x) => {
+              shPfDone = true;
+              if (!live()) return x;
+              if (x && x.items) {
+                shCurSp = { ...sp, play_from: x };
+                const curSongs = sharedSongs(shCurSp);
+                const curPlayable = curSongs.filter((t) => !t.unavailable && !t.card);
+                const curSongCount = curSongs.filter((t) => !t.card).length;
+                const curLinkCount = curSongs.length - curSongCount;
+                const art = $('.hero .mosaic, .hero .pl-cover', main);
+                if (art) art.outerHTML = mosaic((shCurSp.play_from.items || []).map((r) => r.image), sp.summary.name);
+                const sub = $('#shsub', main);
+                if (sub) sub.textContent = `${countOf(curSongCount, 'songs')}${curLinkCount ? ` · ${countOf(curLinkCount, 'links')}` : ''} · ${curPlayable.length} play here`;
+                const sec = $('#shsongs', main);
+                if (sec) {
+                  sec.innerHTML = `<div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on this phone</span></div>${curSongs.length ? songRows(curSongs, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}`;
+                  bindSongRows(sec, curSongs, { play: playSharedRow });
+                }
+              }
+              const pb = $('#shplay', main);
+              if (pb) {
+                const curSongs = sharedSongs(shCurSp);
+                const curPlayable = curSongs.filter((t) => !t.unavailable && !t.card);
+                const curSongCount = curSongs.filter((t) => !t.card).length;
+                pb.disabled = !curPlayable.length;
+                pb.title = curPlayable.length ? '' : (curSongCount ? 'None of these songs is on your services' : 'Nothing to play yet');
+              }
+              return x;
+            }).catch(() => {
+              shPfDone = true;
+              if (!live()) return null;
+              const pb = $('#shplay', main);
+              if (pb && !playable0.length) {
+                pb.disabled = true;
+                pb.title = songCount0 ? 'None of these songs is on your services' : 'Nothing to play yet';
+              }
+              return null;
+            });
+          }
           // (no list kept yet: read now, for Add to collection…)
           const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/collections/${a.id}/duplicate`); clearPlPf(); editPlaylists((l) => [d.summary, ...l.filter((p) => p.id !== d.summary.id)]); if (!state.playlists.length) readPlaylists(true); toast(`Duplicated “${d.summary.name}” to your collections`); const v = state.viewArg || {}; if (state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
           $('#shlink').onclick = async () => { try { await navigator.clipboard.writeText(sp.summary.link); toast('Link copied'); } catch { toast(sp.summary.link); } };
@@ -811,34 +875,38 @@
           // meanwhile, or the node names a song otherwise. Each row takes its own song's answer, by
           // uri and copy as lastByUri, never the one at its place; a song it leaves out keeps the
           // earlier answer's, as a pending draw does)
-          const pfAt = (() => {
-            if (!pf || fitsList(pf)) return (k) => pf && pf.items[k];
+          const songsOf = (pfVal, pendingVal) => {
             const byUriOf = (x) => { const m = new Map(); (x ? x.items : []).forEach((r) => { if (!m.has(r.uri)) m.set(r.uri, []); m.get(r.uri).push(r); }); return m; };
-            const earlier = state.plPf && state.plPf.id === plId && state.plPf.data === pf ? state.plPf.prev : lastPf !== pf ? lastPf : null;
-            const byUri = byUriOf(pf); const byUriWas = byUriOf(earlier);
-            return (k) => { const u = d.playlist.items[k].uri; return (byUri.get(u) || [])[copyNo[k]] || (byUriWas.get(u) || [])[copyNo[k]]; };
-          })();
-          const songs = d.playlist.items.map((it, k) => {
-            // A web page or a post plays nowhere: it shows as its card, in its place (B3)
-            const kind = d.entries && d.entries[k] && d.entries[k].kind;
-            if (kind === 'link' && mbSearchWords(it.uri)) return { no: k + 1, card: true, search: true, title: mbSearchWords(it.uri), page: it.uri };
-            if (kind === 'link' || kind === 'post') return { no: k + 1, card: true, title: (() => { try { return new URL(it.uri).hostname.replace(/^www\./, ''); } catch { return it.uri; } })(), page: it.uri };
-            // A listener's library album shows as itself, in its place; Play and Shuffle play its
-            // songs there (listenerSongs), a row's own play skips it as it does any card
-            const ea = mine && kind === 'album' && d.entries[k].album;
-            if (ea) return { no: k + 1, card: true, canTag: true, title: ea.album_artist ? `${ea.title} · ${ea.album_artist}` : ea.title, page: it.uri };
-            const t = d.tracks[k]; const r = pfAt(k);
-            const base = r ? { plays: r.plays_from, pinned: !!(r.pin && !r.pin_unavailable), pinLost: !!r.pin_unavailable, unavailable: r.plays_from ? null : (r.reason || 'Not on your connected services'), sources: r.sources, connect: r.connect } : {};
-            const lib = r && r.plays_from && r.plays_from.service === 'library';
-            if (t && pfPending) return { pending: true, no: k + 1, title: t.title, artist: artists(t), artists: t.artists, duration_ms: t.duration_ms, track_id: t.id, id: trackPageId(t) };
-            if (t && (!r || lib)) return { ...base, no: k + 1, title: t.title, artist: artists(t), artists: t.artists, artist_id: t.artists && t.artists[0] && t.artists[0].id != null ? 'lib-' + t.artists[0].id : null, album: t.album && t.album.title, album_id: t.album && t.album.id != null ? 'lib-' + t.album.id : null, duration_ms: t.duration_ms, track_id: t.id, id: trackPageId(t) };
-            if (r) return { ...base, no: k + 1, title: itemName({ title: r.title, site: r.site, uri: r.uri || it.uri, plays: r.plays_from }), artist: r.artist, image: r.image, duration_ms: r.duration_ms, track_id: lib ? r.track_id : null, uri: r.stream_uri || null, page: r.page || it.uri, id: idOf(it.uri) };
-            // (a song moved by another device keeps what the earlier answer gave it, its name and its
-            // stream, while it's asked again: it plays and shows as playing meanwhile)
-            const was = pfPending && lastPf && (lastByUri.get(it.uri) || [])[copyNo[k]];
-            if (was) return { no: k + 1, title: itemName({ title: was.title, site: was.site, uri: was.uri || it.uri, plays: was.plays_from }), artist: was.artist, image: was.image, duration_ms: was.duration_ms, uri: was.stream_uri || null, pending: true, page: was.page || it.uri, id: idOf(it.uri) };
-            return { no: k + 1, title: pfPending ? 'Loading…' : itemName({ title: null, site: null, uri: it.uri }), pending: pfPending, page: it.uri, id: idOf(it.uri) };
-          });
+            const pfOk = !!pfVal && fitsList(pfVal);
+            const earlier = pfVal && !pfOk
+              ? (state.plPf && state.plPf.id === plId && state.plPf.data === pfVal ? state.plPf.prev : lastPf !== pfVal ? lastPf : null)
+              : null;
+            const byUri = pfVal && !pfOk ? byUriOf(pfVal) : null;
+            const byUriWas = pfVal && !pfOk ? byUriOf(earlier) : null;
+            const pfAt = (k) => {
+              if (!pfVal) return undefined;
+              if (pfOk) return pfVal.items[k];
+              const u = d.playlist.items[k].uri;
+              return (byUri.get(u) || [])[copyNo[k]] || (byUriWas.get(u) || [])[copyNo[k]];
+            };
+            return d.playlist.items.map((it, k) => {
+              const kind = d.entries && d.entries[k] && d.entries[k].kind;
+              if (kind === 'link' && mbSearchWords(it.uri)) return { no: k + 1, card: true, search: true, title: mbSearchWords(it.uri), page: it.uri };
+              if (kind === 'link' || kind === 'post') return { no: k + 1, card: true, title: (() => { try { return new URL(it.uri).hostname.replace(/^www\./, ''); } catch { return it.uri; } })(), page: it.uri };
+              const ea = mine && kind === 'album' && d.entries[k].album;
+              if (ea) return { no: k + 1, card: true, canTag: true, title: ea.album_artist ? `${ea.title} · ${ea.album_artist}` : ea.title, page: it.uri };
+              const t = d.tracks[k]; const r = pfAt(k);
+              const base = r ? { plays: r.plays_from, pinned: !!(r.pin && !r.pin_unavailable), pinLost: !!r.pin_unavailable, unavailable: r.plays_from ? null : (r.reason || 'Not on your connected services'), sources: r.sources, connect: r.connect } : {};
+              const lib = r && r.plays_from && r.plays_from.service === 'library';
+              if (t && pendingVal) return { pending: true, no: k + 1, title: t.title, artist: artists(t), artists: t.artists, duration_ms: t.duration_ms, track_id: t.id, id: trackPageId(t) };
+              if (t && (!r || lib)) return { ...base, no: k + 1, title: t.title, artist: artists(t), artists: t.artists, artist_id: t.artists && t.artists[0] && t.artists[0].id != null ? 'lib-' + t.artists[0].id : null, album: t.album && t.album.title, album_id: t.album && t.album.id != null ? 'lib-' + t.album.id : null, duration_ms: t.duration_ms, track_id: t.id, id: trackPageId(t) };
+              if (r) return { ...base, no: k + 1, title: itemName({ title: r.title, site: r.site, uri: r.uri || it.uri, plays: r.plays_from }), artist: r.artist, image: r.image, duration_ms: r.duration_ms, track_id: lib ? r.track_id : null, uri: r.stream_uri || null, page: r.page || it.uri, id: idOf(it.uri) };
+              const was = pendingVal && lastPf && (lastByUri.get(it.uri) || [])[copyNo[k]];
+              if (was) return { no: k + 1, title: itemName({ title: was.title, site: was.site, uri: was.uri || it.uri, plays: was.plays_from }), artist: was.artist, image: was.image, duration_ms: was.duration_ms, uri: was.stream_uri || null, pending: true, page: was.page || it.uri, id: idOf(it.uri) };
+              return { no: k + 1, title: pendingVal ? 'Loading…' : itemName({ title: null, site: null, uri: it.uri }), pending: pendingVal, page: it.uri, id: idOf(it.uri) };
+            });
+          };
+          const songs = songsOf(pf, pfPending);
           const localKeys = (d.local_tracks || []).map((t) => String(t.id)); // (each local song's own id, plFocusOf)
           const localSongs = (d.local_tracks || []).map((t, k) => ({ no: k + 1, title: t.title, artist: artists(t), artists: t.artists, artist_id: t.artists && t.artists[0] && t.artists[0].id != null ? 'lib-' + t.artists[0].id : null, album: t.album && t.album.title, album_id: t.album && t.album.id != null ? 'lib-' + t.album.id : null, duration_ms: t.duration_ms, track_id: t.id, id: trackPageId(t) }));
           const total = [...songs, ...localSongs].reduce((a, t) => a + (t.duration_ms || 0), 0);
@@ -875,7 +943,7 @@
           const sharingActions = `<button class="btn ghost hero-zone plshare-btn" id="plshare" aria-pressed="${pub}" aria-haspopup="${pub ? 'menu' : 'dialog'}"${pub ? ' aria-expanded="false"' : ''} aria-label="${shareAria}" title="${shareAria}">${icon('upload')}<span class="lbl"> ${shareLbl}</span></button>`;
           const sharingNote = phoneMode()
             ? (phoneSyncErr
-              ? `Sync paused: ${esc(phoneSyncErr)} <button type="button" class="link" id="plsyncretry">Try again</button>`
+              ? `${d.summary.public_kept ? 'The public copy is still up. ' : ''}Sync paused: ${esc(phoneSyncErr)} <button type="button" class="link" id="plsyncretry">Try again</button>`
               : pub
                 ? (d.summary.synced ? 'Public on Pubky. Anyone with the link can open it.' : 'Sharing… pushing public copy to your homeserver.')
                 : (d.summary.synced ? 'Private on your homeserver.' : d.summary.public_kept ? 'Private on this phone; the public copy goes on the next sync.' : 'Private on this phone; updating your homeserver…'))
@@ -910,7 +978,17 @@
           // Phones hide a row's Move up / Move down / Remove buttons (no room next to the title):
           // the row's ⋯ menu offers them and presses the same buttons
           const rowActs = (k, row) => (row && $('.q-actions', row) && getComputedStyle($('.q-actions', row)).display === 'none' ? [['pup', 'Move up', 'upload'], ['pdown', 'Move down', 'download'], ['rm', 'Remove from collection', 'trash']].filter(([a]) => { const b = $(`[data-${a}]`, row); return b && !b.disabled; }).map(([a, label, ic]) => ({ label, icon: ic, run: () => $(`[data-${a}]`, row).click() })) : []);
-          bindSongRows($('#plsongs'), songs, { rowExtra: rowActs });
+          const playPlRow = (list, idx, how, pfArg, anchorEl, fallback, opts) => {
+            const spinEl = anchorEl && anchorEl.matches && anchorEl.matches('[data-srow]') ? ($('[data-splay]', anchorEl) || anchorEl) : anchorEl;
+            if (mine || !pfPending) return playSongs(list, idx, how, pfArg, anchorEl, fallback, opts);
+            return busy(spinEl, async () => {
+              const resolved = await pfP;
+              if (state.view !== 'playlist' || state.viewArg !== plId) return;
+              const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
+              return playSongs(songsOf(usePf, false).filter((t) => !t.card), idx, how, pfArg, anchorEl, fallback, opts);
+            });
+          };
+          bindSongRows($('#plsongs'), songs, { rowExtra: rowActs, play: playPlRow });
           const pfr = $('#pfretry');
           if (pfr) pfr.onclick = () => {
             const had = document.activeElement === pfr;
@@ -969,10 +1047,20 @@
               if (out) toast(`${countOf(out, 'items')} not in this library; left out of the queue`);
               return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle, ask });
             }
-            const all = [...playable(songs), ...localSongs]; const list = isBrowser() ? all.filter((t) => t.track_id != null || t.uri) : all; const out = all.length - list.length;
-            if (!list.length) return toast(out ? `${countOf(out, 'songs')} ${out === 1 ? 'plays' : 'play'} only elsewhere; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
-            if (out) toast(`${countOf(out, 'songs')} left out of ${hereName().toLowerCase()}'s queue: ${out === 1 ? 'it plays' : 'they play'} only elsewhere`);
-            return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle });
+            const go = async () => {
+              let useSongs = songs;
+              if (pfPending) {
+                const resolved = await pfP;
+                if (state.view !== 'playlist' || state.viewArg !== plId) return;
+                const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
+                useSongs = songsOf(usePf, false);
+              }
+              const all = [...playable(useSongs), ...localSongs]; const list = isBrowser() ? all.filter((t) => t.track_id != null || t.uri) : all; const out = all.length - list.length;
+              if (!list.length) return toast(out ? `${countOf(out, 'songs')} ${out === 1 ? 'plays' : 'play'} only elsewhere; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
+              if (out) toast(`${countOf(out, 'songs')} left out of ${hereName().toLowerCase()}'s queue: ${out === 1 ? 'it plays' : 'they play'} only elsewhere`);
+              return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle });
+            };
+            return pfPending ? busy(anchorEl, go) : go();
           };
           $('#plplay').onclick = (e) => (isBrowser() ? playAll(false, e.currentTarget) : playPlaylist(d.summary.id));
           if (songsHere) stickyHead(d.summary.name, (el) => (isBrowser() ? playAll(false, el) : playPlaylist(d.summary.id)));

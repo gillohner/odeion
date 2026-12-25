@@ -558,6 +558,167 @@ pub async fn delete_collection<Io: CollectionDeleteIo>(
     }
 }
 
+fn pick_field<T: PartialEq + Clone>(base: Option<&T>, loc: &T, rem: &T, rem_newer: bool) -> T {
+    match base {
+        Some(b) => {
+            let loc_changed = loc != b;
+            let rem_changed = rem != b;
+            if rem_changed && (!loc_changed || rem_newer) {
+                rem.clone()
+            } else {
+                loc.clone()
+            }
+        }
+        None => {
+            if rem_newer {
+                rem.clone()
+            } else {
+                loc.clone()
+            }
+        }
+    }
+}
+
+fn indexed_items(items: &[PlaylistItem]) -> Vec<((String, usize), &PlaylistItem)> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut out = Vec::with_capacity(items.len());
+    for it in items {
+        let idx = counts.entry(it.uri.as_str()).or_insert(0);
+        let key = (it.uri.clone(), *idx);
+        *idx += 1;
+        out.push((key, it));
+    }
+    out
+}
+
+/// Three-way merge between `local` and `remote` relative to an optional `base`. Without `base`,
+/// joins both lists so nothing is lost.
+pub fn merge_playlists(base: Option<&Playlist>, local: &Playlist, remote: &Playlist) -> Playlist {
+    let rem_newer = remote.updated_at > local.updated_at;
+    let mut merged = if rem_newer { remote.clone() } else { local.clone() };
+    merged.name = pick_field(base.map(|b| &b.name), &local.name, &remote.name, rem_newer);
+    merged.description = pick_field(
+        base.map(|b| &b.description),
+        &local.description,
+        &remote.description,
+        rem_newer,
+    );
+    merged.image = pick_field(base.map(|b| &b.image), &local.image, &remote.image, rem_newer);
+    merged.layout = pick_field(base.map(|b| &b.layout), &local.layout, &remote.layout, rem_newer);
+    merged.source_order = pick_field(
+        base.map(|b| &b.source_order),
+        &local.source_order,
+        &remote.source_order,
+        rem_newer,
+    );
+    merged.original = local.original.clone().or_else(|| remote.original.clone());
+    if local.created_at > 0 && (remote.created_at <= 0 || local.created_at <= remote.created_at) {
+        merged.created_at = local.created_at;
+    }
+
+    let base_keys = base.map(|b| indexed_items(&b.items)).unwrap_or_default();
+    let local_keys = indexed_items(&local.items);
+    let remote_keys = indexed_items(&remote.items);
+
+    let base_map: HashMap<&(String, usize), &PlaylistItem> =
+        base_keys.iter().map(|(k, it)| (k, *it)).collect();
+    let local_map: HashMap<&(String, usize), &PlaylistItem> =
+        local_keys.iter().map(|(k, it)| (k, *it)).collect();
+    let remote_map: HashMap<&(String, usize), &PlaylistItem> =
+        remote_keys.iter().map(|(k, it)| (k, *it)).collect();
+
+    let mut surviving: HashSet<(String, usize)> = HashSet::new();
+    for (k, _) in &local_keys {
+        if !(base_map.contains_key(k) && !remote_map.contains_key(k)) {
+            surviving.insert(k.clone());
+        }
+    }
+    for (k, _) in &remote_keys {
+        if !(base_map.contains_key(k) && !local_map.contains_key(k)) {
+            surviving.insert(k.clone());
+        }
+    }
+
+    let base_seq: Vec<&(String, usize)> = base_keys
+        .iter()
+        .map(|(k, _)| k)
+        .filter(|k| surviving.contains(*k))
+        .collect();
+    let local_base_seq: Vec<&(String, usize)> = local_keys
+        .iter()
+        .map(|(k, _)| k)
+        .filter(|k| base_map.contains_key(k) && surviving.contains(*k))
+        .collect();
+    let remote_base_seq: Vec<&(String, usize)> = remote_keys
+        .iter()
+        .map(|(k, _)| k)
+        .filter(|k| base_map.contains_key(k) && surviving.contains(*k))
+        .collect();
+
+    let local_reordered = base.is_some() && local_base_seq != base_seq;
+    let remote_reordered = base.is_some() && remote_base_seq != base_seq;
+    let take_remote_order = remote_reordered && (!local_reordered || rem_newer);
+
+    let pick_item = |k: &(String, usize)| -> PlaylistItem {
+        match (base_map.get(k), local_map.get(k), remote_map.get(k)) {
+            (Some(b), Some(l), Some(r)) => {
+                let mut out = (*l).clone();
+                let rem_src_changed = r.source != b.source;
+                let loc_src_changed = l.source != b.source;
+                if rem_src_changed && (!loc_src_changed || rem_newer) {
+                    out.source = r.source.clone();
+                }
+                if r.added_at != b.added_at && (l.added_at == b.added_at || rem_newer) {
+                    out.added_at = r.added_at;
+                }
+                out
+            }
+            (_, Some(l), Some(r)) => {
+                let mut out = (*l).clone();
+                if (rem_newer && r.source.is_some()) || l.source.is_none() {
+                    out.source = r.source.clone();
+                }
+                out
+            }
+            (_, Some(l), None) => (*l).clone(),
+            (_, None, Some(r)) => (*r).clone(),
+            _ => unreachable!("key comes from local_keys or remote_keys"),
+        }
+    };
+
+    let mut items = Vec::with_capacity(surviving.len());
+    if take_remote_order {
+        for (k, _) in &remote_keys {
+            if surviving.contains(k) {
+                items.push(pick_item(k));
+            }
+        }
+        for (k, _) in &local_keys {
+            if surviving.contains(k) && !remote_map.contains_key(k) {
+                items.push(pick_item(k));
+            }
+        }
+    } else {
+        for (k, _) in &local_keys {
+            if surviving.contains(k) {
+                items.push(pick_item(k));
+            }
+        }
+        for (k, _) in &remote_keys {
+            if surviving.contains(k) && !local_map.contains_key(k) {
+                items.push(pick_item(k));
+            }
+        }
+    }
+
+    merged.items = items;
+    merged.updated_at = local
+        .updated_at
+        .max(remote.updated_at)
+        .max(crate::ids::now_micros());
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3895,3 +3895,42 @@ async fn a_rename_after_an_unfinished_make_private_still_says_the_copy_is_there(
         "GET after /pub/ is removed clears public_kept: {got2}"
     );
 }
+
+#[tokio::test]
+async fn a_listeners_collection_missing_without_a_mark_is_kept_and_uploaded_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, _) = node(dir.path());
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    let app = router(s.clone());
+    let (_, made) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/collections",
+        Some(serde_json::json!({ "name": "Reset Kept", "uris": [SONG_A], "public": true })),
+    )
+    .await;
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+    assert_eq!(made["summary"]["visibility"], "public");
+    assert!(!fake.paths(ANN, PUBLISHED).is_empty());
+
+    // 1. Homeserver wiped without a mark: kept, uploaded again to /priv/, comes back private.
+    fake.files.lock().unwrap().remove(ANN);
+    let (st, got) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{got}");
+    assert_eq!(got["summary"]["visibility"], "private", "{got}");
+    assert_eq!(got["summary"]["synced"], true, "{got}");
+    assert!(!fake.paths(ANN, DRAFTS).is_empty(), "uploaded again to /priv/");
+    assert!(fake.paths(ANN, PUBLISHED).is_empty(), "stays private after reset");
+
+    // 2. Wiped again without a mark AND new homeserver refuses upload (`b 2`): never dropped!
+    fake.files.lock().unwrap().remove(ANN);
+    fake.rejects.lock().unwrap().insert(ANN.to_string());
+    let (st_l, list) = call(&app, &ann, "GET", "/v1/collections", None).await;
+    assert_eq!(st_l, StatusCode::OK, "{list}");
+    assert_eq!(names(&list), vec!["Reset Kept"], "{list}");
+    assert_eq!(list[0]["synced"], false, "kept as unsynced when refused: {list}");
+    let (st_g, detail) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
+    assert_eq!(st_g, StatusCode::OK, "{detail}");
+    assert_eq!(detail["summary"]["synced"], false, "{detail}");
+}
