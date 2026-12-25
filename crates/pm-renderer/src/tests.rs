@@ -396,6 +396,31 @@ async fn uris_and_callbacks_only_reach_what_the_controller_could() {
     assert_eq!(resp.status(), StatusCode::PRECONDITION_FAILED);
 }
 
+/// A callback's name is looked up again for each event: one that leads to this machine by then gets
+/// none, unless its subscriber is on this machine too.
+#[tokio::test]
+async fn an_event_goes_only_where_its_subscriber_could_send_it() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let cb = [format!("http://localhost:{port}/cb")];
+    let lan = Some("192.168.1.30".parse().unwrap());
+    let here = Some("127.0.0.1".parse().unwrap());
+    let sent = tokio::spawn(async move {
+        send_notify(&cb, lan, "uuid:lan", 0, "<x/>").await;
+        send_notify(&cb, here, "uuid:here", 0, "<x/>").await;
+    });
+    let (mut s, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("a subscriber on this machine gets its events")
+        .unwrap();
+    let mut buf = [0u8; 1024];
+    let n = tokio::io::AsyncReadExt::read(&mut s, &mut buf).await.unwrap();
+    let first = String::from_utf8_lossy(&buf[..n]).into_owned();
+    assert!(first.contains("SID: uuid:here"), "{first}");
+    drop(s);
+    sent.await.unwrap();
+}
+
 /// A LAN client can't pile up subscriptions: 32 from one controller, then 503; others still get
 /// theirs; renewing one is always fine (security review 2026-10-30, #5).
 #[tokio::test]
