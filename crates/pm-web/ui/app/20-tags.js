@@ -458,7 +458,8 @@
     const entries = [...byLabel.values()]
       .map((e) => ({ ...e, kept: e.keptUris.size, readOnly: e.editable === 0 && e.readOnlyCount > 0 }))
       .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
-    const selected = new Set(ytTicks && ytTicks.gen === navGen ? [...ytTicks.set].filter((l) => byLabel.has(l)) : []); ytTicks = { gen: navGen, set: selected };
+    const editable = new Set(entries.filter((e) => !e.readOnly).map((e) => e.label));
+    const selected = new Set(ytTicks && ytTicks.gen === navGen ? [...ytTicks.set].filter((l) => editable.has(l)) : []); ytTicks = { gen: navGen, set: selected };
     const oneAtATime = () => { if (ytBusy) toast('The last change is still being saved'); return ytBusy; };
     // (a change's end reads the tags again whichever draw it began in: the page may have been drawn, or left and opened, since)
     const here = () => state.view === 'tags';
