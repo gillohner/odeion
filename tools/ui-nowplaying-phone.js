@@ -12,7 +12,9 @@
 //   * a swipe down inside the sheet's list doesn't close it, on its head it does; a swipe down from
 //     the player closes Now playing and focus goes back to the mini player;
 //   * on the library page the mini player and the tabs share an edge (one surface), the tabs reach
-//     the screen's bottom, and the filter row and the quality chips are at least 12 px apart.
+//     the screen's bottom, and the filter row and the quality chips are at least 12 px apart;
+//   * on a small phone (320x640 with the system's bars) a finger that swipes up from just above the seek
+//     bar opens Up next and doesn't seek (the emulator's phone tour does the same swipe).
 //   node tools/ui-nowplaying-phone.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -113,6 +115,29 @@ const fixtures = { '/library/albums/formats': { body: formats }, '/library/track
     await page.click('#npart'); await page.waitForSelector('#nowplaying:not([hidden]) .np-player', { timeout: 5000 });
     const t = await page.evaluate(() => { const ov = document.querySelector('#nowplaying'); const p = ov.querySelector('.np-player').getBoundingClientRect(); const sh = ov.querySelector('.np-sheet:not([hidden])'); const r = sh && sh.getBoundingClientRect(); return { open: !ov.hidden, sheet: !!r && r.width > 0, beside: !!r && p.right <= r.left + 1 && r.top < p.bottom, one: !!ov.querySelector('.np-dock, .np-bsheet') }; });
     check(t.open && t.sheet && t.beside && !t.one, `1024: a tablet keeps the player beside the open sheet (open ${t.open}, sheet ${t.sheet}, beside ${t.beside}, one screen ${t.one})`);
+    await context.close();
+  }
+  {
+    // (the emulator's song: a title only, and a quality chip that ends in the middle of the screen. A finger is
+    // wide and the nearest thing gets it: the chip, or the seek bar once that stands 2 px higher)
+    const it = { id: 1, uri: 'track:1', title: 'Tone', artist: '', album: '', duration_ms: 120000 };
+    const tone = { ...zone, queue: [1, 2, 3].map((id) => ({ id, uri: `track:${id}`, title: 'Tone', artist: '' })), now_playing: { item: it, index: 0, position_ms: 6000, duration_ms: 120000, source_format: fmt, output_format: fmt, signal_path: { stages: [], bit_perfect: true, lossless: true, summary: '' } } };
+    const { page, context } = await fx.create(browser, 320, { mobile: true, touch: true, fixtures: { ...fixtures, '/zones': { body: [tone] } } });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [tone] })); });
+    await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+    await page.setViewportSize({ width: 320, height: 640 }); await fx.go(page, '/albums'); await page.waitForSelector('#main .grid .tile');
+    // (24 px put in for the status bar and the gesture bar)
+    await page.evaluate(async () => { const s = new CSSStyleSheet(); s.replaceSync((await (await fetch('/app.css')).text()).replace(/env\(safe-area-inset-(top|bottom)(, 0px)?\)/g, '24px')); document.adoptedStyleSheets = [s]; });
+    await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-transport'); await sleep(500);
+    const seeks = []; page.on('request', (r) => { if (r.method() === 'POST' && /"seek"/.test(r.postData() || '')) seeks.push(r.postData()); });
+    const on = await page.evaluate(() => { window.addEventListener('pointerdown', (e) => { window.__down = e.target.id || String(e.target.className); }, { capture: true, once: true }); const r = (s) => document.querySelector(`#nowplaying ${s}`).getBoundingClientRect(); return { seek: Math.round(r('#npseek').top), vol: Math.round(r('.np-vol').height), steps: document.querySelectorAll('#nowplaying .np-vol .vol-step').length }; });
+    const cdp = await context.newCDPSession(page); const finger = (y) => [{ x: 160, y, radiusX: 12, radiusY: 12, force: 1 }];
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: finger(352) });
+    for (let i = 1; i <= 12; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: finger(352 - i * 18) }); await sleep(16); }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    // (the finger starts at 352, as in the emulator: that is "just above" only while the bar's touch area begins at about 363)
+    const opened = await page.waitForFunction(() => (document.querySelector('#nowplaying .np-sheet-tabs')?.getBoundingClientRect().height || 0) > 0, null, { timeout: 5000 }).then(() => true, () => false);
+    check(on.steps === 2 && on.vol <= 20 && on.seek > 358 && on.seek < 370 && opened && !seeks.length, `320x640: the volume row with − and + is as low as its slider, and a swipe up from just above the seek bar opens Up next and doesn't seek (${JSON.stringify({ ...on, down: await page.evaluate(() => window.__down), opened, seeks })})`);
     await context.close();
   }
   await browser.close();
