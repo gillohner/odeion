@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **On *View all* for an artist's releases, *Previous* and *Next* are full-size tap targets in *Layout › Phone* too, and paging with the keyboard lands on the new page's heading instead of losing focus.** When a library artist was removed, opening *View all* says so plainly instead of offering *Try again*. Test: `tools/ui-phone-inline-retry.js`.
+
 ### 2026-12-24
 
 - **Back works while a menu's choice is still running.** One press leaves the page; before, the first one did nothing. A dialog or menu that opens a moment later still closes with Back and the page stays. Closing a sheet of Now playing right before Now playing itself no longer leaves an extra step for Back. Tests: `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-phone-dialog-actions.js`, `tools/ui-np-stop.js`.

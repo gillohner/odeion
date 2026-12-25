@@ -3337,6 +3337,7 @@ html[data-shell="phone"] .tokplaces a.lnk { display: inline-flex; align-items: c
 .relempty { margin: 0; }
 .relskel { height: 12px; width: 70%; margin-top: var(--sp-2); }
 .pager { display: flex; align-items: center; justify-content: center; gap: var(--sp-3); flex-wrap: wrap; margin: 20px 0 var(--sp-2); }
+html[data-shell="phone"] .pager .btn.sm { min-height: 44px; }
 .pageinfo { text-align: center; }
 .relsecs .art.skeleton { aspect-ratio: 1; }
 
@@ -3430,9 +3431,9 @@ html[data-shell="phone"] input[type=range] { height: 44px; margin-top: -13px; ma
    section-head sm buttons, row actions, and zone card transport/mute/Play to the same >= 44 px hit area
    without enlarging what is drawn (avoiding areas owned by open PRs). */
 @media not all and (pointer: coarse) {
-  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm, .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > :is(.icon-btn, .btn.sm), .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, [data-plplay], .zone-card .zc-controls .icon-btn, .zone-card .zc-now > [data-zsel], .tagdlg-head .icon-btn) { position: relative; isolation: isolate; }
+  html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm, .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > :is(.icon-btn:not([data-smore], [data-cmore]), .btn.sm), .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, [data-plplay], .zone-card .zc-controls .icon-btn, .zone-card .zc-now > [data-zsel], .tagdlg-head .icon-btn) { position: relative; isolation: isolate; }
   html[data-shell="phone"] :is(.chips:not(.pa-zones) .chip, .listbar .chip, .scopechips .chip, .srcchip, .srow .btn.sm, .sbar .sfilt, .section-head > .btn.sm:not(.selstart), .page-head > .actions > .btn.sm, .track .row-actions .icon-btn, .list-row:not([data-st-row]) > .btn.sm, .list-row > .row-actions:not(.q-actions) .icon-btn, .srow .q-actions .icon-btn, [data-plplay], .zone-card .zc-now > [data-zsel])::before { content: ''; position: absolute; inset: -4px -2px; z-index: var(--z-below); }
-  html[data-shell="phone"] :is(.list-row:not([data-st-row]) > .icon-btn, .tagdlg-head .icon-btn)::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
+  html[data-shell="phone"] :is(.list-row:not([data-st-row]) > .icon-btn:not([data-smore], [data-cmore]), .tagdlg-head .icon-btn)::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
   /* (Now playing's buttons stay above the taller volume slider under them, as on touch: in a low window
      it reached over Play's bottom edge) */
   html[data-shell="phone"] .np-transport .icon-btn { position: relative; }
