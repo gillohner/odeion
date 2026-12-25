@@ -398,4 +398,5 @@ ui-simple-ux-places.js simple-ux-places-shots
 ui-phone-queue-menu-and-rowplay.js phone-queue-menu-and-rowplay-shots
 ui-services-redraw.js services-redraw-shots
 ui-phone-tagdlg-and-yourtags.js phone-tagdlg-yourtags-shots
+ui-phone-keyboard.js phone-keyboard-shots
 ui-safari-remote.js safari-remote-shots
