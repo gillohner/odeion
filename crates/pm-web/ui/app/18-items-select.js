@@ -41,7 +41,7 @@
   const readTracks = async (ids, signal, onRead) => {
     const out = ids.map((id) => state.trackCache.get('track:' + id) || null);
     const need = [...new Set(ids.filter((id, k) => !out[k]))]; const got = new Map();
-    const worker = async () => { while (need.length) { const id = need.shift(); got.set(id, await api('GET', `/library/tracks/${id}`, undefined, { signal })); if (onRead) onRead(); } };
+    const worker = async () => { while (need.length) { const id = need.shift(); got.set(id, await api('GET', `/library/tracks/${id}`, undefined, { signal }).catch((e) => (e && e.status === 404 ? null : Promise.reject(e)))); if (onRead) onRead(); } };
     await Promise.all(Array.from({ length: Math.min(4, need.length) }, worker));
     rememberTracks([...got.values()]);
     return ids.map((id, k) => out[k] || got.get(id));
@@ -106,7 +106,12 @@
       if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
       const rw = reads ? readWait(zoneOf(o), o.shuffle ? '' : list[0].title || '', o.turn && o.turn.signal) : null;
       try {
-        const tr = await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null);
+        const tr = (await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null)).filter((t) => t && t.id != null);
+        addedCount = tr.length;
+        if (!tr.length) {
+          if (add || lastAsked(zoneOf(o), o.ask)) toast(list.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
+          return false;
+        }
         if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep();
         ok = await (how === 'replace' ? playTracks(tr, true, 'end', callOpt) : playTracks(tr, false, how, callOpt));
       } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
@@ -125,7 +130,7 @@
       ok = await (how === 'replace' ? playSourceItems(items, true, 'end', callOpt) : playSourceItems(items, false, how, callOpt));
     }
     const leftMsg = leftParts.length ? `${leftParts.join(', ')} left out` : '';
-    if (ok && leftMsg) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
+    if (ok && leftMsg && (add || lastAsked(zoneOf(o), o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
     return ok;
   };
   const copyLink = async (path) => { const u = location.origin + path; try { await navigator.clipboard.writeText(u); toast('Link copied'); } catch { toast(u); } };
