@@ -14,6 +14,7 @@ pub mod files;
 pub mod home;
 pub mod item;
 pub mod library;
+pub mod lyrics;
 pub mod qobuz;
 pub mod search;
 pub mod songs;
@@ -52,6 +53,7 @@ pub const CAPABILITIES: &[&str] = &[
     "service-library",
     "home",
     "service-downloads",
+    "lyrics",
 ];
 
 pub(crate) fn err(status: StatusCode, msg: &str) -> Response {
@@ -116,6 +118,10 @@ pub struct Phone {
     pub(crate) downloads: svc_downloads::Downloads,
     /// Songs added to the phone.
     pub(crate) songs: songs::Songs,
+    /// Cached lyrics from LRCLIB.
+    pub(crate) lyrics: lyrics::Cache,
+    /// LRCLIB origin (tests point it at a mock server).
+    pub(crate) lrclib_base: std::sync::RwLock<String>,
     /// The person's Pubky account, once its session is restored.
     account: tokio::sync::RwLock<Option<Arc<account::Account>>>,
     /// Asks the vault sync to run now (a sign-in made or ended here).
@@ -186,6 +192,7 @@ impl Phone {
         let store = Arc::new(store::FileStore::open(&c.dir)?);
         let streams = stream::Streams::open(&c.cache)?;
         let songs = songs::Songs::open(&c.dir)?;
+        let lyrics = lyrics::Cache::open(&c.dir);
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
@@ -202,6 +209,8 @@ impl Phone {
             streams,
             downloads: Default::default(),
             songs,
+            lyrics,
+            lrclib_base: std::sync::RwLock::new(pm_sources::lrclib::DEFAULT_BASE.into()),
             account: Default::default(),
             sync_now: Default::default(),
             data_now: Default::default(),
@@ -364,6 +373,11 @@ impl Phone {
     pub fn store(&self) -> &Arc<store::FileStore> {
         &self.store
     }
+
+    /// Point LRCLIB lookups for this phone instance at a mock server (tests).
+    pub fn set_lrclib_base(&self, url: &str) {
+        *self.lrclib_base.write().unwrap_or_else(|e| e.into_inner()) = url.trim_end_matches('/').to_string();
+    }
 }
 
 /// Whether a request carries the server's key: `Authorization: Bearer <key>`, or `token=<key>`
@@ -398,7 +412,9 @@ pub fn router(phone: Arc<Phone>) -> Router {
                 )),
         )
         .route("/v1/library/tracks/{id}", get(songs::track))
+        .route("/v1/library/tracks/{id}/lyrics", get(lyrics::track))
         .route("/v1/library/tracks/{id}/file", get(songs::file))
+        .route("/v1/lyrics", get(lyrics::get))
         .route("/v1/library/albums/{id}/cover", get(songs::cover))
         .route("/v1/item/{kind}/{id}", get(item::item))
         .route("/v1/item/{kind}/{id}/extras", get(item::extras))
