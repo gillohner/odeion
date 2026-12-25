@@ -452,6 +452,10 @@ struct Recorder {
     holds: AtomicU64,
     /// The next pause panics (a bug in the output).
     pause_panics: std::sync::atomic::AtomicBool,
+    /// Once a sink was open, the player doesn't let its device go.
+    keeps_device: std::sync::atomic::AtomicBool,
+    /// How often the zone waited for the device in vain.
+    waits: AtomicU64,
 }
 
 struct RecOutput {
@@ -469,6 +473,14 @@ impl Output for RecOutput {
     }
     fn caps(&self) -> &OutputCaps {
         &self.caps
+    }
+    fn let_go(&self, within: Duration) -> bool {
+        if *self.rec.opens.lock().unwrap() == 0 || !self.rec.keeps_device.load(Ordering::SeqCst) {
+            return true;
+        }
+        std::thread::sleep(within);
+        self.rec.waits.fetch_add(1, Ordering::SeqCst);
+        false
     }
     async fn open(&self, fmt: AudioFormat) -> Result<Box<dyn AudioSink>, SinkError> {
         let n = {
@@ -800,6 +812,53 @@ async fn format_change_drains_and_reopens() {
         kinds(&drain_events(&mut r.events)),
         ["start:a:false", "end:a", "start:b:false", "end:b", "stopped"]
     );
+}
+
+/// The player still has the last song's device when the next one, in another format, is due: the
+/// zone waits for it, but not with a Stop, a Next or a Play of another song at hand.
+#[tokio::test]
+async fn a_command_ends_the_wait_for_a_players_device() {
+    for cmd in ["stop", "next", "play"] {
+        let mut r = rig(&[("a", RATE, 100), ("b", 2 * RATE, 100), ("c", RATE, 200)]);
+        r.gate.allow(1000);
+        r.rec.keeps_device.store(true, Ordering::SeqCst);
+        r.zone.enqueue(
+            vec![QueueItem::new("a"), QueueItem::new("b"), QueueItem::new("c")],
+            Insert::End,
+        );
+        r.zone.play();
+        let waits = || r.rec.waits.load(Ordering::SeqCst);
+        wait_for(|| waits() > 0).await;
+        if cmd == "stop" {
+            r.zone.stop();
+            tokio::time::timeout(Duration::from_secs(2), r.zone.wait_stopped())
+                .await
+                .expect("Stop doesn't wait for the device");
+        } else {
+            match cmd {
+                "next" => r.zone.next(),
+                _ => r.zone.play_index(2),
+            }
+            // The wait is now the one for c (one may still have ended for b)
+            let before = waits();
+            wait_for(|| waits() > before + 1).await;
+        }
+        r.rec.keeps_device.store(false, Ordering::SeqCst);
+        let st = r.zone.wait_stopped().await;
+        assert_eq!(st.error, None, "{cmd}");
+        let k = kinds(&drain_events(&mut r.events));
+        if cmd == "stop" {
+            assert_eq!(k, ["start:a:false", "end:a", "stopped"]);
+            assert_eq!(*r.rec.opens.lock().unwrap(), 1, "b's sink never opened");
+        } else {
+            // (not stopped in between, and nothing of b)
+            assert_eq!(
+                k,
+                ["start:a:false", "end:a", "start:c:false", "end:c", "stopped"],
+                "{cmd}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

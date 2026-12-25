@@ -604,6 +604,13 @@ pub trait Output: Send + Sync {
     fn id(&self) -> OutputId;
     fn name(&self) -> String;
     fn caps(&self) -> &OutputCaps;
+    /// Whether the device of this output's last sink is let go, waiting at most `within` for it.
+    /// A dropped sink is let go at once, except on a player across the network, which closes its
+    /// device after it hears of that and takes no other sink until then. The zone asks before it
+    /// opens the output, so a Stop or another song's Play doesn't wait for a slow device.
+    fn let_go(&self, _within: Duration) -> bool {
+        true
+    }
     /// Whether unmuting brings the device back to the level it had before the mute (a mute
     /// switch: most outputs). `false` where the device has no mute of its own and unmuting is a
     /// level the output chooses (AirPlay receivers, Squeezebox players): the zone then holds that

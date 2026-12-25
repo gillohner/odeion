@@ -216,7 +216,8 @@ enum Prefetch {
 /// answers is open long before; one that doesn't answer is not waited for.
 const PREFETCH_SETTLE: Duration = Duration::from_millis(500);
 
-/// How often a track's end, waiting for the next item still opening, looks for a command.
+/// How often a wait (a track's end for the next item still opening, an open for a player to let
+/// its device go) looks for a command.
 const PREFETCH_POLL: Duration = Duration::from_millis(50);
 
 impl Prefetched {
@@ -641,8 +642,11 @@ impl Engine {
                     if self.begin(index, item, source, proc) {
                         return;
                     }
-                    // Sink could not open: error is set, stop.
-                    self.stop();
+                    // Sink could not open: error is set, stop. Or a command that says what
+                    // plays now ended the wait for it: that one is next.
+                    if !self.interrupted() {
+                        self.stop();
+                    }
                     return;
                 }
                 Err(e) => {
@@ -1167,7 +1171,9 @@ impl Engine {
 
     /// Make `self.sink` an open sink in `fmt`. `drain` plays out a sink
     /// being replaced (format change at a track boundary); otherwise its
-    /// buffer is discarded.
+    /// buffer is discarded. False without an error when the device is gone
+    /// (`pending_gone`), or when a command that replaces what plays came
+    /// before the output could open.
     fn ensure_sink(&mut self, fmt: AudioFormat, drain: bool) -> bool {
         if self.sink.as_ref().is_some_and(|s| s.format() == fmt) {
             return true;
@@ -1186,6 +1192,12 @@ impl Engine {
             }
         }
         self.sink_paused = false;
+        // A player across the network may still be closing its device after the last sink
+        while !self.output.let_go(PREFETCH_POLL) {
+            if self.interrupted() {
+                return false;
+            }
+        }
         let _runtime = self.runtime.as_ref().map(|h| h.enter());
         match block_on(self.output.open(fmt)) {
             Ok(s) => {
@@ -1217,7 +1229,8 @@ impl Engine {
     }
 
     /// Switch to `item` as the current track. Returns false if the sink
-    /// could not be opened (error already recorded).
+    /// could not be opened: the error is recorded, or a command that
+    /// replaces what plays is waiting.
     fn begin(
         &mut self,
         index: usize,
@@ -1533,9 +1546,19 @@ impl Engine {
             }
             match opened {
                 Ok((source, proc)) => {
+                    let id = item.id;
                     // `begin` drains the sink only when the format changes.
                     if !self.begin(index, item, source, proc) {
-                        self.stop();
+                        if !self.interrupted() {
+                            self.stop();
+                            return;
+                        }
+                        // The queue is at the item that was due: a Next goes to the one after it
+                        let mut q = self.queue.lock().expect("queue poisoned");
+                        // (unless it is gone from the queue: another queue by now)
+                        if let Some(at) = q.position_of(id) {
+                            q.set_current(Some(at));
+                        }
                     }
                     return;
                 }

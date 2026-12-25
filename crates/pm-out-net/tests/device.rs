@@ -10,6 +10,7 @@ use pm_zones::outputs::NullOutput;
 use pm_zones::{AudioSink, DeviceMode, Output, OutputDevice, OutputId, OutputRegistry, SinkError};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The phone's output as the endpoint offers it: plays like the null output, and reports the DAC
 /// the app last saw.
@@ -25,6 +26,8 @@ struct Phone {
     opens: std::sync::atomic::AtomicU64,
     /// Its first sink asks to be opened afresh at the next song (full level no longer allowed)
     first_reopens_at_track: std::sync::atomic::AtomicBool,
+    /// How long its device takes to close
+    closes_in: Mutex<Duration>,
     /// Its level as Android reports it (the media volume)
     level: Mutex<Option<pm_model::ZoneVolume>>,
 }
@@ -39,6 +42,7 @@ impl Phone {
             reopen: Arc::default(),
             opens: Default::default(),
             first_reopens_at_track: Default::default(),
+            closes_in: Mutex::new(Duration::ZERO),
             level: Mutex::new(None),
         }
     }
@@ -51,7 +55,15 @@ struct PhoneSink(
     Arc<std::sync::atomic::AtomicBool>,
     /// This sink asks to be opened afresh at the next song
     bool,
+    /// How long its device takes to close
+    Duration,
 );
+
+impl Drop for PhoneSink {
+    fn drop(&mut self) {
+        std::thread::sleep(self.4);
+    }
+}
 
 impl AudioSink for PhoneSink {
     fn format(&self) -> AudioFormat {
@@ -136,6 +148,7 @@ impl Output for Phone {
             self.gone.clone(),
             self.reopen.clone(),
             reopens,
+            *self.closes_in.lock().unwrap(),
         )))
     }
 }
@@ -554,10 +567,10 @@ async fn a_replacement_on_a_dac_that_went_is_gone_not_the_speaker() {
     );
 }
 
-fn write_wav(path: &std::path::Path, frames: usize, seed: i32) {
+fn write_wav(path: &std::path::Path, sample_rate: u32, frames: usize, seed: i32) {
     let spec = hound::WavSpec {
         channels: 2,
-        sample_rate: 48_000,
+        sample_rate,
         bits_per_sample: 24,
         sample_format: hound::SampleFormat::Int,
     };
@@ -580,11 +593,21 @@ async fn the_next_song_in_the_same_format_opens_afresh_when_the_phone_asks() {
         .first_reopens_at_track
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let out: Arc<dyn Output> = Arc::new(NetOutput::connect(serving.addr(), &cell).unwrap().remove(0));
+    assert_eq!(play_two(out, 48_000).await, None);
+    assert_eq!(
+        phone.opens.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the second song opened afresh on the phone"
+    );
+}
+
+/// A zone on `out` plays a song in 48 kHz and one in `rate` to the queue's end: its error, if any.
+async fn play_two(out: Arc<dyn Output>, rate: u32) -> Option<String> {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a.wav");
     let b = dir.path().join("b.wav");
-    write_wav(&a, 9600, 1);
-    write_wav(&b, 9600, 2);
+    write_wav(&a, 48_000, 9600, 1);
+    write_wav(&b, rate, 9600, 2);
     let zone = pm_zones::Zone::new(
         pm_zones::ZoneId::new("phone"),
         "phone",
@@ -599,12 +622,94 @@ async fn the_next_song_in_the_same_format_opens_afresh_when_the_phone_asks() {
         pm_zones::Insert::End,
     );
     zone.play();
-    let st = zone.wait_stopped().await;
-    assert_eq!(st.error, None);
-    assert_eq!(
-        phone.opens.load(std::sync::atomic::Ordering::SeqCst),
-        2,
-        "the second song opened afresh on the phone"
+    zone.wait_stopped().await.error
+}
+
+/// A phone takes a moment to close its device. The next song opens the output again right after the
+/// last one, in another format or because the phone asks for it: it waits for that moment, and the
+/// queue goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_next_song_waits_for_a_phone_slow_to_close() {
+    for (rate, asks) in [(96_000, false), (48_000, true)] {
+        let (phone, serving, cell) = phone();
+        *phone.closes_in.lock().unwrap() = Duration::from_millis(100);
+        phone
+            .first_reopens_at_track
+            .store(asks, std::sync::atomic::Ordering::SeqCst);
+        let out = NetOutput::connect(serving.addr(), &cell).unwrap().remove(0);
+        assert_eq!(play_two(Arc::new(out), rate).await, None, "{rate} Hz next");
+        assert_eq!(
+            phone.opens.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "{rate} Hz next: opened afresh"
+        );
+    }
+}
+
+/// The same in a group, where one player is slower to close than the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_groups_next_song_waits_for_its_slowest_player() {
+    let players = [phone(), phone()];
+    *players[0].0.closes_in.lock().unwrap() = Duration::from_millis(20);
+    *players[1].0.closes_in.lock().unwrap() = Duration::from_millis(100);
+    let members = players
+        .iter()
+        .map(|(_, s, cell)| {
+            Arc::new(NetOutput::connect(s.addr(), cell).unwrap().remove(0)) as Arc<dyn Output>
+        })
+        .collect();
+    let g = Arc::new(pm_zones::outputs::GroupOutput::new("Both", members).unwrap());
+    assert_eq!(play_two(g.clone(), 96_000).await, None);
+    for (phone, ..) in &players {
+        assert_eq!(phone.opens.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+    // The group says so itself while its second player still closes (so a zone can take a Stop)
+    *players[1].0.closes_in.lock().unwrap() = Duration::from_secs(1);
+    drop(g.open(AudioFormat::pcm(48_000, 24, 2)).await.unwrap());
+    assert!(
+        !g.let_go(Duration::from_millis(200)),
+        "the second player still has its device"
+    );
+    assert!(g.let_go(Duration::from_secs(5)));
+}
+
+/// Only a session that is on its way out is waited for: an output another zone plays on is refused
+/// at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_output_in_use_is_refused_at_once() {
+    let (phone, serving, cell) = phone();
+    *phone.closes_in.lock().unwrap() = Duration::from_millis(100);
+    let connect = || NetOutput::connect(serving.addr(), &cell).unwrap().remove(0);
+    let (mine, theirs) = (connect(), connect());
+    let fmt = AudioFormat::pcm(48_000, 24, 2);
+    // (also with a session before that has ended)
+    drop(theirs.open(fmt).await.unwrap());
+    let playing = theirs.open(fmt).await.unwrap();
+    let asked = Instant::now();
+    let e = mine.open(fmt).await.err().expect("refused").to_string();
+    assert!(e.contains("is in use"), "{e}");
+    assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
+    // The other zone stops: the output is there for this one
+    drop(playing);
+    drop(mine.open(fmt).await.expect("free again"));
+}
+
+/// A phone that doesn't get its device closed: the output is refused after a while, no zone waits
+/// for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_that_never_closes_is_not_waited_for_forever() {
+    let (phone, serving, cell) = phone();
+    *phone.closes_in.lock().unwrap() = Duration::from_secs(60);
+    let out = NetOutput::connect(serving.addr(), &cell).unwrap().remove(0);
+    let fmt = AudioFormat::pcm(48_000, 24, 2);
+    drop(out.open(fmt).await.unwrap());
+    let asked = Instant::now();
+    let e = out.open(fmt).await.err().expect("refused").to_string();
+    assert!(e.contains("is in use"), "{e}");
+    let waited = asked.elapsed();
+    assert!(
+        (Duration::from_secs(2)..Duration::from_secs(6)).contains(&waited),
+        "{waited:?}"
     );
 }
 
