@@ -176,13 +176,14 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
     await page.evaluate(() => { const sk = document.querySelector('#npseek'); if (sk) sk.dataset.dragging = '1'; });
     await page.click('#nowplaying .np-transport [data-npt="toggle"]');
     const npDisabledWhileBusy = await page.evaluate(() => document.querySelector('#nowplaying .np-transport [data-npt="toggle"]').getAttribute('aria-disabled'));
+    const npMidLabels = await page.evaluate(() => [...document.querySelectorAll('#nowplaying [data-npt="toggle"]')].map((b) => b.getAttribute('aria-label')).join());
     await page.click('#nowplaying .np-transport [data-npt="toggle"]');
     await page.evaluate(() => { const sk = document.querySelector('#npseek'); if (sk) delete sk.dataset.dragging; });
     await letGo();
     const npDeadline = Date.now() + 3000;
     while (sent.length < 2 && Date.now() < npDeadline) await sleep(50);
     await page.waitForFunction(() => !document.querySelector('#nowplaying .np-transport [data-npt="toggle"]')?.classList.contains('is-busy'), null, { timeout: 5000 }).catch(() => {});
-    check(npAllRepeat && npDisabledWhileBusy === null && JSON.stringify(sent) === '["pause","play"]', `rapid Now Playing [data-npt="toggle"] while redraw deferred does not disable and sends both presses (${npAllRepeat}, ${npDisabledWhileBusy}, ${JSON.stringify(sent)})`);
+    check(npAllRepeat && npMidLabels === 'Play,Play' && npDisabledWhileBusy === null && JSON.stringify(sent) === '["pause","play"]', `rapid Now Playing [data-npt="toggle"] while redraw deferred changes every Play button there, does not disable and sends both presses (${npAllRepeat}, ${npMidLabels}, ${npDisabledWhileBusy}, ${JSON.stringify(sent)})`);
     await page.click('#npclose');
     await page.waitForFunction(() => document.querySelector('#nowplaying').hidden);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -195,21 +196,25 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
     await page.waitForFunction(() => document.querySelector('#nowplaying').hidden);
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.waitForFunction(() => document.documentElement.dataset.shell === 'desktop', null, { timeout: 3000 });
-    // rapid double press on Zones card's [data-zt="toggle"], including a stale pre-press tick and pause WS event
+    // rapid double press on Zones card's [data-zt="toggle"], from the keyboard, including a stale pre-press tick (the focus stays) and pause WS event
     sent.length = 0; releaseFirst = null;
     await fx.go(page, '/zones');
     await page.waitForSelector('[data-zcard="kitchen"] [data-zt="toggle"]');
-    await page.click('[data-zcard="kitchen"] [data-zt="toggle"]');
+    await page.focus('[data-zcard="kitchen"] [data-zt="toggle"]');
+    await page.keyboard.press('Space');
     const zMidPill = await page.evaluate(() => document.querySelector('[data-zcard="kitchen"] .zc-head .pill:not([data-zmembers])')?.textContent || '');
     await send(zone('kitchen', 'Kitchen', 'playing', playing(1, 61250)));
-    const zMidTitle = await page.evaluate(() => document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]').title);
-    await page.locator('[data-zcard="kitchen"] [data-zt="toggle"]').click({ force: true });
+    const zMidFocus = await page.evaluate(() => {
+      const b = document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]');
+      return { title: b?.title || '', focused: document.activeElement === b };
+    });
+    await page.keyboard.press('Space');
     await send(zone('kitchen', 'Kitchen', 'paused', playing(1, 61250)));
     await letGo();
     const zDeadline = Date.now() + 3000;
     while (sent.length < 2 && Date.now() < zDeadline) await sleep(50);
     await page.waitForFunction(() => document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]')?.title === 'Pause' && !document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]')?.classList.contains('is-busy'), null, { timeout: 5000 }).catch(() => {});
-    check(zMidPill === 'paused' && zMidTitle === 'Play' && sent.length === 2 && sent[0] === 'pause' && sent[1] === 'play' && await page.evaluate(() => document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]').title === 'Pause'), `rapid Zones [data-zt="toggle"] updates pill and survives stale tick + intermediate paused event (${zMidPill}, ${zMidTitle}, ${JSON.stringify(sent)})`);
+    check(zMidPill === 'paused' && zMidFocus.title === 'Play' && zMidFocus.focused && sent.length === 2 && sent[0] === 'pause' && sent[1] === 'play' && await page.evaluate(() => document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]').title === 'Pause'), `rapid Zones [data-zt="toggle"] updates pill, keeps focus across stale tick, and sends both keyboard presses (${zMidPill}, ${JSON.stringify(zMidFocus)}, ${JSON.stringify(sent)})`);
     check(!state.errors.length, `rapid #toggle: no page error (${state.errors.join(' | ') || 'none'})`);
     await context.close();
   }
@@ -313,6 +318,23 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
     const all = await page.evaluate(() => window.__p.join());
     check(asked && waits === '' && all === one && sent.join() === (zone0 ? 'play' : ''), `${key} waits for /zones (${zone0 || 'This browser'}), then ${press} on This browser's card: ${zone0 ? 'both count' : "only the card's press counts"} (${waits || 'nothing'}, ${one}, ${all}; to Kitchen: ${sent.join() || 'nothing'})`);
     check(!state.errors.length, `${key}, then ${press} on the card: no page error (${state.errors.join(' | ') || 'none'})`);
+    await context.close();
+  }
+  {
+    // renderBar() on connect before /zones arrives also keeps Play when pm.zone is unset and pm.bar names This browser
+    const { context, page } = await fx.create(browser, 1280);
+    await context.addInitScript(() => {
+      localStorage.removeItem('pm.zone');
+      localStorage.setItem('pm.bar', JSON.stringify({ zone: 'This browser', title: 'Kept Song', sub: 'Artist', transport: 'playing' }));
+    });
+    let releaseZones = null;
+    await page.route('**/v1/zones', (r) => new Promise((res) => { releaseZones = () => res(r.fulfill({ status: 200, contentType: 'application/json', body: '[]' })); }));
+    await fx.go(page, '/');
+    // (the app's own drawing, not index.html's first paint: renderBar notes the icon it drew)
+    await page.waitForFunction(() => document.querySelector('#toggle')._barIcon && document.querySelector('.player').dataset.stale === '1');
+    const beforeZones = await page.evaluate(() => ({ label: document.querySelector('#toggle')?.getAttribute('aria-label'), href: document.querySelector('#toggle use')?.getAttribute('href') }));
+    if (releaseZones) releaseZones();
+    check(beforeZones.label === 'Play' && beforeZones.href === '#i-play', `stale renderBar with unset pm.zone and This browser pm.bar keeps Play (${JSON.stringify(beforeZones)})`);
     await context.close();
   }
   {

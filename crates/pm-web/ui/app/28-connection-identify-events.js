@@ -212,7 +212,7 @@
     const nextIds = Object.keys(nextZones).sort().join(',');
     const zonesUiChanged = prevIds !== nextIds || (zones || []).some((nz) => {
       const oz = oldZones[nz.id];
-      return !oz || oz.transport !== nz.transport || oz.error !== nz.error || (oz.now_playing && oz.now_playing.item.id) !== (nz.now_playing && nz.now_playing.item.id);
+      return !oz || oz.transport !== nextZones[nz.id].transport || oz.error !== nz.error || (oz.now_playing && oz.now_playing.item.id) !== (nz.now_playing && nz.now_playing.item.id);
     });
     if (state.view === 'zones' && zonesUiChanged && !$('#main [data-zvol][data-dragging]')) render();
   };
