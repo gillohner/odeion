@@ -241,20 +241,29 @@ async function runSpotifyStale(browser, width, add) {
   } finally { await context.close(); }
 }
 
-async function runSpotifyPausedNext(browser, width, fromZones = false) {
-  const at = `${width} Kitchen paused, ${fromZones ? 'Zones card ' : ''}Next while Spotify Connect devices wait`;
-  const pausedKitchen = { ...kitchen, transport: 'paused', queue: [{ id: 1, title: 'Paused song' }, { id: 2, title: 'Next song' }], queue_index: 0, now_playing: { item: { title: 'Paused song' }, duration_ms: 180000, position_ms: 10000 } };
+// `how`: 'next' and 'back' (Previous within 3 s) start the paused Kitchen, from the bar, 'zones' and 'zonesback' from its
+// card, 'radio' too (Next on the last song, its radio goes on): they call the Spotify start off. The Kitchen starts nothing
+// for 'past' and 'zonespast' (Previous past 3 s), 'first' (Previous on the first song) and 'last', 'one', 'station' (Next on
+// the last one: no radio, repeat one, a station the radio can't go on from), nor for 'other' (Next on the Office): Spotify starts
+async function runSpotifyPausedNext(browser, width, how) {
+  const fromZones = how.startsWith('zones') || how === 'other'; const back = /back|past|first/.test(how); const silent = /past|first|last|one$|station/.test(how); const off = !silent && how !== 'other'; const near = /back|first/.test(how);
+  const on = how === 'other' ? 'office' : 'kitchen'; const step = back ? 'previous' : 'next';
+  const at = `${width} Kitchen paused, ${on === 'office' ? 'the Office\'s ' : fromZones ? 'Zones card ' : ''}${back ? `Previous ${near ? 'within' : 'past'} 3 s` : 'Next'}${{ first: ' on the first song', last: ' on the last song', one: ' on the last song, radio and repeat one on,', station: ' on a station, radio on,', radio: ' on the last song, radio on,' }[how] || ''} while Spotify Connect devices wait`;
+  const pausedKitchen = { ...kitchen, transport: 'paused', queue: [{ id: 1, uri: 'track:1', title: 'Paused song' }, { id: 2, uri: how === 'station' ? 'https://radio.example/live' : 'tidal:track:2', title: 'Next song' }], repeat: how === 'one' ? 'one' : 'off', queue_index: /back|past|last|radio|one$|station/.test(how) ? 1 : 0, radio: /radio|one$|station/.test(how), now_playing: { item: { title: 'Paused song' }, duration_ms: 180000, position_ms: near ? 1500 : 10000 } };
+  const office = { ...pausedKitchen, id: 'office', name: 'Office' }; const zonesNow = on === 'office' ? [pausedKitchen, office] : [pausedKitchen];
+  const after = (z) => (/last|one$|station/.test(how) ? { ...z, transport: 'stopped', now_playing: null } : silent ? { ...z, now_playing: { ...z.now_playing, position_ms: 0 } } : { ...z, transport: 'playing', queue_index: 1, now_playing: { item: { title: 'Next song' }, duration_ms: 180000, position_ms: 0 } });
   const spFix = {
     ...fixtures,
     ...kitchenFixtures,
-    '/zones': { body: [pausedKitchen] },
-    '/zones/kitchen/transport': { body: { ...pausedKitchen, transport: 'playing', queue_index: 1, now_playing: { item: { title: 'Next song' }, duration_ms: 180000, position_ms: 0 } } },
+    '/zones': { body: zonesNow },
+    '/zones/kitchen/transport': { body: after(pausedKitchen) },
+    '/zones/office/transport': { body: after(office) },
     '/discover/play': { body: { uri: ELSE, plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' }, spotify_uris: ['spotify:track:99'], items: [], track_ids: [], connect: [] } },
     '/sources/spotify/devices': { body: [{ id: 'sp1', name: 'Speaker', type: 'Speaker', is_active: true }] },
     '/sources/spotify/play': { body: {} },
   };
   const { page, context, state } = await fx.create(browser, width, { fixtures: spFix, zone: 'kitchen', delay: () => 0 });
-  await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [pausedKitchen] })); });
+  await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: zonesNow })); });
   await logToasts(page);
   let devices = 0; let go; const held = new Promise((r) => { go = r; });
   await page.route('**/v1/sources/spotify/devices', async (r) => { devices++; await held; return r.fallback(); });
@@ -264,22 +273,20 @@ async function runSpotifyPausedNext(browser, width, fromZones = false) {
     await play.waitFor({ timeout: 15000 });
     await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 15000 });
     await play.click();
-    for (let k = 0; k < 40 && !devices; k++) await page.waitForTimeout(50);
+    for (let k = 0; k < 200 && !devices; k++) await page.waitForTimeout(50);
     check(devices === 1, `${at}: Spotify devices asked first (${devices})`);
     if (fromZones) {
       await page.locator('.nav-item[data-view="zones"]').first().click();
-      const nextBtn = page.locator('[data-zcard="kitchen"] [data-zt="next"]');
-      await nextBtn.waitFor({ timeout: 6000 });
-      await nextBtn.click();
-      await page.waitForFunction(() => /Next song/.test(document.querySelector('[data-zcard="kitchen"]')?.textContent || ''), null, { timeout: 6000 });
-    } else {
-      await page.click('#next');
-      await page.waitForFunction(() => /Next song/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 6000 });
-    }
-    const read = page.waitForResponse((r) => /spotify\/devices/.test(r.url())); go(); await (await read).finished(); await page.waitForTimeout(400);
+      const stepBtn = page.locator(`[data-zcard="${on}"] [data-zt="${step}"]`);
+      await stepBtn.waitFor({ timeout: 6000 });
+      await fx.landed(page, new RegExp(`/zones/${on}/transport$`), () => { stepBtn.click().catch(() => {}); });
+    } else await fx.landed(page, /\/zones\/kitchen\/transport$/, () => { page.click(back ? '#prev' : '#next').catch(() => {}); });
+    if (!silent) await page.waitForFunction((q) => /Next song/.test(document.querySelector(q)?.textContent || ''), fromZones ? `[data-zcard="${on}"]` : '.player', { timeout: 6000 });
+    await fx.landed(page, /\/sources\/spotify\/devices$/, go);
+    if (off) await page.waitForTimeout(300); else await page.waitForFunction(() => window.__toasts.includes('Playing on Spotify'), null, { timeout: 6000 }).catch(() => {});
     const spCalls = state.hits.filter((h) => h.v === '/sources/spotify/play').length;
     const said = await page.evaluate(() => window.__toasts);
-    check(spCalls === 0 && !said.includes('Playing on Spotify'), `${at}: Next on paused speaker supersedes Spotify Connect (${spCalls} calls, ${JSON.stringify(said)})`);
+    check(off ? spCalls === 0 && !said.includes('Playing on Spotify') : spCalls === 1 && said.includes('Playing on Spotify'), `${at}: ${off ? 'the speaker plays, Spotify starts nothing' : 'calls nothing off, Spotify starts'} (${spCalls} calls, ${JSON.stringify(said)})`);
     check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
   } finally { await context.close(); }
 }
@@ -293,7 +300,7 @@ async function runSpotifyPausedNext(browser, width, fromZones = false) {
       }
       try { await runKitchen(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} kitchen: ${e.message}`); }
       for (const add of ['', 'found', 'devices']) { try { await runSpotifyStale(browser, width, add); } catch (e) { failed++; console.log(`FAIL ${width} spotify stale${add ? ' add' : ''}: ${e.message}`); } }
-      for (const fromZones of [false, true]) { try { await runSpotifyPausedNext(browser, width, fromZones); } catch (e) { failed++; console.log(`FAIL ${width} spotify paused next${fromZones ? ' zones' : ''}: ${e.message}`); } }
+      for (const how of width === 1280 ? ['next', 'zones', 'back', 'zonesback', 'radio', 'past', 'zonespast', 'first', 'last', 'one', 'station', 'other'] : ['next', 'zones']) { try { await runSpotifyPausedNext(browser, width, how); } catch (e) { failed++; console.log(`FAIL ${width} spotify paused step ${how}: ${e.message}`); } }
       for (const how of ['slow', 'refused', 'youtube', 'add', 'deezer', 'switch']) {
         try { await runZoneSays(browser, width, how); } catch (e) { failed++; console.log(`FAIL ${width} kitchen ${how}: ${e.message}`); }
       }

@@ -743,7 +743,9 @@ async function runNodeZoneStaleAndSwitch(browser) {
         '/playlists/c1/play-from': fx.twoSongs['/playlists/c1/play-from'],
       },
     });
-    await page.route('**/v1/playlists/c1/play-from', async (r) => { await Promise.race([held1, new Promise((res) => setTimeout(res, 10000))]); return r.fallback(); });
+    await page.route('**/v1/playlists/c1/play-from', async (r) => { await held1; return r.fallback().catch(() => {}); });
+    // (a plain notice goes by itself after 3.8 s: here it stays, so only the end of that read can take it away)
+    await page.addInitScript(() => { const st = window.setTimeout; window.setTimeout = (f, ms, ...a) => (ms === 3800 ? 0 : st(f, ms, ...a)); });
     try {
       await fx.go(page, '/playlists');
       await page.locator('[data-plplay="c1"]').waitFor({ timeout: 15000 });
@@ -753,11 +755,12 @@ async function runNodeZoneStaleAndSwitch(browser) {
       await page.locator('#main .libnav [data-libnav="favourites"]').click();
       await page.locator('#favplay').click();
       await page.waitForFunction(() => /\/library\/tracks\/2\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 10000 });
+      check(await page.evaluate(() => document.querySelector('#toast').classList.contains('show') && /Finding where these songs play/.test(document.querySelector('#toast').textContent)), '1280 Overtaken slow collection Play: its notice is still there while its read is held');
       await fx.landed(page, /\/playlists\/c1\/play-from$/, goPf1);
       const staleToast = await page.evaluate(() => document.querySelector('#toast').classList.contains('show') && /Finding where these songs play/.test(document.querySelector('#toast')?.textContent || ''));
       check(!staleToast, '1280 Overtaken slow collection Play: silent Bookmarks Play takeover clears "Finding where these songs play…" when collection settles');
       check(!state.errors.length, `1280 Overtaken slow collection Play: no page errors ${state.errors.join(' | ')}`);
-    } finally { await context.close(); }
+    } finally { goPf1(); await context.close(); }
   }
   // A big collection: the node looks its songs up in one read, which can take longer than the 20 s a start has
   {

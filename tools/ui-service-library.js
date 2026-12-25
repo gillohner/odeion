@@ -68,7 +68,7 @@ const run = async (browser, w, info, role) => {
       if (r.tidal === 'hold') return; // (never answers: the kept section is what shows)
       if (r.tidal === 'off') return json({ error: 'Sign in to TIDAL first' }, 412);
       if (r.slow && lib[2] === 'new') await sleep(r.slow);
-      if (r.slowTracks && lib[2] === 'tracks') await sleep(r.slowTracks);
+      if (r.holdTracks && lib[2] === 'tracks') await r.holdTracks;
       return json({ source: 'tidal', kind: lib[2], items: PAGES[lib[2]], total: PAGES[lib[2]].length });
     }
     if (decodeURIComponent(v) === '/sources/tidal/items/playlist:abcd-1234') return json(PLAYLIST);
@@ -249,14 +249,21 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await fx.go(p, '/');
     await p.waitForSelector('#hshufmine', { timeout: 5000 }).catch(() => {});
     await p.evaluate(() => { window.__audioPlays = []; });
-    // (pressed twice: one shuffle; the saved songs slow to come: the button says it is at work)
-    r.slowTracks = 900;
-    await p.evaluate(() => { const b = document.querySelector('#hshufmine'); b.click(); b.click(); });
-    await sleep(350);
-    const working = await p.evaluate(() => { const b = document.querySelector('#hshufmine'); return { busy: b.getAttribute('aria-busy'), spin: b.classList.contains('is-spinning') }; });
-    check(working.busy === 'true' && working.spin, `${at} phone Home: Shuffle my music shows it is at work at once (${JSON.stringify(working)})`);
-    await sleep(1400);
-    r.slowTracks = 0;
+    // (pressed twice: one shuffle; the saved songs are held: the button says it is at work from the press on, until
+    // they come. The spinner is read as it is drawn, whichever class draws it, and never after a fixed time)
+    let giveTracks; r.holdTracks = new Promise((ok) => { giveTracks = ok; });
+    const atWork = (press) => p.evaluate((go) => { const b = document.querySelector('#hshufmine'); if (go) { b.click(); b.click(); } const c = getComputedStyle(b, '::after'); return { busy: b.getAttribute('aria-busy'), spin: c.content !== 'none' && c.display !== 'none' && c.visibility === 'visible' && Number(c.opacity) > 0 && c.borderTopStyle === 'solid' && parseFloat(c.width) > 0 && parseFloat(c.height) > 0 }; }, press);
+    const pressed = await atWork(true);
+    check(pressed.busy === 'true' && pressed.spin, `${at} phone Home: Shuffle my music shows it is at work at once (${JSON.stringify(pressed)})`);
+    for (let k = 0; k < 200 && !r.reqs.some((x) => x.startsWith('GET /sources/tidal/library/tracks')); k++) await sleep(50);
+    await sleep(400);
+    const working = await atWork(false);
+    check(working.busy === 'true' && working.spin, `${at} phone Home: and still while your saved songs are on their way (${JSON.stringify(working)})`);
+    giveTracks(); r.holdTracks = null;
+    await p.waitForFunction(() => window.__audioPlays.some((x) => x.includes('/v1/sources/tidal/stream/2')), null, { timeout: 10000 }).catch(() => {});
+    const rested = await p.waitForFunction(() => { const b = document.querySelector('#hshufmine'); return b.getAttribute('aria-busy') !== 'true'; }, null, { timeout: 10000 }).then(() => true, () => false);
+    // (its spinner turns on until the music starts, which the fake's empty stream never does)
+    check(rested, `${at} phone Home: Shuffle my music can be pressed again once they are in`);
     check(r.reqs.filter((x) => x.startsWith('GET /sources/tidal/library/tracks')).length === 1, `${at} phone Home: Shuffle my music pressed twice gathers once`);
     check(r.reqs.some((x) => x.startsWith('GET /sources/tidal/library/tracks')), `${at} phone Home: Shuffle my music reads your saved songs`);
     const shufPlays = await p.evaluate(() => window.__audioPlays);

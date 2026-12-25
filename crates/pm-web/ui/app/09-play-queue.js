@@ -650,7 +650,7 @@
       if (state.bumpZonesSeq) state.bumpZonesSeq();
       renderBar();
     }
-    if (action.action === 'play' || ((action.action === 'next' || action.action === 'previous') && zt.transport !== 'playing')) startedNow();
+    if (action.action === 'play' || stepStarts(zid, action.action)) startedNow();
     if (action.action === 'play' && !optimisticPlay && zt.queue && zt.queue.length) startWait('play', zid, zt.now_playing ? zt.now_playing.item.title || '' : '');
     const ev0 = evOf(zid);
     const seq0 = (transportAsk.get(zid) || 0) + 1;
@@ -899,11 +899,21 @@
   // (`lastStart`: the last of them, for any zone, that was no add. A Spotify Connect play goes to Spotify's own
   // device, not into a queue: a song added meanwhile doesn't call it off, a newer Play anywhere does,
   // also the bar's or a zone card's Play and a song tapped in the queue: startedNow. Next, Previous and a
-  // queue moved to another zone are no Play)
-  const queueAsks = new Map(); let lastStart = 0;
+  // queue moved to another zone are no Play. One exception, `stepStarts`: Next or Previous on the very speaker
+  // that play was asked for, while it isn't playing, starts that speaker's queue, so it calls the play off
+  // too. The node starts nothing for Previous past 3 s or on the first song (only back to its start), nor for Next
+  // on the last one, unless repeat all goes round or its radio goes on (from a library, TIDAL or Qobuz song, repeat off))
+  const queueAsks = new Map(); let lastStart = 0; let lastStartZone = null;
   let askSeq = 0;
-  const askQueue = (zid, add = false) => { const n = ++askSeq; queueAsks.set(zid, n); if (!add) lastStart = n; return { zid, n }; };
+  const askQueue = (zid, add = false) => { const n = ++askSeq; queueAsks.set(zid, n); if (!add) { lastStart = n; lastStartZone = zid; } return { zid, n }; };
   const startedNow = () => { lastStart = ++askSeq; };
+  const stepStarts = (zid, action) => {
+    const z = state.zones[zid]; if (!z || zid !== lastStartZone || z.transport === 'playing') return false;
+    const q = z.queue || []; const at = z.queue_index; const all = z.repeat === 'all';
+    const radio = () => !!z.radio && z.transport === 'paused' && (z.repeat || 'off') === 'off' && /^(track:\d+$|tidal:track:|qobuz:track:)/.test((q[q.length - 1] || {}).uri || '');
+    if (action === 'next') return at == null ? q.length > 0 : at + 1 < q.length || all || radio();
+    return action === 'previous' && !!z.now_playing && !(z.now_playing.position_ms > 3000) && at != null && (at > 0 || all);
+  };
   const lastAsked = (zid, a) => !!a && a.zid === zid && (queueAsks.get(zid) || 0) === a.n;
   // (songs pressed on another zone that land on This browser, the zone in use having changed while they
   // were fetched: when This browser was asked anything after that press, they are not the last word

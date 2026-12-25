@@ -97,7 +97,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
           if (p && hangReplyGet) return new Promise(() => {}); // (hung until page/request aborts)
           const snapTop = topThread; const snapReplies = annReplies;
           if (p && replyGetGate) await replyGetGate;
-          if (getGate) await getGate;
+          if (!p && getGate) await getGate;
           if (failGet || (p && failReplyGet)) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Nexus unavailable' }) });
           if (p) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: p, indexed: true, comments: snapReplies }) });
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: fx.SONG, indexed: true, comments: snapTop }) });
@@ -824,11 +824,173 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         const readsPreN2 = getsAsked;
         await redrawPage();
         for (let k = 0; k < 200 && getsAsked === readsPreN2; k++) await sleep(40);
-        releaseN2Reply(); replyGetGate = null;
-        await sleep(40);
+        await fx.landed(page, /\/comments$/, releaseN2Reply); replyGetGate = null; // (the section's own read is held: this is the replies')
         releaseN2Get(); getGate = null;
         await sec.locator('li.comment', { hasText: 'First comment' }).locator('.comment-replies li.comment', { hasText: 'Reply one' }).waitFor();
         check((await sec.locator('li.comment', { hasText: 'First comment' }).locator(':scope > .toolbar [data-creplies]').getAttribute('aria-expanded')) === 'true', `${at}: replies read settling while redrawn section loads still opens on final section`);
+
+        // 7o. Replies read again before a redraw arrive in the section drawn after it, while a reply is typed there: the box keeps its words, the focus and the cursor
+        const annRow = sec.locator('li.comment', { hasText: 'First comment' }); const annBtn = annRow.locator(':scope > .toolbar [data-creplies]');
+        const newSec = async (label, ready) => { await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); }); await redrawPage(); if (ready) await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && !!s.querySelector('.comment-replies li.comment'); }, label); };
+        topThread = [{ post: NEST_P, id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 1, mine: false, parent: fx.SONG }];
+        annReplies = [{ post: NEST_R1, id: '0034R1', author: ME, name: 'Me', content: 'Reply one', at: Date.now() - 30000, replies: 0, mine: true, parent: NEST_P }];
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        await annBtn.click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Reply one' }).waitFor();
+        topThread = topThread.map((x) => ({ ...x, replies: 2 }));
+        annReplies = [...annReplies, { post: post(THEM, '0034R2'), id: '0034R2', author: THEM, name: 'Ann', content: 'Reply that came later', at: Date.now(), replies: 0, mine: false, parent: NEST_P }];
+        await newSec('7o drawn again with two replies counted', true);
+        await annBtn.click(); // (closed; opened again it reads, as one more is counted than is kept)
+        let releaseO; replyGetGate = new Promise((res) => { releaseO = res; }); const readsO = postGetsAsked;
+        await annBtn.click();
+        for (let k = 0; k < 200 && postGetsAsked === readsO; k++) await sleep(40);
+        check(postGetsAsked === readsO + 1, `${at}: a thread with one reply more than is kept is read again when it is opened (${postGetsAsked - readsO})`);
+        await newSec('7o drawn again while the replies are read', true);
+        const rowO = annRow.locator('.comment-replies li.comment', { hasText: 'Reply one' });
+        await rowO.locator(':scope > .toolbar [data-creply]').click();
+        const boxO = rowO.locator(':scope > .comment-sub > form.comment-form textarea');
+        await boxO.fill('Half a reply'); await boxO.evaluate((t) => t.setSelectionRange(4, 4));
+        releaseO(); replyGetGate = null;
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Reply that came later' }).waitFor();
+        const keptO = await page.evaluate(() => { const a = document.activeElement; return { box: !!a && a.matches('.comment-replies form.comment-form textarea'), val: (a && a.value) || '', at: a && a.selectionStart }; });
+        check(keptO.box && keptO.val === 'Half a reply' && keptO.at === 4, `${at}: replies that arrive in the redrawn section keep the reply being typed there, its focus and cursor (${JSON.stringify(keptO)})`);
+        await rowO.locator(':scope > .comment-sub > form.comment-form textarea').fill('');
+
+        // 7p. A reply deleted while the page is drawn again (its row not on the page when the answer comes): gone from the kept thread, and not counted
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        await annBtn.click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Reply that came later' }).waitFor();
+        let releasePDel; delGate = new Promise((res) => { releasePDel = res; });
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Reply one' }).locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        let releasePGet; getGate = new Promise((res) => { releasePGet = res; }); const readsP = getsAsked;
+        await newSec('7p', false);
+        for (let k = 0; k < 200 && getsAsked === readsP; k++) await sleep(40);
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        releasePDel(); delGate = null;
+        await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
+        releasePGet(); getGate = null; // (this read was asked before the delete: it still counts two)
+        await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && !!s.querySelector('.comment-replies li.comment'); }, '7p thread drawn again');
+        const keptP = { n: (await annBtn.textContent()).trim(), rows: await annRow.locator('.comment-replies li.comment .comment-text').allTextContents() };
+        check(keptP.n === '1 reply' && keptP.rows.length === 1 && keptP.rows[0] === 'Reply that came later', `${at}: a reply deleted while the page is drawn again is neither listed nor counted (${JSON.stringify(keptP)})`);
+
+        // 7q. A reply taken away elsewhere: the section counts fewer than are kept, so the thread is read again when it is opened, and it is gone
+        const keepQ = annReplies; annReplies = [...annReplies, { post: post(THEM, '0034R3'), id: '0034R3', author: THEM, name: 'Ann', content: 'Taken away later', at: Date.now(), replies: 0, mine: false, parent: NEST_P }];
+        topThread = topThread.map((x) => ({ ...x, replies: 2 }));
+        await fx.go(page, '/playlists');
+        await fx.go(page, '/song/lib-1');
+        await annBtn.click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Taken away later' }).waitFor();
+        annReplies = keepQ; topThread = topThread.map((x) => ({ ...x, replies: 1 }));
+        await newSec('7q drawn again with one reply counted', true);
+        await annBtn.click(); await annBtn.click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Taken away later' }).waitFor({ state: 'detached', timeout: 7000 }).catch(() => {});
+        const keptQ = { n: (await annBtn.textContent()).trim(), rows: await annRow.locator('.comment-replies li.comment .comment-text').allTextContents() };
+        check(keptQ.n === '1 reply' && keptQ.rows.join() === 'Reply that came later', `${at}: a reply taken away elsewhere goes when the thread is opened again (${JSON.stringify(keptQ)})`);
+
+        // 7r. A reply posted whose read afterwards fails, drawn again before Nexus counts it: opened again, the thread is read and has it
+        const visit = async (n) => { topThread = topThread.map((x) => (x.id === '0034C' ? { ...x, replies: n } : x)); await fx.go(page, '/playlists'); await fx.go(page, '/song/lib-1'); await annBtn.click(); await annRow.locator('.comment-replies li.comment').first().waitFor(); };
+        const count = (n) => { topThread = topThread.map((x) => (x.id === '0034C' ? { ...x, replies: n } : x)); };
+        const shows = async (n, texts) => { const s = { n: (await annBtn.textContent()).trim(), rows: await annRow.locator('.comment-replies li.comment .comment-text').allTextContents() }; return [s.n === n && s.rows.slice().sort().join('|') === texts.slice().sort().join('|'), JSON.stringify(s)]; };
+        await visit(1);
+        await annRow.locator(':scope > .toolbar [data-creply]').click();
+        await annRow.locator(':scope > .comment-sub > form.comment-form textarea').fill('Mine, its read failed');
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        failReplyGet = true;
+        await annRow.locator(':scope > .comment-sub > form.comment-form button').click();
+        await page.locator('.toast.error', { hasText: 'Nexus unavailable' }).waitFor();
+        failReplyGet = false; count(1);
+        await newSec('7r drawn again', true);
+        await annBtn.click(); await annBtn.click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Mine, its read failed' }).waitFor({ timeout: 7000 }).catch(() => {});
+        const [okR, saidR] = await shows('2 replies', ['Reply that came later', 'Mine, its read failed']);
+        check(okR, `${at}: a reply whose read failed is there when the thread is opened again after a redraw (${saidR})`);
+
+        // 7s. Nexus still lists and counts a reply deleted here: it doesn't come back, and the count is that of the rows
+        const lagging = annReplies;
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Mine, its read failed' }).locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Mine, its read failed' }).waitFor({ state: 'detached' });
+        annReplies = lagging; count(2);
+        await newSec('7s drawn again', true);
+        const [okS1, saidS1] = await shows('1 reply', ['Reply that came later']);
+        const readsS = postGetsAsked; await annBtn.click(); await annBtn.click();
+        for (let k = 0; k < 200 && postGetsAsked === readsS; k++) await sleep(40);
+        await until(page, () => !document.querySelector('#icomments [data-rloading]'), '7s read again');
+        const [okS2, saidS2] = await shows('1 reply', ['Reply that came later']);
+        check(okS1 && okS2 && postGetsAsked === readsS + 1, `${at}: a deleted reply Nexus still has stays gone, on the redraw and when the thread is read again (${saidS1}, ${saidS2})`);
+
+        // 7w. Nexus has caught up with that delete, then someone else replies: the count is Nexus's again, and the thread is read again
+        annReplies = lagging.filter((x) => x.content !== 'Mine, its read failed'); count(1); await newSec('7w Nexus has the delete', true);
+        annReplies = [...annReplies, { ...lagging[0], post: post(THEM, '0034W'), id: '0034W', content: 'After the delete' }]; count(2); await newSec('7w one more', true);
+        const nW = (await annBtn.textContent()).trim(); await annBtn.click(); await annBtn.click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'After the delete' }).waitFor({ timeout: 7000 }).catch(() => {});
+        const [okW, saidW] = await shows('2 replies', ['Reply that came later', 'After the delete']);
+        check(nW === '2 replies' && okW, `${at}: a reply that comes after a delete is counted, and there when the thread is opened again (${nW}, ${saidW})`);
+
+        // 7x. A deleted comment that has replies: Nexus keeps it as [DELETED], and so does the page, for the replies under it
+        topThread = [...topThread, { post: post(ME, '0034X'), id: '0034X', author: ME, name: 'Me', content: 'Mine with a reply', at: Date.now() - 95000, replies: 1, mine: true, parent: fx.SONG }];
+        await newSec('7x drawn again with it', true);
+        const rowX = sec.locator(`li.comment[data-cpost="${post(ME, '0034X')}"]`); await rowX.locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click(); await rowX.waitFor({ state: 'detached' });
+        topThread = [...topThread, { post: post(ME, '0034X'), id: '0034X', author: ME, name: 'Me', content: '[DELETED]', at: Date.now() - 95000, replies: 1, mine: true, parent: fx.SONG }];
+        await newSec('7x drawn again, deleted', true);
+        check(await rowX.count() === 1 && (await rowX.locator(':scope > .comment-text').textContent()) === '[DELETED]' && await rowX.locator('[data-creplies]').count() === 1, `${at}: a deleted comment with replies is listed as [DELETED], its replies can be opened`);
+        topThread = topThread.filter((x) => x.id !== '0034X');
+
+        // 7t. A read asked first and answered last, two redraws later, doesn't take the place of the newer one
+        annReplies = [{ ...lagging[0], replies: 0 }]; count(1);
+        await fx.go(page, '/playlists'); await fx.go(page, '/song/lib-1');
+        let releaseT; replyGetGate = new Promise((res) => { releaseT = res; }); let readsT = postGetsAsked;
+        await annBtn.click(); for (let k = 0; k < 200 && postGetsAsked === readsT; k++) await sleep(40);
+        replyGetGate = null; annReplies = [...annReplies, { ...lagging[0], post: post(THEM, '0034T'), id: '0034T', content: 'Only in the newer answer' }]; count(2);
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); }); await redrawPage();
+        await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && !!s.querySelector('[data-creplies]'); }, '7t drawn again');
+        await annBtn.click(); await annRow.locator('.comment-replies li.comment', { hasText: 'Only in the newer answer' }).waitFor();
+        await newSec('7t drawn again, with the newer answer', true);
+        await fx.landed(page, /\/comments$/, releaseT);
+        const [okT, saidT] = await shows('2 replies', [lagging[0].content, 'Only in the newer answer']);
+        check(okT, `${at}: an older read that answers last leaves the newer replies there (${saidT})`);
+
+        // The same with the newer read failed: the older answer isn't taken for it, and the kept thread is read at the next opening
+        annReplies = [{ ...lagging[0], replies: 0 }]; await visit(1); count(2); await newSec('7t kept, one more counted', true);
+        await annBtn.click(); replyGetGate = new Promise((res) => { releaseT = res; }); readsT = postGetsAsked; await annBtn.click();
+        for (let k = 0; k < 200 && postGetsAsked === readsT; k++) await sleep(40);
+        replyGetGate = null; count(1); await newSec('7t drawn again while it is read', true);
+        await annRow.locator(':scope > .toolbar [data-creply]').click(); await annRow.locator(':scope > .comment-sub > form.comment-form textarea').fill('Its read fails too');
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); failReplyGet = true;
+        await annRow.locator(':scope > .comment-sub > form.comment-form button').click(); await page.locator('.toast.error', { hasText: 'Nexus unavailable' }).waitFor();
+        failReplyGet = false; count(1); await newSec('7t drawn again after the failed read', true);
+        await fx.landed(page, /\/comments$/, releaseT);
+        await annBtn.click(); await annBtn.click(); await annRow.locator('.comment-replies li.comment', { hasText: 'Its read fails too' }).waitFor({ timeout: 7000 }).catch(() => {});
+        const [okT2, saidT2] = await shows('2 replies', [lagging[0].content, 'Its read fails too']);
+        check(okT2, `${at}: an older read that answers after a newer one failed doesn't hide the reply just posted (${saidT2})`);
+
+        // 7u. A thread longer than one read lists: the same count keeps it, another one has it read again at the next opening
+        annReplies = Array.from({ length: 20 }, (_, i) => ({ ...lagging[0], post: post(THEM, `0034U${i}`), id: `0034U${i}`, content: `Reply no. ${i}` }));
+        await visit(25);
+        await newSec('7u drawn again', true);
+        let readsU = postGetsAsked; await annBtn.click(); await annBtn.click(); await sleep(150);
+        check(postGetsAsked === readsU && (await annBtn.textContent()).trim() === '25 replies', `${at}: 20 of 25 replies kept, none read again while 25 are counted (${postGetsAsked - readsU})`);
+        count(26); await newSec('7u drawn again with one more', true);
+        readsU = postGetsAsked; await annBtn.click(); await annBtn.click();
+        for (let k = 0; k < 100 && postGetsAsked === readsU; k++) await sleep(40);
+        check(postGetsAsked === readsU + 1, `${at}: one reply more than before in a long thread: read again when it is opened (${postGetsAsked - readsU})`);
+
+        // 7v. The focus in an empty reply box, a draft open under the comment below: the redraw doesn't put the focus in that other box
+        topThread = [...topThread, { post: post(THEM, '0034V'), id: '0034V', author: THEM, name: 'Ann', content: 'Another comment', at: Date.now() - 90000, replies: 0, mine: false, parent: fx.SONG }];
+        await fx.go(page, '/playlists'); await fx.go(page, '/song/lib-1');
+        const otherV = sec.locator('li.comment', { hasText: 'Another comment' });
+        await otherV.locator('[data-creply]').click(); await otherV.locator('form.comment-form textarea').fill('Meant for the other one');
+        await annRow.locator(':scope > .toolbar [data-creply]').click();
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); }); await redrawPage();
+        await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && !!s.querySelector('.comment-sub textarea'); }, '7v drawn again');
+        await sleep(200);
+        const inV = await page.evaluate(() => (document.activeElement && document.activeElement.matches('textarea') ? document.activeElement.value : ''));
+        check(inV !== 'Meant for the other one' && (await otherV.locator('textarea').inputValue()) === 'Meant for the other one', `${at}: a redraw doesn't move the focus from an empty reply box into another comment's reply ("${inV}")`);
+        await otherV.locator('textarea').fill('');
 
         if (mobile) {
           topThread = [{ post: post(ME, '0034LASTTAP'), id: '0034LASTTAP', author: ME, name: 'Me', content: 'Only mine tap', at: Date.now(), replies: 0, mine: true, parent: fx.SONG }];
@@ -849,7 +1011,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
       }
     }
 
-    // 8. Hanging GET /comments?post= aborts after 35 s, shows timeout toast, clears data-rloading, and unblocks deferred star redraw
+    // 8. Hanging GET /comments?post= aborts after 65 s (the node's own two reads take 60 s at the most), shows timeout toast, clears data-rloading, and unblocks deferred star redraw
     {
       const { page, context, state } = await fx.create(browser, 1280, {
         mobile: false,
@@ -868,7 +1030,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await page.route('**/v1/comments*', async (r) => {
           const req = r.request(); const u = new URL(req.url());
           if (req.method() === 'GET' && u.searchParams.get('post')) {
-            return new Promise(() => {}); // hang until client aborts at 35 s
+            return new Promise(() => {}); // hang until client aborts at 65 s
           }
           if (req.method() === 'GET') {
             return r.fulfill({ json: { parent: fx.SONG, indexed: true, comments: [{ post: post(THEM, '0034C'), id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now(), replies: 1, mine: false, parent: fx.SONG }] } });
@@ -882,16 +1044,20 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await page.click('#stars [data-rate="8"]');
         await page.waitForFunction(() => document.querySelector('#ratingval')?.textContent === '4 of 5');
         const itemsBeforeHang = itemGets;
-        await page.clock.fastForward(35500);
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); });
+        await page.clock.fastForward(60000);
+        check(await page.evaluate(() => !!document.querySelector('#icomments .comment-sub[data-rloading]') && !document.querySelector('.toast.error.show')), '1280: a read of replies is not cut within the 60 s the node may take for it');
+        await page.clock.fastForward(5500);
         await page.locator('.toast.error', { hasText: 'didn’t answer in time' }).waitFor();
         // Allow renderAfterTyping()'s 250 ms timer to fire once data-rloading cleared
         await page.clock.fastForward(400);
         for (let i = 0; i < 50 && itemGets === itemsBeforeHang; i++) await sleep(40);
+        await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && !!s.querySelector('[data-creplies]'); }, 'drawn again after the cut, its comments read afresh');
         const afterAbort = await page.evaluate(() => ({
           rloading: document.querySelectorAll('#icomments .comment-sub[data-rloading]').length,
           expanded: document.querySelector('#icomments [data-creplies]')?.getAttribute('aria-expanded'),
         }));
-        check(afterAbort.rloading === 0 && afterAbort.expanded === 'false' && itemGets > itemsBeforeHang, `1280: hanging /comments?post= aborts after 35 s, clears data-rloading, and unblocks deferred star redraw (${JSON.stringify(afterAbort)}, itemGets=${itemGets - itemsBeforeHang})`);
+        check(afterAbort.rloading === 0 && afterAbort.expanded === 'false' && itemGets > itemsBeforeHang, `1280: hanging /comments?post= aborts after 65 s, clears data-rloading, and unblocks deferred star redraw (${JSON.stringify(afterAbort)}, itemGets=${itemGets - itemsBeforeHang})`);
         check(state.errors.length === 0, `1280 timeout: no page errors (${state.errors.join('; ')})`);
       } finally {
         await context.close();
