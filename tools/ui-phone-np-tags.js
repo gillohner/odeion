@@ -463,6 +463,42 @@ const CONFIGS = [
       await page.keyboard.press('Enter');
       await sleep(80);
       const putDup = putCalls;
+      // (that first read still unanswered: taken off, and typed again while the removal is on its way: one PUT after the
+      // DELETE, and the form stays shut until it is answered)
+      holdDel = true; holdPut = true;
+      await page.focus('#nppubky [data-nptagrm="dusk"]');
+      await page.keyboard.press('Enter');
+      const goQueuedDel = await until(() => releaseDel); releaseDel = null; holdDel = false;
+      await page.fill('#nptagadd', 'dusk');
+      await page.focus('#nptagbtn');
+      await page.keyboard.press('Enter');
+      if (goQueuedDel) goQueuedDel();
+      const goQueuedPut = await until(() => releasePut); releasePut = null; holdPut = false;
+      const shut = await until(() => page.evaluate(() => (document.querySelector('#nppubky [data-np-tag="dusk"]') ? null : { ro: !!document.querySelector('#nptagadd')?.readOnly, busy: document.querySelector('#nptagbtn')?.getAttribute('aria-busy') })));
+      if (goQueuedPut) goQueuedPut();
+      const queuedBack = await until(() => page.evaluate(() => !!document.querySelector('#nppubky [data-np-tag="dusk"]') && !document.querySelector('#nptagadd').readOnly));
+      check(!!goQueuedDel && !!goQueuedPut && !!shut && shut.ro && shut.busy === 'true' && queuedBack && putCalls === putDup + 1, `${at}: a tag just saved can be taken off and typed again meanwhile: saved once after that, the form shut until then (${JSON.stringify(shut)}, ${queuedBack}, ${putCalls - putDup})`);
+      // (typed though it is there, and × pressed before that is saved: it comes off after it, and can be typed again while
+      // that save's own read is unanswered)
+      holdPut = true; const putsBeforeOver = putCalls;
+      await page.fill('#nptagadd', 'dusk');
+      await page.focus('#nptagbtn');
+      await page.keyboard.press('Enter');
+      const goOverPut = await until(() => releasePut); releasePut = null; holdPut = false;
+      await page.focus('#nppubky [data-nptagrm="dusk"]');
+      await page.keyboard.press('Enter');
+      holdDel = true; holdGet = true;
+      if (goOverPut) goOverPut();
+      const goOverGet = await until(() => releaseGet); releaseGet = null; holdGet = false;
+      const goOverDel = await until(() => releaseDel); releaseDel = null; holdDel = false;
+      if (goOverDel) goOverDel();
+      const overOff = await until(() => page.evaluate(() => !document.querySelector('#nppubky [data-np-tag="dusk"]') && document.querySelector('#nptagadd')?.readOnly === false));
+      await page.fill('#nptagadd', 'dusk');
+      await page.focus('#nptagbtn');
+      await page.keyboard.press('Enter');
+      const overBack = await until(() => page.evaluate(() => !!document.querySelector('#nppubky [data-np-tag="dusk"]')));
+      check(!!goOverPut && !!goOverGet && !!goOverDel && overOff && overBack && putCalls === putsBeforeOver + 2, `${at}: a tag taken off while it is being saved can be typed again while that save's read is unanswered (${overOff}, ${overBack}, ${putCalls - putsBeforeOver})`);
+      if (goOverGet) goOverGet();
       if (goGet1) goGet1();
       await sleep(80);
       check(!roBetween && putDup === putBeforeHold + 1, `${at}: saveNpTag unlocks form for new tags while blocking duplicate #dusk until its read finishes (ro=${roBetween}, puts=${putDup - putBeforeHold})`);

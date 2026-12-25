@@ -293,6 +293,8 @@ async function nowPlaying(browser, width) {
     const transAfterEsc = await transient(page);
     await page.locator('.list.queue .list-row').nth(2).locator('[data-qmore]').click(); await shown(page);
     await page.locator(`${MENU} .pop-item`, { hasText: 'Add to Bookmarks' }).click();
+    // (said once the song is saved and the bookmarks are read again: the second choice is done)
+    await page.waitForFunction(() => /Added to Bookmarks/.test((document.querySelector('#toast') || {}).textContent || ''), null, { timeout: 5000 });
     await page.waitForTimeout(300);
     const transBeforeFirst = await transient(page);
     relEditMenu();
@@ -301,6 +303,28 @@ async function nowPlaying(browser, width) {
     check(transAfterEsc && transBeforeFirst && pushesDuring === 0 && await transient(page), `${label}: Escape on second menu and second choice finishing first keep menu's transient entry for earlier Edit tags (${transAfterEsc}, ${transBeforeFirst}, pushes=${pushesDuring})`);
     await page.goBack(); await page.waitForSelector('dialog[open]', { state: 'detached', timeout: 3000 });
     check(await onQueue(), `${label}: single Back closes that dialog and stays on Queue (${await at()})`);
+    await page.unroute('**/v1/library/tracks/2/edit');
+    // Back that closes a second menu uses the entry up; the next menu closed with Escape leaves its own, and one
+    // Back then leaves the page while Edit tags is still at work
+    await fx.go(page, '/playlists'); await fx.go(page, '/queue'); await page.locator('.list.queue .list-row').nth(2).waitFor();
+    let relEdit2; const holdEdit2 = new Promise((r) => { relEdit2 = r; }); let editAsked = false;
+    await page.route('**/v1/library/tracks/2/edit', async (r) => { editAsked = true; await holdEdit2; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ file: { title: 'Song 2' }, edit: {} }) }).catch(() => {}); });
+    const third = page.locator('.list.queue .list-row').nth(2).locator('[data-qmore]');
+    const gone = () => page.waitForSelector(MENU, { state: 'detached', timeout: 3000 }).then(() => true, () => false);
+    try {
+      await more(1).click(); await shown(page);
+      await page.locator(`${MENU} .pop-item`, { hasText: 'Edit tags' }).click();
+      for (let k = 0; k < 50 && !editAsked; k++) await page.waitForTimeout(50);
+      await third.click(); await shown(page);
+      await page.goBack(); await gone();
+      const usedUp = await onQueue();
+      await third.click(); await shown(page);
+      await page.keyboard.press('Escape'); await gone();
+      const own = await transient(page);
+      await page.goBack();
+      const left = await page.waitForFunction(() => location.pathname === '/playlists', null, { timeout: 5000 }).then(() => true, () => false);
+      check(editAsked && usedUp && own && left, `${label}: a menu closed with Escape while Edit tags is at work: one Back leaves the page (${usedUp}, ${own}, ${await at()})`);
+    } finally { relEdit2(); }
     await page.unroute('**/v1/library/tracks/2/edit');
     check(state.errors.length === 0, `${label}: no page errors ${state.errors.join('; ')}`);
   } finally { await context.close(); }

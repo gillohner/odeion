@@ -740,11 +740,16 @@
         const had = document.activeElement === b;
         const wa = had ? watchAct(true, b) : null;
         const stopAct = wa ? () => wa.stop() : null;
+        // (saved, its read still on the way: once taken off it can be added again. Looked at now and once it is off, for
+        // one saved only meanwhile; one typed since goes out after the removal, so it isn't saved then and stays)
+        const addDone = () => { const k = `${song}|${cleanTag(lbl)}`; if (npTagJobs.get(k)?.saved) npTagJobs.delete(k); };
+        addDone();
         return trackBusyJob(npTagJobs, jobKey, `[data-nptagrm="${CSS.escape(lbl)}"]`, e, async () => {
           try {
             await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
             invalidateTagCaches();
             if (npTagJobs.get(jobKey)?.song === song) npTagJobs.delete(jobKey);
+            addDone();
             if (npTagSong === song) await fillNpPubky(it, npGen, had ? { focus: { kind: 'rm', label: lbl, idx }, acted: () => wa.acted(), stopAct } : {});
           } catch (er) {
             toast(er.message, 'error');
@@ -767,7 +772,7 @@
       markTagNoticeSeen();
       invalidateTagCaches();
       const job = npTagJobs.get(`${song}|${clean}`);
-      if (job) job.form = false;
+      if (job) { job.form = false; job.saved = true; }
       toast(`Tagged #${clean}`);
       const dr = state.npTagDraft;
       if (dr && dr.song === song && cleanTag(dr.value) === clean) state.npTagDraft = null;
@@ -816,7 +821,7 @@
           if (to) to.focus({ preventScroll: true });
         }
         if (wait && state.npWant && state.npWant.gen === gen && !state.npWant.kept && TAG_WANT_SEL.test(state.npWant.focus || '')) state.npWant.focus = null;
-      npRestore();
+        npRestore();
       });
     }
     const ta = $('#nptagadd', overlay); const tf = $('#nptagform', overlay);

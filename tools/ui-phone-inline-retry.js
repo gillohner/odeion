@@ -122,6 +122,7 @@ const artists = {
   '/item/artist/tidal-1': { body: artistPage('tidal-1', { catalogue: { source: 'tidal', complete: false, error: 'tidal answered 502 Bad Gateway' } }) },
   '/item/artist/tidal-2': { status: 502, body: { error: 'TIDAL answered 502 Bad Gateway' } },
   '/item/artist/tidal-paged': { body: artistPage('tidal-paged', { title: 'Synthetic paged artist', albums: pagedAlbums }) },
+  '/item/artist/tidal-404': { status: 404, body: { error: 'not found' } },
   '/item/artist/lib-11': { status: 404, body: { error: 'not found' } },
   '/item/artist/lib-12': { body: artistPage('lib-12', { title: 'Library paged artist', source: 'Library', source_id: 'library', plays_from: { service: 'library', kind: 'artist', id: 'lib-12', label: 'Library', mode: 'full' }, albums: pagedAlbums }) },
 };
@@ -291,7 +292,7 @@ const base = { ...library, ...artists, ...people, '/reviews': { body: { reviews:
         await page.locator(keepSel).focus();
         releaseFetch();
         await page.waitForFunction(() => /Page 2 of 2/.test(document.querySelector('.pager .pageinfo')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
-        const kept = await page.evaluate((s) => document.activeElement === document.querySelector(s), keepSel);
+        const kept = await page.evaluate((s) => document.activeElement === document.querySelector(s) && /Page 2 of 2/.test(document.querySelector('.pager .pageinfo')?.textContent || ''), keepSel);
         check(kept, `${label}: focus moved to ${keepSel} during slow page load is preserved`);
         await page.unroute('**/v1/item/artist/tidal-paged*', holdHandler);
         // 404 on a library artist renders gone notice without Try again, and moves focus to Back on paging
@@ -299,6 +300,11 @@ const base = { ...library, ...artists, ...people, '/reviews': { body: { reviews:
         await page.locator('#main [data-gone]').waitFor({ timeout: 8000 }).catch(() => {});
         const gone = await page.evaluate(() => ({ hasGone: !!document.querySelector('#main [data-gone]'), hasRetry: !!document.querySelector('#main #irelretry') }));
         check(gone.hasGone && !gone.hasRetry, `${label}: 404 on library artist releases shows [data-gone] without #irelretry`);
+        // (a service's 404 may only mean signed out, or not read yet: Try again, not gone)
+        await fx.go(page, '/artist/tidal-404/releases/albums');
+        await page.locator('#main :is([data-gone], #irelretry)').first().waitFor({ timeout: 8000 }).catch(() => {});
+        const svc404 = await page.evaluate(() => ({ gone: !!document.querySelector('#main [data-gone]'), retry: !!document.querySelector('#main #irelretry') }));
+        check(!svc404.gone && svc404.retry, `${label}: a 404 for a service's artist keeps Try again (${JSON.stringify(svc404)})`);
         await fx.go(page, '/artist/lib-12/releases/albums');
         await page.locator('.pager [data-relpage="next"]').waitFor({ timeout: 8000 }).catch(() => {});
         const failHandler = (route) => route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'not found' }) });

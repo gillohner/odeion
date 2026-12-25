@@ -6,6 +6,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-25
 
+- **Tagging a song in *Now playing* keeps the keyboard's place when the player is drawn again meanwhile.** After you add a suggested tag or take one off, the focus goes to the next one. The same tag isn't sent twice while your tags are read. Test: `tools/ui-phone-np-tags.js`.
+- **Back closes the dialog of a menu's choice also when you closed another menu with *Esc*, or picked from it, while that choice was at work.** With nothing open, one Back still leaves the page. Test: `tools/ui-menu-keys.js`.
+- **Notes you have just saved stay on the page** when an older answer arrives after them, and *Cancel* goes back to the saved words. Test: `tools/ui-search-redraw-focus-and-review.js`.
+- **In Select, *Add to collection…* opens nothing any more once you have left the page or closed Select** while your collections were still loading. Test: `tools/ui-select-bar-focus.js`.
+- ***View all* of an artist's releases has full-size *Previous* and *Next* in *Layout › Phone* too,** and turning the page with the keyboard goes to the new page's heading. An artist who is no longer in your library is said to be gone, without *Try again*. Test: `tools/ui-phone-inline-retry.js`.
 - **Open replies stay open when an item's page draws again,** for example after a rating or a bookmark. A reply you are typing keeps its words and the focus. A reply you deleted meanwhile doesn't come back and isn't counted. Leave the page and the replies are closed and read afresh. When the node never answers with the replies, the page says so after 65 seconds, with nothing left loading. Tests: `tools/ui-comments-focus.js`, `tools/ui-comments-public.js`.
 - **In Search, *Clear filters* keeps the keyboard focus while more results or tags arrive.** If a new result matches the filters after all, the focus goes to the filter chips (or *Filters* on a phone). Test: `tools/ui-search-top-once.js`.
 - **A Play that overtakes a slow collection in *This browser* no longer leaves *"Finding where these songs play…"* standing** once that collection's songs are in. Test: `tools/ui-play-starting.js`.

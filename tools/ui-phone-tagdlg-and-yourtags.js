@@ -310,7 +310,7 @@ const reachMetrics = (el) => {
           `${cfg.label}: clicking one duplicate suggestion marks all copies busy immediately (${JSON.stringify(beforeRedraw)})`);
         // Let GET /tags resolve so paint() redraws the dialog while PUT /tags is still in flight
         tagsGate = null; relTags();
-        await page.waitForSelector('#tdbody .muted');
+        await page.waitForSelector('#tdbody .spin', { state: 'detached' });
         const afterRedraw = await page.evaluate(() => [...document.querySelectorAll('#tdsugg [data-tsugg="ambient"]')].map((b) => ({
           busy: b.getAttribute('aria-busy'),
           dis: b.getAttribute('aria-disabled'),

@@ -84,7 +84,10 @@
     if (to == null || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault(); e.stopPropagation(); items[to].focus({ preventScroll: true });
   });
-  const closeMenu = (fromBack) => { if (menuEl.hidden) return; menuBack(); menuEl.hidden = true; menuSaid(false); if (fromBack !== true && !(menuBusyGen === navGen && menuBusyCount > 0)) popTransient(); };
+  // (the menu's history entry is on top with nothing open: Back goes past it, menuLeft)
+  const menuEntryLeft = () => !popPending && !!(history.state && history.state.transient) && !transients.some((t) => t.open());
+  // (while a choice made before is at work its entry stays, for a dialog it opens later)
+  const closeMenu = (fromBack) => { if (menuEl.hidden) return; menuBack(); menuEl.hidden = true; menuSaid(false); if (fromBack === true) return; if (menuBusyGen === navGen && menuBusyCount > 0) menuLeft = menuEntryLeft(); else popTransient(); };
   transients.push({ open: () => !menuEl.hidden, close: closeMenu }, { open: () => !zonePop.hidden, close: closePop }, { open: () => !qPanel.hidden, close: closeQPanel }, { open: () => !jobPop().hidden, close: closeJobPop });
   // Phones: a sheet closes with a swipe down while its list is at the top (it follows the finger;
   // a short pull springs back). A swipe that starts sideways or scrolls the list is left alone.
@@ -158,7 +161,7 @@
     // The item runs first: a page or dialog it opens, also later, takes the menu's entry; otherwise that is
     // popped once the item is done. (Popped at once, a later one would push an entry of its own with no tap
     // since, which Android's WebView skips: its Back would leave the page.) Back meanwhile goes past it (menuLeft)
-    $$('[data-mi]', menuEl).forEach((b) => b.onclick = () => { menuBack(); menuEl.hidden = true; menuSaid(false); const gen = navGen; if (menuBusyGen !== gen) { menuBusyGen = gen; menuBusyCount = 0; } menuBusyCount += 1; const p = busy(anchor, () => items[Number(b.dataset.mi)].run()); menuLeft = !popPending && !!(history.state && history.state.transient) && !transients.some((t) => t.open()); Promise.resolve(p).catch(() => {}).finally(() => { if (gen !== navGen || gen !== menuBusyGen) return; menuBusyCount = Math.max(0, menuBusyCount - 1); if (menuBusyCount === 0) popTransient(); }); });
+    $$('[data-mi]', menuEl).forEach((b) => b.onclick = () => { menuBack(); menuEl.hidden = true; menuSaid(false); const gen = navGen; if (menuBusyGen !== gen) { menuBusyGen = gen; menuBusyCount = 0; } menuBusyCount += 1; const p = busy(anchor, () => items[Number(b.dataset.mi)].run()); menuLeft = menuEntryLeft(); Promise.resolve(p).catch(() => {}).finally(() => { if (gen !== navGen || gen !== menuBusyGen) return; menuBusyCount = Math.max(0, menuBusyCount - 1); if (menuBusyCount === 0) popTransient(); }); });
     menuEl.hidden = false; menuSaid(true); pushTransient();
     const r = anchor.getBoundingClientRect(); const mw = 280;
     // Phones: a sheet from the bottom, not a dropdown that runs off the screen (UX review #3)
