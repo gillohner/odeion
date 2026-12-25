@@ -241,6 +241,57 @@ async function run(browser, width, opts = {}) {
       check(/^\/search\?/.test(kept) && /journey/.test(kept), `${tag}: a station search answered on another page leaves its address alone (${kept})`);
       await toRadio();
       check(await page.waitForFunction(() => /Nova/.test(document.querySelector('#rresults')?.textContent || ''), null, { timeout: 8000 }).then(() => true, () => false), `${tag}: Radio's next visit has the stations found meanwhile`);
+
+      // A station search that fails after Radio was left says nothing on the page now open
+      let failSearch = false;
+      await page.unroute('**/v1/radio/search*');
+      await page.route('**/v1/radio/search*', async (r) => {
+        findAsked++;
+        if (findHold) await findHold;
+        const qParam = new URL(r.request().url()).searchParams.get('q') || '';
+        if (failSearch) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Directory down' }) });
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ stations: [{ ...FIP, id: `st-${qParam}`, name: `Station ${qParam}` }] }) });
+      });
+      findHold = new Promise((res) => { relFind = res; }); findAsked = 0; failSearch = true;
+      await page.fill('#rq', 'Broken'); await page.click('#rsearch'); check(await askedFor(() => findAsked), `${tag}: failing station search is on its way`);
+      await toHome();
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) { t.textContent = ''; t.className = 'toast'; } });
+      await fx.landed(page, /\/v1\/radio\/search/, () => relFind());
+      check(await page.evaluate(() => !/Directory down/.test(document.querySelector('#toast')?.textContent || '')), `${tag}: failed Radio search after leaving does not toast on Home`);
+
+      // An older Radio visit's slow search answering after a newer /radio?q=... visit opened and left does not overwrite the newer visit's results
+      await toRadio();
+      findHold = new Promise((res) => { relFind = res; }); findAsked = 0; failSearch = false;
+      await page.fill('#rq', 'SlowOld'); await page.click('#rsearch'); check(await askedFor(() => findAsked), `${tag}: old Radio search is on its way`);
+      await toHome();
+      const oldHoldRelease = relFind;
+      findHold = null;
+      await page.evaluate(() => { history.pushState({ v: 'radio', arg: { q: 'FreshLink' }, tab: 'library' }, '', '/radio?q=FreshLink'); });
+      await toHome();
+      await page.goBack();
+      await page.waitForFunction(() => /Station FreshLink/.test(document.querySelector('#rresults')?.textContent || ''), null, { timeout: 8000 });
+      await toHome();
+      await fx.landed(page, /\/v1\/radio\/search/, () => oldHoldRelease());
+      await toRadio();
+      await page.waitForSelector('#rresults');
+      const finalRadioText = await page.textContent('#rresults');
+      check(/Station FreshLink/.test(finalRadioText || '') && !/Station SlowOld/.test(finalRadioText || ''), `${tag}: newer /radio?q=FreshLink results survive late SlowOld answer (${(finalRadioText || '').trim().slice(0, 60)})`);
+      // Reopening a cached /radio?q=FreshLink link after SlowOld started still bumps radioSearchNav so late SlowOld does not overwrite FreshLink
+      findHold = new Promise((res) => { relFind = res; }); findAsked = 0;
+      await page.fill('#rq', 'SlowOld'); await page.click('#rsearch'); check(await askedFor(() => findAsked), `${tag}: second old Radio search is on its way`);
+      await toHome();
+      const oldHoldRelease2 = relFind;
+      findHold = null;
+      await page.evaluate(() => { history.pushState({ v: 'radio', arg: { q: 'FreshLink' }, tab: 'library' }, '', '/radio?q=FreshLink'); });
+      await toHome();
+      await page.goBack();
+      await page.waitForFunction(() => /Station FreshLink/.test(document.querySelector('#rresults')?.textContent || ''), null, { timeout: 8000 });
+      await toHome();
+      await fx.landed(page, /\/v1\/radio\/search/, () => oldHoldRelease2());
+      await toRadio();
+      await page.waitForSelector('#rresults');
+      const cachedRadioText = await page.textContent('#rresults');
+      check(/Station FreshLink/.test(cachedRadioText || '') && !/Station SlowOld/.test(cachedRadioText || ''), `${tag}: cached /radio?q=FreshLink survives late SlowOld answer`);
     }
     check(!state.errors.length, `${tag}: no page errors (${state.errors.join(' | ')})`);
   } finally { await context.close(); }
