@@ -6,6 +6,8 @@
 //      pressing Try again triggers refresh=1 (loading()), and restores focus to #irelretry,
 //      [data-failed] [data-retry], #ialbums .relsec h3, or the page heading once the latest draw
 //      settles, unless the user acted elsewhere or navigated away.
+//   3. One "Which song is this?" at a time: one asked for meanwhile (menu or row) is told which song is being looked
+//      up, a page left calls its lookup off, and a song whose match is being saved isn't asked or saved twice.
 //   node tools/ui-item-match-and-relretry-focus.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -18,6 +20,9 @@ fs.mkdirSync(SHOTS, { recursive: true });
 let passed = 0; let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
 const until = async (fn, ms = 6000) => { const t0 = Date.now(); for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() - t0 > ms) return null; await new Promise((r) => setTimeout(r, 40)); } };
+// (words on the toast; it is emptied before the press they answer, so the ones from before don't count)
+const said = (page, re, ms = 6000) => page.waitForFunction((r) => new RegExp(r).test(document.querySelector('.toast')?.textContent || ''), re, { timeout: ms }).then(() => true, () => false);
+const hush = (page) => page.evaluate(() => { const t = document.querySelector('.toast'); if (t) t.textContent = ''; });
 const json = (r, body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
 const MBID = 'b1a9c0e9-d987-4042-ae91-78d6a3267d69';
@@ -311,17 +316,17 @@ const artistPayload = (mode) => {
       const looseA = { ...fx.track, id: 77, title: 'Loose Song 1', mbid: null, canonical: null, canonical_uri: null };
       const looseB = { ...fx.track, id: 78, title: 'Loose Song 2', mbid: null, canonical: null, canonical_uri: null };
       const matchedA = { ...looseA, canonical: [{ kind: 'recording', mbid: MBID }], canonical_uri: fx.SONG };
-      let trackA = looseA;
+      let trackA = looseA; let trackB = looseB;
       let acceptPending = null;
       const { context, page, state } = await fx.create(browser, 1280, { tracks: [looseA, looseB] });
       try {
         await page.addInitScript(() => {
           const orig = window.setTimeout;
-          window.setTimeout = (fn, ms, ...args) => orig(fn, ms === 60000 ? 120 : ms, ...args);
+          window.setTimeout = (fn, ms, ...args) => orig(fn, ms === 60000 && window.__short ? 120 : ms, ...args); // (only the save's minute is short, not the lookup's)
         });
         await context.route(/\/v1\/library\/tracks(\?|$)/, (r) => json(r, { tracks: [trackA, looseB] }));
         await context.route(/\/v1\/library\/tracks\/77(\?|$)/, (r) => json(r, trackA));
-        await context.route(/\/v1\/library\/tracks\/78(\?|$)/, (r) => json(r, looseB));
+        await context.route(/\/v1\/library\/tracks\/78(\?|$)/, (r) => json(r, trackB));
         await context.route('**/v1/library/tracks/*/candidates*', (r) => {
           const id = Number(new URL(r.request().url()).pathname.split('/')[4]);
           return json(r, {
@@ -345,7 +350,7 @@ const artistPayload = (mode) => {
         await page.keyboard.press('Enter');
         await page.waitForSelector('dialog[open] [data-ci="0"]');
         trackA = matchedA;
-        acceptPending = () => {};
+        acceptPending = () => {}; await page.evaluate(() => { window.__short = true; });
         await page.keyboard.press('Enter');
         await until(() => page.evaluate(() => !document.querySelector('.track[data-tid="77"] [data-act="identify"]')));
         const recovered = await page.evaluate(() => ({
@@ -356,19 +361,29 @@ const artistPayload = (mode) => {
         }));
         check(/Identified:/.test(recovered.toast) && !/minute/.test(recovered.toast), `timeout stored: shows Identified toast (${recovered.toast})`);
         check(recovered.href === `/song/mb-${MBID}` && recovered.act === 'song' && recovered.tid === '77', `timeout stored: updates row link and restores focus (${JSON.stringify(recovered)})`);
-        acceptPending(); acceptPending = null;
+        acceptPending(); acceptPending = null; await page.evaluate(() => { window.__short = false; });
 
         await page.waitForSelector('.track[data-tid="78"] [data-act="identify"]', { state: 'attached' });
         await page.hover('.track[data-tid="78"]');
         await page.focus('.track[data-tid="78"] [data-act="identify"]');
         await page.keyboard.press('Enter');
         await page.waitForSelector('dialog[open] [data-ci="0"]');
-        acceptPending = () => {};
+        acceptPending = () => {}; await page.evaluate(() => { window.__short = true; });
         await page.keyboard.press('Enter');
         await until(() => page.evaluate(() => /minute/.test(document.querySelector('.toast')?.textContent || '')));
         check(await page.evaluate(() => /minute/.test(document.querySelector('.toast')?.textContent || '')), 'timeout unstored: shows minute timeout toast');
         acceptPending(); acceptPending = null;
         check(!!(await page.$('.track[data-tid="78"] [data-act="identify"]')), 'timeout unstored: keeps Match button');
+        // The node matched it to another recording meanwhile: this pick wasn't saved, so it isn't said to be
+        await page.evaluate(() => { window.__short = false; });
+        await page.focus('.track[data-tid="78"] [data-act="identify"]'); await hush(page); await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        trackB = { ...looseB, canonical: [{ kind: 'recording', mbid: '99999999-1111-4111-8111-111111111111' }] };
+        acceptPending = () => {}; await page.evaluate(() => { window.__short = true; window.__said = []; new MutationObserver(() => window.__said.push(document.querySelector('.toast').textContent)).observe(document.querySelector('.toast'), { childList: true, characterData: true, subtree: true }); });
+        await page.keyboard.press('Enter');
+        const refused = await said(page, 'minute'); const words = await page.evaluate(() => window.__said.join(' | '));
+        check(refused && !/Identified/.test(words), `timeout, matched to another recording meanwhile: not said to be this one (${words})`);
+        acceptPending(); acceptPending = null;
         check(!state.errors.length, `slow accept: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
@@ -419,13 +434,15 @@ const artistPayload = (mode) => {
         };
         await openRowMatch(0);
         await until(async () => candCalls.length === 1);
-        await openRowMatch(0); // same song twice while candidates pending
-        await openRowMatch(1); // second song while first song pending
-        await page.waitForTimeout(100);
+        await hush(page); await openRowMatch(0); // same song twice while candidates pending
+        check(await said(page, 'Still looking up “Loose Song 1”'), 'list match single-flight: the same song again is told it is being looked up');
+        await hush(page); await openRowMatch(1); // second song while first song pending
+        check(await said(page, 'Still looking up “Loose Song 1”'), 'list match single-flight: a second song is told which one is being looked up');
         check(candCalls.length === 1 && candCalls[0] === 77, `list match single-flight: only 1 candidates call while active (${JSON.stringify(candCalls)})`);
         relCand(); candGate = null;
         await page.waitForSelector('dialog[open] [data-ci="0"]');
         check((await page.locator('dialog[open]').count()) === 1, 'list match single-flight: only one dialog opens');
+        check(await page.evaluate(() => !document.querySelector('.toast.show')), 'list match single-flight: its words are gone once the dialog is there');
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
         await openRowMatch(1);
@@ -444,8 +461,8 @@ const artistPayload = (mode) => {
         await until(async () => candCalls.length === 1);
         await page.hover('.track[data-tid="78"]');
         await page.focus('.track[data-tid="78"] [data-act="identify"]');
-        await page.keyboard.press('Enter');
-        await page.waitForTimeout(100);
+        await hush(page); await page.keyboard.press('Enter');
+        check(await said(page, 'Still looking up “Loose Song 1”'), 'row Match single-flight: the second row is told which song is being looked up');
         check(candCalls.length === 1, `row Match single-flight: second row ignored while first is pending (${JSON.stringify(candCalls)})`);
         relCand(); candGate = null;
         await page.waitForSelector('dialog[open] [data-ci="0"]');
@@ -462,15 +479,40 @@ const artistPayload = (mode) => {
         await until(async () => candCalls.length === 1);
         await page.click('.srow[data-srow="0"] [data-ssong="0"]');
         await page.waitForSelector('[data-htag-match]');
-        check(await page.evaluate(() => !document.querySelector('[data-htag-match]')?.classList.contains('is-spinning')), 'navigating to song page: hero Match is not spinning from list lookup');
+        const calledOff = page.waitForEvent('requestfailed', { predicate: (r) => /\/tracks\/77\/candidates/.test(r.url()), timeout: 6000 }).then(() => true, () => false);
+        check(await page.evaluate(() => { const b = document.querySelector('[data-htag-match]'); return !!b && !b.classList.contains('is-busy'); }), 'navigating to song page: hero Match is not busy from the list lookup');
         await page.click('[data-htag-match]');
         await until(async () => candCalls.length === 2);
+        check(await calledOff, 'navigating to song page: the lookup of the page that was left is called off');
         relCand(); candGate = null;
         await page.waitForSelector('dialog[open] [data-ci="0"]');
         check((await page.locator('dialog[open]').count()) === 1, 'navigating to song page: hero Match opens one dialog');
         check(candCalls.length === 2 && candCalls[1] === 77, `navigating to song page: hero Match starts fresh lookup (${JSON.stringify(candCalls)})`);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        // 4f. A match being saved on the node: the same song asked for again waits for it, with no second question or save
+        let relSave; const saveGate = new Promise((r) => { relSave = r; }); const saves = [];
+        await context.route('**/v1/library/suggestions/*/accept*', async (r) => { saves.push(new URL(r.request().url()).searchParams.get('track_id')); await saveGate; return json(r, { ...looseB, canonical: [{ kind: 'recording', mbid: MBID }], canonical_uri: fx.SONG }); });
+        candCalls = [];
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('.srow[data-srow="1"] [data-smore="1"]');
+        await openRowMatch(1);
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        await page.click('dialog[open] [data-ci="0"]');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        check(!!(await until(async () => saves.length === 1)), 'a match being saved: it is sent once picked');
+        await hush(page); await openRowMatch(1);
+        check(await said(page, 'Saving the match for “Loose Song 2”'), 'a match being saved: the same song asked for again says so');
+        check(candCalls.length === 1 && !(await page.$('dialog[open]')), `a match being saved: no second lookup, no second question (${JSON.stringify(candCalls)})`);
+        await openRowMatch(0);
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        check(candCalls.length === 2 && candCalls[1] === 77, `a match being saved: another song can be looked up meanwhile (${JSON.stringify(candCalls)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await hush(page); relSave();
+        check(await said(page, 'Identified: Loose Song 2'), 'a match being saved: said once it is there');
+        check(saves.length === 1 && saves[0] === '78', `a match being saved: one save (${JSON.stringify(saves)})`);
 
         check(!state.errors.length, `single-flight: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }

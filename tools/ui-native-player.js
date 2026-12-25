@@ -604,10 +604,11 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       const reopened = await waitFor(async () => (await calls(p)).slice(mark).some((c) => c[0] === 'native_load' && /\/tracks\/2\//.test(c[1].url || '') && (c[1].atMs || 0) >= 800));
       // (both presses while the retry opens: it fails only after them)
       const pressMark2 = (await calls(p)).length;
-      await p.evaluate(async () => { const t = document.querySelector('#toggle'); t.click(); await new Promise((r) => setTimeout(r, 120)); t.click(); window.__holdLoad = false; });
+      // (the bar may still say Play from the break: pressed then, it is drawn right and sends nothing, for the song is opening)
+      const bar2 = await p.evaluate(async () => { const t = document.querySelector('#toggle'); if (t.getAttribute('aria-label') === 'Play') { t.click(); for (let i = 0; i < 100 && t.getAttribute('aria-busy') === 'true'; i++) await new Promise((r) => setTimeout(r, 20)); } const says = t.getAttribute('aria-label'); t.click(); await new Promise((r) => setTimeout(r, 120)); t.click(); window.__holdLoad = false; return says; });
       const said2 = await saidAndPaused(p, /the node did not answer/);
       const pressed2 = (await calls(p)).slice(pressMark2).filter((c) => c[0] === 'native_pause' || c[0] === 'native_play').map((c) => c[0]);
-      check(second && reopened && said2.ok && pressed2[0] === 'native_pause' && pressed2[1] === 'native_play', `${at}: a failed mid-song retry after pause and play is said, not left "playing" (${second ? '' : 'the second song never played; '}${reopened ? '' : 'the mid-song retry never opened; '}${said2.seen}; paused ${said2.paused}; ${JSON.stringify(pressed2)})`);
+      check(second && reopened && said2.ok && bar2 === 'Pause' && pressed2[0] === 'native_pause' && pressed2[1] === 'native_play', `${at}: a failed mid-song retry after pause and play is said, not left "playing" (${second ? '' : 'the second song never played; '}${reopened ? '' : 'the mid-song retry never opened; '}${said2.seen}; paused ${said2.paused}; bar ${bar2}; ${JSON.stringify(pressed2)})`);
       await p.evaluate(() => { window.__failLoad = false; window.__holdLoad = false; window.__stay = false; Object.assign(window.__app, { broke: false, error: null }); }); await sleep(2500);
       check(!r.state.errors.length, `${at}: review checks: no page errors (${r.state.errors.join(' | ')})`);
       await r.context.close();

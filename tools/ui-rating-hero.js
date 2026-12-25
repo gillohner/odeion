@@ -167,9 +167,8 @@ const layout = (page) => page.evaluate(() => {
     check(none && !l.state.hits.some((h) => h.v === '/reviews'), 'a listener gets no rating row and no /reviews request');
     await l.context.close();
   }
-  // With a comment being typed, one star saved and a second still on its way, an earlier redraw
-  // finishing keeps the saved star's rating instead of flashing the older rating; and a failed
-  // save never marks `by` on the draw.
+  // With a comment being typed, one star saved and a second still on its way, a redraw that read the
+  // rating before the first one was saved keeps the saved star's; after a save that failed it shows the node's.
   {
     const albumWithComments = { ...pages.album, link: 'https://musicbrainz.org/release/0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d07' };
     const cFixtures = { ...fixtures, '/item/album/lib-7': { body: albumWithComments }, '/pubky': { body: { user: { key: 'pk1', name: 'Owner' } } } };
@@ -205,30 +204,33 @@ const layout = (page) => page.evaluate(() => {
     await page.fill('.comment-form textarea', 'Draft comment');
     holdGet = new Promise((res) => { getHeld = res; });
     await page.click('#ifav'); // starts earlier redraw D1 while GET /reviews is held
-    for (let i = 0; i < 60 && getHits < 2; i++) await sleep(20);
+    for (let i = 0; i < 400 && getHits < 2; i++) await sleep(20);
+    const held1 = getHits >= 2; // (the redraw has asked, before anything is saved)
     // Star 1 saves while D1 is still reading
     await page.click('[data-rate="6"]');
     const firstSaved = await until(page, () => (document.querySelector('#ratingval') || {}).textContent === '3 of 5');
     // Star 2 starts and stays in flight (kept.n > 0) while D1 finishes
     holdPut = new Promise((res) => { putHeld = res; });
+    const putAsked = page.waitForRequest((r) => r.method() === 'PUT' && /\/v1\/reviews/.test(r.url()), { timeout: 8000 }).then(() => true, () => false);
     await page.click('[data-rate="8"]');
-    await sleep(100);
+    const second = await putAsked;
+    await page.evaluate(() => { document.querySelector('#stars').dataset.before = '1'; });
     getHeld();
-    await sleep(300);
+    const anew1 = await until(page, () => !!document.querySelector('#stars:not([data-before])'));
     await page.mouse.move(0, 0);
     const duringInflight = await page.evaluate(() => ({
       val: (document.querySelector('#ratingval') || {}).textContent || '',
       fills: [...document.querySelectorAll('#stars .star')].map((x) => x.className.replace('star ', '')).join(','),
       pressed: [...document.querySelectorAll('#stars [aria-pressed="true"]')].map((b) => b.dataset.rate).join(','),
     }));
-    check(!!firstSaved && duringInflight.val === '3 of 5' && duringInflight.fills === 'f2,f2,f2,f0,f0' && duringInflight.pressed === '6', `comment typing + in-flight second star keeps saved rating across earlier redraw (${JSON.stringify(duringInflight)})`);
+    check(held1 && !!firstSaved && second && !!anew1 && duringInflight.val === '3 of 5' && duringInflight.fills === 'f2,f2,f2,f0,f0' && duringInflight.pressed === '6', `comment typing + in-flight second star keeps saved rating across earlier redraw (${JSON.stringify(duringInflight)})`);
     putHeld();
     await page.fill('.comment-form textarea', '');
     await page.locator('.comment-form textarea').blur();
     await until(page, () => (document.querySelector('#ratingval') || {}).textContent === '4 of 5');
     await context.close();
 
-    // Failed save must not mark `by`: an earlier redraw finishing keeps the node's rating (3 of 5, not 2 of 5)
+    // A save that failed: the redraw that was on its way shows the node's rating (3 of 5, not 2 of 5)
     saved = { rating: 4, text: '' }; getHits = 0; holdGet = null; holdPut = null;
     const r2 = await fx.create(browser, 1385, { fixtures: cFixtures });
     await r2.page.route(/\/v1\/comments(\?.*)?$/, (r) => r.fulfill({ json: { comments: [] } }));
@@ -258,13 +260,15 @@ const layout = (page) => page.evaluate(() => {
     failPut = true;
     saved = { rating: 6, text: '' };
     await r2.page.click('#ifav');
-    for (let i = 0; i < 60 && getHits < 2; i++) await sleep(20);
+    for (let i = 0; i < 400 && getHits < 2; i++) await sleep(20);
+    const held2 = getHits >= 2;
     await r2.page.click('[data-rate="10"]');
-    await sleep(200);
+    const failSaid = await until(r2.page, () => /save failed/.test((document.querySelector('.toast') || {}).textContent || ''));
+    await r2.page.evaluate(() => { document.querySelector('#stars').dataset.before = '1'; });
     getHeld();
-    await sleep(300);
+    const anew2 = await until(r2.page, () => !!document.querySelector('#stars:not([data-before])'));
     const afterFail = await r2.page.evaluate(() => (document.querySelector('#ratingval') || {}).textContent || '');
-    check(afterFail === '3 of 5', `failed star save never sets by on draw (${JSON.stringify(afterFail)})`);
+    check(held2 && !!failSaid && !!anew2 && afterFail === '3 of 5', `a star that couldn't be saved: the redraw on its way shows the node's rating (${JSON.stringify(afterFail)}, ${!!failSaid}, ${!!anew2})`);
     check(!r2.state.errors.length, `failed-save by check: no page errors (${r2.state.errors.join('; ')})`);
     await r2.context.close();
   }

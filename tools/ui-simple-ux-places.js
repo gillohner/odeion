@@ -154,7 +154,15 @@ const visibleNav = (page, width) => page.evaluate((w) => {
               await page.waitForSelector(`#set-${wantTab}:not([hidden])`, { timeout: 5000 });
               await page.waitForSelector(`#set-${wantTab} details.set-adv`, { state: 'attached', timeout: 5000 });
               const advAfterReload = await page.$eval(`#set-${wantTab} details.set-adv`, (d) => d.open);
-              check(advAfterReload, `${at} old route ${oldUrl} keeps Advanced open after reload (${new URL(page.url()).pathname})`);
+              check(advAfterReload && new URL(page.url()).pathname === oldUrl, `${at} old route ${oldUrl} keeps its address and Advanced open after reload (${new URL(page.url()).pathname})`);
+              if (!mobile) {
+                // (Settings stays the marked entry; a tab pressed there takes the address with it, in the same history entry)
+                const cur = await page.$$eval('.sidebar .nav-item[aria-current="page"]', (ns) => ns.map((n) => n.dataset.view).join());
+                const n0 = await page.evaluate(() => history.length);
+                await page.click(`#settab-${wantTab === 'node' ? 'accounts' : 'node'}`); await page.click(`#settab-${wantTab}`);
+                const now = await page.evaluate(() => ({ p: location.pathname, n: history.length, arg: history.state && history.state.arg }));
+                check(cur === 'settings' && now.p === `/settings/${wantTab}` && now.n === n0 && now.arg === wantTab, `${at} old route ${oldUrl}: Settings is marked, a tab pressed there gives its own address, no new entry (${cur}, ${JSON.stringify(now)}, ${n0})`);
+              }
             }
             if (wantSvc) {
               await page.waitForSelector(`#servicesbox details[data-svc="${wantSvc}"]`, { timeout: 5000 });

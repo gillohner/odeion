@@ -42,31 +42,56 @@
     try { return await api(method, path, undefined, { signal: ac.signal }); }
     finally { clearTimeout(cut); if (outerSignal) outerSignal.removeEventListener('abort', onOuter); }
   };
+  // One "Which song is this?" at a time: { tid, name, still, ac }, from its lookup until its dialog is closed. One
+  // asked for meanwhile is told which song is being looked up; the lookup of a page that was left is called off
   let whichActive = null;
-  const takeWhichSlot = (tid, still, p = null) => {
+  const whichWait = (name) => `Still looking up “${name}”. One song at a time.`;
+  const takeWhichSlot = (tid, name, still) => {
     if (whichActive) {
-      if (whichActive.still()) return null;
+      if (whichActive.still()) { toast(whichWait(whichActive.name)); return null; }
       whichActive.ac.abort();
     }
-    const slot = { tid, still, p, ac: new AbortController() };
+    const slot = { tid, name, still, ac: new AbortController() };
     whichActive = slot;
     return slot;
+  };
+  const whichSaving = new Map(); // a match being saved on the node, by track: asked for again, that song waits for it
+  // Saves the match picked for a song; null: not saved, and said
+  const saveMatch = async (t, pick, picked) => {
+    try {
+      const done = await inAMinute('The node', 'POST', `/library/suggestions/${pick}/accept?track_id=${encodeURIComponent(t.id)}${picked ? `&recording_mbid=${encodeURIComponent(picked.recording_mbid)}` : ''}`);
+      rememberTracks([done]);
+      return done;
+    } catch (e) {
+      // Accepted on the node, answered past a minute: read the song again and take it as done if stored
+      if (e && e.timedOut && t.id != null) {
+        const ac = new AbortController(); const cut = setTimeout(() => ac.abort(), 10000);
+        try {
+          const now = await api('GET', `/library/tracks/${encodeURIComponent(t.id)}`, undefined, { signal: ac.signal });
+          const rec = [].concat((now && now.canonical) || []).find((c) => c.kind === 'recording');
+          if (rec && (!picked || rec.mbid === picked.recording_mbid)) { rememberTracks([now]); return now; }
+        } catch { /* keep the original timeout message */ } finally { clearTimeout(cut); }
+      }
+      toast(e.message, 'error');
+      return null;
+    }
   };
   const whichSong = async (t, stillOpen, slot = null) => {
     const owned = !slot;
     const gen = navGen;
     const still = stillOpen || (() => navGen === gen);
     if (owned) {
-      slot = takeWhichSlot(t && t.id, still);
+      slot = takeWhichSlot(t && t.id, songTitle(t), still);
       if (!slot) return null;
     }
     try {
       if (!still() || slot.ac.signal.aborted) return null;
+      const saving = whichSaving.get(t.id);
+      if (saving) { if (whichActive === slot) whichActive = null; toast(`Saving the match for “${songTitle(t)}”…`); return await saving; }
       const who = artists(t);
       // (said only when it takes a moment: a quick answer opens its dialog with no flash of words first)
       const looking = `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => { if (still() && !slot.ac.signal.aborted) toast(looking); }, 400);
-      let c; try { c = await inAMinute('MusicBrainz', 'GET', `/library/tracks/${t.id}/candidates`, slot.ac.signal); } catch (e) { if (still() && !(e && e.silent)) toast(e.message, 'error'); return null; } finally { clearTimeout(slow); }
-      toastDone(looking);
+      let c; try { c = await inAMinute('MusicBrainz', 'GET', `/library/tracks/${t.id}/candidates`, slot.ac.signal); } catch (e) { if (still() && !(e && e.silent)) toast(e.message, 'error'); return null; } finally { clearTimeout(slow); toastDone(looking); toastDone(whichWait(slot.name)); }
       if (!still() || slot.ac.signal.aborted) return null;
       const about = `“${songTitle(t)}”${who ? ` by ${who}` : ''}`;
       if (c.needs_contact) {
@@ -85,23 +110,8 @@
       // Dialog is closed: release the UI slot before saving on the node
       if (whichActive === slot) whichActive = null;
       if (pick == null) return null;
-      const picked = c.suggestions.find((x) => x.id === pick);
-      try {
-        const done = await inAMinute('The node', 'POST', `/library/suggestions/${pick}/accept?track_id=${encodeURIComponent(t.id)}${picked ? `&recording_mbid=${encodeURIComponent(picked.recording_mbid)}` : ''}`);
-        rememberTracks([done]);
-        return done;
-      } catch (e) {
-        // Accepted on the node, answered past a minute: read the song again and take it as done if stored
-        if (e && e.timedOut && t.id != null) {
-          const ac = new AbortController(); const cut = setTimeout(() => ac.abort(), 10000);
-          try {
-            const now = await api('GET', `/library/tracks/${encodeURIComponent(t.id)}`, undefined, { signal: ac.signal });
-            if (now && trackHasId(now)) { rememberTracks([now]); return now; }
-          } catch { /* keep the original timeout message */ } finally { clearTimeout(cut); }
-        }
-        toast(e.message, 'error');
-        return null;
-      }
+      const kept = saveMatch(t, pick, c.suggestions.find((x) => x.id === pick)); whichSaving.set(t.id, kept);
+      try { return await kept; } finally { whichSaving.delete(t.id); }
     } finally {
       if (owned && whichActive === slot) whichActive = null;
     }
@@ -791,15 +801,14 @@
     if (existing) return existing.p;
     const gen = navGen;
     const still = pageKey ? sameItemPage(pageKey) : (() => navGen === gen);
-    if (whichActive && whichActive.still()) return whichActive.tid === tid && whichActive.p ? whichActive.p : Promise.resolve(null);
-    const slot = takeWhichSlot(tid, still);
+    const slot = takeWhichSlot(tid, songTitle(fallback), still);
+    if (!slot) return Promise.resolve(onDone ? onDone(null, gen) : null).then(() => null);
     const mark = { gen };
     mark.p = (async () => {
       let done = null;
       try {
         const tr = state.trackCache.get('track:' + tid) || await inAMinute('The node', 'GET', `/library/tracks/${encodeURIComponent(tid)}`, slot.ac.signal).catch(() => fallback);
-        if (slot.ac.signal.aborted || !still()) return null;
-        done = await whichSong(tr, still, slot);
+        if (!slot.ac.signal.aborted && still()) done = await whichSong(tr, still, slot);
         if (done) toast(`Identified: ${songTitle(done)}`);
       } finally {
         if (pageKey && heroMatching.get(pageKey) === mark) heroMatching.delete(pageKey);
@@ -808,7 +817,6 @@
       if (onDone) await onDone(done, gen);
       return done;
     })();
-    slot.p = mark.p;
     if (pageKey) heroMatching.set(pageKey, mark);
     return mark.p;
   };

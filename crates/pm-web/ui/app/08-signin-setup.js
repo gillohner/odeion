@@ -61,6 +61,8 @@
   // What a Check answered, in place: OK in green, the problem in red
   const showCheck = (out, r) => { if (!out) return; out.textContent = r.detail; out.classList.toggle('ok', !!r.ok); out.classList.toggle('bad', !r.ok); };
   const runCheck = async (btn, out, path, body) => { btn.disabled = true; out.textContent = 'Checking…'; out.className = 'check-out small'; try { showCheck(out, await api('POST', path, body)); } catch (e) { showCheck(out, { ok: false, detail: e.message }); } btn.disabled = false; };
+  // A sign-in's box as it is on the page now: the list of services drawn again meanwhile has a new one (none once
+  // that service was closed or the page left: nothing is drawn then)
   const liveBox = (el, src) => {
     if (typeof el === 'string') return $(el);
     if (el && !el.isConnected) {
@@ -72,15 +74,20 @@
     }
     return el;
   };
-  const signinChooser = async (cfg, si) => {
+  // Each read of a service's sign-in has a number from when it was asked for; an answer older than the one on screen
+  // doesn't replace it, however late it comes. Without a number `si` is the one on screen (another way, Change)
+  const signinMem = (source) => { const mem = state.signin = state.signin || {}; return mem[source] = mem[source] || {}; };
+  const signinAsk = (source) => { const m = signinMem(source); return m.asked = (m.asked || 0) + 1; };
+  const signinChooser = async (cfg, si, no) => {
     let el = liveBox(cfg.el, cfg.source); if (!el || !el.isConnected) return;
     if (typeof cfg.el !== 'string') cfg.el = el;
-    const mem = state.signin = state.signin || {}; const m = mem[cfg.source] = mem[cfg.source] || {};
-    const seq = (m.seq = (m.seq || 0) + 1);
-    if (!si) { try { si = await api('GET', `/sources/${cfg.source}/signin`); } catch (e) { el = liveBox(cfg.el, cfg.source); if (seq === m.seq && el && el.isConnected) { if (typeof cfg.el !== 'string') cfg.el = el; el.innerHTML = `<div class="notice warn retry" role="alert">${esc(e.message)} <button class="btn sm" type="button" data-sg="retry">Try again</button></div>`; const r = el.querySelector('[data-sg="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(el, () => signinChooser(cfg), '[data-sg="retry"]'), ev); } return; } }
-    if (seq !== m.seq) return;
+    const m = signinMem(cfg.source); const read = !si;
+    if (read) { no = signinAsk(cfg.source); try { si = await api('GET', `/sources/${cfg.source}/signin`); } catch (e) { el = liveBox(cfg.el, cfg.source); if (no > (m.drawn || 0) && el && el.isConnected) { if (typeof cfg.el !== 'string') cfg.el = el; el.innerHTML = `<div class="notice warn retry" role="alert">${esc(e.message)} <button class="btn sm" type="button" data-sg="retry">Try again</button></div>`; const r = el.querySelector('[data-sg="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(el, () => signinChooser(cfg), '[data-sg="retry"]'), ev); } return; } }
+    // (handed in too late, by the service's details drawn again: their box is new and empty, it gets the newer one)
+    if (no < (m.drawn || 0)) { if (read) return; si = m.si; }
     el = liveBox(cfg.el, cfg.source); if (!el || !el.isConnected) return;
     if (typeof cfg.el !== 'string') cfg.el = el;
+    m.si = si; if (no > (m.drawn || 0)) m.drawn = no;
     const wayOf = (id) => si.ways.find((w) => w.id === id) || {};
     const inUse = cfg.inUse ? cfg.inUse(si) : si.in_use;
     // Only the ways that work here (owner, 2026-11-08): no greyed rows; the everyday ones first
@@ -116,7 +123,7 @@
       si, el, m, wayOf,
       pick: () => pick,
       choose: async (way) => { m.way = way; try { await api('PUT', `/sources/${cfg.source}/signin`, { way }); return true; } catch (e) { toast(e.message, 'error'); return false; } },
-      refill: (now) => signinChooser(cfg, now),
+      refill: (now, no) => signinChooser(cfg, now, no),
       done: () => { m.change = false; m.way = null; state.sources = null; render(); },
       useImport: async (body, what) => { try { const r = await api('POST', `/sources/${cfg.source}/signin/import`, body); toast(`Saved ${r.in_use ? r.in_use.label : what}`); m.change = false; m.way = null; state.sources = null; render(); } catch (e) { const notice = el.querySelector('[data-sg="error"]'); if (notice) { notice.querySelector('[data-sg="error-text"]').textContent = e.message; notice.hidden = false; } else toast(e.message, 'error'); } },
       useButton: (w, who) => `<div class="toolbar"><button class="btn primary" data-sg="use">Use ${esc(w.label)}</button><span class="muted small">Already signed in with it${who || ''}.</span></div>`,
@@ -291,7 +298,7 @@
         const tick = () => { if (!count || !count.isConnected) { clearInterval(state.tidalCountdown); return; } const left = Math.max(0, Math.round((ends - Date.now()) / 1000)); count.textContent = left > 0 ? `The code is good for ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'The code expired'; if (left <= 0) { clearInterval(state.tidalCountdown); h.m.codeExpired = true; } };
         tick(); state.tidalCountdown = setInterval(tick, 1000);
         // The node notices the approval; this page asks every few seconds and continues by itself
-        state.tidalFullPoll = setTimeout(async () => { let now; try { now = await api('GET', '/sources/tidal/signin'); } catch { return; } const nu = now.details.unofficial || {}; if (now.in_use && now.in_use.way === 'device' && !(si.in_use && si.in_use.way === 'device')) { h.m.codeExpired = false; toast('TIDAL signed in: full tracks'); h.done(); } else { if (!nu.pending && !nu.signed_in) h.m.codeExpired = true; h.refill(now); } }, 3000);
+        state.tidalFullPoll = setTimeout(async () => { const no = signinAsk('tidal'); let now; try { now = await api('GET', '/sources/tidal/signin'); } catch { return; } const nu = now.details.unofficial || {}; if (now.in_use && now.in_use.way === 'device' && !(si.in_use && si.in_use.way === 'device')) { h.m.codeExpired = false; toast('TIDAL signed in: full tracks'); h.done(); } else { if (no < (h.m.drawn || 0)) return; /* (a newer one is drawn, and asks on) */ if (!nu.pending && !nu.signed_in) h.m.codeExpired = true; h.refill(now, no); } }, 3000);
       }
     },
   });

@@ -316,7 +316,7 @@
     const srcThumb = (title, img) => `<span class="thumbwrap">${rowMono(title)}${img ? `<img class="thumb" src="${esc(imgSrc(img))}" alt="" loading="lazy" data-err="remove">` : ''}</span>`;
     const srcSwitch = (x, where) => `<input type="checkbox" class="switch" role="switch" data-src-on="${esc(x.id)}" ${x.enabled ? 'checked' : ''} aria-label="${esc(x.name)}${where}">`;
     const active = cur.id;
-    let tidal = null; let tidalSi = null; if (active === 'tidal') { try { tidalSi = await api('GET', '/sources/tidal/signin'); tidal = tidalSi.details.status || null; } catch { tidalSi = null; tidal = null; } if (!live()) return; }
+    let tidal = null; let tidalSi = null; let tidalNo; if (active === 'tidal') { tidalNo = signinAsk('tidal'); try { tidalSi = await api('GET', '/sources/tidal/signin'); tidal = tidalSi.details.status || null; } catch { tidalSi = null; tidal = null; } if (!live()) return; }
     let sub = null; let subPls = []; if (!phone && active === 'subsonic') { try { sub = await api('GET', '/sources/subsonic/server'); if (sub.connected) subPls = await api('GET', '/sources/subsonic/playlists').catch(() => []); } catch { sub = null; } if (!live()) return; }
     const subAccount = phone || active !== 'subsonic' ? '' : sub && sub.connected
       ? row(`Signed in as ${esc(sub.user || '')}`, `${esc(sub.name || 'Your server')}${sub.version ? ' ' + esc(sub.version) : ''} · ${esc(sub.url || '')} · its music in search, its playlists below`, '<button class="btn ghost sm" id="subforget">Forget this server</button>', 'sg-in')
@@ -355,7 +355,7 @@
       + '<div id="srcmine"></div>';
     if (place) place();
     if (failed) bodyEl.addEventListener('click', (e) => { if (!e.target.closest('#tidalin, #tbin, #tbfinish, #tfin, #spotin, #jamin, form[id$="paste"] button[type=submit]')) return; state.signinFailed = null; $$('.src-failed', bodyEl).forEach((n) => n.remove()); }, true);
-    if ($('#tidalsignin', bodyEl)) signinChooser(tidalSigninCfg($('#tidalsignin', bodyEl)), tidalSi);
+    if ($('#tidalsignin', bodyEl)) signinChooser(tidalSigninCfg($('#tidalsignin', bodyEl)), tidalSi, tidalNo);
     if ($('#signin-qobuz', bodyEl)) qobuzSetup($('#signin-qobuz', bodyEl));
     if ($('#signin-spotify', bodyEl)) signinChooser(spotifySigninCfg($('#signin-spotify', bodyEl)));
     if ($('#signin-youtube', bodyEl)) api('GET', '/sources/youtube/unofficial').catch(() => ({})).then((u) => { const el = $('#signin-youtube', bodyEl); if (el && el.isConnected) signinChooser(youtubeSigninCfg(el, !!(u && u.enabled && (u.ytdlp || u.can_download)))); });

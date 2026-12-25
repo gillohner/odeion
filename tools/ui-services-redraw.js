@@ -9,6 +9,8 @@
 //     redraw back; one typed and not saved there does;
 //   * a service closed and opened again while its first read is slow: that late answer doesn't draw over the new one;
 //   * a service opened by hand is in the address: Back opens it again, and closing it takes it out;
+//   * a code sign-in pressed while the list is drawn again shows its code, pressed twice it is asked for once, another
+//     way opened meanwhile doesn't lose it, nothing is drawn once another service is open, and it is in no address;
 //   * Advanced stays open, and what an address asks for is still done when the page is drawn again before the list came.
 //   node tools/ui-services-redraw.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -239,10 +241,10 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       await context.close();
     }
     // 8. Code sign-in pressed while the list refreshes still draws the pending code into the live box (owner and listener)
-    for (const asListener of [false, true]) {
+    for (const [asListener, again] of [[false, false], [true, false], [false, true], [true, true]]) {
       let pending = null;
       let releaseLogin = null;
-      let loginAsked = null;
+      let loginAsked = null; let logins = 0; let signGate = null; let signAsked = null; let heldRead = null; let signBroken = false; let signReads = 0;
       const loginGate = new Promise((res) => { releaseLogin = res; });
       const loginSeen = within(new Promise((res) => { loginAsked = res; }));
       const tidalSignin = () => ({ source: 'tidal', chosen: 'device', in_use: null, ways: [{ id: 'device', label: 'A code', note: 'Enter it', available: true, recommended: true }, { id: 'paste', label: 'Paste', note: 'Paste it', action: 'paste', available: true }], details: { status: {}, unofficial: { pending, signed_in: false, enabled: false } }, imports: [], places: [] });
@@ -250,8 +252,12 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       const { context, page, state } = asListener
         ? await fx.create(browser, width, { mobile: width < 600, role: 'listener', token: 'pml_fixture-listener', fixtures: { '/info': info(true), '/me/sources': { body: { plays_with: 'own', use: 'own', may_choose: false, policy: 'own' } }, '/me/services': { body: own }, '/sources/tidal/signin': { body: tidalSignin() } } })
         : await open({ '/info': info(true), '/sources/tidal/signin': { body: tidalSignin() } });
-      await context.route('**/v1/sources/tidal/signin', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(tidalSignin()) }));
+      const logged = []; page.on('console', (m) => logged.push(m.text()));
+      await context.route('**/v1/sources/tidal/signin', async (r) => { const snap = JSON.stringify(tidalSignin()); const broken = signBroken && r.request().method() === 'GET'; if (r.request().method() === 'GET') signReads++; if (r.request().method() === 'GET' && signGate) { heldRead = r.request(); signAsked(); await signGate; } return r.fulfill(broken ? { status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'no answer' }) } : { contentType: 'application/json', body: snap }).catch(() => {}); });
+      // (the held read, once the page has had its answer: as the node had it when it was asked)
+      const heldAnswered = async () => { const a = await heldRead.response(); if (a) await a.finished(); await page.evaluate(() => new Promise((res) => setTimeout(res, 50))); return !!a; };
       await context.route('**/v1/sources/tidal/unofficial/login', async (r) => {
+        logins++;
         if (loginAsked) loginAsked();
         await loginGate;
         pending = { user_code: 'ABCDE', uri: 'https://link.tidal.com/ABCDE', expires_at: Math.floor(Date.now() / 1000) + 300 };
@@ -259,15 +265,103 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       });
       await fx.go(page, '/settings/services?source=tidal');
       await page.locator('#tfin').waitFor();
-      await mark(page);
+      await mark(page); await page.evaluate(() => { document.querySelector('#tfin').dataset.before = '1'; });
       await page.locator('#tfin').click();
       const asked = await loginSeen;
       state.fixtures['/info'] = info(false);
       const drew = await drawnAgain(page);
-      await page.locator('#tfin').waitFor();
+      const anew = await page.locator('#tfin:not([data-before])').waitFor({ timeout: 6000 }).then(() => true, () => false); // (its box too, read again after the list)
+      if (again) {
+        // (the button drawn anew, pressed again: its way is chosen first, so its question for a code comes after that)
+        const chosen = page.waitForResponse((r) => r.request().method() === 'PUT' && /\/sources\/tidal\/signin$/.test(r.url()), { timeout: 6000 }).then((r) => r.finished()).then(() => true, () => false);
+        await page.locator('#tfin').click(); check(await chosen, `${at}: the button drawn anew can be pressed`); await page.evaluate(() => new Promise((res) => setTimeout(res, 50)));
+      }
       releaseLogin();
       const code = await page.waitForSelector('#tfcode', { timeout: 6000 }).then((e) => e.textContent(), () => null);
-      check(asked && drew && code === 'ABCDE', `${at} (${asListener ? 'listener' : 'owner'}): code sign-in pressed during list refresh shows code (${asked}, ${drew}, ${code})`);
+      check(asked && drew && anew && code === 'ABCDE' && (asListener || await page.locator('#tidalsignin #tfcode').count() === 1), `${at} (${asListener ? 'listener' : 'owner'}): code sign-in pressed during list refresh shows code (${asked}, ${drew}, ${code})`);
+      const who = `${at} (${asListener ? 'listener' : 'owner'})`;
+      if (again) { check(logins === 1, `${who}: code sign-in pressed again on the button drawn anew: one code asked for (${logins})`); await context.close(); continue; }
+      const put = await page.evaluate(() => `${location.href} ${JSON.stringify(history.state)} ${document.querySelector('.toast')?.textContent || ''} ${JSON.stringify({ ...localStorage, ...sessionStorage })}`);
+      check(!/ABCDE/.test(put) && !logged.some((l) => /ABCDE/.test(l)), `${who}: the code is in no address, note or log`);
+      // Another way opened while the sign-in is being read after the press: the code is there again under its own way
+      pending = null; await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfin').waitFor();
+      let freeSign; signGate = new Promise((res) => { freeSign = res; }); const signSeen = within(new Promise((res) => { signAsked = res; }));
+      await page.locator('#tfin').click(); const reading = await signSeen;
+      await page.locator('[data-sg="other"] > summary').click(); await page.locator('[data-sg-way="paste"]').click();
+      await page.locator('[data-sg="paste"]').waitFor(); await page.evaluate(() => { document.querySelector('[data-sg="paste"]').dataset.before = '1'; });
+      signGate = null; freeSign();
+      const read = await page.waitForFunction(() => { const f = document.querySelector('[data-sg="paste"]'); return !!f && !f.dataset.before; }, null, { timeout: 6000 }).then(() => true, () => false);
+      await page.locator('[data-sg="other"] > summary').click(); await page.locator('[data-sg-way="device"]').click();
+      const kept = await page.waitForSelector('#tfcode', { timeout: 3000 }).then((e) => e.textContent(), () => null);
+      check(reading && read && kept === 'ABCDE', `${who}: another way opened while the sign-in is read: the way stays, the code waits under its own (${reading}, ${read}, ${kept})`);
+      // Another service opened while the sign-in is being read: nothing is drawn; opened again the code is there, once
+      pending = null; await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfin').waitFor();
+      signGate = new Promise((res) => { freeSign = res; }); const signSeen2 = within(new Promise((res) => { signAsked = res; }));
+      await page.locator('#tfin').click(); const reading2 = await signSeen2;
+      await page.locator(`${svc('qobuz')} > summary`).click(); // (this closes TIDAL and empties it)
+      signGate = null; freeSign(); const came = await heldAnswered();
+      check(reading2 && came && await page.locator('#tfcode').count() === 0, `${who}: another service opened meanwhile: no code drawn anywhere (${reading2}, ${came})`);
+      await page.locator(`${svc('tidal')} > summary`).click();
+      const back = await page.waitForSelector('#tfcode', { timeout: 6000 }).then((e) => e.textContent(), () => null);
+      check(back === 'ABCDE' && await page.locator('#tfcode').count() === 1, `${who}: opened again: the code, once (${back})`);
+      // The read after the press, asked for before the list was drawn again and answered last: the newer code stays
+      pending = null; state.fixtures['/info'] = info(true); await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfin').waitFor();
+      signGate = new Promise((res) => { freeSign = res; }); const signSeen4 = within(new Promise((res) => { signAsked = res; }));
+      await page.locator('#tfin').click(); const reading4 = await signSeen4; signGate = null; await mark(page);
+      pending = { ...pending, user_code: 'NEWER' }; state.fixtures['/info'] = info(false); const drew4 = await drawnAgain(page);
+      await page.waitForFunction(() => document.querySelector('#tfcode')?.textContent === 'NEWER', null, { timeout: 6000 }).catch(() => {});
+      freeSign(); const old4 = await heldAnswered(); const shows = await page.evaluate(() => document.querySelector('#tfcode')?.textContent || '');
+      check(reading4 && drew4 && old4 && shows === 'NEWER', `${who}: the read after the press, answered after the list was drawn again, doesn't put its older code back (${reading4}, ${drew4}, ${shows})`);
+      // A read of the sign-in asked for before the code was, answered last: the code stays
+      pending = null; state.fixtures['/info'] = info(true); signGate = new Promise((res) => { freeSign = res; }); const signSeen3 = within(new Promise((res) => { signAsked = res; }));
+      await fx.go(page, '/settings/services?source=tidal'); const reading3 = await signSeen3; signGate = null; await mark(page);
+      pending = { user_code: 'ABCDE', uri: 'https://link.tidal.com/ABCDE', expires_at: Math.floor(Date.now() / 1000) + 300 };
+      state.fixtures['/info'] = info(false); const drew3 = await drawnAgain(page); await page.locator('#tfcode').waitFor({ timeout: 6000 }).catch(() => {});
+      freeSign(); const old = await heldAnswered();
+      check(reading3 && drew3 && old && await page.locator('#tfcode').count() === 1 && await page.locator('#tfin').count() === 0, `${who}: an older read of the sign-in answered last doesn't draw over the code (${reading3}, ${drew3})`);
+      // The page's own look every 3 s, asked while the code had run out and answered after a newer code is there
+      pending = { ...pending, user_code: 'ABCDE' }; state.fixtures['/info'] = info(true); await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfcode').waitFor();
+      const goodCode = pending; pending = null; signGate = new Promise((res) => { freeSign = res; }); const signSeen5 = within(new Promise((res) => { signAsked = res; }));
+      const reading5 = await signSeen5; signGate = null; await mark(page);
+      pending = { ...goodCode, user_code: 'NEWER' }; state.fixtures['/info'] = info(false); const drew5 = await drawnAgain(page);
+      const newer5 = await page.waitForFunction(() => document.querySelector('#tfcode')?.textContent === 'NEWER', null, { timeout: 6000 }).then(() => true, () => false);
+      freeSign(); const old5 = await heldAnswered(); const shows5 = await page.evaluate(() => document.querySelector('#tfcode')?.textContent || '');
+      check(reading5 && drew5 && newer5 && old5 && shows5 === 'NEWER', `${who}: the look every 3 s, answered late, doesn't take the newer code away (${reading5}, ${drew5}, ${newer5}, ${old5}, ${shows5})`);
+      // That look on its way while the list drawn again can't read the sign-in: said, and the look's answer brings the code back
+      pending = { ...goodCode, user_code: 'ABCDE' }; state.fixtures['/info'] = info(true); await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfcode').waitFor();
+      signGate = new Promise((res) => { freeSign = res; }); const signSeen7 = within(new Promise((res) => { signAsked = res; }));
+      const reading7 = await signSeen7; signGate = null; signBroken = true; state.fixtures['/info'] = info(false);
+      const said7 = await page.locator(`${svc('tidal')} [data-sg="retry"]`).waitFor({ timeout: 15000 }).then(() => true, () => false);
+      signBroken = false; freeSign(); const old7 = await heldAnswered();
+      const back7 = await page.locator('#tfcode').waitFor({ timeout: 6000 }).then(() => true, () => false);
+      check(reading7 && said7 && old7 && back7, `${who}: a newer read failed: said, and the look that was on its way brings the code back (${reading7}, ${said7}, ${old7}, ${back7})`);
+      // The list drawn again reads the sign-in, the look every 3 s asks after it, neither gets an answer: said, no empty box
+      // (the look can come first when a scan's tick was just missed: that proves nothing, so once more then)
+      let listFirst8 = false; let reading8 = false; let both8 = false; let said8 = false;
+      for (let go = 0; go < 6 && !listFirst8; go++) {
+        await fx.go(page, '/settings/playback'); state.fixtures['/info'] = info(true); await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfcode').waitFor();
+        await mark(page); signGate = new Promise((res) => { freeSign = res; }); const signSeen8 = within(new Promise((res) => { signAsked = res; })); signBroken = true; const n8 = signReads;
+        // (noted in the page as the first read is asked: is the list the new one already?)
+        await page.evaluate(() => { const f = window.fetch; window.__listFirst = null; window.fetch = (u, o) => { if (window.__listFirst === null && /\/sources\/tidal\/signin$/.test(String((u && u.url) || u)) && ((o && o.method) || 'GET') === 'GET') { const d = document.querySelector('#servicesbox details'); window.__listFirst = !!d && !d.dataset.before; } return f.call(window, u, o); }; });
+        await new Promise((res) => setTimeout(res, go * 300)); // (another distance between the scan's tick and the look each time)
+        state.fixtures['/info'] = info(false); reading8 = await signSeen8;
+        listFirst8 = await page.evaluate(() => window.__listFirst === true);
+        for (let i = 0; i < 750 && listFirst8 && signReads < n8 + 2; i++) await new Promise((res) => setTimeout(res, 20));
+        both8 = signReads >= n8 + 2; signGate = null; freeSign();
+        said8 = listFirst8 && await page.locator(`${svc('tidal')} [data-sg="retry"]`).waitFor({ timeout: 15000 }).then(() => true, () => false); signBroken = false;
+      }
+      check(listFirst8 && reading8 && both8 && said8, `${who}: the list's read and the look after it both fail: said, with Try again (${listFirst8}, ${reading8}, ${both8}, ${said8})`);
+      if (!asListener) {
+        // The list drawn again has asked before the code was there, the press after it: that older answer comes last
+        pending = null; state.fixtures['/info'] = info(true); await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfin').waitFor();
+        signGate = new Promise((res) => { freeSign = res; }); const signSeen6 = within(new Promise((res) => { signAsked = res; }));
+        state.fixtures['/info'] = info(false); const reading6 = await signSeen6; signGate = null;
+        await page.locator('#tfin').click(); const code6 = await page.locator('#tfcode').waitFor({ timeout: 6000 }).then(() => true, () => false);
+        await page.evaluate(() => { document.querySelector('#tidalsignin').dataset.before = '1'; });
+        freeSign(); const old6 = await heldAnswered(); const anew6 = await page.locator('#tidalsignin:not([data-before])').waitFor({ state: 'attached', timeout: 6000 }).then(() => true, () => false);
+        const shows6 = await page.evaluate(() => document.querySelector('#tidalsignin #tfcode')?.textContent || '');
+        check(reading6 && code6 && old6 && anew6 && shows6 === 'ABCDE', `${who}: the list drawn again with an answer from before the code: the code stays (${reading6}, ${code6}, ${old6}, ${anew6}, ${shows6})`);
+      }
       check(!state.errors.length, `${at} (${asListener ? 'listener' : 'owner'}): code-refill: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }

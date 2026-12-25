@@ -637,14 +637,17 @@ const armGate = (sim, kind) => {
       }
       // Import pressed right as a scan's end refreshes Spotify/SoundCloud/TIDAL playlists must open
       // the dialog even while the service's list is temporarily reloading ([data-loading]), and
-      // closing the service while /play-order is in flight still cancels cleanly.
+      // closing the service while /play-order is in flight still cancels cleanly, also while its list
+      // is loading, and so does leaving the page, also when the same page is open again by then.
       for (const svc of [
         { id: 'spotify', name: 'Spotify', btnAttr: 'data-spl', plId: 'sp1', plName: 'Road Trip' },
         { id: 'soundcloud', name: 'SoundCloud', btnAttr: 'data-scpl', plId: 'sc1', plName: 'Late Set' },
         { id: 'tidal', name: 'TIDAL', btnAttr: 'data-tpl', plId: 'tp1', plName: 'Night Drive' },
+        { id: 'soundcloud', name: 'SoundCloud', btnAttr: 'data-scpl', plId: 'sc1', plName: 'Late Set', then: 'closed' },
+        { id: 'spotify', name: 'Spotify', btnAttr: 'data-spl', plId: 'sp1', plName: 'Road Trip', then: 'left and opened again' },
       ]) {
         const im = await setup(browser, w, { live: true });
-        let relOrder = null; let onOrderAsked = null; let holdOrder = false;
+        let relOrder = null; let onOrderAsked = null; let holdOrder = false; let heldOrder = null;
         const orderGate = new Promise((res) => { relOrder = res; });
         const orderAsked = new Promise((res) => { onOrderAsked = res; });
         let relPlaylists = null; let holdPlaylists = false;
@@ -653,7 +656,7 @@ const armGate = (sim, kind) => {
         let scanning = true;
         await im.context.addInitScript(() => {
           const orig = window.setTimeout;
-          window.setTimeout = (fn, ms, ...rest) => orig(fn, ms === 2000 ? 150 : ms, ...rest);
+          window.setTimeout = (fn, ms, ...rest) => orig(fn, ms === 2000 ? 150 : ms === 3000 ? 30000 : ms, ...rest); // (3 s: the question no longer waits for the play order)
         });
         await im.page.route(/\/v1\/info$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...nodeInfo(), scanning }) }));
         await im.page.route(/\/v1\/sources$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.id, name: svc.name, enabled: true, healthy: true, status: 'signed in', features: ['search'] }]) }));
@@ -684,7 +687,7 @@ const armGate = (sim, kind) => {
           });
         }
         await im.page.route(/\/v1\/play-order$/, async (r) => {
-          if (holdOrder) { onOrderAsked(); await orderGate; }
+          if (holdOrder) { heldOrder = r.request(); onOrderAsked(); await orderGate; }
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ order: ['library', svc.id], services: [] }) });
         });
         await im.page.route(new RegExp(`/v1/sources/${svc.id}/playlists/${svc.plId}/import`), (r) => {
@@ -701,12 +704,27 @@ const armGate = (sim, kind) => {
         await Promise.race([orderAsked, new Promise((_, rej) => setTimeout(() => rej(new Error(`${svc.id}: play-order timed out`)), 5000))]);
         // Simulate scan-end redraw while /play-order is in flight, leaving the service in [data-loading]
         holdOrder = false;
+        // (TIDAL keeps its last list in this browser and shows it at once: without it, it loads as the others do)
+        await im.page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('pm.srcmine.')) localStorage.removeItem(k); });
         scanning = false;
         await Promise.race([plAsked, new Promise((_, rej) => setTimeout(() => rej(new Error(`${svc.id}: playlists reload timed out`)), 5000))]);
-        await until(() => im.page.evaluate((s) => !document.querySelector(s) && !!document.querySelector('#srcmine [data-loading]'), sel));
+        const gap = await until(() => im.page.evaluate((s) => !document.querySelector(s) && !!document.querySelector('#srcmine [data-loading]'), sel));
+        // (Import's own question for the play order answered, not another one's: what the page does then, it has done)
+        const orderIn = async () => { const a = await heldOrder.response(); if (a) await a.finished(); return !!a; };
+        if (svc.then) {
+          if (svc.then === 'closed') await im.page.click(`details[data-svc="${svc.id}"] > summary`);
+          else {
+            await im.page.evaluate(() => { const n = [...document.querySelectorAll('[data-view="tracks"], [data-view="library"], [data-view="home"]')].find((x) => x.getClientRects().length); n.click(); });
+            await until(() => im.page.evaluate(() => !location.pathname.startsWith('/settings')));
+            await im.page.goBack(); await im.page.waitForSelector(`details[data-svc="${svc.id}"][open] #srcmine [data-loading]`, { timeout: 5000 });
+          }
+          relOrder(); const came = await orderIn(); await sleep(100);
+          check(!!gap && came && !(await im.page.$('dialog[open]')), `${at} importPlaylist (${svc.id}): ${svc.then} while its list was loading: no dialog (${!!gap}, ${came})`);
+          await im.context.close(); continue;
+        }
         relOrder();
         const dlg = await im.page.waitForSelector('dialog[open]', { timeout: 4000 }).catch(() => null);
-        check(!!dlg, `${at} importPlaylist (${svc.id}): dialog opens even when button detached during scan-end [data-loading]`);
+        check(!!gap && !!dlg, `${at} importPlaylist (${svc.id}): dialog opens even when button detached during scan-end [data-loading] (${!!gap})`);
         holdPlaylists = false;
         if (relPlaylists) relPlaylists();
         await im.page.waitForSelector(sel, { timeout: 4000 }).catch(() => null);
@@ -729,10 +747,11 @@ const armGate = (sim, kind) => {
         await im.page.click(sel);
         await Promise.race([order2Asked, new Promise((_, rej) => setTimeout(() => rej(new Error(`${svc.id}: play-order2 timed out`)), 5000))]);
         await im.page.click(`details[data-svc="${svc.id}"] > summary`);
+        const order2In = im.page.waitForResponse((r) => /\/v1\/play-order$/.test(r.url()), { timeout: 5000 }).then((r) => r.finished()).then(() => true, () => false);
         relOrder2();
-        await sleep(250);
+        const came2 = await order2In; await sleep(100);
         const closedDlg = await im.page.$('dialog[open]');
-        check(!closedDlg, `${at} importPlaylist (${svc.id}): closing service while play-order is in flight cancels dialog`);
+        check(came2 && !closedDlg, `${at} importPlaylist (${svc.id}): closing service while play-order is in flight cancels dialog`);
         await im.context.close();
       }
     }
