@@ -614,6 +614,18 @@ html[data-shell="phone"] #main > .hero .actions > #plzone { margin-left: auto; }
 /* (a playlist's sharing note, a person's follower line: a little air under the buttons; on desktop
    they touched them) */
 #main > .hero .actions + p.muted { margin-top: var(--sp-2); }
+/* Shared collections (phones): match the compact 112 px hero used on item and personal collection
+   pages so the title sits beside the cover and the first songs show on the first screen. */
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) { grid-template-columns: 112px minmax(0, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--sp-1) var(--sp-4); align-items: start; }
+html[data-shell="phone"] .main > .back + .hero:has(> div > .actions > #shplay) { margin-top: var(--sp-2); }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > .art { width: 112px; grid-row: 1 / span 4; align-self: start; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) { display: contents; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 2; margin-top: 0; min-width: 0; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > :is(.eyebrow:not(:has(#shauthor)), h1, .sub) { margin-bottom: 0; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > .actions { grid-column: 1 / -1; margin-top: var(--sp-3) !important; gap: var(--sp-2); flex-wrap: wrap; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .sub { font-size: var(--fs-md); }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow { font-size: var(--fs-2xs); }
 /* Touch screens in the desktop layout (tablets): 40 px targets */
 @media (pointer: coarse) {
   .actions > .btn { min-height: 40px; }
@@ -3817,6 +3829,9 @@ html[data-shell="phone"] .track .main-col .lnk { pointer-events: none; }
   html[data-shell="phone"] .track.seq:not(.selecting *):has(> .no .rowplay:is(:focus-visible, .starting, .is-spinning)) { padding-left: 48px; }
 }
 @media (pointer: coarse) { .section-head > .btn.selstart { line-height: 40px; margin-top: -4px; margin-bottom: -4px; } }
+/* Layout › Phone on > 720 px screens keeps the hover/focus row Play button in numbered song lists
+   (Songs, Bookmarks, Genre); expand its hit area to 44 x 44 px without enlarging the icon. */
+html[data-shell="phone"] .track .no .rowplay::before { content: ''; position: absolute; inset: -6px; }
 
 /* (review round 1) A desktop window up to 720 px wide: the old one-screen minimum height goes, and the
    sheet ends above the player bar */

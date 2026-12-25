@@ -126,6 +126,55 @@ async function runWidth(browser, width, android) {
     await page.waitForSelector('#shplay');
     check((await page.title()).startsWith('Shared Night Drive'), `${tag}: /shared/:user Enter opens shared collection`);
 
+    // Compact shared-collection hero on phone + >= 44 px #shauthor target (desktop stays 220 px side-by-side)
+    const heroGeom = await page.evaluate(() => {
+      const hero = document.querySelector('#main > .hero');
+      const art = hero && hero.querySelector('.art');
+      const h1 = hero && hero.querySelector('h1');
+      const row0 = document.querySelector('#shsongs [data-srow="0"]');
+      const auth = document.querySelector('#shauthor');
+      const ar = art ? art.getBoundingClientRect() : null;
+      const hr = h1 ? h1.getBoundingClientRect() : null;
+      const r0 = row0 ? row0.getBoundingClientRect() : null;
+      const au = auth ? auth.getBoundingClientRect() : null;
+      const onAuth = (x, y) => {
+        if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false;
+        const h = document.elementFromPoint(x, y);
+        return !!h && (h === auth || auth.contains(h));
+      };
+      let authReachW = 0; let authReachH = 0;
+      if (au) {
+        const cx = au.left + au.width / 2; const cy = au.top + au.height / 2;
+        const run = (dx, dy) => { let d = 0; while (d < 40 && onAuth(cx + dx * (d + 0.5), cy + dy * (d + 0.5))) d += 0.5; return d; };
+        authReachW = run(-1, 0) + run(1, 0);
+        authReachH = run(0, -1) + run(0, 1);
+      }
+      const h1TopHit = hr && au ? document.elementFromPoint(au.left + au.width / 2, hr.top + 1) : null;
+      const backEl = document.querySelector('#main > [data-back]');
+      const br = backEl ? backEl.getBoundingClientRect() : null;
+      const backBotHit = br && au ? document.elementFromPoint(Math.min(br.right - 2, au.left + au.width / 2), br.bottom + 4) : null;
+      const btnBad = [...document.querySelectorAll('#main > .hero .actions button')].filter((b) => b.getBoundingClientRect().height < 43.5).map((b) => b.id);
+      return {
+        artW: ar ? Math.round(ar.width) : 0,
+        beside: !!(ar && hr && hr.left >= ar.right - 1 && hr.top < ar.bottom),
+        firstSongTop: r0 ? Math.round(r0.top) : 9999,
+        authReachW: Math.round(authReachW * 10) / 10,
+        authReachH: Math.round(authReachH * 10) / 10,
+        h1Clear: !auth || !h1TopHit || !(h1TopHit === auth || auth.contains(h1TopHit)),
+        backClear: !auth || !backBotHit || !(backBotHit === auth || auth.contains(backBotHit)),
+        btnBad,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    if (width < 600) {
+      check(heroGeom.artW <= 120 && heroGeom.beside, `${tag}: shared collection uses compact phone hero (${JSON.stringify(heroGeom)})`);
+      check(heroGeom.firstSongTop < (width === 360 ? 520 : 600), `${tag}: first song appears in first screen (${heroGeom.firstSongTop} px)`);
+      check(heroGeom.authReachW >= 43.5 && heroGeom.authReachH >= 43.5 && heroGeom.h1Clear && heroGeom.backClear, `${tag}: #shauthor has >= 44 px touch target clear of h1 and Back (${heroGeom.authReachW}x${heroGeom.authReachH}, h1Clear=${heroGeom.h1Clear}, backClear=${heroGeom.backClear})`);
+      check(!heroGeom.btnBad.length && heroGeom.overflow <= 0, `${tag}: shared hero buttons >= 44 px with no overflow (${JSON.stringify(heroGeom)})`);
+    } else {
+      check(heroGeom.artW >= 200 && heroGeom.beside, `${tag}: desktop shared collection keeps full 220 px hero (${JSON.stringify(heroGeom)})`);
+    }
+
     // 3. Empty vs unplayable shared collection #shplay disabled title
     await fx.go(page, `/shared/${PK2}/${SH2}`);
     await page.waitForSelector('#shplay');

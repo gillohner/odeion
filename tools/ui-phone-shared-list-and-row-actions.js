@@ -178,6 +178,19 @@ const fixtures = {
           check(askedPlay && menuOpen === 0, `${cfg.name}: tapping 1 px right of Play's box starts playback instead of opening More`);
           await page.screenshot({ path: path.join(SHOTS, 'bookmarks-other-360.png') });
         }
+        if (cfg.name === '800-layout-phone') {
+          const rp = await page.evaluate(() => {
+            const b = document.querySelector('#favsongs .track .no .rowplay');
+            if (!b) return null;
+            b.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const r = b.getBoundingClientRect();
+            const cx = r.left + r.width / 2; const cy = r.top + r.height / 2;
+            const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === b || b.contains(h)); };
+            const run = (dx, dy) => { let d = 0; while (d < 40 && on(cx + dx * (d + 0.5), cy + dy * (d + 0.5))) d += 0.5; return d; };
+            return { w: r.width, h: r.height, reachW: run(-1, 0) + run(1, 0), reachH: run(0, -1) + run(0, 1) };
+          });
+          check(!!rp && rp.reachW >= 43.5 && rp.reachH >= 43.5, `${cfg.name}: Bookmarks .rowplay has >= 44 px reach (${JSON.stringify(rp)})`);
+        }
         check(!state.errors.length, `${cfg.name}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
