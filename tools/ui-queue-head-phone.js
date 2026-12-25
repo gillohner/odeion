@@ -320,6 +320,15 @@ const hit = (state, m, re) => state.hits.some((h) => h.m === m && re.test(h.v));
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
+    await check('1280: Save as collection with skipped unmatched songs uses unified left-out wording', async () => {
+      const { page, context, state } = await zoneQueue(browser, 1280);
+      try {
+        await context.route(/\/v1\/playlists\/from-queue$/, (r) => r.fulfill({ json: { playlist: { summary: { id: 'q1', name: 'Queue · kitchen' } }, skipped: ['u1'] } }));
+        await page.click('#qsave');
+        await until(async () => page.evaluate(() => /Saved “Queue · kitchen”; 1 song left out: not matched to a song yet/.test(document.body.innerText)), 'the toast says 1 song left out: not matched to a song yet');
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
     await check('1280: the desktop head keeps its five buttons and has no ⋯', async () => {
       const { page, context, state } = await zoneQueue(browser, 1280);
       try {

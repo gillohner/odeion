@@ -199,7 +199,28 @@
   // and the browser stops; into it the browser takes the zone's queue and the zone empties (radio
   // is the node's: it does not come along). The node's errors (403: a zone not open to listeners;
   // 400: an empty queue) show in the menu when it is open, else as a toast.
-  let queueSaving = false; // one Save as playlist at a time (the Queue page's)
+  let queueSaving = false; // one Save as collection at a time (shared by Collections and Queue)
+  const saveQueueCollection = async (zid, { name, verb = 'Saved', refresh = true } = {}) => {
+    if (queueSaving) { toast('Still saving the queue as a collection…', 'wait'); return null; }
+    const browserUris = zid === BROWSER ? state.browserQueue.map((it) => it.uri) : null;
+    if (zid === BROWSER && !browserUris.length) { toast('Nothing in the queue yet', 'error'); return null; }
+    const body = zid === BROWSER
+      ? { uris: browserUris, name: name || `Queue · ${hereName().toLowerCase()}` }
+      : (name ? { zone: zid, name } : { zone: zid });
+    queueSaving = true;
+    try {
+      const r = await api('POST', '/playlists/from-queue', body);
+      const summary = r.playlist && r.playlist.summary;
+      if (refresh) await collectionMade(summary);
+      else keepMade(summary);
+      const skipped = (r.skipped && r.skipped.length) || 0;
+      const savedName = (summary && summary.name) || name || 'Queue';
+      toast(skipped
+        ? `Saved “${savedName}”; ${countOf(skipped, 'songs')} left out: not matched to a song yet (press the ? next to a song in the queue to pick which one it is)`
+        : `${verb} “${savedName}”`);
+      return summary || null;
+    } catch (e) { toast(e.message, 'error'); return null; } finally { queueSaving = false; }
+  };
   let moving = false; // one move at a time (review: a second Move here sent the same queue twice)
   let moveTarget = null; // where that move goes: its Move here still says "Moving…" when the menu is drawn again
   const moveTo = async (target) => {
