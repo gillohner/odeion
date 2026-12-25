@@ -24,6 +24,14 @@ fs.mkdirSync(SHOTS, { recursive: true });
 let failed = 0;
 let passed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
+const waitUntil = async (fn, ms = 15000, step = 25) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await fn()) return true;
+    await new Promise((r) => setTimeout(r, step));
+  }
+  return !!(await fn());
+};
 
 // (waits end after 15 s, as a step does in ui-fixture.js: a busy machine can stand still for several)
 (async () => {
@@ -176,7 +184,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const typing = await page.evaluate(() => ({ v: document.querySelector('#copyrate').value, on: document.activeElement?.id }));
           const putsEarly = ratePuts.length;
           await page.focus('#bulklabel');
-          for (let i = 0; i < 80 && !ratePuts.length; i++) await page.waitForTimeout(25);
+          await waitUntil(() => ratePuts.length > 0);
           await page.waitForTimeout(150);
           check(typing.v === '700' && typing.on === 'copyrate' && putsEarly === 0 && ratePuts.join() === '700000', `${at} a copy speed limit typed across a redraw is saved once, when the box is left (${JSON.stringify(typing)}, early ${putsEarly}, saved ${ratePuts.join()})`);
           copyRate = 300000;
@@ -217,7 +225,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const keptNewer = await page.evaluate(() => document.querySelector('#copyrate')?.value);
           refuseRatePut = false;
           await page.focus('#bulklabel');
-          for (let i = 0; i < 60 && !ratePuts.length; i++) await page.waitForTimeout(25);
+          await waitUntil(() => ratePuts.length > 0);
           check(keptNewer === '650' && ratePuts.join() === '650000', `${at} copyrate refusal after redraw keeps newer typed value (${keptNewer}, puts ${ratePuts.join()})`);
           await page.evaluate(() => { document.querySelector('#main').scrollTop = 0; });
 
@@ -246,7 +254,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 
           // A failed file chosen again: no second line for it
           await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
-          for (let i = 0; i < 80 && putCount < 2; i++) await page.waitForTimeout(50);
+          await waitUntil(() => putCount >= 2, 15000, 50);
           await page.waitForSelector('#upretry', { timeout: 15000 });
           const lines = await page.evaluate(() => [...document.querySelectorAll('.uplist .upname')].map((x) => x.textContent).sort().join(','));
           check(putCount === 2 && lines === 'one.flac,two.flac', `${at} a failed file chosen again is tried in its own line (${lines}; PUT=${putCount})`);
@@ -254,7 +262,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           // Network drop on chunk PUT says "Can’t reach the node." inline instead of raw browser error
           uploadPhase = 'abort';
           await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
-          for (let i = 0; i < 80 && putCount < 3; i++) await page.waitForTimeout(50);
+          await waitUntil(() => putCount >= 3, 15000, 50);
           await page.waitForSelector('#upretry', { timeout: 15000 });
           const abortMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /one\.flac/.test(li.textContent)) || {}).textContent || '');
           check(/Can’t reach the node/.test(abortMsg), `${at} chunk network drop shows "Can’t reach the node." inline (${abortMsg})`);
@@ -262,7 +270,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           // HTML 502 on chunk PUT shows plain status ("The node answered 502"), not HTML or "The service"
           uploadPhase = 'html502';
           await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
-          for (let i = 0; i < 80 && putCount < 4; i++) await page.waitForTimeout(50);
+          await waitUntil(() => putCount >= 4, 15000, 50);
           await page.waitForSelector('#upretry', { timeout: 15000 });
           const htmlChunkMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /one\.flac/.test(li.textContent)) || {}).textContent || '');
           check(/The node answered 502/.test(htmlChunkMsg) && !/The service|<html>/i.test(htmlChunkMsg), `${at} chunk HTML 502 shows plain status (${htmlChunkMsg})`);
@@ -283,7 +291,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
             // (the file again, for Retry failed below)
             const at0 = putCount;
             await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
-            for (let i = 0; i < 80 && putCount < at0 + 1; i++) await page.waitForTimeout(50);
+            await waitUntil(() => putCount >= at0 + 1, 15000, 50);
             await page.waitForSelector('#upretry', { timeout: 15000 });
           }
 
@@ -483,7 +491,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           check(kept.fixGo, `${at} Node library scan poll keeps #fixout tag-fix results`);
 
           await page.click('#fixgo');
-          for (let i = 0; i < 80 && !fixWrites; i++) await page.waitForTimeout(50);
+          await waitUntil(() => fixWrites > 0, 15000, 50);
           check(fixWrites === 1, `${at} preserved #fixgo button still submits tag fixes`);
 
           // The song above goes from the taken-out list: the focus stays on the same song's Bring back
@@ -527,7 +535,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const reads = () => state.hits.filter((h) => h.v === '/library/webdav').length;
           state.delay = (v) => (v === '/library/webdav' ? 1500 : 0);
           const r0 = reads();
-          for (let i = 0; i < 140 && reads() === r0; i++) await page.waitForTimeout(50);
+          await waitUntil(() => reads() !== r0, 15000, 50);
           await page.evaluate(() => { document.querySelector('#folderadd').dataset.before = ''; });
           await page.fill('#acidkey', 'typed-late');
           // (takes up to 5.3 s on a quiet machine, when that read had already drawn the page: the scan's 3 s, 1.5 s more for the key just typed, the read's 1.5 s)
@@ -599,7 +607,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           check(runSaid.out === 'Key is valid' && runSaid.on === 'acidcheck', `${at} Check's answer and the focus stay over a run's redraw (${JSON.stringify(runSaid)})`);
           // One read of a run that fails doesn't take the typed key away: the card is read again
           idFails = 1;
-          for (let i = 0; i < 160 && idFails; i++) await page.waitForTimeout(50);
+          await waitUntil(() => !idFails, 15000, 50);
           await page.waitForTimeout(200);
           const afterFail = await page.evaluate(() => { const r = document.querySelector('#acidrow'); if (r) r.dataset.before = ''; return document.querySelector('#acidkey')?.value ?? document.querySelector('#idbox')?.textContent; });
           const readAgain = await page.waitForSelector('#acidrow:not([data-before])', { timeout: 15000 }).then(() => true, () => false);

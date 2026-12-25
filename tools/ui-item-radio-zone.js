@@ -218,6 +218,16 @@ async function connectEdges(browser, width) {
     '/item/album/lib-16/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
     '/item/album/lib-17': { body: { ...albumPage, id: 'lib-17', plays_from: { service: 'tidal', label: 'TIDAL', mode: 'full' }, songs: [{ no: 1, title: 'YT Track', artist: 'Sefa', duration_ms: 180000, track_id: null, id: 'yt-1', page: null, uri: 'youtube:video:dQw4w9WgXcQ' }, { no: 2, title: 'Tidal 2', artist: 'Sefa', duration_ms: 180000, track_id: null, id: 'tidal-2', page: null, uri: 'tidal:track:2' }, { no: 3, title: 'Page only', artist: 'Sefa', duration_ms: 180000, track_id: null, id: 'u-2', page: 'https://example.com/t1', uri: null }] } },
     '/item/album/lib-17/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+    '/item/album/lib-18': { body: { ...albumPage, id: 'lib-18', songs: [{ ...song, no: 1, title: 'Library 1', track_id: 1, id: 'lib-1', page: 'lib-1', uri: null }, { ...song, no: 2, title: 'Gone 22', track_id: 22, id: 'lib-22', page: 'lib-22', uri: null }, { no: 3, title: 'Page only', artist: 'Sefa', duration_ms: 180000, track_id: null, id: 'u-2', page: 'https://example.com/t1', uri: null }] } },
+    '/item/album/lib-18/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+    '/item/album/lib-19': { body: { ...connectFixtures['/item/album/lib-7'].body, id: 'lib-19', artist: { name: 'Sefa', id: 'lib-78' }, songs: [{ ...song, no: 1, title: 'Library only', track_id: 1, id: 'lib-1', page: 'lib-1', uri: null }, { ...song, no: 2, title: 'Spotify 2', track_id: null, id: 'sp-2', page: null, uri: 'spotify:track:sp2' }] } },
+    '/item/album/lib-19/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+    '/item/artist/lib-78': { body: { kind: 'artist', id: 'lib-78', uri: null, target: {}, title: 'Sefa', artist: null, album: null, year: null, image: null, source: 'library', source_id: '11', plays_from: { service: 'library', label: 'Your library' }, connect: [], reading: false, pending: false, songs: [{ ...song, no: 1, title: 'Library only', track_id: 1, id: 'lib-1', page: 'lib-1', uri: null }], total_ms: 240000, albums: [], versions: [], also_on: [], about: [], open_on: [], related: [], concerts: [], about_pending: false, section: 'library' } },
+    '/item/artist/lib-78/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+    '/item/album/lib-20': { body: { ...albumPage, id: 'lib-20', songs: [{ ...song, no: 1, title: 'Gone 22', track_id: 22, id: 'lib-22', page: 'lib-22', uri: null }, { ...song, no: 2, title: 'Gone 23', track_id: 23, id: 'lib-23', page: 'lib-23', uri: null }] } },
+    '/item/album/lib-20/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+    '/library/tracks/22': { status: 404, body: { error: 'no track 22' } },
+    '/library/tracks/23': { status: 404, body: { error: 'no track 23' } },
     '/item/artist/lib-77': { body: { kind: 'artist', id: 'lib-77', uri: null, target: {}, title: 'Sefa', artist: null, album: null, year: null, image: null, source: 'library', source_id: '11', plays_from: null, connect: [], reading: false, pending: false, songs: [], total_ms: 0, albums: [{ id: 'lib-11', title: 'Page-only mixed', year: 2020, image: null, page: '' }], versions: [], also_on: [], about: [], open_on: [], related: [], concerts: [], about_pending: false, section: 'library' } },
     '/item/artist/lib-77/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
   };
@@ -491,6 +501,64 @@ async function connectEdges(browser, width) {
   await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to queue' }).click();
   const told16 = await page.waitForFunction(() => /queue|added/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
   check(told16 === 'Added to queue', `${tag}: a collection's link isn't counted as a song left out (${told16})`);
+  await menuGone(page);
+
+  // 17. On a node zone, an older Play's "left out" toast does not appear after a newer Play already waits for that zone
+  await fx.go(page, '/album/lib-19');
+  await page.waitForSelector('#iplay');
+  let letFirstQueue; const firstQueueHeld = new Promise((r) => { letFirstQueue = r; });
+  let queueCalls = 0;
+  const holdFirstQueue = async (r) => {
+    if (r.request().method() !== 'POST') return r.fallback();
+    queueCalls++;
+    if (queueCalls === 1) await firstQueueHeld;
+    return r.fallback();
+  };
+  await page.route(/\/v1\/zones\/z1\/(queue|load)$/, holdFirstQueue);
+  await page.evaluate(() => {
+    const t = document.querySelector('#toast'); t.textContent = '';
+    window.__toasts17b = [];
+    window.__obs17b = new MutationObserver(() => {
+      const s = (t.firstChild && t.firstChild.nodeType === 3 ? t.firstChild.data : t.textContent).trim();
+      if (s && t.classList.contains('show') && window.__toasts17b[window.__toasts17b.length - 1] !== s) window.__toasts17b.push(s);
+    });
+    window.__obs17b.observe(t, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+  });
+  await page.click('#iplay');
+  for (let i = 0; i < 100 && queueCalls < 1; i++) await page.waitForTimeout(50);
+  await page.click('#iartist');
+  await page.waitForFunction(() => location.pathname === '/artist/lib-78' && !!document.querySelector('#iplay'));
+  await page.click('#iplay');
+  letFirstQueue();
+  for (let i = 0; i < 100 && queueCalls < 2; i++) await page.waitForTimeout(50);
+  await page.waitForTimeout(150);
+  const toasts17b = await page.evaluate(() => { window.__obs17b?.disconnect(); return window.__toasts17b || []; });
+  check(queueCalls === 2 && !toasts17b.some((s) => /only on Spotify left out/.test(s)), `${tag}: overtaken node-zone Play does not flash stale left-out toast (${JSON.stringify(toasts17b)}, calls=${queueCalls})`);
+  await page.unroute(/\/v1\/zones\/z1\/(queue|load)$/, holdFirstQueue);
+
+  // 18. Add to queue counts only valid tracks still in the library when reporting "N songs added (... left out)"
+  await fx.go(page, '/album/lib-18');
+  await page.waitForSelector('#imore');
+  m = state.hits.length;
+  await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+  await page.click('#imore', { force: true });
+  await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to queue' }).click();
+  const told18 = await page.waitForFunction(() => /left out/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
+  const q18 = state.hits.slice(m).find((h) => h.m === 'POST' && h.v === '/zones/z1/queue');
+  const ids18 = q18 ? JSON.parse(q18.body).track_ids : [];
+  check(ids18.join(',') === '1' && told18 === 'Added to queue (1 song that can’t join this queue left out)', `${tag}: Add to queue counts only valid library tracks in toast (${told18}; ids=${ids18.join(',')})`);
+  await menuGone(page);
+
+  // (when none of the library tracks remain, show an error toast and queue nothing)
+  await fx.go(page, '/album/lib-20');
+  await page.waitForSelector('#iplay');
+  m = state.hits.length;
+  await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+  await page.click('#iplay');
+  const told20 = await page.waitForFunction(() => /None of these songs/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
+  const sent20 = state.hits.slice(m).filter((h) => h.m === 'POST' && /^\/zones\//.test(h.v));
+  const spin20 = await page.evaluate(() => document.querySelector('#iplay')?.classList.contains('starting'));
+  check(told20 === 'None of these songs is in the library any more' && !sent20.length && !spin20, `${tag}: Play when no library tracks remain says so and clears spinner (${told20}; sent=${sent20.length}, spin=${spin20})`);
 
   check(state.errors.length === 0, `${tag}: no page errors ${state.errors.join('; ')}`);
   await context.close();
