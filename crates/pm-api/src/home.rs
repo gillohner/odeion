@@ -1543,13 +1543,9 @@ async fn build_following_with_err(
         ..Default::default()
     };
     let q_cols = SearchQuery {
-        type_: Some("MusicPlaylist".into()),
-        scheme: Some("pubky".into()),
         reach: Some("following".into()),
         viewer: Some(me.clone()),
-        sort: Some("recent".into()),
-        limit: Some(limit * 2),
-        ..Default::default()
+        ..SearchQuery::recent_playlists(limit * 2)
     };
     let (res_items, res_cols) = tokio::join!(
         d.pinakes().search(&q_items),
@@ -1707,13 +1703,7 @@ async fn build_new_collections_only(
     me: Option<String>,
     limit: usize,
 ) -> HomeSection {
-    let q = SearchQuery {
-        type_: Some("MusicPlaylist".into()),
-        scheme: Some("pubky".into()),
-        sort: Some("recent".into()),
-        limit: Some(limit * 3),
-        ..Default::default()
-    };
+    let q = SearchQuery::recent_playlists(limit * 3);
     let (pairs, _cards, mut first_err) =
         match playlist_pairs_from_pinakes(d, q, limit, me.as_deref(), None).await {
             Ok(res) => res,
@@ -2157,7 +2147,8 @@ mod social_tests {
                         .collect();
                     Json(list)
                 }),
-            );
+            )
+            .layer(axum::middleware::from_fn(crate::tests::pinakes_search_parameters));
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
 
         let dir = tempfile::tempdir().unwrap();
@@ -2231,6 +2222,139 @@ mod social_tests {
         assert!(empty.note.as_deref().is_some_and(|n| !n.is_empty()));
     }
 
+    /// What Pinakes answers today: many albums (a kind of playlist there) and no collection. The
+    /// rows say so in their own words; a collection behind all those albums is still found.
+    #[tokio::test]
+    async fn collections_rows_are_empty_without_an_error_and_albums_do_not_fill_them() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let _home_lock = crate::tests::HOME_TEST_LOCK.lock().await;
+        const ME: &str = "wgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const ANA: &str = "bgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        let post_id = pm_pubky::ids::timestamp_id(1_792_552_000_000_000);
+        let link = format!("pubky://{ANA}/pub/social/v1/posts/{post_id}");
+        let shared = Arc::new(AtomicBool::new(false));
+        let shared_c = shared.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = Router::new()
+            .route(
+                "/v1/search",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let mut cards: Vec<serde_json::Value> = Vec::new();
+                    if q.get("type").map(String::as_str) == Some("MusicPlaylist") {
+                        let without = q.get("exclude_type").cloned().unwrap_or_default();
+                        for (kind, count) in [("MusicAlbum", 200), ("MusicRelease", 200)] {
+                            if !without.split(',').any(|t| t == kind) {
+                                cards.extend((0..count).map(|i| {
+                                    serde_json::json!({"id": format!("{kind}{i}"), "status": "ok", "type": kind,
+                                        "uri": format!("https://example.org/{kind}/{i}"), "name": "An album"})
+                                }));
+                            }
+                        }
+                        if shared_c.load(Ordering::SeqCst) {
+                            cards.push(serde_json::json!({"id": "c1", "uri": link, "status": "ok",
+                                "type": "MusicPlaylist", "name": "Ana's mix"}));
+                        }
+                    }
+                    let from: usize = q.get("cursor").and_then(|c| c.parse().ok()).unwrap_or(0);
+                    let limit: usize = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(20);
+                    let to = from + limit;
+                    let cursor = (to < cards.len()).then(|| to.to_string());
+                    let items: Vec<_> = cards.into_iter().skip(from).take(limit).collect();
+                    async move { Json(serde_json::json!({"items": items, "cursor": cursor})) }
+                }),
+            )
+            .route(
+                "/nexus/v0/user/{id}",
+                get(|| async {
+                    Json(serde_json::json!({"details": {"id": ME, "name": "Me", "links": []},
+                        "counts": {"followers": 0, "following": 1}}))
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|| async {
+                    Json(serde_json::json!([{"details": {"id": ANA, "name": "Ana", "links": []},
+                        "relationship": {"following": true, "followed_by": false}}]))
+                }),
+            )
+            .layer(axum::middleware::from_fn(
+                crate::tests::pinakes_search_parameters,
+            ));
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), Some("owner-tok"), pubky).await;
+        s.set_contact("test@example.org").unwrap();
+        s.set_test_owner(Some(ME));
+        let app = crate::router(s.clone());
+        let read = |uri: &'static str| {
+            let app = app.clone();
+            async move {
+                let ask = axum::http::Request::builder()
+                    .uri(uri)
+                    .header("authorization", "Bearer owner-tok")
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                let resp = tower::ServiceExt::oneshot(app, ask).await.unwrap();
+                let body = http_body_util::BodyExt::collect(resp.into_body()).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&body.to_bytes()).unwrap()
+            }
+        };
+
+        invalidate_all();
+        let explore = read("/v1/discover/explore").await;
+        for (row, note) in [
+            (
+                read("/v1/home/following").await,
+                "Nobody you follow has tagged music lately.",
+            ),
+            (
+                explore["following"].clone(),
+                "Nobody you follow has tagged music lately.",
+            ),
+            (
+                read("/v1/home/new-collections").await,
+                "No public collections on Pubky yet.",
+            ),
+            (
+                explore["collections"].clone(),
+                "No public collections on Pubky yet.",
+            ),
+        ] {
+            assert!(row["error"].is_null() && row["partial"].is_null(), "{row}");
+            assert!(row["note"].as_str().is_some_and(|n| n.starts_with(note)), "{row}");
+        }
+
+        shared.store(true, Ordering::SeqCst);
+        invalidate_all();
+        let reader = Arc::new(
+            |_: &str, _: &str| -> Result<pm_pubky::schemas::Playlist, ApiError> {
+                Ok(pm_pubky::schemas::Playlist::new(
+                    "Ana's mix",
+                    None,
+                    None,
+                    Vec::new(),
+                ))
+            },
+        );
+        for uri in ["/v1/home/following", "/v1/home/new-collections"] {
+            let row = crate::shared::MOCK_READ_ONE
+                .scope(reader.clone(), read(uri))
+                .await;
+            assert_eq!(row["collections"][0]["name"], "Ana's mix", "{uri}: {row}");
+            assert!(row["error"].is_null() && row["partial"].is_null(), "{uri}: {row}");
+        }
+        invalidate_all();
+    }
+
     #[tokio::test]
     async fn social_errors_follow_checks_and_no_raw_uri_reasons() {
         const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
@@ -2286,7 +2410,8 @@ mod social_tests {
                         .collect();
                     Json(list)
                 }),
-            );
+            )
+            .layer(axum::middleware::from_fn(crate::tests::pinakes_search_parameters));
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
 
         let dir = tempfile::tempdir().unwrap();
@@ -2535,7 +2660,10 @@ mod social_tests {
                         }
                     }
                 }),
-            );
+            )
+            .layer(axum::middleware::from_fn(
+                crate::tests::pinakes_search_parameters,
+            ));
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
 
         let dir = tempfile::tempdir().unwrap();
@@ -2930,7 +3058,8 @@ mod social_tests {
                         .collect();
                     Json(list)
                 }),
-            );
+            )
+            .layer(axum::middleware::from_fn(crate::tests::pinakes_search_parameters));
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
         let pubky = pm_pubky::config::PmPubkyConfig {
             pinakes_base: format!("http://127.0.0.1:{port}"),
@@ -3446,7 +3575,10 @@ mod social_tests {
                         {"details": {"id": C, "name": "Carl", "links": []}, "relationship": {"following": false, "followed_by": false}}
                     ]))
                 }),
-            );
+            )
+            .layer(axum::middleware::from_fn(
+                crate::tests::pinakes_search_parameters,
+            ));
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
 
         let dir = tempfile::tempdir().unwrap();
@@ -3964,21 +4096,23 @@ mod social_tests {
         let qs_c = queries_seen.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let mock = Router::new().route(
-            "/v1/search",
-            get(move |Query(q): Query<HashMap<String, String>>| {
-                let qs = qs_c.clone();
-                async move {
-                    if let Some(t) = q.get("tags").or_else(|| q.get("q")) {
-                        qs.lock().unwrap().push(t.clone());
+        let mock = Router::new()
+            .route(
+                "/v1/search",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let qs = qs_c.clone();
+                    async move {
+                        if let Some(t) = q.get("tags").or_else(|| q.get("q")) {
+                            qs.lock().unwrap().push(t.clone());
+                        }
+                        if let Some(u) = q.get("uri") {
+                            qs.lock().unwrap().push(u.clone());
+                        }
+                        Json(serde_json::json!({"items": [], "facets": {"tags": [], "years": []}}))
                     }
-                    if let Some(u) = q.get("uri") {
-                        qs.lock().unwrap().push(u.clone());
-                    }
-                    Json(serde_json::json!({"items": [], "facets": {"tags": [], "years": []}}))
-                }
-            }),
-        );
+                }),
+            )
+            .layer(axum::middleware::from_fn(crate::tests::pinakes_search_parameters));
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
 
         let dir = tempfile::tempdir().unwrap();
