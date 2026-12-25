@@ -413,8 +413,9 @@ async function sourceItem(browser, width) {
   let favs = [];
   await page.route('**/v1/favourites**', (r) => {
     const m = r.request().method();
-    if (m === 'PUT') favs = [url]; else if (m === 'DELETE') favs = [];
-    return r.fulfill({ contentType: 'application/json', body: JSON.stringify(m === 'PUT' ? { uri: url } : { uris: favs, tracks: [], albums: [], artists: [], other: [] }) });
+    const bodyUri = m === 'PUT' ? (JSON.parse(r.request().postData() || '{}').uri || url) : null;
+    if (m === 'PUT') favs = [bodyUri]; else if (m === 'DELETE') favs = [];
+    return r.fulfill({ contentType: 'application/json', body: JSON.stringify(m === 'PUT' ? { uri: bodyUri } : { uris: favs, tracks: [], albums: [], artists: [], other: [] }) });
   });
   try {
     await fx.go(page, '/sources/soundcloud');
@@ -437,6 +438,21 @@ async function sourceItem(browser, width) {
     assert.equal(h.pressed, 'false', `${width} source page: pressed again, not pressed (${JSON.stringify(h)})`);
     assert.equal(h.label, 'Add Journey to Bookmarks', `${width} source page: pressed again, label names album (${JSON.stringify(h)})`);
     assert.equal(h.same, true, `${width} source page: #aheart stays connected in place (${JSON.stringify(h)})`);
+
+    // A release without a title falls back to "this album" for screen readers.
+    const untitledUrl = 'https://soundcloud.com/sefa/sets/untitled';
+    const untitledItem = { ...item, title: '', url: untitledUrl };
+    state.fixtures['/sources/soundcloud/likes'] = { body: { tracks: [], playlists: [{ id: 'no-title', title: '', creator: 'Sefa' }] } };
+    state.fixtures['/sources/soundcloud/items/no-title'] = { body: untitledItem };
+    await fx.go(page, '/sources/soundcloud');
+    await page.click('[data-sitem="no-title"]');
+    await page.waitForSelector('#aheart');
+    let uh = await read();
+    assert.equal(uh.label, 'Add this album to Bookmarks', `${width} untitled source page: label uses "this album" (${JSON.stringify(uh)})`);
+    await page.click('#aheart');
+    await page.waitForFunction(() => document.querySelector('#aheart')?.title === 'Remove from Bookmarks');
+    uh = await read();
+    assert.equal(uh.label, 'Remove this album from Bookmarks', `${width} untitled source page: toggled label uses "this album" (${JSON.stringify(uh)})`);
     assert.deepEqual(state.errors, []);
     ok(`${width} px: a service's own page says its Bookmark button is pressed or not`);
   } finally { await page.context().close(); }

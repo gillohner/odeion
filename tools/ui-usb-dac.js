@@ -150,9 +150,9 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     check(await panelLine(page) === 'Shared · FiiO KA17 · Android refused bit-perfect for this format', `${at}: refused: "${await panelLine(page)}"`);
     // ... and nothing else claims bit-perfect: the whole pill, its label and the panel's headline
     {
-      const all = await page.evaluate(() => ({ pill: document.querySelector('#quality .qtext').textContent, aria: document.querySelector('#quality').getAttribute('aria-label'), cls: document.querySelector('#quality').className, head: (document.querySelector('#qpanel .path-head') || {}).textContent || '', rows: [...document.querySelectorAll('#qpanel .path-row .pn')].map((e) => e.textContent) }));
+      const all = await page.evaluate(() => ({ pill: document.querySelector('#quality .qtext').textContent, aria: document.querySelector('#quality').getAttribute('aria-label'), cls: document.querySelector('#quality').className, head: (document.querySelector('#qpanel .path-head') || {}).textContent || '', rows: [...document.querySelectorAll('#qpanel .path-row .pn')].map((e) => e.textContent), notes: [...document.querySelectorAll('#qpanel .path-row .pnote')].map((e) => e.textContent) }));
       check(!/bit.?perfect/i.test(all.pill + all.aria + all.head) && !/q-bit_perfect/.test(all.cls), `${at}: refused: no bit-perfect claim anywhere (pill "${all.pill}", headline "${all.head.trim()}", class "${all.cls}")`);
-      check(all.rows.includes('Android mixer'), `${at}: refused: the path shows Android's mixer (${all.rows.join(', ')})`);
+      check(all.rows.includes('Android mixer') && all.notes.some((n) => /mix in other sounds/.test(n)), `${at}: refused: the path shows Android's mixer with clean wording (${all.rows.join(', ')} | ${all.notes.join('; ')})`);
     }
     // Confirmed for what plays: the pill and the panel say bit-perfect all the way
     await nodePlug(run, BP);
@@ -171,8 +171,8 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     // The node no longer knows the DAC (unplugged), the node's path unchanged: no bit-perfect claim
     await nodePlug(run, null);
     {
-      const all = await page.evaluate(() => ({ pill: document.querySelector('#quality .qtext').textContent, cls: document.querySelector('#quality').className, head: (document.querySelector('#qpanel .path-head') || {}).textContent || '', rows: [...document.querySelectorAll('#qpanel .path-row .pn')].map((e) => e.textContent) }));
-      check(!/bit.?perfect/i.test(all.pill + all.head) && !/q-bit_perfect/.test(all.cls) && all.rows.includes('system mixer'), `${at}: no DAC known: the system's mixer, never bit-perfect (pill "${all.pill}", headline "${all.head.trim()}", rows ${all.rows.join(', ')})`);
+      const all = await page.evaluate(() => ({ pill: document.querySelector('#quality .qtext').textContent, cls: document.querySelector('#quality').className, head: (document.querySelector('#qpanel .path-head') || {}).textContent || '', rows: [...document.querySelectorAll('#qpanel .path-row .pn')].map((e) => e.textContent), notes: [...document.querySelectorAll('#qpanel .path-row .pnote')].map((e) => e.textContent) }));
+      check(!/bit.?perfect/i.test(all.pill + all.head) && !/q-bit_perfect/.test(all.cls) && all.rows.includes('system mixer') && all.notes.some((n) => /mix in other sounds/.test(n)), `${at}: no DAC known: the system's mixer, never bit-perfect (${all.rows.join(', ')} | ${all.notes.join('; ')})`);
     }
     await setZone(run, zone); await nodePlug(run, KA17);
     await page.keyboard.press('Escape'); await sleep(200);

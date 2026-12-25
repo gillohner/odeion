@@ -638,6 +638,7 @@
   const fillNpPubky = async (it, gen = npGen, opts = {}) => {
     const tagGen = ++npTagGen;
     const live = () => gen === npGen && tagGen === npTagGen;
+    const waitNpPress = () => (state.waitNpPress ? state.waitNpPress() : Promise.resolve());
     const song = `${it.id}|${it.track_id}|${it.uri}`; npTagSong = song;
     if (opts.focus) {
       if (npTagWait && npTagWait.stopAct && npTagWait.stopAct !== opts.stopAct) npTagWait.stopAct();
@@ -665,7 +666,7 @@
     };
     drawHeart();
     npHeartPaint = () => { if (!live()) return; const on = favNow(); if (on !== fav) { fav = on; drawHeart(); } };
-    if (tid != null) { try { t = await api('GET', `/library/tracks/${tid}`); } catch { t = null; } if (!live()) { if (npTagSong !== song && npTagWait && npTagWait.song === song) clearNpTagWait(); return; } if (t) { fav = isFav(t); drawHeart(); } }
+    if (tid != null) { try { t = await api('GET', `/library/tracks/${tid}`); } catch { t = null; } if (!live()) { if (npTagSong !== song && npTagWait && npTagWait.song === song) clearNpTagWait(); return; } if (t) { await waitNpPress(); if (!live()) { if (npTagSong !== song && npTagWait && npTagWait.song === song) clearNpTagWait(); return; } fav = isFav(t); drawHeart(); } }
     if (!$('#nppubky', overlay)) { clearNpTagWait(); return; }
     const target = t ? { track_id: Number(tid) } : pageUri ? { uri: pageUri } : null;
     const pageRow = songPage && !$('.np-bsheet', overlay) ? `<div class="np-pubky-row"><button class="btn ghost sm" id="nppage">${icon('compass')} Go to song page</button></div>` : '';
@@ -680,6 +681,7 @@
       needsMatch = !!(tr && tr.needs_match) && isListener(); // (the owner's tags wait for the match)
       hs = (tr && tr.homeserver) || null;
     }
+    await waitNpPress();
     const box = $('#nppubky', overlay);
     if (!box) { clearNpTagWait(); return; }
     if (!live()) { if (npTagSong !== song && npTagWait && npTagWait.song === song) clearNpTagWait(); return; }
@@ -809,7 +811,8 @@
         reapplyBusyJobs(sugBox, npTagJobs, (j) => j.song === song);
       };
       bindNpSugg();
-      if (sugAsk) sugAsk.then((sug) => {
+      if (sugAsk) sugAsk.then(async (sug) => {
+        await waitNpPress();
         if (!live() || !sugBox.isConnected || !sug) return;
         npTagSug = { song, sug };
         const onEl = sugBox.contains(document.activeElement) ? document.activeElement : null;

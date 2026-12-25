@@ -20,6 +20,7 @@
     { const t = toastBox; if (t.classList.contains('show')) placeToast(t); }
     if (open) return;
     endNpPress(false);
+    flushNpPress();
     state.npNeedsRedraw = false;
     const k = transients.indexOf(npTr); if (k >= 0) transients.splice(k, 1);
     const ks = transients.indexOf(npSheetTr); if (ks >= 0) transients.splice(ks, 1);
@@ -126,7 +127,10 @@
       } else if (m) { m.classList.remove('dragging'); m.style.transform = ''; m.style.opacity = ''; }
       if (g.dir && el === overlay) endNpPress(false);
       if (run) run(g.from);
-      if (g.dir && el === overlay && !overlay.hidden && state.npNeedsRedraw) npStale();
+      if (g.dir && el === overlay) {
+        flushNpPress();
+        if (!overlay.hidden && state.npNeedsRedraw) npStale();
+      }
     });
     el.addEventListener('pointercancel', (e) => { if (s && e.pointerId === s.id) reset(); });
     // (its own capture only: taking it makes the pressed child lose its implicit one, which bubbles here)
@@ -334,12 +338,22 @@
     if (overlay.dataset.npidle === '1') { if (!!$('#npleave', overlay) !== npLeaveIdle()) renderNowPlaying(); } else npMoreSync();
   };
   let npPress = null;
+  let npPressWait = [];
+  const flushNpPress = () => {
+    if (!npPressWait.length) return;
+    const fns = npPressWait; npPressWait = [];
+    fns.forEach((fn) => fn());
+  };
+  state.waitNpPress = () => (!npPress || overlay.hidden ? Promise.resolve() : new Promise((res) => npPressWait.push(res)));
   const endNpPress = (flush = false) => {
     if (!npPress) return;
     clearTimeout(npPress.waitTimer);
     clearTimeout(npPress.maxTimer);
     npPress = null;
-    if (flush && !overlay.hidden && state.npNeedsRedraw) npStale();
+    if (flush) {
+      flushNpPress();
+      if (!overlay.hidden && state.npNeedsRedraw) npStale();
+    }
   };
   overlay.addEventListener('pointerdown', (e) => {
     if (overlay.hidden || !e.isPrimary || e.button !== 0) return;
@@ -352,7 +366,10 @@
   overlay.addEventListener('click', () => {
     if (!npPress) return;
     endNpPress(false);
-    setTimeout(() => { if (!overlay.hidden && state.npNeedsRedraw) npStale(); }, 0);
+    setTimeout(() => {
+      if (!npPress || overlay.hidden) flushNpPress();
+      if (!overlay.hidden && state.npNeedsRedraw) npStale();
+    }, 0);
   }, true);
   document.addEventListener('pointerup', (e) => {
     if (!npPress || !e.isPrimary || e.pointerId !== npPress.id) return;
