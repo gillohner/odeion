@@ -137,19 +137,21 @@
   const PL_READ_MS = 15000;
   let playlistsAsked = 0; let playlistsKept = 0; let playlistsChanged = 0;
   const askPlaylists = async () => {
-    const seq = ++playlistsAsked;
-    const cut = new AbortController();
-    cut.signal.why = new Error('Couldn’t load your collections: the node didn’t answer in time.');
-    const limit = setTimeout(() => cut.abort(cut.signal.why), PL_READ_MS);
-    let list;
-    try { list = await api('GET', '/playlists', undefined, { signal: cut.signal }); }
-    finally { clearTimeout(limit); }
+    const seq = ++playlistsAsked; const cut = new AbortController();
+    const why = cut.signal.why = new Error('Couldn’t load your collections: the node didn’t answer in time.');
+    // (15 s without an answer. One that has begun gets a minute more: a long list on a slow line isn't cut off)
+    let limit = setTimeout(() => cut.abort(why), PL_READ_MS); const begun = () => { clearTimeout(limit); limit = setTimeout(() => cut.abort(why), 60000); };
+    let list; try { list = await api('GET', '/playlists', undefined, { signal: cut.signal, onHeaders: begun }); } finally { clearTimeout(limit); }
     if (seq < playlistsKept) return undefined; // (a later answer is in)
     if (seq < playlistsChanged) return askPlaylists();
     playlistsKept = seq; state.playlists = list; state.playlistsFailed = false; return undefined;
   };
-  // (with no list kept there is nothing to change: a list made up from none would pass for all of them)
-  const editPlaylists = (change) => { playlistsChanged = ++playlistsAsked; if (state.playlists.length) state.playlists = change(state.playlists); };
+  // (with no list kept there is nothing to change: a list made up from none would pass for all of them. One read and empty is kept)
+  const editPlaylists = (change) => { playlistsChanged = ++playlistsAsked; if (state.playlists.length || (playlistsKept > 0 && !state.playlistsFailed)) state.playlists = change(state.playlists); };
+  // A collection made here (new, imported, saved from the queue): in the kept list at once, then the list is read again. When that
+  // read fails the collection is still made, so it isn't said to have failed (said so, people made it twice)
+  const keepMade = (made) => { if (made && !signedOut() && !accountForgotten) editPlaylists((l) => [made, ...l.filter((p) => p.id !== made.id)]); };
+  const collectionMade = async (made) => { if (signedOut() || accountForgotten) return; keepMade(made); await readPlaylists(true); };
   const playlistWriteSeq = () => ++playlistsAsked;
   const applyPlaylistSummary = async (plId, seq, summary) => {
     const cur = summary ? state.playlists.find((x) => x.id === plId) : null;
@@ -278,11 +280,7 @@
   };
   const createCollectionWith = async (name, col) => {
     const d = await api('POST', '/playlists', postColBody(col, { name }));
-    if (d && d.summary) {
-      if (state.playlists.length) editPlaylists((l) => [d.summary, ...l.filter((p) => p.id !== d.summary.id)]);
-      else if (playlistsKept > 0 && !state.playlistsFailed) { playlistsChanged = ++playlistsAsked; state.playlists = [d.summary]; }
-    }
-    await askPlaylists().catch(() => {});
+    await collectionMade(d && d.summary);
     toast(`Created “${name}”${col.note}`);
   };
   // (a collection's links and posts can't be tagged; an album among them, a listener's, can)

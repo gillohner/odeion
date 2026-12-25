@@ -315,7 +315,7 @@
     }
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; } // (the press's number, before the page is read: a late answer never replaces a newer queue)
     if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playItemPage(it, anchor, o2)); o = { ...o, turn: hereTurn() }; }
-    const kind = itemSeg(it.kind);
+    const kind = linkSeg(it.kind, it.page || it.uri);
     const rw = readWait(zoneOf(o), it.title || '', o.turn && o.turn.signal);
     const late = () => o.how !== 'next' && o.how !== 'end' && passedOver(o);
     try {

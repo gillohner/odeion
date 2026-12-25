@@ -253,7 +253,8 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
         await page.waitForSelector('dialog[open] [data-ppi]');
         await tap('dialog[open] [data-ppi="0"]');
-        for (let i = 0; i < 100 && !sawRenAdd; i++) await page.waitForTimeout(50);
+        for (let i = 0; i < 300 && !sawRenAdd; i++) await page.waitForTimeout(50);
+        check(sawRenAdd, `${at} the add is on its way when the collection is renamed`);
         await page.evaluate(() => { history.pushState({ v: 'playlist', arg: 'c1', depth: 1 }, '', '/playlist/c1'); dispatchEvent(new PopStateEvent('popstate', { state: history.state })); });
         await page.waitForSelector('#plmore');
         await tap('#plmore');
@@ -302,6 +303,39 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         check(keptNames.includes('Kept on fail'), `${at} New collection keeps new collection when /playlists refresh fails (${JSON.stringify(keptNames)})`);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        // the same from a song row's ⋯ menu: made, said, and in the list, though the list can't be read again
+        failPlaylists = false;
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('#main .track');
+        await tap('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        failPlaylists = true;
+        await page.locator('dialog[open] #ppq').fill('From a row');
+        await says(page, 'Created “From a row”', () => tap('dialog[open] [data-ppnew]'));
+        check(!(await page.locator('#toast').innerText()).includes('down'), `${at} a row's New collection is said to be made, not to have failed, when the list can't be read again`);
+        await tap('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        const rowNames = await page.locator('dialog[open] [data-ppi] .name').allInnerTexts();
+        check(rowNames.includes('From a row'), `${at} and is in Add to collection (${rowNames.join(', ')})`);
+        await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        // the first collection of all: the list was read and is empty, then can't be read
+        failPlaylists = false; state.collections = [];
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('#main .track');
+        await tap('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] #ppq[placeholder="Name the new collection"]');
+        failPlaylists = true;
+        await page.locator('dialog[open] #ppq').fill('The first one');
+        await says(page, 'Created “The first one”', () => tap('dialog[open] [data-ppnew]'));
+        await tap('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] #ppq');
+        const firstNames = await page.locator('dialog[open] [data-ppi] .name').allInnerTexts();
+        check(firstNames.join() === 'The first one', `${at} the first collection made is listed when the list can't be read again (${firstNames.join(', ')})`);
+        await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.querySelector('dialog[open]'));
         failPlaylists = false;
         await page.unroute('**/v1/playlists');
         await page.unroute('**/v1/playlists/c1/items');
@@ -340,6 +374,41 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         check(!state.errors.length, `1280px timeout: no page errors (${state.errors.join(' | ')})`);
       } catch (e) {
         check(false, `1280px timeout: ${e.message.split('\n')[0]}`);
+      } finally { await context.close(); }
+    }
+    // 13. A long list on a slow line: its answer began, its end comes after 20 s. It isn't cut off at 15 s. One that stands still
+    // is given up a minute after it began
+    for (const ends of [true, false]) {
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track] });
+      await context.addInitScript((list) => {
+        const own = window.fetch;
+        window.fetch = (u, o) => (!/\/v1\/playlists$/.test(String(u)) || (o && o.method && o.method !== 'GET') ? own.call(window, u, o) : Promise.resolve(new Response(new ReadableStream({
+          start(c) { window.__began = (window.__began || 0) + 1; window.__end = () => { c.enqueue(new TextEncoder().encode(JSON.stringify(list))); c.close(); }; if (o && o.signal) o.signal.addEventListener('abort', () => { window.__cut = true; c.error(o.signal.reason); }); },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })));
+      }, [{ ...fx.summary, id: 'c1', name: 'Long list', items: 3, updated_at: 1 }]);
+      await page.clock.install();
+      try {
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('#main .track [data-act="more"]');
+        await page.click('#main .track [data-act="more"]');
+        for (let i = 0; i < 100 && !(await page.evaluate(() => window.__began)); i++) await page.clock.runFor(100);
+        await page.clock.runFor(20000);
+        check(await page.evaluate(() => window.__began === 1 && !window.__cut), '1280px a list whose answer has begun is still waited for after 20 s');
+        if (ends) await page.evaluate(() => window.__end());
+        else { await page.clock.runFor(30000); check(await page.evaluate(() => !window.__cut), '1280px and after 50 s'); await page.clock.runFor(15000); }
+        const addItem = page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first();
+        await addItem.waitFor({ timeout: 10000 }); await addItem.click();
+        if (!ends) {
+          await page.waitForSelector('dialog[open] #ppfail:not([hidden]) [data-ppretry]', { timeout: 10000 });
+          check(await page.evaluate(() => window.__cut === true), '1280px a list that stands still is given up a minute after it began, with Try again');
+          check(!state.errors.length, `1280px a list that stands still: no page errors (${state.errors.join(' | ')})`);
+          continue;
+        }
+        await page.waitForSelector('dialog[open] [data-ppi]', { timeout: 10000 });
+        check(await page.locator('dialog[open] [data-ppi] .name').first().innerText() === 'Long list', '1280px and shown when it is in');
+        check(!state.errors.length, `1280px slow list: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) {
+        check(false, `1280px slow list: ${e.message.split('\n')[0]}`);
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }

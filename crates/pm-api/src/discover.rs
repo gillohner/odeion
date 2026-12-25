@@ -220,24 +220,11 @@ pub(crate) fn service_link(url: &str, tagged: bool) -> Option<ServiceLink> {
         "jamendo.com" => "jamendo",
         _ => return None,
     };
-    // Deezer pages carry a language segment (`/en/track/1`); TIDAL a `/browse/`;
-    // Qobuz store pages use `/<locale>/{interpreter,album,track,artist}/<slug>/<id>` or without locale.
+    // Deezer pages carry a language segment (`/en/track/1`); TIDAL a `/browse/`; Qobuz's store the
+    // name before the id (`/gb-en/interpreter/<name>/<id>`)
     let (kind, id) = if service == "qobuz" {
-        match segs.as_slice() {
-            [_, "interpreter", _, id] | ["interpreter", _, id] => ("artist", (*id).to_string()),
-            [_, k @ ("track" | "album" | "artist"), _, id]
-            | [k @ ("track" | "album" | "artist"), _, id]
-            | [_, k @ ("track" | "album" | "artist"), id]
-            | [k @ ("track" | "album" | "artist"), id] => {
-                let kind = match *k {
-                    "track" => "track",
-                    "album" => "album",
-                    _ => "artist",
-                };
-                (kind, (*id).to_string())
-            }
-            _ => return None,
-        }
+        let (_, kind, id) = pm_sources::pages::service_item(url)?;
+        (kind, id)
     } else {
         let i = segs
             .iter()
@@ -249,14 +236,7 @@ pub(crate) fn service_link(url: &str, tagged: bool) -> Option<ServiceLink> {
         };
         (kind, segs.get(i + 1)?.to_string())
     };
-    let ok = if service == "qobuz" && kind != "album" {
-        !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
-    } else {
-        !id.is_empty()
-            && (service != "qobuz" || id.len() <= 40)
-            && id.bytes().all(|b| b.is_ascii_alphanumeric())
-    };
-    if !ok {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return None;
     }
     Some(ServiceLink {
@@ -555,34 +535,11 @@ pub(crate) async fn fill_from_key(s: &NodeState, it: &mut DiscoverItem, album_id
     it.connect = r.connect;
 }
 
+/// The video a YouTube link names, however it was shared (`youtu.be`, `&t=42s`).
 pub(crate) fn youtube_video_id(raw: &str) -> Option<String> {
-    let u = url::Url::parse(raw).ok()?;
-    if !matches!(u.scheme(), "http" | "https") {
-        return None;
-    }
-    let host = u.host_str()?;
-    let id = if matches!(
-        host,
-        "www.youtube.com" | "youtube.com" | "music.youtube.com" | "m.youtube.com"
-    ) && u.path() == "/watch"
-    {
-        u.query_pairs()
-            .find(|(k, _)| k == "v")
-            .map(|(_, v)| v.into_owned())?
-    } else if host == "youtu.be" {
-        let seg = u.path().trim_matches('/');
-        if seg.contains('/') {
-            return None;
-        }
-        seg.to_string()
-    } else {
-        return None;
-    };
-    let ok = id.len() == 11
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    ok.then_some(id)
+    pm_sources::pages::service_item(raw)
+        .filter(|(svc, _, _)| *svc == "youtube")
+        .map(|(_, _, id)| id)
 }
 
 /// `GET /v1/discover/play?uri=…`: what to queue for an item, resolved through

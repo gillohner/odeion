@@ -21,34 +21,7 @@ pub(crate) fn service_item(kind: &str, id: &str) -> Option<(&'static str, &'stat
 
 /// Which service item a TIDAL or Qobuz page link names (`(service, kind, id)`).
 pub(crate) fn service_item_of_url(url: &str) -> Option<(&'static str, &'static str, String)> {
-    let u = url::Url::parse(url).ok()?;
-    let segs: Vec<&str> = u.path_segments()?.filter(|x| !x.is_empty()).collect();
-    let (svc, k, n) = match (u.host_str()?, segs.as_slice()) {
-        ("tidal.com" | "listen.tidal.com" | "www.tidal.com", [k, n] | ["browse", k, n]) => ("tidal", *k, *n),
-        ("open.qobuz.com" | "play.qobuz.com", [k, n]) => ("qobuz", *k, *n),
-        ("www.qobuz.com" | "qobuz.com", [_, "interpreter", _, n] | ["interpreter", _, n]) => {
-            ("qobuz", "artist", *n)
-        }
-        (
-            "www.qobuz.com" | "qobuz.com",
-            [_, k @ ("track" | "album" | "artist"), _, n]
-            | [k @ ("track" | "album" | "artist"), _, n]
-            | [_, k @ ("track" | "album" | "artist"), n],
-        ) => ("qobuz", *k, *n),
-        _ => return None,
-    };
-    let k = match k {
-        "track" => "track",
-        "album" => "album",
-        "artist" => "artist",
-        _ => return None,
-    };
-    let ok = if svc == "qobuz" && k != "album" {
-        !n.is_empty() && n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit())
-    } else {
-        !n.is_empty() && n.len() <= 40 && n.bytes().all(|b| b.is_ascii_alphanumeric())
-    };
-    ok.then(|| (svc, k, n.to_string()))
+    pm_sources::pages::service_item(url).filter(|(svc, _, _)| matches!(*svc, "tidal" | "qobuz"))
 }
 
 /// The service page of a queue URI (`qobuz:track:1` → its open.qobuz.com page).
@@ -394,6 +367,28 @@ mod tests {
             ),
             Some(("qobuz", "album", "0724384960650".into()))
         );
+        // The same table as the web UI's and the node's: TIDAL's and Qobuz's items, no other service's
+        let rows: Vec<Value> =
+            serde_json::from_str(include_str!("../../../../tools/service-links.json")).unwrap();
+        for r in rows {
+            let url = r["url"].as_str().unwrap();
+            let want = match r["service"].as_str() {
+                Some(svc @ ("tidal" | "qobuz")) => Some((
+                    svc.to_string(),
+                    r["kind"].as_str().unwrap().to_string(),
+                    r["id"].as_str().unwrap().to_string(),
+                )),
+                _ => None,
+            };
+            let got = |x: Option<(&'static str, &'static str, String)>| {
+                x.map(|(s, k, n)| (s.to_string(), k.to_string(), n))
+            };
+            assert_eq!(got(service_item_of_url(url)), want, "{url}");
+            let kind = r["kind"]
+                .as_str()
+                .map_or("song", |k| if k == "track" { "song" } else { k });
+            assert_eq!(got(service_item(kind, &page_id(url))), want, "{url}: its page");
+        }
     }
 
     #[test]

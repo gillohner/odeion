@@ -37,14 +37,14 @@
   const TILE_KINDS = ['album', 'artist', 'podcast', 'playlist', 'Collection'];
   const SIMILAR_KINDS = ['track', ...TILE_KINDS];
   // (no page of its own here: its site. One known only by its link, as every bookmark on a phone without a node, has a page when
-  // the link is a song's)
-  const webOnly = (it) => ['podcast', 'playlist', 'Collection', 'concert'].includes(it.kind) || (it.kind === 'other' && idOf(it.page || it.uri || '').startsWith('u-'));
+  // the link is a song's; a link of a service that phone can't read, Spotify's or YouTube's, opens there)
+  const webOnly = (it) => ['podcast', 'playlist', 'Collection', 'concert'].includes(it.kind) || (it.kind === 'other' && (discoverLinkKind(it.page || it.uri) === 'other' || noPageHere(it.page || it.uri)));
   const sharedOf = (it) => {
     if (!it || !['playlist', 'Collection', 'other'].includes(it.kind) || !canOpenShared()) return null;
     const ref = sharedCollectionRef(it.page) || sharedCollectionRef(it.uri);
     return ref && !notPlaylist(`${ref.user}/${ref.id}`) ? ref : null;
   };
-  const openDiscovered = (it) => { const shared = sharedOf(it); if (shared) return setView('shared', shared); if (webOnly(it)) return openWebOrTell(it.page || it.uri); setView('item', { kind: homeKind(it), id: idOf(it.page || it.uri) }); };
+  const openDiscovered = (it) => { const shared = sharedOf(it); if (shared) return setView('shared', shared); if (webOnly(it)) return openWebOrTell(it.page || it.uri); setView('item', { kind: linkSeg(it.kind, it.page || it.uri), id: idOf(it.page || it.uri) }); };
   const bindDiscoverTiles = (box, items) => {
     if (!box) return;
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = items[Number(b.dataset.tile)]; if (it) openDiscovered(it); });
@@ -236,7 +236,7 @@
             await readPlaylists();
             if (gen !== navGen || signedOut() || accountForgotten) return;
             return playlistPicker((pl) => addToPlaylist(pl, [it.in_library]), itemName(it) || 'New collection', async (name) => {
-              try { const d = await api('POST', '/playlists', { name, track_ids: [it.in_library.id] }); await askPlaylists(); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote([it.in_library])); } catch (er) { toast(er.message, 'error'); }
+              try { const d = await api('POST', '/playlists', { name, track_ids: [it.in_library.id] }); await collectionMade(d && d.summary); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote([it.in_library])); } catch (er) { toast(er.message, 'error'); }
             });
           }
           return uriMenu(b, [it.uri || it.page], itemName(it));

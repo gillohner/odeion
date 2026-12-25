@@ -25,6 +25,7 @@ pub(crate) async fn page(
     if !matches!(kind.as_str(), "song" | "album" | "artist") {
         return Err(ApiError::bad_request("kind is song, album or artist"));
     }
+    let id = own_page_id(&kind, id);
     let lang = crate::about::language(q.lang.as_deref(), &headers);
     let refresh = q.refresh == Some(1);
     let mut pg = raw_page(&s, &kind, &id, &lang, refresh).await?;
@@ -63,10 +64,11 @@ pub(crate) async fn page(
     // A service's own track page: its ISRC ties it to the song, so the library copy and the
     // other services are "also on", not other versions
     if kind == "song" && pg.song_uri.is_none() {
-        if let Some((svc, n)) = page_service_track(&id, pg.link.as_deref())
-            .filter(|(svc, _)| matches!(svc.as_str(), "tidal" | "deezer" | "spotify"))
+        if let Some((svc, n)) = id
+            .split_once('-')
+            .filter(|(svc, _)| matches!(*svc, "tidal" | "deezer" | "spotify"))
         {
-            let isrc = tokio::time::timeout(std::time::Duration::from_secs(2), service_isrc(&s, &svc, &n))
+            let isrc = tokio::time::timeout(std::time::Duration::from_secs(2), service_isrc(&s, svc, n))
                 .await
                 .ok()
                 .flatten();
@@ -109,16 +111,17 @@ pub(crate) async fn page(
         let mut tries: Vec<String> = vec![pg.id.clone()];
         tries.extend(pg.also_on.iter().filter_map(|v| v.page.clone()));
         for pid in tries {
-            let Some((svc, n)) = page_service_track(&pid, None)
-                .filter(|(svc, _)| matches!(svc.as_str(), "tidal" | "deezer" | "spotify"))
+            let Some((svc, n)) = pid
+                .split_once('-')
+                .filter(|(svc, _)| matches!(*svc, "tidal" | "deezer" | "spotify"))
             else {
                 continue;
             };
             let fut = async {
-                match svc.as_str() {
-                    "deezer" => crate::deezer::track_album(&s, &n).await,
-                    "spotify" => crate::spotify::track_album(&s, &n).await,
-                    _ => crate::tidal::track_album(&s, &n).await,
+                match svc {
+                    "deezer" => crate::deezer::track_album(&s, n).await,
+                    "spotify" => crate::spotify::track_album(&s, n).await,
+                    _ => crate::tidal::track_album(&s, n).await,
                 }
             };
             if let Ok(Some((title, url, image, year))) =
@@ -234,18 +237,27 @@ async fn service_isrc(s: &NodeState, svc: &str, id: &str) -> Option<String> {
 /// the full track from the play-from order instead (off by default).
 pub const PREFER_FULL_KEY: &str = "play.prefer_full";
 
-fn page_service_track(id: &str, link: Option<&str>) -> Option<(String, String)> {
-    match id.split_once('-') {
-        Some(("u", _)) => {
-            let url = link.map(str::to_string).or_else(|| url_of_page("song", id))?;
-            if let Some(vid) = crate::discover::youtube_video_id(&url) {
-                return Some(("youtube".into(), vid));
-            }
-            let l = crate::discover::service_link(&url, true)?;
-            (l.kind == "track").then(|| (l.service.into(), l.id))
+/// An address kept from before links were cleaned (`u-<link with ?si=…>`) opens the item's own page:
+/// one page, one place for its tags and notes. (One of another kind stays as it is: an album's link
+/// is not the song of that number.)
+fn own_page_id(kind: &str, id: String) -> String {
+    let Some(url) = id.strip_prefix("u-").and_then(|_| url_of_page(kind, &id)) else {
+        return id;
+    };
+    match pm_sources::pages::service_item(&url) {
+        Some((_, k, _)) if k == kind || (k == "track" && kind == "song") => page_id(&url),
+        _ => id,
+    }
+}
+
+/// The service and the track a song page's id names (a YouTube Music page's id is its link).
+fn page_service_track(id: &str) -> Option<(String, String)> {
+    match id.split_once('-')? {
+        ("u", _) => {
+            let v = crate::discover::youtube_video_id(&url_of_page("song", id)?)?;
+            Some(("youtube".into(), v))
         }
-        Some((a, b)) => Some((a.into(), b.into())),
-        None => None,
+        (svc, n) => Some((svc.into(), n.into())),
     }
 }
 
@@ -254,7 +266,7 @@ fn page_service_track(id: &str, link: Option<&str>) -> Option<(String, String)> 
 /// and its eyebrow (`plays_from`, `plays_note`) both come from here, so they can't disagree
 /// (STEWARD-UX-INSTANCES item 9).
 async fn decide_play(s: &Arc<NodeState>, pg: &mut ItemPage) {
-    let Some((svc, n)) = page_service_track(&pg.id, pg.link.as_deref()) else {
+    let Some((svc, n)) = page_service_track(&pg.id) else {
         return;
     };
     if !matches!(
@@ -559,6 +571,7 @@ pub(crate) async fn page_extras(
     axum::extract::Query(q): axum::extract::Query<LangQuery>,
     headers: axum::http::HeaderMap,
 ) -> ApiResult<ItemExtras> {
+    let id = own_page_id(&kind, id);
     let lang = crate::about::language(q.lang.as_deref(), &headers);
     // The facts extras need (the canonical uri, the artist's MusicBrainz id) come from the page,
     // which is cached by now

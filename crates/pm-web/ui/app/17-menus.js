@@ -211,7 +211,7 @@
     const gen = navGen;
     await readPlaylists();
     if (gen !== navGen || signedOut() || accountForgotten) return;
-    return playlistPicker((pl) => addToPlaylist(pl, [], uris), name || 'New collection', async (n) => { try { await api('POST', '/playlists', { name: n, uris }); await askPlaylists(); toast(`Created “${n}”`); } catch (e) { toast(e.message, 'error'); } });
+    return playlistPicker((pl) => addToPlaylist(pl, [], uris), name || 'New collection', async (n) => { try { const d = await api('POST', '/playlists', { name: n, uris }); await collectionMade(d && d.summary); toast(`Created “${n}”`); } catch (e) { toast(e.message, 'error'); } });
   };
   // (head: items before the song's own, e.g. a queue row's name and its Move up / Move down / Remove;
   // live: whether the menu is still wanted once its reads are in, e.g. that queue row still drawn
@@ -336,7 +336,7 @@
       // The same order and words as a song's ⋯ on its page, an album or search (itemMenu)
       { label: 'Play next', icon: 'playnext', run: () => playTracks(tracks, false, 'next') },
       { label: 'Add to queue', icon: 'plus', run: () => playTracks(tracks, false, 'end') },
-      ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepRowFocus(() => playlistPicker((pl) => addToPlaylist(pl, tracks), (tracks.length === 1 ? tracks[0].title : (tracks[0].album ? tracks[0].album.title : 'New collection')) || 'New collection', async (name) => { try { const d = await api('POST', '/playlists', { name, track_ids: tracks.map((t) => t.id) }); await askPlaylists(); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote(tracks)); } catch (e) { toast(e.message, 'error'); } })) }] : []),
+      ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepRowFocus(() => playlistPicker((pl) => addToPlaylist(pl, tracks), (tracks.length === 1 ? tracks[0].title : (tracks[0].album ? tracks[0].album.title : 'New collection')) || 'New collection', async (name) => { try { const d = await api('POST', '/playlists', { name, track_ids: tracks.map((t) => t.id) }); await collectionMade(d && d.summary); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote(tracks)); } catch (e) { toast(e.message, 'error'); } })) }] : []),
       ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepRowFocus(() => openTagDialog(tracks.length === 1 ? trackTagTarget(tracks[0]) : tracks, single ? songTitle(single) : countOf(tracks.length, 'songs'), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
       ...(single && single.id != null ? dlItem('track', single.id, single.title, artists(single)) : []),
       ...(single ? svcDlItems(svcRefOf(single.uri), single.title) : []),
@@ -509,8 +509,7 @@
     return on === '' ? 'Untitled' : `Untitled on ${on || 'another service'}`;
   };
   // Describe music URLs that are not in the library (favourites, playlists, history).
-  // A phone without a node only serves TIDAL and Qobuz item pages, so other links keep kind 'other'.
-  const fallbackKind = (u) => { const k = discoverLinkKind(u); if (phoneMode() && !offers('discover')) { const s = svcParts(u, true); if (!(qobuzKind(u) || (s && s.svc === 'tidal'))) return 'other'; } return k; };
+  const fallbackKind = (u) => (noPageHere(u) ? 'other' : discoverLinkKind(u));
   const describe = async (uris) => { if (!uris.length) return []; try { return (await api('POST', '/discover/describe', { uris }) || []).map((it) => (!it.kind || it.kind === 'other' ? { ...it, kind: fallbackKind(it.uri || it.page) } : it)); } catch { return uris.map((u) => ({ uri: u, page: u, title: null, site: null, also_on: [], kind: fallbackKind(u) })); } };
   // A source's state for its tab's dot: connected, not set up, an error, or switched off.
   const srcState = (x) => {

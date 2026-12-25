@@ -694,13 +694,14 @@ async function runWidth(browser, width) {
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
         });
         await kp.click('[data-mrow="0"] [data-mplay]');
-        await k2First;
+        const asked = (p) => Promise.race([p.then(() => true), sleep(15000).then(() => false)]);
+        check(await asked(k2First), `${tag} My music [data-mplay] on Kitchen: Play asks for the song`);
         await kp.locator('.nav-item[data-view="home"]').first().click();
         await until(() => kp.evaluate(() => !document.querySelector('#mmfiles')));
         await kp.goBack();
         await kp.waitForSelector('[data-mpath="/priv/pubky.music/files/0.flac"]', { timeout: 5000 });
         k2Hold.go();
-        await k2QFirst;
+        check(await asked(k2QFirst), `${tag} My music [data-mplay] on Kitchen: the song read, the queue is asked for`);
         check(await kp.evaluate(() => !!document.querySelector('[data-mpath="/priv/pubky.music/files/0.flac"] [data-mplay].starting')), `${tag} My music [data-mplay] on Kitchen: live row keeps .starting across track->queue transition after reopen`);
         k2QHold.go();
         check(await until(async () => qPosts.length === 2), `${tag} My music [data-mplay] on Kitchen: queued after reopen`);

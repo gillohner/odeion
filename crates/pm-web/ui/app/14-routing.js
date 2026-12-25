@@ -155,42 +155,41 @@
   const b64u = (x) => btoa(unescape(encodeURIComponent(x))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64u = (x) => decodeURIComponent(escape(atob(x.replace(/-/g, '+').replace(/_/g, '/'))));
   const itemSeg = (kind) => (kind === 'artist' ? 'artist' : kind === 'album' ? 'album' : 'song');
-  // A page id is the canonical identity in short form: mb-<mbid>, isrc-<ISRC>, else u-<base64url of the link>.
-  const idOf = (uri) => { let m = uri.match(/^https:\/\/musicbrainz\.org\/(recording|artist|release-group)\/([0-9a-f-]{36})$/); if (m) return 'mb-' + m[2]; m = uri.match(/^https:\/\/musicbrainz\.org\/isrc\/([A-Za-z0-9]{12})$/); if (m) return 'isrc-' + m[1].toUpperCase(); m = svcPage(uri); if (m) return m; return 'u-' + b64u(uri); };
+  // A page id is the canonical identity in short form: mb-<mbid>, isrc-<ISRC>, a service's own page as <service>-<id>,
+  // else u-<base64url of the link>. A service's link gets one page however it was shared: what a share adds (?si=…,
+  // &t=42s, a user name) is never in an address. pm-sources/src/pages.rs makes the same ids.
+  const idOf = (uri) => { let m = uri.match(/^https:\/\/musicbrainz\.org\/(recording|artist|release-group)\/([0-9a-f-]{36})$/); if (m) return 'mb-' + m[2]; m = uri.match(/^https:\/\/musicbrainz\.org\/isrc\/([A-Za-z0-9]{12})$/); if (m) return 'isrc-' + m[1].toUpperCase(); const s = svcLink(uri); if (!s) return 'u-' + b64u(uri); return s.url ? 'u-' + b64u(s.url) : `${s.svc}-${s.id}`; };
   // A service's own song/album/artist page has a readable id (/song/tidal-1), as on the node
-  const SVC_HOSTS = { 'tidal.com': 'tidal', 'listen.tidal.com': 'tidal', 'www.tidal.com': 'tidal', 'www.deezer.com': 'deezer', 'deezer.com': 'deezer', 'open.spotify.com': 'spotify' };
+  const SVC_HOSTS = { 'tidal.com': 'tidal', 'listen.tidal.com': 'tidal', 'www.tidal.com': 'tidal', 'www.deezer.com': 'deezer', 'deezer.com': 'deezer', 'open.spotify.com': 'spotify', 'open.qobuz.com': 'qobuz', 'play.qobuz.com': 'qobuz', 'www.qobuz.com': 'qobuz', 'qobuz.com': 'qobuz', 'www.youtube.com': 'youtube', 'youtube.com': 'youtube', 'm.youtube.com': 'youtube', 'music.youtube.com': 'youtube', 'youtu.be': 'youtube' };
   const SVC_BASES = { tidal: 'https://tidal.com', deezer: 'https://www.deezer.com', spotify: 'https://open.spotify.com' };
-  const svcParts = (uri, allowQuery = false) => {
+  // What a service's link names: { svc, kind: track, album or artist, id }, also with a share's extras (?si=…, &t=42s), as
+  // youtu.be or a page of Qobuz's store. A host that only looks like the service's is none. `url`: the link its page id
+  // is made of, for a service without readable ids (Qobuz, YouTube Music).
+  // The same rule as service_item in pm-sources/src/pages.rs; tools/service-links.json is read by the tests of both.
+  const svcLink = (uri) => {
     let u; try { u = new URL(uri); } catch { return null; }
-    if (!/^https?:$/.test(u.protocol)) return null;
-    if (allowQuery) {
-      if ((u.host === 'www.youtube.com' || u.host === 'youtube.com' || u.host === 'music.youtube.com' || u.host === 'm.youtube.com') && u.pathname === '/watch' && /^[A-Za-z0-9_-]{11}$/.test(u.searchParams.get('v') || '')) return { svc: 'youtube', kind: 'track', id: u.searchParams.get('v') };
-      if (u.host === 'youtu.be' && /^\/[A-Za-z0-9_-]{11}$/.test(u.pathname)) return { svc: 'youtube', kind: 'track', id: u.pathname.slice(1) };
-    } else {
-      const yt = /^https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})$/.exec(uri);
-      if (yt) return { svc: 'youtube', kind: 'track', id: yt[1] };
-      if (u.search || u.hash) return null;
+    const svc = SVC_HOSTS[u.hostname]; if (!/^https?:$/.test(u.protocol) || typeof svc !== 'string') return null;
+    const p = u.pathname.split('/').filter(Boolean); const music = (k) => ['track', 'album', 'artist'].includes(k);
+    if (svc === 'youtube') {
+      const id = p.length !== 1 ? '' : u.hostname === 'youtu.be' ? p[0] : p[0] === 'watch' ? u.searchParams.get('v') || '' : '';
+      return /^[A-Za-z0-9_-]{11}$/.test(id) ? { svc, kind: 'track', id, ...(u.hostname === 'music.youtube.com' ? { url: `https://music.youtube.com/watch?v=${id}` } : {}) } : null;
     }
-    const svc = SVC_HOSTS[u.host]; if (!svc) return null;
-    const p = u.pathname.split('/').filter(Boolean);
-    const [kind, id] = p.length === 2 ? p : p.length === 3 ? p.slice(1) : [];
-    if (!['track', 'album', 'artist'].includes(kind)) return null;
-    if (svc === 'spotify' ? !/^[A-Za-z0-9]{22}$/.test(id) : !/^[0-9]{1,20}$/.test(id)) return null;
-    return { svc, kind, id };
+    // (before <kind>/<id>: TIDAL's browse/, a language. Qobuz's store has the name before the id too, and calls an artist an interpreter;
+    // an album's id has letters, so there one without a digit is taken for a word of the address)
+    let [kind, id] = p.length === 2 ? p : p.length === 3 ? p.slice(1) : [];
+    const store = u.hostname === 'www.qobuz.com' || u.hostname === 'qobuz.com';
+    if (store && (p.length === 4 || (p.length === 3 && (music(p[0]) || p[0] === 'interpreter')))) {
+      [kind, , id] = p.slice(-3); if (kind === 'interpreter') kind = 'artist';
+    }
+    if (!music(kind)) return null;
+    if (svc === 'spotify' ? !/^[A-Za-z0-9]{22}$/.test(id) : svc === 'qobuz' && kind === 'album' ? !/^[A-Za-z0-9]{1,40}$/.test(id) || (store && !/[0-9]/.test(id)) : !/^[0-9]{1,20}$/.test(id)) return null;
+    return { svc, kind, id, ...(svc === 'qobuz' ? { url: `https://open.qobuz.com/${kind}/${id}` } : {}) };
   };
-  const svcPage = (uri) => { const s = svcParts(uri); return s ? `${s.svc}-${s.id}` : null; };
-  const qobuzKind = (uri) => {
-    let u; try { u = new URL(uri); } catch { return null; }
-    if (!/^https?:$/.test(u.protocol)) return null;
-    const p = u.pathname.split('/').filter(Boolean);
-    const idOk = (k, id) => (k === 'album' ? /^[A-Za-z0-9]{1,40}$/ : /^[0-9]{1,20}$/).test(id || '');
-    if (/^(open|play)\.qobuz\.com$/.test(u.host)) return p.length === 2 && ['track', 'album', 'artist'].includes(p[0]) && idOk(p[0], p[1]) ? p[0] : null;
-    if (!/^(?:www\.)?qobuz\.com$/.test(u.host)) return null;
-    if ((p[0] === 'interpreter' && p.length === 3 && idOk('artist', p[2])) || (p[1] === 'interpreter' && p.length === 4 && idOk('artist', p[3]))) return 'artist';
-    const [kind, id] = p.length === 3 ? (['track', 'album', 'artist'].includes(p[0]) ? [p[0], p[2]] : p.slice(1)) : p.length === 4 ? [p[1], p[3]] : [];
-    return ['track', 'album', 'artist'].includes(kind) && idOk(kind, id) ? kind : null;
-  };
-  const discoverLinkKind = (uri) => { const m = /^https:\/\/musicbrainz\.org\/(recording|artist|release-group)\/([0-9a-f-]{36})$/.exec(uri || ''); if (m) return m[1] === 'release-group' ? 'album' : m[1] === 'artist' ? 'artist' : 'track'; if (/^https:\/\/musicbrainz\.org\/isrc\/[A-Za-z0-9]{12}$/.test(uri || '')) return 'track'; const s = svcParts(uri, true); return s ? s.kind : (qobuzKind(uri) || 'other'); };
+  // A phone without a node has pages of TIDAL's and Qobuz's items only: another service's link opens its site there
+  const noPageHere = (uri) => { const s = phoneMode() && !offers('discover') ? svcLink(uri) : null; return !!s && !['tidal', 'qobuz'].includes(s.svc); };
+  const discoverLinkKind = (uri) => { const m = /^https:\/\/musicbrainz\.org\/(recording|artist|release-group)\/([0-9a-f-]{36})$/.exec(uri || ''); if (m) return m[1] === 'release-group' ? 'album' : m[1] === 'artist' ? 'artist' : 'track'; if (/^https:\/\/musicbrainz\.org\/isrc\/[A-Za-z0-9]{12}$/.test(uri || '')) return 'track'; const s = svcLink(uri); return s ? s.kind : 'other'; };
+  // The page kind of an item: one of kind other is what its link says (an album's link is never read as the song of that number)
+  const linkSeg = (kind, uri) => itemSeg(!kind || kind === 'other' ? discoverLinkKind(uri) : kind);
   // The song page for a queue item: a library track, or a service track by its page.
   const npPageId = (uri) => { if (!uri) return null; let m = uri.match(/^track:(\d+)$/); if (m) return 'lib-' + m[1]; m = uri.match(/^(tidal|deezer|jamendo):track:([A-Za-z0-9]+)$/); if (m) return idOf({ tidal: `https://tidal.com/track/${m[2]}`, deezer: `https://www.deezer.com/track/${m[2]}`, jamendo: `https://www.jamendo.com/track/${m[2]}` }[m[1]]); if (/^https?:\/\//.test(uri)) return idOf(uri); return null; };
   const uriOf = (seg, id) => { if (id.startsWith('mb-')) return `https://musicbrainz.org/${seg === 'artist' ? 'artist' : seg === 'album' ? 'release-group' : 'recording'}/${id.slice(3)}`; if (id.startsWith('isrc-')) return `https://musicbrainz.org/isrc/${id.slice(5)}`; if (id.startsWith('u-')) { try { return unb64u(id.slice(2)); } catch { return null; } } const yv = /^youtube-([A-Za-z0-9_-]{11})$/.exec(id); if (yv) return `https://www.youtube.com/watch?v=${yv[1]}`; const sm = /^(tidal|deezer|spotify)-([A-Za-z0-9]+)$/.exec(id); if (sm) return `${SVC_BASES[sm[1]]}/${seg === 'artist' ? 'artist' : seg === 'album' ? 'album' : 'track'}/${sm[2]}`; return null; };
@@ -211,7 +210,7 @@
     if (v === 'genre' && arg != null) return `/genre/${encodeURIComponent(arg)}`;
     if (v === 'sources' && arg && arg.source) return `/sources/${encodeURIComponent(arg.source)}`;
     if (v === 'source-item' || v === 'source-artist') return null;
-    if (v === 'discover-item' && arg && arg.uri) return `/${itemSeg(arg.kind)}/${idOf(arg.uri)}`;
+    if (v === 'discover-item' && arg && arg.uri) return `/${linkSeg(arg.kind, arg.uri)}/${idOf(arg.uri)}`;
     if (v === 'search') return arg && arg.q ? `/search?q=${encodeURIComponent(arg.q)}${arg.in && arg.in !== 'everywhere' ? `&in=${encodeURIComponent(arg.in)}` : ''}` : '/search';
     if (v === 'home') return '/';
     if (v === 'settings') {
@@ -281,7 +280,7 @@
   // The same thing gets the same page (docs/ux/08-item-page.md): old detail views open the item page.
   const SERVICE_PAGE = { tidal: (k, id) => `https://tidal.com/${k}/${id}`, deezer: (k, id) => `https://www.deezer.com/${k}/${id}`, spotify: (k, id) => `https://open.spotify.com/${k}/${id}` };
   const toItem = (v, arg) => {
-    if (v === 'discover-item' && arg && arg.uri) return { kind: itemSeg(arg.kind), id: idOf(arg.uri) };
+    if (v === 'discover-item' && arg && arg.uri) return { kind: linkSeg(arg.kind, arg.uri), id: idOf(arg.uri) };
     if (v === 'album' && typeof arg === 'number') return { kind: 'album', id: 'lib-' + arg };
     if (v === 'artist' && typeof arg === 'number') return { kind: 'artist', id: 'lib-' + arg };
     // (a service's playlist stays on its own page: the item page has none)

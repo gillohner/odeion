@@ -1,6 +1,7 @@
 //! Item page ids, the same on the node and the phone: `mb-<mbid>`, `isrc-<ISRC>`, a streaming
 //! service's own pages as `tidal-<id>` / `deezer-<id>` / `spotify-<id>` / `youtube-<id>`, and any
-//! other link as `u-<base64url of the link>` (the web UI makes the same ids).
+//! other link as `u-<base64url of the link>` (the web UI makes the same ids). What a share adds to a
+//! service's link (`?si=…`, `&t=42s`, a user name) is never in an id.
 
 use base64::Engine;
 
@@ -24,61 +25,86 @@ pub fn page_id(url: &str) -> String {
             return format!("isrc-{}", i.to_ascii_uppercase());
         }
     }
-    if let Some((svc, id)) = service_page(url) {
-        return format!("{svc}-{id}");
-    }
+    let link = match service_item(url) {
+        // (no readable ids: an id is made of the item's own link)
+        Some(("qobuz", kind, id)) => crate::qobuz::page_url(kind, &id),
+        Some(("youtube", _, id)) if host_of(url).as_deref() == Some("music.youtube.com") => {
+            format!("https://music.youtube.com/watch?v={id}")
+        }
+        Some((svc, _, id)) => return format!("{svc}-{id}"),
+        None => url.to_string(),
+    };
     format!(
         "u-{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(url)
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(link)
     )
 }
 
-/// A streaming service's own page of one song, album or artist, as `(service, id)`:
-/// `https://tidal.com/browse/track/1` → `("tidal", "1")`. Those pages get readable ids
-/// (`/song/tidal-1`); the kind comes from the page (song → track).
-pub fn service_page(url: &str) -> Option<(&'static str, String)> {
+fn host_of(url: &str) -> Option<String> {
+    url::Url::parse(url).ok()?.host_str().map(str::to_string)
+}
+
+/// What a streaming service's link names: `(service, kind, id)`, kind `track`, `album` or `artist`,
+/// also with a share's extras (`?si=…`, `&t=42s`), as `youtu.be` or a page of Qobuz's store. A host
+/// that only looks like the service's is none. The web UI's `svcLink` is the same rule; the tests of
+/// both, of the node and of the phone read `tools/service-links.json`.
+pub fn service_item(url: &str) -> Option<(&'static str, &'static str, String)> {
     let u = url::Url::parse(url).ok()?;
-    // A YouTube video: exactly `https://www.youtube.com/watch?v=<11 characters>`
-    if u.host_str() == Some("www.youtube.com") && u.path() == "/watch" && u.fragment().is_none() {
-        let pairs: Vec<(String, String)> = u
-            .query_pairs()
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect();
-        if let [(k, v)] = pairs.as_slice() {
-            let ok = k == "v"
-                && v.len() == 11
-                && v.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-            if ok && url == format!("https://www.youtube.com/watch?v={v}") {
-                return Some(("youtube", v.clone()));
-            }
-        }
+    if !matches!(u.scheme(), "http" | "https") {
         return None;
     }
-    if u.query().is_some() || u.fragment().is_some() {
-        return None;
-    }
-    let svc = match u.host_str()? {
+    let segs: Vec<&str> = u.path_segments()?.filter(|x| !x.is_empty()).collect();
+    let host = u.host_str()?;
+    let svc = match host {
         "tidal.com" | "listen.tidal.com" | "www.tidal.com" => "tidal",
         "www.deezer.com" | "deezer.com" => "deezer",
         "open.spotify.com" => "spotify",
+        "open.qobuz.com" | "play.qobuz.com" | "www.qobuz.com" | "qobuz.com" => "qobuz",
+        "www.youtube.com" | "youtube.com" | "m.youtube.com" | "music.youtube.com" | "youtu.be" => {
+            let id = match segs.as_slice() {
+                [id] if host == "youtu.be" => (*id).to_string(),
+                ["watch"] if host != "youtu.be" => u.query_pairs().find(|(k, _)| k == "v")?.1.into_owned(),
+                _ => return None,
+            };
+            let ok = id.len() == 11
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+            return ok.then_some(("youtube", "track", id));
+        }
         _ => return None,
     };
-    let segs: Vec<&str> = u.path_segments()?.filter(|x| !x.is_empty()).collect();
-    // Optional `browse/` (TIDAL) or a language (`en/`, Deezer) before `<kind>/<id>`
+    let music = |k: &str| matches!(k, "track" | "album" | "artist");
+    let store = matches!(host, "www.qobuz.com" | "qobuz.com");
     let (kind, id) = match segs.as_slice() {
-        [k, id] => (*k, *id),
-        [_, k, id] => (*k, *id),
+        // Qobuz's store: the name before the id, a language before that or none; an artist is an
+        // interpreter there
+        ["interpreter", _, id] | [_, "interpreter", _, id] if store => ("artist", *id),
+        [k, _, id] if store && music(k) => (*k, *id),
+        [_, k, _, id] if store => (*k, *id),
+        // Optional `browse/` (TIDAL) or a language (`en/`, Deezer) before `<kind>/<id>`
+        [k, id] | [_, k, id] => (*k, *id),
         _ => return None,
     };
-    if !matches!(kind, "track" | "album" | "artist") {
-        return None;
-    }
+    let kind = match kind {
+        "track" => "track",
+        "album" => "album",
+        "artist" => "artist",
+        _ => return None,
+    };
     let ok = match svc {
         "spotify" => id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric()),
+        // (an album's id has letters too; in the store, where a name stands before it, one without a
+        // digit is taken for a word of the address)
+        "qobuz" if kind == "album" => {
+            id.len() <= 40
+                && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                && !id.is_empty()
+                && (!store || id.bytes().any(|b| b.is_ascii_digit()))
+        }
         _ => !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()),
     };
-    ok.then(|| (svc, id.to_string()))
+    ok.then(|| (svc, kind, id.to_string()))
 }
 
 /// The link a page id names (`mb-`, `isrc-`, `tidal-`, `deezer-`, `spotify-`, `u-`); `kind`
@@ -165,9 +191,34 @@ mod tests {
             url_of_page("song", "youtube-bSnlKl_PoQU").as_deref(),
             Some("https://www.youtube.com/watch?v=bSnlKl_PoQU")
         );
-        assert!(page_id("https://www.youtube.com/watch?v=bSnlKl_PoQU&t=1").starts_with("u-"));
-        // Anything else keeps the base64 id
-        assert!(page_id("https://tidal.com/track/1?x=1").starts_with("u-"));
+        // Anything else keeps the base64 id, and an id never carries more than itself
         assert!(page_id("https://example.org/track/1").starts_with("u-"));
+        assert_eq!(url_of_page("song", "tidal-1?x=1"), None);
+        assert_eq!(url_of_page("song", "youtube-bSnlKl_PoQU&t=1"), None);
+    }
+
+    /// One table for the web UI, the node and the phone.
+    #[test]
+    fn a_shared_link_names_one_item_and_one_page() {
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../tools/service-links.json")).unwrap();
+        assert!(rows.len() > 20);
+        for r in rows {
+            let url = r["url"].as_str().unwrap();
+            let Some(svc) = r["service"].as_str() else {
+                assert_eq!(service_item(url), None, "{url}");
+                continue;
+            };
+            let (s, k, n) = service_item(url).unwrap_or_else(|| panic!("{url} is not known"));
+            assert_eq!(
+                (s, k, n.as_str()),
+                (svc, r["kind"].as_str().unwrap(), r["id"].as_str().unwrap()),
+                "{url}"
+            );
+            let id = page_id(url);
+            let page = r["page"].as_str().unwrap();
+            assert_eq!(url_of_page(k, &id).as_deref(), Some(page), "{url}");
+            assert_eq!(page_id(page), id, "{url}");
+        }
     }
 }

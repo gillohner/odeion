@@ -65,7 +65,7 @@ artist → artist page (search for the name when there is no artist page yet), a
 
 | Page | Path |
 | :-- | :-- |
-| Song, album, artist | `/song/<id>`, `/album/<id>`, `/artist/<id>`: `lib-<n>` for library items, `mb-<mbid>` / `isrc-<ISRC>` when the identity is known, else `u-<base64url of the link>` |
+| Song, album, artist | `/song/<id>`, `/album/<id>`, `/artist/<id>`: `lib-<n>` for library items, `mb-<mbid>` / `isrc-<ISRC>` when the identity is known, `tidal-<n>`, `deezer-<n>`, `spotify-<id>`, `youtube-<id>` for a service's own, else `u-<base64url of the link>`. One item, one path: what a share adds to a service's link to it (`?si=…`) is not in it |
 | Playlist, genre | `/playlist/<id>`, `/genre/<id>` |
 | Source | `/source/<service>` |
 | Search, Discover, sections | `/search?q=`, `/discover`, `/albums`, `/artists`, … |

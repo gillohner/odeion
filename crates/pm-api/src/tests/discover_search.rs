@@ -1335,6 +1335,19 @@ fn service_links_are_recognised() {
         discover::site_of("https://m.youtube.com/watch?v=dQw4w9WgXcQ").as_deref(),
         Some("YouTube")
     );
+    // The same table as the web UI's and the phone's
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../../../tools/service-links.json")).unwrap();
+    for r in rows {
+        let url = r["url"].as_str().unwrap();
+        let (kind, id) = (r["kind"].as_str(), r["id"].as_str());
+        let video = (r["service"] == "youtube").then(|| id.unwrap().to_string());
+        assert_eq!(discover::youtube_video_id(url), video, "{url}");
+        let l = service_link(url, false);
+        let got = l.as_ref().map(|l| (l.service, l.kind, l.id.as_str()));
+        let want = r["service"].as_str().filter(|x| *x != "youtube");
+        assert_eq!(got, want.map(|x| (x, kind.unwrap(), id.unwrap())), "{url}");
+    }
     assert!(service_link("https://music.apple.com/us/album/dracula/1830000000", true).is_none());
     assert!(service_link(
         "https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69",
@@ -3182,6 +3195,54 @@ async fn item_page_resolves_youtube_and_query_service_links() {
             serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(b["plays_from"]["service"], "youtube", "{b}");
         assert_eq!(b["songs"][0]["uri"], "youtube:video:dQw4w9WgXcQ", "{b}");
+    }
+    // An address kept from before (the whole link in it) is the item's own page; an album's link
+    // under /song/ is not the song of that number; a source that is off plays nothing
+    let old = |l: &str| {
+        use base64::Engine;
+        format!("u-{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(l))
+    };
+    s.set_source_enabled("jamendo", false).unwrap();
+    let off = old("https://www.jamendo.com/track/5");
+    let album = old("https://tidal.com/album/9?u=1");
+    for (id, want, plays) in [
+        (
+            old("https://youtu.be/dQw4w9WgXcQ?si=secret"),
+            "youtube-dQw4w9WgXcQ".to_string(),
+            "youtube",
+        ),
+        (
+            old("https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=secret"),
+            old("https://music.youtube.com/watch?v=dQw4w9WgXcQ"),
+            "youtube",
+        ),
+        (
+            old("https://tidal.com/track/12345?u=1"),
+            "tidal-12345".to_string(),
+            "",
+        ),
+        (album.clone(), album, ""),
+        (off.clone(), off, ""),
+    ] {
+        let req = Request::builder()
+            .uri(format!("/v1/item/song/{id}"))
+            .header("authorization", "Bearer s3cret")
+            .body(Body::empty())
+            .unwrap();
+        let r = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{want}");
+        let b: serde_json::Value =
+            serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(b["id"], want, "{b}");
+        assert!(
+            !b.to_string().contains("secret"),
+            "a share's code is in the page: {b}"
+        );
+        assert_eq!(
+            b["plays_from"]["service"].as_str().unwrap_or(""),
+            plays,
+            "{want}: {b}"
+        );
     }
     let sp_pid = discover::page_id("https://open.spotify.com/track/2OBofMJx94NryV2SK8p8Zf?si=share123");
     let req = Request::builder()
