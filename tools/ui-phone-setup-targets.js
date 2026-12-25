@@ -154,6 +154,17 @@ const measure = () => {
           await page.waitForFunction(() => /Study/.test(document.querySelector('#zonename')?.textContent || ''), null, { timeout: 8000 });
           const subStudy = await page.locator('[data-step="play"] .sub').textContent();
           check(/It plays on Study\./.test(subStudy) && !/in this browser/.test(subStudy), `${width}px: switching to Study updates Play something in place ("${subStudy}")`);
+          // while the library is being read (the card asks again every 1.5 s) another zone changes the line only
+          await context.route(/\/v1\/info$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'Fixture node', offline: false, scanning: true, library: { tracks: 3, albums: 1, artists: 1, files: 3, missing_files: 0 } }) }));
+          const infos = () => state.reads; state.reads = 0; page.on('requestfinished', (q) => { if (/\/v1\/me\/first-steps$/.test(new URL(q.url()).pathname)) state.reads++; }); // (only the card asks for these)
+          const more = async (n) => { const to = infos() + n; for (let k = 0; k < 160 && infos() < to; k++) await page.waitForTimeout(50); return infos() >= to; };
+          await fx.go(page, '/'); await page.locator('[data-step="play"] #setupplay').waitFor({ timeout: 8000 });
+          const scans = await more(2);
+          await page.evaluate(() => { const b = document.querySelector('#setupplay'); b.dataset.before = '1'; });
+          const was = await page.locator('#zonename').textContent();
+          await pickZone('browser'); const again = await more(3);
+          const scanSub = await page.locator('[data-step="play"] .sub').textContent();
+          check(scans && again && was !== 'This browser' && /It plays in this browser\./.test(scanSub) && await page.evaluate(() => !!document.querySelector('#setupplay[data-before]')), `${width}px: during a scan another zone changes the line, the button stays (${was}, "${scanSub}", reads ${scans}/${again})`);
           check(!state.errors.length, `${width}px: zone switch on Get started has no page errors (${state.errors.join('; ')})`);
         } finally { await context.close(); }
       }

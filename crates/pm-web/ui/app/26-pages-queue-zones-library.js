@@ -401,10 +401,10 @@
               </div></div>`;
           }).join('')}</div>`;
           const zoneTransport = async (zid, action, btn) => {
-            if (zid === BROWSER) { const keep = state.zone; state.zone = BROWSER; try { await transport({ action }); } finally { state.zone = keep; } return; }
+            // (`here`: it waits for none of the node's speakers, so the zone in use is back before any other press)
+            if (zid === BROWSER) { const keep = state.zone; state.zone = BROWSER; try { await transport({ action, here: true }); } finally { state.zone = keep; } return; }
             const z0 = state.zones[zid];
             if (['toggle', 'next', 'previous'].includes(action) && zoneEmpty(z0)) { emptyQueue(zid); return; }
-            const zt = btn && btn.dataset ? btn.dataset.zt : action;
             const ev0 = evOf(zid);
             // (counted with the bar's and Now playing's presses on this speaker: only the last one's answer is shown)
             const seq0 = (transportAsk.get(zid) || 0) + 1;
@@ -434,21 +434,16 @@
               }
             }
             if (action === 'play' || stepStarts(zid, action)) startedNow();
-            const hadFocus = !!(btn && document.activeElement === btn);
-            const refocus = () => {
-              if (!hadFocus || state.view !== 'zones' || !lostFocus()) return;
-              const to = $(`[data-zcard="${CSS.escape(zid)}"] [data-zt="${CSS.escape(zt)}"]`, main);
-              if (to) to.focus({ preventScroll: true });
-            };
             try {
               const zs2 = await api('POST', `/zones/${encodeURIComponent(zid)}/transport`, { action }, { repeat: action === 'next' || action === 'previous' });
               const pend = state.pendingTransport && state.pendingTransport.get(zid);
               if (transportAsk.get(zid) === seq0 && state.pendingTransport) state.pendingTransport.delete(zid);
+              else if (pend && zs2 && zs2.id) pend.real = zs2.transport; // (what a later press that fails goes back to)
               if (state.bumpZonesSeq) state.bumpZonesSeq();
               if (transportAsk.get(zid) === seq0) {
                 if (zs2 && zs2.id) {
                   if (evOf(zid) === ev0) applyAnswer(zs2, ev0);
-                  else if (state.zones[zid]) state.zones[zid].transport = zs2.transport;
+                  else if (pend && state.zones[zid]) state.zones[zid].transport = zs2.transport;
                 } else if (pend && state.zones[zid]) {
                   state.zones[zid].transport = pend.real;
                 }
@@ -456,7 +451,7 @@
                   renderBar();
                   if (!$('#nowplaying').hidden) renderNowPlaying();
                 }
-                if (state.view === 'zones') { render(); refocus(); }
+                if (state.view === 'zones') render();
               }
             } catch (e) {
               const pend = state.pendingTransport && state.pendingTransport.get(zid);
@@ -470,7 +465,7 @@
                     renderBar();
                     if (!$('#nowplaying').hidden) renderNowPlaying();
                   }
-                  if (state.view === 'zones') { render(); refocus(); }
+                  if (state.view === 'zones') render();
                 }
               }
               toast(e.message, 'error');

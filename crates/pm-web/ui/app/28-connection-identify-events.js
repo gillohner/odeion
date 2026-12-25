@@ -875,7 +875,7 @@
             else if (was != null || replaced) holdNpIdle(ev.state.id, replaced);
           }
         }
-        if (state.view === 'zones' && (!old || old.transport !== ev.state.transport || old.error !== ev.state.error || (old.now_playing && old.now_playing.item.id) !== (ev.state.now_playing && ev.state.now_playing.item.id))) render();
+        if (state.view === 'zones' && (!old || old.transport !== nextZone.transport || old.error !== ev.state.error || (old.now_playing && old.now_playing.item.id) !== (ev.state.now_playing && ev.state.now_playing.item.id))) render();
       }
       // A zone that could not play (or seek) says why, once, for the zone this page plays to
       else if (ev.type === 'zone_event' && ev.event && ev.event.type === 'error' && ev.zone === state.zone) {

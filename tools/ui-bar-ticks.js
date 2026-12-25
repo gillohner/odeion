@@ -151,6 +151,7 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
     // rapid double press on #toggle while the first transport request is still in flight
     const { context, page, state, send } = await open(browser, 1280, { transport: 'playing', np: playing(1, 61000) });
     const sent = []; let releaseFirst = null;
+    const letGo = async () => { for (let k = 0; k < 100 && !releaseFirst; k++) await sleep(50); if (releaseFirst) releaseFirst(); };
     await page.route('**/v1/zones/kitchen/transport', async (r) => {
       const body = JSON.parse(r.request().postData() || '{}');
       sent.push(body.action);
@@ -161,8 +162,7 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
     await page.waitForFunction(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Pause', null, { timeout: 5000 });
     await page.click('#toggle');
     await page.locator('#toggle').click({ force: true });
-    await sleep(100);
-    if (releaseFirst) releaseFirst();
+    await letGo();
     const deadline = Date.now() + 3000;
     while (sent.length < 2 && Date.now() < deadline) await sleep(50);
     await page.waitForFunction(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Pause' && !document.querySelector('#toggle')?.classList.contains('is-busy'), null, { timeout: 5000 }).catch(() => {});
@@ -178,12 +178,11 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
     const npDisabledWhileBusy = await page.evaluate(() => document.querySelector('#nowplaying .np-transport [data-npt="toggle"]').getAttribute('aria-disabled'));
     await page.click('#nowplaying .np-transport [data-npt="toggle"]');
     await page.evaluate(() => { const sk = document.querySelector('#npseek'); if (sk) delete sk.dataset.dragging; });
-    await sleep(100);
-    if (releaseFirst) releaseFirst();
+    await letGo();
     const npDeadline = Date.now() + 3000;
     while (sent.length < 2 && Date.now() < npDeadline) await sleep(50);
     await page.waitForFunction(() => !document.querySelector('#nowplaying .np-transport [data-npt="toggle"]')?.classList.contains('is-busy'), null, { timeout: 5000 }).catch(() => {});
-    check(npAllRepeat && npDisabledWhileBusy === null && sent.length === 2, `rapid Now Playing [data-npt="toggle"] while redraw deferred does not disable and sends both presses (${npAllRepeat}, ${npDisabledWhileBusy}, ${JSON.stringify(sent)})`);
+    check(npAllRepeat && npDisabledWhileBusy === null && JSON.stringify(sent) === '["pause","play"]', `rapid Now Playing [data-npt="toggle"] while redraw deferred does not disable and sends both presses (${npAllRepeat}, ${npDisabledWhileBusy}, ${JSON.stringify(sent)})`);
     await page.click('#npclose');
     await page.waitForFunction(() => document.querySelector('#nowplaying').hidden);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -206,8 +205,7 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
     const zMidTitle = await page.evaluate(() => document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]').title);
     await page.locator('[data-zcard="kitchen"] [data-zt="toggle"]').click({ force: true });
     await send(zone('kitchen', 'Kitchen', 'paused', playing(1, 61250)));
-    await sleep(100);
-    if (releaseFirst) releaseFirst();
+    await letGo();
     const zDeadline = Date.now() + 3000;
     while (sent.length < 2 && Date.now() < zDeadline) await sleep(50);
     await page.waitForFunction(() => document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]')?.title === 'Pause' && !document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]')?.classList.contains('is-busy'), null, { timeout: 5000 }).catch(() => {});
@@ -215,9 +213,111 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
     check(!state.errors.length, `rapid #toggle: no page error (${state.errors.join(' | ') || 'none'})`);
     await context.close();
   }
+  for (const width of [1280, 390]) {
+    // Zones: a press on the card and one on the bar are one row of presses, a held Enter is one press, the focus stays
+    const { context, page, state, send } = await open(browser, width, { transport: 'playing', np: playing(1, 61000) });
+    const asked = [];
+    await page.route('**/v1/zones/kitchen/transport', async (r) => {
+      const { action } = JSON.parse(r.request().postData() || '{}'); let go; const wait = new Promise((res) => { go = res; });
+      const mine = { action, go }; asked.push(mine); await wait;
+      if (mine.fail) return r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"the speaker is gone"}' }).catch(() => {});
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zone('kitchen', 'Kitchen', action === 'pause' ? 'paused' : 'playing', playing(1, 61000))) }).catch(() => {});
+    });
+    const until = async (n) => { for (let k = 0; k < 100 && asked.length < n; k++) await sleep(50); return asked.length; };
+    const land = (k) => fx.landed(page, /\/zones\/kitchen\/transport$/, asked[k].go);
+    const card = '[data-zcard="kitchen"] [data-zt="toggle"]';
+    const words = () => page.evaluate((c) => [document.querySelector(c).title, document.querySelector('#toggle').getAttribute('aria-label')].join('/'), card);
+    await fx.go(page, '/zones'); await page.waitForSelector(card);
+    await page.waitForFunction((c) => document.querySelector(c)?.title === 'Pause' && document.querySelector('#toggle')?.getAttribute('aria-label') === 'Pause', card, { timeout: 5000 });
+    await page.click(card); await until(1);
+    await page.click('#toggle');
+    // (the app sends the second once the first is answered)
+    await land(0); const mid = await words();
+    await until(2); await land(1); const end = await words();
+    check(asked.map((a) => a.action).join() === 'pause,play' && mid === 'Pause/Pause' && end === 'Pause/Pause', `${width}: Pause on the card, then Play on the bar: the card's answer doesn't bring Play back (${asked.map((a) => a.action)}, ${mid}, ${end})`);
+    // twice on the card itself, the speaker still saying "playing" in between: the page stays as it is, both count
+    await page.click(card); await until(3);
+    await page.evaluate((c) => { window.__zt = document.querySelector(c); }, card);
+    for (const pos of [61250, 61500]) await send(zone('kitchen', 'Kitchen', 'playing', playing(1, pos)));
+    const same = await page.evaluate((c) => window.__zt === document.querySelector(c), card);
+    await page.click(card); await land(2); await until(4); await land(3);
+    check(same && asked.slice(2).map((a) => a.action).join() === 'pause,play' && await words() === 'Pause/Pause', `${width}: Pause and Play on the card in a row, its button never drawn anew (${same}, ${asked.slice(2).map((a) => a.action)}, ${await words()})`);
+    // the first of two works, the second fails: back to what the speaker is after the first
+    for (const [one, two] of [[card, card], ['#toggle', '#toggle']]) {
+      const n = asked.length; await page.click(one); await until(n + 1); await page.click(two);
+      await land(n); await until(n + 2); asked[n + 1].fail = true; await land(n + 1);
+      check(await words() === 'Play/Play', `${width}: ${one === card ? 'card' : 'bar'}: Pause worked, the Play after it failed: Play is shown (${await words()})`);
+      await page.click(card); await until(n + 3); await land(n + 2);
+    }
+    // Next on the card, and the speaker stops on an error before the answer comes: the answer is the older word
+    { const n = asked.length; await page.click('[data-zcard="kitchen"] [data-zt="next"]'); await until(n + 1);
+      await send(zone('kitchen', 'Kitchen', 'stopped', null, { error: 'the speaker is gone' })); const off = await words();
+      await land(n); check(off === 'Play/Play' && await words() === off, `${width}: a card's Next answered after the speaker stopped changes nothing (${off}, ${await words()})`);
+      await send(zone('kitchen', 'Kitchen', 'playing', playing(1, 62000))); }
+    const base = asked.length;
+    // (keyboard: Enter goes down on the card's button and repeats)
+    await page.focus(card); for (let k = 0; k < 4; k++) await page.keyboard.down('Enter'); await page.keyboard.up('Enter');
+    await until(base + 1); await land(base); await sleep(150);
+    check(asked.length === base + 1, `${width}: Enter held on a card's Pause is one press (${asked.length > base + 1 ? 'more' : asked.length - base})`);
+    check(await page.evaluate((c) => document.activeElement === document.querySelector(c), card), `${width}: the focus is on the card's button after its answer`);
+    if (width === 1280) {
+      // (Now playing not drawn again meanwhile, so the key stays on the same button)
+      await page.setViewportSize({ width: 768, height: 800 }); await page.click('#np .np-art');
+      const npt = '#nowplaying:not([hidden]) .np-transport [data-npt="toggle"]'; await page.waitForSelector(npt);
+      await page.evaluate(() => { document.querySelector('#npseek').dataset.dragging = '1'; });
+      const was = asked.length; await page.focus(npt); for (let k = 0; k < 4; k++) await page.keyboard.down('Enter'); await page.keyboard.up('Enter');
+      await until(was + 1); await land(was); await sleep(150);
+      check(asked.length === was + 1, `768: Enter held on Now playing's Play is one press (${asked.length > was + 1 ? 'more' : asked.length - was})`);
+    }
+    asked.forEach((a) => a.go());
+    check(!state.errors.length, `${width}: card and bar: no page error (${state.errors.join(' | ') || 'none'})`);
+    await context.close();
+  }
+  {
+    // Zones opened while /zones is still out: This browser's card plays at once, a second press counts, Kitchen stays in use
+    const { context, page, state } = await open(browser, 1280, { transport: 'paused', np: playing(1, 61000) });
+    let go; const gate = new Promise((res) => { go = res; }); let asked = false;
+    await context.addInitScript(() => { localStorage.setItem('pm.zoneName', 'Kitchen'); localStorage.setItem('pm.browserQueue', JSON.stringify([{ id: 1, uri: 'track:1', title: 'Song 1', artist: 'Sefa', duration_ms: 240000 }])); });
+    await context.routeWebSocket(/\/v1\/events/, () => {});
+    await page.route(/\/v1\/zones$/, async (r) => { asked = true; await gate; return r.fallback(); });
+    await fx.go(page, '/'); await page.click('[data-view="zones"]:visible'); const here = '[data-zcard="browser"] [data-zt="toggle"]'; await page.waitForSelector(here);
+    for (let k = 0; k < 100 && !asked; k++) await sleep(50);
+    await page.evaluate(() => { const a = document.querySelector('audio'); window.__p = []; for (const k of ['play', 'pause']) { const f = a[k].bind(a); a[k] = () => { window.__p.push(k); return f(); }; } });
+    await page.click(here); const first = await page.evaluate(() => window.__p.join());
+    await page.click(here); const second = await page.evaluate(() => window.__p.join());
+    const said = await page.locator('#toast').innerText();
+    await fx.landed(page, /\/v1\/zones$/, go);
+    await page.waitForSelector('[data-zcard="kitchen"]');
+    const at = await page.evaluate(() => ({ bar: document.querySelector('#zonename').textContent, on: [...document.querySelectorAll('.zone-card.on')].map((c) => c.dataset.zcard).join() }));
+    check(asked && first === 'play' && second.split(',').length > 1 && !/press again|Still connecting/i.test(said), `This browser's card before /zones: the first press plays, the second counts too (${second}, "${said.trim()}")`);
+    check(at.bar === 'Kitchen' && at.on === 'kitchen', `and Kitchen stays the zone in use after both (${JSON.stringify(at)})`);
+    check(!state.errors.length, `This browser's card: no page error (${state.errors.join(' | ') || 'none'})`);
+    await context.close();
+  }
+  // /zones still out: a press waits for it, then This browser's card is pressed and plays at once. The older press is dropped
+  // when it was for This browser (no zone ever picked), and still goes to the speaker when it was for that one.
+  for (const [zone0, key, press] of [['', 'Space', 'toggle'], ['', 'Space', 'next'], ['', 'ArrowRight', 'toggle'], ['kitchen', 'Space', 'toggle']]) {
+    const { context, page, state } = await fx.create(browser, 1280, { zone: zone0, tracks, fixtures: { '/zones': { body: [zone('kitchen', 'Kitchen', 'paused', playing(1, 61000))] }, '/outputs': { body: outputs } } });
+    let go; const gate = new Promise((res) => { go = res; }); let asked = false; const sent = [];
+    await context.addInitScript((z) => { if (!z) localStorage.removeItem('pm.zone'); localStorage.setItem('pm.browserQueue', JSON.stringify([1, 2, 3].map((id) => ({ id, uri: `track:${id}`, title: `Song ${id}`, artist: 'Sefa', duration_ms: 240000 }))));
+      window.__p = []; for (const k of ['play', 'pause']) { const f = HTMLMediaElement.prototype[k]; HTMLMediaElement.prototype[k] = function () { window.__p.push(k); return f.call(this); }; } }, zone0);
+    await context.routeWebSocket(/\/v1\/events/, () => {});
+    await page.route(/\/v1\/zones$/, async (r) => { asked = true; await gate; return r.fallback(); });
+    await page.route(/\/v1\/zones\/kitchen\/transport$/, async (r) => { sent.push(r.request().postDataJSON().action); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zone('kitchen', 'Kitchen', 'playing', playing(1, 61000))) }); });
+    await fx.go(page, '/'); await page.click('[data-view="zones"]:visible'); const here = `[data-zcard="browser"] [data-zt="${press}"]`; await page.waitForSelector(here);
+    for (let k = 0; k < 100 && !asked; k++) await sleep(50);
+    await page.evaluate(() => { document.activeElement.blur(); window.__p.length = 0; }); await page.keyboard.press(key);
+    const waits = await page.evaluate(() => window.__p.join());
+    await page.click(here); await page.waitForFunction(() => window.__p.includes('play'), null, { timeout: 5000 }); const one = await page.evaluate(() => window.__p.join());
+    await fx.landed(page, /\/v1\/zones$/, go); await page.waitForSelector('[data-zcard="kitchen"]'); await sleep(300);
+    const all = await page.evaluate(() => window.__p.join());
+    check(asked && waits === '' && all === one && sent.join() === (zone0 ? 'play' : ''), `${key} waits for /zones (${zone0 || 'This browser'}), then ${press} on This browser's card: ${zone0 ? 'both count' : "only the card's press counts"} (${waits || 'nothing'}, ${one}, ${all}; to Kitchen: ${sent.join() || 'nothing'})`);
+    check(!state.errors.length, `${key}, then ${press} on the card: no page error (${state.errors.join(' | ') || 'none'})`);
+    await context.close();
+  }
   {
     // inline pm.bar boot script never paints Pause for This browser across a reload, while keeping Pause for a room
-    for (const [zId, zName, wantLabel, wantHref] of [['browser', 'This browser', 'Play', '#i-play'], ['kitchen', 'Kitchen', 'Pause', '#i-pause']]) {
+    for (const [zId, zName, wantLabel, wantHref] of [['browser', 'This browser', 'Play', '#i-play'], ['', 'This browser', 'Play', '#i-play'], ['kitchen', '', 'Play', '#i-play'], ['browser', 'Kitchen', 'Play', '#i-play'], ['kitchen', 'Kitchen', 'Pause', '#i-pause']]) {
       const { context, page } = await fx.create(browser, 1280, { zone: zId });
       await context.addInitScript(([id, name]) => {
         localStorage.setItem('pm.zone', id);
@@ -227,7 +327,7 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
       await fx.go(page, '/');
       await page.waitForSelector('#toggle use');
       const boot = await page.evaluate(() => ({ label: document.querySelector('#toggle')?.getAttribute('aria-label'), href: document.querySelector('#toggle use')?.getAttribute('href') }));
-      check(boot.label === wantLabel && boot.href === wantHref, `inline pm.bar boot for ${zId}: #toggle starts as ${wantLabel} (${JSON.stringify(boot)})`);
+      check(boot.label === wantLabel && boot.href === wantHref, `inline pm.bar boot for "${zId}" / "${zName}": #toggle starts as ${wantLabel} (${JSON.stringify(boot)})`);
       await context.close();
     }
   }

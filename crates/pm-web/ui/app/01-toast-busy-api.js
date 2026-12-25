@@ -121,6 +121,12 @@
   { const cb = document.getElementById('connbar');
     if (cb) cb.addEventListener('animationstart', (e) => { if (e.target !== cb) return; cb.dataset.seen = '1'; placeConnbar(); }); }
   window.addEventListener('resize', placeConnbar);
+  // (what brings a soft keyboard up)
+  const isTextInput = (el) => {
+    if (!el || !el.matches) return false;
+    if (el.isContentEditable || el.tagName === 'TEXTAREA') return true;
+    return el.tagName === 'INPUT' && !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(el.type || 'text');
+  };
   // The soft keyboard (Android WebView, iOS): how much of the screen's bottom it covers, for the
   // phone's Now playing sheet and the toast; a field focused in the sheet scrolls into view above it.
   // On Android (adjustResize), window.innerHeight shrinks alongside visualViewport.height, so track
@@ -132,11 +138,6 @@
     let lastW = window.innerWidth;
     let kbClosedAt = 0;
     let kbBlurT = 0;
-    const isTextInput = (el) => {
-      if (!el || !el.matches) return false;
-      if (el.isContentEditable || el.tagName === 'TEXTAREA') return true;
-      return el.tagName === 'INPUT' && !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(el.type || 'text');
-    };
     const kbMove = () => {
       const w = window.innerWidth;
       const ih = window.innerHeight;

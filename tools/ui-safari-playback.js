@@ -1182,11 +1182,14 @@ function createLocalNode() {
         { id: 4, uri: 'track:4', track_id: 4, title: 'Track Four Tail', duration_ms: 5000 },
         { id: 2, uri: 'track:2', track_id: 2, title: 'Track Two Tail', duration_ms: 800 },
       ]);
-      await until(() => srv.hits.slice(hitsBeforeTailSeek).some((h) => h.path === '/v1/library/tracks/2/file' && h.ahead === '1'), 4000);
+      const tailAhead = await until(() => srv.hits.slice(hitsBeforeTailSeek).some((h) => h.path === '/v1/library/tracks/2/file' && h.ahead === '1'), 4000);
       await page.click('#np');
       await page.waitForSelector('#nowplaying:not([hidden]) #npseek');
+      // (this server gives no ranges, so the browser itself goes back to 0: what counts is that the seek was asked for)
+      await page.evaluate(() => { window.__tail = {}; document.querySelector('#browser').addEventListener('seeking', () => { window.__tail.seeking = true; }, { once: true }); document.addEventListener('change', (e) => { if (e.target.id === 'npseek') window.__tail.at = Number(e.target.value); }, { capture: true, once: true }); });
       const seekBoxTail = await page.locator('#npseek').boundingBox();
-      await page.mouse.click(seekBoxTail.x + seekBoxTail.width * 0.97, seekBoxTail.y + seekBoxTail.height / 2); // ~4.85 s (in buffered tail)
+      await page.locator('#npseek').click({ position: { x: seekBoxTail.width * 0.97, y: seekBoxTail.height / 2 } }); // ~4.85 s (in buffered tail)
+      const tailAt = await until(() => page.evaluate(() => (window.__tail.seeking && window.__tail.at > 920 ? window.__tail.at : null)), 3000);
       await sleep(120);
       const abortedTailBuf = srv.abortedPreloads.includes(2);
       await page.click('#nowplaying [data-npt="toggle"]');
@@ -1195,8 +1198,8 @@ function createLocalNode() {
       await page.waitForSelector('#nowplaying', { state: 'hidden' });
       await page.evaluate(() => { delete document.querySelector('#browser').buffered; });
       await sleep(80);
-      check(!abortedTailBuf,
-        `Part 2 [${ENGINE}]: seek into buffered tail [4.85s when buffered 0..4.55s] keeps preload (aborted=${abortedTailBuf})`);
+      check(!!tailAhead && !!tailAt && !abortedTailBuf,
+        `Part 2 [${ENGINE}]: seek into buffered tail [4.85s when buffered 0..4.55s] keeps preload (ahead=${!!tailAhead}, at ${JSON.stringify(tailAt)}, aborted=${abortedTailBuf})`);
 
       // 3) Zone switch mid-preload (navigate to Zones first so clicking [data-zsel="z1"] hits directly without navigation delay)
       await page.click('.bnav[data-bnav="zones"]');

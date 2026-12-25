@@ -60,6 +60,8 @@ async function open(browser, width, { android = false } = {}) {
   return { page, context, s };
 }
 const settled = (page) => until(() => page.evaluate(() => !!document.querySelector('#htags .tagitem') && !document.querySelector('#htags .tag-skel') && !!document.querySelector('#stars')));
+// No answer of an earlier step is still on its way: a step counts the answers that land from its start
+const quiet = (s) => until(() => s.landed.length === s.asked, 8000);
 // Every frame from now: where the stars' top is, whether a skeleton is drawn, which tags show
 const watch = (page) => page.evaluate(() => {
   window.__frames = []; const f = () => {
@@ -105,7 +107,7 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     const before2 = s.review.rating;
     await press(page, 6); await sleep(80);
     check(await until(() => s.review && s.review.rating === 6) && before2 === 8, `${at}: a second press right after sets 3 stars`);
-    await settled(page); await sleep(LAG + 300);
+    await settled(page); await sleep(LAG + 300); await quiet(s);
     // Two quick saves whose Pubky answers land out of order (the first one's late, without "fresh"):
     // the next redraw shows the newer answer at once, never the older one that landed last
     const old7 = s.pub[7];
@@ -138,7 +140,7 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     const older = drawn.filter((x) => x.skel || !x.tags.includes('fresh')).length;
     const redrawn = drawn.filter((x) => !x.pre).length;
     check(drawn.length > 20 && redrawn > 10 && !older, `${at}: the next redraw stands in the newer answer, not the one that landed last (${older} of ${drawn.length} frames without "fresh" or with a skeleton; ${redrawn} after the redraw)`);
-    await sleep(900);
+    await sleep(900); await quiet(s);
     check(await settled(page) && (await page.evaluate(() => [...document.querySelectorAll('#htags .tagitem')].map((t) => t.dataset.label))).includes('fresh'), `${at}: the tags are in after that redraw, still with "fresh"`);
     // Pubky fails after a save (500): what was drawn stays, and the next redraw still stands it in
     const tagsNow = () => page.evaluate(() => [...document.querySelectorAll('#htags .tagitem')].map((t) => t.dataset.label));
@@ -158,14 +160,14 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     check(!(await page.evaluate(() => /didn.t load/.test(document.querySelector('#htags')?.textContent || ''))), `${at}: no "Pubky tags didn't load" over tags that are there`);
     if (width === 360 && !android) await page.screenshot({ path: path.join(SHOTS, 'after-failed-answer-360.png') });
     // The next redraw (its answer slow) stands in the kept tags, not a skeleton
-    s.lags = [1500];
+    s.lags = [1500]; const a35 = s.asked;
     await watch(page);
     await press(page, 8);
     await until(() => s.review && s.review.rating === 8); await sleep(600);
     const fn = (await frames(page)).filter((x) => /Journey/.test(x.h1));
     const lost = fn.filter((x) => x.skel || x.tags.join() !== want.join()).length;
     check(fn.length > 20 && !lost, `${at}: the redraw after a failed answer still stands in the kept tags (${lost} of ${fn.length} frames without them or with a skeleton)`);
-    await sleep(1500); await settled(page);
+    await until(() => s.asked > a35); await quiet(s); await settled(page);
     // Three quick redraws: the first's answer (with "third") lands before the second's; the third redraw,
     // drawn before the second's answer lands, stands in the first's, not the one kept from before
     s.pub[7] = [...old7, ['fresh', 1], ['third', 1]];
@@ -188,7 +190,7 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     const no3 = ft.filter((x) => x.skel || !x.tags.includes('third')).length;
     check(ft.length > 10 && !no3, `${at}: a third redraw stands in the first ask's answer that landed (${no3} of ${ft.length} frames without "third")`);
     if (width === 360 && !android) await page.screenshot({ path: path.join(SHOTS, 'third-redraw-360.png') });
-    await sleep(4000); await settled(page);
+    await sleep(4000); await quiet(s); await settled(page);
     // Two quick redraws: the first's answer (with "fourth") lands, the second's (the one on screen) fails:
     // the screen shows the first's, kept meanwhile, not the older tags it stood in
     s.pub[7] = [...old7, ['fresh', 1], ['fourth', 1]];
@@ -203,7 +205,7 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     const shownNow = await tagsNow();
     check(s.landed[l5 + 1] === 'failed' && shownNow.includes('fourth') && !(await page.evaluate(() => /didn.t load/.test(document.querySelector('#htags')?.textContent || ''))), `${at}: a failed answer shows a newer one kept meanwhile (${s.landed.slice(l5).map((t) => (Array.isArray(t) ? t.join('/') : t)).join('; ')} -> ${shownNow.join(', ')})`);
     s.fails = []; s.lags = [];
-    await sleep(2500); await settled(page);
+    await sleep(2500); await quiet(s); await settled(page);
     // The same with the first's answer "no identity" (422): the failed one on screen draws that answer,
     // no Pubky tags, not the older tags it stood in. The second ask must go out before the 422 lands:
     // otherwise its redraw starts with nothing kept and draws "didn't load", which shows no tags either
@@ -236,7 +238,7 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     s.mine = ['live'];
     await inApp(page, '/album/lib-7');
     await until(() => page.evaluate(() => /Journey/.test(document.querySelector('h1')?.textContent || '')));
-    await settled(page); await sleep(LAG + 300);
+    await settled(page); await sleep(LAG + 300); await quiet(s);
     await watch(page);
     const del = await page.$('#htags [data-htag-del][data-label="live"]');
     check(!!del, `${at}: your tag "live" can be removed`);

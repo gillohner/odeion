@@ -610,7 +610,7 @@
     renderBar();
     if (!$('#nowplaying').hidden) renderNowPlaying();
   };
-  const transportAsk = new Map(); let toggleAsks = 0;
+  const transportAsk = new Map(); let toggleAsks = 0; let ranHere = 0;
   const transport = async (action) => {
     const steps = ['toggle', 'play', 'next', 'previous'].includes(action.action);
     // (the same on a node's zone: see browserStep)
@@ -624,19 +624,20 @@
     const shownAction = shownLabel === 'Pause' ? 'pause' : shownLabel === 'Play' ? 'play' : null;
     // (the app is a player of its own: with no speaker ever picked it plays at once, before the node's rooms are in)
     const appOwnDefault = !!(appPlatform() && isBrowser() && !state.zoneChoice.gone && !state.alongPending && (!shownZoneName || isHereLabel(shownZoneName)));
-    if ((!state.zonesSeen || (state.alongPending && !currentZone())) && !isOffline() && !phoneMode() && !appOwnDefault && !(isBrowser() && state.zoneChoice.browserPicked)) {
+    if ((!state.zonesSeen || (state.alongPending && !currentZone())) && !isOffline() && !phoneMode() && !appOwnDefault && !action.here && !(isBrowser() && state.zoneChoice.browserPicked)) {
       // (Space pressed again while this waits: only the last one counts, or the second would pause what the first starts)
       const nth = action.action === 'toggle' ? ++toggleAsks : 0;
+      const ran = ranHere;
       const ok = await state.whenZonesReady(5000);
       if (state.alongPending && state.alongPending.done) await Promise.race([state.alongPending.done, new Promise((r) => setTimeout(r, 5000))]);
-      if (nth && nth !== toggleAsks) return;
+      if ((nth && nth !== toggleAsks) || (shownZone === BROWSER && ran !== ranHere)) return;
       if (!state.alongPending) ensureZone();
       if (!ok) { toast('Still connecting to the node. Try again in a moment.'); return; }
       const nowZ = currentZone();
       const changed = state.zone !== shownZone || (shownZoneName && (!nowZ || nowZ.name !== shownZoneName));
       if (nowZ && changed) { renderBar(); toast('That zone changed while reconnecting — press again'); return; }
       if (changed) renderBar();
-    }
+    } else if (steps && isBrowser()) ranHere++; // (runs here at once: older presses for This browser that still wait are dropped)
     const curZ = currentZone();
     if (curZ && !(shownStale && isBrowser()) && ((shownAction === 'pause' && curZ.transport !== 'playing') || (shownAction === 'play' && curZ.transport === 'playing'))) {
       renderBar();
@@ -682,6 +683,7 @@
       const st = await api('POST', `/zones/${zid}/transport`, action, { repeat: action.action === 'next' || action.action === 'previous' });
       const pend = state.pendingTransport && state.pendingTransport.get(zid);
       if (transportAsk.get(zid) === seq0 && state.pendingTransport) state.pendingTransport.delete(zid);
+      else if (pend && st && st.id === zid) pend.real = st.transport; // (what a later press that fails goes back to)
       if (state.bumpZonesSeq) state.bumpZonesSeq();
       const prevZ = state.zones[zid];
       if (transportAsk.get(zid) === seq0) {

@@ -84,11 +84,12 @@
       : `${suggestions.length ? `<div class="setup-suggest">${suggestions.map((f) => `<button class="btn sm" data-addfolder="${esc(f.path)}">${icon('plus')} ${esc(f.path)} <span class="muted">${f.more ? 'over ' : ''}${n(f.audio_files)} audio files</span></button>`).join('')}</div>` : ''}
         <div class="toolbar"><input class="input" id="setupfolder" placeholder="${suggestions.length ? 'Or another folder' : 'The folder with your music, e.g. /home/you/Music'}" aria-label="Music folder on this computer"><button class="btn primary" id="setupadd">Add folder</button></div>
         <p class="muted small">No music files on this computer? <a class="lnk" href="/sources" data-setup-sources>Play from ${(state.sources || []).some((x) => x.id === 'jamendo' && x.status === 'ready') ? 'Internet Archive, Audius or Jamendo' : 'Internet Archive or Audius'}</a> (no account needed).</p>`;
+    const playSub = esc(setupPlaySub(tracks, musicTodo));
     const text = {
       token_config: () => ['Change the password for apps', 'The password for apps (the API token) was in a saved queue’s links, where everyone who could use that zone could read it. It is set in the node’s config (<code>[api] token</code> in node.toml, <code>PM_TOKEN</code> in Docker): change it there and restart the node. Every app then needs the new one.', `<a class="btn sm primary" href="${TOKEN_GUIDE}" target="_blank" rel="noopener">${icon('external')} How to change it</a>`],
       token: () => ['Make a new password for apps', 'The password for apps (the API token) was in a saved queue’s links, where everyone who could use that zone could read it. Make a new password in Settings › This node: every app then needs the new one, and your other browsers log in again.', '<a class="btn sm primary" href="/settings/node" data-setup-settings>Open This node</a>'],
       music: () => ['Connect your music', has.music ? `${countOf(n(info.library.tracks), 'songs')}${info.library.albums ? ` · ${countOf(n(info.library.albums), 'albums')}` : ''}. More folders: Library › Node library.` : 'Sign in to a streaming service or add a music folder from this node.', musicBody],
-      play: () => ['Play something', esc(setupPlaySub(tracks, musicTodo)), tracks ? `<button class="btn sm primary" id="setupplay">${icon('play')} Shuffle my music</button>` : musicTodo ? '' : '<button class="btn sm" data-setup-sources>Music services</button>'],
+      play: () => ['Play something', playSub, tracks ? `<button class="btn sm primary" id="setupplay">${icon('play')} Shuffle my music</button>` : musicTodo ? '' : '<button class="btn sm" data-setup-sources>Music services</button>'],
       contact: () => ['See what people on Pubky play', has.contact ? 'Trending songs, tags and friends\' picks show on Home.' : 'The music index (Pinakes), MusicBrainz and Wikipedia ask each app for a way to reach whoever runs it: an email or a website. It goes only to them.', '<div class="toolbar"><input class="input" id="setupcontact" placeholder="you@example.org or https://your.site" aria-label="Your email or website"><button class="btn" id="setupcontactsave">Save</button></div>'],
       speakers: () => ['Play on your speakers (optional)', 'No speaker found yet. Speakers and streamers on your network show up by themselves; Snapcast and MPD need a line in the node’s config.', `<div class="toolbar"><button class="btn sm" id="setupspeakers">Look for speakers</button><a class="lnk small" href="${SPEAKERS_GUIDE}" target="_blank" rel="noopener">Which speakers work</a></div>`],
       pubky: () => (hsHere && !has.pubky
@@ -119,8 +120,9 @@
     const again = () => { clearTimeout(state.setupTimer); state.setupTimer = setTimeout(() => { if (state.view === 'home') renderSetup(); }, 1500); };
     // While the files are read only the count changes: the card stays, with the focus and what is typed in it
     const count = () => { const c = $('[role="status"]', box); if (c) wordsIn(c, reading); };
-    if (info.scanning && box.firstElementChild && box.setupHtml === html) { count(); state.setupScanning = true; again(); return; }
-    box.innerHTML = html; box.setupHtml = html; box.setupPlayState = !noMusicYet && nextSteps.some((x) => x.id === 'play') ? { tracks, musicTodo } : null; count();
+    const drawn = html.replace(playSub, ''); // (where it plays is kept up by updateSetupPlayWhere)
+    if (info.scanning && box.firstElementChild && box.setupHtml === drawn) { count(); state.setupScanning = true; again(); return; }
+    box.innerHTML = html; box.setupHtml = drawn; box.setupPlayState = !noMusicYet && nextSteps.some((x) => x.id === 'play') ? { tracks, musicTodo } : null; count();
     { const nc = $('#h-needcontact'); if (nc && nextSteps.some((x) => x.id === 'contact')) nc.hidden = true; } // (Home's own line asks for it too: once is enough)
     const addFolder = async (path) => {
       if (!path) return;

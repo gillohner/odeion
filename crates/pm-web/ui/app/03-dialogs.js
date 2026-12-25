@@ -808,7 +808,8 @@
   const barPlain = () => shellMode() !== 'desktop' || !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   const coarsePhone = () => !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
   const smallScreen = () => typeof screen === 'undefined' || !screen || !screen.width || !screen.height || Math.min(screen.width, screen.height) < 600;
-  const kbOnScreen = () => !!(document.body && document.body.classList.contains('kb-open')) || !!(document.activeElement && document.activeElement.matches && document.activeElement.matches('input:not([type="file"], [type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="color"]), textarea, [contenteditable="true"]'));
+  // (a small tablet's keyboard takes half its height: with a text field in use, that is no phone held sideways)
+  const kbOnScreen = () => document.body.classList.contains('kb-open') || isTextInput(document.activeElement);
   const shellFor = (w, pref) => {
     if (pref === 'phone' || w < (pref === 'desktop' ? 480 : 600)) return 'phone';
     const h = window.innerHeight || w;
