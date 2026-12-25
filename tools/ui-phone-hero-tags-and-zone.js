@@ -74,7 +74,9 @@ async function runCase(browser, cfg) {
     zone: 'z-living',
   });
   if (cfg.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+  let sock;
   await context.routeWebSocket(/\/v1\/events/, (w) => {
+    sock = w;
     w.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') w.send(JSON.stringify({ type: 'pong', id: j.id })); });
     w.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
   });
@@ -352,6 +354,33 @@ async function runCase(browser, cfg) {
   await sleep(200);
   const linksOnly = await zoneNow();
   check(linksOnly.zone === 'z-study' && linksOnly.bar === 'Study' && !linksOnly.toast && playedOn === null && !played().length, `${cfg.label}: a collection with only a link only changes the zone (${JSON.stringify(linksOnly)} ${playedOn} ${played().join(', ')})`);
+
+  // 8. Play on… (#izone): a zone that disappears while the menu is open is refused without selecting it,
+  //    and closing the fallback zone picker returns focus to #izone (even when #zonebtn is hidden on phone)
+  await fx.go(page, '/song/lib-1');
+  await page.waitForSelector('#izone');
+  await page.evaluate(() => { localStorage.setItem('pm.zone', 'z-living'); });
+  await page.focus('#izone');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.popover.menu:not([hidden])');
+  // Remove Study via snapshot while the menu stays open
+  sock.send(JSON.stringify({ type: 'snapshot', seq: 1, boot: 'fixture-boot', library_rev: 0, zones: [zones[0]] }));
+  await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Living Room'));
+  zoneCalls.length = 0;
+  await page.locator('.popover.menu .pop-item:has-text("Study")').focus();
+  await page.keyboard.press('Enter');
+  await until(() => page.evaluate(() => !document.querySelector('#zonepop')?.hidden));
+  const goneRes = await page.evaluate(() => ({
+    zone: localStorage.getItem('pm.zone'),
+    toast: document.getElementById('toast')?.textContent?.trim() || '',
+    popOpen: !document.getElementById('zonepop')?.hidden,
+  }));
+  const gonePlay = zoneCalls.filter((c) => /^POST|shuffle/.test(c));
+  check(goneRes.zone === 'z-living' && /isn’t available right now/.test(goneRes.toast) && goneRes.popOpen && !gonePlay.length, `${cfg.label}: #izone refuses a zone that went away while the menu was open (${JSON.stringify(goneRes)} ${gonePlay.join(', ')})`);
+  await page.keyboard.press('Escape');
+  await until(() => page.evaluate(() => document.querySelector('#zonepop')?.hidden));
+  const backFocus = await page.evaluate(() => document.activeElement && document.activeElement.id);
+  check(backFocus === 'izone', `${cfg.label}: closing #zonepop after #izone refusal returns focus to #izone (${backFocus})`);
 
   check(!state.errors.length, `${cfg.label}: no page errors (${state.errors.join('; ')})`);
   await context.close();

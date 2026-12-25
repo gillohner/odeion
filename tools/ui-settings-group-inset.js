@@ -53,6 +53,38 @@ const read = (page) => page.evaluate(() => {
         await page.screenshot({ path: path.join(SHOTS, `settings-${w}${android ? '-android' : ''}.png`), clip: { x: 0, y: 0, width: w, height: 480 } });
       } finally { await context.close(); }
     }
+    // At 200 % text size on a 360 px phone, non-switch Settings summary/detail rows stack below their label
+    // while solo switch rows stay inline.
+    {
+      const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
+      try {
+        const { page, context, state } = await fx.create(zoomed, 360, { mobile: true });
+        await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+        await fx.go(page, '/settings/node');
+        await page.waitForSelector('#set-node .set-rows');
+        await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }' });
+        await page.waitForTimeout(150);
+        const rows = await page.evaluate(() => {
+          const all = [...document.querySelectorAll('#set-node .set-row')];
+          const textRow = all.find((r) => /Library/.test(r.querySelector('.set-name')?.textContent || ''));
+          const swRow = all.find((r) => r.querySelector('.set-ctl > .switch:only-child'));
+          const box = (el) => el ? el.getBoundingClientRect() : null;
+          const tl = box(textRow?.querySelector('.set-label'));
+          const tc = box(textRow?.querySelector('.set-ctl'));
+          const sl = box(swRow?.querySelector('.set-label'));
+          const sc = box(swRow?.querySelector('.set-ctl'));
+          return {
+            textStacked: !!(tl && tc && tc.top >= tl.bottom - 1 && tc.left <= tl.left + 1),
+            swInline: !!(sl && sc && sc.top < sl.bottom && sc.left > sl.left),
+            ov: document.documentElement.scrollWidth - innerWidth,
+            tlB: tl && Math.round(tl.bottom), tcT: tc && Math.round(tc.top),
+          };
+        });
+        check(rows.textStacked && rows.swInline && rows.ov <= 0, `360 android 200% text: summary row stacks cleanly while switch stays inline (${JSON.stringify(rows)})`);
+        check(!state.errors.length, `360 android 200% text: no page errors ${state.errors.join(' | ')}`);
+        await context.close();
+      } finally { await zoomed.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);

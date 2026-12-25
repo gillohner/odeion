@@ -607,7 +607,10 @@
   };
   const VOL_THROTTLE_MS = 150;
   const volQueue = new Map();
-  const volPending = (zid) => { const q = volQueue.get(zid); return !!(q && (q.busy || q.pending || q.timer)); };
+  const mutePending = new Map();
+  let muteSeq = 0;
+  const volPending = (zid) => { const q = volQueue.get(zid); return !!(q && (q.busy || q.pending || q.timer)) || mutePending.has(zid); };
+  const keepVolMute = (vol, mp, liveZ) => (mp ? { ...(vol || {}), muted: mp.m } : liveZ.volume ? { ...(vol || {}), muted: Boolean(liveZ.volume.muted) } : vol);
   const volRecordSuppressed = (zid, vol) => { const q = volQueue.get(zid); if (q) q.lastSuppressedVol = vol; };
   const flushZoneVol = async (zid) => {
     const q = volQueue.get(zid);
@@ -627,7 +630,7 @@
         q.rollbackVol = undefined;
         if (q.lastSuppressedVol !== undefined) {
           const liveZ = (state.zones && state.zones[zid]) || z;
-          liveZ.volume = q.lastSuppressedVol;
+          liveZ.volume = keepVolMute(q.lastSuppressedVol, mutePending.get(zid), liveZ);
           q.lastSuppressedVol = undefined;
           syncVolumeSliders(liveZ);
         }
@@ -635,8 +638,8 @@
     } catch (e) {
       if (!q.pending) {
         const liveZ = (state.zones && state.zones[zid]) || z;
-        if (q.rollbackVol !== undefined) liveZ.volume = q.rollbackVol;
-        else if (q.lastSuppressedVol !== undefined) liveZ.volume = q.lastSuppressedVol;
+        const restored = q.rollbackVol !== undefined ? q.rollbackVol : q.lastSuppressedVol;
+        if (restored !== undefined) liveZ.volume = keepVolMute(restored, mutePending.get(zid), liveZ);
         q.rollbackVol = undefined;
         q.lastSuppressedVol = undefined;
         syncVolumeSliders(liveZ);
@@ -713,14 +716,41 @@
       return;
     }
     if (z.id === BROWSER) { audio.muted = m; syncVolumeSliders(z); return; }
-    const was = z.volume;
-    z.volume = { ...(z.volume || {}), muted: m };
-    syncVolumeSliders(z);
+    const live = (state.zones && state.zones[z.id]) || z;
+    const prevPending = mutePending.get(z.id);
+    const rollbackVol = prevPending ? prevPending.rollbackVol : live.volume;
+    const tok = ++muteSeq;
+    mutePending.set(z.id, { tok, m, rollbackVol });
+    live.volume = { ...(live.volume || {}), muted: m };
+    syncVolumeSliders(live);
     try {
       if (state.bumpZonesSeq) state.bumpZonesSeq();
       await api('POST', `/zones/${encodeURIComponent(z.id)}/volume`, { volume: { mute: m } });
+      const entry = mutePending.get(z.id);
+      const isLatest = !!(entry && entry.tok === tok);
+      if (isLatest) mutePending.delete(z.id);
+      else if (entry) entry.rollbackVol = { ...(entry.rollbackVol || {}), muted: m };
+      const cur = (state.zones && state.zones[z.id]) || live;
+      const wanted = isLatest ? m : (entry ? entry.m : m);
+      if (cur && (!cur.volume || cur.volume.muted !== wanted)) {
+        cur.volume = { ...(cur.volume || {}), muted: wanted };
+        syncVolumeSliders(cur);
+      }
       if (state.bumpZonesSeq) state.bumpZonesSeq();
-    } catch (e) { z.volume = was; syncVolumeSliders(z); toast(e.message, 'error'); }
+    } catch (e) {
+      const entry = mutePending.get(z.id);
+      if (entry && entry.tok === tok) {
+        mutePending.delete(z.id);
+        const cur = (state.zones && state.zones[z.id]) || live;
+        if (cur.volume && (entry.rollbackVol || cur !== live)) {
+          cur.volume = { ...cur.volume, muted: Boolean(entry.rollbackVol && entry.rollbackVol.muted) };
+        } else {
+          cur.volume = entry.rollbackVol;
+        }
+        syncVolumeSliders(cur);
+      }
+      toast(e.message, 'error');
+    }
   };
   // Android's media volume changed (a key, the panel, the slider): every slider of the page's own
   // player follows; it never keeps a gain of its own
@@ -890,13 +920,16 @@
   const volTr = { open: () => !volPop().hidden, close: closeVolPop };
   // Where the bar has no room for the slider: the volume button opens this, the zone's one slider
   // What the open popover shows: its zone and scale (a redraw would drop the slider being moved)
-  const volPopKey = () => { const z = currentZone(); const r = zoneVolume(z); const gm = groupMemberZones(z).map((m) => m.id).join(','); return `${z ? `${z.id}|${z.name}` : ''}|${r ? r.kind : ''}|${gm}`; };
+  const volPopZoneName = (z) => (z ? z.name : (state.zonesSeen && !state.zone ? 'Zone' : (barKept().zone || state.zoneChoice.name || 'Zone')));
+  const volPopKey = () => { const z = currentZone(); const r = zoneVolume(z); const gm = groupMemberZones(z).map((m) => m.id).join(','); return `${z ? `${z.id}|${z.name}` : `:${state.zonesSeen ? 1 : 0}:${state.zone || ''}|${volPopZoneName(z)}`}|${r ? r.kind : ''}|${gm}`; };
   const drawVolPop = () => {
     const vp = volPop(); const z = currentZone(); const r = zoneVolume(z); vp.dataset.drawn = volPopKey();
     const members = groupMemberZones(z).map((mz) => ({ mz, mr: zoneVolume(mz) })).filter((x) => x.mr);
     const memberHtml = members.length ? `<div class="volpop-members"><div class="pop-title">Group members</div>${members.map(({ mz, mr }) => `<div class="volpop-subrow"><span class="volpop-subname">${esc(mz.name)}</span><div class="volpop-row"><button class="icon-btn" data-volmute="${esc(mz.id)}" aria-pressed="${!!mr.muted}" title="${mr.muted ? 'Unmute' : 'Mute'}" aria-label="Mute ${esc(mz.name)}">${icon('volume')}</button>${volStepHtml(mz, -1, mr)}<input type="range" data-zvol="${esc(mz.id)}" ${volAttrsHtml(mr)} aria-label="Volume of ${esc(mz.name)}">${volStepHtml(mz, 1, mr)}<span class="vol-level" data-vollevel="${esc(mz.id)}">${esc(levelText(mr))}</span></div></div>`).join('')}</div>` : '';
-    const iosNote = z && z.id === BROWSER && !appVolume() && !browserVolumeWritable() ? 'Use the volume buttons on your device.' : 'This zone sets its volume on the device.';
-    vp.innerHTML = `<div class="pop-title">Volume · ${esc(z ? z.name : 'Zone')}</div>` + (r && z
+    const iosNote = !z
+      ? (!state.zonesSeen ? 'Still connecting to the node. Try again in a moment.' : !state.zone ? 'Pick a zone to play.' : 'That zone isn’t available right now.')
+      : z.id === BROWSER && !appVolume() && !browserVolumeWritable() ? 'Use the volume buttons on your device.' : 'This zone sets its volume on the device.';
+    vp.innerHTML = `<div class="pop-title">Volume · ${esc(volPopZoneName(z))}</div>` + (r && z
       ? `<div class="volpop-row"><button class="icon-btn" data-volmute="${esc(z.id)}" aria-pressed="${!!r.muted}" title="${r.muted ? 'Unmute' : 'Mute'}" aria-label="Mute">${icon('volume')}</button>${volStepHtml(z, -1, r)}<input type="range" id="volpopvol" ${volAttrsHtml(r)} aria-label="Volume of ${esc(z.name)}">${volStepHtml(z, 1, r)}<span class="vol-level" data-vollevel="${esc(z.id)}">${esc(levelText(r))}</span></div>${memberHtml}`
       : (members.length ? memberHtml : `<p class="qp-note">${iosNote}</p>`));
     const el = $('#volpopvol', vp); if (el) { applyVol(el, r); bindVolSlider(el, currentZone); }
@@ -961,7 +994,7 @@
   const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|subsonic|jellyfin):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
   // Source tracks (TIDAL, archive…) as queue items for the current zone.
   // `o.shuffle` (a page's Play or Shuffle): the queue is loaded with that mode (see playTracks)
-  const needZone = (zid, { play = false } = {}) => {
+  const needZone = (zid, { play = false, opener } = {}) => {
     if (!state.zonesSeen) {
       if (play && zid && zid !== BROWSER) return true;
       toast('Still connecting to the node. Try again in a moment.');
@@ -969,7 +1002,7 @@
     }
     if (state.zones[zid]) return true;
     toast(zid ? 'That zone isn’t available right now' : 'Pick a zone to play');
-    openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn');
+    openZonePop(opener || (!overlay.hidden ? '#npzone' : '#zonebtn'));
     return false;
   };
   // How many of these a node zone leaves out: YouTube's player lives in this page, it can't send audio

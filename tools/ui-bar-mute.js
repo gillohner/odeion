@@ -392,6 +392,74 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       check(!state.errors.length, `800 offline: no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }
+
+    // 6. Overlapping zone snapshot during setZoneMute keeps muted state while in flight AND after
+    //    POST settles (plus rolls back cleanly on failure after snapshot replacement), and #volpop
+    //    while connecting says "Still connecting to the node..." and updates once zones arrive.
+    {
+      let releaseMute; let failNext = false;
+      const { context, page, state, sock } = await openKitchen(browser, 1280);
+      await page.route('**/v1/zones/kitchen/volume', async (r) => {
+        const p = new Promise((res) => { releaseMute = res; });
+        await p;
+        if (failNext) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Mute rejected' }) });
+        return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      });
+      releaseMute = null;
+      await page.click('#barmute');
+      await until(async () => (releaseMute ? true : null));
+      await until(() => page.evaluate(() => document.querySelector('#barmute')?.getAttribute('aria-pressed') === 'true'));
+      // Simulate an overlapping snapshot with the old unmuted state arriving while the POST is in flight
+      sock.ws.send(JSON.stringify({ type: 'snapshot', seq: 1, boot: 'fixture-boot', library_rev: 0, zones: [kitchen({ volume: { percent: 20, muted: false } })] }));
+      await sleep(100);
+      const midMute = await speaker(page);
+      check(midMute && midMute.pressed === 'true', `1280: overlapping unmuted snapshot during in-flight setZoneMute stays muted (${say(midMute)})`);
+      releaseMute();
+      await sleep(150);
+      const afterMute = await speaker(page);
+      check(afterMute && afterMute.pressed === 'true', `1280: after POST settles muted state remains (${say(afterMute)})`);
+
+      // Unmute fails after a snapshot replaced state.zones.kitchen -> rolls back to muted on live object
+      failNext = true;
+      releaseMute = null;
+      await page.click('#barmute');
+      await until(async () => (releaseMute ? true : null));
+      await until(() => page.evaluate(() => document.querySelector('#barmute')?.getAttribute('aria-pressed') === 'false'));
+      sock.ws.send(JSON.stringify({ type: 'snapshot', seq: 2, boot: 'fixture-boot', library_rev: 0, zones: [kitchen({ volume: { percent: 22, muted: false } })] }));
+      await sleep(100);
+      releaseMute();
+      const rolledBack = await until(async () => { const v = await speaker(page); return v && v.pressed === 'true' ? v : null; }, 3000);
+      check(!!rolledBack && rolledBack.pressed === 'true', `1280: failed unmute after snapshot rolls back muted state on live zone (${say(rolledBack)})`);
+      await page.setViewportSize({ width: 1024, height: 900 });
+      await page.waitForSelector('#volbtn:visible');
+      await page.click('#volbtn');
+      await page.waitForSelector('#volpop:not([hidden]) [data-volmute="kitchen"]');
+      const popMute = await page.evaluate(() => ({
+        pressed: document.querySelector('#volpop [data-volmute="kitchen"]')?.getAttribute('aria-pressed'),
+        level: document.querySelector('#volpop [data-vollevel="kitchen"]')?.textContent?.trim(),
+      }));
+      check(popMute.pressed === 'true' && popMute.level === 'Muted', `1280→1024: #volpop redrawn from live zone after failed unmute stays Muted (${say(popMute)})`);
+      await context.close();
+    }
+    {
+      let releaseZones; const holdZones = new Promise((r) => { releaseZones = r; });
+      const { context, page, state } = await fx.create(browser, 1024, { zone: 'kitchen' });
+      await context.route('**/v1/zones', async (r) => { await holdZones; return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' }); });
+      await fx.go(page, '/albums');
+      await page.waitForSelector('#volbtn');
+      await page.click('#volbtn');
+      await page.waitForSelector('#volpop:not([hidden])');
+      const note = await page.locator('#volpop .qp-note').textContent().catch(() => '');
+      check(/Still connecting to the node\./.test(note), `1024: #volpop while connecting says so (${say(note)})`);
+      releaseZones();
+      const updatedTitle = await until(() => page.evaluate(() => {
+        const t = document.querySelector('#volpop .pop-title')?.textContent || '';
+        return /Volume · This browser/.test(t) ? t : null;
+      }), 3000);
+      check(!!updatedTitle && /Volume · This browser/.test(updatedTitle), `1024: #volpop updates once zones resolve (${say(updatedTitle)})`);
+      check(!state.errors.length, `1024 connecting #volpop: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

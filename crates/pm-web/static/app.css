@@ -1950,6 +1950,10 @@ html[data-shell="phone"] .set-row:has(#densepick) { display: none; }
   .set-row:has(> .set-ctl .btn:not(.icon-btn), > .set-ctl .input, > .set-ctl select) { flex-direction: column; align-items: stretch; gap: var(--sp-2h); }
   .set-row:has(> .set-ctl .btn:not(.icon-btn), > .set-ctl .input, > .set-ctl select) > .set-ctl { max-width: none; justify-content: flex-start; }
 }
+@container (width < 26ch) {
+  .set-row:has(> .set-ctl:not(:empty)):not(:has(> .set-ctl > .switch:only-child)) { flex-direction: column; align-items: stretch; gap: var(--sp-1h); }
+  .set-row:has(> .set-ctl:not(:empty)):not(:has(> .set-ctl > .switch:only-child)) > .set-ctl { max-width: none; justify-content: flex-start; }
+}
 .set-block { flex-direction: column; align-items: stretch; gap: var(--sp-2h); }
 .set-body { min-width: 0; }
 .set-body .toolbar { flex-wrap: wrap; }
@@ -3790,6 +3794,11 @@ html[data-shell="phone"] #main > .hero.item-hero { container: ihero / inline-siz
 @container ihero (width < calc(196px + 9.2ch)) {
   html[data-shell="phone"] #main > .hero.item-hero .actions:has(> #ishuffle) { gap: var(--sp-0h); }
   html[data-shell="phone"] #main > .hero.item-hero .actions:has(> #ishuffle) > :is(#iplay, #ishuffle) { padding-left: var(--sp-1h); padding-right: var(--sp-1h); min-width: 44px; justify-content: center; }
+}
+/* At 200 % text size on phones, stack the cover above the title so long item titles use the full width */
+@container ihero (width < 26ch) {
+  html[data-shell="phone"] #main > .hero.item-hero > .art { width: 96px; grid-row: 1; grid-column: 1 / -1; }
+  html[data-shell="phone"] #main > .hero.item-hero > div:not(.art) > :is(.eyebrow, h1, .sub, .srcline, .to-global) { grid-column: 1 / -1; }
 }
 html[data-shell="phone"] .sk-srow > .icon-btn { display: none; }
 /* (a song row is one tap target on a phone: it plays; its song, artist and album pages are in its ⋯) */
