@@ -558,9 +558,9 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         };
       });
       wsSock.send(JSON.stringify({ type: 'zone', seq: 30, state: { ...grp, now_playing: { ...grp.now_playing, position_ms: 45000 } } }));
-      await sleep(100);
+      const drawn = await until(() => page.evaluate(() => /^0:4[5-9]/.test(document.querySelector('#pos')?.textContent || '')), 3000);
       const pmBarGets = await page.evaluate(() => { const n = window.__pmBarGets; window.__restoreStorageGet(); return n; });
-      check(pmBarGets === 0, `A3 [${ENGINE}]: renderBar skips localStorage pm.bar reads once zones are seen (${pmBarGets})`);
+      check(!!drawn && pmBarGets === 0, `A3 [${ENGINE}]: renderBar skips localStorage pm.bar reads once zones are seen (${pmBarGets}, drawn ${!!drawn})`);
 
       // Unknown-level zone step + sends "up", not jumping from 0%
       const zUnknown = makeZone('z1', 'Dining', 'upnp:z1', 'playing', makeSong(1, 'Dinner Jazz'), null);

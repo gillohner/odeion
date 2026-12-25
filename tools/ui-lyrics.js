@@ -246,6 +246,29 @@ const playQueue = async (page, queue) => {
     await run.context.close();
   }
 
+  // 1b. A lookup nobody answers ends in Try again (after 30 s; the page's own timer is made short here), and
+  // Try again asks anew: a request that never ends doesn't keep "Looking for lyrics…" for good
+  {
+    let hang = true;
+    const run = await setupPhonePage(browser, PHONE_INFO, (_u, json) => (hang ? new Promise(() => {}) : json({ track_id: 0, source: 'lrclib', synced: false, text: 'Found after all', lines: [{ text: 'Found after all' }] })));
+    await run.context.addInitScript(() => { const st = window.setTimeout; window.setTimeout = (f, ms, ...a) => { if (ms === 30000) { window.__cut = (window.__cut || 0) + 1; return st(f, 2500, ...a); } return st(f, ms, ...a); }; });
+    const p = run.page;
+    await fx.go(p, '/');
+    await p.waitForSelector('#np');
+    await sleep(400);
+    await playQueue(p, run.queue);
+    await p.click('#np');
+    await p.click('.np-dock [data-npsheet="lyrics"]');
+    await p.waitForSelector('#nplyricsload:not([hidden])');
+    const cut = await p.waitForSelector('#nplyricsfail:not([hidden]) #nplyricsretry', { timeout: 6000 }).then(() => true, () => false);
+    check(cut && await p.$eval('#nplyricsload', (e) => e.hidden), `412 phone: a lookup nobody answers ends in Try again (${cut}, cut ${await p.evaluate(() => window.__cut || 0)})`);
+    hang = false;
+    const again = cut && await p.click('#nplyricsretry').then(() => p.waitForSelector('#nplyrics:not([hidden]) .lyric-line', { timeout: 6000 })).then(() => true, () => false);
+    check(again && run.lyricsCalls.length === 2, `412 phone: Try again asks anew and shows the lyrics (${again}, ${run.lyricsCalls.length} requests)`);
+    check(!run.state.errors.length, `412 phone, no answer: no page errors (${run.state.errors.join('; ')})`);
+    await run.context.close();
+  }
+
   // 2. Older phone backend (no `lyrics` capability): Lyrics tab/dock button hidden, 0 requests
   {
     const oldInfo = { ...PHONE_INFO, capabilities: ['search', 'items', 'sources'] };

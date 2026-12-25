@@ -475,23 +475,27 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
         await page.waitForSelector('[data-zcard="frame"] [data-zvol]');
         const writes = await page.evaluate(() => {
           const el = document.querySelector('[data-zcard="frame"] [data-zvol]');
-          window.__volWrites = 0;
+          window.__volWrites = [];
+          const note = (k) => window.__volWrites.push(`${k}@${el.value}`);
           const origSetAttr = el.setAttribute.bind(el);
-          el.setAttribute = (k, v) => { window.__volWrites++; return origSetAttr(k, v); };
+          el.setAttribute = (k, v) => { note(k); return origSetAttr(k, v); };
           const origSetProp = el.style.setProperty.bind(el.style);
-          el.style.setProperty = (k, v) => { window.__volWrites++; return origSetProp(k, v); };
-          return window.__volWrites;
+          el.style.setProperty = (k, v) => { note(k); return origSetProp(k, v); };
+          return el.value;
         });
         sock.send(JSON.stringify({ type: 'zone', seq: 1, state: { ...zPlay, volume: { ...zPlay.volume } } }));
-        await page.waitForTimeout(150);
-        const volWritesAfter = await page.evaluate(() => window.__volWrites);
-        check(writes === 0 && volWritesAfter === 0, `applyVol skips redundant DOM/style writes on unchanged volume (${volWritesAfter})`);
+        // (then one that does change the level: once that shows, the one before it was handled)
+        const next = Number(writes) + 7;
+        sock.send(JSON.stringify({ type: 'zone', seq: 2, state: { ...zPlay, volume: { ...zPlay.volume, percent: next } } }));
+        await page.waitForFunction((v) => document.querySelector('[data-zcard="frame"] [data-zvol]')?.value === v, String(next));
+        const log = await page.evaluate(() => window.__volWrites);
+        check(log.length > 0 && log.every((x) => x.endsWith(`@${next}`)), `applyVol skips redundant DOM/style writes on unchanged volume (${log.join(' ')})`);
 
         await page.click('#np');
         await page.waitForSelector('#nowplaying:not([hidden]) #npclose');
         await page.evaluate(() => { const b = document.querySelector('#nowplaying #npclose'); if (b) b._kept = 1; });
-        sock.send(JSON.stringify({ type: 'snapshot', seq: 2, boot: 'b1', library_rev: 0, zones: [zPlay] }));
-        await page.waitForTimeout(150);
+        sock.send(JSON.stringify({ type: 'snapshot', seq: 3, boot: 'b1', library_rev: 0, zones: [zPlay] }));
+        await page.waitForFunction((v) => document.querySelector('[data-zcard="frame"] [data-zvol]')?.value === v, writes); // (the snapshot's level: it was handled)
         const keptNp = await page.evaluate(() => document.querySelector('#nowplaying #npclose')?._kept === 1);
         check(keptNp, 'This browser skips refreshQueue/Now playing redraw on node snapshot when zone did not change');
         check(!state.errors.length, `applyVol/browser-queue: no page errors (${state.errors.join('; ')})`);

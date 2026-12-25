@@ -597,7 +597,7 @@
     renderBar();
     if (!$('#nowplaying').hidden) renderNowPlaying();
   };
-  const transportAsk = new Map();
+  const transportAsk = new Map(); let toggleAsks = 0;
   const transport = async (action) => {
     const steps = ['toggle', 'play', 'next', 'previous'].includes(action.action);
     // (the same on a node's zone: see browserStep)
@@ -611,9 +611,12 @@
     const shownAction = shownLabel === 'Pause' ? 'pause' : shownLabel === 'Play' ? 'play' : null;
     // (the app is a player of its own: with no speaker ever picked it plays at once, before the node's rooms are in)
     const appOwnDefault = !!(appPlatform() && isBrowser() && !state.zoneChoice.gone && !state.alongPending && (!shownZoneName || isHereLabel(shownZoneName)));
-    if ((!state.zonesSeen || (state.alongPending && !isBrowser())) && !isOffline() && !phoneMode() && !appOwnDefault && !(isBrowser() && state.zoneChoice.browserPicked)) {
+    if ((!state.zonesSeen || (state.alongPending && !currentZone())) && !isOffline() && !phoneMode() && !appOwnDefault && !(isBrowser() && state.zoneChoice.browserPicked)) {
+      // (Space pressed again while this waits: only the last one counts, or the second would pause what the first starts)
+      const nth = action.action === 'toggle' ? ++toggleAsks : 0;
       const ok = await state.whenZonesReady(5000);
       if (state.alongPending && state.alongPending.done) await Promise.race([state.alongPending.done, new Promise((r) => setTimeout(r, 5000))]);
+      if (nth && nth !== toggleAsks) return;
       if (!state.alongPending) ensureZone();
       if (!ok) { toast('Still connecting to the node. Try again in a moment.'); return; }
       const nowZ = currentZone();

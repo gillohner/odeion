@@ -742,6 +742,9 @@
   };
   // Lyrics for the playing library track (tags or a sidecar .lrc); synced lines follow the position.
   const trackIdOf = (it) => { const m = /^track:(\d+)$/.exec(it && it.uri || ''); return m ? Number(m[1]) : null; };
+  // (a lookup asks LRCLIB up to four times, 6 s each; one with no answer by then ends in Try again, as every
+  // later draw of the sheet waits for the same request)
+  const LYRICS_MS = 30000;
   const lyricsPending = new Map();
   let lyricsErr = null;
   const renderLyrics = (l, err = null, focusRetry = false) => {
@@ -815,8 +818,8 @@
     if (!req) {
       const dur = Math.round((it && it.duration_ms) || durMs || 0);
       const p = id != null
-        ? api('GET', `/library/tracks/${id}/lyrics`)
-        : api('GET', `/lyrics?${new URLSearchParams({ title: it.title, artist: String(it.artist), ...(it.album ? { album: it.album } : {}), ...(dur ? { duration_ms: String(dur) } : {}) })}`);
+        ? apiTimed('GET', `/library/tracks/${id}/lyrics`, LYRICS_MS)
+        : apiTimed('GET', `/lyrics?${new URLSearchParams({ title: it.title, artist: String(it.artist), ...(it.album ? { album: it.album } : {}), ...(dur ? { duration_ms: String(dur) } : {}) })}`, LYRICS_MS);
       req = p.then(
         (l) => ({ ok: true, val: l && l.instrumental ? { instrumental: true, source: l.source || 'lrclib' } : l }),
         (e) => {

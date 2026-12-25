@@ -77,11 +77,11 @@ homeserver, so a node you add later has it too.
   remove from your homeserver isn't copied again.
 - **Settings › This device › Connect to a node** goes back to the connect page. Your sign-ins and songs
   stay on the phone for the next time you use it without a node.
+- **Now playing › Lyrics** shows the words of a song you added from its tags, and those of any other song
+  from LRCLIB (lrclib.net). It is asked only when you open *Lyrics*, with the song's title,
+  artist, album and length. What it found stays on the phone and shows without a network.
 
-- **Now playing › Lyrics** shows lyrics for streamed songs and for songs you added to your phone (from the file's tags, a sidecar `.lrc`, or LRCLIB). Once loaded, lyrics stay on the phone so they show without a network.
-
-Not in phone mode: your node's library and zones, collections, reviews, tags and other
-services. Your node takes in what the phone wrote when it next syncs with your homeserver (when it
+Not in phone mode: your node's library, zones and smart collections, reviews and other services. Your node takes in what the phone wrote when it next syncs with your homeserver (when it
 starts, after a change of its own, or Save now in Your library). Each
 person who uses phone mode on the phone has their own folder in the app. A TIDAL song is fetched into the
 app's cache while it plays, and the cache keeps the last three.

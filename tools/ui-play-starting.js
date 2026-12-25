@@ -916,7 +916,7 @@ async function runStartupTransportBeforeZones(browser) {
           popOpen: !!(document.querySelector('#zonepop') && !document.querySelector('#zonepop').hidden),
           toast: document.querySelector('#toast')?.textContent?.trim() || '',
         }));
-        check(!beforeRelease.popOpen && !beforeRelease.toast,
+        check(pAsked && !beforeRelease.popOpen && !beforeRelease.toast,
           `390 Stored ${kind}: waits for delayed /presence before acting (${JSON.stringify(beforeRelease)})`);
         if (releaseP) releaseP();
       }
@@ -939,6 +939,66 @@ async function runStartupTransportBeforeZones(browser) {
       }
       check(!state.errors.length, `390 Stored ${kind} before /zones: no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
+  }
+
+  // Reloaded on a computer while This browser played (no speaker ever picked): nothing plays now, so the kept
+  // bar says Play, and Space pressed twice before /zones lands starts the song, not starts and pauses it.
+  {
+    let release; const gate = new Promise((res) => { release = res; });
+    const { context, page, state } = await fx.create(browser, 1280, { zone: '', tracks: [fx.track], fixtures: { '/zones': { body: [living] }, '/zones/living/queue': { body: [] }, '/outputs': { body: [] } } });
+    await context.addInitScript(() => {
+      localStorage.removeItem('pm.zone'); localStorage.removeItem('pm.zonePicked');
+      localStorage.setItem('pm.bar', JSON.stringify({ zone: 'This browser', title: 'Song 1', sub: 'Sefa', transport: 'playing' }));
+      localStorage.setItem('pm.browserQueue', JSON.stringify([{ id: 1, uri: 'track:1', title: 'Song 1', artist: 'Sefa', duration_ms: 240000 }]));
+      window.__calls = [];
+      let on = false;
+      Object.defineProperty(HTMLMediaElement.prototype, 'paused', { configurable: true, get: () => !on });
+      HTMLMediaElement.prototype.play = function () { on = true; window.__calls.push('play'); this.dispatchEvent(new Event('play')); return Promise.resolve(); };
+      HTMLMediaElement.prototype.pause = function () { if (on) window.__calls.push('pause'); on = false; this.dispatchEvent(new Event('pause')); };
+    });
+    await context.route(/\/v1\/zones$/, async (r) => { await gate; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([living]) }).catch(() => {}); });
+    try {
+      const navP = fx.go(page, '/').catch(() => {});
+      await page.waitForFunction(() => typeof document.querySelector('#toggle')?.onclick === 'function' && document.querySelector('.player')?.dataset.stale === '1');
+      const label = await page.getAttribute('#toggle', 'aria-label');
+      check(label === 'Play', `1280 reloaded while This browser played: the kept bar's button says Play (${label})`);
+      await page.evaluate(() => { document.activeElement && document.activeElement.blur(); });
+      await page.keyboard.press('Space'); await page.keyboard.press('Space');
+      release(); await navP;
+      await page.waitForFunction(() => window.__calls.length > 0, null, { timeout: 5000 }).catch(() => {});
+      // (the bar drawn with the song on: both presses are through)
+      await page.waitForFunction(() => document.querySelector('.player')?.dataset.stale !== '1', null, { timeout: 5000 }).catch(() => {});
+      await page.evaluate(() => new Promise((res) => setTimeout(res, 100)));
+      const calls = await page.evaluate(() => window.__calls.join());
+      check(calls === 'play', `1280 Space twice before /zones: the song plays (${calls || 'nothing'})`);
+      check(!state.errors.length, `1280 Space twice: no page errors ${state.errors.join(' | ')}`);
+    } finally { release(); await context.close(); }
+  }
+
+  // 3. This browser's own card on Zones doesn't wait for what became of a missing group: it plays at once.
+  for (const width of [390, 1280]) {
+    const { context, page, state } = await fx.create(browser, width, {
+      mobile: width < 600, zone: 'group:party', tracks: [fx.track],
+      fixtures: { '/zones': { body: [living] }, '/zones/living/queue': { body: [] }, '/outputs': { body: [{ id: 'upnp:living', name: 'Living Room', kind: 'upnp', caps: { hw_volume: 'percent' } }] } },
+    });
+    await context.addInitScript(() => {
+      localStorage.setItem('pm.zone', 'group:party'); localStorage.setItem('pm.zoneName', 'Party Room'); localStorage.setItem('pm.zoneGroup', 'group:party');
+      localStorage.setItem('pm.browserQueue', JSON.stringify([{ id: 1, uri: 'track:1', title: 'Song 1', artist: 'Sefa', duration_ms: 240000 }]));
+    });
+    let asked = false; let release; const gate = new Promise((res) => { release = res; });
+    await context.route(/\/v1\/presence$/, async (r) => { asked = true; await gate; return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' }).catch(() => {}); });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'card', library_rev: 0, zones: [living] })));
+    try {
+      await fx.go(page, '/zones');
+      const card = '[data-zcard="browser"] [data-zt="toggle"]';
+      await page.waitForSelector(card, { timeout: 5000 });
+      for (let k = 0; k < 80 && !asked; k++) await page.waitForTimeout(25);
+      await page.click(card);
+      const src = await page.waitForFunction(() => { const s = document.querySelector('audio')?.getAttribute('src') || ''; return /tracks\/1\//.test(s) && s; }, null, { timeout: 2000 }).then((h) => h.jsonValue(), () => '');
+      const toast = await page.locator('#toast').innerText();
+      check(asked && !!src && !/zone changed/i.test(toast), `${width} missing group, /presence on its way: This browser's card on Zones plays with the first press (asked=${asked}, src=${src}, toast="${toast.trim()}")`);
+      check(!state.errors.length, `${width} This browser's card: no page errors ${state.errors.join(' | ')}`);
+    } finally { release(); await context.close(); }
   }
 }
 

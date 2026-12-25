@@ -271,7 +271,7 @@ const K_CAROL = 'c'.repeat(52);
         await page.evaluate(() => { const el = document.querySelector('#h-listening'); if (el) el._kept = 1; });
         wsSend({ type: 'snapshot', seq: 101, boot: 'fixture-boot', library_rev: 0, zones: [Z1, Z2, Z3] });
         assert.ok(await until(() => presenceReads > readsSame), 'presence read fired on snapshot');
-        await sleep(50);
+        await page.evaluate(() => new Promise((r) => setTimeout(r, 150))); // (the read's answer is in the page by then)
         assert.equal(await page.evaluate(() => document.querySelector('#h-listening')?._kept), 1, 'unchanged presence poll keeps #h-listening DOM intact');
 
         // When the focused listener (Carol) disappears on poll redraw -> the heading, never someone else's button
