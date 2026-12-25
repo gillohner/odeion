@@ -208,7 +208,7 @@
   // What this backend offers (/v1/info capabilities: a node has none listed and offers all; the
   // phone's own backend lists what it does). Not `can`, which is what this person may do (state.me)
   const offers = (cap) => !state.info || !Array.isArray(state.info.capabilities) || state.info.capabilities.includes(cap);
-  const PHONE_CAPS = ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'listens', 'reviews', 'tags', 'add-songs', 'homeserver-files', 'service-library', 'home'];
+  const PHONE_CAPS = ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'listens', 'reviews', 'tags', 'add-songs', 'homeserver-files', 'service-library', 'home', 'lyrics'];
   const PHONE_VIEWS = { search: ['search', 'person'], items: ['item', 'releases', 'source-item', 'source-artist'], sources: ['sources'], library: ['albums', 'artists', 'tracks', 'genres', 'genre'], songs: ['downloads'], home: ['home', 'home-section', 'person'], bookmarks: ['favourites'], tags: ['tags', 'tag'], collections: ['playlists', 'playlist', 'smart', 'smart-edit', 'shared'] };
   const phoneView = (v) => v === 'queue' || v === 'settings' || Object.entries(PHONE_VIEWS).some(([c, vs]) => offers(c) && vs.includes(v));
   const canOpenShared = () => (phoneMode() ? phoneView('shared') : offers('pubky'));

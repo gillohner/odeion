@@ -2223,3 +2223,231 @@ async fn phone_mode_bookmark_names_concurrency_429_404_and_privacy() {
         state.calls.load(Ordering::SeqCst)
     );
 }
+
+/// Insert a FLAC VORBIS_COMMENT block into a valid FLAC fixture so `pm-library` reads embedded tags.
+fn flac_with_comments(base_flac: &[u8], comments: &[(&str, &str)]) -> Vec<u8> {
+    assert_eq!(&base_flac[..4], b"fLaC");
+    let mut pos = 4usize;
+    let mut last_hdr_pos;
+    loop {
+        last_hdr_pos = pos;
+        let hdr = base_flac[pos];
+        let is_last = (hdr & 0x80) != 0;
+        let len =
+            u32::from_be_bytes([0, base_flac[pos + 1], base_flac[pos + 2], base_flac[pos + 3]]) as usize;
+        pos += 4 + len;
+        if is_last {
+            break;
+        }
+    }
+    let mut vc = Vec::new();
+    let vendor = b"odeion-test";
+    vc.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+    vc.extend_from_slice(vendor);
+    vc.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+    for (k, v) in comments {
+        let entry = format!("{k}={v}");
+        vc.extend_from_slice(&(entry.len() as u32).to_le_bytes());
+        vc.extend_from_slice(entry.as_bytes());
+    }
+    let mut out = Vec::with_capacity(base_flac.len() + vc.len() + 4);
+    out.extend_from_slice(&base_flac[..pos]);
+    out[last_hdr_pos] &= 0x7f;
+    let vc_len = vc.len() as u32;
+    out.push(0x80 | 4); // last block, type 4 = VORBIS_COMMENT
+    out.extend_from_slice(&vc_len.to_be_bytes()[1..4]);
+    out.extend_from_slice(&vc);
+    out.extend_from_slice(&base_flac[pos..]);
+    out
+}
+
+#[tokio::test]
+async fn phone_mode_serves_lyrics_from_local_files_and_lrclib_with_offline_cache() {
+    let f = Fixture::new().await;
+
+    // 1. /v1/info advertises the lyrics capability.
+    let (st, info) = f.json("/v1/info").await;
+    assert_eq!(st, 200);
+    let caps = info["capabilities"].as_array().unwrap();
+    assert!(caps.iter().any(|c| c == "lyrics"), "capabilities: {caps:?}");
+
+    // 2. Stand-in LRCLIB server.
+    #[derive(Default)]
+    struct LrclibMock {
+        gets: AtomicUsize,
+        searches: AtomicUsize,
+        uas: std::sync::Mutex<Vec<String>>,
+        flaky_once: std::sync::atomic::AtomicBool,
+    }
+    let mock = Arc::new(LrclibMock {
+        flaky_once: std::sync::atomic::AtomicBool::new(true),
+        ..Default::default()
+    });
+    let app =
+        Router::new()
+            .route(
+                "/api/get",
+                get(
+                    |State(m): State<Arc<LrclibMock>>,
+                     headers: HeaderMap,
+                     axum::extract::Query(q): axum::extract::Query<
+                        std::collections::HashMap<String, String>,
+                    >| async move {
+                        m.gets.fetch_add(1, Ordering::SeqCst);
+                        if let Some(ua) = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()) {
+                            m.uas.lock().unwrap().push(ua.to_string());
+                        }
+                        let title = q.get("track_name").map(String::as_str).unwrap_or("");
+                        if title == "Flaky" && m.flaky_once.swap(false, Ordering::SeqCst) {
+                            return (StatusCode::BAD_GATEWAY, Json(json!({"error": "upstream down"})))
+                                .into_response();
+                        }
+                        match title {
+                            "Blinding Lights" if !q.contains_key("album_name") => Json(json!({
+                                "trackName": "Blinding Lights",
+                                "artistName": "The Weeknd",
+                                "duration": 200,
+                                "instrumental": false,
+                                "syncedLyrics": "[00:01.00]I said ooh",
+                                "plainLyrics": "I said ooh"
+                            }))
+                            .into_response(),
+                            "Trip to Ireland" => Json(json!({
+                                "trackName": "Trip to Ireland",
+                                "artistName": "Dr. Peacock",
+                                "duration": 220,
+                                "instrumental": true,
+                                "plainLyrics": "",
+                                "syncedLyrics": ""
+                            }))
+                            .into_response(),
+                            "Flaky" => Json(json!({
+                                "trackName": "Flaky",
+                                "artistName": "Artist",
+                                "duration": 180,
+                                "plainLyrics": "Recovered"
+                            }))
+                            .into_response(),
+                            "Local No Lyrics" => Json(json!({
+                                "trackName": "Local No Lyrics",
+                                "artistName": "Artist",
+                                "duration": 5,
+                                "plainLyrics": "Fallback words"
+                            }))
+                            .into_response(),
+                            _ => (StatusCode::NOT_FOUND, Json(json!({"statusCode": 404}))).into_response(),
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/api/search",
+                get(|State(m): State<Arc<LrclibMock>>| async move {
+                    m.searches.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([]))
+                }),
+            )
+            .with_state(mock.clone());
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let laddr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    f.phone.set_lrclib_base(&format!("http://{laddr}"));
+
+    // 3. Stepped lookup (album dropped) + User-Agent check (app name, no pubky/personal contact).
+    let (st, v) = f
+        .json("/v1/lyrics?title=Blinding%20Lights&artist=The%20Weeknd&album=Wrong%20Album&duration_ms=200000")
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["source"], "lrclib");
+    assert_eq!(v["synced"], true);
+    assert_eq!(v["lines"][0]["text"], "I said ooh");
+    let uas = mock.uas.lock().unwrap().clone();
+    assert!(!uas.is_empty());
+    for ua in &uas {
+        assert!(ua.starts_with("Odeion/"), "unexpected UA: {ua}");
+        assert!(!ua.contains("o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo"));
+        assert!(!ua.contains('@'));
+    }
+
+    // 4. Instrumental returns 404 with instrumental: true.
+    let (st, v) = f
+        .json("/v1/lyrics?title=Trip%20to%20Ireland&artist=Dr.%20Peacock&duration_ms=220000")
+        .await;
+    assert_eq!(st, 404, "{v}");
+    assert_eq!(v["instrumental"], true);
+
+    // 5. Upstream 502 error returns 502 and is NOT cached as "none"; retry succeeds.
+    let (st, _) = f
+        .json("/v1/lyrics?title=Flaky&artist=Artist&duration_ms=180000")
+        .await;
+    assert_eq!(st, 502);
+    let (st, v) = f
+        .json("/v1/lyrics?title=Flaky&artist=Artist&duration_ms=180000")
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["text"], "Recovered");
+
+    // 6. Cached found lyrics still show with NO network.
+    f.phone.set_lrclib_base("http://127.0.0.1:1");
+    let (st, v) = f
+        .json("/v1/lyrics?title=Blinding%20Lights&artist=The%20Weeknd&album=Wrong%20Album&duration_ms=200000")
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["lines"][0]["text"], "I said ooh");
+
+    // 7. Phone songs: sidecar .lrc first, then embedded tags, then LRCLIB fallback.
+    let base_flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+
+    // Embedded tag song
+    let tagged_bytes = flac_with_comments(
+        &base_flac,
+        &[
+            ("TITLE", "Tagged Song"),
+            ("ARTIST", "Tag Artist"),
+            ("LYRICS", "[00:02.00]From embedded tag"),
+        ],
+    );
+    let p_tag = f._dir.path().join("tag.part");
+    std::fs::write(&p_tag, tagged_bytes).unwrap();
+    let tag_song = f.phone.songs().store(&p_tag, "tag.flac").unwrap();
+    let (st, v) = f
+        .json(&format!("/v1/library/tracks/{}/lyrics", tag_song.id))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["source"], "tag");
+    assert_eq!(v["synced"], true);
+    assert_eq!(v["lines"][0]["text"], "From embedded tag");
+
+    // Sidecar .lrc beats embedded tag
+    let lrc_path = f.phone.songs().path_of(&tag_song).with_extension("lrc");
+    std::fs::write(&lrc_path, "[00:01.00]From sidecar file").unwrap();
+    let (st, v) = f
+        .json(&format!("/v1/library/tracks/{}/lyrics", tag_song.id))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["source"], "lrc");
+    assert_eq!(v["lines"][0]["text"], "From sidecar file");
+
+    // Song without local lyrics falls back to LRCLIB (cached offline too!)
+    f.phone.set_lrclib_base(&format!("http://{laddr}"));
+    let plain_bytes = flac_with_comments(&base_flac, &[("TITLE", "Local No Lyrics"), ("ARTIST", "Artist")]);
+    let p_plain = f._dir.path().join("plain.part");
+    std::fs::write(&p_plain, plain_bytes).unwrap();
+    let plain_song = f.phone.songs().store(&p_plain, "plain.flac").unwrap();
+    let (st, v) = f
+        .json(&format!("/v1/library/tracks/{}/lyrics", plain_song.id))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["source"], "lrclib");
+    assert_eq!(v["text"], "Fallback words");
+    f.phone.set_lrclib_base("http://127.0.0.1:1");
+    let (st, v) = f
+        .json(&format!("/v1/library/tracks/{}/lyrics", plain_song.id))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["text"], "Fallback words");
+}

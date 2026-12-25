@@ -78,7 +78,9 @@ homeserver, so a node you add later has it too.
 - **Settings › This device › Connect to a node** goes back to the connect page. Your sign-ins and songs
   stay on the phone for the next time you use it without a node.
 
-Not in phone mode: your node's library and zones, collections, reviews, tags, lyrics and other
+- **Now playing › Lyrics** shows lyrics for streamed songs and for songs you added to your phone (from the file's tags, a sidecar `.lrc`, or LRCLIB). Once loaded, lyrics stay on the phone so they show without a network.
+
+Not in phone mode: your node's library and zones, collections, reviews, tags and other
 services. Your node takes in what the phone wrote when it next syncs with your homeserver (when it
 starts, after a change of its own, or Save now in Your library). Each
 person who uses phone mode on the phone has their own folder in the app. A TIDAL song is fetched into the

@@ -19,6 +19,8 @@ pub mod dash;
 pub mod download;
 pub mod hls;
 pub mod library;
+pub mod lrclib;
+pub mod lyrics;
 pub mod pages;
 pub mod qobuz;
 pub mod readahead;

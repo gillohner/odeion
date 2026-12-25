@@ -21,6 +21,7 @@
     if (open) return;
     endNpPress(false);
     flushNpPress();
+    lyricsErr = null;
     state.npNeedsRedraw = false;
     const k = transients.indexOf(npTr); if (k >= 0) transients.splice(k, 1);
     const ks = transients.indexOf(npSheetTr); if (ks >= 0) transients.splice(ks, 1);
@@ -156,7 +157,8 @@
   const NP_PART = { details: 'Details', sources: 'Sources', tags: 'Tags' };
   const NP_COMPACT = [['queue', 'Up next', 'queue'], ['lyrics', 'Lyrics', 'notes'], ['more', 'More', 'info']];
   const NP_SHEETS_ALL = [['queue', 'Queue', 'queue'], ['lyrics', 'Lyrics', 'notes'], ['details', 'Details', 'info'], ['sources', 'Sources', 'archive'], ['tags', 'Tags', 'compass']];
-  const npSheets = () => NP_SHEETS_ALL.filter(([k]) => k !== 'tags' || canTag());
+  const npCompactTabs = () => NP_COMPACT.filter(([k]) => k !== 'lyrics' || offers('lyrics'));
+  const npSheets = () => NP_SHEETS_ALL.filter(([k]) => (k !== 'tags' || canTag()) && (k !== 'lyrics' || offers('lyrics')));
   // Compact: the phone arrangement (sheets over the player), also in a desktop window narrower than two columns need
   const npCompact = () => shellMode() === 'phone' || window.innerWidth <= 720;
   // The line under the open tab (two columns): its left, its width and the foot of the tab's own
@@ -182,11 +184,11 @@
   // asked for on a wider screen is its Details)
   const npSheetNow = () => {
     let k = state.npSheet;
-    if (npCompact()) { if (NP_PART[k]) { state.npMoreAt = k; k = state.npSheet = 'more'; } return NP_COMPACT.some(([x]) => x === k) ? k : null; }
+    if (npCompact()) { if (NP_PART[k]) { state.npMoreAt = k; k = state.npSheet = 'more'; } return npCompactTabs().some(([x]) => x === k) ? k : null; }
     if (k === 'more') k = state.npMoreAt || 'details';
     return npSheets().some(([x]) => x === k) ? k : 'queue';
   };
-  const npTabs = () => (npCompact() ? NP_COMPACT : npSheets());
+  const npTabs = () => (npCompact() ? npCompactTabs() : npSheets());
   // The speaker before Now playing's volume slider is Mute, as in the bar's volume popover and on a Zones
   // card: under 900 px the bar, with that popover, goes while Now playing shows a song, so muting meant
   // closing Now playing first. A phone has no player bar at all, so this and its Zones cards' are its
@@ -441,7 +443,7 @@
           + (rest.length ? `<div class="list np-queue">${rest.slice(0, 100).map((n, k2) => `<button class="list-row np-qitem" data-npqi="${idx + 1 + k2}" ${n.id != null ? `data-npqid="${esc(String(n.id))}" ` : ''}title="Play this now"><span class="grow"><span class="name">${esc(itemName(n))}</span><span class="sub">${esc(n.artist || '')}</span></span><span class="muted small">${n.duration_ms ? fmt(n.duration_ms) : ''}</span></button>`).join('')}</div>` : '')
           + `<div class="np-sheet-foot"><button class="btn sm ghost" id="npqfull">${icon('queue')} Reorder or clear the queue</button></div>`;
       }
-      if (k === 'lyrics') return '<p class="muted" id="nplyricsload">Looking for lyrics…</p><div class="lyrics" id="nplyrics" hidden></div><p class="muted" id="nplyricsnone" hidden>No lyrics found for this song.</p>';
+      if (k === 'lyrics') return '<p class="muted" id="nplyricsload">Looking for lyrics…</p><div class="lyrics" id="nplyrics" hidden></div><p class="muted" id="nplyricsnone" hidden>No lyrics found for this song.</p><p class="muted" id="nplyricsinst" hidden>Instrumental</p><div class="lyrics-err" id="nplyricsfail" role="alert" hidden><p class="muted">Lyrics couldn\'t be loaded</p><button class="btn sm again" type="button" id="nplyricsretry">Try again</button></div>';
       if (k === 'details') {
         return pathHtml(zoneNp(z, np))
             + `<dl class="kv np-facts">${it.album ? `<dt>Album</dt><dd>${esc(it.album)}</dd>` : ''}${it.artist ? `<dt>Artist</dt><dd>${esc(it.artist)}</dd>` : ''}${np.duration_ms ? `<dt>Length</dt><dd>${fmt(np.duration_ms)}</dd>` : ''}<dt>Playing on</dt><dd>${esc(z.name)}</dd>${(() => { const o = outputFacts(z); return o ? `<dt>Output</dt><dd class="np-output">${esc(o[0])}${o[1] ? `<span class="muted small np-output-why">${esc(o[1])}</span>` : ''}</dd>` : ''; })()}</dl>`;
@@ -457,11 +459,11 @@
     // Phones: three buttons under the player, and the sheet they open (a handle, the song with Play,
     // one tab bar)
     const ctab = ([k, l]) => `<button class="np-stab ${sheet === k ? 'on' : ''}" data-npsheet="${k}" role="tab" id="nptab-${k}" aria-controls="npsheetpanel" aria-selected="${sheet === k}" tabindex="${sheet === k ? 0 : -1}">${l}</button>`;
-    const dockHtml = () => `<nav class="np-dock" aria-label="More about this song"${under}>${NP_COMPACT.map(([k, l, ic]) => `<button class="np-dockbtn" data-npsheet="${k}" aria-expanded="${sheet === k}" aria-controls="npbsheet">${icon(ic)}<span>${l}</span></button>`).join('')}</nav>`;
-    const bsheetHtml = () => `<section class="np-bsheet${sheet && !keep.sheet ? ' opening' : ''}${sheet && state.npSheetClosing === sheet ? ' closing' : ''}" id="npbsheet" role="dialog" aria-modal="true" aria-label="${sheet ? esc(NP_COMPACT.find(([k]) => k === sheet)[1]) : ''}" data-tab="${sheet || ''}" ${sheet ? '' : 'hidden'}>
+    const dockHtml = () => `<nav class="np-dock" aria-label="More about this song"${under}>${npCompactTabs().map(([k, l, ic]) => `<button class="np-dockbtn" data-npsheet="${k}" aria-expanded="${sheet === k}" aria-controls="npbsheet">${icon(ic)}<span>${l}</span></button>`).join('')}</nav>`;
+    const bsheetHtml = () => `<section class="np-bsheet${sheet && !keep.sheet ? ' opening' : ''}${sheet && state.npSheetClosing === sheet ? ' closing' : ''}" id="npbsheet" role="dialog" aria-modal="true" aria-label="${sheet ? esc(npCompactTabs().find(([k]) => k === sheet)[1]) : ''}" data-tab="${sheet || ''}" ${sheet ? '' : 'hidden'}>
             <div class="np-sheet-head"><button class="np-grab" id="npgrab" aria-label="Close the sheet" title="Close (swipe down)"><span aria-hidden="true"></span></button>
               <div class="np-strip"><div class="np-strip-art">${itemArt(it, '', npSvc(np))}</div><div class="np-strip-text"><div class="name">${np.stream_title ? esc(np.stream_title) : esc(itemName(it))}</div><div class="sub">${esc(it.artist || '')}</div></div><button class="icon-btn play" data-npt="toggle" aria-label="${z.transport === 'playing' ? 'Pause' : 'Play'}">${icon(z.transport === 'playing' ? 'pause' : 'play')}</button></div>
-              <div class="np-sheet-tabs np-stabs" role="tablist" aria-label="More about this song">${NP_COMPACT.map(ctab).join('')}</div></div>
+              <div class="np-sheet-tabs np-stabs" role="tablist" aria-label="More about this song">${npCompactTabs().map(ctab).join('')}</div></div>
             <div class="np-sheet-body" role="tabpanel" id="npsheetpanel" ${sheet ? `aria-labelledby="nptab-${sheet}"` : ''} tabindex="-1">${sheet ? sheetBody(sheet) : ''}</div>
           </section>`;
     const artist = np.stream_title ? esc(it.artist || '') : links.artistsHtml;
@@ -597,7 +599,8 @@
     // phone arrangement with a sheet chosen shows one too), and dropped when none does
     { const k = transients.indexOf(npSheetTr); if (one && sheet) { if (k < 0 && state.npSheetClosing !== sheet) { transients.push(npSheetTr); pushTransient(true); } } else if (k >= 0) { transients.splice(k, 1); popTransient(true); } }
     fillNpPubky(it, gen);
-    loadLyrics(it);
+    if (sheet === 'lyrics' && !overlay.hidden && offers('lyrics')) loadLyrics(it, np.duration_ms);
+    else lyricsErr = null;
     setArtTint();
     npRestore();
     npSoundOpener();
@@ -609,7 +612,7 @@
   // the cover goes to the next song left and the previous one right, following the finger; on the
   // sheet a swipe down on its head closes it, and sideways anywhere on it moves between its tabs
   {
-    const npStep = (d) => { const ks = NP_COMPACT.map(([k]) => k); const j = ks.indexOf(state.npSheet) + d; if (j >= 0 && j < ks.length) { state.npSheet = ks[j]; renderNowPlaying(); const f = $(`.np-sheet-tabs [data-npsheet="${ks[j]}"]`, overlay); if (f) f.focus({ preventScroll: true }); } };
+    const npStep = (d) => { const ks = npCompactTabs().map(([k]) => k); const j = ks.indexOf(state.npSheet) + d; if (j >= 0 && j < ks.length) { state.npSheet = ks[j]; renderNowPlaying(); const f = $(`.np-sheet-tabs [data-npsheet="${ks[j]}"]`, overlay); if (f) f.focus({ preventScroll: true }); } };
     // (where the press was, decided when it happens: the sheet's list can be redrawn under the finger,
     // Sources when its answer comes, and then the pressed element is no longer in the sheet)
     const origin = (e) => (e.target.closest('.np-sheet-head') ? 'head' : e.target.closest('.np-bsheet') ? 'sheet' : e.target.closest('.np-big') ? 'cover' : 'screen');
@@ -739,12 +742,38 @@
   };
   // Lyrics for the playing library track (tags or a sidecar .lrc); synced lines follow the position.
   const trackIdOf = (it) => { const m = /^track:(\d+)$/.exec(it && it.uri || ''); return m ? Number(m[1]) : null; };
-  const renderLyrics = (l) => {
+  const lyricsPending = new Map();
+  let lyricsErr = null;
+  const renderLyrics = (l, err = null, focusRetry = false) => {
     const box = $('#nplyrics'); if (!box) return;
-    const none = $('#nplyricsnone'); if (none) none.hidden = !!l;
+    const none = $('#nplyricsnone');
+    const inst = $('#nplyricsinst');
+    const fail = $('#nplyricsfail');
     const ld = $('#nplyricsload'); if (ld) ld.hidden = true;
+    const isInst = !err && !!(l && l.instrumental);
+    const isFound = !err && !!l && !isInst;
+    if (none) none.hidden = isFound || isInst || !!err;
+    if (inst) inst.hidden = !isInst;
+    if (fail) {
+      fail.hidden = !err;
+      const retry = $('#nplyricsretry', fail);
+      if (retry) {
+        retry.onclick = () => {
+          const z = currentZone(); const np = z && z.now_playing; const it = np && np.item;
+          if (!it) return;
+          state.lyrics.delete(lyricsKey(it));
+          lyricsErr = null;
+          if (ld) ld.hidden = false;
+          fail.hidden = true;
+          return loadLyrics(it, np.duration_ms, true);
+        };
+        if (err && focusRetry && (!document.activeElement || document.activeElement === document.body || !overlay.contains(document.activeElement))) {
+          retry.focus({ preventScroll: true });
+        }
+      }
+    }
     setTimeout(npRestore, 0);
-    if (!l) { box.hidden = true; box.innerHTML = ''; return; }
+    if (!isFound) { box.hidden = true; box.innerHTML = ''; return; }
     box.hidden = false;
     const off = state.lyricsOffset || 0;
     // (one heading: the sheet's tab says Lyrics; this row says how they are timed and where from,
@@ -776,14 +805,37 @@
   };
   // Library songs: their own lyrics, else LRCLIB (the node decides); streamed songs: LRCLIB by title
   const lyricsKey = (it) => { const id = trackIdOf(it); return id != null ? `t${id}` : it && it.title && it.artist ? `s${it.uri || ''}|${it.title}|${it.artist}` : null; };
-  const loadLyrics = async (it) => {
+  const loadLyrics = async (it, durMs = null, fromRetry = false) => {
     const key = lyricsKey(it); const id = trackIdOf(it);
+    if (lyricsErr && lyricsErr.key !== key) lyricsErr = null;
     if (!key || (it && it.stream && /^https?:/.test(it.uri || '') && it.album === 'Internet radio')) { renderLyrics(null); return; }
     if (state.lyrics.has(key)) { renderLyrics(state.lyrics.get(key)); return; }
-    let l = null;
-    try { l = id != null ? await api('GET', `/library/tracks/${id}/lyrics`) : await api('GET', `/lyrics?${new URLSearchParams({ title: it.title, artist: String(it.artist).split(/,| & /)[0], ...(it.album ? { album: it.album } : {}), ...(it.duration_ms ? { duration_ms: String(it.duration_ms) } : {}) })}`); } catch { l = null; }
-    state.lyrics.set(key, l);
-    if (lyricsKey(currentNowPlayingItem()) === key) { state.lyricsOffset = 0; renderLyrics(l); }
+    if (!fromRetry && lyricsErr && lyricsErr.key === key) { renderLyrics(null, lyricsErr.err); return; }
+    let req = lyricsPending.get(key);
+    if (!req) {
+      const dur = Math.round((it && it.duration_ms) || durMs || 0);
+      const p = id != null
+        ? api('GET', `/library/tracks/${id}/lyrics`)
+        : api('GET', `/lyrics?${new URLSearchParams({ title: it.title, artist: String(it.artist), ...(it.album ? { album: it.album } : {}), ...(dur ? { duration_ms: String(dur) } : {}) })}`);
+      req = p.then(
+        (l) => ({ ok: true, val: l && l.instrumental ? { instrumental: true, source: l.source || 'lrclib' } : l }),
+        (e) => {
+          if (e && e.status === 404) {
+            const inst = !!(e.body && e.body.instrumental);
+            return { ok: true, val: inst ? { instrumental: true, source: e.body.source || 'lrclib' } : null };
+          }
+          return { ok: false, err: e };
+        },
+      ).finally(() => { if (lyricsPending.get(key) === req) lyricsPending.delete(key); });
+      lyricsPending.set(key, req);
+    }
+    const res = await req;
+    if (res.ok) { state.lyrics.set(key, res.val); if (lyricsErr && lyricsErr.key === key) lyricsErr = null; }
+    else lyricsErr = { key, err: res.err };
+    if (lyricsKey(currentNowPlayingItem()) === key && !overlay.hidden && npSheetNow() === 'lyrics') {
+      if (res.ok) { state.lyricsOffset = 0; renderLyrics(res.val); }
+      else renderLyrics(null, res.err, fromRetry);
+    }
   };
   document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-lnudge]'); if (!b) return; state.lyricsOffset = (state.lyricsOffset || 0) + Number(b.dataset.lnudge); const it = currentNowPlayingItem(); const l = state.lyrics.get(lyricsKey(it)); if (l) renderLyrics(l); });
   const currentNowPlayingItem = () => { const z = currentZone(); return z && z.now_playing ? z.now_playing.item : null; };

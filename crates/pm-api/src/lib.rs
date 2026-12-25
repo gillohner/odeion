@@ -2637,35 +2637,33 @@ pub(crate) async fn album_versions(
     Ok(Json(out))
 }
 
-/// Lyrics from the file's tags or a sidecar `.lrc`; 404 when the track has none.
-async fn lyrics(State(s): State<Arc<NodeState>>, Path(id): Path<i64>) -> ApiResult<Lyrics> {
-    let (found, track) = {
+/// Lyrics from the file's tags or a sidecar `.lrc`, falling back to LRCLIB.
+async fn lyrics(State(s): State<Arc<NodeState>>, Path(id): Path<i64>) -> Response {
+    let queried = {
         let lib = s.library.lock().expect("library poisoned");
-        (lib.lyrics(TrackId(id))?, lib.get_track(TrackId(id))?)
+        (lib.lyrics(TrackId(id)), lib.get_track(TrackId(id)))
     };
-    // None in the file or beside it: LRCLIB, by title, artist, album and length
-    let found = match (found, track) {
-        (Some(f), _) => Some(f),
-        (None, Some(t)) => {
-            let artist = t.artists.first().map(|a| a.name.clone()).unwrap_or_default();
-            let album = t.album.as_ref().map(|a| a.title.clone());
-            lrclib::find(&s, &t.title, &artist, album.as_deref(), t.duration_ms)
-                .await
-                .map(|(text, _)| (text, "lrclib".to_string()))
-        }
-        _ => None,
+    let (found, track) = match queried {
+        (Ok(f), Ok(t)) => (f, t),
+        (Err(e), _) | (_, Err(e)) => return ApiError::from(e).into_response(),
     };
-    let Some((text, source)) = found else {
-        return Err(ApiError::not_found(format!("no lyrics for track {id}")));
+    if let Some((text, source)) = found {
+        return lrclib::lyrics_json(id, text, source).into_response();
+    }
+    let Some(t) = track else {
+        return ApiError::not_found(format!("no lyrics for track {id}")).into_response();
     };
-    let (lines, synced) = pm_library::lyrics::parse(&text);
-    Ok(Json(Lyrics {
-        track_id: id,
-        source,
-        synced,
-        text,
-        lines,
-    }))
+    let artist = t
+        .artists
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let album = t.album.as_ref().map(|a| a.title.clone());
+    match lrclib::find(&s, &t.title, &artist, album.as_deref(), t.duration_ms).await {
+        Ok(outcome) => lrclib::outcome_response(id, outcome, &format!("no lyrics for track {id}")),
+        Err(e) => lrclib::error_response(e),
+    }
 }
 
 /// The track's audio file as stored, for a controller that plays locally

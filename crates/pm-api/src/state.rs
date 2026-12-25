@@ -303,6 +303,8 @@ pub struct NodeState {
     pub acoustid: std::sync::RwLock<crate::identify::AcoustIdSettings>,
     /// MusicBrainz ws/2 origin for identification suggestions (tests: a mock).
     pub mb_base: std::sync::RwLock<String>,
+    /// Per-node LRCLIB origin override (tests: a mock; `None` uses `crate::lrclib::base()`).
+    pub lrclib_base: std::sync::RwLock<Option<String>>,
     /// The MusicBrainz proxy's cache and queue (`/mb/ws/2`, mbproxy.rs).
     pub mb_proxy: crate::mbproxy::Proxy,
     /// The TIDAL and Qobuz tracks on their way to browsers and the app's player (growing.rs).
@@ -646,6 +648,7 @@ impl NodeState {
                 configured: settings.acoustid_key.clone(),
             }),
             mb_base: std::sync::RwLock::new("https://musicbrainz.org/ws/2".into()),
+            lrclib_base: std::sync::RwLock::new(None),
             mb_proxy: Default::default(),
             streams: Default::default(),
             nominatim_base: std::sync::RwLock::new("https://nominatim.openstreetmap.org".into()),
@@ -1105,6 +1108,11 @@ impl NodeState {
     /// The contact used in outbound User-Agent strings (empty when none is set).
     pub fn contact(&self) -> String {
         self.contact.read().expect("contact lock").clone()
+    }
+
+    /// Point LRCLIB lookups for this node instance at a mock server (tests).
+    pub fn set_lrclib_base(&self, url: &str) {
+        *self.lrclib_base.write().expect("lrclib base") = Some(url.trim_end_matches('/').to_string());
     }
 
     /// The User-Agent for upstream services: `pubky-music-node/<version> (<contact>)`.

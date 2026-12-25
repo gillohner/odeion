@@ -669,3 +669,142 @@ async fn relayed_pictures_are_served_by_their_bytes() {
     let body = r.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&body[..], &png[..]);
 }
+
+/// Node lyrics: instrumental answers `instrumental: true`, upstream errors are 502 and never
+/// cached as "none", old pre-v2 "none" cache entries are asked again, and stepped search works.
+#[tokio::test]
+async fn lrclib_distinguishes_instrumental_errors_and_reasks_old_none_cache() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let fails = Arc::new(AtomicUsize::new(1));
+    let gets = Arc::new(AtomicUsize::new(0));
+    let f2 = fails.clone();
+    let g2 = gets.clone();
+    let mock = Router::new()
+        .route(
+            "/api/get",
+            get(
+                move |Query(q): Query<std::collections::HashMap<String, String>>| {
+                    let f2 = f2.clone();
+                    let g2 = g2.clone();
+                    async move {
+                        g2.fetch_add(1, Ordering::SeqCst);
+                        let title = q.get("track_name").map(String::as_str).unwrap_or("");
+                        if title == "Flaky Song" && f2.fetch_sub(1, Ordering::SeqCst) > 0 {
+                            return (
+                                StatusCode::BAD_GATEWAY,
+                                Json(serde_json::json!({"error": "down"})),
+                            );
+                        }
+                        match title {
+                            "Trip to Ireland" => (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "trackName": "Trip to Ireland",
+                                    "artistName": "Dr. Peacock",
+                                    "duration": 220,
+                                    "instrumental": true,
+                                    "plainLyrics": "",
+                                    "syncedLyrics": ""
+                                })),
+                            ),
+                            "Flaky Song" => (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "trackName": "Flaky Song",
+                                    "artistName": "Band",
+                                    "duration": 180,
+                                    "instrumental": false,
+                                    "plainLyrics": "Recovered words"
+                                })),
+                            ),
+                            _ => (
+                                StatusCode::NOT_FOUND,
+                                Json(serde_json::json!({"statusCode": 404})),
+                            ),
+                        }
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/search",
+            get(
+                |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                    if q.get("track_name").map(String::as_str) == Some("Old None") {
+                        Json(serde_json::json!([{
+                            "trackName": "Old None",
+                            "artistName": "Band",
+                            "duration": 200,
+                            "plainLyrics": "Now found"
+                        }]))
+                    } else {
+                        Json(serde_json::json!([]))
+                    }
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_lrclib_base(&format!("http://127.0.0.1:{port}"));
+    let app = router(s.clone());
+
+    // Instrumental: 404 with instrumental: true
+    let (st, v) = call(
+        &app,
+        "GET",
+        "/v1/lyrics?title=Trip%20to%20Ireland&artist=Dr.%20Peacock&duration_ms=220000",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(v["instrumental"], true);
+
+    // Upstream error: 502 and NOT cached as none; retry succeeds
+    let (st, _) = call(
+        &app,
+        "GET",
+        "/v1/lyrics?title=Flaky%20Song&artist=Band&duration_ms=180000",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    let (st, v) = call(
+        &app,
+        "GET",
+        "/v1/lyrics?title=Flaky%20Song&artist=Band&duration_ms=180000",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["text"], "Recovered words");
+
+    // Pre-v2 cached "none" (text: null, no v: 2) is asked again
+    let old_key = pm_sources::lyrics::cache_key("Old None", "Band", 200);
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            &old_key,
+            &serde_json::json!({
+                "at": pm_library::db::now_unix(),
+                "text": serde_json::Value::Null,
+                "synced": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let (st, v) = call(
+        &app,
+        "GET",
+        "/v1/lyrics?title=Old%20None&artist=Band&duration_ms=200000",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["text"], "Now found");
+}
