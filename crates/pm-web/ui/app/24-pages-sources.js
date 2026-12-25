@@ -219,7 +219,15 @@
           if (!again) loading();
           let pg;
           try { pg = await api('GET', `/item/artist/${encodeURIComponent(id)}${refresh}`); }
-          catch (e) { if (!live()) return; state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = `<div class="pagebar">${backBtn(`item:artist:${id}`, 'Artist')}</div><div class="notice retry">${esc(e.message)} <button class="btn sm" id="irelretry">Try again</button></div>`; $('[data-back]', main).onclick = () => goBack(`item:artist:${id}`); bindRelRetry(); break; }
+          catch (e) {
+            if (!live()) return; state.drawnPage = null; if (state.placeHold) state.placeHold();
+            const gone = e && e.status === 404 && /^lib-\d+$/.test(String(id));
+            const backTarget = gone ? 'artists' : `item:artist:${id}`;
+            main.innerHTML = `<div class="pagebar">${backBtn(backTarget, gone ? 'Artists' : 'Artist')}</div>` + (gone ? '<div class="notice" role="status" data-gone>This artist isn’t in the library any more.</div>' : `<div class="notice retry">${esc(e.message)} <button class="btn sm" id="irelretry">Try again</button></div>`);
+            $('[data-back]', main).onclick = () => goBack(backTarget);
+            if (!gone) bindRelRetry();
+            break;
+          }
           if (!live()) return;
           pg.albums = pg.albums || [];
           const g = relGroups(pg.albums); const list = g[key];
@@ -238,7 +246,18 @@
             + `</div>${list.length ? `<nav class="pager" aria-label="Pages of ${esc(title)}"><button class="btn sm" data-relpage="prev" ${page <= 1 ? 'disabled' : ''}>${icon('back')} Previous</button><span class="pageinfo muted small" aria-live="polite">Page ${page} of ${pages} · ${relCount(list.length, pg.catalogue)} releases</span><button class="btn sm" data-relpage="next" ${page >= pages ? 'disabled' : ''}>Next</button></nav>` : ''}`;
           $('[data-back]', main).onclick = () => goBack(`item:artist:${id}`);
           bindItemTiles($('#ialbums', main), shown, 'album');
-          $$('[data-relpage]', main).forEach((b) => b.onclick = () => setView('releases', { id, section, page: page + (b.dataset.relpage === 'next' ? 1 : -1) }, 'replace'));
+          $$('[data-relpage]', main).forEach((b) => b.onclick = () => {
+            const had = main.contains(document.activeElement);
+            const p = setView('releases', { id, section, page: page + (b.dataset.relpage === 'next' ? 1 : -1) }, 'replace');
+            const gen = navGen; const act = watchAct(had);
+            const placeFocus = () => {
+              act.stop();
+              if (!had || act.acted() || gen !== navGen || !lostFocus()) return;
+              const to = $('#irelretry', main) || ($('[data-gone]', main) && $('[data-back]', main));
+              if (to) to.focus({ preventScroll: true }); else focusPage();
+            };
+            Promise.resolve(p).then(placeFocus, placeFocus);
+          });
           bindRelRetry();
           state.drawnPage = pageKey; if (place) place();
           if (pg.pending && !stuck) { const tries = (state.viewArg.tries || 0) + 1; setTimeout(() => { if (!live()) return; state.viewArg.tries = tries; render(); }, 3000); }
