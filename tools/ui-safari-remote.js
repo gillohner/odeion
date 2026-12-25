@@ -2338,6 +2338,9 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
           ['L5-gone-mark', { phone: true, zones: { study: s }, storedZone: '', storedGone: 'Kitchen + Study' }, '', 'gone-mark', false],
           ['L6-auto-playing', { phone: true, zones: { kitchen: k, study: s }, storedZone: '' }, 'study', 'auto-pick', true],
           ['L6-auto-paused', { phone: true, zones: { 'a-stop': sStop, 'null-z': n, kitchen: k }, storedZone: '', devOutputs: false }, 'kitchen', 'auto-pick', true],
+          ['L6-app-own-player', { phone: true, zones: { kitchen: k, study: s }, storedZone: '', ownPlayer: true }, 'browser', 'own-player', false],
+          ['L4-app-unavail', { phone: true, zones: { study: s }, storedZone: 'kitchen', storedZoneName: 'Kitchen', ownPlayer: true }, 'kitchen', 'stored-unavailable', false],
+          ['L5-app-gone-mark', { phone: true, zones: { study: s }, storedZone: '', storedGone: 'Kitchen + Study', ownPlayer: true }, '', 'gone-mark', false],
           ['L6-auto-group', { phone: true, zones: { 'group:k+s': g }, storedZone: '' }, 'group:k+s', 'auto-pick', true],
           ['L6-null-only', { phone: true, zones: { 'null-z': n }, storedZone: '', devOutputs: false }, 'browser', 'no-usable-zone', false],
           ['L6-null-devon', { phone: true, zones: { 'null-z': n }, storedZone: '', devOutputs: true }, 'null-z', 'auto-pick', true],
@@ -2421,6 +2424,39 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         `FIX8 M1 [${ENGINE}]: auto-chosen zone & group are stored immediately and stay/end cleanly on reopen (${JSON.stringify({ autoSaved, stayedOnAuto, grpEndedText })})`);
       await c1.close();
       await cg.close();
+    }
+
+    {
+      // The Android app on a node, never a zone picked: the phone stays the place to play (its media controls
+      // follow the phone's own zone then), though a room plays; nothing is stored. A picked room stays picked.
+      const zStop = makeZone('a-kitchen', 'Kitchen', 'upnp:ak', 'stopped', null);
+      const zPlay = makeZone('z-study', 'Study', 'upnp:zs', 'playing', makeSong(103, 'Study Beat'));
+      const { context: ca, page: pa } = await fx.create(browser, 390, {
+        mobile: true,
+        zone: '',
+        fixtures: { '/me': { body: { role: 'owner', key: null, zones: null } }, '/presence': { body: [] }, '/zones': { body: [zStop, zPlay] } },
+      });
+      await ca.addInitScript(() => {
+        window.pmDesktop = { platform: 'android', version: 'fixture' };
+        window.__told = []; window.OdeionAndroid = { controlling: (id) => { window.__told.push(id); }, page: () => {} };
+      });
+      await ca.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'app1', library_rev: 0, zones: [zStop, zPlay] }));
+      });
+      await pa.setViewportSize({ width: 390, height: 844 });
+      const appSays = () => pa.evaluate(() => ({ name: document.querySelector('#zonename')?.textContent, z: localStorage.getItem('pm.zone'), told: window.__told, cards: document.querySelectorAll('#main [data-zvol]').length }));
+      // (the rooms' cards stand only once the node's zones are in, so the choice was made by then)
+      await fx.go(pa, '/zones');
+      await pa.waitForFunction(() => /Study/.test(document.querySelector('#main')?.textContent || '') && document.querySelector('#zonename')?.textContent !== 'Zone', null, { timeout: 15000 });
+      const fresh = await appSays();
+      await pa.evaluate(() => localStorage.setItem('pm.zone', 'a-kitchen'));
+      await pa.reload({ waitUntil: 'domcontentloaded' });
+      await until(() => pa.evaluate(() => window.__told.includes('a-kitchen')), 15000);
+      const picked = await appSays();
+      check(fresh.name === 'This phone' && !fresh.z && fresh.told.length > 0 && fresh.told.every((x) => x === 'browser') && picked.name === 'Kitchen' && picked.z === 'a-kitchen',
+        `safari-remote: the Android app starts on the phone [${ENGINE}]: no room chosen by itself, a picked one stays (${JSON.stringify({ fresh, picked })})`);
+      await ca.close();
     }
 
     {
