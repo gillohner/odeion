@@ -195,6 +195,7 @@
     if (af.matches('[data-scontact]')) return { kind: 'contact' };
     if (af.matches('[data-stag]')) return { kind: 'stag', label: af.dataset.stag };
     if (af.matches('[data-facet]')) return { kind: 'facet', key: af.dataset.facet };
+    if (af.matches('#sclearfacets')) return { kind: 'clearFacets' };
     if (af.matches('[data-sopen="top"]')) return { kind: 'topOpen', match: searchItemIds(prev && prev.top) };
     if (af.matches('[data-splaytop]')) return { kind: 'topPlay', match: searchItemIds(prev && prev.top) };
     if (af.matches('[data-sallsongs]')) return { kind: 'allSongs' };
@@ -255,6 +256,10 @@
       if (!to) head = secHead('#stags');
     } else if (saved.kind === 'facet') {
       to = $$('[data-facet]', box).filter(avail).find((b) => b.dataset.facet === saved.key) || $$('.facets [data-facet]', box).find(avail);
+    } else if (saved.kind === 'clearFacets') {
+      to = avail($('#sclearfacets', box)) ? $('#sclearfacets', box)
+        : $$('[data-facet]', box).find(avail)
+          || (avail($('#sbar > [data-sfilters]')) ? $('#sbar > [data-sfilters]') : null);
     } else if (saved.kind === 'topOpen') {
       if (cur.top && byKey([cur.top], saved.match, 0, true) === 0) to = $('[data-sopen="top"]', box);
       if (!avail(to)) { to = null; head = secHead('#stop'); }
@@ -293,7 +298,7 @@
     }
     if (avail(to)) { if (to.matches(UNTAGGED)) keyable(to); to.focus({ preventScroll: true }); }
     else if (head && shown(head)) focusPage(head);
-    else if (saved.kind === 'facet' || saved.kind === 'stag') { const fb = focusableIn(box) || search; fb.focus({ preventScroll: true }); }
+    else if (saved.kind === 'facet' || saved.kind === 'stag' || saved.kind === 'clearFacets') { const fb = focusableIn(box) || search; fb.focus({ preventScroll: true }); }
     else { const anyHead = $$('.section-head h3', box).find(shown); if (anyHead) focusPage(anyHead); else search.focus({ preventScroll: true }); }
   };
   const focusAfterFacet = (key) => {

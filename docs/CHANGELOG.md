@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **In Search, *Clear filters* keeps the keyboard focus while more results or tags arrive.** If new results make the filters match again, focus moves to the filter chips (or *Filters* on a phone). Test: `tools/ui-search-top-once.js`.
+- **Starting another play in *This browser* clears a slow collection's *"Finding where these songs play…"* notice as soon as that read finishes,** while a second slow collection play keeps its own notice. Pressing *Next* or *Previous* on a paused speaker (from the player bar or Zones) starts the speaker instead of letting a pending Spotify Connect play start Spotify afterwards. Tests: `tools/ui-play-starting.js`, `tools/ui-discover-late-toast.js`.
+
 ### 2026-12-24
 
 - **Back works while a menu's choice is still running.** One press leaves the page; before, the first one did nothing. A dialog or menu that opens a moment later still closes with Back and the page stays. Closing a sheet of Now playing right before Now playing itself no longer leaves an extra step for Back. Tests: `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-phone-dialog-actions.js`, `tools/ui-np-stop.js`.
