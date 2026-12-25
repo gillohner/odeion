@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **On a song, album or artist page, saving a second star while typing a comment keeps the first star's rating** if a refresh from before the save finishes meanwhile. Test: `tools/ui-rating-hero.js`.
+- **In *Settings › Music services*, pressing *Import* on a Spotify, SoundCloud or TIDAL playlist right as a library scan finishes** and refreshes the list still opens the import dialog. Test: `tools/ui-service-library-focus.js`.
+
 ### 2026-12-24
 
 - **Play on a collection in the list, and on a song in *My music*, turns right away until the music starts,** also when *My music* is drawn again while it saves. When you play something else meanwhile, the slow answer to the first press no longer takes over the queue or shows a message. A big collection has 2 minutes to find its songs. Tests: `tools/ui-play-starting.js`, `tools/ui-copy-jobs-retry.js`.

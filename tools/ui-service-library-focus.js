@@ -635,6 +635,106 @@ const armGate = (sim, kind) => {
         check(!!playedSong && !/Nothing to shuffle|did not load/.test(toastMsg), `${at} shuffleAllMine stale empty: does not toast over newer Play (toast=${JSON.stringify(toastMsg)})`);
         await sh.context.close();
       }
+      // Import pressed right as a scan's end refreshes Spotify/SoundCloud/TIDAL playlists must open
+      // the dialog even while the service's list is temporarily reloading ([data-loading]), and
+      // closing the service while /play-order is in flight still cancels cleanly.
+      for (const svc of [
+        { id: 'spotify', name: 'Spotify', btnAttr: 'data-spl', plId: 'sp1', plName: 'Road Trip' },
+        { id: 'soundcloud', name: 'SoundCloud', btnAttr: 'data-scpl', plId: 'sc1', plName: 'Late Set' },
+        { id: 'tidal', name: 'TIDAL', btnAttr: 'data-tpl', plId: 'tp1', plName: 'Night Drive' },
+      ]) {
+        const im = await setup(browser, w, { live: true });
+        let relOrder = null; let onOrderAsked = null; let holdOrder = false;
+        const orderGate = new Promise((res) => { relOrder = res; });
+        const orderAsked = new Promise((res) => { onOrderAsked = res; });
+        let relPlaylists = null; let holdPlaylists = false;
+        let onPlAsked = null; const plAsked = new Promise((res) => { onPlAsked = res; });
+        let importedCount = 0;
+        let scanning = true;
+        await im.context.addInitScript(() => {
+          const orig = window.setTimeout;
+          window.setTimeout = (fn, ms, ...rest) => orig(fn, ms === 2000 ? 150 : ms, ...rest);
+        });
+        await im.page.route(/\/v1\/info$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...nodeInfo(), scanning }) }));
+        await im.page.route(/\/v1\/sources$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.id, name: svc.name, enabled: true, healthy: true, status: 'signed in', features: ['search'] }]) }));
+        await im.page.route(/\/v1\/sources\/apps$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) }));
+        if (svc.id === 'spotify') {
+          await im.page.route(/\/v1\/sources\/spotify\/signin$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ source: 'spotify', ways: [], details: { status: { signed_in: true } } }) }));
+          await im.page.route(/\/v1\/sources\/spotify\/status$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ signed_in: true }) }));
+          await im.page.route(/\/v1\/sources\/spotify\/collection$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [] }) }));
+          await im.page.route(/\/v1\/sources\/spotify\/devices$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) }));
+          await im.page.route(/\/v1\/sources\/spotify\/unofficial$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ enabled: false }) }));
+          await im.page.route(/\/v1\/sources\/spotify\/playlists$/, async (r) => {
+            if (holdPlaylists) { onPlAsked(); await new Promise((res) => { relPlaylists = res; }); }
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.plId, name: svc.plName, items: 4 }]) });
+          });
+        } else if (svc.id === 'soundcloud') {
+          await im.page.route(/\/v1\/sources\/soundcloud\/unofficial$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ enabled: false }) }));
+          await im.page.route(/\/v1\/sources\/soundcloud\/likes$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tracks: [], playlists: [] }) }));
+          await im.page.route(/\/v1\/sources\/soundcloud\/playlists$/, async (r) => {
+            if (holdPlaylists) { onPlAsked(); await new Promise((res) => { relPlaylists = res; }); }
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.plId, name: svc.plName, items: 4 }]) });
+          });
+        } else {
+          await im.page.route(/\/v1\/sources\/tidal\/signin$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ source: 'tidal', ways: [], details: { status: { signed_in: true } } }) }));
+          await im.page.route(/\/v1\/sources\/tidal\/collection$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ albums: [], tracks: [] }) }));
+          await im.page.route(/\/v1\/sources\/tidal\/playlists$/, async (r) => {
+            if (holdPlaylists) { onPlAsked(); await new Promise((res) => { relPlaylists = res; }); }
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.plId, name: svc.plName, items: 4 }]) });
+          });
+        }
+        await im.page.route(/\/v1\/play-order$/, async (r) => {
+          if (holdOrder) { onOrderAsked(); await orderGate; }
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ order: ['library', svc.id], services: [] }) });
+        });
+        await im.page.route(new RegExp(`/v1/sources/${svc.id}/playlists/${svc.plId}/import`), (r) => {
+          importedCount++;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ playlist: { summary: { id: 'c1', name: svc.plName, items: 4 } }, imported: 4, kept: 0, skipped: 0 }) });
+        });
+        await fx.go(im.page, `/settings/services?source=${svc.id}`);
+        const sel = `[${svc.btnAttr}="${svc.plId}"]`;
+        await im.page.waitForSelector(sel, { timeout: 5000 });
+        await im.page.focus(sel);
+        holdOrder = true;
+        holdPlaylists = true;
+        await im.page.click(sel);
+        await Promise.race([orderAsked, new Promise((_, rej) => setTimeout(() => rej(new Error(`${svc.id}: play-order timed out`)), 5000))]);
+        // Simulate scan-end redraw while /play-order is in flight, leaving the service in [data-loading]
+        holdOrder = false;
+        scanning = false;
+        await Promise.race([plAsked, new Promise((_, rej) => setTimeout(() => rej(new Error(`${svc.id}: playlists reload timed out`)), 5000))]);
+        await until(() => im.page.evaluate((s) => !document.querySelector(s) && !!document.querySelector('#srcmine [data-loading]'), sel));
+        relOrder();
+        const dlg = await im.page.waitForSelector('dialog[open]', { timeout: 4000 }).catch(() => null);
+        check(!!dlg, `${at} importPlaylist (${svc.id}): dialog opens even when button detached during scan-end [data-loading]`);
+        holdPlaylists = false;
+        if (relPlaylists) relPlaylists();
+        await im.page.waitForSelector(sel, { timeout: 4000 }).catch(() => null);
+        if (dlg) {
+          await im.page.click('dialog[open] button.primary');
+          const toastOk = await until(() => im.page.evaluate(() => /Imported/.test(document.querySelector('#toast')?.textContent || '')));
+          check(importedCount === 1 && !!toastOk, `${at} importPlaylist (${svc.id}): import completes after scan-end reload (${importedCount})`);
+        }
+        const focusedBack = await until(() => im.page.evaluate((s) => document.activeElement?.matches?.(s), sel));
+        check(!!focusedBack, `${at} importPlaylist (${svc.id}): focus returns to newly rendered Import button`);
+        // Closing <details> while /play-order is in flight must still cancel without opening dialog
+        let relOrder2 = null; let onOrder2 = null;
+        await im.page.unroute(/\/v1\/play-order$/);
+        await im.page.route(/\/v1\/play-order$/, async (r) => {
+          onOrder2();
+          await new Promise((res) => { relOrder2 = res; });
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ order: ['library', svc.id], services: [] }) });
+        });
+        const order2Asked = new Promise((res) => { onOrder2 = res; });
+        await im.page.click(sel);
+        await Promise.race([order2Asked, new Promise((_, rej) => setTimeout(() => rej(new Error(`${svc.id}: play-order2 timed out`)), 5000))]);
+        await im.page.click(`details[data-svc="${svc.id}"] > summary`);
+        relOrder2();
+        await sleep(250);
+        const closedDlg = await im.page.$('dialog[open]');
+        check(!closedDlg, `${at} importPlaylist (${svc.id}): closing service while play-order is in flight cancels dialog`);
+        await im.context.close();
+      }
     }
 
     sim.itemDelay = 0;

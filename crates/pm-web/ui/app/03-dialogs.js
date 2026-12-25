@@ -618,6 +618,12 @@
     const attr = { spotify: 'data-spl', soundcloud: 'data-scpl', tidal: 'data-tpl' }[service];
     const matches = () => (attr ? $$(`[${attr}]`).filter((x) => x.getAttribute(attr) === String(id)) : []);
     const curBtn = () => (b.isConnected ? b : matches()[0] || null);
+    const svcLoading = () => {
+      const d = $(`details[data-svc="${CSS.escape(service)}"]`, main);
+      const host = d && d.open && !d.closest('[hidden], [inert]') ? d : null;
+      const box = host && ((service === 'tidal' && $('#tidalpls', host)) || host);
+      return !!(box && $('[data-loading]', box));
+    };
     const name = SERVICE_NAMES[service] || service;
     if (askingImport) askingImport.over();
     const ask = askingImport = { key, gen }; const over = new Promise((res) => { ask.over = res; });
@@ -628,8 +634,9 @@
       // (it is only words in the question: a node slow to answer holds it back 3 s at most)
       try { const o = await Promise.race([api('GET', '/play-order'), over, new Promise((res) => { wait = setTimeout(res, 3000); })]); if (o) order = o.order.map(srcName).join(' › '); } catch { /* keep the words */ }
       const cur = curBtn();
-      // (not over another page, another page of Settings, or a service closed meanwhile)
-      if (askingImport !== ask || navGen !== gen || !cur || cur.closest('[hidden], [inert], details:not([open])')) return false;
+      // (not over another page, another page of Settings, or a service closed meanwhile; a
+      // scan-end refresh still showing [data-loading] keeps the import going)
+      if (askingImport !== ask || navGen !== gen || (cur ? cur.closest('[hidden], [inert], details:not([open])') : !svcLoading())) return false;
       how = await choiceDialog({ title: called ? `Import “${called}”` : 'Import this playlist', text: 'Where should its songs play from?', choices: [
         { label: `Keep ${name}`, note: `Each song is pinned to its ${name} track.`, value: 'keep', primary: true },
         { label: 'Auto', note: `Each song plays from the first source that has it (${order}).`, value: 'auto' },

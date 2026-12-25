@@ -877,7 +877,7 @@
     const stars = $('#stars'); if (!stars) return;
     const key = Object.entries(ref).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('&');
     // (drawn anew: the page has it, unless this draw began before the save, so it may have read the older one)
-    reviewKey = key; const kept = reviewSaving.get(key); const older = !!kept && !kept.n && kept.by === lastDrawing; if (kept && !kept.n && !older) reviewSaving.delete(key);
+    reviewKey = key; const kept = reviewSaving.get(key); const older = !!kept && kept.by === lastDrawing; if (kept && !kept.n && !older) reviewSaving.delete(key);
     // (no notes while a star is saved: the redraw would take them)
     const notesOff = () => { const nb = $('#notesbtn'); if (nb && reviewKey === key) nb.disabled = !!(reviewSaving.get(key) || {}).rates; };
     notesOff();

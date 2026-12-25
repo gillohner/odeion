@@ -548,18 +548,20 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       // The same song reopened, pause and play while it opens, and the open fails: said, and the
       // bar doesn't stay "playing"
       await p.evaluate(() => localStorage.setItem('pm.repeat', 'off'));
-      await p.evaluate((q) => window.pmPlayer.play(q), queue(1)); await sleep(700);
+      await p.evaluate((q) => window.pmPlayer.play(q), queue(1)); await settled(p);
       await watchToasts(p);
       const opens = (await calls(p, 'native_load')).length;
       await p.evaluate(() => { window.__failLoad = true; window.__holdLoad = true; });
       await p.evaluate((q) => window.pmPlayer.play(q), queue(1));
       const opening = await waitFor(async () => (await calls(p, 'native_load')).length > opens);
+      const pressMark1 = (await calls(p)).length;
       await p.evaluate(() => document.querySelector('#toggle').click()); await sleep(120);
       // (the open fails after both presses: before the second one, that would rightly start it anew)
       await p.evaluate(() => { document.querySelector('#toggle').click(); window.__holdLoad = false; });
       const said1 = await saidAndPaused(p, /the node did not answer/); const fl = said1.seen;
-      check(opening && said1.ok, `${at}: a reopen that fails after pause and play is said, not left "playing" (${opening ? '' : 'it never opened; '}${fl}; ${JSON.stringify(await now(p))}; ${JSON.stringify((await calls(p)).slice(-6).map((c) => c[0]))}; ${JSON.stringify(r.state.errors)})`);
-      await p.evaluate(() => { window.__failLoad = false; }); await sleep(2500);
+      const pressed1 = (await calls(p)).slice(pressMark1).filter((c) => c[0] === 'native_pause' || c[0] === 'native_play').map((c) => c[0]);
+      check(opening && said1.ok && pressed1[0] === 'native_pause' && pressed1[1] === 'native_play', `${at}: a reopen that fails after pause and play is said, not left "playing" (${opening ? '' : 'it never opened; '}${fl}; ${JSON.stringify(await now(p))}; ${JSON.stringify(pressed1)}; ${JSON.stringify((await calls(p)).slice(-6).map((c) => c[0]))}; ${JSON.stringify(r.state.errors)})`);
+      await p.evaluate(() => { window.__failLoad = false; }); await settled(p);
 
       await p.evaluate(() => localStorage.setItem('pm.repeat', 'off'));
       await p.evaluate((q) => window.pmPlayer.play(q), queue(1)); await sleep(700);
@@ -591,7 +593,7 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       // The second song playing, the page not holding it paused, before its break
       const second = await waitFor(async () => {
         const c = await calls(p); const i = c.map((x) => x[0] === 'native_load' && /\/tracks\/2\//.test(x[1].url || '')).lastIndexOf(true);
-        return i >= 0 && !c.slice(i + 1).some((x) => x[0] === 'native_pause') && (await p.evaluate(() => window.__app.transport)) === 'playing' && !(await now(p)).paused;
+        return i >= 0 && !c.slice(i + 1).some((x) => x[0] === 'native_pause') && (await p.evaluate(() => window.__app.transport === 'playing' && /\/tracks\/2\//.test(window.__app.url || ''))) && !(await now(p)).paused;
       });
       await settled(p, 500);
       await p.evaluate(() => { Object.assign(window.__app, { transport: 'playing', position_ms: 900 }); window.__send(); }); await sleep(150);
@@ -601,9 +603,11 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       // Pause and play once the page's mid-song retry is opening (not before: a pause first would hold it)
       const reopened = await waitFor(async () => (await calls(p)).slice(mark).some((c) => c[0] === 'native_load' && /\/tracks\/2\//.test(c[1].url || '') && (c[1].atMs || 0) >= 800));
       // (both presses while the retry opens: it fails only after them)
+      const pressMark2 = (await calls(p)).length;
       await p.evaluate(async () => { const t = document.querySelector('#toggle'); t.click(); await new Promise((r) => setTimeout(r, 120)); t.click(); window.__holdLoad = false; });
       const said2 = await saidAndPaused(p, /the node did not answer/);
-      check(second && reopened && said2.ok, `${at}: a failed mid-song retry after pause and play is said, not left "playing" (${second ? '' : 'the second song never played; '}${reopened ? '' : 'the mid-song retry never opened; '}${said2.seen}; paused ${said2.paused})`);
+      const pressed2 = (await calls(p)).slice(pressMark2).filter((c) => c[0] === 'native_pause' || c[0] === 'native_play').map((c) => c[0]);
+      check(second && reopened && said2.ok && pressed2[0] === 'native_pause' && pressed2[1] === 'native_play', `${at}: a failed mid-song retry after pause and play is said, not left "playing" (${second ? '' : 'the second song never played; '}${reopened ? '' : 'the mid-song retry never opened; '}${said2.seen}; paused ${said2.paused}; ${JSON.stringify(pressed2)})`);
       await p.evaluate(() => { window.__failLoad = false; window.__holdLoad = false; window.__stay = false; Object.assign(window.__app, { broke: false, error: null }); }); await sleep(2500);
       check(!r.state.errors.length, `${at}: review checks: no page errors (${r.state.errors.join(' | ')})`);
       await r.context.close();
