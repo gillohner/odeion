@@ -37,6 +37,9 @@ pub enum NexusError {
     TooLarge(usize),
 }
 
+/// The most posts Nexus puts on one page of a stream; it refuses to be asked for more.
+pub const STREAM_PAGE: u32 = 50;
+
 /// The largest avatar [`NexusClient::avatar`] reads (a profile picture is far smaller).
 pub const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
 
@@ -447,6 +450,28 @@ impl NexusClient {
                     ("limit", &limit.to_string()),
                 ],
             ))
+            .send()
+            .await?;
+        Self::json(resp).await
+    }
+
+    /// A page of public collections, newest first: everyone's, or those of the people `follower`
+    /// follows. Up to [`STREAM_PAGE`], fewer also before the end; an empty page is the end.
+    pub async fn collections(&self, follower: Option<&str>, skip: u32) -> Result<Vec<PostView>, NexusError> {
+        let (skip, limit) = (skip.to_string(), STREAM_PAGE.to_string());
+        let mut q = vec![
+            ("kind", "collection"),
+            ("sorting", "timeline"),
+            ("skip", skip.as_str()),
+            ("limit", limit.as_str()),
+        ];
+        match follower {
+            Some(key) => q.extend([("source", "following"), ("observer_id", key)]),
+            None => q.push(("source", "all")),
+        }
+        let resp = self
+            .http
+            .get(with_query(&self.url("/stream/posts"), &q))
             .send()
             .await?;
         Self::json(resp).await

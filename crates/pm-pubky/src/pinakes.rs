@@ -583,8 +583,6 @@ pub struct SearchQuery {
     /// One schema.org type or up to 10, comma separated; ancestors match (`Event`
     /// matches `MusicEvent`).
     pub type_: Option<String>,
-    /// Types to leave out, up to 50, comma separated, each with its subtypes.
-    pub exclude_type: Option<String>,
     /// Up to 5 labels, comma separated.
     pub tags: Option<String>,
     /// `all` to require every tag (at most 3), default any.
@@ -642,18 +640,6 @@ impl SearchQuery {
         }
     }
 
-    /// The newest playlists that are no albums. For Pinakes an album is a playlist too, and
-    /// without this the albums fill the pages. Collections on Pubky are among what is left.
-    pub fn recent_playlists(limit: usize) -> Self {
-        Self {
-            type_: Some("MusicPlaylist".to_string()),
-            exclude_type: Some("MusicAlbum,MusicRelease".to_string()),
-            sort: Some("recent".to_string()),
-            limit: Some(limit),
-            ..Default::default()
-        }
-    }
-
     /// A chart: `type_` (`MusicRecording` or `MusicAlbum`) ranked by tags made
     /// inside `window` (`24h`, `7d`, `30d`), one song across services one row.
     pub fn trending(type_: &str, window: &str) -> Self {
@@ -675,7 +661,6 @@ impl SearchQuery {
         };
         push("q", &self.q);
         push("type", &self.type_);
-        push("exclude_type", &self.exclude_type);
         push("tags", &self.tags);
         push("match", &self.match_);
         push("author", &self.author);
@@ -1026,7 +1011,6 @@ mod tests {
         let q = SearchQuery {
             q: x(),
             type_: x(),
-            exclude_type: x(),
             tags: x(),
             match_: x(),
             author: x(),

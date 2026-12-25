@@ -4961,6 +4961,7 @@ async fn home_people_rows_and_discover_explore_work_for_owner_and_listener() {
                 },
             ),
         )
+        .route("/nexus/v0/stream/posts", get(|| async { Json(serde_json::json!([])) }))
         .route(
             "/nexus/v0/resource/by-uri",
             get(|Query(q): Query<std::collections::HashMap<String, String>>| async move {
