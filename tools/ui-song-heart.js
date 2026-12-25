@@ -420,18 +420,23 @@ async function sourceItem(browser, width) {
     await fx.go(page, '/sources/soundcloud');
     await page.click('[data-sitem="abc"]');
     await page.waitForSelector('#aheart');
-    const read = () => page.evaluate(() => { const b = document.querySelector('#aheart'); return { pressed: b.getAttribute('aria-pressed'), text: b.title }; });
+    const read = () => page.evaluate(() => { const b = document.querySelector('#aheart'); return { pressed: b.getAttribute('aria-pressed'), text: b.title, label: b.getAttribute('aria-label'), same: b === window.__oldHeart && b.isConnected }; });
+    await page.evaluate(() => { window.__oldHeart = document.querySelector('#aheart'); });
     let h = await read();
-    assert.deepEqual(h, { pressed: 'false', text: 'Add to Bookmarks' }, `${width} source page: not bookmarked, said as not pressed (${JSON.stringify(h)})`);
-    await page.click('#aheart');
+    assert.deepEqual(h, { pressed: 'false', text: 'Add to Bookmarks', label: 'Add Journey to Bookmarks', same: true }, `${width} source page: not bookmarked, said as not pressed (${JSON.stringify(h)})`);
+    await page.focus('#aheart');
+    await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelector('#aheart') && document.querySelector('#aheart').title === 'Remove from Bookmarks');
     h = await read();
-    assert.deepEqual(h, { pressed: 'true', text: 'Remove from Bookmarks' }, `${width} source page: pressed once, bookmarked and said as pressed (${JSON.stringify(h)})`);
+    assert.deepEqual(h, { pressed: 'true', text: 'Remove from Bookmarks', label: 'Remove Journey from Bookmarks', same: true }, `${width} source page: pressed once, bookmarked in place and said as pressed (${JSON.stringify(h)})`);
+    assert.equal(await page.evaluate(() => document.activeElement === window.__oldHeart), true, `${width} source page: #aheart keeps focus after toggling`);
     await page.screenshot({ path: path.join(shots, `source-item-${width}.png`) });
     await page.click('#aheart');
     await page.waitForFunction(() => document.querySelector('#aheart') && document.querySelector('#aheart').title === 'Add to Bookmarks');
     h = await read();
     assert.equal(h.pressed, 'false', `${width} source page: pressed again, not pressed (${JSON.stringify(h)})`);
+    assert.equal(h.label, 'Add Journey to Bookmarks', `${width} source page: pressed again, label names album (${JSON.stringify(h)})`);
+    assert.equal(h.same, true, `${width} source page: #aheart stays connected in place (${JSON.stringify(h)})`);
     assert.deepEqual(state.errors, []);
     ok(`${width} px: a service's own page says its Bookmark button is pressed or not`);
   } finally { await page.context().close(); }

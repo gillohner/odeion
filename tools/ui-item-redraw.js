@@ -109,12 +109,14 @@ async function artistPage(browser, width) {
     await scrollTo(page, 0);
     await page.locator('#ifav').focus();
     assert.equal(await page.locator('#ifav').getAttribute('aria-pressed'), 'false', `${where}: the heart is a toggle, off, to a screen reader too`);
+    assert.equal(await page.locator('#ifav').getAttribute('aria-label'), 'Add Sefa to Bookmarks', `${where}: the heart names the item when unbookmarked`);
     await page.evaluate(() => { window.__old = document.querySelector('#main > *'); });
     const asked = asks(state);
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => window.__old.isConnected && document.querySelector('#ifav').title === 'Remove from Bookmarks', null, { timeout: 3000 })
       .catch(() => assert.fail(`${where}: the heart shows it is on at once`));
     assert.equal(await page.locator('#ifav').getAttribute('aria-pressed'), 'true', `${where}: and says it is pressed at once`);
+    assert.equal(await page.locator('#ifav').getAttribute('aria-label'), 'Remove Sefa from Bookmarks', `${where}: and names the item when bookmarked`);
     await page.keyboard.press('Enter');
     for (let t = 0; !state.hits.some((h) => h.v === '/favourites' && h.m === 'DELETE') && t < 60; t++) await page.waitForTimeout(50);
     assert.deepEqual(state.hits.filter((h) => h.v === '/favourites' && h.m !== 'GET').map((h) => h.m), ['PUT', 'DELETE'], `${where}: the second press takes the bookmark off`);
@@ -123,6 +125,7 @@ async function artistPage(browser, width) {
     await page.waitForTimeout(LATE + 300);
     assert.equal(await page.locator('#ifav').getAttribute('title'), 'Add to Bookmarks', `${where}: the heart is off after both presses`);
     assert.equal(await page.locator('#ifav').getAttribute('aria-pressed'), 'false', `${where}: and not pressed`);
+    assert.equal(await page.locator('#ifav').getAttribute('aria-label'), 'Add Sefa to Bookmarks', `${where}: and still names the item after its redraw`);
     assert.equal(await page.locator('#ifav').evaluate((el) => el === document.activeElement), true, `${where}: the heart keeps focus after its redraw (${await active(page)})`);
     assert.equal(await page.evaluate(() => window.__skel), 0, `${where}: no skeleton after the heart`);
     // Opening a page is unchanged: the same page opened again starts at the top. (Its own songs

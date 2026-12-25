@@ -613,7 +613,7 @@
       try {
         await api('PUT', '/tags', { ...g.ref, label });
         markTagNoticeSeen(); invalidateTagCaches();
-        heroSending.delete(dk); heroDrafts.delete(dk); heroDraftFocus.delete(dk); toast(`Tagged ${label}`);
+        heroSending.delete(dk); heroDrafts.delete(dk); heroDraftFocus.delete(dk); toast(`Tagged #${label}`);
         render().then(() => heldDrawn(ht), () => heldDrawn(ht));
         await latestDraw(tr.gen);
         tr.done((nb) => heroAddFocus(nb, g.scope));
@@ -627,7 +627,7 @@
     };
     inp.onkeydown = async (e) => {
       if (escKey(e)) { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
-      if (e.key !== 'Enter' || e.repeat || e.isComposing || e.keyCode === 229 || inp.disabled || !inp.value.trim()) return; // (held down, it would send a refused tag again and again)
+      if (e.key !== 'Enter' || e.repeat || e.isComposing || e.keyCode === 229 || inp.disabled) return; // (held down, it would send a refused tag again and again)
       await submitLabel(inp.value.trim());
     };
     inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement) && !suggEl.matches(':hover')) close(); pickingSugg = false; }, 220);
