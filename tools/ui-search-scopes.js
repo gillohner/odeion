@@ -496,6 +496,203 @@ const noOwnerReads = run => {
         });
       }
     }
+    // Duplicate labels in #stags `others` render once
+    await check('1280 node: #stags deduplicates others', async () => {
+      const run = await fx.create(browser, 1280, {
+        role: 'owner',
+        token: 'fixture-owner',
+        fixtures: { '/sources': { body: sources.map(s => ({ ...s })) } },
+      });
+      const { page, context } = run;
+      await context.route(url => url.pathname === '/v1/search/tags', route => route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ mine: [], others: ['ambient', 'ambient'] }),
+      }));
+      await context.route(url => url.pathname === '/v1/search', route => route.fulfill({
+        contentType: 'application/x-ndjson',
+        headers: { 'x-pm-sources': 'library' },
+        body: JSON.stringify({ source: 'library', status: 'ok', hits: [{ kind: 'song', id: 'lib-1', title: 'Review', subtitle: 'Fixture artist', keys: ['track:1'], track_id: 1 }], counts: [], ms: 1 }) + '\n',
+      }));
+      try {
+        await fx.go(page, '/search?q=Review&in=everywhere');
+        await page.locator('#stags [data-stag="ambient"]').first().waitFor();
+        assert.equal(await page.locator('#stags [data-stag="ambient"]').count(), 1, '#stags deduplicates duplicate others');
+        assert.deepEqual(run.state.errors, []);
+      } finally { await context.close(); }
+    });
+    // A stale GET /sources landing after a source was switched off cannot overwrite state.sources or
+    // bring its scope chip back (Search)
+    await check('1280 node: stale GET /sources after svcRankGen bump is ignored on Search', async () => {
+      const run = await fx.create(browser, 1280, {
+        role: 'owner',
+        token: 'fixture-owner',
+        fixtures: { '/sources': { body: sources.map(s => ({ ...s })) } },
+      });
+      const { page, context } = run;
+      let holdQuota = 0;
+      let holdFresh = false;
+      const stale = [];
+      const fresh = [];
+      let curSources = sources.map(s => ({ ...s }));
+      await context.route(url => url.pathname === '/v1/search/tags', route => route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({ mine: [], others: ['ambient'] }),
+      }));
+      await context.route(url => url.pathname === '/v1/sources/qobuz/unofficial', route => {
+        if (route.request().method() === 'GET') {
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ signed_in: true, enabled: true, quality: 'max', health: { ok: true } }) });
+        }
+        return route.fulfill({ contentType: 'application/json', body: '{}' });
+      });
+      await context.route(url => url.pathname === '/v1/sources', async route => {
+        const snap = curSources.map(s => ({ ...s }));
+        if (holdQuota > 0) {
+          holdQuota--;
+          await new Promise(res => stale.push(res));
+        } else if (holdFresh) {
+          await new Promise(res => fresh.push(res));
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(snap) });
+      });
+      await context.route(url => url.pathname === '/v1/sources/tidal/enabled', route => {
+        const on = JSON.parse(route.request().postData()).enabled;
+        curSources = curSources.map(s => (s.id === 'tidal' ? { ...s, enabled: on } : s));
+        return route.fulfill({ contentType: 'application/json', body: '{}' });
+      });
+      await context.route(url => url.pathname === '/v1/search', route => route.fulfill({
+        contentType: 'application/x-ndjson',
+        headers: { 'x-pm-sources': 'library' },
+        body: JSON.stringify({ source: 'library', status: 'ok', hits: [{ kind: 'song', id: 'lib-1', title: 'Review', subtitle: 'Fixture artist', keys: ['track:1'], track_id: 1 }], counts: [], ms: 1 }) + '\n',
+      }));
+      const clearSourcesViaQobuz = async () => {
+        await page.locator('.nav-item[data-view="settings"]').click();
+        await page.locator('#settab-services').click();
+        const qDet = page.locator('#servicesbox details[data-svc="qobuz"]');
+        await qDet.waitFor();
+        if (!(await qDet.evaluate(el => el.open))) await qDet.locator('summary').click();
+        const sw = page.locator('#qbon');
+        await sw.waitFor();
+        if (await sw.isChecked()) await sw.uncheck(); else await sw.check();
+        await page.locator('.toast').filter({ hasText: 'Qobuz full tracks' }).waitFor();
+      };
+      try {
+        // Settle initial load first so connect() has already finished
+        await fx.go(page, '/settings/services');
+        await clearSourcesViaQobuz();
+        holdQuota = 1;
+        await page.locator('#search').fill('Review');
+        await page.locator('#search').press('Enter');
+        await page.locator('#sresults .srow').first().waitFor();
+        for (let i = 0; i < 40 && stale.length < 1; i++) await page.waitForTimeout(50);
+        assert.ok(stale.length >= 1, `Search /sources request in flight (${stale.length})`);
+        await page.locator('.nav-item[data-view="settings"]').click();
+        await page.locator('#settab-services').click();
+        const tDet1 = page.locator('#servicesbox details[data-svc="tidal"]');
+        await tDet1.waitFor();
+        if (!(await tDet1.evaluate(el => el.open))) await tDet1.locator('summary').click();
+        holdFresh = true;
+        await page.locator('[data-src-on="tidal"]').uncheck();
+        await page.locator('.toast').filter({ hasText: 'is off' }).waitFor();
+        await fx.landed(page, /\/v1\/sources$/, () => { while (stale.length) stale.shift()(); });
+        holdFresh = false;
+        await page.locator('#search').fill('Again');
+        await page.locator('#search').press('Enter');
+        await page.locator('#scopechips [data-scope-in="qobuz"]').waitFor();
+        assert.equal(await page.locator('[data-scope-in="tidal"]').count(), 0, 'stale Search /sources cannot reintroduce disabled TIDAL');
+        assert.deepEqual(run.state.errors, []);
+      } finally {
+        while (stale.length) stale.shift()();
+        while (fresh.length) fresh.shift()();
+        await context.close();
+      }
+    });
+    // Same stale GET /sources race in phone-mode Home (20-service-library.js drawPhoneHome)
+    await check('1280 phone home: stale GET /sources after svcRankGen bump is ignored', async () => {
+      const PHONE_HOME_INFO = { ...PHONE_INFO, capabilities: [...PHONE_INFO.capabilities, 'home'] };
+      const run = await fx.create(browser, 1280, {
+        role: 'owner',
+        token: 'fixture-owner',
+        fixtures: { '/info': { body: PHONE_HOME_INFO }, '/sources': { body: sources.map(s => ({ ...s })) } },
+      });
+      const { page, context } = run;
+      let holdQuota = 0;
+      let holdFresh = false;
+      let holdPlayOrder = false;
+      const stale = [];
+      const fresh = [];
+      const poHeld = [];
+      let tidalSignedIn = true;
+      let curSources = sources.map(s => ({ ...s }));
+      await context.route(url => url.pathname === '/v1/play-order', async route => {
+        if (holdPlayOrder) await new Promise(res => poHeld.push(res));
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ sources: ['qobuz', 'tidal'] }) });
+      });
+      await context.route(url => url.pathname === '/v1/sources/qobuz/unofficial', route => {
+        if (route.request().method() === 'GET') {
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ signed_in: true, enabled: true, quality: 'max', health: { ok: true } }) });
+        }
+        return route.fulfill({ contentType: 'application/json', body: '{}' });
+      });
+      await context.route(url => url.pathname === '/v1/sources/tidal/signin', route => route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify(tidalSignedIn
+          ? { chosen: 'device', in_use: { way: 'device', label: 'Signed in' }, ways: [{ id: 'device', available: true }], details: { status: { signed_in: false }, unofficial: { signed_in: true, enabled: true, session_client: 'device', health: { ok: true, lossy: true, detail: 'AAC only' } } } }
+          : { chosen: null, in_use: null, ways: [{ id: 'device', available: true }], details: { status: { signed_in: false }, unofficial: { signed_in: false } } }),
+      }));
+      await context.route(url => url.pathname === '/v1/sources/tidal/unofficial/login', route => {
+        tidalSignedIn = false;
+        curSources = curSources.map(s => (s.id === 'tidal' ? { ...s, enabled: false, status: 'not configured' } : s));
+        return route.fulfill({ contentType: 'application/json', body: '{}' });
+      });
+      await context.route(url => url.pathname === '/v1/sources', async route => {
+        const snap = curSources.map(s => ({ ...s }));
+        if (holdQuota > 0) {
+          holdQuota--;
+          await new Promise(res => stale.push(res));
+        } else if (holdFresh) {
+          await new Promise(res => fresh.push(res));
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(snap) });
+      });
+      await context.route(url => url.pathname === '/v1/search', route => route.fulfill({
+        contentType: 'application/x-ndjson',
+        headers: { 'x-pm-sources': 'qobuz' },
+        body: JSON.stringify({ source: 'qobuz', status: 'ok', hits: [{ kind: 'song', id: 'qobuz-1', title: 'Review', subtitle: 'Fixture artist' }], counts: [], ms: 1 }) + '\n',
+      }));
+      try {
+        await fx.go(page, '/settings/services');
+        const qDet = page.locator('#servicesbox details[data-svc="qobuz"]');
+        await qDet.waitFor();
+        await qDet.locator('summary').click();
+        await page.locator('#qbon').uncheck();
+        await page.locator('.toast').filter({ hasText: 'Qobuz full tracks are off' }).waitFor();
+        holdQuota = 1;
+        await page.locator('.nav-item[data-view="home"]').click();
+        for (let i = 0; i < 40 && stale.length < 1; i++) await page.waitForTimeout(50);
+        assert.ok(stale.length >= 1, `Phone Home /sources request in flight (${stale.length})`);
+        await page.locator('.nav-item[data-view="settings"]').click();
+        await page.locator('#settab-services').click();
+        const tDet = page.locator('#servicesbox details[data-svc="tidal"]');
+        await tDet.waitFor();
+        await tDet.locator('summary').click();
+        holdFresh = true;
+        await page.locator('#tfout').click();
+        await page.locator('.toast').filter({ hasText: 'Signed out of TIDAL' }).waitFor();
+        await fx.landed(page, /\/v1\/sources$/, () => { while (stale.length) stale.shift()(); });
+        holdFresh = false;
+        holdPlayOrder = true;
+        await page.locator('#search').fill('Again');
+        await page.locator('#search').press('Enter');
+        await page.locator('#scopechips [data-scope-in="qobuz"]').waitFor();
+        assert.equal(await page.locator('[data-scope-in="tidal"]').count(), 0, 'stale Phone Home /sources cannot reintroduce signed-out TIDAL');
+        assert.deepEqual(run.state.errors, []);
+      } finally {
+        while (stale.length) stale.shift()();
+        while (fresh.length) fresh.shift()();
+        while (poHeld.length) poHeld.shift()();
+        await context.close();
+      }
+    });
     assert.equal(failures, 0, `${failures} source-control cases failed`);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
