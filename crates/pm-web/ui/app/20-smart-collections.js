@@ -295,16 +295,16 @@
             if (addTag(tagBox.value) === 'empty') { tagBox.value = ''; if (tagHits) tagHits.innerHTML = ''; }
             return;
           }
-          const q = tagBox.value.trim().replace(/^#+/, '');
+          const q = cleanTag(tagBox.value);
           if (!q) { tagHits.innerHTML = ''; return; }
           tagTimer = setTimeout(async () => {
             try {
               const res = await api('GET', `/search/tags?prefix=${encodeURIComponent(q)}`);
               const live = $('#smtagq', main);
               const hits = $('#smtaghits', main); // (the page may have been drawn again meanwhile)
-              if (!hits || !live || live.value.trim().replace(/^#+/, '') !== q) return;
+              if (!hits || !live || cleanTag(live.value) !== q) return;
               const mine = (res.mine || []).map((t) => ({ label: t.label, note: `Your tag · ${t.count}`, own: true }));
-              const others = (res.others || []).filter((l) => !mine.some((m) => m.label === l)).map((l) => ({ label: l, note: 'On Pubky', own: false }));
+              const others = [...new Set(res.others || [])].filter((l) => !mine.some((m) => m.label === l)).map((l) => ({ label: l, note: 'On Pubky', own: false }));
               const all = [...mine, ...others].filter((x) => !(cur.tags || []).includes(x.label)).slice(0, 10);
               hits.innerHTML = all.length
                 ? `<div class="chips" style="margin-top:6px;margin-bottom:0">${all.map((x, k) => `<button type="button" class="chip ${x.own ? 'on' : ''}" data-smtagpick="${esc(x.label)}" title="${esc(x.note)}">#${esc(x.label)} <span class="count">${esc(x.note)}</span></button>`).join('')}</div>`
@@ -406,12 +406,14 @@
       $('.smartedit', main).onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-smrm], [data-smseedrm], [data-smtagrm], #smadd')) e.preventDefault(); };
       const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
       const editor = () => nav === navGen && state.view === 'smart-edit' && state.viewArg === sid;
-      const lockEdit = (lock) => {
+      const lockEdit = (lock, skip = null) => {
         busyEdit = lock;
         if (!editor()) return;
         for (const s of ['#smsave', '#smdel']) {
           const b = $(s, main);
-          if (b) b.disabled = lock;
+          if (!b || b === skip) continue;
+          if (lock) { b.setAttribute('aria-disabled', 'true'); b.setAttribute('aria-busy', 'true'); b.classList.add('is-busy'); }
+          else { b.removeAttribute('aria-disabled'); b.removeAttribute('aria-busy'); b.classList.remove('is-busy'); }
         }
       };
       if (busyEdit) lockEdit(true);
@@ -441,7 +443,7 @@
         clearTimeout(delTimer); delTimer = null;
         const delBtn = $('#smdel', main);
         if (delBtn && delBtn.dataset.armed) { delete delBtn.dataset.armed; delBtn.innerHTML = `${icon('trash')} Delete`; }
-        lockEdit(true);
+        lockEdit(true, liveBtn === saveBtn ? saveBtn : null);
         try {
           const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body());
           toast(`Saved “${saved.name}”`);
@@ -469,7 +471,7 @@
           clearTimeout(delTimer); delTimer = null;
           const had = document.activeElement === del;
           const wa = had ? watchAct(true, del) : null;
-          lockEdit(true);
+          lockEdit(true, del);
           try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); toast('Smart collection deleted'); if (editor()) setView('playlists'); }
           catch (e) {
             if (del.isConnected) { delete del.dataset.armed; del.innerHTML = `${icon('trash')} Delete`; }

@@ -66,7 +66,7 @@ const TAGGED_COL = {
       const fixtures = {
         '/discover/tags/ambient': { body: TAG_INFO },
         '/discover/co-tags': { body: { tags: [] } },
-        '/search/tags': { body: { mine: [{ label: 'chill', count: 2 }, { label: WIDE_TAG, count: 123 }], others: ['ambi', '🌙'.repeat(12)] } },
+        '/search/tags': { body: { mine: [{ label: 'chill', count: 2 }, { label: WIDE_TAG, count: 123 }], others: ['ambi', 'ambi', '🌙'.repeat(12)] } },
         '/zones': { body: [Z] },
         '/outputs': { body: [{ id: 'upnp:living', name: 'Living', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
         '/zones/living/queue': { body: [] },
@@ -108,9 +108,14 @@ const TAGGED_COL = {
       check(await page.getAttribute('[data-smreach="all"]', 'aria-checked') === 'true', `${at}: reach starts on everyone`);
       check(savedPayloads.length === 0, `${at}: opening editor writes nothing`);
 
-      // 2. Typing in tag box offers origin suggestions without writing anything
-      await page.fill('#smtagq', 'ch');
+      // 2. Typing in tag box offers origin suggestions without writing anything (lowercased prefix, deduplicated others)
+      state.hits.length = 0;
+      await page.fill('#smtagq', '#Ch');
       await page.waitForSelector('[data-smtagpick="chill"]');
+      const tagAsk = state.hits.find((h) => h.v === '/search/tags');
+      const ambiCount = await page.locator('[data-smtagpick="ambi"]').count();
+      check(tagAsk && tagAsk.q === '?prefix=ch', `${at}: /search/tags sends lowercase prefix without # (${tagAsk && tagAsk.q})`);
+      check(ambiCount === 1, `${at}: duplicate network tag suggestions are deduplicated (${ambiCount})`);
       const mineTitle = await page.getAttribute('[data-smtagpick="chill"]', 'title') || '';
       const pubTitle = await page.getAttribute('[data-smtagpick="ambi"]', 'title') || '';
       check(mineTitle.includes('Your tag'), `${at}: mine suggestion shows origin (${mineTitle})`);
@@ -199,9 +204,9 @@ const TAGGED_COL = {
       await page.keyboard.press('Enter');
       const saveBusy = await page.waitForFunction(() => {
         const b = document.querySelector('#smsave');
-        return b && b.disabled && { saveDis: b.disabled };
+        return b && b.getAttribute('aria-disabled') === 'true' && { ariaDis: b.getAttribute('aria-disabled'), busy: b.getAttribute('aria-busy'), dis: b.disabled, active: document.activeElement?.id };
       }, null, { timeout: 5000 }).then((h) => h.jsonValue());
-      check(saveBusy && saveBusy.saveDis, `${at}: #smsave disables while saving (${JSON.stringify(saveBusy)})`);
+      check(saveBusy && saveBusy.ariaDis === 'true' && saveBusy.busy === 'true' && !saveBusy.dis && saveBusy.active === 'smsave', `${at}: #smsave stays focusable (aria-disabled) while saving (${JSON.stringify(saveBusy)})`);
       // Pressing elsewhere while saving keeps the focus from returning on failure (words that take no focus of their own)
       // (on a phone the top bar has no empty place: the page's heading there)
       if (phone) await page.click('#main .page-head h2');
@@ -212,20 +217,20 @@ const TAGGED_COL = {
       await letSave();
       const saveFailed = await page.waitForFunction(() => {
         const b = document.querySelector('#smsave');
-        return b && !b.disabled && /save failed/.test(document.querySelector('#toast')?.textContent || '') && { dis: b.disabled, active: document.activeElement?.id || document.activeElement?.tagName || '' };
+        return b && b.getAttribute('aria-disabled') !== 'true' && /save failed/.test(document.querySelector('#toast')?.textContent || '') && { ariaDis: b.getAttribute('aria-disabled'), active: document.activeElement?.id || document.activeElement?.tagName || '' };
       }, null, { timeout: 5000 }).then((h) => h.jsonValue());
-      check(saveFailed && !saveFailed.dis && saveFailed.active !== 'smsave', `${at}: failed #smsave unlocks without stealing focus after outside tap (${JSON.stringify(saveFailed)})`);
-      // Failed #smsave without leaving #smsave returns focus to #smsave
+      check(saveFailed && saveFailed.ariaDis === null && saveFailed.active !== 'smsave', `${at}: failed #smsave unlocks without stealing focus after outside tap (${JSON.stringify(saveFailed)})`);
+      // Failed #smsave without leaving #smsave keeps focus on #smsave
       holdSave = true;
       await page.focus('#smsave');
       await page.keyboard.press('Enter');
-      await page.waitForFunction(() => !!document.querySelector('#smsave')?.disabled, null, { timeout: 5000 });
+      await page.waitForFunction(() => document.querySelector('#smsave')?.getAttribute('aria-disabled') === 'true', null, { timeout: 5000 });
       await letSave();
       const saveKept = await page.waitForFunction(() => {
         const b = document.querySelector('#smsave');
-        return b && !b.disabled && { dis: b.disabled, active: document.activeElement?.id };
+        return b && b.getAttribute('aria-disabled') !== 'true' && { ariaDis: b.getAttribute('aria-disabled'), active: document.activeElement?.id };
       }, null, { timeout: 5000 }).then((h) => h.jsonValue());
-      check(saveKept && !saveKept.dis && saveKept.active === 'smsave', `${at}: failed #smsave restores focus to #smsave (${JSON.stringify(saveKept)})`);
+      check(saveKept && saveKept.ariaDis === null && saveKept.active === 'smsave', `${at}: failed #smsave keeps focus on #smsave (${JSON.stringify(saveKept)})`);
       // (Enter still held from that press doesn't save again)
       const repSave = await page.evaluate(() => {
         const ev = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
@@ -305,25 +310,25 @@ const TAGGED_COL = {
       const delBusy = await page.waitForFunction(() => {
         const b = document.querySelector('#smdel');
         const s = document.querySelector('#smsave');
-        return b && b.disabled && { delDis: b.disabled, saveDis: s && s.disabled };
+        return b && b.getAttribute('aria-disabled') === 'true' && { delAria: b.getAttribute('aria-disabled'), saveAria: s && s.getAttribute('aria-disabled'), delDis: b.disabled, active: document.activeElement?.id };
       }, null, { timeout: 5000 }).then((h) => h.jsonValue());
-      check(delBusy && delBusy.delDis && delBusy.saveDis, `${at}: #smdel locks Save and Delete while deleting (${JSON.stringify(delBusy)})`);
+      check(delBusy && delBusy.delAria === 'true' && delBusy.saveAria === 'true' && !delBusy.delDis && delBusy.active === 'smdel', `${at}: #smdel locks Save and Delete with aria-disabled while deleting (${JSON.stringify(delBusy)})`);
       await letDel();
       const delFail = await page.waitForFunction(() => {
         const b = document.querySelector('#smdel');
-        return b && !b.disabled && /delete refused/.test(document.querySelector('#toast')?.textContent || '') && { armed: !!b.dataset.armed, active: document.activeElement?.id };
+        return b && b.getAttribute('aria-disabled') !== 'true' && /delete refused/.test(document.querySelector('#toast')?.textContent || '') && { armed: !!b.dataset.armed, active: document.activeElement?.id };
       }, null, { timeout: 5000 }).then((h) => h.jsonValue());
-      check(delFail && !delFail.armed && delFail.active === 'smdel', `${at}: failed #smdel resets arming and restores focus (${JSON.stringify(delFail)})`);
+      check(delFail && !delFail.armed && delFail.active === 'smdel', `${at}: failed #smdel resets arming and keeps focus (${JSON.stringify(delFail)})`);
       // Save pressed while Really delete? is up: the next press on Delete asks again, also when the save fails
       // (the 3 s of its own don't run here, so only Save can do it)
       await page.evaluate(() => { const st = window.setTimeout; window.__st = st; window.setTimeout = (f, ms, ...a) => (ms === 3000 ? 0 : st(f, ms, ...a)); });
       putFails = true; const letPut = holdNext();
       await page.click('#smdel');
       await page.click('#smsave');
-      const both = await page.waitForFunction(() => { const s = document.querySelector('#smsave'); return s.disabled && { save: s.disabled, del: document.querySelector('#smdel').disabled }; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
-      check(both && both.del, `${at}: Save locks Delete too while it saves (${JSON.stringify(both)})`);
+      const both = await page.waitForFunction(() => { const s = document.querySelector('#smsave'); return s.getAttribute('aria-disabled') === 'true' && { save: s.getAttribute('aria-disabled'), del: document.querySelector('#smdel').getAttribute('aria-disabled') }; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
+      check(both && both.del === 'true', `${at}: Save locks Delete too while it saves (${JSON.stringify(both)})`);
       await letPut();
-      const saveDisarms = await page.waitForFunction(() => /save refused/.test(document.querySelector('#toast')?.textContent || '') && !document.querySelector('#smdel').disabled && { armed: !!document.querySelector('#smdel').dataset.armed, words: document.querySelector('#smdel').textContent.trim() }, null, { timeout: 8000 }).then((h) => h.jsonValue(), () => null);
+      const saveDisarms = await page.waitForFunction(() => /save refused/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#smdel')?.getAttribute('aria-disabled') !== 'true' && { armed: !!document.querySelector('#smdel').dataset.armed, words: document.querySelector('#smdel').textContent.trim() }, null, { timeout: 8000 }).then((h) => h.jsonValue(), () => null);
       await page.evaluate(() => { window.setTimeout = window.__st; });
       check(saveDisarms && !saveDisarms.armed && saveDisarms.words === 'Delete', `${at}: Save takes Really delete? back (${JSON.stringify(saveDisarms)})`);
       putFails = false;

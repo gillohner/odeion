@@ -639,6 +639,27 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .sub { fo
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow { font-size: var(--fs-2xs); }
 /* (the author's short key goes on in a second line with large text; cut off, it can't be told from another) */
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow code { white-space: normal; overflow-wrap: anywhere; }
+/* Smart collections and Person pages (phones): match the compact 112 px hero used on collections
+   and item pages so primary actions and the first rows appear on the first screen. */
+html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) { grid-template-columns: 112px minmax(0, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--sp-1) var(--sp-4); align-items: start; }
+html[data-shell="phone"] .main > .back + .hero:is(:has(> div > .actions > #smplay), .person) { margin-top: var(--sp-2); }
+html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) > .art { width: 112px; grid-row: 1 / span 4; align-self: start; }
+html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) > div:not(.art) { display: contents; }
+html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 2; margin: 0; min-width: 0; }
+html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) > div:not(.art) > :is(.actions, .smmeta-tags, .blurb, #pfollowArea, .chips, p.muted) { grid-column: 1 / -1; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #smplay) > div:not(.art) > .actions { margin-top: var(--sp-2) !important; gap: var(--sp-2); flex-wrap: wrap; }
+html[data-shell="phone"] #main > .hero.person > div:not(.art) > :is(.blurb, p.muted) { margin-top: var(--sp-1); }
+html[data-shell="phone"] #main > .hero.person > div:not(.art) > #pfollowArea .actions { margin-top: var(--sp-2) !important; gap: var(--sp-2); flex-wrap: wrap; }
+html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
+html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) .sub { font-size: var(--fs-md); }
+html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) .eyebrow { font-size: var(--fs-2xs); }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #smplay) { container: smhero / inline-size; }
+html[data-shell="phone"] #main > .hero.person { container: phero / inline-size; }
+/* At 200 % text size on phones, stack the cover/avatar above the title so long names use the full width */
+@container (width < 26ch) {
+  html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > :is(#plplay, #smplay)), .person) > .art { width: 96px; grid-row: 1; grid-column: 1 / -1; font-size: var(--fs-2xl); }
+  html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > :is(#plplay, #smplay)), .person) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 1 / -1; }
+}
 /* Touch screens in the desktop layout (tablets): 40 px targets */
 @media (pointer: coarse) {
   .actions > .btn { min-height: 40px; }

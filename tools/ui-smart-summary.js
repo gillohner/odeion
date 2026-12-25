@@ -138,18 +138,19 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       refuse = true; putCount = 0;
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
       await page.focus('#smsave'); await page.keyboard.press('Enter');
-      await page.waitForFunction(() => /store is full/.test(document.querySelector('#toast').textContent) && !document.querySelector('#smsave').disabled, null, { timeout: 5000 }).catch(() => {});
-      const afterFail = await page.evaluate(() => ({ said: document.querySelector('#toast').textContent, on: document.activeElement?.id, save: document.querySelector('#smsave')?.disabled, del: document.querySelector('#smdel')?.disabled }));
-      check(putCount === 1 && /store is full/.test(afterFail.said) && afterFail.on === 'smsave' && afterFail.save === false && afterFail.del === false, `${at}: a refused Save keeps the focus on Save, both buttons free again (${JSON.stringify(afterFail)})`);
+      await page.waitForFunction(() => /store is full/.test(document.querySelector('#toast').textContent) && document.querySelector('#smsave')?.getAttribute('aria-disabled') !== 'true', null, { timeout: 5000 }).catch(() => {});
+      const afterFail = await page.evaluate(() => ({ said: document.querySelector('#toast').textContent, on: document.activeElement?.id, saveDis: document.querySelector('#smsave')?.disabled, saveAria: document.querySelector('#smsave')?.getAttribute('aria-disabled'), delAria: document.querySelector('#smdel')?.getAttribute('aria-disabled') }));
+      check(putCount === 1 && /store is full/.test(afterFail.said) && afterFail.on === 'smsave' && afterFail.saveDis === false && afterFail.saveAria === null && afterFail.delAria === null, `${at}: a refused Save keeps the focus on Save, both buttons free again (${JSON.stringify(afterFail)})`);
       refuse = false; putCount = 0;
-      // Save disables while in flight so double-click sends only once; a rule added meanwhile leaves both waiting
+      // Save locks with aria-disabled (keeping focus) while in flight so double-click sends only once; a rule added meanwhile leaves both waiting
       let letGo; hold = new Promise((res) => { letGo = res; });
-      await page.locator('#smsave').dblclick();
-      const saveBusy = await page.evaluate(() => ({ save: !!document.querySelector('#smsave')?.disabled, del: !!document.querySelector('#smdel')?.disabled }));
-      check(saveBusy.save && saveBusy.del, `${at}: Save and Delete disable while saving (${JSON.stringify(saveBusy)})`);
+      await page.focus('#smsave');
+      await page.locator('#smsave').dblclick({ force: true });
+      const saveBusy = await page.evaluate(() => ({ save: document.querySelector('#smsave')?.getAttribute('aria-disabled'), del: document.querySelector('#smdel')?.getAttribute('aria-disabled'), dis: !!document.querySelector('#smsave')?.disabled, active: document.activeElement?.id }));
+      check(saveBusy.save === 'true' && saveBusy.del === 'true' && !saveBusy.dis && saveBusy.active === 'smsave', `${at}: Save and Delete stay focusable with aria-disabled while saving (${JSON.stringify(saveBusy)})`);
       await page.click('#smadd');
-      const stillBusy = await page.evaluate(() => ({ save: !!document.querySelector('#smsave')?.disabled, del: !!document.querySelector('#smdel')?.disabled }));
-      check(stillBusy.save && stillBusy.del, `${at}: a rule added while saving leaves Save and Delete waiting (${JSON.stringify(stillBusy)})`);
+      const stillBusy = await page.evaluate(() => ({ save: document.querySelector('#smsave')?.getAttribute('aria-disabled'), del: document.querySelector('#smdel')?.getAttribute('aria-disabled') }));
+      check(stillBusy.save === 'true' && stillBusy.del === 'true', `${at}: a rule added while saving leaves Save and Delete waiting (${JSON.stringify(stillBusy)})`);
       letGo(); hold = null;
       await page.waitForSelector('#smplay', { timeout: 5000 }).catch(() => {});
       check(putCount === 1, `${at}: double-clicking Save sends PUT once (${putCount})`);
@@ -172,11 +173,11 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       refuse = true; delCount = 0;
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
       await page.focus('#smdel'); await page.keyboard.press('Enter');
-      await page.waitForFunction(() => /store is full/.test(document.querySelector('#toast').textContent) && !document.querySelector('#smdel').disabled, null, { timeout: 5000 }).catch(() => {});
-      const afterDelFail = await page.evaluate(() => ({ said: document.querySelector('#toast').textContent, on: document.activeElement?.id, save: document.querySelector('#smsave')?.disabled, del: document.querySelector('#smdel')?.disabled }));
-      check(delCount === 1 && /store is full/.test(afterDelFail.said) && afterDelFail.on === 'smdel' && afterDelFail.save === false && afterDelFail.del === false, `${at}: a refused Delete keeps the focus on Delete, both buttons free again (${JSON.stringify(afterDelFail)})`);
+      await page.waitForFunction(() => /store is full/.test(document.querySelector('#toast').textContent) && document.querySelector('#smdel')?.getAttribute('aria-disabled') !== 'true', null, { timeout: 5000 }).catch(() => {});
+      const afterDelFail = await page.evaluate(() => ({ said: document.querySelector('#toast').textContent, on: document.activeElement?.id, saveAria: document.querySelector('#smsave')?.getAttribute('aria-disabled'), delAria: document.querySelector('#smdel')?.getAttribute('aria-disabled'), delDis: document.querySelector('#smdel')?.disabled }));
+      check(delCount === 1 && /store is full/.test(afterDelFail.said) && afterDelFail.on === 'smdel' && afterDelFail.saveAria === null && afterDelFail.delAria === null && afterDelFail.delDis === false, `${at}: a refused Delete keeps the focus on Delete, both buttons free again (${JSON.stringify(afterDelFail)})`);
       refuse = false; delCount = 0;
-      await page.locator('#smdel').dblclick();
+      await page.locator('#smdel').dblclick({ force: true });
       await page.waitForFunction(() => location.pathname === '/playlists', null, { timeout: 5000 }).catch(() => {});
       check(delCount === 1, `${at}: double-clicking armed Delete sends DELETE once (${delCount})`);
       // A save answered after they went on to another page doesn't pull them back

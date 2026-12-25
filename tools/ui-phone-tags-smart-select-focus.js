@@ -133,6 +133,7 @@ const makeTracks = () => [
         userTags = userTags.map((t) => (srcs.has(t.label) ? (updated++, { ...t, label: to }) : t));
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ to, updated, added: 1, removed: updated }) });
       });
+      let failInitTags = true;
       await page.route('**/v1/tags**', async (r) => {
         const u = new URL(r.request().url());
         if (u.pathname !== '/v1/tags') return r.fallback();
@@ -143,6 +144,7 @@ const makeTracks = () => [
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeserver: { connected: true, lost: false, stale: tagsStale, pending: 0 }, tags: userTags }) });
         }
         if (m === 'GET') {
+          if (failInitTags && u.searchParams.get('track_id')) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver unreachable' }) });
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: fx.SONG, tags: songTags, homeserver: { connected: true, lost: false, stale: false, pending: 0 } }) });
         }
         if (m === 'PUT') {
@@ -166,12 +168,29 @@ const makeTracks = () => [
         return r.fallback();
       });
 
-      // 1. openTagDialog checks
+      // 1. openTagDialog checks (#tdretry on GET /tags error + #tdinput / #tdadd / #tdrm / #tsugg)
       await fx.go(page, '/tracks');
       await page.waitForSelector('#tracklist [data-act="more"]');
       await page.locator('#tracklist [data-act="more"]').first().click({ force: true });
       await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+      await page.waitForSelector('.tagdialog #tdretry', { timeout: 2500 }).catch(() => {});
+      const retryRect = await page.evaluate(() => { const b = document.querySelector('#tdretry'); if (!b) return null; const r = b.getBoundingClientRect(); return { w: r.width, h: r.height }; });
+      check(!!retryRect && (!cfg.phone || retryRect.h >= 43.5), `${cfg.tag}: failed GET /tags in openTagDialog shows #tdretry (${JSON.stringify(retryRect)})`);
+      if (retryRect) {
+        await page.focus('#tdretry');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('#tdretry', { timeout: 3000 });
+        check(await page.evaluate(() => document.activeElement?.id === 'tdretry'), `${cfg.tag}: failed #tdretry keeps focus on #tdretry`);
+        failInitTags = false;
+        await page.keyboard.press('Enter');
+      } else {
+        failInitTags = false;
+        await page.keyboard.press('Escape');
+        await page.locator('#tracklist [data-act="more"]').first().click({ force: true });
+        await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+      }
       await page.waitForSelector('.tagdialog [data-tdrm="ambient"]');
+      if (retryRect) check(await page.evaluate(() => document.activeElement?.dataset?.tdrm === 'ambient'), `${cfg.tag}: successful #tdretry moves focus into loaded tags`);
 
       const tdAttr = await page.evaluate(() => ({
         hint: document.querySelector('#tdinput')?.getAttribute('enterkeyhint'),

@@ -94,6 +94,14 @@ async function runPhone(browser, { width, android = false, zoom = 100, layout = 
     if (zoom !== 100) await page.addStyleTag({ content: `html { text-size-adjust: ${zoom}% !important; -webkit-text-size-adjust: ${zoom}% !important; }` });
     await page.waitForSelector('#plsongs .card-row');
     await page.waitForSelector('#pllocal [data-lrm]');
+    if (width === 360 && !android && !layout) {
+      const plHero = await page.evaluate(() => {
+        const art = document.querySelector('#main > .hero > .art')?.getBoundingClientRect();
+        const h1 = document.querySelector('#main > .hero h1')?.getBoundingClientRect();
+        return art && h1 ? { artW: Math.round(art.width), beside: h1.left >= art.right - 1, stacked: h1.top >= art.bottom - 1, ov: document.documentElement.scrollWidth - document.documentElement.clientWidth } : null;
+      });
+      check(plHero && plHero.ov <= 0 && (zoom === 200 ? (plHero.artW === 96 && plHero.stacked) : (plHero.artW === 112 && plHero.beside)), `${at}: collection hero ${zoom === 200 ? 'stacks cover above title at 200%' : 'keeps 112 px side-by-side layout'} (${JSON.stringify(plHero)})`);
+    }
 
     await page.locator('#pllocal [data-lrm]').scrollIntoViewIfNeeded();
     const lrmReach = await page.evaluate(() => {
@@ -257,6 +265,27 @@ async function runPhone(browser, { width, android = false, zoom = 100, layout = 
     await page.waitForSelector('#ialso .srcrest:not([hidden])');
     const restCount = await page.locator('#ialso .srcrest .src').count();
     check(restCount === 2, `${at}: tapping "2 more" expands remaining ${restCount} sources`);
+
+    if (width === 360 && !android && !layout) {
+      const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
+      await context.route(`**/v1/profiles/${PK}`, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: PK, name: 'Bob Listener With Long Name', known: true, you: false, following: false, followers: 12, following_count: 5, bio: 'Ambient collector.', profile_url: `https://pubky.app/profile/${PK}`, links: [], tags: [['ambient', 5]], tagged: [] }) }));
+      await context.route(`**/v1/shared/${PK}/playlists`, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: '0035WKVKQDHSM', name: 'Night Tapes', items: 2 }]) }));
+      await fx.go(page, `/person/${PK}`);
+      if (zoom !== 100) await page.addStyleTag({ content: `html { text-size-adjust: ${zoom}% !important; -webkit-text-size-adjust: ${zoom}% !important; }` });
+      await page.waitForSelector('#pfollow');
+      const ph = await page.evaluate(() => {
+        const artEl = document.querySelector('#main > .hero.person > .art');
+        const art = artEl?.getBoundingClientRect();
+        const txt = artEl?.querySelector('span')?.firstChild;
+        let gr = null;
+        if (txt) { const range = document.createRange(); range.selectNodeContents(txt); gr = range.getBoundingClientRect(); }
+        const h1 = document.querySelector('#main > .hero.person h1')?.getBoundingClientRect();
+        const fol = document.querySelector('#pfollow')?.getBoundingClientRect();
+        const sh = document.querySelector('#pshared')?.getBoundingClientRect();
+        return art && h1 && fol && sh ? { artW: Math.round(art.width), monoFits: !gr || (gr.top >= art.top + 4 && gr.bottom <= art.bottom - 4 && gr.left >= art.left + 4 && gr.right <= art.right - 4), beside: h1.left >= art.right - 1, stacked: h1.top >= art.bottom - 1, followBottom: Math.round(fol.bottom), sharedTop: Math.round(sh.top), ov: document.documentElement.scrollWidth - document.documentElement.clientWidth } : null;
+      });
+      check(ph && ph.ov <= 0 && ph.monoFits && (zoom === 200 ? (ph.artW === 96 && ph.stacked) : (ph.artW === 112 && ph.beside && ph.followBottom <= 500 && ph.sharedTop <= 540)), `${at}: person hero ${zoom === 200 ? 'stacks avatar above name at 200%' : 'uses compact 112 px hero keeping Follow and Shared on first screen'} (${JSON.stringify(ph)})`);
+    }
 
     check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
   } finally {

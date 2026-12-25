@@ -82,6 +82,16 @@ const phoneRow = (at, h) => {
           check(h && h.kids[0].off === (n === 0), `${at}: Play is ${n === 0 ? 'off (nothing to play)' : 'on'}`);
           check(h && h.over <= 0, `${at}: no sideways scroll (${h && h.over})`);
           if (mobile && h) phoneRow(at, h);
+          if (width === 360 && !android && n === 2) {
+            const hero = await pg.evaluate(() => {
+              const art = document.querySelector('#main > .hero > .art')?.getBoundingClientRect();
+              const h1 = document.querySelector('#main > .hero h1')?.getBoundingClientRect();
+              const play = document.querySelector('#smplay')?.getBoundingClientRect();
+              const songs = document.querySelector('#smsongs')?.getBoundingClientRect();
+              return art && h1 && play && songs ? { artW: Math.round(art.width), beside: h1.left >= art.right - 1, playBottom: Math.round(play.bottom), songsTop: Math.round(songs.top) } : null;
+            });
+            check(hero && hero.artW === 112 && hero.beside && hero.playBottom <= 500 && hero.songsTop <= 540, `${at}: Smart collection uses compact 112 px hero (${JSON.stringify(hero)})`);
+          }
           if (width !== 412 || android) await pg.screenshot({ path: path.join(SHOTS, `smart-${n}-${tag.replace(' ', '-')}.png`) });
           if (n === 1) {
             await run.press('#smplay');
@@ -150,6 +160,14 @@ const phoneRow = (at, h) => {
           check(h && !h.ids.includes('shuffle') && h.kids[0].icon, `${at}: no Shuffle, and Play keeps its icon (${h && h.ids})`);
           if (h) phoneRow(at, h);
           check(h && h.over <= 0, `${at}: no sideways scroll (${h && h.over})`);
+          if (what.startsWith('smart')) {
+            const stack = await run.page.evaluate(() => {
+              const art = document.querySelector('#main > .hero > .art')?.getBoundingClientRect();
+              const h1 = document.querySelector('#main > .hero h1')?.getBoundingClientRect();
+              return art && h1 ? { artW: Math.round(art.width), beside: h1.left >= art.right - 1, stacked: h1.top >= art.bottom - 1 } : null;
+            });
+            check(stack && (k === 200 ? (stack.artW === 96 && stack.stacked) : (stack.artW === 112 && stack.beside)), `${at}: ${k === 200 ? 'cover stacks above title at 200%' : 'cover sits beside title at 130%'} (${JSON.stringify(stack)})`);
+          }
           await run.page.screenshot({ path: path.join(SHOTS, `zoom-${k}-${what.split(',')[0].replace(' ', '-')}.png`) });
         } finally { await run.context.close(); }
       }
