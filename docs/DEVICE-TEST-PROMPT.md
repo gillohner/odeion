@@ -251,7 +251,7 @@ APK of the top PR of the stack (or edge, once merged). A Pubky Ring account; a T
 ## Home, Library, shuffle, radio and downloads from your services (Android, phone mode and node)
 
 Your TIDAL and Qobuz music in Library, Home rows from your services (New from artists you like,
-Discover, your collections), Pinakes rows in the app without a node, Shuffle my music, radio after a
+Suggested on TIDAL, your collections), Pinakes rows in the app without a node, Shuffle my music, radio after a
 streaming song, downloads as files, and big songs that start sooner. Checked without a phone: the
 backends in `crates/pm-offline/tests/phone_mode.rs` and pm-api's tests, the pages at 360/412/1280 px in
 `tools/ui-service-library.js`. Not checked there: the real TIDAL and Qobuz answers (the dev node had no
@@ -261,7 +261,7 @@ full-tracks or Qobuz sign-in), a real phone's network, airplane mode and storage
 APK of the top PR of the stack (or edge, once merged). A TIDAL account (full tracks signed in) and a
 Qobuz account with saved songs, albums, artists and playlists.
 1. App without a node, TIDAL and Qobuz signed in: open the app. It opens on Home. The first rows are
-   "New from artists you like", "Discover" (each song says "Because you saved …") and "Your
+   "New from artists you like", "Suggested on TIDAL" (each song says "Because you saved …") and "Your
    collections on TIDAL and Qobuz", with covers; then Trending songs/albums/artists. No empty row.
 2. Library (My songs): "Your TIDAL" and "Your Qobuz" show your saved songs, albums, artists and
    collections. Tap a song: it plays. Open a collection: its songs show and play.

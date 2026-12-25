@@ -4,6 +4,12 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **Home's TIDAL suggestions row is now titled *Suggested on TIDAL*** instead of *Discover*, so it is distinct from the *Discover* search page. Test: `tools/ui-service-library.js`.
+- **Opening an old Settings address such as `/settings/privacy` or `/settings/backup` keeps its address,** so reloading opens the same *Advanced* section instead of the top of the tab. Tests: `tools/ui-simple-ux-places.js`, `tools/ui-settings-jump-once.js`, `tools/ui-phone-link-targets.js`.
+- **Starting a TIDAL code sign-in while *Music services* refreshes its list still shows the code** instead of staying on the button. Test: `tools/ui-services-redraw.js`.
+
 ### 2026-12-24
 
 - **Play on a collection in the list, and on a song in *My music*, turns right away until the music starts,** also when *My music* is drawn again while it saves. When you play something else meanwhile, the slow answer to the first press no longer takes over the queue or shows a message. A big collection has 2 minutes to find its songs. Tests: `tools/ui-play-starting.js`, `tools/ui-copy-jobs-retry.js`.

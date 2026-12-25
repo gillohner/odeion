@@ -132,10 +132,12 @@ const visibleNav = (page, width) => page.evaluate((w) => {
           // Old routes open consolidated pages & targeted Advanced / service
           for (const [oldUrl, wantTab, wantAdv, wantSvc] of [
             ['/settings/privacy', 'accounts', true, null],
+            ['/settings/home', 'accounts', true, null],
             ['/settings/apps', 'services', true, null],
             ['/settings/playfrom', 'playback', false, null],
             ['/settings/appearance', 'device', false, null],
             ['/settings/backup', 'node', true, null],
+            ['/settings/usage', 'node', true, null],
             ['/settings/nodehome', 'node', true, null],
             ['/sources', 'services', false, null],
             ['/sources/tidal', 'services', false, 'tidal'],
@@ -144,9 +146,15 @@ const visibleNav = (page, width) => page.evaluate((w) => {
             await fx.go(page, oldUrl);
             await page.waitForSelector(`#set-${wantTab}:not([hidden])`, { timeout: 5000 });
             if (wantAdv) {
+              check(new URL(page.url()).pathname === oldUrl, `${at} old route ${oldUrl} keeps its path across navigation (${new URL(page.url()).pathname})`);
               await page.waitForSelector(`#set-${wantTab} details.set-adv`, { state: 'attached', timeout: 5000 });
               const advOpen = await page.$eval(`#set-${wantTab} details.set-adv`, (d) => d.open);
               check(advOpen, `${at} old route ${oldUrl} opens ${wantTab} with Advanced open`);
+              await page.reload();
+              await page.waitForSelector(`#set-${wantTab}:not([hidden])`, { timeout: 5000 });
+              await page.waitForSelector(`#set-${wantTab} details.set-adv`, { state: 'attached', timeout: 5000 });
+              const advAfterReload = await page.$eval(`#set-${wantTab} details.set-adv`, (d) => d.open);
+              check(advAfterReload, `${at} old route ${oldUrl} keeps Advanced open after reload (${new URL(page.url()).pathname})`);
             }
             if (wantSvc) {
               await page.waitForSelector(`#servicesbox details[data-svc="${wantSvc}"]`, { timeout: 5000 });
