@@ -4,6 +4,12 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **A person's Pubky profile link or `pk:` key pasted into Search opens their page.** Before, the link was taken for a song. `#Tag` and `tag:Tag` suggest tags in any case, and Enter or Space held on a row opens it once. Test: `tools/ui-search-shared-link.js`.
+- **Bookmarking a release of SoundCloud, Bandcamp or the Internet Archive no longer draws its page again,** so the keyboard stays on the heart. *Leave* in the player bar and *Write now* under *Library › Node library › Identify* keep the keyboard too while the node works. A station you save, or a station search that answers, while you are on another page changes nothing there and shows on Radio when you come back. Tests: `tools/ui-source-album-actions.js`, `tools/ui-zones-focus.js`, `tools/ui-identify-fixture.js`.
+- **Your tags reads on by itself** while some of your tags are still on their way from or to your homeserver. It waits while a dialog is open, while you type or press something and while the tab is hidden, and draws the page only when something is new. When nothing new comes for a while, *Look again* is there as before. Test: `tools/ui-tagging-one-tap.js`.
+
 ### 2026-12-24
 
 - **Back works while a menu's choice is still running.** One press leaves the page; before, the first one did nothing. A dialog or menu that opens a moment later still closes with Back and the page stays. Closing a sheet of Now playing right before Now playing itself no longer leaves an extra step for Back. Tests: `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-phone-dialog-actions.js`, `tools/ui-np-stop.js`.

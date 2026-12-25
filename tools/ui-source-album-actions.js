@@ -168,41 +168,79 @@ async function run(browser, width, opts = {}) {
     if (!mobile) check(h && h.active === 'aheart', `${tag}: ♡ keeps keyboard focus (${h && h.active})`);
     if (width === 1280) {
       // Leaving source-item while setFavourite is in flight must not fail or redraw the new page
-      let relFav; const favHold = new Promise((res) => { relFav = res; });
+      let relFav; let favHold = new Promise((res) => { relFav = res; }); let favAsked = 0;
       await page.route('**/v1/favourites**', async (r) => {
-        if (r.request().method() === 'DELETE') { await favHold; favs = []; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({}) }); }
+        if (r.request().method() === 'DELETE') { favAsked++; await favHold; favs = []; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({}) }); }
         return r.fallback();
       });
+      const askedFor = async (n) => { for (let t = 0; t < 100 && n() < 1; t++) await page.waitForTimeout(50); return n() >= 1; };
+      const toHome = async () => { await page.click('.nav-item[data-view="home"]'); await page.waitForFunction(() => location.pathname === '/' && !!document.querySelector('#main h2'), null, { timeout: 8000 }); };
       await page.click('#aheart');
-      await page.waitForTimeout(100);
+      check(await askedFor(() => favAsked), `${tag}: the Bookmark change is on its way`);
       await page.click('.nav-item[data-view="home"]');
       await page.waitForFunction(() => location.pathname === '/' && !!document.querySelector('#main h2'), null, { timeout: 3000 });
       await page.evaluate(() => { window.__homeH2 = document.querySelector('#main h2'); });
       relFav();
+      // (said once the answer and the bookmarks read after it are in: a wrong redraw comes right then)
+      check(await page.waitForFunction(() => /Removed from Bookmarks/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 8000 }).then(() => true, () => false), `${tag}: the Bookmark change is said on Home`);
       await page.waitForTimeout(250);
       check(await page.evaluate(() => location.pathname === '/' && document.querySelector('#main h2') === window.__homeH2), `${tag}: leaving source-item during Bookmark toggle does not redraw Home`);
 
+      // Left and opened again while the change is on its way: the heart now on the page says what came of it
+      await page.goBack(); await page.waitForSelector('#aheart[aria-pressed="false"]', { timeout: 8000 });
+      await page.click('#aheart'); await page.waitForSelector('#aheart[aria-pressed="true"]', { timeout: 8000 });
+      favHold = new Promise((res) => { relFav = res; }); favAsked = 0;
+      await page.click('#aheart'); check(await askedFor(() => favAsked), `${tag}: a second Bookmark change is on its way`);
+      await toHome(); await page.goBack();
+      await page.waitForSelector('#aheart', { timeout: 8000 });
+      const heartBefore = await page.getAttribute('#aheart', 'aria-pressed');
+      relFav();
+      const heartAfter = await page.waitForSelector('#aheart[aria-pressed="false"]', { timeout: 8000 }).then(() => 'false', () => 'true');
+      check(heartBefore === 'true' && heartAfter === 'false', `${tag}: the page opened again shows the finished Bookmark change (${heartBefore} -> ${heartAfter})`);
+
       // Leaving Radio while saving a station is in flight must not redraw Home either
-      let relSave; const saveHold = new Promise((res) => { relSave = res; });
-      await page.route('**/v1/radio/search*', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ stations: [{ id: 'st1', name: 'FIP', url: 'https://fip.example/stream', country: 'FR', tags: ['eclectic'] }] }) }));
+      let relSave; let saveHold = new Promise((res) => { relSave = res; }); let saveAsked = 0; const savedSt = [];
+      let relFind = null; let findHold = null; let findAsked = 0;
+      const toRadio = async () => { await page.click('.nav-item[data-view="library"]'); await page.click('#main .libnav [data-libnav="radio"]'); await page.waitForSelector('#rq'); };
+      const FIP = { id: 'st1', name: 'FIP', url: 'https://fip.example/stream', country: 'FR', tags: ['eclectic'] };
+      await page.route('**/v1/radio/search*', async (r) => { findAsked++; if (findHold) await findHold; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ stations: [FIP] }) }); });
       await page.route('**/v1/radio/stations', async (r) => {
-        if (r.request().method() === 'PUT') { await saveHold; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) }); }
-        return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ stations: [] }) });
+        if (r.request().method() === 'PUT') { saveAsked++; await saveHold; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true }) }); }
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ stations: savedSt }) });
       });
-      await page.click('.nav-item[data-view="radio"]');
-      await page.waitForSelector('#rq');
+      await toRadio();
       await page.fill('#rq', 'FIP');
       await page.click('#rsearch');
       await page.waitForSelector('[data-st-save="st1"]');
       await page.click('[data-st-save="st1"]');
-      await page.waitForTimeout(100);
+      check(await askedFor(() => saveAsked), `${tag}: the station's Save is on its way`);
       await page.click('.nav-item[data-view="home"]');
       await page.waitForFunction(() => location.pathname === '/' && !!document.querySelector('#main h2'), null, { timeout: 3000 });
       await page.evaluate(() => { window.__homeH2 = document.querySelector('#main h2'); });
       relSave();
-      await page.waitForFunction(() => /Station saved/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
+      check(await page.waitForFunction(() => /Station saved/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 8000 }).then(() => true, () => false), `${tag}: the saved station is said on Home`);
       await page.waitForTimeout(200);
       check(await page.evaluate(() => location.pathname === '/' && document.querySelector('#main h2') === window.__homeH2), `${tag}: leaving Radio while Save is in flight does not redraw Home`);
+
+      // Radio left and opened again while Save is on its way: it says the station is saved
+      await toRadio(); await page.waitForSelector('[data-st-save="st1"]');
+      saveHold = new Promise((res) => { relSave = res; }); saveAsked = 0;
+      await page.click('[data-st-save="st1"]'); check(await askedFor(() => saveAsked), `${tag}: a second Save is on its way`);
+      await toHome(); await toRadio(); await page.waitForSelector('[data-st-save="st1"]');
+      savedSt.push(FIP); relSave();
+      check(await page.waitForSelector('#rsaved [data-st-row="st1"]', { timeout: 8000 }).then(() => true, () => false), `${tag}: Radio opened again shows the station once it is saved`);
+
+      // A station search whose answer comes after Radio was left: Search's own words stay in the address,
+      // and the stations are there on the next visit
+      findHold = new Promise((res) => { relFind = res; }); findAsked = 0;
+      await page.fill('#rq', 'Nova'); await page.click('#rsearch'); check(await askedFor(() => findAsked), `${tag}: the station search is on its way`);
+      await page.fill('#search', 'journey'); await page.press('#search', 'Enter');
+      await page.waitForFunction(() => location.pathname === '/search' && /journey/.test(location.search), null, { timeout: 8000 });
+      const answered = page.waitForResponse(/\/v1\/radio\/search/, { timeout: 8000 }); relFind(); await (await answered).finished(); await page.waitForTimeout(250);
+      const kept = await page.evaluate(() => location.pathname + location.search);
+      check(/^\/search\?/.test(kept) && /journey/.test(kept), `${tag}: a station search answered on another page leaves its address alone (${kept})`);
+      await toRadio();
+      check(await page.waitForFunction(() => /Nova/.test(document.querySelector('#rresults')?.textContent || ''), null, { timeout: 8000 }).then(() => true, () => false), `${tag}: Radio's next visit has the stations found meanwhile`);
     }
     check(!state.errors.length, `${tag}: no page errors (${state.errors.join(' | ')})`);
   } finally { await context.close(); }

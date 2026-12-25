@@ -228,8 +228,8 @@
     const q = search.value.trim();
     if (!q) { if (shellMode() !== 'phone') leaveSearch(); else if (state.view === 'search' && state.viewArg && state.viewArg.q) setView('search'); return; }
     // A pasted Pubky profile link or key (with or without `pk:`, `pubky://`, or `pubky`) opens that person
-    const pk = /^(?:https?:\/\/(?:www\.)?pubky\.app\/profile\/([a-z0-9]{52})(?:[/?#]|$)|(?:pk:|pubky:\/\/|pubky)?([a-z0-9]{52})\/?$)/i.exec(q);
-    if (pk && offers('pubky')) { setView('person', (pk[1] || pk[2]).toLowerCase(), how === 'replace' ? 'replace' : 'push'); return; }
+    const asked = /^(?:https?:\/\/(?:www\.)?pubky\.app\/profile\/([a-z0-9]{52})(?:[/?#]|$)|(?:pk:|pubky:\/\/|pubky)?([a-z0-9]{52})\/?$)/i.exec(q); const pk = asked && keyFrom(asked[1] || asked[2]);
+    if (pk && offers('pubky')) { setView('person', pk, how === 'replace' ? 'replace' : 'push'); return; }
     // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…").
     if (!pk && isLink(q)) { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
     let scope = savedScope || (state.viewArg && state.view === 'search' && state.viewArg.in) || state.searchScope || 'everywhere';

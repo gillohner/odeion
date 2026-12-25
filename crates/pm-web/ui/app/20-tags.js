@@ -325,13 +325,21 @@
 
   // "Your tags" management page (/tags): counts, filter, rename, merge, remove (owner & listener).
   let yourTagsGen = 0; let ytBusy = false; let ytPendingFocus = null; let ytTicks = null; // { gen, set }: the ticked tags, kept while the page is drawn again
-  let ytSyncTimer = null; let ytSyncNav = -1; let ytSyncTries = 0; let ytSyncAuto = false; let ytFilterComposing = false;
-  const YT_SYNC_MAX = 12;
+  let ytSyncTimer = null; let ytSyncNav = -1; let ytSyncTries = 0; let ytSyncAuto = false; let ytTypedAt = 0;
+  let ytDrawn = ''; // (the answer the page on screen was drawn from)
+  const YT_SYNC_MAX = 12; // (reads in a row that brought nothing new; then Look again is there)
   const clearYtSync = () => { clearTimeout(ytSyncTimer); ytSyncTimer = null; };
+  // The page's own read draws nothing while a change is on its way, a dialog is open, a word is being typed in the filter (a phone
+  // keyboard's word would end), or a finger, mouse button or key is down (its click would be lost, or go to the row now in that
+  // place). Down for 10 s at the most: a release this window never got doesn't hold it for good
+  let ytDown = false; let ytDownAt = 0;
+  for (const [type, on] of [['pointerdown', true], ['keydown', true], ['pointerup', false], ['pointercancel', false], ['keyup', false]]) document.addEventListener(type, () => { ytDown = on; ytDownAt = Date.now(); }, { capture: true, passive: true });
+  const ytHeld = () => ytBusy || !!$('dialog[open]') || !!$('#filter[data-composing]:focus', main) || Date.now() - ytTypedAt < 2000 || Date.now() - ytDownAt < (ytDown ? 10000 : 300);
   const renderYourTagsPage = async (apiFn) => {
     clearYtSync();
     const autoSync = ytSyncAuto; ytSyncAuto = false;
-    if (ytSyncNav !== navGen) { ytSyncNav = navGen; ytSyncTries = 0; ytFilterComposing = false; }
+    if (ytSyncNav !== navGen) { ytSyncNav = navGen; ytTypedAt = 0; }
+    if (!autoSync) ytSyncTries = 0; // (opened, a press, a change made here: it starts counting anew)
     const nav = navGen;
     const mine = ++yourTagsGen;
     const live = () => state.view === 'tags' && mine === yourTagsGen;
@@ -355,18 +363,16 @@
       const sig = navCtl ? navCtl.signal : null;
       ytSyncTimer = setTimeout(() => {
         ytSyncTimer = null;
-        if (!live() || nav !== navGen) return;
+        if (!live() || nav !== navGen || signedOut() || accountForgotten) return;
         if (document.visibilityState === 'hidden') {
           document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible' && live() && nav === navGen) scheduleYtSync(300);
           }, { once: true, ...(sig ? { signal: sig } : {}) });
           return;
         }
-        if (ytBusy || $('dialog[open]') || ytFilterComposing) { scheduleYtSync(1000); return; }
-        ytSyncTries++; ytSyncAuto = true;
-        render();
+        if (ytHeld()) { scheduleYtSync(1000); return; }
+        ytSyncTries++; ytSyncAuto = true; render(); ytSyncAuto = false;
       }, ms);
-      if (sig) sig.addEventListener('abort', clearYtSync, { once: true });
     };
 
     let data;
@@ -378,12 +384,19 @@
       if (autoSync && again && $('#yourtags', main)) { scheduleYtSync(); return; } // (keep list shown and retry when a background sync poll fails)
       main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags') + failedHtml(e);
       $('[data-back]', main).onclick = () => goBack('genres');
-      retryOn(main, () => { ytSyncTries = 0; render(); });
+      retryOn(main, () => render());
       const rb = pendingFocus && !act.acted() && lostFocus() && $('[data-failed] [data-retry]', main); if (rb) rb.focus({ preventScroll: true });
       return;
     }
     if (!live()) { act.stop(); return; }
-    if (autoSync && again && $('#yourtags', main) && (ytBusy || $('dialog[open]') || ytFilterComposing)) { act.stop(); scheduleYtSync(1000); return; }
+    const answer = JSON.stringify(data);
+    if (autoSync && again && $('#yourtags', main)) {
+      // (nothing new: the page stays as it is, with what is pressed or read on it)
+      if (answer === ytDrawn) { act.stop(); scheduleYtSync(); return; }
+      ytSyncTries = 0;
+      if (ytHeld()) { act.stop(); scheduleYtSync(1000); return; } // (read again once it is free)
+    }
+    ytDrawn = answer;
     // (read now, not before the answer: what you typed or moved to meanwhile stays)
     const keep = again ? keepPlace(main) : null;
     const prevFilterEl = again ? $('#filter', main) : null;
@@ -486,7 +499,6 @@
             saidEdit(there ? `Merged #${from} into #${rep.to}` : `Renamed #${from} to #${rep.to}`, rep);
             if (tr.mine()) ytPendingFocus = { gen: tr.gen, focus: ['rename', rep.to || to] };
             invalidateTagCaches();
-            ytSyncTries = 0;
             if (here()) render();
           } catch (er) {
             tr.failed(er, ['rename', from]);
@@ -514,7 +526,6 @@
             toast(`Removed #${lbl}`);
             if (tr.mine()) ytPendingFocus = { gen: tr.gen, focus: nextDel ? ['del', nextDel] : ['empty', ''] };
             invalidateTagCaches();
-            ytSyncTries = 0;
             if (here()) render();
           } catch (er) {
             tr.failed(er, ['del', lbl]);
@@ -527,18 +538,18 @@
     main.innerHTML = backBtn('genres', 'Genres') + pageHead('Your tags', entries.length, controls) + hsNoteOf(data.homeserver) + '<div class="list" id="yourtags"></div>';
     $('[data-back]', main).onclick = () => goBack('genres');
     const hc = $('[data-hsconnect]', main);
-    if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(data.homeserver && data.homeserver.lost))) { ytSyncTries = 0; render(); } };
+    if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(data.homeserver && data.homeserver.lost))) render(); };
     const ya = $('#ytagain', main);
     if (ya) {
       ya.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
-      ya.onclick = () => { ytSyncTries = 0; render(); };
+      ya.onclick = () => render();
     }
     const f = $('#filter', main);
     if (f) {
       if (prevFilter) f.value = prevFilter;
-      f.addEventListener('compositionstart', () => { ytFilterComposing = true; });
-      f.addEventListener('compositionend', () => { ytFilterComposing = false; });
-      f.oninput = drawList;
+      f.addEventListener('compositionstart', () => { f.dataset.composing = ''; });
+      f.addEventListener('compositionend', () => { delete f.dataset.composing; });
+      f.oninput = () => { ytTypedAt = Date.now(); drawList(); };
       clearOnEsc(f, drawList);
     }
     const mb = $('#ytmerge', main);
@@ -564,7 +575,6 @@
             selected.clear(); if (ytTicks && ytTicks.gen === tr.gen) ytTicks.set.clear(); // (drawn again meanwhile: its own ticks)
             if (tr.mine()) ytPendingFocus = { gen: tr.gen, focus: ['rename', rep.to || to] };
             invalidateTagCaches();
-            ytSyncTries = 0;
             if (here()) render();
           } catch (er) {
             tr.failed(er, ['merge', '']);
@@ -597,5 +607,4 @@
     state.drawnPage = 'tags';
     const hs = data.homeserver;
     if (hs && hs.connected && !hs.lost && (hs.stale || hs.pending)) scheduleYtSync();
-    else ytSyncTries = 0;
   };

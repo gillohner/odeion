@@ -128,11 +128,14 @@ const FIXTURES = { '/library/albums': { body: albums }, '/item/album/lib-7': { b
     if (found) {
       const n0 = state.hits.length; const shown = await p.isChecked('#firststeps');
       for (let i = 0; i < 3; i++) { await p.click('#firststeps'); await sleep(80); }
-      await sleep(900);
-      const sent = state.hits.slice(n0).filter((h) => h.m === 'PUT' && h.v === '/node/settings').map((h) => JSON.parse(h.body).first_steps_hidden);
+      // (each goes out only once the one before is answered: a slow machine takes longer than 500 ms for each)
+      const changes = () => state.hits.slice(n0).filter((h) => h.m === 'PUT' && h.v === '/node/settings');
+      for (let t = 0; t < 150 && changes().length < 3; t++) await sleep(100);
+      await sleep(900); // (and none after the third)
+      const sent = changes().map((h) => JSON.parse(h.body).first_steps_hidden);
       // hidden = !checked: from shown, the three presses ask hidden = shown, !shown, shown
       check(JSON.stringify(sent) === JSON.stringify([shown, !shown, shown]), `three presses on a switch while each change is on its way send all three, in order (${JSON.stringify(sent)})`);
-      const at = state.hits.slice(n0).filter((h) => h.m === 'PUT' && h.v === '/node/settings').map((h) => h.at);
+      const at = changes().map((h) => h.at);
       check(at.length === 3 && at[1] - at[0] >= 450 && at[2] - at[1] >= 450, `and one after another, so the node applies them in that order (${at.slice(1).map((t, i) => t - at[i]).join(', ')} ms apart)`);
     }
   }

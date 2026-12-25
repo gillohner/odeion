@@ -475,7 +475,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
         if (pollGate) await pollGate;
         if (phase === 'fail') return r.fulfill({ status: 502, json: { error: 'homeserver busy' } });
         const synced = phase === 'done';
-        return r.fulfill({ json: { tags: synced ? [...baseTags, extraTag] : baseTags, homeserver: { connected: true, lost: false, stale: !synced, pending: synced ? 0 : 1 } } });
+        return r.fulfill({ json: { tags: synced ? [...baseTags, extraTag] : phase === 'more' ? [...baseTags, { ...extraTag, id: 't8', label: 'news' }] : baseTags, homeserver: { connected: true, lost: false, stale: !synced, pending: synced ? 0 : 1 } } });
       });
 
       // 5a. Auto-polls while stale/pending and preserves #filter value + middle caret across redraw
@@ -491,6 +491,49 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(gotAuto && polls > pollsBefore, `Your tags: auto-polls while stale/pending without clicking Look again (gotAuto=${gotAuto}, polls=${pollsBefore}->${polls})`);
       check(afterCarets.active && afterCarets.val === 'amb' && afterCarets.s === 1 && afterCarets.e === 2, `Your tags: auto-poll preserves #filter focus and caret (${JSON.stringify(afterCarets)})`);
 
+      // 5a2. A read that brings nothing new leaves the page as it stands; none in a tab not on screen; a word being typed (a phone keyboard's) is not cut off
+      phase = 'stale';
+      await fx.go(page, '/tags');
+      await page.waitForSelector('#ytagain', { timeout: 8000 });
+      await page.evaluate(() => { document.querySelector('#yourtags').dataset.same = '1'; });
+      const p0 = polls;
+      check(await waitUntil(() => polls >= p0 + 2, 12000) && await page.evaluate(() => document.querySelector('#yourtags')?.dataset.same === '1'), `Your tags: a read with nothing new does not draw the page again (${p0}->${polls})`);
+      const see = (v) => page.evaluate((s) => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => s }); document.dispatchEvent(new Event('visibilitychange')); }, v);
+      await see('hidden');
+      await sleep(3600); const pHid = polls; await sleep(3600);
+      check(polls === pHid, `Your tags: a tab not on screen reads nothing (${pHid}->${polls})`);
+      await see('visible');
+      check(await waitUntil(() => polls > pHid, 8000), 'Your tags: back on screen it reads again');
+      // Look again waits for its answer: a second press meanwhile sends nothing
+      let relLook; pollGate = new Promise((res) => { relLook = res; });
+      const pLook = polls;
+      await page.click('#ytagain'); await waitUntil(() => polls > pLook, 8000);
+      const looking = await page.evaluate(() => document.querySelector('#ytagain')?.getAttribute('aria-busy'));
+      await page.click('#ytagain', { force: true }); await sleep(200);
+      check(looking === 'true' && polls === pLook + 1, `Your tags: Look again shows it is reading and sends one read (${looking}, ${pLook}->${polls})`);
+      pollGate = null; relLook();
+      await page.waitForFunction(() => { const b = document.querySelector('#ytagain'); return b && b.getAttribute('aria-busy') !== 'true'; }, null, { timeout: 8000 });
+      // A row's button held down while news lands: the page is drawn after the release, and the click counts
+      await page.evaluate(() => { document.querySelector('#yourtags').dataset.held = '1'; });
+      const pHeld = polls; const bb = await page.locator('[data-ytrename="dub"]').boundingBox();
+      await page.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2); await page.mouse.down();
+      phase = 'more'; await sleep(4500);
+      check(await page.evaluate(() => document.querySelector('#yourtags')?.dataset.held === '1'), `Your tags: a button held down is not drawn over (${pHeld}->${polls})`);
+      await page.mouse.up();
+      check(await page.waitForSelector('dialog[open] .input', { timeout: 5000 }).then(() => true, () => false), 'Your tags: and its click opens Rename');
+      await page.click('dialog[open] .btn.ghost'); await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
+      check(await page.waitForSelector('[data-ytrow="news"]', { timeout: 8000 }).then(() => true, () => false), 'Your tags: the new tag comes after that');
+      await page.focus('#filter');
+      await page.evaluate(() => { document.querySelector('#filter').dataset.same = '1'; });
+      phase = 'done';
+      const typedOn = await page.evaluate(async () => { const f = document.querySelector('#filter'); for (let k = 0; k < 12; k++) { f.value = k % 2 ? 'z' : ''; f.dispatchEvent(new Event('input')); await new Promise((r) => setTimeout(r, 400)); if (document.querySelector('#filter') !== f) return false; } return true; });
+      check(typedOn, 'Your tags: the filter box stays the same one while keys are pressed in it');
+      await page.evaluate(() => { const f = document.querySelector('#filter'); f.dispatchEvent(new CompositionEvent('compositionstart')); f.value = 'zo'; f.dispatchEvent(new Event('input')); });
+      await sleep(4500);
+      check(await page.evaluate(() => { const f = document.querySelector('#filter'); return f.dataset.same === '1' && document.activeElement === f; }), 'Your tags: the filter box stays the same one while a word is being typed in it');
+      await page.evaluate(() => { document.querySelector('#filter').dispatchEvent(new CompositionEvent('compositionend')); });
+      check(await page.waitForFunction(() => !document.querySelector('#ytagain') && !!document.querySelector('[data-ytrow="zonal"]') && document.querySelector('#filter')?.value === 'zo', null, { timeout: 8000 }).then(() => true, () => false), 'Your tags: once the word is done the new tags come, with the filter still set');
+
       // 5b. Defers auto-poll while Rename dialog is open (also when dialog opens mid-flight), then polls once closed
       phase = 'stale';
       await fx.go(page, '/tags');
@@ -503,8 +546,8 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.waitForSelector('dialog[open] .input', { timeout: 5000 });
       phase = 'done';
       await page.evaluate(() => { document.querySelector('#yourtags').dataset.keep = '1'; });
-      pollGate = null; relPoll();
-      await sleep(300);
+      const polled = page.waitForResponse(/\/v1\/tags\?.*include_pending=1/, { timeout: 8000 }); pollGate = null; relPoll();
+      await (await polled).finished(); await sleep(300);
       check(await page.evaluate(() => document.querySelector('#yourtags')?.dataset?.keep === '1' && !!document.querySelector('dialog[open]')), 'Your tags: mid-flight auto-poll does not redraw under open dialog');
       const pollsInDlg = polls;
       await sleep(1400);
@@ -534,8 +577,10 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       const pollsAtLeave = polls;
       await page.click('[data-back]');
       await page.waitForFunction(() => location.pathname === '/genres', null, { timeout: 5000 });
+      await page.waitForFunction(() => /^Genres/.test(document.querySelector('#main .page-head h2')?.textContent || '') && !document.querySelector('#main .sk-grid, #main .navskel'), null, { timeout: 8000 });
+      await page.evaluate(() => { document.querySelector('#main .page-head h2').dataset.same = '1'; });
       await sleep(3400);
-      check(polls === pollsAtLeave, `Your tags: leaving page cancels pending auto-poll (${pollsAtLeave}->${polls})`);
+      check(polls === pollsAtLeave && await page.evaluate(() => document.querySelector('#main .page-head h2')?.dataset.same === '1'), `Your tags: after leaving, nothing is read and Genres is not drawn again (${pollsAtLeave}->${polls})`);
       check(!state.errors.length, `Your tags: no page errors (${state.errors.join('; ') || 'none'})`);
       await context.close();
     }

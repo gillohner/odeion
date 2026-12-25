@@ -485,7 +485,6 @@
     }
     if ((left || ac.signal.aborted) && !gone()) refreshAlong();
   };
-  $('#alongleave').onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
   $('#alongleave').onclick = leaveAlong;
   setInterval(refreshAlong, 20000);
   const setVisible = async (v) => {

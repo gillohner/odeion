@@ -348,7 +348,7 @@
       const clr = $('#acidclear'); if (clr) clr.onclick = () => saveKey('');
     }
     // (Save key waits for a key again once it is saved, Remove goes with the key: Check has the focus then; other gone controls fall back to the card title)
-    if (keepSw && lostFocus()) { const b = $(`#${keepSw}`, box); const to = b && !b.disabled ? b : (keepSw === 'acidsave' || keepSw === 'acidclear') ? $('#acidcheck', box) : null; if (to) to.focus({ preventScroll: true }); else focusCardTitle(); }
+    if (keepSw && lostFocus()) { const b = $(`#${keepSw}`, box); const to = b && !b.disabled ? b : /^acid/.test(keepSw) ? $('#acidcheck', box) : null; if (to) to.focus({ preventScroll: true }); else focusCardTitle(); }
     const au = $('#idauto'); if (au) au.onchange = async () => { try { await api('PUT', '/library/identify/settings', { auto_match: au.checked }); toast(au.checked ? 'New songs are matched after each scan, and clear unsure ones settled' : 'Songs are matched only when you press Identify, and every unsure one waits for you'); renderIdentify(); } catch (e) { toast(e.message, 'error'); au.checked = !au.checked; } };
     const wr = $('#idwrite'); if (wr) wr.onchange = async () => { try { await api('PUT', '/library/identify/settings', { write_ids: wr.checked }); toast(wr.checked ? 'IDs will be written into your files' : 'Your files stay as they are'); renderIdentify(); } catch (e) { toast(e.message, 'error'); wr.checked = !wr.checked; } };
     const wn = $('#idwritenow');

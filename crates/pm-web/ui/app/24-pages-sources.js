@@ -55,7 +55,10 @@
           const ah = $('#aheart'); if (ah) ah.onclick = async () => {
             const on = state.favUris.has(it.url);
             try {
-              if (await setFavourite({ uri: it.url }, !on) && gen === navGen && state.view === 'source-item' && state.viewArg && state.viewArg.id === id && state.viewArg.source === source && ah.isConnected) setHeart(ah, state.favUris.has(it.url), it.title);
+              if (!await setFavourite({ uri: it.url }, !on)) return;
+              // (this page drawn again, or left and opened again, meanwhile: the heart on it now)
+              const now = state.view === 'source-item' && state.viewArg && state.viewArg.id === id && state.viewArg.source === source ? $('#aheart', main) : null;
+              if (now) setHeart(now, state.favUris.has(it.url), it.title);
             } catch (er) { toast(er.message, 'error'); }
           };
           $$('[data-aplay]', main).forEach((b) => b.onclick = () => playFrom(Number(b.dataset.aplay), true));
@@ -135,9 +138,13 @@
             const ask = state.radioAsk = new AbortController(); ask.q = q;
             try {
               const r = await api('GET', '/radio/search?limit=40&q=' + encodeURIComponent(q), undefined, { signal: ask.signal });
-              if (ask.signal.aborted || radioGen !== navGen || state.view !== 'radio') return;
+              if (ask.signal.aborted) return;
+              // (Radio left meanwhile: its results wait there for a later visit, and no other page's address changes;
+              // opened again since with a search of its own, a link's: that one stands)
+              if (radioGen !== navGen && state.view === 'radio' && state.viewArg && state.viewArg.q) return;
               state.radioResults = { q, stations: r.stations, nav: radioGen };
-              if (state.viewArg && state.viewArg.q && state.viewArg.q !== q) { state.viewArg = { q }; try { history.replaceState({ ...(history.state || {}), arg: { q } }, '', `/radio?q=${encodeURIComponent(q)}`); } catch { /* sandboxed */ } }
+              if (state.view !== 'radio') return;
+              if (radioGen === navGen && state.viewArg && state.viewArg.q && state.viewArg.q !== q) { state.viewArg = { q }; try { history.replaceState({ ...(history.state || {}), arg: { q } }, '', `/radio?q=${encodeURIComponent(q)}`); } catch { /* sandboxed */ } }
               render();
             } catch (e) { if (!ask.signal.aborted) toast(e.message, 'error'); }
           };
@@ -165,10 +172,10 @@
             try {
               await api('PUT', '/radio/stations', stationOf(b));
               toast('Station saved');
-              if (radioGen === navGen && state.view === 'radio') {
-                if (had && (document.activeElement === b || lostFocus())) state.radioFocus = { save: id };
-                render();
-              }
+              // (left meanwhile: no other page is drawn again; left and opened again: Radio is, its list may be older)
+              if (state.view !== 'radio') return;
+              if (radioGen === navGen && had && (document.activeElement === b || lostFocus())) state.radioFocus = { save: id };
+              render();
             } catch (e) { toast(e.message, 'error'); }
           });
           $$('[data-st-del]', main).forEach((b) => b.onclick = async () => {
@@ -176,10 +183,9 @@
             const idx = $$('#rsaved [data-st-row]', main).indexOf(b.closest('[data-st-row]'));
             try {
               await api('DELETE', `/radio/stations/${encodeURIComponent(b.dataset.stDel)}`);
-              if (radioGen === navGen && state.view === 'radio') {
-                if (had && (document.activeElement === b || lostFocus())) state.radioFocus = { delIdx: idx };
-                render();
-              }
+              if (state.view !== 'radio') return;
+              if (radioGen === navGen && had && (document.activeElement === b || lostFocus())) state.radioFocus = { delIdx: idx };
+              render();
             } catch (e) { toast(e.message, 'error'); }
           });
           state.drawnPage = 'radio';

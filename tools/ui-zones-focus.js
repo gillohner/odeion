@@ -315,10 +315,12 @@ const K_CAROL = 'c'.repeat(52);
         });
         assert.equal(midLeave?.active, 'alongleave', `Leave keeps focus on #alongleave while in flight (${JSON.stringify(midLeave)})`);
         assert.ok(midLeave && !midLeave.dis && midLeave.busy === 'true' && midLeave.ariaDis === 'true', `Leave marks aria-busy/aria-disabled without disabling (${JSON.stringify(midLeave)})`);
-        await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await sleep(120); await page.keyboard.up('Enter');
+        await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await sleep(120);
         assert.equal(leaveCalls, 1, 'held Enter on busy #alongleave sends no duplicate leave');
         relLeave(); leaveGate = null;
         await until(() => page.evaluate(() => { const b = document.querySelector('#alongleave'); return !!b && !b.disabled && b.getAttribute('aria-busy') !== 'true'; }));
+        await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await sleep(200); await page.keyboard.up('Enter');
+        assert.equal(leaveCalls, 1, 'Enter still held once Leave failed does not send it again');
         const afterLeaveErr = await page.evaluate(() => document.activeElement?.id);
         assert.equal(afterLeaveErr, 'alongleave', `focus returns to #alongleave on failure (${afterLeaveErr})`);
 
