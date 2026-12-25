@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **Smart collections wrap long tag suggestions and keep touch controls comfortable on phones.** Tag suggestions in the editor wrap onto multiple lines instead of widening narrow phone screens, grow to a 44 px touch target, and no longer open the on-screen keyboard when tapped. Typing an empty or already-added tag gives clearer feedback, *Save* ignores held Enter and respects focus moved elsewhere if a save fails, and *Really delete?* disarms after 3 seconds. *Look again* on *Your tags* also stays a 44 px target in *Display › Layout › Phone*. Tests: `tools/ui-collections-from-tags.js`, `tools/ui-phone-action-targets.js`.
+
 ### 2026-12-24
 
 - **Music no longer stops when you leave the Android app while the next song is loading.** Leaving the app or turning the screen off while a song opens keeps audio focus and playback active until it plays, and a stalled stream no longer holds up a new choice. With a USB DAC or USB-C headset that can play unchanged, a notification now pauses the music for its length instead of lowering it. Settings also offers Copy and Share for a short timestamped playback log (no addresses, names or tokens). Tests: `pm-app-player`, `pm-desktop`, `tools/ui-native-player.js`, and `tools/android-phone-mode.py`.

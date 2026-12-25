@@ -65,7 +65,7 @@ const TAGGED_COL = {
       const fixtures = {
         '/discover/tags/ambient': { body: TAG_INFO },
         '/discover/co-tags': { body: { tags: [] } },
-        '/search/tags': { body: { mine: [{ label: 'chill', count: 2 }], others: ['ambi', '🌙'.repeat(12)] } },
+        '/search/tags': { body: { mine: [{ label: 'chill', count: 2 }, { label: 'experimental-ambient-drone', count: 123 }], others: ['ambi', '🌙'.repeat(12)] } },
         '/zones': { body: [Z] },
         '/outputs': { body: [{ id: 'upnp:living', name: 'Living', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
         '/zones/living/queue': { body: [] },
@@ -114,8 +114,39 @@ const TAGGED_COL = {
       const pubTitle = await page.getAttribute('[data-smtagpick="ambi"]', 'title') || '';
       check(mineTitle.includes('Your tag'), `${at}: mine suggestion shows origin (${mineTitle})`);
       check(pubTitle.includes('Pubky'), `${at}: network suggestion shows origin (${pubTitle})`);
+      if (phone) {
+        const pickBox = await page.locator('[data-smtagpick="experimental-ambient-drone"]').boundingBox();
+        check(!!pickBox && pickBox.height >= 44, `${at}: smart-edit tag suggestion chip >= 44 px (${pickBox && pickBox.height})`);
+        await page.setViewportSize({ width: 320, height: 700 });
+        const ovChip = await page.evaluate(() => {
+          const m = document.getElementById('main');
+          const c = document.querySelector('[data-smtagpick="experimental-ambient-drone"]');
+          const cr = c.getBoundingClientRect(); const mr = m.getBoundingClientRect();
+          return { main: m.scrollWidth - m.clientWidth, overRight: cr.right - mr.right };
+        });
+        check(ovChip.overRight <= 1, `${at}: long tag suggestion chip wraps inside 320 px (${JSON.stringify(ovChip)})`);
+        await page.setViewportSize({ width, height: 800 });
+      }
       await page.click('[data-smtagpick="ambi"]');
       check(savedPayloads.length === 0, `${at}: picking tag suggestion writes nothing`);
+      const afterPickFocus = await page.evaluate(() => document.activeElement?.id || null);
+      if (phone) {
+        check(afterPickFocus !== 'smtagq', `${at}: tapping tag suggestion on touch phone does not focus #smtagq (${afterPickFocus})`);
+      } else {
+        check(afterPickFocus === 'smtagq', `${at}: clicking tag suggestion on desktop focuses #smtagq (${afterPickFocus})`);
+      }
+      // Empty / #-only Enter shows "Enter a tag" and keeps focus; duplicate Enter clears #smtaghits; repeat Enter ignored
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+      await page.focus('#smtagq');
+      await page.fill('#smtagq', '#');
+      await page.keyboard.press('Enter');
+      const emptyToast = await page.waitForFunction(() => /Enter a tag/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 3000 }).then(() => true, () => false);
+      check(emptyToast && await page.evaluate(() => document.activeElement?.id === 'smtagq'), `${at}: Enter on #-only #smtagq says "Enter a tag" and keeps focus`);
+      await page.fill('#smtagq', 'ambi');
+      await page.waitForSelector('[data-smtagpick="chill"]');
+      await page.keyboard.press('Enter');
+      const dupCleared = await page.evaluate(() => ({ val: document.querySelector('#smtagq')?.value, hits: document.querySelectorAll('#smtaghits [data-smtagpick]').length }));
+      check(dupCleared.val === '' && dupCleared.hits === 0, `${at}: Enter on already-added tag clears #smtagq and #smtaghits (${JSON.stringify(dupCleared)})`);
 
       // 3. Radiogroup ArrowRight moves selection and keeps focus
       await page.focus('[data-smreach="me"]');
@@ -146,7 +177,53 @@ const TAGGED_COL = {
       await page.click('[data-smtagpick^="🌙"]');
       await page.fill('#smtagq', 'late');
 
-      // 5. Save -> opens smart collection page -> Play & Shuffle send unified items
+      // 5. Save locks Save & Delete across in-flight POST & respects user focus elsewhere on failure, then saves -> Play & Shuffle
+      let saveMode = 'ok'; let holdSave = false; let releaseSave = null;
+      await page.unroute('**/v1/smart');
+      await page.route('**/v1/smart', async (route) => {
+        if (route.request().method() !== 'POST') return route.fallback();
+        if (holdSave) await new Promise((res) => { releaseSave = res; });
+        if (saveMode === 'fail') return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'save failed' }) });
+        const body = JSON.parse(route.request().postData() || '{}');
+        savedPayloads.push(body);
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...TAGGED_COL, ...body, id: 's-new' }) });
+      });
+      await page.fill('#smtagq', 'late');
+      saveMode = 'fail'; holdSave = true;
+      await page.focus('#smsave');
+      await page.keyboard.press('Enter');
+      const saveBusy = await page.waitForFunction(() => {
+        const b = document.querySelector('#smsave');
+        const d = document.querySelector('#smdel');
+        return b && b.disabled && { saveDis: b.disabled, delDis: d ? d.disabled : null };
+      }, null, { timeout: 5000 }).then((h) => h.jsonValue());
+      check(saveBusy && saveBusy.saveDis, `${at}: #smsave disables while saving (${JSON.stringify(saveBusy)})`);
+      // Held repeat Enter on #smsave is suppressed; clicking elsewhere while saving keeps focus from returning on failure
+      const repSave = await page.evaluate(() => {
+        const ev = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+        document.querySelector('#smsave').dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      check(repSave, `${at}: held repeat Enter on #smsave is suppressed`);
+      await page.click('#main .page-head h2');
+      releaseSave(); releaseSave = null; holdSave = false;
+      const saveFailed = await page.waitForFunction(() => {
+        const b = document.querySelector('#smsave');
+        return b && !b.disabled && /save failed/.test(document.querySelector('#toast')?.textContent || '') && { dis: b.disabled, active: document.activeElement?.id || document.activeElement?.tagName || '' };
+      }, null, { timeout: 5000 }).then((h) => h.jsonValue());
+      check(saveFailed && !saveFailed.dis && saveFailed.active !== 'smsave', `${at}: failed #smsave unlocks without stealing focus after outside tap (${JSON.stringify(saveFailed)})`);
+      // Failed #smsave without leaving #smsave returns focus to #smsave
+      holdSave = true;
+      await page.focus('#smsave');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => !!document.querySelector('#smsave')?.disabled, null, { timeout: 5000 });
+      releaseSave(); releaseSave = null; holdSave = false;
+      const saveKept = await page.waitForFunction(() => {
+        const b = document.querySelector('#smsave');
+        return b && !b.disabled && { dis: b.disabled, active: document.activeElement?.id };
+      }, null, { timeout: 5000 }).then((h) => h.jsonValue());
+      check(saveKept && !saveKept.dis && saveKept.active === 'smsave', `${at}: failed #smsave restores focus to #smsave (${JSON.stringify(saveKept)})`);
+      saveMode = 'ok';
       await page.click('#smsave');
       await page.waitForSelector('#smsongs [data-srow]');
       check(savedPayloads.length === 1, `${at}: Save sent POST once`);
@@ -186,7 +263,33 @@ const TAGGED_COL = {
       await page.screenshot({ path: path.join(SHOTS, `editor-ruled-${width}.png`) });
       // Saved again untouched: what the page doesn't show is kept, and a `bookmark` rule stays one
       let put = null;
-      await page.route('**/v1/smart/s-rule', (r) => { if (r.request().method() !== 'PUT') return r.fallback(); put = JSON.parse(r.request().postData()); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(WITH_RULE) }); });
+      await page.route('**/v1/smart/s-rule', async (r) => {
+        if (r.request().method() === 'DELETE') {
+          await new Promise((res) => setTimeout(res, 120));
+          return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'delete refused' }) });
+        }
+        if (r.request().method() !== 'PUT') return r.fallback();
+        put = JSON.parse(r.request().postData());
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(WITH_RULE) });
+      });
+      // Delete arming disarms after 3 s; second press locks while deleting and resets on failure
+      await page.focus('#smdel');
+      await page.keyboard.press('Enter');
+      check((await page.textContent('#smdel')).includes('Really delete?'), `${at}: #smdel arms on first press`);
+      await page.waitForFunction(() => /Delete/.test(document.querySelector('#smdel')?.textContent || '') && !document.querySelector('#smdel')?.dataset?.armed, null, { timeout: 5000 });
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      const delBusy = await page.waitForFunction(() => {
+        const b = document.querySelector('#smdel');
+        const s = document.querySelector('#smsave');
+        return b && b.disabled && { delDis: b.disabled, saveDis: s && s.disabled };
+      }, null, { timeout: 5000 }).then((h) => h.jsonValue());
+      check(delBusy && delBusy.delDis && delBusy.saveDis, `${at}: #smdel locks Save and Delete while deleting (${JSON.stringify(delBusy)})`);
+      const delFail = await page.waitForFunction(() => {
+        const b = document.querySelector('#smdel');
+        return b && !b.disabled && /delete refused/.test(document.querySelector('#toast')?.textContent || '') && { armed: !!b.dataset.armed, active: document.activeElement?.id };
+      }, null, { timeout: 5000 }).then((h) => h.jsonValue());
+      check(delFail && !delFail.armed && delFail.active === 'smdel', `${at}: failed #smdel resets arming and restores focus (${JSON.stringify(delFail)})`);
       await page.click('#smsave');
       for (let i = 0; i < 100 && !put; i++) await page.waitForTimeout(50);
       check(put && JSON.stringify(put.exclude.tracks) === '[77]' && put.network_limit === 40 && put.seeds.length === 1 && put.rules.length === 2 && put.rules[1].field === 'favourite' && put.rules[1].value === true, `${at}: an edit keeps what the page doesn't show (${JSON.stringify(put)})`);

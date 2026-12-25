@@ -138,7 +138,7 @@
     if (!Array.isArray(cur.tags)) cur.tags = [];
     cur.reach = cur.reach || 'me';
     cur.match = cur.match || 'any';
-    let prevGen = 0; let t = null; let prevAbort = null; let busyEdit = false; let moreOpen = null; let drawn = false; const nav = navGen;
+    let prevGen = 0; let t = null; let prevAbort = null; let busyEdit = null; let delTimer = null; let moreOpen = null; let drawn = false; const nav = navGen;
 
     const usesDetailedRules = () => {
       const ex = cur.exclude || {};
@@ -154,7 +154,8 @@
     };
 
     const draw = (focusSel = null) => {
-      const keep = drawn ? keepPlace(!!focusSel) : null;
+      clearTimeout(delTimer); delTimer = null;
+      const keep = drawn ? keepPlace(true) : null;
       drawn = true;
       const openMore = moreOpen !== null ? moreOpen : usesDetailedRules();
       const reach = cur.reach || 'me';
@@ -163,7 +164,7 @@
       main.innerHTML = backBtn('playlists', 'Collections') + pageHead(sid === 'new' ? 'New smart collection' : 'Edit smart collection')
         + `<div class="smartedit"><label class="field"><span>Name</span><input class="input" id="smname" value="${esc(cur.name)}" placeholder="Late-night ambient"></label>
           <div class="field"><span>Songs tagged</span>
-            <div class="chips" id="smtags">${tags.map((tg, i) => { const c = tagColour(tg); const st = `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`; return `<span class="ptag own" style="${st}"><span class="ptag-l">${esc(tg)}</span><button type="button" class="chipx" data-smtagrm="${i}" aria-label="Remove ${esc(tg)}" title="Remove">×</button></span>`; }).join('')}<input class="input sm" id="smtagq" value="${esc(tagDraft)}" placeholder="add a tag…" maxlength="20" autocomplete="off" aria-label="Add a tag" style="min-width:160px"><select class="input sm" id="smtagmatch" aria-label="Tag match"><option value="any" ${cur.match !== 'all' ? 'selected' : ''}>any of these tags</option><option value="all" ${cur.match === 'all' ? 'selected' : ''}>all of these tags</option></select></div>
+            <div class="chips" id="smtags">${tags.map((tg, i) => { const c = tagColour(tg); const st = `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`; return `<span class="ptag own" style="${st}"><span class="ptag-l">${esc(tg)}</span><button type="button" class="chipx" data-smtagrm="${i}" aria-label="Remove ${esc(tg)}" title="Remove">×</button></span>`; }).join('')}<input class="input sm" id="smtagq" value="${esc(tagDraft)}" placeholder="add a tag…" maxlength="20" autocomplete="off" aria-label="Add a tag"><select class="input sm" id="smtagmatch" aria-label="Tag match"><option value="any" ${cur.match !== 'all' ? 'selected' : ''}>any of these tags</option><option value="all" ${cur.match === 'all' ? 'selected' : ''}>all of these tags</option></select></div>
             <div id="smtaghits" class="smtaghits"></div>
           </div>
           <div class="field"><span>Tagged by</span>
@@ -172,7 +173,7 @@
           <details class="smmore" id="smmore"${openMore ? ' open' : ''}>
             <summary>More rules <span class="muted small">(genre, year, plays, sort, limit…)</span></summary>
             <div class="smmore-body">
-              <div class="field"><span>Start from</span><div class="chips" id="smseeds">${(cur.seeds || []).map((sd, i) => `<span class="chip">${esc(sd.label || `${sd.kind} ${sd.id}`)} <button class="icon-btn" data-smseedrm="${i}" aria-label="Remove ${esc(sd.label || sd.kind)}" title="Remove">${icon('close')}</button></span>`).join('')}<input class="input sm" id="smseedq" placeholder="a song, artist, album or genre…" autocomplete="off" aria-label="Add a seed" style="min-width:220px"></div><div id="smseedhits" class="list"></div><p class="muted small">With seeds, the collection grows from songs like these (same genres, then the same artists); the rules below then narrow it.</p></div>
+              <div class="field"><span>Start from</span><div class="chips" id="smseeds">${(cur.seeds || []).map((sd, i) => `<span class="chip">${esc(sd.label || `${sd.kind} ${sd.id}`)} <button class="icon-btn" data-smseedrm="${i}" aria-label="Remove ${esc(sd.label || sd.kind)}" title="Remove">${icon('close')}</button></span>`).join('')}<input class="input sm" id="smseedq" placeholder="a song, artist, album or genre…" autocomplete="off" aria-label="Add a seed"></div><div id="smseedhits" class="list"></div><p class="muted small">With seeds, the collection grows from songs like these (same genres, then the same artists); the rules below then narrow it.</p></div>
               <p class="small">Songs that match <select class="input sm" id="smmatch" aria-label="Match"><option value="all" ${cur.matches !== 'any' ? 'selected' : ''}>all</option><option value="any" ${cur.matches === 'any' ? 'selected' : ''}>any</option></select> of these rules:</p>
               <div id="smrules">${cur.rules.map((r, i) => smartRuleRow(r, i)).join('')}</div>
               <button class="btn sm ghost" id="smadd">${icon('plus')} Add a rule</button>
@@ -240,17 +241,21 @@
         if (n > most) toast(`Up to ${most} tags${all ? ' when matching all' : ''}`, 'error');
         return n > most;
       };
-      const addTag = (raw) => {
+      const addTag = (raw, focus = '#smtagq') => {
         // (20 characters as the node counts them: an emoji is one; a comma from a phone's keyboard parts two)
         const some = String(raw || '').split(',').map((x) => [...cleanTag(x)].slice(0, 20).join('')).filter(Boolean);
-        if (!some.length) return;
+        if (!some.length) return 'empty';
         sync();
         const fresh = [...new Set(some)].filter((x) => !(cur.tags || []).includes(x));
-        if (!fresh.length) { $('#smtagq').value = ''; return; }
+        if (!fresh.length) {
+          const tb = $('#smtagq', main); if (tb) tb.value = '';
+          const hits = $('#smtaghits', main); if (hits) hits.innerHTML = '';
+          return undefined;
+        }
         if (overTags(cur.tags.length + fresh.length)) return false;
         cur.tags = [...cur.tags, ...fresh];
         const tb = $('#smtagq', main); if (tb) tb.value = '';
-        draw('#smtagq');
+        draw(focus);
         preview();
         return true;
       };
@@ -268,11 +273,18 @@
         tagBox.enterKeyHint = 'done';
         tagBox.onkeydown = (e) => {
           if (e.isComposing || e.keyCode === 229) return; // (Enter ends a word of an input method)
-          if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag(tagBox.value); }
+          if (e.key === 'Enter' && e.repeat) { e.preventDefault(); return; }
+          if (e.key === 'Enter' || e.key === ',') {
+            e.preventDefault();
+            if (addTag(tagBox.value) === 'empty' && e.key === 'Enter') { toast('Enter a tag', 'error'); tagBox.focus({ preventScroll: true }); }
+          }
         };
         tagBox.oninput = () => {
           clearTimeout(tagTimer);
-          if (tagBox.value.includes(',')) { addTag(tagBox.value); return; }
+          if (tagBox.value.includes(',')) {
+            if (addTag(tagBox.value) === 'empty') { tagBox.value = ''; if (tagHits) tagHits.innerHTML = ''; }
+            return;
+          }
           const q = tagBox.value.trim().replace(/^#+/, '');
           if (!q) { tagHits.innerHTML = ''; return; }
           tagTimer = setTimeout(async () => {
@@ -287,7 +299,7 @@
               hits.innerHTML = all.length
                 ? `<div class="chips" style="margin-top:6px;margin-bottom:0">${all.map((x, k) => `<button type="button" class="chip ${x.own ? 'on' : ''}" data-smtagpick="${esc(x.label)}" title="${esc(x.note)}">#${esc(x.label)} <span class="count">${esc(x.note)}</span></button>`).join('')}</div>`
                 : '';
-              $$('[data-smtagpick]', hits).forEach((b) => b.onclick = () => addTag(b.dataset.smtagpick));
+              $$('[data-smtagpick]', hits).forEach((b) => b.onclick = () => addTag(b.dataset.smtagpick, shellMode() === 'phone' && !keyedLast ? null : '#smtagq'));
             } catch { if (tagHits) tagHits.innerHTML = ''; }
           }, 180);
         };
@@ -321,7 +333,7 @@
               ...(r.tracks || []).map((t) => ({ kind: 'track', id: t.id, label: `${t.title}${artists(t) ? ' · ' + artists(t) : ''}` })),
             ].filter((c) => c.id != null).slice(0, 8);
             hits.innerHTML = cands.map((c, k) => `<button class="list-row clickable" data-smseed="${k}"><div class="grow"><div class="name">${esc(c.label)}</div></div></button>`).join('');
-            $$('[data-smseed]', hits).forEach((b) => b.onclick = () => { sync(); cur.seeds = [...(cur.seeds || []), cands[Number(b.dataset.smseed)]]; draw('#smseedq'); preview(); });
+            $$('[data-smseed]', hits).forEach((b) => b.onclick = () => { sync(); cur.seeds = [...(cur.seeds || []), cands[Number(b.dataset.smseed)]]; draw(shellMode() === 'phone' && !keyedLast ? null : '#smseedq'); preview(); });
           } catch { hits.innerHTML = ''; }
         }, 250);
       };
@@ -381,40 +393,77 @@
       $('#smadd').onclick = () => { sync(); cur.rules.push({ field: 'genre', op: 'contains', value: '' }); moreOpen = true; draw(`[data-smrule="${cur.rules.length - 1}"] [data-k="field"]`); };
       $$('[data-smrm]', main).forEach((b) => b.onclick = () => { const i = Number(b.dataset.smrm); sync(); cur.rules.splice(i, 1); draw(cur.rules.length ? `[data-smrule="${Math.min(i, cur.rules.length - 1)}"] [data-smrm]` : '#smadd'); preview(); });
       $('.smartedit', main).onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-smrm], [data-smseedrm], [data-smtagrm], #smadd')) e.preventDefault(); };
+      const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
       const editor = () => nav === navGen && state.view === 'smart-edit' && state.viewArg === sid;
-      const lockEdit = (lock) => { busyEdit = lock; if (editor()) ['#smsave', '#smdel'].forEach((s) => { const b = $(s, main); if (b) b.disabled = lock; }); };
+      const lockEdit = (lock) => {
+        busyEdit = lock;
+        if (!editor()) return;
+        for (const s of ['#smsave', '#smdel']) {
+          const b = $(s, main);
+          if (b) b.disabled = lock;
+        }
+      };
       if (busyEdit) lockEdit(true);
-      const failEdit = (e, sel, had) => { toast(e.message, 'error'); lockEdit(false); const b = editor() && had && lostFocus() && $(sel, main); if (b) b.focus({ preventScroll: true }); };
-      $('#smsave').onclick = async () => {
+      const failEdit = (e, sel, had, wa) => {
+        toast(e.message, 'error');
+        lockEdit(false);
+        const b = editor() && had && !(wa && wa.acted()) && lostFocus() && $(sel, main);
+        if (b) b.focus({ preventScroll: true });
+      };
+      const saveBtn = $('#smsave');
+      saveBtn.onkeydown = noRepeat;
+      saveBtn.onclick = async () => {
         if (busyEdit) return;
         // A tag typed and not yet added is meant too
         if ($('#smtagq').value.trim()) {
           const added = addTag($('#smtagq').value);
           if (added === false) { $('#smtagq').focus(); return; }
-          if (added === undefined) $('#smtagq').value = '';
+          if (added !== true) { $('#smtagq').value = ''; const hits = $('#smtaghits', main); if (hits) hits.innerHTML = ''; }
           $('#smsave').focus({ preventScroll: true });
         }
         sync();
         if (!cur.name.trim()) { toast('Give it a name', 'error'); $('#smname').focus(); return; }
         if (overTags()) { $('#smtagq').focus(); return; }
-        const had = document.activeElement === $('#smsave');
+        const liveBtn = $('#smsave');
+        const had = document.activeElement === liveBtn;
+        const wa = had ? watchAct(true, liveBtn) : null;
+        clearTimeout(delTimer); delTimer = null;
+        const delBtn = $('#smdel', main);
+        if (delBtn && delBtn.dataset.armed) { delete delBtn.dataset.armed; delBtn.innerHTML = `${icon('trash')} Delete`; }
         lockEdit(true);
         try {
           const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body());
           toast(`Saved “${saved.name}”`);
           if (editor()) setView('smart', saved.id);
-        } catch (e) { failEdit(e, '#smsave', had); }
+        } catch (e) { failEdit(e, '#smsave', had, wa); } finally { if (wa) wa.stop(); }
       };
       const del = $('#smdel');
       if (del) {
-        del.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
+        del.onkeydown = noRepeat;
         del.onclick = async () => {
           if (busyEdit) return;
-          if (!del.dataset.armed) { del.dataset.armed = '1'; del.innerHTML = `${icon('trash')} Really delete?`; return; }
+          if (!del.dataset.armed) {
+            del.dataset.armed = '1';
+            del.innerHTML = `${icon('trash')} Really delete?`;
+            clearTimeout(delTimer);
+            delTimer = setTimeout(() => {
+              delTimer = null;
+              if (editor() && del.isConnected && del.dataset.armed && !busyEdit) {
+                delete del.dataset.armed;
+                del.innerHTML = `${icon('trash')} Delete`;
+              }
+            }, 3000);
+            return;
+          }
+          clearTimeout(delTimer); delTimer = null;
           const had = document.activeElement === del;
+          const wa = had ? watchAct(true, del) : null;
           lockEdit(true);
           try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); toast('Smart collection deleted'); if (editor()) setView('playlists'); }
-          catch (e) { failEdit(e, '#smdel', had); }
+          catch (e) {
+            if (del.isConnected) { delete del.dataset.armed; del.innerHTML = `${icon('trash')} Delete`; }
+            failEdit(e, '#smdel', had, wa);
+          } finally { if (wa) wa.stop(); }
         };
       }
       preview();
