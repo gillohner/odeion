@@ -572,11 +572,22 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
 
     // 3. A phone without a node as it is today (CAPABILITIES in crates/pm-offline/src/phone/mod.rs): no collections, no
     // /discover/describe, so every bookmark is only its link.
-    // A song's or album's link keeps its own page and plays from it; any other link opens its site
+    // A TIDAL or Qobuz song/album/artist link (including with query params or Qobuz /interpreter/<slug>/<id>)
+    // keeps its own page and plays from it; non-ID sub-pages and non-TIDAL/Qobuz links (Spotify/YouTube) open externally
     {
       const label = '360-phone-alone'; const SONG = 'https://tidal.com/track/12345'; const ALBUM = 'https://tidal.com/album/98765'; const QOBUZ_ALB = 'https://open.qobuz.com/album/abc123def';
-      const links = { body: { uris: [SONG, POD_URL, POST_URI, ALBUM, QOBUZ_ALB], tracks: [], albums: [], artists: [], other: [SONG, POD_URL, POST_URI, ALBUM, QOBUZ_ALB] } };
-      const qobuzId = 'u-' + Buffer.from(QOBUZ_ALB).toString('base64url');
+      const TIDAL_Q = 'https://tidal.com/track/12345?u=1';
+      const QOBUZ_TRACK_Q = 'https://open.qobuz.com/track/55?si=1';
+      const QOBUZ_INT = 'https://www.qobuz.com/gb-en/interpreter/daft-punk/12345';
+      const QOBUZ_SUB = 'https://www.qobuz.com/gb-en/interpreter/daft-punk/download-streaming-albums';
+      const SPOTIFY_Q = 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=share123';
+      const YT_Q = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s';
+      const uId = (u) => 'u-' + Buffer.from(u).toString('base64url');
+      const links = { body: { uris: [SONG, POD_URL, POST_URI, ALBUM, QOBUZ_ALB, TIDAL_Q, QOBUZ_TRACK_Q, QOBUZ_INT, QOBUZ_SUB, SPOTIFY_Q, YT_Q], tracks: [], albums: [], artists: [], other: [SONG, POD_URL, POST_URI, ALBUM, QOBUZ_ALB, TIDAL_Q, QOBUZ_TRACK_Q, QOBUZ_INT, QOBUZ_SUB, SPOTIFY_Q, YT_Q] } };
+      const qobuzId = uId(QOBUZ_ALB);
+      const tidalQId = uId(TIDAL_Q);
+      const qobuzTrackQId = uId(QOBUZ_TRACK_Q);
+      const qobuzIntId = uId(QOBUZ_INT);
       const { context, page, state } = await fx.create(browser, 360, {
         mobile: true, touch: true,
         fixtures: {
@@ -585,13 +596,16 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
           '/item/song/tidal-12345': { body: { ...fx.itemPage('song', 'lib-1', [fx.track]), id: 'tidal-12345' } },
           '/item/album/tidal-98765': { body: { ...fx.itemPage('album', 'lib-7', [fx.track]), id: 'tidal-98765' } },
           [`/item/album/${qobuzId}`]: { body: { ...fx.itemPage('album', 'lib-7', [fx.track]), id: qobuzId } },
+          [`/item/song/${tidalQId}`]: { body: { ...fx.itemPage('song', 'lib-1', [fx.track]), id: tidalQId } },
+          [`/item/song/${qobuzTrackQId}`]: { body: { ...fx.itemPage('song', 'lib-1', [fx.track]), id: qobuzTrackQId } },
+          [`/item/artist/${qobuzIntId}`]: { body: { ...fx.itemPage('artist', 'lib-11', [fx.track]), id: qobuzIntId } },
         },
       });
       await startEmpty(context);
       await context.route('**/v1/discover/describe', (r) => r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'This needs an Odeion node' }) }));
       await page.addInitScript(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
       await fx.go(page, '/favourites');
-      await page.waitForSelector('#favother [data-ditem="4"]');
+      await page.waitForSelector('#favother [data-ditem="10"]');
       await nothingYet(page, label);
       await page.locator('#favother [data-dplay="0"]').tap();
       check(!!(await playedTrack(page, fx.track.title)) && state.hits.some((h) => h.v === '/item/song/tidal-12345'), `${label} Play on a bookmarked TIDAL song plays it from its page`);
@@ -601,8 +615,21 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       check(items.some((t) => t.trim() === 'Details, tags and notes'), `${label} its menu keeps Details, tags and notes (${items.join(', ')})`);
       await page.keyboard.press('Escape');
       await page.locator('.popover.menu').waitFor({ state: 'hidden' });
+      const kindOfRow = (idx) => page.locator(`#favother [data-ditem="${idx}"] .subkind`).innerText().catch(() => '');
+      check(/song/i.test(await kindOfRow(5)) && /song/i.test(await kindOfRow(6)) && /artist/i.test(await kindOfRow(7)) && (await kindOfRow(8)) === '' && (await kindOfRow(9)) === '' && (await kindOfRow(10)) === '', `${label} TIDAL/Qobuz links keep their music kind while sub-pages and Spotify/YouTube stay webOnly (${await kindOfRow(5)}, ${await kindOfRow(6)}, ${await kindOfRow(7)}, ${JSON.stringify(await kindOfRow(8))}, ${JSON.stringify(await kindOfRow(9))}, ${JSON.stringify(await kindOfRow(10))})`);
+      await page.locator('#favother [data-dmore="7"]').tap();
+      await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+      const intMenu = (await page.locator('.popover.menu:not([hidden]) .pop-item').allInnerTexts()).map((t) => t.trim());
+      check(intMenu.includes('Details, tags and notes') && intMenu.includes('Copy link'), `${label} Qobuz /interpreter/ menu keeps Details, tags and notes and Copy link (${intMenu.join(' · ')})`);
+      await page.keyboard.press('Escape'); await page.waitForSelector('.popover.menu', { state: 'hidden' });
       await page.locator('#favother [data-ditem="1"] .name').tap();
       check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), POD_URL))), `${label} another link opens its site`);
+      await page.locator('#favother [data-ditem="8"] .name').tap();
+      check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), QOBUZ_SUB))), `${label} Qobuz /interpreter/ sub-page without numeric ID opens its site`);
+      await page.locator('#favother [data-ditem="9"] .name').tap();
+      check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), SPOTIFY_Q))), `${label} Spotify ?si= link opens externally without a node`);
+      await page.locator('#favother [data-ditem="10"] .name').tap();
+      check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), YT_Q))), `${label} YouTube &t= link opens externally without a node`);
       await page.locator('#favother [data-ditem="2"] .name').tap();
       check(!!(await until(() => page.evaluate(() => /Nothing to open here/.test(document.querySelector('#toast').textContent)))) && await page.evaluate(() => location.pathname === '/favourites'), `${label} a collection's link, which this phone can't open, says so`);
       // (it has no /discover/play, so an album's ⋯ offers nothing that would only fail)
@@ -613,16 +640,68 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       await page.keyboard.press('Escape'); await page.waitForSelector('.popover.menu', { state: 'hidden' });
       await page.locator('#favother [data-ditem="3"] .name').tap();
       check(!!(await until(() => page.evaluate(() => location.pathname === '/album/tidal-98765'))), `${label} a bookmarked TIDAL album opens its album page here (${await page.evaluate(() => location.pathname)})`);
-      check((await page.evaluate(() => window.__opened)).length === 1, `${label} and no site beside it (${await page.evaluate(() => window.__opened.join(', '))})`);
+      check((await page.evaluate(() => window.__opened)).length === 4, `${label} and no site beside POD_URL, QOBUZ_SUB, SPOTIFY_Q, YT_Q (${await page.evaluate(() => window.__opened.join(', '))})`);
       await fx.go(page, '/favourites');
       await page.waitForSelector('#favother [data-ditem="4"]');
       await page.locator('#favother [data-ditem="4"] .name').tap();
       check(!!(await until(() => page.evaluate((id) => location.pathname === `/album/${id}`, qobuzId))), `${label} a bookmarked Qobuz album opens its album page here (${await page.evaluate(() => location.pathname)})`);
       await fx.go(page, '/favourites');
+      await page.waitForSelector('#favother [data-ditem="5"]');
+      await page.locator('#favother [data-ditem="5"] .name').tap();
+      check(!!(await until(() => page.evaluate((id) => location.pathname === `/song/${id}`, tidalQId))), `${label} TIDAL ?u=1 link opens its song page here (${await page.evaluate(() => location.pathname)})`);
+      check((await page.evaluate(() => window.__opened)).length === 0, `${label} and opening TIDAL ?u=1 link opens no site`);
+      await fx.go(page, '/favourites');
+      await page.waitForSelector('#favother [data-ditem="6"]');
+      await page.locator('#favother [data-ditem="6"] .name').tap();
+      check(!!(await until(() => page.evaluate((id) => location.pathname === `/song/${id}`, qobuzTrackQId))), `${label} Qobuz ?si=1 link opens its song page here (${await page.evaluate(() => location.pathname)})`);
+      check((await page.evaluate(() => window.__opened)).length === 0, `${label} and opening Qobuz ?si=1 link opens no site`);
+      await fx.go(page, '/favourites');
+      await page.waitForSelector('#favother [data-ditem="7"]');
+      await page.locator('#favother [data-ditem="7"] .name').tap();
+      check(!!(await until(() => page.evaluate((id) => location.pathname === `/artist/${id}`, qobuzIntId))), `${label} Qobuz /interpreter/ link opens its artist page here (${await page.evaluate(() => location.pathname)})`);
+      check((await page.evaluate(() => window.__opened)).length === 0, `${label} and opening Qobuz /interpreter/ link opens no site`);
+      await fx.go(page, '/favourites');
       await page.waitForSelector('#favother [data-ditem="0"]');
       await page.locator('#favother [data-ditem="0"] .name').tap();
       check(!!(await until(() => page.evaluate(() => location.pathname === '/song/tidal-12345'))), `${label} a bookmarked TIDAL song opens its page here (${await page.evaluate(() => location.pathname)})`);
       check((await page.evaluate(() => window.__opened)).length === 0, `${label} and opening the song opens no site beside it`);
+      check(!state.errors.length, `${label}: no page errors (${state.errors.join('; ')})`);
+      await context.close();
+    }
+
+    // 4. Connected node returning 200 /discover/describe with kind='other' still recovers query/interpreter kinds,
+    // and pasting Qobuz /interpreter/ into Search opens /artist/ rather than /song/
+    {
+      const label = '360-describe-200-and-search-paste';
+      const SPOTIFY_Q = 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=share123';
+      const YT_Q = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s';
+      const QOBUZ_INT = 'https://www.qobuz.com/gb-en/interpreter/daft-punk/12345';
+      const qobuzIntId = 'u-' + Buffer.from(QOBUZ_INT).toString('base64url');
+      const { context, page, state } = await fx.create(browser, 360, {
+        mobile: true, touch: true,
+        fixtures: {
+          '/favourites': { body: { tracks: [], albums: [], artists: [], other: [SPOTIFY_Q, YT_Q, QOBUZ_INT] } },
+          '/discover/describe': {
+            body: [
+              { uri: SPOTIFY_Q, page: SPOTIFY_Q, title: null, site: null, kind: 'other', also_on: [] },
+              { uri: YT_Q, page: YT_Q, title: null, site: null, kind: 'other', also_on: [] },
+              { uri: QOBUZ_INT, page: QOBUZ_INT, title: null, site: null, kind: 'other', also_on: [] },
+            ],
+          },
+          [`/item/artist/${qobuzIntId}`]: { body: { ...fx.itemPage('artist', 'lib-11', [fx.track]), id: qobuzIntId } },
+        },
+      });
+      await startEmpty(context);
+      await fx.go(page, '/favourites');
+      await page.waitForSelector('#favother [data-ditem="2"] .subkind');
+      const k0 = await page.locator('#favother [data-ditem="0"] .subkind').innerText().catch(() => '');
+      const k1 = await page.locator('#favother [data-ditem="1"] .subkind').innerText().catch(() => '');
+      const k2 = await page.locator('#favother [data-ditem="2"] .subkind').innerText().catch(() => '');
+      check(/song/i.test(k0) && /song/i.test(k1) && /artist/i.test(k2), `${label} 200 describe kind=other falls back to music kinds (${k0}, ${k1}, ${k2})`);
+
+      await page.locator('#search').fill(QOBUZ_INT);
+      await page.locator('#search').press('Enter');
+      check(!!(await until(() => page.evaluate((id) => location.pathname === `/artist/${id}`, qobuzIntId))), `${label} pasting Qobuz /interpreter/ in Search opens /artist/ (${await page.evaluate(() => location.pathname)})`);
       check(!state.errors.length, `${label}: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }

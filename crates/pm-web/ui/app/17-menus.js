@@ -509,7 +509,9 @@
     return on === '' ? 'Untitled' : `Untitled on ${on || 'another service'}`;
   };
   // Describe music URLs that are not in the library (favourites, playlists, history).
-  const describe = async (uris) => { if (!uris.length) return []; try { return await api('POST', '/discover/describe', { uris }); } catch { return uris.map((u) => ({ uri: u, page: u, title: null, site: null, also_on: [], kind: discoverLinkKind(u) })); } };
+  // A phone without a node only serves TIDAL and Qobuz item pages, so other links keep kind 'other'.
+  const fallbackKind = (u) => { const k = discoverLinkKind(u); if (phoneMode() && !offers('discover')) { const s = svcParts(u, true); if (!(qobuzKind(u) || (s && s.svc === 'tidal'))) return 'other'; } return k; };
+  const describe = async (uris) => { if (!uris.length) return []; try { return (await api('POST', '/discover/describe', { uris }) || []).map((it) => (!it.kind || it.kind === 'other' ? { ...it, kind: fallbackKind(it.uri || it.page) } : it)); } catch { return uris.map((u) => ({ uri: u, page: u, title: null, site: null, also_on: [], kind: fallbackKind(u) })); } };
   // A source's state for its tab's dot: connected, not set up, an error, or switched off.
   const srcState = (x) => {
     if (!x.enabled) return { cls: 'off', label: 'Turned off', long: 'Turned off.' };

@@ -160,10 +160,37 @@
   // A service's own song/album/artist page has a readable id (/song/tidal-1), as on the node
   const SVC_HOSTS = { 'tidal.com': 'tidal', 'listen.tidal.com': 'tidal', 'www.tidal.com': 'tidal', 'www.deezer.com': 'deezer', 'deezer.com': 'deezer', 'open.spotify.com': 'spotify' };
   const SVC_BASES = { tidal: 'https://tidal.com', deezer: 'https://www.deezer.com', spotify: 'https://open.spotify.com' };
-  const svcParts = (uri) => { let u; try { u = new URL(uri); } catch { return null; } const yt = /^https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})$/.exec(uri); if (yt) return { svc: 'youtube', kind: 'track', id: yt[1] }; if (u.search || u.hash) return null; const svc = SVC_HOSTS[u.host]; if (!svc) return null; const p = u.pathname.split('/').filter(Boolean); const [kind, id] = p.length === 2 ? p : p.length === 3 ? p.slice(1) : []; if (!['track', 'album', 'artist'].includes(kind)) return null; if (svc === 'spotify' ? !/^[A-Za-z0-9]{22}$/.test(id) : !/^[0-9]{1,20}$/.test(id)) return null; return { svc, kind, id }; };
+  const svcParts = (uri, allowQuery = false) => {
+    let u; try { u = new URL(uri); } catch { return null; }
+    if (!/^https?:$/.test(u.protocol)) return null;
+    if (allowQuery) {
+      if ((u.host === 'www.youtube.com' || u.host === 'youtube.com' || u.host === 'music.youtube.com' || u.host === 'm.youtube.com') && u.pathname === '/watch' && /^[A-Za-z0-9_-]{11}$/.test(u.searchParams.get('v') || '')) return { svc: 'youtube', kind: 'track', id: u.searchParams.get('v') };
+      if (u.host === 'youtu.be' && /^\/[A-Za-z0-9_-]{11}$/.test(u.pathname)) return { svc: 'youtube', kind: 'track', id: u.pathname.slice(1) };
+    } else {
+      const yt = /^https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})$/.exec(uri);
+      if (yt) return { svc: 'youtube', kind: 'track', id: yt[1] };
+      if (u.search || u.hash) return null;
+    }
+    const svc = SVC_HOSTS[u.host]; if (!svc) return null;
+    const p = u.pathname.split('/').filter(Boolean);
+    const [kind, id] = p.length === 2 ? p : p.length === 3 ? p.slice(1) : [];
+    if (!['track', 'album', 'artist'].includes(kind)) return null;
+    if (svc === 'spotify' ? !/^[A-Za-z0-9]{22}$/.test(id) : !/^[0-9]{1,20}$/.test(id)) return null;
+    return { svc, kind, id };
+  };
   const svcPage = (uri) => { const s = svcParts(uri); return s ? `${s.svc}-${s.id}` : null; };
-  const qobuzKind = (uri) => { let u; try { u = new URL(uri); } catch { return null; } const p = u.pathname.split('/').filter(Boolean); const [kind, id] = /^(open|play)\.qobuz\.com$/.test(u.host) && p.length === 2 ? p : u.host === 'www.qobuz.com' && (p.length === 3 || p.length === 4) ? (p.length === 3 ? p.slice(1) : [p[1], p[3]]) : []; return ['track', 'album', 'artist'].includes(kind) && /^[A-Za-z0-9]{1,40}$/.test(id) ? kind : null; };
-  const discoverLinkKind = (uri) => { const m = /^https:\/\/musicbrainz\.org\/(recording|artist|release-group)\/([0-9a-f-]{36})$/.exec(uri || ''); if (m) return m[1] === 'release-group' ? 'album' : m[1] === 'artist' ? 'artist' : 'track'; if (/^https:\/\/musicbrainz\.org\/isrc\/[A-Za-z0-9]{12}$/.test(uri || '')) return 'track'; const s = svcParts(uri); return s ? s.kind : (qobuzKind(uri) || 'other'); };
+  const qobuzKind = (uri) => {
+    let u; try { u = new URL(uri); } catch { return null; }
+    if (!/^https?:$/.test(u.protocol)) return null;
+    const p = u.pathname.split('/').filter(Boolean);
+    const idOk = (k, id) => (k === 'album' ? /^[A-Za-z0-9]{1,40}$/ : /^[0-9]{1,20}$/).test(id || '');
+    if (/^(open|play)\.qobuz\.com$/.test(u.host)) return p.length === 2 && ['track', 'album', 'artist'].includes(p[0]) && idOk(p[0], p[1]) ? p[0] : null;
+    if (!/^(?:www\.)?qobuz\.com$/.test(u.host)) return null;
+    if ((p[0] === 'interpreter' && p.length === 3 && idOk('artist', p[2])) || (p[1] === 'interpreter' && p.length === 4 && idOk('artist', p[3]))) return 'artist';
+    const [kind, id] = p.length === 3 ? (['track', 'album', 'artist'].includes(p[0]) ? [p[0], p[2]] : p.slice(1)) : p.length === 4 ? [p[1], p[3]] : [];
+    return ['track', 'album', 'artist'].includes(kind) && idOk(kind, id) ? kind : null;
+  };
+  const discoverLinkKind = (uri) => { const m = /^https:\/\/musicbrainz\.org\/(recording|artist|release-group)\/([0-9a-f-]{36})$/.exec(uri || ''); if (m) return m[1] === 'release-group' ? 'album' : m[1] === 'artist' ? 'artist' : 'track'; if (/^https:\/\/musicbrainz\.org\/isrc\/[A-Za-z0-9]{12}$/.test(uri || '')) return 'track'; const s = svcParts(uri, true); return s ? s.kind : (qobuzKind(uri) || 'other'); };
   // The song page for a queue item: a library track, or a service track by its page.
   const npPageId = (uri) => { if (!uri) return null; let m = uri.match(/^track:(\d+)$/); if (m) return 'lib-' + m[1]; m = uri.match(/^(tidal|deezer|jamendo):track:([A-Za-z0-9]+)$/); if (m) return idOf({ tidal: `https://tidal.com/track/${m[2]}`, deezer: `https://www.deezer.com/track/${m[2]}`, jamendo: `https://www.jamendo.com/track/${m[2]}` }[m[1]]); if (/^https?:\/\//.test(uri)) return idOf(uri); return null; };
   const uriOf = (seg, id) => { if (id.startsWith('mb-')) return `https://musicbrainz.org/${seg === 'artist' ? 'artist' : seg === 'album' ? 'release-group' : 'recording'}/${id.slice(3)}`; if (id.startsWith('isrc-')) return `https://musicbrainz.org/isrc/${id.slice(5)}`; if (id.startsWith('u-')) { try { return unb64u(id.slice(2)); } catch { return null; } } const yv = /^youtube-([A-Za-z0-9_-]{11})$/.exec(id); if (yv) return `https://www.youtube.com/watch?v=${yv[1]}`; const sm = /^(tidal|deezer|spotify)-([A-Za-z0-9]+)$/.exec(id); if (sm) return `${SVC_BASES[sm[1]]}/${seg === 'artist' ? 'artist' : seg === 'album' ? 'album' : 'track'}/${sm[2]}`; return null; };

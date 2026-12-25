@@ -164,6 +164,15 @@ async function checkSectionHeads(browser, label, width, { android = false, zoom 
         }
       }
       if (pgName === 'genres' || pgName === 'song') {
+        if (pgName === 'genres') {
+          const mt = await page.evaluate(() => {
+            const b = document.getElementById('openmytags');
+            if (!b) return null;
+            const cs = getComputedStyle(b);
+            return { ghost: b.classList.contains('ghost'), bw: parseFloat(cs.borderTopWidth) || 0, bc: cs.borderTopColor };
+          });
+          check(!!mt && !mt.ghost && mt.bw > 0 && mt.bc !== 'rgba(0, 0, 0, 0)', `${label} genres: Manage tags is a bordered button (${JSON.stringify(mt)})`);
+        }
         await page.evaluate(() => { const sh = document.querySelector('#main .section-head'); if (sh) sh.scrollIntoView(); });
         await page.screenshot({ path: path.join(SHOTS, `heads-${label}-${pgName}.png`) });
       }

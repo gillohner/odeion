@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **Shared streaming links with extra parameters and Qobuz artist store links keep their music kind in Bookmarks and Search** when the node cannot look them up, so they show their kind, keep *Copy link*, and open the right page inside Odeion (TIDAL and Qobuz on a phone without a node, plus YouTube playback and Qobuz artist pages on a node). Tests: `tools/ui-phone-shared-discovery.js`, `crates/pm-offline/src/phone/item.rs`, `crates/pm-api/src/tests/discover_search.rs`.
+- **In *Genres*, *Manage tags* renders as a bordered button.** Test: `tools/ui-phone-tile-head-search.js`.
+
 ### 2026-12-24
 
 - **Back works while a menu's choice is still running.** One press leaves the page; before, the first one did nothing. A dialog or menu that opens a moment later still closes with Back and the page stays. Closing a sheet of Now playing right before Now playing itself no longer leaves an extra step for Back. Tests: `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-phone-dialog-actions.js`, `tools/ui-np-stop.js`.

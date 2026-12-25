@@ -1301,6 +1301,40 @@ fn service_links_are_recognised() {
         (l.service, l.kind, l.id.as_str()),
         ("spotify", "track", "2OBofMJx94NryV2SK8p8Zf")
     );
+    let l = service_link("https://www.qobuz.com/gb-en/interpreter/daft-punk/12345", false).unwrap();
+    assert_eq!((l.service, l.kind, l.id.as_str()), ("qobuz", "artist", "12345"));
+    let l = service_link(
+        "https://www.qobuz.com/gb-en/album/discovery-daft-punk/0724384960650",
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        (l.service, l.kind, l.id.as_str()),
+        ("qobuz", "album", "0724384960650")
+    );
+    assert!(service_link(
+        "https://www.qobuz.com/gb-en/interpreter/daft-punk/download-streaming-albums",
+        false
+    )
+    .is_none());
+    assert!(service_link(
+        "https://www.qobuz.com/gb-en/album/discovery/0724384960650/tracks",
+        false
+    )
+    .is_none());
+    assert!(service_link(
+        "https://www.qobuz.com/album/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        false
+    )
+    .is_none());
+    assert_eq!(
+        discover::playable_uri("https://www.qobuz.com/gb-en/track/one/55").as_deref(),
+        Some("qobuz:track:55")
+    );
+    assert_eq!(
+        discover::site_of("https://m.youtube.com/watch?v=dQw4w9WgXcQ").as_deref(),
+        Some("YouTube")
+    );
     assert!(service_link("https://music.apple.com/us/album/dracula/1830000000", true).is_none());
     assert!(service_link(
         "https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69",
@@ -3091,6 +3125,96 @@ async fn discover_play_and_contents_support_qobuz_tracks_and_albums() {
         assert_eq!(b["plays_from"]["service"], "qobuz", "{b}");
         assert_eq!(b["items"][0]["uri"], "qobuz:track:5966783", "{b}");
     }
+}
+
+#[tokio::test]
+async fn discover_play_supports_youtube_query_and_short_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("s3cret")).await;
+    let app = router(s.clone());
+    for raw in [
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s",
+        "https://youtu.be/dQw4w9WgXcQ?t=42",
+    ] {
+        let mut q = url::form_urlencoded::Serializer::new(String::new());
+        q.append_pair("uri", raw);
+        let req = Request::builder()
+            .uri(format!("/v1/discover/play?{}", q.finish()))
+            .header("authorization", "Bearer s3cret")
+            .body(Body::empty())
+            .unwrap();
+        let r = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{raw}");
+        let b: serde_json::Value =
+            serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(b["plays_from"]["service"], "youtube", "{b}");
+        assert_eq!(b["items"][0]["uri"], "youtube:video:dQw4w9WgXcQ", "{b}");
+    }
+    s.set_source_enabled(crate::youtube::SOURCE_ID, false).unwrap();
+    let req = Request::builder()
+        .uri("/v1/discover/play?uri=https%3A%2F%2Fyoutu.be%2FdQw4w9WgXcQ%3Ft%3D42")
+        .header("authorization", "Bearer s3cret")
+        .body(Body::empty())
+        .unwrap();
+    let r = app.oneshot(req).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn item_page_resolves_youtube_and_query_service_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("s3cret")).await;
+    let app = router(s.clone());
+    for raw in [
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s",
+        "https://youtu.be/dQw4w9WgXcQ?t=42",
+        "https://m.youtube.com/watch?v=dQw4w9WgXcQ&si=abc",
+    ] {
+        let pid = discover::page_id(raw);
+        let req = Request::builder()
+            .uri(format!("/v1/item/song/{pid}"))
+            .header("authorization", "Bearer s3cret")
+            .body(Body::empty())
+            .unwrap();
+        let r = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{raw}");
+        let b: serde_json::Value =
+            serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(b["plays_from"]["service"], "youtube", "{b}");
+        assert_eq!(b["songs"][0]["uri"], "youtube:video:dQw4w9WgXcQ", "{b}");
+    }
+    let sp_pid = discover::page_id("https://open.spotify.com/track/2OBofMJx94NryV2SK8p8Zf?si=share123");
+    let req = Request::builder()
+        .uri(format!("/v1/item/song/{sp_pid}"))
+        .header("authorization", "Bearer s3cret")
+        .body(Body::empty())
+        .unwrap();
+    let r = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let b: serde_json::Value =
+        serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(
+        b["plays_note"].as_str().is_some_and(|n| n.contains("Spotify")),
+        "query Spotify u- page reaches decide_play: {b}"
+    );
+    s.set_source_enabled(crate::youtube::SOURCE_ID, false).unwrap();
+    let yt_pid = discover::page_id("https://youtu.be/dQw4w9WgXcQ?t=42");
+    let req = Request::builder()
+        .uri(format!("/v1/item/song/{yt_pid}"))
+        .header("authorization", "Bearer s3cret")
+        .body(Body::empty())
+        .unwrap();
+    let r = app.oneshot(req).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let b: serde_json::Value =
+        serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(b["plays_from"].is_null(), "disabled YouTube must not play: {b}");
+    assert!(
+        b["plays_note"]
+            .as_str()
+            .is_some_and(|n| n.contains("YouTube is turned off")),
+        "disabled YouTube reports plays_note: {b}"
+    );
 }
 
 /// About from open sources (F2–F5): the artist's "Also on" from MusicBrainz's links, its
