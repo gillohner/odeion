@@ -3694,6 +3694,8 @@ html[data-shell="phone"] .toast { left: 16px; right: 16px; max-width: none; tran
 html[data-shell="phone"] .toast.show { transform: none; }
 /* (the bar's rule that hides an empty sound pill hid Now playing's quality line too: it has the class) */
 html[data-shell="phone"] #nowplaying .np-quality { display: inline-flex; }
+#nowplaying .np-quality { max-width: 100%; } /* (not the bar's 150 px) */
+#nowplaying .np-quality > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .np-bsheet .np-tags > .eyebrow { display: none; }
 
 /* Lists (phones): one row: 56-64 px, the title and one line under it, the length, one ⋯ with a 48 px
