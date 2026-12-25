@@ -418,7 +418,7 @@
           if (state.favOnline) { window.removeEventListener('online', state.favOnline); state.favOnline = null; }
           state.favOther = null;
           if (f.other.length) {
-            const favFilterText = (it) => `${itemName(it)} ${it.artist || ''} ${it.site || ''} ${it.uri || ''}`.toLowerCase();
+            const favFilterText = (it) => `${itemName(it)} ${it.artist || ''} ${(it.site && siteName(it.site)) || ''} ${it.uri || ''}`.toLowerCase();
             const favSvcKey = (it) => (it && (serviceOfUrl(it.uri || it.page || '') || (it.site || '').toLowerCase())) || 'service';
             const favFailHtml = (arr) => {
               const n = arr.filter((it) => it && !it.title && it.error && !it.gone).length;
@@ -536,6 +536,7 @@
 
             const runBatchLoop = async () => {
               const myRun = ++runGen;
+              const svcStreak = new Map(); // service -> consecutive error count + first reason across batches
               for (;;) {
                 const box = aliveFav();
                 if (!box || runGen !== myRun) return;
@@ -551,7 +552,6 @@
                 if (!bx2 || runGen !== myRun) return;
                 const touched = [...batchIdx];
                 const newPaused = new Map(); // service -> why its other names are not asked for
-                const tried = new Map();
                 let hardStop = null;
                 for (let k = 0; k < batchIdx.length; k++) {
                   const idx = batchIdx[k];
@@ -559,14 +559,20 @@
                   items[idx] = { ...res, loading: false };
                   if (res.stop) hardStop = res.error || 'Name couldn\u2019t be loaded';
                   const svc = favSvcKey(res);
-                  const t = tried.get(svc) || { n: 0, bad: 0, why: '' };
-                  t.n++; if (!res.title && !res.gone && res.error) { t.bad++; t.why = t.why || res.error; }
-                  tried.set(svc, t);
-                  if (res.rate_limited && !pausedSvc.has(svc)) { pausedSvc.add(svc); newPaused.set(svc, 'Too many requests \u2014 try again in a moment'); }
+                  if (res.rate_limited && !pausedSvc.has(svc)) {
+                    pausedSvc.add(svc);
+                    newPaused.set(svc, res.error || 'Too many requests \u2014 try again in a moment');
+                  } else if (res.title || res.gone) {
+                    svcStreak.delete(svc);
+                  } else if (res.error) {
+                    const st = svcStreak.get(svc) || { n: 0, why: '' };
+                    st.n++; st.why = st.why || res.error;
+                    svcStreak.set(svc, st);
+                  }
                 }
                 // (signed out, or the service can't be reached: every one of its rows failed, so the next batches
-                // would too. From four rows on, so that one broken link never stops the others)
-                for (const [svc, t] of tried) if (t.n >= 4 && t.bad === t.n && !pausedSvc.has(svc)) { pausedSvc.add(svc); newPaused.set(svc, t.why); }
+                // would too. From four consecutive rows on, across batches, so one broken link never stops the others)
+                for (const [svc, st] of svcStreak) if (st.n >= 4 && !pausedSvc.has(svc)) { pausedSvc.add(svc); newPaused.set(svc, st.why); }
                 if (hardStop) {
                   for (let j = 0; j < items.length; j++) {
                     const it = items[j];
@@ -608,7 +614,7 @@
               if (!failedIdx.length) return;
               patchRows(box, failedIdx);
               syncBannerAndOnline(box);
-              if (f.other.length <= 50) {
+              if (offers('discover') && f.other.length <= 50) {
                 const fresh = await describe(failedIdx.map((i) => items[i].uri));
                 const bx2 = aliveFav();
                 if (!bx2) return;
@@ -626,7 +632,7 @@
               }
             };
 
-            if (f.other.length <= 50) {
+            if (offers('discover') && f.other.length <= 50) {
               state.favOther = describe(f.other).then((got) => {
                 const box = aliveFav(); if (!box) return;
                 items = got;

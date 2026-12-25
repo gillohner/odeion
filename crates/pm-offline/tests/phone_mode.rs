@@ -2451,3 +2451,236 @@ async fn phone_mode_serves_lyrics_from_local_files_and_lrclib_with_offline_cache
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["text"], "Fallback words");
 }
+
+#[tokio::test]
+async fn phone_mode_bookmark_names_tidal_403_5xx_short_uri_and_hint_site() {
+    #[derive(Default)]
+    struct TidalMock {
+        calls: AtomicUsize,
+    }
+    let state = Arc::new(TidalMock::default());
+    let app = Router::new()
+        .route(
+            "/v1/tracks/{id}",
+            get(
+                |State(s): State<Arc<TidalMock>>, Path(id): Path<String>| async move {
+                    s.calls.fetch_add(1, Ordering::SeqCst);
+                    if id == "401" {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({"userMessage": "token expired"})),
+                        )
+                            .into_response();
+                    }
+                    if id == "403" {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({"userMessage": "not available in region"})),
+                        )
+                            .into_response();
+                    }
+                    if id == "500" {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"userMessage": "server error"})),
+                        )
+                            .into_response();
+                    }
+                    Json(json!({
+                        "id": id.parse::<u64>().unwrap_or(1),
+                        "title": format!("Track {id}"),
+                        "artists": [{"id": 9, "name": "T Band"}],
+                        "album": {"id": 1, "title": "A", "cover": "ab12-cd34"}
+                    }))
+                    .into_response()
+                },
+            ),
+        )
+        .with_state(state.clone());
+    let tl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tbase = format!("http://{}", tl.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(tl, app).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let phone = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "0.0.0-test".into(),
+        pubky: None,
+        tidal: TidalConf {
+            auth_base: tbase.clone(),
+            login_base: tbase.clone(),
+            v1_base: format!("{tbase}/v1"),
+            browser: None,
+            device: None,
+        },
+    })
+    .unwrap();
+    let st = pm_sources::tidal::full::ModeState {
+        enabled: true,
+        session: Some(pm_sources::tidal::full::Session {
+            access_token: TOKEN.into(),
+            expires_at: pm_sources::now_unix() + 3600,
+            country: "CH".into(),
+            user_id: Some("42".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    phone
+        .store()
+        .put(
+            pm_sources::tidal::full::STATE_KEY,
+            Some(&serde_json::to_string(&st).unwrap()),
+        )
+        .unwrap();
+    let (addr, _task) = phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let http = reqwest::Client::new();
+
+    // 1. One 403 or 5xx does not abort the rest of the TIDAL batch.
+    let mut uris = vec![
+        "https://tidal.com/track/403".to_string(),
+        "https://tidal.com/track/500".to_string(),
+    ];
+    uris.extend((1001..=1010).map(|i| format!("https://tidal.com/track/{i}")));
+    let r = http
+        .post(format!("{base}/v1/discover/describe"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "uris": uris }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let rows: Vec<Value> = r.json().await.unwrap();
+    assert!(rows[0]["title"].is_null() && rows[0]["error"] == "Unavailable on TIDAL");
+    assert!(rows[1]["title"].is_null() && rows[1]["error"] == "TIDAL isn't answering right now");
+    for i in 0..10 {
+        assert_eq!(
+            rows[2 + i]["title"],
+            format!("Track {}", 1001 + i),
+            "403/500 must not skip track {}",
+            1001 + i
+        );
+    }
+
+    // 2. Short URI (`tidal:track:1001` cached, `tidal:track:999003` uncached, `tidal:track:1002` live) resolves `kind`, `site`, `page`, `plays_from`.
+    let r = http
+        .post(format!("{base}/v1/discover/describe"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "uris": ["tidal:track:1001", "tidal:track:999003"], "cached_only": true }))
+        .send()
+        .await
+        .unwrap();
+    let short_rows: Vec<Value> = r.json().await.unwrap();
+    assert_eq!(short_rows[0]["title"], "Track 1001");
+    assert_eq!(short_rows[0]["page"], "https://tidal.com/track/1001");
+    assert_eq!(short_rows[0]["plays_from"]["service"], "tidal");
+    assert_eq!(short_rows[0]["plays_from"]["url"], "https://tidal.com/track/1001");
+    assert_eq!(short_rows[1]["kind"], "track");
+    assert_eq!(short_rows[1]["site"], "TIDAL");
+    assert_eq!(short_rows[1]["page"], "https://tidal.com/track/999003");
+    assert_eq!(short_rows[1]["plays_from"]["service"], "tidal");
+    assert_eq!(
+        short_rows[1]["plays_from"]["url"],
+        "https://tidal.com/track/999003"
+    );
+
+    let r = http
+        .post(format!("{base}/v1/discover/describe"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "uris": ["tidal:track:1002"] }))
+        .send()
+        .await
+        .unwrap();
+    let live_short: Vec<Value> = r.json().await.unwrap();
+    assert_eq!(live_short[0]["title"], "Track 1002");
+    assert_eq!(live_short[0]["page"], "https://tidal.com/track/1002");
+    assert_eq!(live_short[0]["plays_from"]["url"], "https://tidal.com/track/1002");
+
+    // 3. 401 (expired sign-in) still stops the remaining chunks in the batch.
+    state.calls.store(0, Ordering::SeqCst);
+    let mut unauth_uris = vec!["https://tidal.com/track/401".to_string()];
+    unauth_uris.extend((2001..=2012).map(|i| format!("https://tidal.com/track/{i}")));
+    let r = http
+        .post(format!("{base}/v1/discover/describe"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "uris": unauth_uris }))
+        .send()
+        .await
+        .unwrap();
+    let unauth_rows: Vec<Value> = r.json().await.unwrap();
+    assert!(unauth_rows[4..].iter().all(|row| row["title"].is_null()));
+    assert!(state.calls.load(Ordering::SeqCst) < 10);
+
+    // 4. Kept service name normalizes "musicbrainz" and strips "This phone".
+    let mb1 = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+    let mb2 = "https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222";
+    let web3 = "https://artist.bandcamp.com/track/song";
+    for (uri, title, site) in [
+        (mb1, "MB Song", "musicbrainz"),
+        (mb2, "Phone MB Song", "This phone"),
+        (web3, "Web Song", "This phone"),
+    ] {
+        let r = http
+            .put(format!("{base}/v1/favourites"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "uri": uri, "title": title, "site": site }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
+    let r = http
+        .post(format!("{base}/v1/discover/describe"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "uris": [mb1, mb2, web3], "cached_only": true }))
+        .send()
+        .await
+        .unwrap();
+    let hint_rows: Vec<Value> = r.json().await.unwrap();
+    assert_eq!(hint_rows[0]["site"], "MusicBrainz");
+    assert_eq!(hint_rows[1]["site"], "MusicBrainz");
+    assert_eq!(hint_rows[2]["site"], "Bandcamp");
+
+    // 5. A local song on the phone with a MusicBrainz canonical URL resolves as library playable.
+    const LOCAL_MBID: &str = "33333333-3333-4333-8333-333333333333";
+    let bytes = tagged_flac(&[
+        "TITLE=Local MB Song",
+        &format!("MUSICBRAINZ_TRACKID={LOCAL_MBID}"),
+    ]);
+    let up: Value = http
+        .post(format!("{base}/v1/library/uploads"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "name": "local-mb.flac", "size": bytes.len() }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let up_id = up["id"].as_str().unwrap();
+    let done: Value = http
+        .put(format!("{base}/v1/library/uploads/{up_id}?offset=0"))
+        .bearer_auth(phone.key())
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(done["state"], "stored", "{done}");
+    let local_mb_uri = format!("https://musicbrainz.org/recording/{LOCAL_MBID}");
+    let r = http
+        .post(format!("{base}/v1/discover/describe"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "uris": [local_mb_uri], "cached_only": true }))
+        .send()
+        .await
+        .unwrap();
+    let local_rows: Vec<Value> = r.json().await.unwrap();
+    assert_eq!(local_rows[0]["title"], "Local MB Song");
+    assert_eq!(local_rows[0]["kind"], "track");
+    assert_eq!(local_rows[0]["plays_from"]["service"], "library");
+}

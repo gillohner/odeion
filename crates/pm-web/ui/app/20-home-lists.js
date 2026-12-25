@@ -91,7 +91,12 @@
   const SIMILAR_KINDS = ['track', ...TILE_KINDS];
   // (no page of its own here: its site. One known only by its link, as every bookmark on a phone without a node, has a page when
   // the link is a song's; a link of a service that phone can't read, Spotify's or YouTube's, opens there)
-  const webOnly = (it) => ['podcast', 'playlist', 'Collection', 'concert'].includes(it.kind) || (it.kind === 'other' && (discoverLinkKind(it.page || it.uri) === 'other' || noPageHere(it.page || it.uri)));
+  const webOnly = (it) => {
+    const u = it.page || it.uri;
+    return ['podcast', 'playlist', 'Collection', 'concert'].includes(it.kind)
+      || (it.kind === 'other' && (discoverLinkKind(u) === 'other' || noPageHere(u)))
+      || (phoneMode() && !offers('discover') && (noPageHere(u) || (!offers('library') && !it.in_library && !(it.plays_from && it.plays_from.service === 'library') && !svcLink(u) && !!webUrl(u))));
+  };
   const sharedOf = (it) => {
     if (!it || !['playlist', 'Collection', 'other'].includes(it.kind) || !canOpenShared()) return null;
     const ref = sharedCollectionRef(it.page) || sharedCollectionRef(it.uri);
@@ -327,15 +332,17 @@
     if (m.artist) out.artist = m.artist;
     if (m.image) out.image = m.image;
     if (m.kind) out.kind = m.kind;
-    if (m.site) out.site = siteName(m.site); // ("TIDAL", as the service's own rows have it, not "tidal")
+    const site = m.site ? siteName(m.site) : '';
+    if (site) out.site = site; // ("TIDAL", as the service's own rows have it, not "tidal"; omits local "This phone")
     return out;
   };
   const bindDiscoverRows = (items, root = main) => {
+    const itemUriOf = (it) => (/^(?:https?|pubky):\/\//.test(it.uri || '') ? it.uri : (it.page || it.uri));
     const openRow = (row) => {
       const it = items[Number(row.dataset.ditem)]; if (!it) return;
       const shared = sharedOf(it); if (shared) return setView('shared', shared);
       if (rowWebLink(it)) return openWebOrTell(it.page || it.uri);
-      setView('discover-item', { uri: it.uri, kind: it.kind });
+      setView('discover-item', { uri: itemUriOf(it), kind: it.kind });
     };
     const openMore = (b) => {
       const it = items[Number(b.dataset.dmore)]; if (!it) return;
@@ -345,14 +352,17 @@
       const canCol = offers('collections') && ((it.in_library && it.in_library.id != null) || /^(?:https?|pubky):\/\//.test(it.uri || it.page || ''));
       const tagTarget = it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : it.uri ? { uri: it.uri } : null;
       const also = (it.also_on || []).filter((v) => v.uri); const music = ['track', 'album', 'artist'].includes(it.kind);
-      const add = (how) => () => (it.in_library ? playTracks([it.in_library], false, how) : discoverPlay(it, null, b, { how }));
+      const localPhone = !!(it.plays_from && it.plays_from.service === 'library');
+      const add = (how) => () => (it.in_library ? playTracks([it.in_library], false, how) : localPhone && phoneMode() ? playItemPage(it, b, { how }) : discoverPlay(it, null, b, { how }));
       const openSharedHere = sharedOf(it);
+      const siteLabel = it.site ? siteName(it.site) : '';
+      const itemUri = itemUriOf(it);
       showMenu(b, [
         { title: itemName(it) },
         // (the phone without a node has no /discover/play: only its own songs go into a queue from here)
-        ...(it.in_library || (!phoneMode() && (it.playable || also.length || music)) ? [{ label: 'Play next', icon: 'playnext', run: add('next') }, { label: 'Add to queue', icon: 'plus', run: add('end') }] : []),
+        ...(it.in_library || (localPhone && phoneMode()) || (!phoneMode() && (it.playable || also.length || music)) ? [{ label: 'Play next', icon: 'playnext', run: add('next') }, { label: 'Add to queue', icon: 'plus', run: add('end') }] : []),
         ...(openSharedHere ? [{ label: 'Open shared collection', icon: 'playlist', run: () => setView('shared', openSharedHere) }] : []),
-        ...((openSharedHere ? it.kind === 'other' && !phoneMode() : !rowWebLink(it)) ? [{ label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: it.uri, kind: it.kind }) }] : []),
+        ...((openSharedHere ? it.kind === 'other' && !phoneMode() : !rowWebLink(it)) ? [{ label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: itemUri, kind: it.kind }) }] : []),
         ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(b, {}, () => openTagDialog(tagTarget, itemName(it), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
         ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', Number(it.in_library.album.id)) : toast('No album for this song') }] : []),
         ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, async () => {
@@ -369,10 +379,10 @@
         ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'heart-fill' : 'heart', run: () => keepMenuRowFocus(b, {}, async () => {
           try { if (await setFavourite(favRef, !isRowFav, true, false, favMeta(it))) render(); } catch (er) { toast(er.message, 'error'); }
         }) }] : []),
-        ...(it.playable && (openSharedHere || !rowWebLink(it)) ? [{ label: `Play on ${it.site || 'service'}`, icon: 'zone', run: () => (phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b)) }] : []),
+        ...(it.playable && (openSharedHere || !rowWebLink(it)) ? [{ label: it.plays_from && it.plays_from.service === 'library' && !siteLabel ? 'Play' : `Play on ${siteLabel || 'service'}`, icon: 'zone', run: () => (phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b)) }] : []),
         ...also.map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v, b) })),
-        ...(it.uri && music ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('discover-item', { uri: it.uri, kind: it.kind })) }] : []),
-        ...(!openSharedHere && (webUrl(it.uri) || webUrl(it.page)) ? [{ label: `Open ${it.site ? 'in ' + it.site : 'link'}`, icon: 'external', run: () => openWeb(webUrl(it.uri) || it.page) }] : []),
+        ...(it.uri && music ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('discover-item', { uri: itemUri, kind: it.kind })) }] : []),
+        ...(!openSharedHere && (webUrl(it.uri) || webUrl(it.page)) ? [{ label: `Open ${siteLabel ? 'in ' + siteLabel : 'link'}`, icon: 'external', run: () => openWeb(webUrl(it.uri) || it.page) }] : []),
       ]);
     };
     root.onclick = (e) => {

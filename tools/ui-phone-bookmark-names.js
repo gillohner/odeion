@@ -401,7 +401,7 @@ function makeMeta(uri, idx) {
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify(reqUris.map((u) => {
-            if (u.includes('tidal')) return { uri: u, page: u, title: null, site: 'TIDAL', kind: 'track', rate_limited: true, error: 'Too many requests', also_on: [] };
+            if (u.includes('tidal')) return { uri: u, page: u, title: null, site: 'TIDAL', kind: 'track', rate_limited: true, error: 'TIDAL is busy; try again in a moment', also_on: [] };
             qobuzDone++;
             return makeMeta(u, qobuzDone);
           })),
@@ -411,6 +411,11 @@ function makeMeta(uri, idx) {
         await fx.go(page, '/favourites');
         const qobuzLoaded = await until(() => page.evaluate(() => document.querySelector('#favother [data-ditem="59"] .name')?.textContent?.includes('Song')), 8000);
         check(!!qobuzLoaded && tidalBatches === 1 && qobuzDone === 20, `412 phone 429: stopped after 1st TIDAL 429 (tidalBatches=${tidalBatches}) while Qobuz finished (${qobuzDone}/20)`);
+        const rlSub = await page.evaluate(() => ({
+          asked: document.querySelector('#favother [data-ditem="0"] .sub')?.textContent || '',
+          left: document.querySelector('#favother [data-ditem="39"] .sub')?.textContent || '',
+        }));
+        check(rlSub.asked.includes('TIDAL is busy; try again in a moment') && rlSub.left === rlSub.asked, `412 phone 429: asked and leftover rows use identical wording (${JSON.stringify(rlSub)})`);
         const retryVisible = await page.locator('#favother [data-favretry]').count();
         check(retryVisible === 1, '412 phone 429: Try again banner shown for paused TIDAL rows');
         check(!state.errors.length, `412 phone 429: no page errors (${state.errors.join(' | ')})`);
@@ -485,6 +490,212 @@ function makeMeta(uri, idx) {
         check(!!done && done.why && done.named === 19, `412 phone signed out: each TIDAL row says why, the other Qobuz names load (${JSON.stringify(done)})`);
         check(tidalBatches === 1, `412 phone signed out: TIDAL is asked once, not batch after batch (${tidalBatches})`);
         check(!state.errors.length, `412 phone signed out: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    // 8. <= 50 bookmarks on a phone show immediately from cache while live batches load
+    {
+      const uris = Array.from({ length: 12 }, (_, i) => `https://tidal.com/track/${11000 + i}`);
+      const byUri = new Map(uris.map((u, i) => [u, makeMeta(u, i)]));
+      let releaseLive = null;
+      const calls = [];
+      const { context, page, state } = await fx.create(browser, 412, {
+        mobile: true,
+        fixtures: {
+          '/info': { body: { name: 'This phone', mode: 'phone', capabilities: PHONE_CAPABILITIES, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } },
+          '/favourites': { body: { uris, tracks: [], albums: [], artists: [], other: uris } },
+        },
+      });
+      await page.route('**/v1/discover/describe', async (r) => {
+        const body = JSON.parse(r.request().postData() || '{}');
+        const reqUris = body.uris || [];
+        calls.push(!!body.cached_only);
+        if (body.cached_only) {
+          return r.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify(reqUris.map((u) => ({ uri: u, page: u, title: null, site: 'TIDAL', kind: 'track', also_on: [] }))),
+          });
+        }
+        await new Promise((res) => { releaseLive = res; });
+        return r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(reqUris.map((u) => byUri.get(u))),
+        });
+      });
+      try {
+        await fx.go(page, '/favourites');
+        const shownEarly = await until(() => page.evaluate(() => document.querySelectorAll('#favother .list-row').length === 12));
+        check(!!shownEarly, '412 phone <=50: all 12 rows show at once before live describe returns');
+        const loadingCopy = await page.evaluate(() => {
+          const text = document.querySelector('#favother')?.textContent || '';
+          return text.includes('Loading name') && !/Untitled on/.test(text);
+        });
+        check(loadingCopy, '412 phone <=50: uncached rows show Loading name while waiting');
+        await until(() => !!releaseLive);
+        releaseLive();
+        const filled = await until(() => page.evaluate(() => document.querySelector('#favother [data-ditem="11"] .name')?.textContent?.includes('TIDAL Song 11')));
+        check(!!filled && calls.includes(true) && calls.includes(false), `412 phone <=50: rows fill in after cached_only (${calls.join(',')})`);
+        check(!state.errors.length, `412 phone <=50: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    // 9. A failing service with < 4 rows per batch of 16 pauses across batches
+    {
+      const uris = [];
+      for (let b = 0; b < 4; b++) {
+        for (let q = 0; q < 14; q++) uris.push(`https://open.qobuz.com/track/${12000 + b * 20 + q}`);
+        for (let t = 0; t < 2; t++) uris.push(`https://tidal.com/track/${13000 + b * 10 + t}`);
+      }
+      let tidalBatches = 0;
+      const { context, page, state } = await fx.create(browser, 412, {
+        mobile: true,
+        fixtures: {
+          '/info': { body: { name: 'This phone', mode: 'phone', capabilities: PHONE_CAPABILITIES, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } },
+          '/favourites': { body: { uris, tracks: [], albums: [], artists: [], other: uris } },
+        },
+      });
+      await page.route('**/v1/discover/describe', (r) => {
+        const body = JSON.parse(r.request().postData() || '{}');
+        const reqUris = body.uris || [];
+        const none = (u) => ({ uri: u, page: u, title: null, site: u.includes('tidal') ? 'TIDAL' : 'Qobuz', kind: 'track', also_on: [] });
+        if (!body.cached_only && reqUris.some((u) => u.includes('tidal'))) tidalBatches++;
+        return r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(reqUris.map((u, i) => (body.cached_only ? none(u) : u.includes('tidal') ? { ...none(u), error: 'Sign in to TIDAL first', connect: ['tidal'] } : makeMeta(u, i)))),
+        });
+      });
+      try {
+        await fx.go(page, '/favourites');
+        const done = await until(() => page.evaluate(() => {
+          const rows = [...document.querySelectorAll('#favother .list-row')];
+          return rows.length === 64 && !rows.some((r) => /Loading/.test(r.textContent)) && !!document.querySelector('#favother [data-favretry]');
+        }), 8000);
+        check(!!done && tidalBatches === 2, `412 phone <4/batch fail: TIDAL asked in 2 batches only (4 failures), skipped in batches 3-4 (tidalBatches=${tidalBatches})`);
+        check(!state.errors.length, `412 phone <4/batch fail: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    // 10. MusicBrainz bookmark opens its site on phone without a node, local MB song stays in app, and kept site normalizes musicbrainz / This phone
+    {
+      const MB_URI = 'https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111';
+      const MB2_URI = 'https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222';
+      const MB_LOCAL_URI = 'https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333';
+      const uris = [MB_URI, 'https://tidal.com/track/14001', MB_LOCAL_URI, 'tidal:track:14002'];
+      const { context, page, state } = await fx.create(browser, 412, {
+        mobile: true,
+        fixtures: {
+          '/info': { body: { name: 'This phone', mode: 'phone', capabilities: PHONE_CAPABILITIES, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } },
+          '/favourites': { body: { uris, tracks: [], albums: [], artists: [], other: uris } },
+          '/item/song/lib-1': {
+            body: {
+              kind: 'song', id: 'lib-1', uri: 'track:1', target: { track_id: 1 },
+              title: 'Phone File', artist: { name: 'Local Artist' }, source: 'This phone',
+              plays_from: { service: 'library', label: 'This phone' },
+              songs: [], albums: [], versions: [], also_on: [], open_on: [], about: [], section: 'tracks',
+            },
+          },
+          '/item/song/tidal-14002': {
+            body: {
+              kind: 'song', id: 'tidal-14002', uri: 'https://tidal.com/track/14002',
+              title: 'Short URI Track', artist: { name: 'T Artist' }, source: 'TIDAL', source_id: 'tidal',
+              songs: [], albums: [], versions: [], also_on: [], open_on: [], about: [], section: 'home',
+            },
+          },
+          '/item/song/mb-22222222-2222-4222-8222-222222222222': {
+            body: {
+              kind: 'song', id: 'mb-22222222-2222-4222-8222-222222222222', uri: MB2_URI, target: { uri: MB2_URI },
+              title: 'MB Track', artist: { name: 'MB Artist' }, source: 'musicbrainz', source_id: 'musicbrainz',
+              songs: [], albums: [], versions: [], also_on: [], open_on: [], about: [], section: 'home',
+            },
+          },
+          '/item/song/mb-33333333-3333-4333-8333-333333333333': {
+            body: {
+              kind: 'song', id: 'mb-33333333-3333-4333-8333-333333333333', uri: MB_LOCAL_URI, target: { uri: MB_LOCAL_URI },
+              title: 'Local MB Track', artist: { name: 'Local Artist' }, source: 'This phone',
+              plays_from: { service: 'library', label: 'This phone' },
+              songs: [{ no: 1, title: 'Local MB Track', artist: 'Local Artist', track_id: 1, id: 'lib-1', page: MB_LOCAL_URI }],
+              albums: [], versions: [], also_on: [], open_on: [], about: [], section: 'home',
+            },
+          },
+        },
+      });
+      await page.route('**/v1/discover/describe', (r) => {
+        const body = JSON.parse(r.request().postData() || '{}');
+        return r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify((body.uris || []).map((u) => (u === MB_URI
+            ? { uri: MB_URI, page: MB_URI, title: 'MB Track', artist: 'MB Artist', kind: 'track', site: 'MusicBrainz', also_on: [] }
+            : u === MB_LOCAL_URI
+              ? { uri: MB_LOCAL_URI, page: MB_LOCAL_URI, title: 'Local MB Track', artist: 'Local Artist', kind: 'track', playable: 'track:1', plays_from: { service: 'library', kind: 'track', id: 'track:1', label: 'This phone', mode: 'full' }, also_on: [] }
+              : u === 'tidal:track:14002'
+                ? { uri: u, page: 'https://tidal.com/track/14002', title: 'Short URI Track', artist: 'T Artist', kind: 'track', site: 'TIDAL', also_on: [] }
+                : { uri: u, page: u, title: null, kind: 'track', site: 'This phone', error: 'Not found', also_on: [] }))),
+        });
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-ditem="2"]');
+        const row1 = await page.evaluate(() => ({
+          text: document.querySelector('#favother [data-ditem="1"]')?.innerText || '',
+          badge: document.querySelector('#favother [data-ditem="1"] .src-badge')?.textContent || '',
+        }));
+        check(!row1.badge && !/This phone/.test(row1.text) && /Couldn’t load name(?! on)/.test(row1.text), `412 This phone site: no badge and never prints "Couldn’t load name on This phone" (${JSON.stringify(row1)})`);
+        await page.locator('#favother [data-dmore="1"]').click();
+        await page.waitForSelector('.popover.menu .pop-item');
+        const row1Menu = await page.locator('.popover.menu .pop-item').allInnerTexts();
+        check(row1Menu.some((t) => t.trim() === 'Open link') && !row1Menu.some((t) => /Open in This phone/.test(t)), `412 This phone menu: says Open link instead of Open in This phone (${row1Menu.join(', ')})`);
+        await page.keyboard.press('Escape');
+        await page.locator('.popover.menu').waitFor({ state: 'hidden' });
+
+        await page.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
+        await page.locator('#favother [data-ditem="0"]').click({ position: { x: 12, y: 12 } });
+        const openedMb = await until(() => page.evaluate(() => window.__opened.length > 0 && window.__opened[0]));
+        check(openedMb === MB_URI && new URL(page.url()).pathname === '/favourites', `412 MusicBrainz bookmark: opens ${MB_URI} instead of /song/mb-… (${openedMb})`);
+        await page.locator('#favother [data-dmore="0"]').click();
+        await page.waitForSelector('.popover.menu .pop-item');
+        const mbMenu = await page.locator('.popover.menu .pop-item').allInnerTexts();
+        check(!mbMenu.some((t) => /Details, tags and notes/.test(t)) && mbMenu.some((t) => /Open in MusicBrainz/.test(t)), `412 MusicBrainz menu: offers Open in MusicBrainz without Details (${mbMenu.join(', ')})`);
+        await page.keyboard.press('Escape');
+        await page.locator('.popover.menu').waitFor({ state: 'hidden' });
+
+        // Local phone song with a MusicBrainz canonical URL stays in the app instead of opening musicbrainz.org
+        await page.locator('#favother [data-dmore="2"]').click();
+        await page.waitForSelector('.popover.menu .pop-item');
+        const localMbMenu = await page.locator('.popover.menu .pop-item').allInnerTexts();
+        check(localMbMenu.some((t) => /Details, tags and notes/.test(t)) && localMbMenu.some((t) => t.trim() === 'Play next') && localMbMenu.some((t) => t.trim() === 'Add to queue') && localMbMenu.some((t) => t.trim() === 'Play') && !localMbMenu.some((t) => /Play on service/.test(t)), `412 local MB song menu: keeps Details, Play next, Add to queue and Play (${localMbMenu.join(', ')})`);
+        await page.keyboard.press('Escape');
+        await page.locator('.popover.menu').waitFor({ state: 'hidden' });
+        await page.locator('#favother [data-ditem="2"]').click({ position: { x: 12, y: 12 } });
+        const openedLocalPage = await until(() => page.evaluate(() => (location.pathname.endsWith('/song/mb-33333333-3333-4333-8333-333333333333') ? { path: location.pathname, ext: window.__opened.length } : null)));
+        check(!!openedLocalPage && openedLocalPage.ext === 1, `412 local MB song bookmark: opens ${openedLocalPage && openedLocalPage.path} in app without external open`);
+
+        // Short-URI bookmark uses resolved `page` URL so row tap navigates to /song/tidal-14002 instead of /song/u-…
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-ditem="3"]');
+        await page.locator('#favother [data-ditem="3"]').click({ position: { x: 12, y: 12 } });
+        const openedShort = await until(() => page.evaluate(() => (location.pathname.endsWith('/song/tidal-14002') ? location.pathname : null)));
+        check(!!openedShort, `412 short URI bookmark: opens ${openedShort} instead of /song/u-…`);
+
+        // Bookmarking a local phone page omits "This phone"; bookmarking MB sends "MusicBrainz"
+        await fx.go(page, '/song/lib-1');
+        await page.waitForSelector('#ifav');
+        await page.click('#ifav');
+        const localPut = await until(() => state.hits.find((h) => h.v === '/favourites' && h.m === 'PUT'));
+        const localBody = localPut ? JSON.parse(localPut.body || '{}') : {};
+        check(!('site' in localBody), `412 phone local favMeta: omits "This phone" site (${JSON.stringify(localBody)})`);
+
+        await fx.go(page, '/song/mb-22222222-2222-4222-8222-222222222222');
+        await page.waitForSelector('#ifav');
+        const putsBeforeMb = state.hits.filter((h) => h.v === '/favourites' && h.m === 'PUT').length;
+        await page.click('#ifav');
+        const mbPut = await until(() => state.hits.filter((h) => h.v === '/favourites' && h.m === 'PUT')[putsBeforeMb]);
+        const mbBody = mbPut ? JSON.parse(mbPut.body || '{}') : {};
+        check(mbBody.site === 'MusicBrainz', `412 MB favMeta: keeps "MusicBrainz", not lowercase (${JSON.stringify(mbBody)})`);
+        check(!state.errors.length, `412 MB & siteName: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
   } finally {
