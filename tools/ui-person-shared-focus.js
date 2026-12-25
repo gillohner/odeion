@@ -55,7 +55,7 @@ const makeShared = (id, name, n = 20) => ({
       title: `${fx.track.title} ${k + 1}`,
       artist: 'Sefa, Dr. Peacock',
       duration_ms: fx.track.duration_ms,
-      track_id: 1,
+      track_id: k + 1,
       plays_from: { service: 'library', label: 'Your library' },
     })),
   },
@@ -316,11 +316,13 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         }
         // Select 2 songs -> Add to collection…
         addedToCol = [];
+        const chipsShown = () => page.evaluate(() => [...document.querySelectorAll('#shsongs .srow .srcchip')].filter((el) => getComputedStyle(el).display !== 'none').length);
+        const chipsBefore = await chipsShown();
         await page.click('#shsongs [data-selstart]');
         await page.waitForSelector('.selbar');
         if (mobile) {
-          const chipHidden = await page.evaluate(() => [...document.querySelectorAll('#shsongs .srow .srcchip')].every((el) => getComputedStyle(el).display === 'none'));
-          check(chipHidden, `${tag}: phone Select hides shared source chips so titles keep width`);
+          const chipsNow = await chipsShown();
+          check(chipsBefore === 20 && chipsNow === 0, `${tag}: phone Select hides shared source chips so titles keep width (${chipsBefore} before, ${chipsNow} now)`);
         }
         await page.click('#shsongs .srow[data-srow="0"] .grow');
         await page.click('#shsongs .srow[data-srow="1"] .grow');
@@ -331,7 +333,8 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await page.waitForSelector('dialog[open] [data-ppi="0"]');
         await page.click('dialog[open] [data-ppi="0"]');
         const addedDone = await until(async () => addedToCol.length > 0 && await page.evaluate(() => !document.querySelector('.selbar')));
-        check(!!addedDone, `${tag}: shared Select Add to collection adds selected songs and closes Select`);
+        const sentIds = addedToCol.flatMap((x) => x.track_ids || x.uris || []);
+        check(!!addedDone && sentIds.join() === '1,2', `${tag}: shared Select Add to collection adds the two selected songs and closes Select (${JSON.stringify(addedToCol)})`);
         // Keyboard Escape closes Select and returns focus to #shsongs [data-selstart]
         await page.focus('#shsongs [data-selstart]');
         await page.keyboard.press('Enter');

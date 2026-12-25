@@ -92,7 +92,7 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
     await page.evaluate(() => { window.__npPosNode = document.querySelector('#nppos').firstChild; });
     await watch(page, '#nppos');
     await send(zone('kitchen', 'Kitchen', 'playing', playing(1, 77000)));
-    await sleep(650);
+    await page.waitForFunction(() => document.querySelector('#nppos').textContent === '1:17', null, { timeout: 10000 }).catch(() => {});
     check(await seen(page, '#nppos') === 0 && await page.evaluate(() => document.querySelector('#nppos').textContent === '1:17' && window.__npPosNode === document.querySelector('#nppos').firstChild), `${at}: #nppos updates to 1:17 without replacing its text node (${await seen(page, '#nppos')} changes)`);
     await page.click('#npclose');
     await page.waitForFunction(() => document.querySelector('#nowplaying').hidden);

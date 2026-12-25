@@ -42,6 +42,7 @@ const WITH_RULE = {
   seeds: [{ kind: 'genre', id: 3, label: 'Techno (genre)' }],
   exclude: { artists: ['Nobody'], tracks: [77] },
 };
+const WIDE_TAG = 'm'.repeat(20);
 const TAGGED_COL = {
   id: 's-new',
   name: '#ambient',
@@ -65,7 +66,7 @@ const TAGGED_COL = {
       const fixtures = {
         '/discover/tags/ambient': { body: TAG_INFO },
         '/discover/co-tags': { body: { tags: [] } },
-        '/search/tags': { body: { mine: [{ label: 'chill', count: 2 }, { label: 'experimental-ambient-drone', count: 123 }], others: ['ambi', '🌙'.repeat(12)] } },
+        '/search/tags': { body: { mine: [{ label: 'chill', count: 2 }, { label: WIDE_TAG, count: 123 }], others: ['ambi', '🌙'.repeat(12)] } },
         '/zones': { body: [Z] },
         '/outputs': { body: [{ id: 'upnp:living', name: 'Living', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
         '/zones/living/queue': { body: [] },
@@ -115,26 +116,24 @@ const TAGGED_COL = {
       check(mineTitle.includes('Your tag'), `${at}: mine suggestion shows origin (${mineTitle})`);
       check(pubTitle.includes('Pubky'), `${at}: network suggestion shows origin (${pubTitle})`);
       if (phone) {
-        const pickBox = await page.locator('[data-smtagpick="experimental-ambient-drone"]').boundingBox();
+        // (a tag has 20 characters at most: at 320 px its note goes under it, the tag itself isn't broken in two)
+        const pickBox = await page.locator(`[data-smtagpick="${WIDE_TAG}"]`).boundingBox();
         check(!!pickBox && pickBox.height >= 44, `${at}: smart-edit tag suggestion chip >= 44 px (${pickBox && pickBox.height})`);
         await page.setViewportSize({ width: 320, height: 700 });
-        const ovChip = await page.evaluate(() => {
-          const m = document.getElementById('main');
-          const c = document.querySelector('[data-smtagpick="experimental-ambient-drone"]');
-          const cr = c.getBoundingClientRect(); const mr = m.getBoundingClientRect();
-          return { main: m.scrollWidth - m.clientWidth, overRight: cr.right - mr.right };
-        });
-        check(ovChip.overRight <= 1, `${at}: long tag suggestion chip wraps inside 320 px (${JSON.stringify(ovChip)})`);
+        const ovChip = await page.evaluate((tag) => {
+          const c = document.querySelector(`[data-smtagpick="${tag}"]`); const box = document.querySelector('#smtaghits');
+          const w = document.createRange(); w.selectNode(c.firstChild);
+          return { chip: Math.round(c.getBoundingClientRect().right - box.getBoundingClientRect().right), lines: new Set([...w.getClientRects()].map((r) => Math.round(r.top))).size, under: c.querySelector('.count').getBoundingClientRect().top >= w.getBoundingClientRect().bottom - 2 };
+        }, WIDE_TAG);
+        check(ovChip.chip <= 0 && ovChip.lines === 1 && ovChip.under, `${at}: a long tag suggestion stays whole at 320 px, its note under it (${JSON.stringify(ovChip)})`);
         await page.setViewportSize({ width, height: 800 });
       }
       await page.click('[data-smtagpick="ambi"]');
       check(savedPayloads.length === 0, `${at}: picking tag suggestion writes nothing`);
-      const afterPickFocus = await page.evaluate(() => document.activeElement?.id || null);
-      if (phone) {
-        check(afterPickFocus !== 'smtagq', `${at}: tapping tag suggestion on touch phone does not focus #smtagq (${afterPickFocus})`);
-      } else {
-        check(afterPickFocus === 'smtagq', `${at}: clicking tag suggestion on desktop focuses #smtagq (${afterPickFocus})`);
-      }
+      // (a tap on a phone doesn't open the keyboard: the focus goes to the new tag's ×, not to the page)
+      const focusNow = () => page.evaluate(() => document.activeElement?.id || document.activeElement?.getAttribute('aria-label') || document.activeElement?.tagName);
+      const afterPickFocus = await focusNow();
+      check(afterPickFocus === (phone ? 'Remove ambi' : 'smtagq'), `${at}: after a press on a tag suggestion the focus is on ${phone ? 'the new tag' : 'the text box'} (${afterPickFocus})`);
       // Empty / #-only Enter shows "Enter a tag" and keeps focus; duplicate Enter clears #smtaghits; repeat Enter ignored
       await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
       await page.focus('#smtagq');
@@ -142,6 +141,8 @@ const TAGGED_COL = {
       await page.keyboard.press('Enter');
       const emptyToast = await page.waitForFunction(() => /Enter a tag/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 3000 }).then(() => true, () => false);
       check(emptyToast && await page.evaluate(() => document.activeElement?.id === 'smtagq'), `${at}: Enter on #-only #smtagq says "Enter a tag" and keeps focus`);
+      const heldSaid = await page.evaluate(() => { const t = document.querySelector('#toast'); t.textContent = ''; const e = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }); document.querySelector('#smtagq').dispatchEvent(e); return { said: t.textContent, stopped: e.defaultPrevented }; });
+      check(heldSaid.said === '' && heldSaid.stopped, `${at}: Enter held in #smtagq does nothing more (${JSON.stringify(heldSaid)})`);
       await page.fill('#smtagq', 'ambi');
       await page.waitForSelector('[data-smtagpick="chill"]');
       await page.keyboard.press('Enter');
@@ -177,8 +178,10 @@ const TAGGED_COL = {
       await page.click('[data-smtagpick^="🌙"]');
       await page.fill('#smtagq', 'late');
 
-      // 5. Save locks Save & Delete across in-flight POST & respects user focus elsewhere on failure, then saves -> Play & Shuffle
+      // 5. Save is locked while the POST is on its way & respects user focus elsewhere on failure, then saves -> Play & Shuffle
       let saveMode = 'ok'; let holdSave = false; let releaseSave = null;
+      // (the button is off before the request is here)
+      const letSave = async () => { for (let i = 0; i < 200 && !releaseSave; i++) await page.waitForTimeout(50); releaseSave(); releaseSave = null; holdSave = false; };
       await page.unroute('**/v1/smart');
       await page.route('**/v1/smart', async (route) => {
         if (route.request().method() !== 'POST') return route.fallback();
@@ -194,19 +197,17 @@ const TAGGED_COL = {
       await page.keyboard.press('Enter');
       const saveBusy = await page.waitForFunction(() => {
         const b = document.querySelector('#smsave');
-        const d = document.querySelector('#smdel');
-        return b && b.disabled && { saveDis: b.disabled, delDis: d ? d.disabled : null };
+        return b && b.disabled && { saveDis: b.disabled };
       }, null, { timeout: 5000 }).then((h) => h.jsonValue());
       check(saveBusy && saveBusy.saveDis, `${at}: #smsave disables while saving (${JSON.stringify(saveBusy)})`);
-      // Held repeat Enter on #smsave is suppressed; clicking elsewhere while saving keeps focus from returning on failure
-      const repSave = await page.evaluate(() => {
-        const ev = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
-        document.querySelector('#smsave').dispatchEvent(ev);
-        return ev.defaultPrevented;
-      });
-      check(repSave, `${at}: held repeat Enter on #smsave is suppressed`);
-      await page.click('#main .page-head h2');
-      releaseSave(); releaseSave = null; holdSave = false;
+      // Pressing elsewhere while saving keeps the focus from returning on failure (words that take no focus of their own)
+      // (on a phone the top bar has no empty place: the page's heading there)
+      if (phone) await page.click('#main .page-head h2');
+      else {
+        const bar = await page.locator('.topbar').boundingBox(); await page.mouse.click(bar.x + 2, bar.y + 2);
+        check(await page.evaluate(() => document.activeElement === document.body), `${at}: a press on the empty top bar focuses nothing`);
+      }
+      await letSave();
       const saveFailed = await page.waitForFunction(() => {
         const b = document.querySelector('#smsave');
         return b && !b.disabled && /save failed/.test(document.querySelector('#toast')?.textContent || '') && { dis: b.disabled, active: document.activeElement?.id || document.activeElement?.tagName || '' };
@@ -217,12 +218,19 @@ const TAGGED_COL = {
       await page.focus('#smsave');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => !!document.querySelector('#smsave')?.disabled, null, { timeout: 5000 });
-      releaseSave(); releaseSave = null; holdSave = false;
+      await letSave();
       const saveKept = await page.waitForFunction(() => {
         const b = document.querySelector('#smsave');
         return b && !b.disabled && { dis: b.disabled, active: document.activeElement?.id };
       }, null, { timeout: 5000 }).then((h) => h.jsonValue());
       check(saveKept && !saveKept.dis && saveKept.active === 'smsave', `${at}: failed #smsave restores focus to #smsave (${JSON.stringify(saveKept)})`);
+      // (Enter still held from that press doesn't save again)
+      const repSave = await page.evaluate(() => {
+        const ev = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+        document.querySelector('#smsave').dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      check(repSave, `${at}: held repeat Enter on #smsave is suppressed`);
       saveMode = 'ok';
       await page.click('#smsave');
       await page.waitForSelector('#smsongs [data-srow]');
@@ -254,6 +262,16 @@ const TAGGED_COL = {
         `${at}: Shuffle queues the same songs (${JSON.stringify(queueRequests[1])})`,
       );
 
+      // Scrolled past its top, the collection keeps its name and a Play that does the same as the first one
+      await page.addStyleTag({ content: '#smsongs { min-height: 1600px; }' });
+      await page.evaluate(() => { const m = document.querySelector('#main'); m.scrollTo({ top: m.scrollHeight, behavior: 'instant' }); });
+      await page.waitForSelector('.stickyhead:not([hidden]) [data-sticky-play]');
+      const stickyName = await page.textContent('.stickyhead strong');
+      await page.click('.stickyhead [data-sticky-play]');
+      await queued(3);
+      const q2 = queueRequests[2] && queueRequests[2].items ? queueRequests[2].items : [];
+      check(stickyName === await page.textContent('#main .hero h1') && queueRequests[2] && queueRequests[2].shuffle === false && JSON.stringify(q2) === JSON.stringify(q0), `${at}: the Play that stays on top queues what Play does (${JSON.stringify([stickyName, queueRequests[2]])})`);
+
       // 6. Existing rule-based collection opens More rules automatically
       await fx.go(page, '/smart/s-rule');
       await page.waitForSelector('#smedit');
@@ -262,13 +280,15 @@ const TAGGED_COL = {
       check(await page.$eval('#smmore', (el) => el.open), `${at}: rule-based editor opens More rules`);
       await page.screenshot({ path: path.join(SHOTS, `editor-ruled-${width}.png`) });
       // Saved again untouched: what the page doesn't show is kept, and a `bookmark` rule stays one
-      let put = null;
+      let put = null; let putFails = false; let hold = null; let held = 0;
+      const holdNext = () => { let let_; hold = new Promise((res) => { let_ = res; }); const n = held; return async () => { for (let i = 0; i < 200 && held === n; i++) await page.waitForTimeout(50); hold = null; let_(); }; };
       await page.route('**/v1/smart/s-rule', async (r) => {
+        if (['PUT', 'DELETE'].includes(r.request().method()) && hold) { held++; await hold; }
         if (r.request().method() === 'DELETE') {
-          await new Promise((res) => setTimeout(res, 120));
           return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'delete refused' }) });
         }
         if (r.request().method() !== 'PUT') return r.fallback();
+        if (putFails) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'save refused' }) });
         put = JSON.parse(r.request().postData());
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(WITH_RULE) });
       });
@@ -276,7 +296,8 @@ const TAGGED_COL = {
       await page.focus('#smdel');
       await page.keyboard.press('Enter');
       check((await page.textContent('#smdel')).includes('Really delete?'), `${at}: #smdel arms on first press`);
-      await page.waitForFunction(() => /Delete/.test(document.querySelector('#smdel')?.textContent || '') && !document.querySelector('#smdel')?.dataset?.armed, null, { timeout: 5000 });
+      await page.waitForFunction(() => /Delete/.test(document.querySelector('#smdel')?.textContent || '') && !document.querySelector('#smdel')?.dataset?.armed, null, { timeout: 15000 });
+      const letDel = holdNext();
       await page.keyboard.press('Enter');
       await page.keyboard.press('Enter');
       const delBusy = await page.waitForFunction(() => {
@@ -285,11 +306,32 @@ const TAGGED_COL = {
         return b && b.disabled && { delDis: b.disabled, saveDis: s && s.disabled };
       }, null, { timeout: 5000 }).then((h) => h.jsonValue());
       check(delBusy && delBusy.delDis && delBusy.saveDis, `${at}: #smdel locks Save and Delete while deleting (${JSON.stringify(delBusy)})`);
+      await letDel();
       const delFail = await page.waitForFunction(() => {
         const b = document.querySelector('#smdel');
         return b && !b.disabled && /delete refused/.test(document.querySelector('#toast')?.textContent || '') && { armed: !!b.dataset.armed, active: document.activeElement?.id };
       }, null, { timeout: 5000 }).then((h) => h.jsonValue());
       check(delFail && !delFail.armed && delFail.active === 'smdel', `${at}: failed #smdel resets arming and restores focus (${JSON.stringify(delFail)})`);
+      // Save pressed while Really delete? is up: the next press on Delete asks again, also when the save fails
+      // (the 3 s of its own don't run here, so only Save can do it)
+      await page.evaluate(() => { const st = window.setTimeout; window.__st = st; window.setTimeout = (f, ms, ...a) => (ms === 3000 ? 0 : st(f, ms, ...a)); });
+      putFails = true; const letPut = holdNext();
+      await page.click('#smdel');
+      await page.click('#smsave');
+      const both = await page.waitForFunction(() => { const s = document.querySelector('#smsave'); return s.disabled && { save: s.disabled, del: document.querySelector('#smdel').disabled }; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
+      check(both && both.del, `${at}: Save locks Delete too while it saves (${JSON.stringify(both)})`);
+      await letPut();
+      const saveDisarms = await page.waitForFunction(() => /save refused/.test(document.querySelector('#toast')?.textContent || '') && !document.querySelector('#smdel').disabled && { armed: !!document.querySelector('#smdel').dataset.armed, words: document.querySelector('#smdel').textContent.trim() }, null, { timeout: 8000 }).then((h) => h.jsonValue(), () => null);
+      await page.evaluate(() => { window.setTimeout = window.__st; });
+      check(saveDisarms && !saveDisarms.armed && saveDisarms.words === 'Delete', `${at}: Save takes Really delete? back (${JSON.stringify(saveDisarms)})`);
+      putFails = false;
+      // A seed chosen: the same places for the focus as a tag
+      await page.route('**/v1/library/search?**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ artists: [{ id: 11, name: 'Sefa' }], albums: [], genres: [], tracks: [] }) }));
+      await page.fill('#smseedq', 'sefa');
+      await page.click('[data-smseed="0"]');
+      const afterSeed = await focusNow();
+      check(afterSeed === (phone ? 'Remove Sefa (artist)' : 'smseedq'), `${at}: after a press on a song to start from the focus is on ${phone ? 'the new one' : 'the text box'} (${afterSeed})`);
+      await page.click('[data-smseedrm="1"]');
       await page.click('#smsave');
       for (let i = 0; i < 100 && !put; i++) await page.waitForTimeout(50);
       check(put && JSON.stringify(put.exclude.tracks) === '[77]' && put.network_limit === 40 && put.seeds.length === 1 && put.rules.length === 2 && put.rules[1].field === 'favourite' && put.rules[1].value === true, `${at}: an edit keeps what the page doesn't show (${JSON.stringify(put)})`);

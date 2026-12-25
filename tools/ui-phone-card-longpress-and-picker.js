@@ -150,7 +150,7 @@ async function run(browser, width) {
       await page.evaluate(() => {
         document.querySelector('#shsongs [data-srow][data-card]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
       });
-      await page.waitForTimeout(150);
+      await page.waitForFunction(() => /selected/.test(document.querySelector('.selbar .selcount')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
       const shSel = await page.evaluate(() => {
         const sec = document.querySelector('#shsongs');
         const cb = sec.querySelector('[data-srow][data-card] .selbox input');
@@ -159,7 +159,7 @@ async function run(browser, width) {
       });
       check(shSel.selecting && shSel.checked && !!shSel.count, `${at} shared collection card long-press starts Select and ticks card (${JSON.stringify(shSel)})`);
       await page.click('.selbar [data-sel="cancel"]');
-      await page.waitForTimeout(100);
+      await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
 
       // Single-card shared collection (Select hidden): contextmenu opens [data-cmore] menu
       await fx.go(page, `/shared/${USER}/${SHID_ONE}`);

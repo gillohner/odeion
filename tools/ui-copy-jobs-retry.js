@@ -404,6 +404,7 @@ async function runWidth(browser, width) {
       window.__jcTextNode = c.querySelector('.jc-text')?.firstChild || null;
       window.__jcBar = c.querySelector('.jc-bar > span') || null;
       window.__jcBefore = c.querySelector('.jc-text')?.textContent || '';
+      window.__jcWidth = window.__jcBar?.style.width || '';
       window.__jcMo = new MutationObserver((rs) => { window.__jcMut += rs.length; });
       window.__jcMo.observe(c, { childList: true, subtree: true });
     });
@@ -415,7 +416,7 @@ async function runWidth(browser, width) {
     await page.locator('#jobpop [data-jact="pause"]').focus();
     const beforeDone = await page.locator('#jobpop').innerText();
     check(await until(async () => (await page.locator('#jobpop').innerText()) !== beforeDone, 6000), `${tag} Job popover is drawn again by a poll`);
-    check(await page.evaluate(() => { window.__jcMo.disconnect(); const c = document.querySelector('#jobchip'); return window.__jcMut === 0 && !!window.__jcTextNode && c.querySelector('.jc-text')?.firstChild === window.__jcTextNode && c.querySelector('.jc-bar > span') === window.__jcBar && c.querySelector('.jc-text')?.textContent !== window.__jcBefore; }), `${tag} Job chip updates text and bar in place across poll redraws`);
+    check(await page.evaluate(() => { window.__jcMo.disconnect(); const c = document.querySelector('#jobchip'); return window.__jcMut === 0 && !!window.__jcTextNode && c.querySelector('.jc-text')?.firstChild === window.__jcTextNode && c.querySelector('.jc-bar > span') === window.__jcBar && c.querySelector('.jc-text')?.textContent !== window.__jcBefore && window.__jcBar.style.width !== window.__jcWidth && c.title === c.getAttribute('aria-label') && c.title.includes(`: ${c.querySelector('.jc-text').textContent.split('/')[0]} of `); }), `${tag} Job chip updates text and bar in place across poll redraws`);
     check(await page.evaluate(() => document.activeElement?.dataset?.jact === 'pause' && !!document.activeElement.closest('#jobpop')), `${tag} Job popover keeps focus on Pause across 2s poll redraw`);
     check(popScrolled > 0 && await page.evaluate(() => document.querySelector('#jobpop .joberr').scrollTop > 0), `${tag} Job popover keeps .joberr scroll across 2s poll redraw`);
     stateCfg.pauseFail = true; stateCfg.jobsFail = true; stateCfg.pauseDelayMs = 2300;

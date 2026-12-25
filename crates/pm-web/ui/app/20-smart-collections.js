@@ -242,6 +242,7 @@
         if (n > most) toast(`Up to ${most} tags${all ? ' when matching all' : ''}`, 'error');
         return n > most;
       };
+      // (focus null: not the text box, which would open a phone's keyboard: the new tag's ×)
       const addTag = (raw, focus = '#smtagq') => {
         // (20 characters as the node counts them: an emoji is one; a comma from a phone's keyboard parts two)
         const some = String(raw || '').split(',').map((x) => [...cleanTag(x)].slice(0, 20).join('')).filter(Boolean);
@@ -256,7 +257,7 @@
         if (overTags(cur.tags.length + fresh.length)) return false;
         cur.tags = [...cur.tags, ...fresh];
         const tb = $('#smtagq', main); if (tb) tb.value = '';
-        draw(focus);
+        draw(focus || `[data-smtagrm="${cur.tags.length - 1}"]`);
         preview();
         return true;
       };
@@ -334,7 +335,7 @@
               ...(r.tracks || []).map((t) => ({ kind: 'track', id: t.id, label: `${t.title}${artists(t) ? ' · ' + artists(t) : ''}` })),
             ].filter((c) => c.id != null).slice(0, 8);
             hits.innerHTML = cands.map((c, k) => `<button class="list-row clickable" data-smseed="${k}"><div class="grow"><div class="name">${esc(c.label)}</div></div></button>`).join('');
-            $$('[data-smseed]', hits).forEach((b) => b.onclick = () => { sync(); cur.seeds = [...(cur.seeds || []), cands[Number(b.dataset.smseed)]]; draw(shellMode() === 'phone' && !keyedLast ? null : '#smseedq'); preview(); });
+            $$('[data-smseed]', hits).forEach((b) => b.onclick = () => { sync(); cur.seeds = [...(cur.seeds || []), cands[Number(b.dataset.smseed)]]; draw(shellMode() === 'phone' && !keyedLast ? `[data-smseedrm="${cur.seeds.length - 1}"]` : '#smseedq'); preview(); });
           } catch { hits.innerHTML = ''; }
         }, 250);
       };
@@ -417,7 +418,7 @@
         if (busyEdit) return;
         // A tag typed and not yet added is meant too
         if ($('#smtagq').value.trim()) {
-          const added = addTag($('#smtagq').value);
+          const added = addTag($('#smtagq').value, null);
           if (added === false) { $('#smtagq').focus(); return; }
           if (added !== true) { $('#smtagq').value = ''; const hits = $('#smtaghits', main); if (hits) hits.innerHTML = ''; }
           $('#smsave').focus({ preventScroll: true });
