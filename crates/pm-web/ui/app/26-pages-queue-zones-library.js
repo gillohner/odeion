@@ -338,7 +338,7 @@
           const phone = shellMode() === 'phone';
           main.innerHTML = pageHead('Zones', cards.length, `<button class="btn iconic" id="zgroup" aria-label="Group outputs">${icon('plus')}<span class="btn-label">Group outputs…</span></button>`) + `<div class="cards">${cards.map(({ z, ways }) => {
             const np = z.now_playing; const it = np && np.item; const caps = capsOf(z); const zv = zoneVolume(z); const hv = caps && caps.hw_volume && caps.hw_volume.kind === 'db' ? caps.hw_volume : null;
-            const members = np && np.members && np.members.length ? `<span class="pill">${np.members.length} outputs</span>` : '';
+            const members = np && np.members && np.members.length ? `<span class="pill" data-zmembers>${np.members.length} outputs</span>` : '';
             const title = ways ? esc(familyName(z)) : named(z);
             // (a stopped zone gets no state pill: its "Nothing playing" or its Play button says so)
             // A zone paused by an error (its USB DAC went away) says why where the artist is, as the mini player does
@@ -361,21 +361,90 @@
               <div class="zc-now">${it ? itemArt(it, 'sm', npSvc(np)) : `<div class="np-art placeholder zc-ph" aria-hidden="true">${icon('zone')}</div>`}<div class="zc-text"><div class="name">${it ? esc(np.stream_title || itemName(it)) : '<span class="muted">Nothing playing</span>'}</div><div class="sub">${it && z.transport === 'paused' && z.error ? `<span class="warn-text">${esc(z.error)}</span>` : it ? esc([it.artist, it.album].filter(Boolean).join(' · ')) : `<span title="${esc(z.output || '')}">${esc(deviceWords(z))}</span>`}</div>${!it && z.error && z.transport === 'stopped' ? `<div class="sub warn-text">Couldn’t play: ${esc(z.error)}</div>` : ''}</div>${phone ? pick : ''}</div>
               <div class="zc-controls">
                 <button class="icon-btn" data-zt="previous" data-repeat title="Previous">${icon('prev')}</button>
-                <button class="icon-btn big" data-zt="toggle" title="${z.transport === 'playing' ? 'Pause' : 'Play'}">${icon(z.transport === 'playing' ? 'pause' : 'play')}</button>
+                <button class="icon-btn big" data-zt="toggle" data-repeat title="${z.transport === 'playing' ? 'Pause' : 'Play'}">${icon(z.transport === 'playing' ? 'pause' : 'play')}</button>
                 <button class="icon-btn" data-zt="next" data-repeat title="Next">${icon('next')}</button>
                 ${phone ? vol : `<div class="zc-tail">${vol}${pick}</div>`}${ungroup}
               </div></div>`;
           }).join('')}</div>`;
-          const zoneTransport = async (zid, action) => {
+          const zoneTransport = async (zid, action, btn) => {
             if (zid === BROWSER) { const keep = state.zone; state.zone = BROWSER; try { await transport({ action }); } finally { state.zone = keep; } return; }
-            if (['toggle', 'next', 'previous'].includes(action) && zoneEmpty(state.zones[zid])) { emptyQueue(zid); return; }
-            if (action === 'toggle') action = (state.zones[zid] || {}).transport === 'playing' ? 'pause' : 'play';
+            const z0 = state.zones[zid];
+            if (['toggle', 'next', 'previous'].includes(action) && zoneEmpty(z0)) { emptyQueue(zid); return; }
+            const zt = btn && btn.dataset ? btn.dataset.zt : action;
+            const ev0 = evOf(zid);
+            const asks = state.transportAsk || (state.transportAsk = new Map());
+            const seq0 = (asks.get(zid) || 0) + 1;
+            asks.set(zid, seq0);
+            const prevTransport = z0 ? z0.transport : null;
+            let optimistic = false;
+            if (action === 'toggle') {
+              action = prevTransport === 'playing' ? 'pause' : 'play';
+              if (z0 && (action === 'pause' || (z0.now_playing && prevTransport === 'paused'))) {
+                const existingPend = state.pendingTransport && state.pendingTransport.get(zid);
+                z0.transport = action === 'pause' ? 'paused' : 'playing';
+                optimistic = true;
+                if (!state.pendingTransport) state.pendingTransport = new Map();
+                state.pendingTransport.set(zid, { wanted: z0.transport, real: existingPend ? existingPend.real : prevTransport });
+                if (state.bumpZonesSeq) state.bumpZonesSeq();
+                if (btn && btn.isConnected) {
+                  btn.title = z0.transport === 'playing' ? 'Pause' : 'Play';
+                  btn.innerHTML = icon(z0.transport === 'playing' ? 'pause' : 'play');
+                  const card = btn.closest('[data-zcard]');
+                  const head = card && $('.zc-head', card);
+                  if (head) { const old = $('.pill:not([data-zmembers])', head); if (old) old.remove(); head.insertAdjacentHTML('beforeend', zoneStatePill(z0)); }
+                }
+                if (zid === state.zone) {
+                  renderBar();
+                  if (!$('#nowplaying').hidden) renderNowPlaying();
+                }
+              }
+            }
             if (action === 'play' || stepStarts(zid, action)) startedNow();
-            try { const zs2 = await api('POST', `/zones/${encodeURIComponent(zid)}/transport`, { action }, { repeat: action === 'next' || action === 'previous' }); state.zones[zs2.id] = zs2; render(); } catch (e) { toast(e.message, 'error'); }
+            const hadFocus = !!(btn && document.activeElement === btn);
+            const refocus = () => {
+              if (!hadFocus || state.view !== 'zones' || !lostFocus()) return;
+              const to = $(`[data-zcard="${CSS.escape(zid)}"] [data-zt="${CSS.escape(zt)}"]`, main);
+              if (to) to.focus({ preventScroll: true });
+            };
+            try {
+              const zs2 = await api('POST', `/zones/${encodeURIComponent(zid)}/transport`, { action }, { repeat: action === 'next' || action === 'previous' });
+              const pend = state.pendingTransport && state.pendingTransport.get(zid);
+              if (asks.get(zid) === seq0 && state.pendingTransport) state.pendingTransport.delete(zid);
+              if (state.bumpZonesSeq) state.bumpZonesSeq();
+              if (asks.get(zid) === seq0) {
+                if (zs2 && zs2.id) {
+                  if (evOf(zid) === ev0) state.zones[zs2.id] = zs2;
+                  else if (state.zones[zid]) state.zones[zid].transport = zs2.transport;
+                } else if (pend && state.zones[zid]) {
+                  state.zones[zid].transport = pend.real;
+                }
+                if (zid === state.zone) {
+                  renderBar();
+                  if (!$('#nowplaying').hidden) renderNowPlaying();
+                }
+                if (state.view === 'zones') { render(); refocus(); }
+              }
+            } catch (e) {
+              const pend = state.pendingTransport && state.pendingTransport.get(zid);
+              if (asks.get(zid) === seq0) {
+                if (state.pendingTransport) state.pendingTransport.delete(zid);
+                const liveZ = state.zones[zid];
+                if (liveZ && (pend || (optimistic && evOf(zid) === ev0))) {
+                  liveZ.transport = pend ? pend.real : prevTransport;
+                  if (state.bumpZonesSeq) state.bumpZonesSeq();
+                  if (zid === state.zone) {
+                    renderBar();
+                    if (!$('#nowplaying').hidden) renderNowPlaying();
+                  }
+                  if (state.view === 'zones') { render(); refocus(); }
+                }
+              }
+              toast(e.message, 'error');
+            }
           };
           $$('[data-zcard]', main).forEach((card) => {
             const zid = card.dataset.zcard;
-            $$('[data-zt]', card).forEach((b) => b.onclick = () => zoneTransport(zid, b.dataset.zt));
+            $$('[data-zt]', card).forEach((b) => b.onclick = () => zoneTransport(zid, b.dataset.zt, b));
             // (its volume as in the bar's volume popover: Mute, the slider, the level)
             const v = $('[data-zvol]', card); if (v) { const zoneOf = () => (zid === BROWSER ? browserState() : state.zones[zid]); applyVol(v, zoneVolume(zoneOf())); bindVolSlider(v, zoneOf); syncVolumeSliders(zoneOf()); const mb = $('[data-volmute]', card); if (mb) mb.onclick = () => setZoneMute(zoneOf(), mb.getAttribute('aria-pressed') !== 'true'); }
           });

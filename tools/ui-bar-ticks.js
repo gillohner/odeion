@@ -138,7 +138,126 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
       check(await modes() === 'false false', `${at}: and go out again (${await modes()})`);
     }
     check(!state.errors.length, `${at}: no page error (${state.errors.join(' | ') || 'none'})`);
+    check(await page.evaluate(() => {
+      const ra = document.querySelector('#main .track .row-actions');
+      const add = ra && ra.querySelector('[data-act="add"]');
+      const more = ra && ra.querySelector('[data-act="more"]');
+      return !!ra && ra.classList.contains('has-more') && !!add && !!more && (innerWidth > 720 || (getComputedStyle(add).display === 'none' && getComputedStyle(more).display !== 'none'));
+    }), `${at}: track row-actions uses .has-more and hides extra actions on narrow screens`);
     await page.screenshot({ path: path.join(SHOTS, `bar-${width}.png`) });
+    await context.close();
+  }
+  {
+    // rapid double press on #toggle while the first transport request is still in flight
+    const { context, page, state, send } = await open(browser, 1280, { transport: 'playing', np: playing(1, 61000) });
+    const sent = []; let releaseFirst = null;
+    await page.route('**/v1/zones/kitchen/transport', async (r) => {
+      const body = JSON.parse(r.request().postData() || '{}');
+      sent.push(body.action);
+      if (sent.length === 1) await new Promise((res) => { releaseFirst = res; });
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zone('kitchen', 'Kitchen', body.action === 'pause' ? 'paused' : 'playing', playing(1, 61000))) });
+    });
+    await fx.go(page, '/tracks'); await page.waitForSelector('#main .track');
+    await page.waitForFunction(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Pause', null, { timeout: 5000 });
+    await page.click('#toggle');
+    await page.locator('#toggle').click({ force: true });
+    await sleep(100);
+    if (releaseFirst) releaseFirst();
+    const deadline = Date.now() + 3000;
+    while (sent.length < 2 && Date.now() < deadline) await sleep(50);
+    await page.waitForFunction(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Pause' && !document.querySelector('#toggle')?.classList.contains('is-busy'), null, { timeout: 5000 }).catch(() => {});
+    check(sent.length === 2 && sent[0] === 'pause' && sent[1] === 'play' && await page.evaluate(() => document.querySelector('#toggle').getAttribute('aria-label') === 'Pause'), `rapid #toggle while in flight sends both pause and play (${JSON.stringify(sent)})`);
+    // rapid double press on Now Playing's [data-npt="toggle"] while redraw is deferred (#npseek dragging)
+    sent.length = 0; releaseFirst = null;
+    await page.setViewportSize({ width: 768, height: 800 });
+    await page.click('#np .np-art');
+    await page.waitForSelector('#nowplaying:not([hidden]) .np-transport [data-npt="toggle"]');
+    const npAllRepeat = await page.evaluate(() => [...document.querySelectorAll('#nowplaying [data-npt="toggle"]')].every((b) => b.hasAttribute('data-repeat')));
+    await page.evaluate(() => { const sk = document.querySelector('#npseek'); if (sk) sk.dataset.dragging = '1'; });
+    await page.click('#nowplaying .np-transport [data-npt="toggle"]');
+    const npMidLabels = await page.evaluate(() => [...document.querySelectorAll('#nowplaying [data-npt="toggle"]')].map((b) => b.getAttribute('aria-label')));
+    const npDisabledWhileBusy = await page.evaluate(() => document.querySelector('#nowplaying .np-transport [data-npt="toggle"]').getAttribute('aria-disabled'));
+    await page.click('#nowplaying .np-transport [data-npt="toggle"]');
+    await page.evaluate(() => { const sk = document.querySelector('#npseek'); if (sk) delete sk.dataset.dragging; });
+    await sleep(100);
+    if (releaseFirst) releaseFirst();
+    const npDeadline = Date.now() + 3000;
+    while (sent.length < 2 && Date.now() < npDeadline) await sleep(50);
+    await page.waitForFunction(() => !document.querySelector('#nowplaying .np-transport [data-npt="toggle"]')?.classList.contains('is-busy'), null, { timeout: 5000 }).catch(() => {});
+    check(npAllRepeat && npMidLabels.length >= 2 && npMidLabels.every((l) => l === 'Play') && npDisabledWhileBusy === null && sent.length === 2 && sent[0] === 'pause' && sent[1] === 'play', `rapid Now Playing [data-npt="toggle"] while redraw deferred updates all toggles and sends both presses (${npAllRepeat}, ${JSON.stringify(npMidLabels)}, ${npDisabledWhileBusy}, ${JSON.stringify(sent)})`);
+    await page.click('#npclose');
+    await page.waitForFunction(() => document.querySelector('#nowplaying').hidden);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.documentElement.dataset.shell === 'phone', null, { timeout: 3000 });
+    await page.click('#np');
+    await page.waitForSelector('#nowplaying:not([hidden]) .np-bsheet [data-npt="toggle"]', { state: 'attached' });
+    const npCompactRepeat = await page.evaluate(() => [...document.querySelectorAll('#nowplaying [data-npt="toggle"]')].every((b) => b.hasAttribute('data-repeat')));
+    check(npCompactRepeat, `Now Playing compact phone [data-npt="toggle"] buttons also carry data-repeat`);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('#nowplaying').hidden);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.waitForFunction(() => document.documentElement.dataset.shell === 'desktop', null, { timeout: 3000 });
+    // rapid double press on Zones card's [data-zt="toggle"], including a stale pre-press tick (keeping focus) and pause WS event
+    sent.length = 0; releaseFirst = null;
+    await fx.go(page, '/zones');
+    await page.waitForSelector('[data-zcard="kitchen"] [data-zt="toggle"]');
+    await page.focus('[data-zcard="kitchen"] [data-zt="toggle"]');
+    await page.keyboard.press('Space');
+    const zMidPill = await page.evaluate(() => document.querySelector('[data-zcard="kitchen"] .zc-head .pill:not([data-zmembers])')?.textContent || '');
+    await send(zone('kitchen', 'Kitchen', 'playing', playing(1, 61250)));
+    const zMidFocus = await page.evaluate(() => {
+      const b = document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]');
+      return { title: b?.title || '', focused: document.activeElement === b };
+    });
+    await page.keyboard.press('Space');
+    await send(zone('kitchen', 'Kitchen', 'paused', playing(1, 61250)));
+    await sleep(100);
+    if (releaseFirst) releaseFirst();
+    const zDeadline = Date.now() + 3000;
+    while (sent.length < 2 && Date.now() < zDeadline) await sleep(50);
+    await page.waitForFunction(() => document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]')?.title === 'Pause' && !document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]')?.classList.contains('is-busy'), null, { timeout: 5000 }).catch(() => {});
+    check(zMidPill === 'paused' && zMidFocus.title === 'Play' && zMidFocus.focused && sent.length === 2 && sent[0] === 'pause' && sent[1] === 'play' && await page.evaluate(() => document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]').title === 'Pause'), `rapid Zones [data-zt="toggle"] updates pill, keeps focus across stale tick, and sends both keyboard presses (${zMidPill}, ${JSON.stringify(zMidFocus)}, ${JSON.stringify(sent)})`);
+    // mixing Zones card [data-zt="toggle"] and player bar #toggle while first request is in flight shares transportAsk
+    sent.length = 0; releaseFirst = null;
+    await page.click('[data-zcard="kitchen"] [data-zt="toggle"]');
+    await page.click('#toggle');
+    await sleep(100);
+    if (releaseFirst) releaseFirst();
+    const mixDeadline = Date.now() + 3000;
+    while (sent.length < 2 && Date.now() < mixDeadline) await sleep(50);
+    await page.waitForFunction(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Pause' && document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]')?.title === 'Pause' && !document.querySelector('#toggle')?.classList.contains('is-busy'), null, { timeout: 5000 }).catch(() => {});
+    check(sent.length === 2 && sent[0] === 'pause' && sent[1] === 'play' && await page.evaluate(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Pause' && document.querySelector('[data-zcard="kitchen"] [data-zt="toggle"]')?.title === 'Pause'), `card [data-zt="toggle"] + bar #toggle while in flight shares sequence and ends playing (${JSON.stringify(sent)})`);
+    check(!state.errors.length, `rapid #toggle: no page error (${state.errors.join(' | ') || 'none'})`);
+    await context.close();
+  }
+  {
+    // inline pm.bar boot script never paints Pause for This browser across a reload, while keeping Pause for a room
+    for (const [zId, zName, wantLabel, wantHref] of [['browser', 'This browser', 'Play', '#i-play'], ['kitchen', 'Kitchen', 'Pause', '#i-pause']]) {
+      const { context, page } = await fx.create(browser, 1280, { zone: zId });
+      await context.addInitScript(([id, name]) => {
+        localStorage.setItem('pm.zone', id);
+        localStorage.setItem('pm.bar', JSON.stringify({ zone: name, title: 'Kept Song', sub: 'Artist', transport: 'playing' }));
+      }, [zId, zName]);
+      await page.route('**/app.js', (r) => r.abort());
+      await fx.go(page, '/');
+      await page.waitForSelector('#toggle use');
+      const boot = await page.evaluate(() => ({ label: document.querySelector('#toggle')?.getAttribute('aria-label'), href: document.querySelector('#toggle use')?.getAttribute('href') }));
+      check(boot.label === wantLabel && boot.href === wantHref, `inline pm.bar boot for ${zId}: #toggle starts as ${wantLabel} (${JSON.stringify(boot)})`);
+      await context.close();
+    }
+    // renderBar() on connect before /zones arrives also keeps Play when pm.zone is unset and pm.bar names This browser
+    const { context, page } = await fx.create(browser, 1280);
+    await context.addInitScript(() => {
+      localStorage.removeItem('pm.zone');
+      localStorage.setItem('pm.bar', JSON.stringify({ zone: 'This browser', title: 'Kept Song', sub: 'Artist', transport: 'playing' }));
+    });
+    let releaseZones = null;
+    await page.route('**/v1/zones', (r) => new Promise((res) => { releaseZones = () => res(r.fulfill({ status: 200, contentType: 'application/json', body: '[]' })); }));
+    await fx.go(page, '/');
+    await page.waitForSelector('.player[data-stale="1"]');
+    const beforeZones = await page.evaluate(() => ({ label: document.querySelector('#toggle')?.getAttribute('aria-label'), href: document.querySelector('#toggle use')?.getAttribute('href') }));
+    if (releaseZones) releaseZones();
+    check(beforeZones.label === 'Play' && beforeZones.href === '#i-play', `stale renderBar with unset pm.zone and This browser pm.bar keeps Play (${JSON.stringify(beforeZones)})`);
     await context.close();
   }
   {

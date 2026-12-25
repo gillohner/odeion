@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-25
 
+- **Play and Pause in the player bar, *Now playing* and *Zones* no longer miss a quick second press, and reloading the page with *This browser* chosen no longer shows *Pause* while nothing is playing.** A phone turned sideways starts straight in the phone layout instead of flashing the desktop bar first, and a small tablet stays in the desktop layout when its on-screen keyboard opens. Long song lists also avoid checking each row's menu button in CSS. Tests: `tools/ui-tablet.js`, `tools/ui-bar-ticks.js`, `tools/ui-source-album-none.js`.
 - **Open replies stay open when an item's page draws again,** for example after a rating or a bookmark. A reply you are typing keeps its words and the focus. A reply you deleted meanwhile doesn't come back and isn't counted. Leave the page and the replies are closed and read afresh. When the node never answers with the replies, the page says so after 65 seconds, with nothing left loading. Tests: `tools/ui-comments-focus.js`, `tools/ui-comments-public.js`.
 - **In Search, *Clear filters* keeps the keyboard focus while more results or tags arrive.** If a new result matches the filters after all, the focus goes to the filter chips (or *Filters* on a phone). Test: `tools/ui-search-top-once.js`.
 - **A Play that overtakes a slow collection in *This browser* no longer leaves *"Finding where these songs play…"* standing** once that collection's songs are in. Test: `tools/ui-play-starting.js`.

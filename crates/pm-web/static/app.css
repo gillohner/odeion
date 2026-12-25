@@ -978,7 +978,7 @@ html[data-shell="phone"] .zone-card .zc-now > [data-zsel], html[data-shell="phon
   .track .row-actions { opacity: 1; }
   /* (a row with a ⋯ keeps only it: Play next and Add to queue are in it. A service album's row
      without an address has no ⋯, only Add to queue, so it keeps that) */
-  .track .row-actions:has([data-act="more"]) .icon-btn:not([data-act="more"]) { display: none; }
+  .track .row-actions.has-more .icon-btn:not([data-act="more"]) { display: none; }
   .track .row-actions:has(.heart.on) .icon-btn:not(.heart) { opacity: 1; }
   .track.compact { grid-template-columns: 26px minmax(0, 1fr) minmax(38px, max-content) 32px; grid-template-columns: max(26px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content) 32px; }
   .np-page { padding: var(--sp-4); }
@@ -1660,7 +1660,7 @@ html[data-shell="phone"] .track .row-actions .heart { display: none; }
    as on a phone, at any width: Settings › Layout › Phone on a window wider than 720 px showed no
    control on a row until it was hovered */
 html[data-shell="phone"] .track .row-actions, html[data-shell="phone"] .track .row-actions:has(.heart.on) .icon-btn:not(.heart) { opacity: 1; }
-html[data-shell="phone"] .track .row-actions:has([data-act="more"]) .icon-btn:not([data-act="more"]) { display: none; }
+html[data-shell="phone"] .track .row-actions.has-more .icon-btn:not([data-act="more"]) { display: none; }
 html[data-shell="phone"] :is(.track:has(.row-actions .heart.on) .title, .srow:has(> .heart.on) .name) { display: flex; align-items: center; min-width: 0; }
 html[data-shell="phone"] :is(.track:has(.row-actions .heart.on) .title, .srow:has(> .heart.on) .name) > :is(.lnk, .ntext) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 html[data-shell="phone"] :is(.track:has(.row-actions .heart.on) .title, .srow:has(> .heart.on) .name)::before { flex: none; }
@@ -2330,7 +2330,7 @@ html[data-shell="phone"] .taginput { min-height: 44px; font-size: var(--fs-lg); 
   .taginput { min-height: 44px; width: max(130px, 16ch); max-width: 100%; }
   .np-tags .taginput { width: max(160px, 16ch); }
   .track .row-actions .icon-btn { width: 40px; height: 40px; flex: none; }
-  .track .row-actions:has([data-act="more"]) .icon-btn:not([data-act="more"]):not(.heart.on) { display: none; }
+  .track .row-actions.has-more .icon-btn:not([data-act="more"]):not(.heart.on) { display: none; }
   .q-actions .icon-btn, .srow > .icon-btn, .menu-btn, .volbtn, #barmute { width: 40px; height: 40px; }
   .nav-item, .jobchip { min-height: 40px; }
   .porder-grip { min-width: 44px; min-height: 44px; align-items: center; justify-content: center; padding: var(--sp-3); margin: -10px -2px; }

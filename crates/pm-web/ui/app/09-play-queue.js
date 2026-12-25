@@ -594,7 +594,7 @@
     renderBar();
     if (!$('#nowplaying').hidden) renderNowPlaying();
   };
-  const transportAsk = new Map();
+  const transportAsk = state.transportAsk || (state.transportAsk = new Map());
   const transport = async (action) => {
     const steps = ['toggle', 'play', 'next', 'previous'].includes(action.action);
     // (the same on a node's zone: see browserStep)

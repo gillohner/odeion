@@ -205,7 +205,7 @@
     const nextIds = Object.keys(nextZones).sort().join(',');
     const zonesUiChanged = prevIds !== nextIds || (zones || []).some((nz) => {
       const oz = oldZones[nz.id];
-      return !oz || oz.transport !== nz.transport || oz.error !== nz.error || (oz.now_playing && oz.now_playing.item.id) !== (nz.now_playing && nz.now_playing.item.id);
+      return !oz || oz.transport !== nextZones[nz.id].transport || oz.error !== nz.error || (oz.now_playing && oz.now_playing.item.id) !== (nz.now_playing && nz.now_playing.item.id);
     });
     if (state.view === 'zones' && zonesUiChanged && !$('#main [data-zvol][data-dragging]')) render();
   };
@@ -864,7 +864,7 @@
             else if (was != null || replaced) holdNpIdle(ev.state.id, replaced);
           }
         }
-        if (state.view === 'zones' && (!old || old.transport !== ev.state.transport || old.error !== ev.state.error || (old.now_playing && old.now_playing.item.id) !== (ev.state.now_playing && ev.state.now_playing.item.id))) render();
+        if (state.view === 'zones' && (!old || old.transport !== nextZone.transport || old.error !== ev.state.error || (old.now_playing && old.now_playing.item.id) !== (ev.state.now_playing && ev.state.now_playing.item.id))) render();
       }
       // A zone that could not play (or seek) says why, once, for the zone this page plays to
       else if (ev.type === 'zone_event' && ev.event && ev.event.type === 'error' && ev.zone === state.zone) {
