@@ -398,6 +398,15 @@ async function runWidth(browser, width) {
 
     // 2. Job popover preserves focus and error scroll across 2s poll redraws, overlapping failed action + jobs error, and Pause -> Resume transition
     await page.waitForSelector('#jobchip:not([hidden])', { timeout: 15000 });
+    await page.evaluate(() => {
+      const c = document.querySelector('#jobchip');
+      window.__jcMut = 0;
+      window.__jcTextNode = c.querySelector('.jc-text')?.firstChild || null;
+      window.__jcBar = c.querySelector('.jc-bar > span') || null;
+      window.__jcBefore = c.querySelector('.jc-text')?.textContent || '';
+      window.__jcMo = new MutationObserver((rs) => { window.__jcMut += rs.length; });
+      window.__jcMo.observe(c, { childList: true, subtree: true });
+    });
     await page.click('#jobchip');
     await page.waitForSelector('#jobpop [data-jerrs]', { timeout: 3000 });
     await page.click('#jobpop [data-jerrs]');
@@ -406,6 +415,7 @@ async function runWidth(browser, width) {
     await page.locator('#jobpop [data-jact="pause"]').focus();
     const beforeDone = await page.locator('#jobpop').innerText();
     check(await until(async () => (await page.locator('#jobpop').innerText()) !== beforeDone, 6000), `${tag} Job popover is drawn again by a poll`);
+    check(await page.evaluate(() => { window.__jcMo.disconnect(); const c = document.querySelector('#jobchip'); return window.__jcMut === 0 && !!window.__jcTextNode && c.querySelector('.jc-text')?.firstChild === window.__jcTextNode && c.querySelector('.jc-bar > span') === window.__jcBar && c.querySelector('.jc-text')?.textContent !== window.__jcBefore; }), `${tag} Job chip updates text and bar in place across poll redraws`);
     check(await page.evaluate(() => document.activeElement?.dataset?.jact === 'pause' && !!document.activeElement.closest('#jobpop')), `${tag} Job popover keeps focus on Pause across 2s poll redraw`);
     check(popScrolled > 0 && await page.evaluate(() => document.querySelector('#jobpop .joberr').scrollTop > 0), `${tag} Job popover keeps .joberr scroll across 2s poll redraw`);
     stateCfg.pauseFail = true; stateCfg.jobsFail = true; stateCfg.pauseDelayMs = 2300;

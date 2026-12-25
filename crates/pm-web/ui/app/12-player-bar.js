@@ -162,11 +162,12 @@
   // `plain` is text only, for a bar that opens Now playing as a whole
   // (the " · " between artists and album is a box of its own: a narrow bar cuts each name in its own box)
   const npLinksHtml = (it, live, plain) => {
-    if (plain) return { title: esc(live || itemName(it)), artistsHtml: esc(live ? [it.title, it.album].filter(Boolean).join(' · ') : [it.artist, it.album].filter(Boolean).join(' · ')) };
+    if (plain) return { title: esc(live || itemName(it)), artistsHtml: esc(live ? [it.title, it.album].filter(Boolean).join(' · ') : [it.artist, it.album].filter(Boolean).join(' · ')), hasAlbum: false };
     const songPage = npPageId(it.uri);
     const title = !live && songPage ? `<a class="lnk" data-np-song="${esc(songPage)}"${hrefAttr(pathFor('item', { kind: 'song', id: songPage }))} title="Open this song's page">${esc(itemName(it))}</a>` : esc(live || itemName(it));
-    const artistsHtml = live ? esc([it.title, it.album].filter(Boolean).join(' · ')) : [artistLinksHtml(it), it.album ? (albumIdOf(it) ? `<a class="lnk" data-np-album="${albumIdOf(it)}"${hrefAttr(pathFor('item', { kind: 'album', id: 'lib-' + albumIdOf(it) }))} title="Open the album">${esc(it.album)}</a>` : esc(it.album)) : ''].filter(Boolean).join('<span class="np-sep"> · </span>');
-    return { title, artistsHtml };
+    const albId = !live && it.album ? albumIdOf(it) : null;
+    const artistsHtml = live ? esc([it.title, it.album].filter(Boolean).join(' · ')) : [artistLinksHtml(it), it.album ? (albId ? `<a class="lnk" data-np-album="${albId}"${hrefAttr(pathFor('item', { kind: 'album', id: 'lib-' + albId }))} title="Open the album">${esc(it.album)}</a>` : esc(it.album)) : ''].filter(Boolean).join('<span class="np-sep"> · </span>');
+    return { title, artistsHtml, hasAlbum: !!albId };
   };
   const bindNpLinks = (root, it, after) => {
     // (a click the browser takes to a new tab leaves the bar and Now playing as they are)
@@ -280,7 +281,7 @@
   // writes the time and the seek bar and nothing else. The playing song's mark in the page's lists:
   // here when the song changes, and as rows are drawn (the watch on the page, where `main` is).
   const put = (el, key, val, write) => { if (!el || el[key] === val) return false; el[key] = val; write(val); return true; };
-  const putText = (el, s) => put(el, '_barText', s, (v) => { el.textContent = v; });
+  const putText = (el, s) => put(el, '_barText', s, (v) => { wordsIn(el, v); });
   const putHtml = (el, s) => put(el, '_barHtml', s, (v) => { el.innerHTML = v; });
   let markedUri = null;
   const renderBar = () => {
@@ -330,7 +331,7 @@
     if (wasUri && wasUri !== (it.uri || '') && !waitHtml && !errHtml) { npEl.classList.remove('swap'); void npEl.offsetWidth; npEl.classList.add('swap'); clearTimeout(npEl.swapT); npEl.swapT = setTimeout(() => npEl.classList.remove('swap'), 500); }
     // (the same song, shown the same way, with the same word on a pause: the elements stay; a link
     // whose artist could not be read yet is asked for again, as each draw did)
-    const npHtml = waitHtml || errHtml || `<button class="np-art np-artbtn" id="npart" title="Now playing" aria-label="Open Now playing">${itemArt(it, 'sm', npSvc(np), true)}</button><div class="np-text"><div class="np-title">${links.title}</div><div class="np-sub">${links.artistsHtml}</div></div>`;
+    const npHtml = waitHtml || errHtml || `<button class="np-art np-artbtn" id="npart" title="Now playing" aria-label="Open Now playing">${itemArt(it, 'sm', npSvc(np), true)}</button><div class="np-text"><div class="np-title">${links.title}</div><div class="np-sub${links.hasAlbum ? ' has-album' : ''}">${links.artistsHtml}</div></div>`;
     const pausedBy = !waitHtml && !errHtml && z.transport === 'paused' && z.error ? z.error : '';
     const linked = !waitHtml && !errHtml && !barPlain();
     // (its name is the song, not only "Now playing": the label replaces what is inside it for a screen reader)
@@ -340,7 +341,7 @@
       // its title there); with a mouse the bar's title and artist are links of their own
       if (linked) bindNpLinks(npEl, it, () => { if (!overlay.hidden) toggleNowPlaying(); });
       // Paused because its device went away (a USB DAC unplugged): said where the artist is
-      if (pausedBy) { const sub = $('.np-sub', npEl); if (sub) sub.innerHTML = `<span class="warn-text" role="alert">${esc(pausedBy)}</span>`; }
+      if (pausedBy) { const sub = $('.np-sub', npEl); if (sub) { sub.classList.remove('has-album'); sub.innerHTML = `<span class="warn-text" role="alert">${esc(pausedBy)}</span>`; } }
     } else if (linked && !pausedBy) hydrateArtistCredits(npEl);
     putText($('#pos'), fmt(np.position_ms)); putText($('#dur'), np.duration_ms ? fmt(np.duration_ms) : '');
     // (the seek bar read out as a time, not as a number of a thousand)
