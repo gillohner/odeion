@@ -116,6 +116,25 @@ async function measureHit(page, selector, index = 0) {
         const sg = await measureHit(page, '.sg-other > summary', 0);
         check(sg && sg.boxH >= 44 && sg.reachH >= 44 && sg.overflow <= 0, `${at} Music services › TIDAL "Other ways to sign in" >= 44 px (${sg ? `${sg.boxH.toFixed(1)} px, reach ${sg.reachH.toFixed(1)}` : 'missing'})`);
 
+        await fx.go(page, '/settings/display');
+        await page.waitForSelector('#set-device .themeswitch .chip');
+        const disp = await page.evaluate(() => [...document.querySelectorAll('#set-device .themeswitch, #set-device .layoutswitch')].map((g) => {
+          const r = g.closest('.set-row');
+          const lbl = r.querySelector('.set-label').getBoundingClientRect();
+          const ctl = r.querySelector('.set-ctl').getBoundingClientRect();
+          const chips = [...g.querySelectorAll('.chip')].map((c) => c.getBoundingClientRect());
+          return {
+            aria: g.getAttribute('aria-label'),
+            stacked: ctl.top >= lbl.bottom - 1,
+            oneLine: chips.every((b) => Math.abs(b.top - chips[0].top) <= 2),
+            lblRight: Math.round(lbl.right),
+            ctlRight: Math.round(ctl.right),
+          };
+        }));
+        for (const d of disp) {
+          check(d.stacked && d.oneLine, `${at} Display ${d.aria}: chips stack cleanly below label on one row (stacked=${d.stacked}, oneLine=${d.oneLine})`);
+        }
+
         await fx.go(page, '/library/mine');
         await page.waitForFunction(() => [...document.querySelectorAll('.set-adv > summary')].some((e) => e.getClientRects().length));
         const adv = await measureHit(page, '.set-adv > summary', 0);
@@ -159,6 +178,49 @@ async function measureHit(page, selector, index = 0) {
       check(deskAdv.inputsOk && deskAdv.saveOk && deskAdv.linkCompact && deskAdv.overflow <= 0, `1280: Service apps own-app fields and Save fit inside card (${JSON.stringify(deskAdv)})`);
       check(!state.errors.length, `1280: no page errors`);
     } finally { await context.close(); }
+    // Large text (200% text zoom at 320 px): Display chip rows and This node value rows stack
+    // cleanly without squeezing labels ("Librar / y") or wrapping chip buttons to vertical columns.
+    const zBrowser = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
+    try {
+      const { page: zp, context: zc, state: zs } = await fx.create(zBrowser, 320, { mobile: true, touch: true, fixtures });
+      try {
+        await zc.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+        await zp.setViewportSize({ width: 320, height: 640 });
+        const applyZoom = () => zp.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }' });
+        await fx.go(zp, '/settings/node');
+        await applyZoom();
+        await zp.waitForSelector('#set-node .set-row');
+        await zp.waitForTimeout(300);
+        const nodeZ = await zp.evaluate(() => {
+          const rows = [...document.querySelectorAll('#set-node .set-row')].filter((r) => r.getClientRects().length).slice(0, 4).map((r) => {
+            const nm = r.querySelector('.set-name');
+            const lbl = r.querySelector('.set-label');
+            const ctl = r.querySelector('.set-ctl');
+            return {
+              name: nm ? nm.textContent.trim() : '',
+              nmW: nm ? nm.getBoundingClientRect().width : 0,
+              lblB: lbl ? lbl.getBoundingClientRect().bottom : 0,
+              ctlT: ctl ? ctl.getBoundingClientRect().top : null,
+            };
+          });
+          return { rows, ov: document.documentElement.scrollWidth - innerWidth };
+        });
+        const libRow = nodeZ.rows.find((r) => r.name === 'Library');
+        check(!!libRow && libRow.nmW >= 200 && libRow.ctlT >= libRow.lblB - 1 && nodeZ.ov <= 0, `320 200% zoom This node: Library row stacks full-width (${JSON.stringify(libRow)}, ov=${nodeZ.ov})`);
+        await fx.go(zp, '/settings/display');
+        await applyZoom();
+        await zp.waitForSelector('#set-device .themeswitch .chip');
+        await zp.waitForTimeout(300);
+        const dispZ = await zp.evaluate(() => {
+          const r = document.querySelector('#set-device .themeswitch')?.closest('.set-row');
+          const lbl = r?.querySelector('.set-label')?.getBoundingClientRect();
+          const ctl = r?.querySelector('.set-ctl')?.getBoundingClientRect();
+          return { stacked: !!lbl && !!ctl && ctl.top >= lbl.bottom - 1, lblW: lbl ? lbl.width : 0, ov: document.documentElement.scrollWidth - innerWidth };
+        });
+        check(dispZ.stacked && dispZ.lblW >= 200 && dispZ.ov <= 0, `320 200% zoom Display: Theme row stacks cleanly (${JSON.stringify(dispZ)})`);
+        check(!zs.errors.length, '320 200% zoom Settings: no page errors');
+      } finally { await zc.close(); }
+    } finally { await zBrowser.close(); }
   } finally { await browser.close(); }
   console.log(`\n${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);
