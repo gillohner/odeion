@@ -157,7 +157,7 @@
     const z = Object.values(state.zones || {}).find((x) => x.output === o.id); if (!z) return;
     dacZoneFor = key;
     if (state.zone !== BROWSER || !audio.paused) return;
-    state.zone = z.id; try { localStorage.setItem('pm.zone', z.id); } catch { /* storage unavailable */ }
+    selectZone(z.id, true);
     renderZoneName(); renderBar(); queueShown();
     toast(`${o.device.name}: this phone plays through ${z.name}, straight to the DAC`);
   };
@@ -271,7 +271,7 @@
         if (state.zones[from]) state.zones[from] = { ...state.zones[from], queue: [], now_playing: null, transport: 'stopped' };
         if (was && was.transport !== 'stopped' && zs.transport === 'stopped' && zs.error) throw new Error(zs.error);
       }
-      state.zone = target; try { localStorage.setItem('pm.zone', target); } catch { /* storage unavailable */ }
+      selectZone(target, true);
       // The bar says "Moving to …" until the target plays (the node answered, but its player may still be opening the track)
       const tz = state.zones[target];
       if (target !== BROWSER && wasPlaying && tz && tz.transport !== 'playing') startWait('move', target, curTitle, false, false, false);
@@ -305,33 +305,135 @@
   };
   // Follow your music: into the group it plays on (you host it or listen along) from your own
   // zone, and back to your own zone once that group is gone. A zone you picked yourself stays.
-  const followAlong = () => {
+  const followAlong = (quiet = false) => {
     const g = state.along || state.hosting; const target = g && g.zone ? g.zone.id : null;
-    if (g && g.your_zone) state.alongHome = g.your_zone;
+    const home = (g && g.your_zone) || state.alongHome || null;
+    if (g && g.your_zone) {
+      state.alongHome = g.your_zone;
+      try { localStorage.setItem('pm.alongHome', g.your_zone); } catch { /* storage unavailable */ }
+    }
     let to = null;
-    if (target && state.zones[target] && state.zone !== target && (state.zone === g.your_zone || !state.zones[state.zone])) to = target;
-    else if (!g && !state.zones[state.zone] && state.alongHome && state.zones[state.alongHome]) to = state.alongHome;
-    if (!g) state.alongHome = null;
+    if (target && state.zones[target] && state.zone !== target && (state.zone === (g && g.your_zone) || (!state.zones[state.zone] && (!state.zone || isGroupZone(state.zone))))) to = target;
+    else if (!g && !state.zones[state.zone] && (!state.zone || isGroupZone(state.zone)) && home && state.zones[home]) to = home;
+    if (to) selectZone(to, false);
+    const onGroupNow = !!(state.zone && !isBrowser() && state.zones[state.zone] && isGroupZone(state.zone, state.zones[state.zone]));
+    // Keep pm.alongHome while the listen-along group still exists in state.zones even if stopped.
+    if (!g && !onGroupNow && state.alongHome) {
+      state.alongHome = null;
+      try { localStorage.removeItem('pm.alongHome'); } catch { /* storage unavailable */ }
+    }
     if (!to) return;
-    state.zone = to; try { localStorage.setItem('pm.zone', to); } catch { /* storage unavailable */ }
-    renderZoneName(); renderBar(); refreshQueue();
+    if (!quiet) { renderZoneName(); renderBar(); refreshQueue(); }
   };
   // (each read numbered: an older answer landing after a newer one, or after Leave was answered, is
   // dropped, so it can't bring Leave back until the next read; one dropped for a newer read is done
   // once that one is, so a caller that waits for it sees the newer answer applied)
-  let alongReads = 0; let alongNewest = null;
-  const refreshAlong = () => {
-    if (!state.me || isOffline() || !offers('along') || document.hidden) return Promise.resolve();
-    const n = ++alongReads; alongNewest = { n, p: readAlong(n) }; return alongNewest.p;
+  let alongReads = 0; let alongNewest = null; let alongInFlight = false;
+  const refreshAlong = (opts = null) => {
+    if (signedOut() || isOffline() || phoneMode() || !offers('along')) return Promise.resolve();
+    if (opts && opts.ifIdle && alongInFlight && alongNewest) return alongNewest.p;
+    const n = ++alongReads; alongNewest = { n, p: readAlong(n, opts) }; return alongNewest.p;
   };
-  const readAlong = async (n) => {
+  const readAlong = async (n, opts = null) => {
+    alongInFlight = true;
     try {
-      const ls = await api('GET', '/presence');
+      const ls = await apiTimed('GET', '/presence');
+      if (signedOut() || accountForgotten) return;
       if (n !== alongReads) return alongNewest && alongNewest.n > n ? alongNewest.p : undefined;
       state.along = ls.find((l) => l.mine) || null; state.hosting = ls.find((l) => l.you && l.hosting) || null; state.presence = ls;
-      if (state.presenceVisible == null) state.presenceVisible = (await api('GET', '/me/presence')).visible;
-    } catch { return; }
-    renderAlong(); followAlong(); renderListening();
+      if (state.presenceVisible == null && state.me) {
+        apiTimed('GET', '/me/presence').then((v) => { if (v && 'visible' in v) state.presenceVisible = v.visible; }).catch(() => {});
+      }
+    } catch {
+      if (signedOut() || accountForgotten) return;
+      if (n !== alongReads) return alongNewest && alongNewest.n > n ? alongNewest.p : undefined;
+      const home = state.alongHome || null;
+      const moved = !isBrowser() && state.zone && !state.zones[state.zone] && isGroupZone(state.zone) && home && state.zones[home];
+      if (moved) {
+        state.along = null; state.hosting = null;
+        selectZone(home, false);
+        state.alongHome = null;
+        try { localStorage.removeItem('pm.alongHome'); } catch { /* storage unavailable */ }
+        renderAlong();
+        if (!(opts && opts.quiet)) { renderZoneName(); renderBar(); refreshQueue(); }
+      }
+      renderListening();
+      return;
+    } finally {
+      if (n === alongReads) alongInFlight = false;
+    }
+    renderAlong(); followAlong(!!(opts && opts.quiet)); renderListening();
+  };
+  // One unified reconciliation for every path that updates or removes zones (wake over HTTP, WS snapshot,
+  // zone_removed, initial connect, and ungroup), including while hidden: applies/draws zones at once
+  // without waiting for /presence, holding only missing-group resolution until /presence or 4 s.
+  let zoneSyncSeq = 0;
+  let pendingGroupPresence = null;
+  const applyZoneSyncUi = ({ prevZoneId, oldZones, reason, beforeEnsure }) => {
+    const zoneChanged = state.zone !== prevZoneId || state.zone !== beforeEnsure;
+    renderZoneName();
+    for (const nz of Object.values(state.zones || {})) syncVolumeSliders(nz);
+    if (zoneChanged && state.zoneChoice.gone && !state.zone && prevZoneId) {
+      toast(`${state.zoneChoice.gone} ended — pick a zone to play`);
+    }
+    const prevActive = oldZones && oldZones[prevZoneId];
+    const cur = state.zones[state.zone];
+    const prevNpId = prevActive && prevActive.now_playing && prevActive.now_playing.item.id;
+    const curNpId = cur && cur.now_playing && cur.now_playing.item.id;
+    const queueChanged = zoneChanged || !prevActive || !cur || prevActive.queue_version !== cur.queue_version || prevNpId !== curNpId;
+    if (reason === 'wake' || reason === 'snapshot' || zoneChanged || (prevActive && !cur) || (cur && queueChanged)) {
+      refreshQueue(queueChanged || state.view === 'queue');
+    }
+    renderBar();
+    followZonePop();
+    const npChanged = zoneChanged || (!isBrowser() && (prevActive || cur)
+      ? (!prevActive || !cur || prevActive.transport !== cur.transport || prevActive.error !== cur.error || prevNpId !== curNpId)
+      : false);
+    if (!overlay.hidden && (npChanged || reason === 'wake' || reason === 'snapshot')) {
+      if ($('#npseek[data-dragging], #npvol[data-dragging]', overlay)) state.npNeedsRedraw = true;
+      else renderNowPlaying();
+    }
+    if (state.view === 'zones' && (zoneChanged || reason === 'zone_removed' || reason === 'snapshot') && !$('#main [data-zvol][data-dragging]')) render();
+  };
+  const syncZonesAfterChange = ({ prevZoneId = state.zone, oldZones = null, reason = 'event' } = {}) => {
+    ++zoneSyncSeq;
+    const pick0 = state.userZonePickSeq || 0;
+    const curZ = state.zones[state.zone];
+    const missingGroup = !!(state.zone && !isBrowser() && !curZ && isGroupZone(state.zone, oldZones && oldZones[state.zone]));
+    const canPresence = !isOffline() && !phoneMode() && offers('along');
+    const needPresence = canPresence && (missingGroup || !!(state.along || state.hosting || state.alongHome));
+    const beforeEnsure = state.zone;
+    if (!missingGroup || !canPresence) {
+      ensureZone();
+    }
+    applyZoneSyncUi({ prevZoneId, oldZones, reason, beforeEnsure });
+    if (missingGroup && canPresence) {
+      const missingZid = state.zone;
+      if (!pendingGroupPresence || pendingGroupPresence.zid !== missingZid || pendingGroupPresence.pick0 !== pick0) {
+        const req = { zid: missingZid, pick0 };
+        pendingGroupPresence = req;
+        state.alongPending = req;
+        refreshAlong({ quiet: true }).finally(() => {
+          if (pendingGroupPresence === req) pendingGroupPresence = null;
+          if (state.alongPending === req) state.alongPending = null;
+          if (signedOut() || accountForgotten || (state.userZonePickSeq || 0) !== req.pick0 || state.zones[req.zid]) return;
+          const bEnsure = state.zone;
+          if (state.zone === req.zid) ensureZone();
+          applyZoneSyncUi({ prevZoneId: req.zid, oldZones: null, reason: 'presence', beforeEnsure: bEnsure });
+        });
+      }
+    } else if (needPresence || reason === 'snapshot' || reason === 'wake' || reason === 'connect' || reason === 'zone_removed') {
+      refreshAlong({ ifIdle: reason === 'poll' || reason === 'fallback' || reason === 'reconnect' });
+    }
+    return true;
+  };
+  state.removeLocalGroup = (zid) => {
+    const oldZones = { ...(state.zones || {}) };
+    const prevZoneId = state.zone;
+    if (!state.removedGroups) state.removedGroups = new Set();
+    state.removedGroups.add(zid);
+    delete (state.zones || {})[zid];
+    syncZonesAfterChange({ prevZoneId, oldZones, reason: 'zone_removed' });
   };
   // Home's "Listening now" (TASK-pinakes-social-ux L3): who else on this node is listening, what and
   // where, with Listen along when their zone is open to you. A zone you can't see: just who.
@@ -388,10 +490,13 @@
     try {
       // (a node that takes it and never answers doesn't keep every Listen along waiting: 15 s, as Leave)
       const ac = new AbortController(); ac.signal.why = new Error('The node didn’t answer, so you may be listening along already. Look again in a moment.');
-      await whenConnected(); cut = setTimeout(() => ac.abort(), JOIN_ALONG_MS);
+      await whenConnected();
+      if (signedOut() || accountForgotten) return;
+      cut = setTimeout(() => ac.abort(), JOIN_ALONG_MS);
       const zs = await api('POST', '/presence/along', { key: l.key, zone }, { signal: ac.signal });
       clearTimeout(cut);
-      state.zones[zs.id] = zs; state.zone = zs.id; try { localStorage.setItem('pm.zone', state.zone); } catch { /* storage unavailable */ }
+      if (signedOut() || accountForgotten) return;
+      state.zones[zs.id] = zs; selectZone(zs.id, true);
       renderZoneName(); renderBar(); refreshQueue();
       toast(`Listening along with ${personName(l)}`);
       // (still "Joining…" until who listens is read again: a press before would act on the old list)
@@ -404,6 +509,7 @@
       }
     } catch (e) {
       state.joiningAlong = null;
+      if (signedOut() || accountForgotten) return;
       renderListening(still() ? l.key : null);
       // Someone else's music plays on that zone: pick another of yours
       if (e.status === 409 && /someone else/i.test(e.raw || e.message)) {
@@ -416,6 +522,7 @@
       toast(ALONG_ERRORS[e.status] || e.message, 'error');
     } finally {
       clearTimeout(cut);
+      state.joiningAlong = null;
       if (tracker) tracker.stop();
     }
   };
@@ -471,7 +578,7 @@
       // (a presence read on its way since is older than this answer: dropped. Home's "Listening now"
       // no longer marks the one you left)
       alongReads++; state.along = null; state.presence = (state.presence || []).map((l) => (l.mine ? { ...l, mine: false } : l));
-      if (a.your_zone && state.zones[a.your_zone]) { state.zone = a.your_zone; try { localStorage.setItem('pm.zone', state.zone); } catch { /* storage unavailable */ } }
+      if (a.your_zone && state.zones[a.your_zone]) { selectZone(a.your_zone, false); }
       renderAlong(); renderZoneName(); renderBar(); refreshQueue(); renderListening();
       toast(`You left ${personName(a)}'s music`); left = true;
     } catch (e) { if (!gone()) toast(e.message, 'error'); } finally {
@@ -486,7 +593,7 @@
     if ((left || ac.signal.aborted) && !gone()) refreshAlong();
   };
   $('#alongleave').onclick = leaveAlong;
-  setInterval(refreshAlong, 20000);
+  setInterval(() => { if (!document.hidden) refreshAlong(); }, 20000);
   const setVisible = async (v) => {
     try { state.presenceVisible = (await api('PUT', '/me/presence', { visible: v })).visible; toast(v === 'hidden' ? 'Only you see what you play' : `${VISIBLE.find((x) => x[0] === v)[1]} can see what you play`); } catch (e) { toast(e.message, 'error'); }
   };
@@ -522,8 +629,9 @@
     const zv = $('#zpvisible', zonePop); if (zv) zv.onclick = () => { const at = zoneAnchor(); closePop(); menuAfterPop(at, [{ title: 'Who sees what you play' }, ...VISIBLE.map(([v, label, note, ic]) => ({ label, note, icon: ic, on: (state.presenceVisible || 'hidden') === v, run: () => setVisible(v) }))]); };
     $$('[data-move]', zonePop).forEach((b) => b.onclick = () => moveTo(b.dataset.move));
     $$('[data-zone]', zonePop).forEach((b) => b.onclick = () => {
-      state.zone = b.dataset.zone; localStorage.setItem('pm.zone', state.zone); state.zonePicked = true;
+      selectZone(b.dataset.zone, true);
       closePop(); renderZoneName(); renderBar(); refreshQueue();
+      if (!overlay.hidden) queueMicrotask(() => { if (!overlay.hidden) renderNowPlaying(); });
     });
     zonePop.scrollTop = top;
     if (keepKey === '#zonepop') zonePop.focus({ preventScroll: true });

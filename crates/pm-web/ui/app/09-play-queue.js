@@ -451,6 +451,7 @@
   // the zone's repeat and radio stay
   const loadZoneQueue = async (items, shuffle, o = {}) => {
     const zid = zoneOf(o);
+    if (!needZone(zid, { play: true })) return false;
     const index = shuffle ? Math.floor(Math.random() * items.length) : 0;
     const wait = startWait('play', zid, items[index].title || '', true, true);
     const mine = o.mode || askMode(shufflePending, zid, shuffle);
@@ -488,7 +489,9 @@
       return true;
     }
     if (replace && o.shuffle !== undefined) return loadZoneQueue(tracks.map((t) => ({ uri: `track:${t.id}`, title: t.title || null, artist: artists(t) || null, album: t.album ? t.album.title : null, duration_ms: t.duration_ms || null })), o.shuffle, o);
-    const zid = zoneOf(o); const wait = replace ? startWait('play', zid, tracks[0].title, true, true) : null;
+    const zid = zoneOf(o);
+    if (!needZone(zid, { play: true })) return false;
+    const wait = replace ? startWait('play', zid, tracks[0].title, true, true) : null;
     try {
       await zoneOp(zid, (t) => { if (replace) startSending(wait, zid); return api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { track_ids: tracks.map((t) => t.id), replace, play: replace, at }, { signal: t.signal }); }, o.turn);
       if (replace) startSent(wait);
@@ -578,36 +581,107 @@
     if (at) {
       const i = action.action === 'next' ? at.index + 1 : action.action === 'previous' && at.pos <= 3 ? Math.max(0, at.index - 1) : at.index;
       if (i === at.index) state.browserQueue[i].moved = true;
-      browserPlay(i, action.action === 'toggle' ? at.pos : 0, action.action === 'toggle'); renderBar(); return;
+      browserPlay(i, action.action === 'toggle' ? at.pos : 0, action.action === 'toggle'); renderBar(); if (!$('#nowplaying').hidden) renderNowPlaying(); return;
     }
     // Songs queued while nothing played (Add to queue, Play next): Play starts the queue at its
     // first song (before, it played nothing and showed Pause)
-    if (action.action === 'toggle' && !state.browserQueue[state.browserIndex]) { browserPlay(0, 0, true); return; }
+    if (action.action === 'toggle' && !state.browserQueue[state.browserIndex]) { browserPlay(0, 0, true); if (!$('#nowplaying').hidden) renderNowPlaying(); return; }
     if (action.action === 'toggle') { if (audio.paused) browserResume(true); else browserPause(); }
     else if (action.action === 'next') browserPlay(state.browserIndex + 1);
     else if (action.action === 'previous') { if (browserTime() > 3) browserSeek(0); else browserPlay(Math.max(0, state.browserIndex - 1)); }
     else if (action.action === 'seek') browserSeek(action.position_ms / 1000);
     else if (action.action === 'play' && action.index != null) browserPlay(action.index);
     renderBar();
+    if (!$('#nowplaying').hidden) renderNowPlaying();
   };
+  const transportAsk = new Map();
   const transport = async (action) => {
     const steps = ['toggle', 'play', 'next', 'previous'].includes(action.action);
     // (the same on a node's zone: see browserStep)
     if (action.action !== 'toggle') state.startAnchor = null;
+    const shownZone = state.zone;
+    const shownZoneName = !state.zonesSeen && !state.zonePicked && barKept().zone ? barKept().zone : null;
+    const playerEl = $('.player');
+    const shownStale = !!(playerEl && playerEl.dataset.stale === '1');
+    const shownToggle = $('#toggle');
+    const shownLabel = action.action === 'toggle' ? (action.shown || (shownStale && shownToggle ? shownToggle.getAttribute('aria-label') : null)) : null;
+    const shownAction = shownLabel === 'Pause' ? 'pause' : shownLabel === 'Play' ? 'play' : null;
+    if (!state.zonesSeen && !isOffline() && !phoneMode() && !(isBrowser() && state.zoneChoice.browserPicked)) {
+      const ok = await state.whenZonesReady(5000);
+      if (!state.alongPending) ensureZone();
+      if (!ok) { toast('Still connecting to the node. Try again in a moment.'); return; }
+      const nowZ = currentZone();
+      const changed = state.zone !== shownZone || (shownZoneName && (!nowZ || nowZ.name !== shownZoneName));
+      if (changed) { renderBar(); toast('That zone changed while reconnecting — press again'); return; }
+    }
+    const curZ = currentZone();
+    if (curZ && !(shownStale && isBrowser()) && ((shownAction === 'pause' && curZ.transport !== 'playing') || (shownAction === 'play' && curZ.transport === 'playing'))) {
+      renderBar();
+      if (!$('#nowplaying').hidden) npStale();
+      return;
+    }
     if (isBrowser()) { browserStep(action); return; }
-    if (!state.zones[state.zone]) return;
-    const zt = state.zones[state.zone];
+    if (!needZone(state.zone)) return;
+    const zid = state.zone;
+    const zt = state.zones[zid];
     if (steps && zoneEmpty(zt)) { emptyQueue(); return; }
     // The button says what it does: pause while it shows pause. A toggle pressed twice, or
     // pressed while the shown state was behind, played again instead of pausing
-    if (action.action === 'toggle') action = { action: zt.transport === 'playing' ? 'pause' : 'play' };
-    if (action.action === 'play') startedNow();
-    if (action.action === 'play' && zt.queue && zt.queue.length) startWait('play', state.zone, zt.now_playing ? zt.now_playing.item.title || '' : '');
-    try {
-      const st = await api('POST', `/zones/${state.zone}/transport`, action, { repeat: action.action === 'next' || action.action === 'previous' });
-      state.zones[st.id] = st;
+    const prevTransport = zt.transport;
+    const prevPos = zt.now_playing ? zt.now_playing.position_ms : null;
+    let optimisticPlay = false;
+    if (action.action === 'toggle') {
+      const nextAction = shownAction || (zt.transport === 'playing' ? 'pause' : 'play');
+      action = { action: nextAction };
+      if (nextAction === 'pause' || (zt.now_playing && prevTransport === 'paused')) {
+        const existingPend = state.pendingTransport && state.pendingTransport.get(zid);
+        zt.transport = nextAction === 'pause' ? 'paused' : 'playing';
+        optimisticPlay = true;
+        if (!state.pendingTransport) state.pendingTransport = new Map();
+        state.pendingTransport.set(zid, { wanted: zt.transport, real: existingPend ? existingPend.real : prevTransport });
+        if (state.starting && state.starting.zone === zid) startDone(true);
+        if (state.bumpZonesSeq) state.bumpZonesSeq();
+        renderBar();
+        if (!$('#nowplaying').hidden) renderNowPlaying();
+        if (state.view === 'zones') render();
+      }
+    } else if (action.action === 'seek' && zt.now_playing && action.position_ms != null) {
+      zt.now_playing.position_ms = action.position_ms;
+      if (state.bumpZonesSeq) state.bumpZonesSeq();
       renderBar();
+    }
+    if (action.action === 'play') startedNow();
+    if (action.action === 'play' && !optimisticPlay && zt.queue && zt.queue.length) startWait('play', zid, zt.now_playing ? zt.now_playing.item.title || '' : '');
+    const ev0 = evOf(zid);
+    const seq0 = (transportAsk.get(zid) || 0) + 1;
+    transportAsk.set(zid, seq0);
+    try {
+      const st = await api('POST', `/zones/${zid}/transport`, action, { repeat: action.action === 'next' || action.action === 'previous' });
+      const pend = state.pendingTransport && state.pendingTransport.get(zid);
+      if (transportAsk.get(zid) === seq0 && state.pendingTransport) state.pendingTransport.delete(zid);
+      if (state.bumpZonesSeq) state.bumpZonesSeq();
+      const prevZ = state.zones[zid];
+      if (transportAsk.get(zid) === seq0) {
+        if (evOf(zid) === ev0) applyAnswer(st, ev0);
+        else if (pend && state.zones[zid]) state.zones[zid].transport = (st && st.id === zid) ? st.transport : pend.real;
+      }
+      if (st && st.id) checkZoneStart(prevZ, st);
+      renderBar();
+      if (action.action === 'next' || action.action === 'previous') refreshQueue(false);
+      if (!$('#nowplaying').hidden) renderNowPlaying();
+      if (state.view === 'zones') render();
     } catch (e) {
+      const pend = state.pendingTransport && state.pendingTransport.get(zid);
+      if (transportAsk.get(zid) === seq0) {
+        if (state.pendingTransport) state.pendingTransport.delete(zid);
+        const liveZ = state.zones[zid];
+        if (liveZ) {
+          if (pend) liveZ.transport = pend.real;
+          else if (optimisticPlay && evOf(zid) === ev0) liveZ.transport = prevTransport;
+          if (action.action === 'seek' && prevPos != null && liveZ.now_playing && evOf(zid) === ev0) liveZ.now_playing.position_ms = prevPos;
+          renderBar(); if (!$('#nowplaying').hidden) renderNowPlaying(); if (state.view === 'zones') render();
+        }
+      }
       // (Play pressed on an empty queue while a station or a page's Play is still on its way to the
       // zone: the node has no queue yet and says so; that start's own wait goes on and says how it went)
       if (action.action === 'play' && zoneBusy.get(zt.id) && !(zt.queue && zt.queue.length)) return;
@@ -623,7 +697,9 @@
     }
     // (in the zone's turn, like a page's Play: while it is on its way the zone's Play doesn't take the
     // queue for empty and offer a shuffle, and it goes after the zone's changes asked before it)
-    const zid = state.zone; askQueue(zid);
+    const zid = state.zone;
+    if (!needZone(zid, { play: true })) return;
+    askQueue(zid);
     const wait = startWait('play', zid, st.name, true, true);
     try { await zoneOp(zid, (t) => { startSending(wait, zid); return api('POST', '/radio/play', { zone: zid, station: st }, { signal: t.signal }); }); startSent(wait); toast(`Tuning to ${st.name}`); refreshQueue(); } catch (e) { startFail(e.message, true, wait); toast(e.message, 'error'); }
   };
@@ -708,7 +784,9 @@
     try {
       // Play is in the list's order: shuffle goes off first (Shuffle loads through playSongs); both on
       // the zone in use when pressed
-      const zid = state.zone; askQueue(zid);
+      const zid = state.zone;
+      if (!needZone(zid, { play: true })) return;
+      askQueue(zid);
       const wait = startWait('play', zid, title, true, true);
       // (its shuffle off is the zone's pending mode, as a page's Play would be)
       const mine = askMode(shufflePending, zid, false);
@@ -749,6 +827,12 @@
     if (state.queueZone !== state.zone) state.queueZone = null;
     if (!isBrowser()) {
       const zid = state.zone; const ask = ++queueAsk;
+      if (!zid || (state.zonesSeen && !state.zones[zid])) {
+        state.queue = []; state.queueZone = null; state.queueError = null;
+        if (rerender) queueShown();
+        if (!$('#nowplaying').hidden && !npHeld() && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
+        return true;
+      }
       // (a failed fetch shows no songs, but says nothing of the zone's queue: Play still goes to the node)
       let q = null; let failed = null; try { q = await api('GET', `/zones/${zid}/queue`); } catch (e) { failed = e; /* said on the Queue page, not shown as an empty queue */ }
       if (ask !== queueAsk || zid !== state.zone) { queueDropped = true; return ask === queueAsk ? null : false; }
@@ -760,7 +844,7 @@
     }
     if (rerender) queueShown();
     // (not while the song that went is held a moment, as a queue replace's new one may follow: see holdNpIdle)
-    if (!$('#nowplaying').hidden && !npHeld()) renderNowPlaying();
+    if (!$('#nowplaying').hidden && !npHeld() && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
     return true;
   };
 
@@ -908,7 +992,8 @@
   const cycleRepeat = async () => {
     if (isBrowser()) { const next = REPEATS[(REPEATS.indexOf(zoneRepeat()) + 1) % REPEATS.length]; try { localStorage.setItem('pm.repeat', next); } catch { /* no storage */ } clearPreload(); maybePreloadNext(); renderModes(); return; }
     // (in the zone's turn, like a load, which carries the repeat as it is when it goes)
-    const zid = state.zone; const cur = repeatPending.has(zid) ? repeatPending.get(zid).value : zoneRepeat();
+    const zid = state.zone; if (!needZone(zid)) return;
+    const cur = repeatPending.has(zid) ? repeatPending.get(zid).value : zoneRepeat();
     const next = REPEATS[(REPEATS.indexOf(cur) + 1) % REPEATS.length];
     const mine = askMode(repeatPending, zid, next);
     // (a 204 says the node took it, not that nothing changed since: another app may have set repeat
@@ -942,13 +1027,14 @@
       setBrowserShuffle(on); clearPreload(); maybePreloadNext(); renderModes(); if (state.view === 'queue') render(); if (!$('#nowplaying').hidden) renderNowPlaying(); return;
     }
     // (one write at a time per zone, in the order pressed: the last press is the node's last word)
-    const zid = state.zone; const on = !(shufflePending.has(zid) ? shufflePending.get(zid).value : zoneShuffle());
+    const zid = state.zone; if (!needZone(zid)) return;
+    const on = !(shufflePending.has(zid) ? shufflePending.get(zid).value : zoneShuffle());
     const mine = askMode(shufflePending, zid, on); // (the press shows at once)
     try { await zoneOp(zid, (t) => setZoneShuffle(on, zid, t.signal)); refreshQueue(); } catch (e) { toast(e.message, 'error'); } finally { doneMode(shufflePending, zid, mine); }
   };
   $('#repeatbtn').onclick = cycleRepeat;
   $('#shufflebtn').onclick = toggleShuffle;
-  $('#toggle').onclick = () => transport({ action: 'toggle' });
+  $('#toggle').onclick = () => transport({ action: 'toggle', shown: $('#toggle').getAttribute('aria-label') });
   // Next and Previous pressed twice skip twice: they don't wait for the last press (data-repeat)
   $('#next').dataset.repeat = ''; $('#prev').dataset.repeat = '';
   $('#next').onclick = () => transport({ action: 'next' });
@@ -960,6 +1046,8 @@
   for (const ev of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) seek.addEventListener(ev, () => { setTimeout(() => { delete seek.dataset.dragging; }, 0); }, { passive: true });
   seek.addEventListener('change', () => {
     delete seek.dataset.dragging;
+    if (!state.zonesSeen && !isBrowser()) return;
     const z = currentZone(); const d = z && z.now_playing ? z.now_playing.duration_ms : 0;
+    if (!d) return;
     transport({ action: 'seek', position_ms: Math.round((seek.value / 1000) * d) });
   });

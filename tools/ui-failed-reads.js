@@ -60,6 +60,7 @@ const pageText = (page) => page.evaluate(() => document.getElementById('main').i
     {
       const empty = { ...zone, queue: [] };
       const { context, page, state } = await fx.create(browser, width, { mobile: phone, zone: 'kitchen', fixtures: { '/zones': { body: [empty] }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: [] } } });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [empty] })); });
       await fx.go(page, '/queue');
       const said = await until(async () => /The queue is empty/.test(await pageText(page)));
       check(said && !(await notice(page)), `${at} queue: a queue that was read and is empty says "The queue is empty"`);

@@ -68,6 +68,14 @@
     if (changed) { const f = $('#filter.filter'); if (f && f.getAttribute('aria-label')) f.placeholder = now === 'phone' ? 'Filter' : f.getAttribute('aria-label'); const sh = $('#plshared'); if (sh) sh.placeholder = now === 'phone' ? 'Shared collection link' : 'Shared collection: paste its pubky:// link or a Pubky key'; }
     // (Dense lists hides in the phone shell: a keyboard focus on its switch goes to the chosen layout)
     if (changed && now === 'phone' && document.activeElement && document.activeElement.id === 'densepick') { const on = $('[data-layout-pick][aria-checked="true"]'); if (on) on.focus(); }
+    if (changed && state.zonesSeen && typeof ensureZone === 'function') {
+      const prevZ = state.zone;
+      ensureZone();
+      renderZoneName();
+      renderBar();
+      if (state.zone !== prevZ && typeof refreshQueue === 'function') refreshQueue();
+      if (typeof overlay !== 'undefined' && !overlay.hidden && typeof renderNowPlaying === 'function' && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
+    }
     if (changed && state.view === 'zones') render(); // (its cards are laid out for the shell)
     if (changed && state.view === 'search') { const run = displayedSearch(); if (run) renderSearchBody(run); } // (Filters folds only on a phone)
     if (densePref()) document.documentElement.dataset.dense = '1'; else delete document.documentElement.dataset.dense;
@@ -75,6 +83,7 @@
     if (up) { if (now === 'desktop') { if (up.parentElement !== $('#sidebar')) $('#sidebar').appendChild(up); } else if (up.parentElement !== $('.topbar')) $('.topbar').insertBefore(up, $('#me')); }
   };
   window.addEventListener('resize', () => { if (shellFor(window.innerWidth, layoutPref()) !== shellMode()) applyShell(); });
+  window.addEventListener('pm:kb', () => { if (shellFor(window.innerWidth, layoutPref()) !== shellMode()) applyShell(); else placeConnbar(); });
   // A scrolling chip row fades at an end only while more chips are off that way (touch layouts):
   // its right end until it is scrolled to the last chip, its left end once it is scrolled from the
   // first (a row drawn around the chosen chip, Songs or Bookmarks, starts part way along)

@@ -91,13 +91,13 @@
       <button class="icon-btn volbtn" id="volbtn" aria-label="Volume" title="Volume" aria-haspopup="dialog" aria-controls="volpop" aria-expanded="false"><svg class="ic"><use href="#i-volume"/></svg></button>
       <div class="volume">
         <button class="icon-btn" id="barmute" data-volmute="" aria-pressed="false" title="Mute" aria-label="Mute"><svg class="ic"><use href="#i-volume"/></svg></button>
-        <input type="range" id="vol" min="-60" max="0" value="0" aria-label="Volume">
+        <input type="range" id="vol" min="-60" max="0" value="-60" aria-label="Volume">
       </div>
       <span class="along-chip" id="along" hidden><span class="along-text" id="alongtext"><span class="along-pre">Along with </span><span id="alongname"></span></span><button class="chip along-leave" id="alongleave" aria-label="Leave, stop listening along">Leave</button></span>
       <button class="zone-btn" id="zonebtn" aria-haspopup="dialog" aria-controls="zonepop" aria-expanded="false"><svg class="ic"><use href="#i-zone"/></svg><span id="zonename">Zone</span><svg class="ic chev"><use href="#i-chevron"/></svg></button>
     </div>
   </footer>
-  <script>try { var k = JSON.parse(localStorage.getItem('pm.bar') || 'null'); if (k) { if (k.zone) document.getElementById('zonename').textContent = k.zone; if (k.title) { var t = document.querySelector('#np .np-title'); t.textContent = k.title; t.classList.remove('muted'); document.querySelector('#np .np-sub').textContent = k.sub || ''; } } } catch (e) { /* nothing kept */ }</script>
+  <script>try { var k = JSON.parse(localStorage.getItem('pm.bar') || 'null'); if (k) { var pl = document.querySelector('.player'); if (pl) pl.dataset.stale = '1'; if (k.zone) document.getElementById('zonename').textContent = k.zone; if (k.title) { var t = document.querySelector('#np .np-title'); t.textContent = k.title; t.classList.remove('muted'); document.querySelector('#np .np-sub').textContent = (k.sub ? k.sub + ' · ' : '') + 'Last known · checking…'; } if (k.transport === 'playing') { var tg = document.getElementById('toggle'); if (tg) { tg.setAttribute('aria-label', 'Pause'); var u = tg.querySelector('use'); if (u) u.setAttribute('href', '#i-pause'); } } } } catch (e) { /* nothing kept */ }</script>
   <nav class="bottomnav" id="bottomnav" aria-label="Main">
     <button class="bnav" data-bnav="home"><svg class="ic"><use href="#i-home"/></svg><span>Home</span></button>
     <button class="bnav" data-bnav="search"><svg class="ic"><use href="#i-compass"/></svg><span>Discover</span></button>

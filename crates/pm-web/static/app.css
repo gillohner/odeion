@@ -126,6 +126,7 @@
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
+@media (display-mode: standalone) { html, body { overscroll-behavior: none; } }
 body {
   margin: 0;
   background: var(--bg);
@@ -2487,6 +2488,8 @@ html[data-shell="phone"] body.np-open .overlay { bottom: 0; }
    slider for the zone in the bar area at any width; the Sound panel has none) */
 /* A zone without a volume has neither, whatever the width or a files job says */
 html .player.novol .volume, html .player.novol .volbtn { display: none !important; }
+html .player.novol-slider .volume { display: none !important; }
+html[data-shell="desktop"] .player.novol-slider .volbtn { display: inline-flex; }
 #volpop { width: min(300px, calc(100vw - 32px)); }
 .volpop-row { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-0h) var(--sp-2h) var(--sp-2); color: var(--muted); }
 .volpop-row input[type="range"] { flex: 1; }
@@ -3298,7 +3301,7 @@ html[data-shell="phone"] .libstatus:not(.lsline) .lnk::before { content: ''; pos
    computers show the QR code first. */
 body.signedout { overflow-y: auto; }
 body.signedout .shell, body.signedout .toast, body.signedout #connbar, body.signedout .overlay, body.signedout .popover, body.signedout .embedpanel, body.signedout .scrim, body.signedout .selbar { display: none !important; }
-.loginpage { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: var(--sp-6) var(--sp-4); box-sizing: border-box; background: var(--bg); }
+.loginpage { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: max(var(--sp-6), env(safe-area-inset-top, 0px)) max(var(--sp-4), env(safe-area-inset-right, 0px)) max(var(--sp-6), env(safe-area-inset-bottom, 0px)) max(var(--sp-4), env(safe-area-inset-left, 0px)); box-sizing: border-box; background: var(--bg); }
 .logincard { width: min(440px, 100%); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-3); }
 .logincard h1 { font-size: var(--fs-2xl); margin: var(--sp-1) 0 0; }
 .logincard > p { margin: 0; }
@@ -4031,4 +4034,47 @@ html[data-shell="phone"] :is(#plname, #plshared) { flex-basis: max(160px, 18ch);
 /* (as the collapsed side menu's: up to 1100 px wide the side menu shows only its icons, unless opened with ☰) */
 @media (forced-colors: active) and (max-width: 1100px) {
   .shell:not(.expanded) .nav-item.on .ic { box-sizing: content-box; padding-bottom: var(--sp-0h); border-bottom: 2px solid currentColor; margin-bottom: -4px; }
+}
+
+/* ---- iPhone / iPad Safari PWA polish, safe areas, volume steps & stale indicator ---- */
+.np-stale { color: var(--muted); font-size: var(--fs-xs); }
+.player[data-stale="1"] .np-art.placeholder { border: 1px dashed var(--line-strong); }
+.vol-step { width: 28px; height: 28px; font-size: var(--fs-md); font-weight: var(--fw-semibold); touch-action: manipulation; flex: none; }
+.np-vol { gap: var(--sp-1); }
+.np-vol .vol-step { margin-block: -8px; }
+.np-vol #npvol, .volpop-row #volpopvol { min-width: 64px; flex: 1; }
+.volpop-members { margin-top: var(--sp-2); border-top: 1px solid var(--line); padding-top: var(--sp-1h); }
+.volpop-subrow { padding: var(--sp-1) 0; }
+.volpop-subname { display: block; font-size: var(--fs-xs); color: var(--fg-2); padding: 0 var(--sp-2h) var(--sp-0h); }
+html[data-shell="phone"] body.kb-open .shell { padding-bottom: var(--kb, 0px); }
+body.kb-open .bottomnav { padding-bottom: var(--sp-0h); }
+@media (max-height: 500px) {
+  html[data-shell="phone"] body.kb-open .bottomnav,
+  html[data-shell="phone"] body.kb-open .player { display: none; }
+}
+
+@media (orientation: landscape) {
+  .sidebar { padding-left: max(var(--sp-3), env(safe-area-inset-left, 0px)); }
+  .topbar { padding-right: max(var(--sp-5), env(safe-area-inset-right, 0px)); }
+  .player { padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
+  .overlay { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
+  html[data-shell="phone"] .topbar { padding-left: max(var(--sp-3), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-3), env(safe-area-inset-right, 0px)); }
+  html[data-shell="phone"] .main { padding-left: max(var(--sp-3), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-3), env(safe-area-inset-right, 0px)); }
+  html[data-shell="phone"] .player { padding-left: max(var(--sp-3), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-3), env(safe-area-inset-right, 0px)); }
+  html[data-shell="phone"] .bottomnav { padding-left: max(var(--sp-1), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-1), env(safe-area-inset-right, 0px)); }
+  .np2.compact { padding-left: max(var(--sp-4), env(safe-area-inset-left, 0px)); padding-right: max(var(--sp-4), env(safe-area-inset-right, 0px)); }
+}
+
+@supports (-webkit-touch-callout: none) {
+  @media (hover: none) and (pointer: coarse) {
+    .input, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select { font-size: var(--fs-lg); }
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  button, .chip, .nav-item, .bnav, .icon-btn, .pop-item, .menu-item { touch-action: manipulation; }
+  [data-zvol] { touch-action: pan-y; }
+  .np-vol .vol-step { width: 40px; height: 32px; margin-block: -4px; position: relative; isolation: isolate; }
+  .np-vol .vol-step::before { content: ''; position: absolute; inset: 0 -2px -12px; z-index: var(--z-below); }
+  #volpop .vol-step { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 }

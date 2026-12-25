@@ -348,7 +348,7 @@
           const dvo = $('#devouts'); if (dvo) dvo.onchange = async () => { try { await api('PUT', '/node/settings', { dev_outputs: dvo.checked }); state.devOutputs = dvo.checked; toast(dvo.checked ? 'Developer outputs are shown' : 'Developer outputs are hidden'); renderZoneName(); } catch (e) { toast(e.message, 'error'); dvo.checked = !dvo.checked; } };
           // The first sync after a sign-in runs in the background: follow it here
           if (pk && pk.sync && pk.sync.running) { clearTimeout(state.syncPoll); state.syncPoll = setTimeout(() => { if (state.view === 'settings' && state.settingsTab === 'accounts') renderAfterTyping(); }, 2000); }
-          $$('[data-zone-del]', main).forEach((b) => b.onclick = async () => { try { await api('DELETE', `/zones/${encodeURIComponent(b.dataset.zoneDel)}`); toast('Group removed'); if (state.zone === b.dataset.zoneDel) state.zone = BROWSER; render(); } catch (e) { toast(e.message, 'error'); } });
+          $$('[data-zone-del]', main).forEach((b) => b.onclick = async () => { try { const zid = b.dataset.zoneDel; await api('DELETE', `/zones/${encodeURIComponent(zid)}`); toast('Group removed'); state.removeLocalGroup(zid); render(); } catch (e) { toast(e.message, 'error'); } });
           // What the outputs picked become, and which can't join them (no sample rate in common)
           const groupBox = $('#groupouts');
           const order = []; // the order they were checked in: the first leads

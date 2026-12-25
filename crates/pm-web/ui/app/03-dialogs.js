@@ -690,7 +690,14 @@
   // A touch screen (a tablet in the desktop layout too): the player bar is one target that opens
   // Now playing, as on a phone; with a mouse its title and artist are links of their own
   const barPlain = () => shellMode() !== 'desktop' || !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-  const shellFor = (w, pref) => (pref === 'phone' || w < (pref === 'desktop' ? 480 : 600) ? 'phone' : 'desktop');
+  const coarsePhone = () => !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
+  const smallScreen = () => typeof screen === 'undefined' || !screen || !screen.width || !screen.height || Math.min(screen.width, screen.height) < 600;
+  const shellFor = (w, pref) => {
+    if (pref === 'phone' || w < (pref === 'desktop' ? 480 : 600)) return 'phone';
+    const h = window.innerHeight || w;
+    if (pref !== 'desktop' && coarsePhone() && smallScreen() && w > h && w >= 660 && w < 1000 && h <= 440) return 'phone';
+    return 'desktop';
+  };
   const shellMode = () => document.documentElement.dataset.shell || 'desktop';
   const densePref = () => { try { return localStorage.getItem('pm.dense') === '1'; } catch { return false; } };
   const setTheme = (v) => { try { if (v === 'system') localStorage.removeItem('pm.theme'); else localStorage.setItem('pm.theme', v); } catch { /* no storage */ } if (v === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = v; };

@@ -35,9 +35,34 @@
   const wordHere = () => { const y = $('#ytpanel .embedhead .muted'); if (y) y.textContent = `Plays only ${hereOnly().replace('This', 'this')} · YouTube’s own player · its ads and terms apply`; const t = $('#tokhint'); if (t) t.innerHTML = `It’s in the <code>api-token</code> file in the node’s data folder, and stays ${hereIn()}.`; };
   const decodeNote = () => ({ android: 'The app decodes the file and Android mixes it to the system rate; the node makes no signal-path claim.', desktop: 'The app decodes the file and the system mixes it; the node makes no signal-path claim.' }[appPlatform()] || 'This browser decodes the file itself; the node makes no signal-path claim.');
 
+  const initReadLS = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const isHereLabel = (s) => !s || s === hereName() || s === 'This browser' || s === 'This phone' || s === 'This computer' || s === 'Pick a zone';
+  const readZoneState = () => {
+    const zone = initReadLS('pm.zone') || '';
+    const barZone = (() => { try { const b = JSON.parse(initReadLS('pm.bar') || 'null'); return b && !isHereLabel(b.zone) ? b.zone : ''; } catch { return ''; } })();
+    const name = zone && zone !== BROWSER ? (initReadLS('pm.zoneName') || barZone || '') : '';
+    const groupId = initReadLS('pm.zoneGroup') || '';
+    const gone = initReadLS('pm.zoneGone') || '';
+    return {
+      zone,
+      // One in-memory page choice filled once from storage at start; other tabs do not steer this page mid-flight.
+      zoneChoice: {
+        zone,
+        name,
+        group: !!(zone && zone !== BROWSER && groupId === zone),
+        gone,
+        browserPicked: initReadLS('pm.zonePicked') === BROWSER || zone === BROWSER,
+      },
+      alongHome: initReadLS('pm.alongHome') || null,
+    };
+  };
+  const initZoneState = readZoneState();
+
   const state = {
-    token: localStorage.getItem('pm.token') || '',
-    zone: localStorage.getItem('pm.zone') || '',
+    token: initReadLS('pm.token') || '',
+    zone: initZoneState.zone,
+    zoneChoice: initZoneState.zoneChoice,
+    alongHome: initZoneState.alongHome,
     zones: {},
     lyrics: new Map(),
     formats: null,

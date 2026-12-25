@@ -1020,7 +1020,7 @@
         case 'dashboard': {
           // A castable now-playing screen (UX review, next tier): /now-playing?zone=<id>
           const zid = state.viewArg;
-          if (zid && (zid === BROWSER || state.zones[zid])) state.zone = zid;
+          if (zid && (zid === BROWSER || state.zones[zid])) selectZone(zid, false, false);
           // A way back for whoever opened it from a link (a TV in kiosk use simply doesn't tap it)
           main.innerHTML = '<a class="dash-home" href="/" id="dashhome">‹ Odeion</a><div class="dash" id="dash" aria-live="polite"></div>';
           $('#dashhome').onclick = (e) => { e.preventDefault(); setView('home'); };

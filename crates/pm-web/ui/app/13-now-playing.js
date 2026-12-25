@@ -19,6 +19,8 @@
     placeConnbar();
     { const t = toastBox; if (t.classList.contains('show')) placeToast(t); }
     if (open) return;
+    endNpPress(false);
+    state.npNeedsRedraw = false;
     const k = transients.indexOf(npTr); if (k >= 0) transients.splice(k, 1);
     const ks = transients.indexOf(npSheetTr); if (ks >= 0) transients.splice(ks, 1);
     if (npCompact()) state.npSheet = null;
@@ -46,11 +48,13 @@
     const reset = () => { if (s && s.move) { s.move.classList.remove('dragging'); s.move.style.transform = ''; s.move.style.opacity = ''; } s = null; };
     // (a second finger is not primary and is ignored; a new primary press replaces a gesture whose end
     // never came here)
+  const isIOSUa = () => /iPhone|iPad|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     el.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' || !e.isPrimary) return;
       reset();
       if ((o.when && !o.when(e)) || e.target.closest('input, textarea, select, [data-noswipe]')) return;
-      s = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId, dir: null, from: o.origin ? o.origin(e) : null, move: o.move ? o.move(e) : null, xok: o.x ? o.x(e) : true };
+      const edgeIOS = isIOSUa() && (e.clientX < 24 || e.clientX > window.innerWidth - 24);
+      s = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId, dir: null, from: o.origin ? o.origin(e) : null, move: o.move ? o.move(e) : null, xok: !edgeIOS && (o.x ? o.x(e) : true) };
     });
     el.addEventListener('pointermove', (e) => {
       if (!s || e.pointerId !== s.id) return;
@@ -81,7 +85,9 @@
           setTimeout(() => { m.classList.remove('snap'); m.style.transform = `translateX(${dx < 0 ? w * 0.4 : -w * 0.4}px)`; void m.offsetWidth; m.classList.add('snap'); m.style.transform = ''; m.style.opacity = ''; setTimeout(() => m.classList.remove('snap'), 260); }, 200);
         } else { m.style.transform = ''; m.style.opacity = ''; setTimeout(() => m.classList.remove('snap'), 260); }
       } else if (m) { m.classList.remove('dragging'); m.style.transform = ''; m.style.opacity = ''; }
+      if (g.dir && el === overlay) endNpPress(false);
       if (run) run(g.from);
+      if (g.dir && el === overlay && !overlay.hidden && state.npNeedsRedraw) npStale();
     });
     el.addEventListener('pointercancel', (e) => { if (s && e.pointerId === s.id) reset(); });
     // (its own capture only: taking it makes the pressed child lose its implicit one, which bubbles here)
@@ -143,7 +149,8 @@
   // closing Now playing first. A phone has no player bar at all, so this and its Zones cards' are its
   // Mute: before, muting a speaker from a phone meant dragging its volume to 0 and back
   const npMuteHtml = (z) => {
-    const m = !!zoneVolume(z).muted;
+    const r = zoneVolume(z);
+    const m = !!(r ? r.muted : z && z.id === BROWSER && audio.muted);
     return `<button class="icon-btn" id="npmute" data-volmute="${esc(z.id)}" aria-pressed="${m}" title="${m ? 'Unmute' : 'Mute'}" aria-label="Mute">${icon('volume')}</button>`;
   };
   // What a re-render keeps: the sheet's scroll and the focused control
@@ -154,12 +161,16 @@
       const where = a.closest('.np-dock') ? '.np-dock ' : a.closest('.np-sheet-tabs') ? '.np-sheet-tabs ' : a.closest('.np-tabs') ? '.np-tabs ' : a.closest('.np-strip') ? '.np-strip ' : a.closest('.np-transport') ? '.np-transport ' : '';
       if (a.id) { focus = '#' + CSS.escape(a.id); if (a.id === 'nptagadd') sel = [a.selectionStart, a.selectionEnd, a.selectionDirection || 'none']; }
       else if (a.hasAttribute('data-hsconnect')) focus = '[data-hsconnect]';
+      else if (a.dataset && a.dataset.volstep != null && a.dataset.volzone != null) focus = `${where}[data-volstep="${cssStr(a.dataset.volstep)}"][data-volzone="${cssStr(a.dataset.volzone)}"]`;
       else for (const [attr, prop] of [['npsheet', 'npsheet'], ['npqi', 'npqi'], ['npt', 'npt'], ['nptagrm', 'nptagrm'], ['np-tag', 'npTag'], ['tsugg', 'tsugg'], ['npswitch', 'npswitch'], ['lnudge', 'lnudge']]) {
         if (a.dataset && a.dataset[prop] != null) { focus = `${where}[data-${attr}="${CSS.escape(a.dataset[prop])}"]`; break; }
       }
     }
     const lines = $('.lyric-lines', overlay);
-    return { sheet: overlay.dataset.sheet || '', scroll: body ? body.scrollTop : 0, lyric: lines ? lines.scrollTop : 0, focus, sel, inside: !!a && overlay.contains(a) };
+    const w = state.npWant && state.npWant.gen === npGen && Date.now() - state.npWant.at <= 3000 ? state.npWant : null;
+    const scroll = body ? (w && w.scroll != null ? w.scroll : body.scrollTop) : 0;
+    const lyric = lines ? (w && w.lyric != null ? w.lyric : lines.scrollTop) : 0;
+    return { sheet: overlay.dataset.sheet || '', scroll, lyric, focus, sel, inside: !!a && overlay.contains(a) };
   };
   // The sheet over a phone's player is a layer of its own for back: back closes it first, then Now playing
   const npSheetTr = { layer: true, open: () => !overlay.hidden && npCompact() && !!state.npSheet && !!$('.np-bsheet:not([hidden])', overlay), close: () => closeNpSheet(true) };
@@ -270,7 +281,41 @@
     if (overlay.hidden) return;
     if (overlay.dataset.npidle === '1') { if (!!$('#npleave', overlay) !== npLeaveIdle()) renderNowPlaying(); } else npMoreSync();
   };
+  let npPress = null;
+  const endNpPress = (flush = false) => {
+    if (!npPress) return;
+    clearTimeout(npPress.waitTimer);
+    clearTimeout(npPress.maxTimer);
+    npPress = null;
+    if (flush && !overlay.hidden && state.npNeedsRedraw) npStale();
+  };
+  overlay.addEventListener('pointerdown', (e) => {
+    if (overlay.hidden || !e.isPrimary || e.button !== 0) return;
+    const hit = e.target && e.target.closest && e.target.closest('button, a[href], [role="button"]');
+    if (!hit || !overlay.contains(hit)) return;
+    endNpPress(false);
+    const id = e.pointerId;
+    npPress = { id, waitTimer: null, maxTimer: setTimeout(() => endNpPress(true), 3000) };
+  }, true);
+  overlay.addEventListener('click', () => {
+    if (!npPress) return;
+    endNpPress(false);
+    setTimeout(() => { if (!overlay.hidden && state.npNeedsRedraw) npStale(); }, 0);
+  }, true);
+  document.addEventListener('pointerup', (e) => {
+    if (!npPress || !e.isPrimary || e.pointerId !== npPress.id) return;
+    if (npPress.waitTimer == null) npPress.waitTimer = setTimeout(() => endNpPress(true), 400);
+  }, true);
+  document.addEventListener('pointercancel', (e) => {
+    if (!npPress || !e.isPrimary || e.pointerId !== npPress.id) return;
+    endNpPress(true);
+  }, true);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) endNpPress(true);
+  });
   const renderNowPlaying = () => {
+    if (!overlay.hidden && (npPress || $('#npseek[data-dragging], #npvol[data-dragging]', overlay))) { state.npNeedsRedraw = true; return; }
+    state.npNeedsRedraw = false;
     const keep = npKeep(); npGen += 1; const gen = npGen;
     const wasIdle = overlay.dataset.npidle === '1'; // (the last draw was "Nothing playing")
     const barWas = !barAway(); // (a song starting under 900 px takes the bar away: what it opened goes too)
@@ -280,11 +325,13 @@
     const z = currentZone(); const np = z && z.now_playing;
     if (!np) {
       setTimeout(setArtTint, 0); // no cover: no tint
+      const gone = !z && state.zonesSeen && !state.zone && !!state.zoneChoice.gone;
       // (the phone's bar has no zone button or sound pill: both are here, also with nothing playing)
-      overlay.innerHTML = `<div class="np-page np2${npCompact() ? ' compact np-idle' : ''}"><div class="np-top"><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-haspopup="dialog" aria-controls="zonepop" aria-expanded="${!zonePop.hidden && zOpener === '#npzone'}" aria-label="Playing on ${esc(z ? z.name : 'this zone')}: choose another zone">${icon('zone')}<span class="np-zone-name">${esc(z ? z.name : 'Zone')}</span></button><span class="spacer"></span>${shellMode() === 'phone' ? `<button class="icon-btn" id="npsound" aria-label="Sound" title="Sound">${icon('volume')}</button>` : ''}<button class="btn ghost" id="npq">${icon('queue')} Queue</button></div><div class="empty">${icon('notes')}<h3>Nothing playing on ${esc(z ? z.name : 'this zone')}</h3><p>Pick an album or a song and press play.</p>${shellMode() === 'phone' ? '<button class="btn primary" type="button" id="npfind">Search music</button>' : ''}${npLeaveIdle() ? `<button class="btn ${state.leavingAlong ? 'is-busy is-spinning' : ''}" id="npleave"${state.leavingAlong ? ' disabled aria-busy="true"' : ''}>${icon('people')} Leave ${esc(personName(state.along))}'s music</button>` : ''}</div></div>`;
+      overlay.innerHTML = `<div class="np-page np2${npCompact() ? ' compact np-idle' : ''}"><div class="np-top"><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-haspopup="dialog" aria-controls="zonepop" aria-expanded="${!zonePop.hidden && zOpener === '#npzone'}" aria-label="${gone ? 'No zone selected: choose another zone' : `Playing on ${esc(z ? z.name : 'this zone')}: choose another zone`}">${icon('zone')}<span class="np-zone-name">${esc(z ? z.name : gone ? 'Pick a zone' : 'Zone')}</span></button><span class="spacer"></span>${shellMode() === 'phone' ? `<button class="icon-btn" id="npsound" aria-label="Sound" title="Sound">${icon('volume')}</button>` : ''}<button class="btn ghost" id="npq">${icon('queue')} Queue</button></div><div class="empty">${icon('notes')}<h3>${gone ? `${esc(state.zoneChoice.gone)} ended` : `Nothing playing on ${esc(z ? z.name : 'this zone')}`}</h3><p>${gone ? 'Pick a zone to play.' : 'Pick an album or a song and press play.'}</p>${gone ? '<button class="btn primary" type="button" id="nppickzone">Pick a zone</button>' : shellMode() === 'phone' ? '<button class="btn primary" type="button" id="npfind">Search music</button>' : ''}${npLeaveIdle() ? `<button class="btn ${state.leavingAlong ? 'is-busy is-spinning' : ''}" id="npleave"${state.leavingAlong ? ' disabled aria-busy="true"' : ''}>${icon('people')} Leave ${esc(personName(state.along))}'s music</button>` : ''}</div></div>`;
       $('#npclose').onclick = () => toggleNowPlaying();
       $('#npq').onclick = () => setView('queue');
       $('#npzone').onclick = () => openZonePop('#npzone');
+      { const pz = $('#nppickzone'); if (pz) pz.onclick = () => openZonePop('#npzone'); }
       { const sb = $('#npsound'); if (sb) sb.onclick = () => openQPanel('#npsound'); }
       // (it covers a phone's tabs: its way to music is one press, the Search tab's own)
       { const fb = $('#npfind'); if (fb) fb.onclick = searchTab; }
@@ -358,7 +405,7 @@
             <div class="np-titlerow"><div class="np-titles">${np.stream_title ? `<div class="eyebrow">Live${it.title ? ` · ${esc(it.title)}` : ''}</div>` : ''}<h1>${title}</h1><div class="artist">${artist}</div></div><span id="npheart"></span></div>
             <button class="quality np-quality" id="npquality" title="How the sound gets to you"><span class="qdot" style="background:${h ? colour[h] : 'var(--muted)'}"></span><span>${streamLabel(np) ? esc(streamLabel(np)) : `${h ? LABEL[h] : hereName()}${fmtLine ? ` · ${esc(fmtFormat(np.source_format))}` : ''}`}</span></button>
             <div class="np-progress"><input type="range" id="npseek" min="0" max="1000" value="${np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0}" aria-label="Seek"><div class="muted small np-times"><span id="nppos">${fmt(np.position_ms)}</span><span>${np.duration_ms ? fmt(np.duration_ms) : ''}</span></div></div>
-            <div class="np-transport" role="group" aria-label="Playback"><button class="icon-btn mode-btn" data-npt="shuffle" data-repeat aria-pressed="false" aria-label="Shuffle: off">${icon('shuffle')}</button><button class="icon-btn" data-npt="prev" data-repeat aria-label="Previous">${icon('prev')}</button><button class="icon-btn play" data-npt="toggle" aria-label="${z.transport === 'playing' ? 'Pause' : 'Play'}">${icon(z.transport === 'playing' ? 'pause' : 'play')}</button><button class="icon-btn" data-npt="next" data-repeat aria-label="Next">${icon('next')}</button><button class="icon-btn mode-btn" data-npt="repeat" data-repeat aria-pressed="false" aria-label="Repeat: off">${icon('repeat')}</button></div>${zoneVolume(z) ? `<div class="np-vol">${npMuteHtml(z)}<input type="range" id="npvol" aria-label="Volume of ${esc(z.name)}"><span class="vol-level" data-vollevel="${esc(z.id)}"></span></div>` : ''}
+            <div class="np-transport" role="group" aria-label="Playback"><button class="icon-btn mode-btn" data-npt="shuffle" data-repeat aria-pressed="false" aria-label="Shuffle: off">${icon('shuffle')}</button><button class="icon-btn" data-npt="prev" data-repeat aria-label="Previous">${icon('prev')}</button><button class="icon-btn play" data-npt="toggle" aria-label="${z.transport === 'playing' ? 'Pause' : 'Play'}">${icon(z.transport === 'playing' ? 'pause' : 'play')}</button><button class="icon-btn" data-npt="next" data-repeat aria-label="Next">${icon('next')}</button><button class="icon-btn mode-btn" data-npt="repeat" data-repeat aria-pressed="false" aria-label="Repeat: off">${icon('repeat')}</button></div>${(() => { const zv = zoneVolume(z); const iosReadOnly = !zv && z && z.id === BROWSER && !appVolume() && !browserVolumeWritable(); return zv ? `<div class="np-vol">${npMuteHtml(z)}<input type="range" id="npvol" ${volAttrsHtml(zv)} aria-label="Volume of ${esc(z.name)}">${volStepHtml(z, -1, zv)}${volStepHtml(z, 1, zv)}<span class="vol-level" data-vollevel="${esc(z.id)}"></span></div>` : iosReadOnly ? `<div class="np-vol">${npMuteHtml(z)}<span class="muted small">Use the volume buttons on your device</span></div>` : ''; })()}
             ${one ? '' : `<nav class="np-tabs" aria-label="More about this song">${npSheets().map((t) => tab(t, 'np-tab')).join('')}</nav>`}
           </section>
           ${one ? '' : `          <section class="np-sheet" ${sheet ? '' : 'hidden'} aria-label="${sheet ? esc(NP_SHEETS_ALL.find(([k]) => k === sheet)[1]) : ''}">
@@ -401,13 +448,13 @@
     // Now playing's own transport (phones: the mini player hides behind it)
     // Volume in Now playing (phones and windows under 760 px have none in the bar; UX sweep 11-01, A6):
     // it moves the bar's own slider, which sets the zone's volume
-    const nv = $('#npvol', overlay); if (nv) { applyVol(nv, zoneVolume(z)); bindVolSlider(nv, currentZone); syncVolumeSliders(z); }
+    const nv = $('#npvol', overlay); if (nv) { applyVol(nv, zoneVolume(z)); bindVolSlider(nv, currentZone); bindVolSteps(overlay); syncVolumeSliders(z); }
     else if (z && z.id !== BROWSER && isOwner() && !state.outputs && !state.outputsP) state.outputsP = loadOutputs().then(() => { if (!overlay.hidden) renderNowPlaying(); }).catch(() => {}).finally(() => { state.outputsP = null; });
     // (Mute: as the popover's, the zone's mute; a refused one puts the button back)
-    const nm = $('#npmute', overlay); if (nm) nm.onclick = () => setZoneMute(currentZone(), nm.getAttribute('aria-pressed') !== 'true');
+    const nm = $('#npmute', overlay); if (nm) nm.onclick = () => { if (!npDrawn || npDrawn.zone !== state.zone) { npStale(); return; } setZoneMute(currentZone(), nm.getAttribute('aria-pressed') !== 'true'); };
     // The bar's own handlers, called directly; the modes' state comes from renderModes (as the bar's)
-    const npAct = { shuffle: toggleShuffle, repeat: cycleRepeat, prev: () => transport({ action: 'previous' }), toggle: () => transport({ action: 'toggle' }), next: () => transport({ action: 'next' }) };
-    $$('[data-npt]', overlay).forEach((b) => b.onclick = () => npAct[b.dataset.npt]());
+    const npAct = { shuffle: toggleShuffle, repeat: cycleRepeat, prev: () => transport({ action: 'previous' }), toggle: (b) => transport({ action: 'toggle', shown: b.getAttribute('aria-label') }), next: () => transport({ action: 'next' }) };
+    $$('[data-npt]', overlay).forEach((b) => b.onclick = () => { if (!npDrawn || npDrawn.zone !== state.zone) { npStale(); return; } return npAct[b.dataset.npt](b); });
     renderModes();
     sk.addEventListener('input', () => { sk.dataset.dragging = '1'; setFill(sk); $('#nppos').textContent = fmt((sk.value / 1000) * (np.duration_ms || 0)); sk.setAttribute('aria-valuetext', np.duration_ms ? `${fmt((sk.value / 1000) * (np.duration_ms || 0))} of ${fmt(np.duration_ms)}` : fmt((sk.value / 1000) * (np.duration_ms || 0))); });
     // (a seek refused puts the thumb and the time back where the song is)
@@ -610,6 +657,7 @@
       clearPreload(); maybePreloadNext();
       toast(seconds ? `Sleeping in ${Math.round(seconds / 60)} minutes` : 'Sleep timer off'); renderNowPlaying(); return;
     }
+    if (!needZone(state.zone)) return;
     try { const v = await api('PUT', `/zones/${encodeURIComponent(state.zone)}/sleep`, { seconds }); if (v.ends_at_ms) state.sleepAt[state.zone] = v.ends_at_ms; else delete state.sleepAt[state.zone]; toast(seconds ? `Sleeping in ${Math.round(seconds / 60)} minutes` : 'Sleep timer off'); renderNowPlaying(); } catch (e) { toast(e.message, 'error'); }
   };
   const refreshSleep = async () => {
@@ -694,17 +742,21 @@
     const z = currentZone(); const np = z && z.now_playing; const s = $('#npseek');
     // (opened with nothing playing, it is drawn again when a song starts: this browser's zone sends no event for it)
     if (np && !s) { renderNowPlaying(); return; }
-    if (np && s && !s.dataset.dragging) { const words = np.duration_ms ? `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}` : fmt(np.position_ms); if (s.getAttribute('aria-valuetext') !== words) s.setAttribute('aria-valuetext', words); }
     if (!np || !s || s.dataset.dragging) return;
-    if (np.item.id !== (renderNowPlaying.lastItem || {}).id || np.stream_title !== renderNowPlaying.lastTitle || JSON.stringify(outputFacts(z)) !== renderNowPlaying.lastOutput) { renderNowPlaying.lastTitle = np.stream_title; renderNowPlaying(); }
+    if (!npOnSong() || np.item.id !== (renderNowPlaying.lastItem || {}).id || np.stream_title !== renderNowPlaying.lastTitle || JSON.stringify(outputFacts(z)) !== renderNowPlaying.lastOutput) { renderNowPlaying(); }
+    if (state.npNeedsRedraw && (!npOnSong() || np.stream_title !== renderNowPlaying.lastTitle)) return;
+    if (np && s && !s.dataset.dragging) { const words = np.duration_ms ? `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}` : fmt(np.position_ms); if (s.getAttribute('aria-valuetext') !== words) s.setAttribute('aria-valuetext', words); }
     if ((z.transport || '') !== (overlay.dataset.transport || '')) {
-      overlay.dataset.transport = z.transport || '';
-      const playing = z.transport === 'playing';
-      $$('[data-npt="toggle"]', overlay).forEach((b) => { b.innerHTML = icon(playing ? 'pause' : 'play'); b.setAttribute('aria-label', playing ? 'Pause' : 'Play'); const ic = $('.ic', b); if (ic) ic.classList.add('swap'); });
+      if (npPress) { state.npNeedsRedraw = true; }
+      else {
+        overlay.dataset.transport = z.transport || '';
+        const playing = z.transport === 'playing';
+        $$('[data-npt="toggle"]', overlay).forEach((b) => { b.innerHTML = icon(playing ? 'pause' : 'play'); b.setAttribute('aria-label', playing ? 'Pause' : 'Play'); const ic = $('.ic', b); if (ic) ic.classList.add('swap'); });
+      }
     }
     s.value = np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0; setFill(s);
     const p = $('#nppos'); if (p) wordsIn(p, fmt(np.position_ms));
     followLyrics(np.position_ms);
-    renderNowPlaying.lastItem = np.item;
+    if (!state.npNeedsRedraw) renderNowPlaying.lastItem = np.item;
   }, 500);
 

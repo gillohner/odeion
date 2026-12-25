@@ -1171,6 +1171,7 @@ function createLocalNode() {
         const dur = a && a.duration;
         return a && !a.paused && a.networkState !== 2 && Number.isFinite(dur) && dur > 1 && a.buffered && a.buffered.length && a.buffered.end(a.buffered.length - 1) >= dur - 0.5;
       }), 5000);
+      await page.waitForFunction(() => document.querySelector('#nowplaying [data-npt="toggle"]')?.getAttribute('aria-label') === 'Pause');
       await page.click('#nowplaying [data-npt="toggle"]'); // Pause while fully buffered
       await page.waitForFunction(() => document.querySelector('#browser')?.paused === true);
       await page.click('#nowplaying [data-npt="repeat"]'); // off -> calls clearPreload(); maybePreloadNext() while paused & buffered
