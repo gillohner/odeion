@@ -95,9 +95,16 @@
         }
         case 'radio': {
           const radioGen = navGen;
+          state.radioNav = radioGen;
           const wantedR = state.viewArg && state.viewArg.q;
           if (wantedR && (!state.radioResults || state.radioResults.q !== wantedR)) {
-            try { const r = await api('GET', '/radio/search?limit=40&q=' + encodeURIComponent(wantedR)); state.radioResults = { q: wantedR, stations: r.stations, nav: radioGen }; } catch (e) { toast(e.message, 'error'); state.radioResults = { q: wantedR, stations: [], nav: radioGen }; }
+            try {
+              const r = await api('GET', '/radio/search?limit=40&q=' + encodeURIComponent(wantedR));
+              if (radioGen === state.radioNav) state.radioResults = { q: wantedR, stations: r.stations, nav: radioGen };
+            } catch (e) {
+              if (radioGen === navGen && state.view === 'radio') toast(e.message, 'error');
+              if (radioGen === state.radioNav) state.radioResults = { q: wantedR, stations: [], nav: radioGen };
+            }
             if (radioGen !== navGen || state.view !== 'radio') return;
           }
           const saved = (await api('GET', '/radio/stations')).stations;
@@ -140,13 +147,13 @@
               const r = await api('GET', '/radio/search?limit=40&q=' + encodeURIComponent(q), undefined, { signal: ask.signal });
               if (ask.signal.aborted) return;
               // (Radio left meanwhile: its results wait there for a later visit, and no other page's address changes;
-              // opened again since with a search of its own, a link's: that one stands)
-              if (radioGen !== navGen && state.view === 'radio' && state.viewArg && state.viewArg.q) return;
+              // opened again since (even if left again): that newer visit stands)
+              if (radioGen !== state.radioNav) return;
               state.radioResults = { q, stations: r.stations, nav: radioGen };
-              if (state.view !== 'radio') return;
-              if (radioGen === navGen && state.viewArg && state.viewArg.q && state.viewArg.q !== q) { state.viewArg = { q }; try { history.replaceState({ ...(history.state || {}), arg: { q } }, '', `/radio?q=${encodeURIComponent(q)}`); } catch { /* sandboxed */ } }
+              if (state.view !== 'radio' || radioGen !== navGen) return;
+              if (state.viewArg && state.viewArg.q && state.viewArg.q !== q) { state.viewArg = { q }; try { history.replaceState({ ...(history.state || {}), arg: { q } }, '', `/radio?q=${encodeURIComponent(q)}`); } catch { /* sandboxed */ } }
               render();
-            } catch (e) { if (!ask.signal.aborted) toast(e.message, 'error'); }
+            } catch (e) { if (!ask.signal.aborted && state.view === 'radio' && radioGen === navGen) toast(e.message, 'error'); }
           };
           const rqEl = $('#rq');
           if (typedRq && typedRq.val !== results.q) rqEl.value = typedRq.val;

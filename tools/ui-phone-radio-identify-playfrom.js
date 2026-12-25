@@ -237,6 +237,86 @@ async function testPlayFrom(browser, label, width, opts = {}) {
   } finally { await context.close(); }
 }
 
+async function testRadioLeaveAndStale(browser) {
+  // 1. Failing /radio/search after leaving Radio does not show an error toast on the new page
+  {
+    const at = '360-android radio leave on error';
+    const { context, page, state } = await openContext(browser, 360, { android: true });
+    try {
+      let releaseErr;
+      const errHeld = new Promise((r) => { releaseErr = r; });
+      await context.route('**/v1/radio/search?*', async (route) => {
+        await Promise.race([errHeld, new Promise((res) => setTimeout(res, 10000))]);
+        await route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Directory unreachable' }) }).catch(() => {});
+      });
+      await fx.go(page, '/radio');
+      await page.waitForSelector('#rq');
+      await page.fill('#rq', 'jazz');
+      await page.click('#rsearch');
+      await page.waitForTimeout(100);
+      await page.click('.bottomnav [data-bnav="zones"]');
+      await page.waitForSelector('[data-zcard]');
+      releaseErr();
+      await page.waitForTimeout(300);
+      const toastMsg = await page.evaluate(() => {
+        const t = document.querySelector('#toast');
+        return t && t.classList.contains('show') ? t.textContent.trim() : '';
+      });
+      check(!toastMsg, `${at}: no error toast shown on Zones after leaving Radio ("${toastMsg}")`);
+      check(!state.errors.length, `${at}: no page errors`);
+    } finally { await context.close(); }
+  }
+
+  // 2. Late /radio/search from an earlier visit does not overwrite a newer /radio?q= visit even after leaving Radio again
+  {
+    const at = '360-android radio stale search';
+    const { context, page, state } = await openContext(browser, 360, { android: true });
+    try {
+      let releaseJazz;
+      const jazzHeld = new Promise((r) => { releaseJazz = r; });
+      let jazzSeen;
+      const jazzReq = new Promise((r) => { jazzSeen = r; });
+      await context.route('**/v1/radio/search?*', async (route) => {
+        const q = new URL(route.request().url()).searchParams.get('q');
+        if (q === 'jazz') {
+          jazzSeen();
+          await Promise.race([jazzHeld, new Promise((res) => setTimeout(res, 10000))]);
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stations: [{ id: 'st-jazz', name: 'Old Jazz Station', country: 'US', codec: 'MP3', bitrate: 128, url: 'https://example.com/jazz', homepage: '', tags: ['jazz'] }] }) }).catch(() => {});
+        } else {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stations: [{ id: 'st-rock', name: 'New Rock Station', country: 'UK', codec: 'AAC', bitrate: 192, url: 'https://example.com/rock', homepage: '', tags: ['rock'] }] }) }).catch(() => {});
+        }
+      });
+      await fx.go(page, '/radio');
+      await page.waitForSelector('#rq');
+      await page.fill('#rq', 'jazz');
+      await page.click('#rsearch');
+      await Promise.race([jazzReq, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout waiting for jazz search')), 5000))]);
+      // Leave Radio, open Radio via a ?q=rock link (history state), then leave Radio again BEFORE 'jazz' answers
+      await page.click('.bottomnav [data-bnav="library"]');
+      await page.waitForSelector('.libnav');
+      await page.evaluate(() => {
+        history.replaceState({ v: 'radio', arg: { q: 'rock' } }, '', '/radio?q=rock');
+        history.pushState({ v: 'library' }, '', '/library');
+        history.back();
+      });
+      await page.waitForSelector('#rresults');
+      await page.click('.bottomnav [data-bnav="zones"]');
+      await page.waitForSelector('[data-zcard]');
+      releaseJazz();
+      await page.waitForTimeout(300);
+      await page.click('.bottomnav [data-bnav="library"]');
+      await page.waitForSelector('.libnav');
+      await page.click('.libnav [data-libnav="radio"]');
+      await page.waitForSelector('#rresults');
+      const headText = await page.textContent('#rresults h3');
+      const hasRock = await page.locator('#rresults [data-st-row="st-rock"]').count();
+      const hasJazz = await page.locator('#rresults [data-st-row="st-jazz"]').count();
+      check(/rock/.test(headText || '') && hasRock === 1 && hasJazz === 0, `${at}: newer "rock" results preserved ("${headText}", rock=${hasRock}, jazz=${hasJazz})`);
+      check(!state.errors.length, `${at}: no page errors`);
+    } finally { await context.close(); }
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({ args: ZOOM_ARGS });
   try {
@@ -256,6 +336,7 @@ async function testPlayFrom(browser, label, width, opts = {}) {
       await testPlayFrom(browser, label, w, opts);
     }
     await testRadio(browser, '360-wide-font', 360, { wideFont: true });
+    await testRadioLeaveAndStale(browser);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

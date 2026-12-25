@@ -598,7 +598,10 @@
       for (const b of $$(`[data-volmute="${cssStr(z.id)}"]`)) { const m = String(muted); if (b.getAttribute('aria-pressed') !== m) { b.setAttribute('aria-pressed', m); b.title = muted ? 'Unmute' : 'Mute'; } }
     }
     const stepOk = canVolStep(z, r);
-    for (const b of $$(`[data-volstep][data-volzone="${cssStr(z.id)}"]`)) { b.hidden = !stepOk; b.disabled = !stepOk; }
+    for (const b of $$(`[data-volstep][data-volzone="${cssStr(z.id)}"]`)) {
+      if (b.hidden !== !stepOk) b.hidden = !stepOk;
+      if (b.disabled !== !stepOk) b.disabled = !stepOk;
+    }
     if (r) {
       for (const el of volSliders(z)) if (el !== except) applyVol(el, r);
       // (asked on every event of the zone: the same level and mute as shown write nothing)
@@ -961,13 +964,16 @@
   const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|subsonic|jellyfin):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
   // Source tracks (TIDAL, archive…) as queue items for the current zone.
   // `o.shuffle` (a page's Play or Shuffle): the queue is loaded with that mode (see playTracks)
+  let zoneRefusedSeq = 0;
   const needZone = (zid, { play = false } = {}) => {
     if (!state.zonesSeen) {
       if (play && zid && zid !== BROWSER) return true;
+      zoneRefusedSeq++;
       toast('Still connecting to the node. Try again in a moment.');
       return false;
     }
     if (state.zones[zid]) return true;
+    zoneRefusedSeq++;
     toast(zid ? 'That zone isn’t available right now' : 'Pick a zone to play');
     openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn');
     return false;

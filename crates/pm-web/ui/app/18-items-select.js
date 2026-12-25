@@ -62,8 +62,9 @@
     const first = songs[k];
     // (a page's Play or Shuffle starts from the songs that play; discovery when none does)
     const playsDirectly = (t) => !!(t && (t.track_id != null || (t.uri && (!connect || isSpotifyUri(t.uri)))));
+    const discTarget = o.fromSelect ? slice.find((t) => !t.card && t.track_id == null && t.page && (!t.uri || (connect && !isSpotifyUri(t.uri)))) : first;
     // (with Spotify Connect also a song with another service's address, one that isn't connected: the node looks for it on Spotify)
-    const rowDiscover = !!(first && first.track_id == null && first.page && (!first.uri || (connect && !isSpotifyUri(first.uri))) && (o.row || !slice.some(playsDirectly)));
+    const rowDiscover = !!(discTarget && discTarget.track_id == null && discTarget.page && (!discTarget.uri || (connect && !isSpotifyUri(discTarget.uri))) && (o.row || !slice.some(playsDirectly)));
     // (nothing of the library's in it: refused before it takes a number or a turn, so it calls off no Play still being read)
     if (connect && add && !slice.some((t) => t.track_id != null) && slice.some((t) => t.uri)) return spotifyNoQueue();
     if (connect) {
@@ -74,6 +75,13 @@
         return false;
       }
     }
+    const list = slice.filter((t) => t.track_id != null || (t.uri && !connect));
+    if (!rowDiscover && !list.length) {
+      toast('Nothing here plays on your services', 'error');
+      return false;
+    }
+    // (check the zone before entering its turn or reading library tracks)
+    if (!onBrowser(o) && !rowDiscover && list.every((t) => t.track_id != null) && !needZone(zoneOf(o), { play: true })) return false;
     // (the press's number, before any song is read: queueAsks)
     // (a number from another zone that is stale on This browser stays stale here: ownAsk)
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, how !== 'replace' && how !== 'now') }; }
@@ -83,12 +91,12 @@
     if (rowDiscover) {
       // A song only known by its link: the resolver finds where it plays (with the mode asked for, and
       // where it was asked: next, at the end, or in place of the queue)
-      return discoverPlay({ uri: first.page, page: first.page, title: first.title, artist: first.artist, image: first.image }, null, anchorEl, { ...o, how });
-    }
-    const list = slice.filter((t) => t.track_id != null || (t.uri && !connect));
-    if (!list.length) {
-      toast('Nothing here plays on your services', 'error');
-      return false;
+      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how });
+      if (ok && o.fromSelect && slice.length > 1) {
+        const left = slice.length - 1;
+        toast(add ? `Added to queue (${countOf(left, 'songs')} left out)` : `${countOf(left, 'songs')} that can’t join this queue left out`);
+      }
+      return ok;
     }
     const leftParts = [
       ...(spOnly ? [`${countOf(spOnly, 'songs')} only on Spotify`] : []),
@@ -611,8 +619,9 @@
             const still = selBusy.get(what) === job;
             if (still) selBusy.delete(what);
             if (selOn() && selNow.page === job.page && selNow.where === job.where) {
-              if (closeOnDone && still) endSelect(false, tf.ok());
-              else if (!closeOnDone && lostFocus()) {
+              const close = typeof closeOnDone === 'function' ? closeOnDone() : closeOnDone;
+              if (close && still) endSelect(false, tf.ok());
+              else if (!close && lostFocus()) {
                 const nb = $(`[data-sel="${what}"]`, selBar);
                 if (nb && !nb.disabled) nb.focus({ preventScroll: true });
               }
@@ -633,8 +642,12 @@
         if ((what === 'play' || what === 'queue') && !songsPicked.length) { toast('Nothing to play: links and posts open, they don’t play'); return; }
         const toTag = canBeTagged(picked);
         if (what === 'tag' && !toTag.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
-        if (what === 'play') return runSel('play', e, () => playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback));
-        if (what === 'queue') return runSel('queue', e, () => playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback));
+        const runSelPlay = (what, how) => {
+          const refusedBefore = zoneRefusedSeq;
+          return runSel(what, e, () => playSongs(songsPicked, 0, how, opts.plays_from, b, opts.fallback, { fromSelect: true }), () => zoneRefusedSeq === refusedBefore);
+        };
+        if (what === 'play') return runSelPlay('play', 'replace');
+        if (what === 'queue') return runSelPlay('queue', 'end');
         if (what === 'playlist') {
           return runSel('playlist', e, async (job) => {
             const col = collectionItems(picked);
