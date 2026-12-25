@@ -295,6 +295,55 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       const said = await toasted;
       check(gone && /^Identified: /.test(said), `${cfg.name}: a match made after leaving and coming back is said, and Match goes (${gone}, "${said}")`);
 
+      // 9b. Keyboard Match after leaving and reopening moves focus to + once matched
+      matched = false;
+      await fx.go(page, '/tracks');
+      await open();
+      await page.locator('#hmatch [data-htag-match]').waitFor({ timeout: 8000 });
+      const calls9b = candCalls; let free9b; candGate = new Promise((r) => { free9b = r; });
+      await page.locator('#hmatch [data-htag-match]').focus();
+      await page.keyboard.press('Enter');
+      await asked(calls9b + 1);
+      await page.goBack();
+      await page.locator('#hmatch').waitFor({ state: 'detached', timeout: 8000 });
+      await page.goForward();
+      await page.locator('#hmatch [data-htag-match]').waitFor({ timeout: 8000 });
+      await page.locator('#hmatch [data-htag-match]').focus();
+      await page.keyboard.press('Enter');
+      await sleep(100);
+      check(candCalls === calls9b + 1, `${cfg.name}: keyboard Match after reopen joins in-flight ask without extra lookup`);
+      free9b(); candGate = null;
+      await page.locator('dialog[open] .choice.primary').waitFor({ timeout: 8000 });
+      await page.keyboard.press('Enter');
+      await page.locator('[data-htag-match]').waitFor({ state: 'detached', timeout: 8000 });
+      await page.locator('#htags [data-htag-plus="song"]').waitFor({ timeout: 8000 });
+      await page.waitForFunction(() => !!document.activeElement?.matches('#htags [data-htag-plus="song"]'), null, { timeout: 8000 }).catch(() => {});
+      check(await page.evaluate(() => !!document.activeElement?.matches('#htags [data-htag-plus="song"]')), `${cfg.name}: keyboard Match after leaving and reopening moves focus to + once matched (got ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80))})`);
+
+      // 9c. Pressing Match after reopen does not steal focus if user moved focus away before match confirms
+      matched = false;
+      await fx.go(page, '/tracks');
+      await open();
+      await page.locator('#hmatch [data-htag-match]').waitFor({ timeout: 8000 });
+      const calls9c = candCalls; let free9c; candGate = new Promise((r) => { free9c = r; });
+      await page.locator('#hmatch [data-htag-match]').focus();
+      await page.keyboard.press('Enter');
+      await asked(calls9c + 1);
+      await page.goBack();
+      await page.locator('#hmatch').waitFor({ state: 'detached', timeout: 8000 });
+      await page.goForward();
+      await page.locator('#hmatch [data-htag-match]').waitFor({ timeout: 8000 });
+      await page.locator('#hmatch [data-htag-match]').focus();
+      await page.keyboard.press('Enter');
+      await page.locator('#ifav').focus();
+      free9c(); candGate = null;
+      await page.locator('dialog[open] .choice.primary').waitFor({ timeout: 8000 });
+      await page.locator('dialog[open] .choice.primary').click({ timeout: 8000 });
+      await page.locator('[data-htag-match]').waitFor({ state: 'detached', timeout: 8000 });
+      await page.locator('#htags [data-htag-plus="song"]').waitFor({ timeout: 8000 });
+      await sleep(100);
+      check(await page.evaluate(() => document.activeElement?.id === 'ifav'), `${cfg.name}: Match after reopen does not steal focus moved to #ifav (got ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80))})`);
+
       // 10. Left while MusicBrainz is asked and stayed on another page: dialog does not open over the other page
       matched = false;
       await fx.go(page, '/tracks');

@@ -766,32 +766,53 @@
     const fallback = { id: tid, title: song.title, artists: song.artist ? [{ name: song.artist }] : [], duration_ms: song.duration_ms || 0 };
     const onSongPage = state.view === 'item' && state.viewArg && state.viewArg.kind === 'song' && state.viewArg.id === `lib-${tid}`;
     const pageKey = onSongPage ? `song:lib-${tid}` : null;
-    return runMatchTrack(tid, fallback, pageKey, (done, gen) => {
+    return runMatchTrack(tid, fallback, pageKey, async (done, gen) => {
       if (!done) return;
-      if (pageKey ? sameItemPage(pageKey)() : gen === navGen) render().catch(() => {});
+      if (pageKey ? sameItemPage(pageKey)() : gen === navGen) {
+        if (lastDrawing && lastDrawing.on) await lastDrawing.done;
+        if (pageKey ? sameItemPage(pageKey)() : gen === navGen) await render().catch(() => {});
+      }
     });
+  };
+  const focusHeroMatchDone = () => {
+    const nb = $('#htags'); const m = firstShown('[data-htag-match]', main);
+    const to = (!m && nb && heroAddFocus(nb, 'song')) || m || firstShown('#iplay', main) || heroFallbackFocus();
+    if (to) to.focus({ preventScroll: true });
   };
   const bindHeroMatch = (b, ht) => {
     const waiting = () => { const m = heroMatching.get(ht.page); return m ? m.p : null; };
     const on = waiting(); if (on) busy(b, () => on);
     b.onclick = () => {
       if (ht.match.trackId == null) return setView('identify', { tracks: ht.match.tracks });
-      const now = waiting(); if (now) return now;
+      const now = waiting();
       const had = document.activeElement === b; const act = watchAct(had, 'dialog, [data-htag-match]');
       const same = sameItemPage(ht.page);
+      if (now) {
+        const curGen = navGen;
+        return now.finally(async () => {
+          try { if (curGen === navGen && same()) await latestDraw(curGen); } finally { act.stop(); }
+          if (had && !act.acted() && curGen === navGen && lostFocus()) focusHeroMatchDone();
+        });
+      }
       return runMatchTrack(ht.match.trackId, ht.match.track, ht.page, async (done, gen) => {
         try {
           if (gen !== navGen) {
             // (left and opened again meanwhile: that page may have been read before the match)
-            if (done && same()) { if (lastDrawing && lastDrawing.on) await lastDrawing.done; if (same()) render().catch(() => {}); }
+            if (done && same()) {
+              if (lastDrawing && lastDrawing.on) await lastDrawing.done;
+              if (same()) {
+                const curGen = navGen;
+                const hadMatch = keyedLast && !!document.activeElement && document.activeElement.matches('[data-htag-match]');
+                const reAct = watchAct(hadMatch, 'dialog, [data-htag-match]');
+                try { await render().catch(() => {}); } finally { reAct.stop(); }
+                if (hadMatch && !reAct.acted() && curGen === navGen && lostFocus()) focusHeroMatchDone();
+              }
+            }
             return;
           }
           if (done) { render().catch(() => {}); await latestDraw(gen); }
         } finally { act.stop(); }
-        if (!had || act.acted() || gen !== navGen || !lostFocus()) return;
-        const nb = $('#htags'); const m = firstShown('[data-htag-match]', main);
-        const to = (!m && nb && heroAddFocus(nb, 'song')) || m || firstShown('#iplay', main) || heroFallbackFocus();
-        if (to) to.focus({ preventScroll: true });
+        if (had && !act.acted() && gen === navGen && lostFocus()) focusHeroMatchDone();
       });
     };
   };
