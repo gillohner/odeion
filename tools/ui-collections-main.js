@@ -1077,6 +1077,138 @@ const ZONES = [{
       check(qState.errors.length === 0, `From the queue…, speaker gone: no page errors (${JSON.stringify(qState.errors)})`);
       await context.close();
     }
+
+    // Queue ⋯ › Add to collection… on a removed library song (404, even after caching on /tracks) says it isn't in the library and opens no picker,
+    // and navigating away while Add to collection… reads leaves no picker or menu over the next page
+    {
+      const { page, context, state: gState } = await fx.create(browser, 1280, {
+        role: 'owner',
+        zone: 'kitchen',
+        tracks: [fx.track],
+        fixtures: {
+          '/zones': { body: ZONES },
+          '/zones/kitchen/queue': { body: ZONES[0].queue },
+          '/shared/following': { body: [] },
+        },
+        collections: [{ ...fx.summary, id: 'own1', name: 'Own One' }],
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch { /* not for us */ } });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: ZONES }));
+      });
+      // Populate state.trackCache via /tracks before the song is removed on the node
+      await fx.go(page, '/tracks');
+      await page.locator('#tracklist .track').first().waitFor();
+      gState.fixtures['/library/tracks/1'] = { status: 404, body: { error: 'no track 1' } };
+      await fx.go(page, '/queue');
+      await page.locator('#main [data-qmore="0"]').waitFor();
+      await page.locator('#main [data-qmore="0"]').click();
+      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).waitFor();
+      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).click();
+      await page.waitForFunction(() => /isn’t in the library any more/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      const goneState = await page.evaluate(() => ({ toast: document.querySelector('#toast')?.textContent || '', dialogs: document.querySelectorAll('dialog[open]').length }));
+      check(/isn’t in the library any more/.test(goneState.toast) && goneState.dialogs === 0, `Queue Add to collection… on 404 song warns and opens no picker (${JSON.stringify(goneState)})`);
+      await page.keyboard.press('Escape').catch(() => {});
+
+      // Now playing ⋯ › Add to collection… on a removed library song (404) warns and opens no picker
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+      await page.locator('#np .np-art').click();
+      await page.locator('#nowplaying:not([hidden])').waitFor();
+      await page.locator('#npmore').click();
+      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).waitFor();
+      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).click();
+      await page.waitForFunction(() => /isn’t in the library any more/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      const npGoneState = await page.evaluate(() => ({ toast: document.querySelector('#toast')?.textContent || '', dialogs: document.querySelectorAll('dialog[open]').length }));
+      check(/isn’t in the library any more/.test(npGoneState.toast) && npGoneState.dialogs === 0, `Now playing Add to collection… on 404 song warns and opens no picker (${JSON.stringify(npGoneState)})`);
+      check(gState.errors.length === 0, `Queue/NP Add to collection… 404: no page errors (${JSON.stringify(gState.errors)})`);
+      await context.close();
+    }
+
+    // Navigating away while pickTrackCollection reads GET /playlists opens no picker over the next page
+    {
+      const plHold = fx.held();
+      const { page, context, state: pState } = await fx.create(browser, 1280, {
+        role: 'owner',
+        zone: 'kitchen',
+        fixtures: {
+          '/zones': { body: ZONES },
+          '/zones/kitchen/queue': { body: ZONES[0].queue },
+          '/shared/following': { body: [] },
+        },
+        collections: [{ ...fx.summary, id: 'own1', name: 'Own One' }],
+        delay: (v, m) => (v === '/playlists' && m === 'GET' ? plHold.wait : 0),
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch { /* not for us */ } });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: ZONES }));
+      });
+      await fx.go(page, '/queue');
+      await page.locator('#main [data-qmore="0"]').waitFor();
+      await page.locator('#main [data-qmore="0"]').click();
+      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).waitFor();
+      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).click();
+      await page.locator('.nav-item[data-view="library"]').click();
+      await page.waitForFunction(() => location.pathname === '/library', null, { timeout: 5000 });
+      await fx.landed(page, /\/v1\/playlists$/, plHold.go);
+      const afterNav = await page.evaluate(() => ({ path: location.pathname, dialogs: document.querySelectorAll('dialog[open]').length }));
+      check(afterNav.path === '/library' && afterNav.dialogs === 0, `Navigating away while Queue Add to collection… reads opens no picker over Library (${JSON.stringify(afterNav)})`);
+      check(pState.errors.length === 0, `Queue Add to collection… nav: no page errors (${JSON.stringify(pState.errors)})`);
+      await context.close();
+    }
+
+    // Closing Now playing while pickTrackCollection reads GET /playlists opens no picker over the underlying page
+    {
+      const npHold = fx.held();
+      const { page, context, state: npState } = await fx.create(browser, 1280, {
+        role: 'owner',
+        zone: 'kitchen',
+        fixtures: {
+          '/zones': { body: ZONES },
+          '/zones/kitchen/queue': { body: ZONES[0].queue },
+          '/shared/following': { body: [] },
+        },
+        collections: [{ ...fx.summary, id: 'own1', name: 'Own One' }],
+        delay: (v, m) => (v === '/playlists' && m === 'GET' ? npHold.wait : 0),
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch { /* not for us */ } });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: ZONES }));
+      });
+      await fx.go(page, '/tracks');
+      await page.locator('#np .np-art').click();
+      await page.locator('#nowplaying:not([hidden])').waitFor();
+      await page.locator('#npmore').click();
+      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).waitFor();
+      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).click();
+      await page.locator('#npclose').click();
+      await page.waitForFunction(() => document.querySelector('#nowplaying')?.hidden === true, null, { timeout: 5000 });
+      await fx.landed(page, /\/v1\/playlists$/, npHold.go);
+      const afterClose = await page.evaluate(() => ({ path: location.pathname, npHidden: !!document.querySelector('#nowplaying')?.hidden, dialogs: document.querySelectorAll('dialog[open]').length }));
+      check(afterClose.path === '/tracks' && afterClose.npHidden && afterClose.dialogs === 0, `Closing Now playing while Add to collection… reads opens no picker over Songs (${JSON.stringify(afterClose)})`);
+      check(npState.errors.length === 0, `Now playing close Add to collection… nav: no page errors (${JSON.stringify(npState.errors)})`);
+      await context.close();
+    }
+
+    // Navigating away while itemMenu reads /playlists opens no menu over the next page
+    {
+      const { page, context, state: mState } = await fx.create(browser, 1280, {
+        role: 'owner',
+        tracks: [fx.track],
+        collections: [{ ...fx.summary, id: 'own1', name: 'Own One' }],
+      });
+      const plHold = fx.held();
+      mState.delay = (v, m) => (v === '/playlists' && m === 'GET' ? plHold.wait : 0);
+      await fx.go(page, '/album/lib-7');
+      await page.locator('#isongs [data-smore="0"]').waitFor();
+      await page.locator('#isongs [data-smore="0"]').click();
+      await page.locator('.nav-item[data-view="library"]').click();
+      await page.waitForFunction(() => location.pathname === '/library', null, { timeout: 5000 });
+      await fx.landed(page, /\/v1\/playlists$/, plHold.go);
+      const afterMenu = await page.evaluate(() => ({ path: location.pathname, menus: document.querySelectorAll('.popover.menu:not([hidden])').length }));
+      check(afterMenu.path === '/library' && afterMenu.menus === 0, `Navigating away while itemMenu reads /playlists opens no menu over Library (${JSON.stringify(afterMenu)})`);
+      check(mState.errors.length === 0, `itemMenu nav guard: no page errors (${JSON.stringify(mState.errors)})`);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }
