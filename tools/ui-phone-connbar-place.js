@@ -126,12 +126,10 @@ const placeRead = (page) => page.evaluate(() => {
   const fits = panel - 8 - cb.offsetHeight >= top + 8;
   return { low, t: b.top, b: b.bottom, panel, fits, right: low === fits && (fits ? Math.abs(b.bottom - (panel - 8)) <= 0.6 : Math.abs(b.top - 10) <= 0.6 && b.bottom <= panel) };
 });
-// The app's next update of the bar, drawn (each second while the node is gone it writes the node status's class, then
-// the bar's: a class written again counts as a change, the same text doesn't). False: none came
+// Wait past one 1 s offline tick (setConn skips rewriting an unchanged #conn class, so there is
+// no DOM mutation to observe during "Reconnecting…"), then two animation frames
 const nextUpdate = (page) => page.evaluate(() => new Promise((res) => {
-  const mo = new MutationObserver(() => done(true)); const timer = setTimeout(() => done(false), 3000);
-  const done = (came) => { mo.disconnect(); clearTimeout(timer); requestAnimationFrame(() => requestAnimationFrame(() => res(came))); };
-  mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class'] });
+  setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => res(true))), 1100);
 }));
 
 (async () => {
@@ -222,11 +220,10 @@ const nextUpdate = (page) => page.evaluate(() => new Promise((res) => {
       // top, updated: the bar's text was set again between the act and the read })
       const after = (act) => page.evaluate(async ([q, act]) => {
         const p = document.querySelector(q); const cb = document.querySelector('#connbar');
-        // (each second while the node is gone the bar writes #conn's class, then updates the bar;
-        // watching #conn's class catches repeated ticks even when .connbar-text stays identical)
+        // Watch #conn for any status/text/title change while acting; unchanged "Reconnecting…"
+        // ticks intentionally skip DOM writes
         let updates = 0;
-        const mo = new MutationObserver(() => { updates++; }); mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class'] });
-        if (act && !cb.hidden) { const end = Date.now() + 1500; while (!updates && Date.now() < end) await new Promise((r) => setTimeout(r, 10)); }
+        const mo = new MutationObserver(() => { updates++; }); mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class', 'data-state', 'title'], characterData: true, childList: true, subtree: true });
         const before = updates;
         if (act === 'show') p.hidden = false; else if (act === 'hide') p.hidden = true; else if (act === 'min') document.querySelector('#ytmin').click();
         if (act) await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));

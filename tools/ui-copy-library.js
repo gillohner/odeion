@@ -161,7 +161,7 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
           const next = () => { free = performance.now(); beat = setTimeout(next, 0); }; next();
           const mo = new MutationObserver(() => { mo.disconnect(); clearTimeout(late); clearTimeout(beat); window.pongWait = false; r.click(); requestAnimationFrame(() => ok(performance.now() - free)); });
           late = setTimeout(() => { mo.disconnect(); clearTimeout(beat); window.pongWait = false; ok(null); }, 3000);
-          mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class'] }); window.pongWait = true;
+          mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class', 'title'], characterData: true, childList: true, subtree: true }); window.pongWait = true;
         }), a);
         await p.waitForFunction(() => window.pongWait === true, null, { timeout: 5000 }).catch(() => {});
         sock.send(pong); return took;
