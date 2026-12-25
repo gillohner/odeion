@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-25
 
+- **On a phone, long details stay inside the screen, enlarged song counts stay clear of *Select*, and the floating *Play* button fits cleanly without clipping.** Long IDs, filenames, credits, and links inside *Details* wrap onto new lines instead of widening the page. When text is enlarged or on a narrow phone, the song count on an album, artist, or search list drops below *Select* on its own line instead of squeezing between the heading and *Select*, and the floating *Play* button while scrolling down a page keeps a comfortable tap height while its bar grows to fit enlarged text. Tests: `tools/ui-item-about.js`, `tools/ui-phone-search-head.js`, `tools/ui-sticky-focus.js`.
+
 - **Open replies stay open when an item's page draws again,** for example after a rating or a bookmark. A reply you are typing keeps its words and the focus. A reply you deleted meanwhile doesn't come back and isn't counted. Leave the page and the replies are closed and read afresh. When the node never answers with the replies, the page says so after 65 seconds, with nothing left loading. Tests: `tools/ui-comments-focus.js`, `tools/ui-comments-public.js`.
 - **In Search, *Clear filters* keeps the keyboard focus while more results or tags arrive.** If a new result matches the filters after all, the focus goes to the filter chips (or *Filters* on a phone). Test: `tools/ui-search-top-once.js`.
 - **A Play that overtakes a slow collection in *This browser* no longer leaves *"Finding where these songs play…"* standing** once that collection's songs are in. Test: `tools/ui-play-starting.js`.

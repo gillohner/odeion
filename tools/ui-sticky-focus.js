@@ -164,6 +164,31 @@ const where = () => {
       check((scrolled > 0 || navScrolled > 0) && !noRing && cut.length === 0, `${width} settings: Tab through Settings, no control it scrolls to has its ring cut at the page's or the tab list's edge (${scrolled} scrolls of the page, ${navScrolled} of the list${noRing ? `, ${noRing} tabs without a ring` : ''})${cut.length ? ` (${cut.slice(0, 3).join('; ')})` : ''}`);
       await context.close();
     }
+    // Phone sticky header: [data-sticky-play] stays >= 44 px on phone (both mobile and Layout > Phone)
+    // and never clips vertically outside .stickyhead at 200% Android text zoom.
+    const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
+    try {
+      for (const [w, pct, forcePhone] of [[412, 100, false], [360, 100, false], [800, 100, true], [360, 200, false], [320, 200, false]]) {
+        const at = `sticky ${w}${forcePhone ? ' layout-phone' : ''} zoom ${pct}%`;
+        const { context, page, state } = await fx.create(zoomed, w, { mobile: !forcePhone, touch: !forcePhone, fixtures, tracks });
+        if (forcePhone) await context.addInitScript(() => { localStorage.setItem('pm.layout', 'phone'); });
+        if (pct > 100) await context.addInitScript((z) => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.webkitTextSizeAdjust = z + '%'; document.documentElement.style.textSizeAdjust = z + '%'; }), pct);
+        await fx.go(page, '/album/lib-7');
+        await page.locator('#main .srow').nth(tracks.length - 1).waitFor();
+        await page.evaluate(() => { const m = document.getElementById('main'); m.scrollTop = m.scrollHeight; });
+        await page.locator('.stickyhead:not([hidden]) [data-sticky-play]').waitFor({ state: 'visible', timeout: 5000 });
+        await sleep(150);
+        const s = await page.evaluate(() => {
+          const sh = document.querySelector('.stickyhead'); const bt = sh.querySelector('[data-sticky-play]');
+          const sr = sh.getBoundingClientRect(); const br = bt.getBoundingClientRect();
+          return { shH: Math.round(sr.height * 10) / 10, btnW: Math.round(br.width * 10) / 10, btnH: Math.round(br.height * 10) / 10, topCut: Math.round((sr.top - br.top) * 10) / 10, botCut: Math.round((br.bottom - sr.bottom) * 10) / 10, ov: document.documentElement.scrollWidth - innerWidth };
+        });
+        check(s.btnH >= 44 && s.btnW >= 44, `${at}: sticky Play is >= 44 px (${s.btnW}x${s.btnH})`);
+        check(s.topCut <= 0.5 && s.botCut <= 0.5 && s.ov <= 0, `${at}: sticky Play fits inside .stickyhead without clipping or overflow (${JSON.stringify(s)})`);
+        check(state.errors.length === 0, `${at}: no page errors`);
+        await context.close();
+      }
+    } finally { await zoomed.close(); }
   } finally { await browser.close(); }
   console.log(`\n${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);
