@@ -16,6 +16,9 @@
             if (advDrawn && askedAdv()) state.askedAdvGen = navGen;
             if (jumpDrawn && argJump()) state.argJumpGen = navGen;
           };
+          // (their own touch, wheel or key on the page: where they are now counts, also when the page is drawn again before its
+          // parts are in, so what the address asked to jump to is done with for this visit)
+          const jumpGen = navGen; const jumpDone = () => { if (jumpGen === navGen && viewArgObj && viewArgObj.jump) state.argJumpGen = navGen; };
           const sameSettings = state.drawnPage === 'settings';
           // Drawn again in place: Music services stays on screen until it is read again, and the scroll and the
           // focus stay (keepPlace), so a press in a list further down doesn't end at the top of the page
@@ -176,7 +179,7 @@
             tabs.wire(main, onTab);
             markConsumed(!(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services') && (!window.PM_USAGE || wantJump !== 'privacy')); placed();
             let userMoved = false;
-            const onMove = () => { userMoved = true; };
+            const onMove = () => { userMoved = true; jumpDone(); };
             ['pointerdown', 'wheel', 'touchstart', 'keydown'].forEach((ev) => main.addEventListener(ev, onMove, { passive: true }));
             const unbindMove = () => ['pointerdown', 'wheel', 'touchstart', 'keydown'].forEach((ev) => main.removeEventListener(ev, onMove));
             const jumpPrivacy = () => {
@@ -310,7 +313,7 @@
           const showTab = tabs.wire(main, onTab);
           markConsumed(false, !(viewArgObj && viewArgObj.tab === 'services'), false); placed();
           let userMoved = false;
-          const onMove = () => { userMoved = true; };
+          const onMove = () => { userMoved = true; jumpDone(); };
           ['pointerdown', 'wheel', 'touchstart', 'keydown'].forEach((ev) => main.addEventListener(ev, onMove, { passive: true }));
           const unbindMove = () => ['pointerdown', 'wheel', 'touchstart', 'keydown'].forEach((ev) => main.removeEventListener(ev, onMove));
           const jumpEl = (el, block = 'nearest') => {

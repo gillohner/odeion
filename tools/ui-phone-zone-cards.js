@@ -66,11 +66,11 @@ const transportTouch = (page) => page.evaluate(() => [...document.querySelectorA
 // Home with the library's albums: tall enough to scroll down before Zones (the fixture's Pubky
 // rows don't answer, and Home says that once, so on its own it fits on the screen)
 const albums = Array.from({ length: 12 }, (_, i) => ({ id: 70 + i, title: `Album ${i}`, album_artist: 'Sefa', year: 2017 }));
-const setup = async (browser, width, android, zone = 'linn-upnp') => {
-  const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/linn-upnp/volume': { body: {} }, '/zones/tv/volume': { body: {} }, '/library/home': { body: { recently_played: albums, recently_added: albums, forgotten: [] } } } });
+const setup = async (browser, width, android, zone = 'linn-upnp', first = zones) => {
+  const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, fixtures: { '/zones': { body: first }, '/outputs': { body: outputs }, '/zones/linn-upnp/volume': { body: {} }, '/zones/tv/volume': { body: {} }, '/library/home': { body: { recently_played: albums, recently_added: albums, forgotten: [] } } } });
   await context.addInitScript((z) => localStorage.setItem('pm.zone', z), zone);
   const sock = {};
-  await context.routeWebSocket(/\/v1\/events/, (ws) => { sock.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
+  await context.routeWebSocket(/\/v1\/events/, (ws) => { sock.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: first })); });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
   return { context, page, sock, state };
 };
@@ -199,6 +199,22 @@ const open = async (page) => { await fx.go(page, '/zones'); await page.waitForSe
         await page.waitForTimeout(600);
         const x = await inUse(page);
         check(x.shown, `${at}: Zones in the bottom bar while on Zones shows the zone in use (${x.top}-${x.bottom}, fold ${x.fold})`);
+      } finally { await context.close(); }
+    }
+    // The zone in use comes only after the page is drawn (its speaker answers late): shown then, once
+    for (const android of [false, true]) {
+      const at = `${android ? 'android' : 'browser'}-360 (TV comes late)`;
+      const { context, page, sock, state } = await setup(browser, 360, android, 'tv', zones.filter((z) => z.id !== 'tv'));
+      try {
+        await page.setViewportSize({ width: 360, height: 640 });
+        await open(page);
+        const none = await page.evaluate(() => !document.querySelector('#main .zone-card.on') && document.querySelector('#main').scrollTop === 0);
+        state.fixtures['/zones'] = { body: zones };
+        sock.ws.send(JSON.stringify({ type: 'snapshot', seq: 1, boot: 'fixture-boot', library_rev: 0, zones }));
+        const came = await page.waitForSelector('#main [data-zcard="tv"].on', { timeout: 5000 }).then(() => true, () => false);
+        await page.waitForFunction(() => document.querySelector('#main').scrollTop > 0, null, { timeout: 2000 }).catch(() => {});
+        const u = came ? await inUse(page) : {};
+        check(none && came && u.id === 'tv' && u.shown, `${at}: its card is brought up above the mini player when it comes (${none}, ${came}, ${u.top}-${u.bottom}, fold ${u.fold})`);
       } finally { await context.close(); }
     }
     // On a phone's touch screen a volume slider is a 44 px tall touch, not an 18 px strip, and the card is

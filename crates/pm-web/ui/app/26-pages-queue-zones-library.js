@@ -443,7 +443,7 @@
           // its card is first drawn, and not after they touched or scrolled the page: a redraw,
           // a Play to, or a place they scrolled to stays where it is.
           const inUse = $('.zone-card.on', main);
-          if (inUse && !again) {
+          if (inUse) {
             if (phone && state.zoneInView) {
               // (from where the card is in the page)
               const m = main.getBoundingClientRect(); const r = inUse.getBoundingClientRect(); const gap = 14;

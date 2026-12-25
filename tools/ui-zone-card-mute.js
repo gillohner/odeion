@@ -360,9 +360,11 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
             }
           });
           for (let i = 0; i < 3; i++) sock.ws.send(JSON.stringify({ type: 'zone', state: linnPlaying }));
-          await page.waitForTimeout(150);
+          // (the next one, with another level, is on screen: the three before it are done)
+          sock.ws.send(JSON.stringify({ type: 'zone', state: { ...linnPlaying, volume: { ...linnPlaying.volume, percent: 33 } } }));
+          const done = await page.waitForFunction(() => /33/.test(document.querySelector('[data-zcard="linn"] .vol-level')?.textContent || ''), null, { timeout: 5000 }).then(() => true, () => false);
           const stepWrites = await page.evaluate(() => window.__stepWrites);
-          check(stepWrites === 0, `${at}: unchanged zone events cause 0 hidden/disabled writes on -/+ (${stepWrites})`);
+          check(done && stepWrites === 0, `${at}: unchanged zone events cause 0 hidden/disabled writes on -/+ (${stepWrites})`);
           await page.keyboard.press('Escape');
         }
         await context.close();
@@ -375,7 +377,7 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
       const z2 = { ...zone('kitchen', 'Kitchen', 'upnp', { percent: 35, muted: false }), queue: [{ id: 2, title: 'S2', uri: 'track:2' }], queue_index: 0 };
       const z3 = zone('group:g1', 'All rooms', 'group:g1', { percent: 30, muted: false });
       z3.now_playing = { item: { title: 'Group Song', artist: 'Sefa' }, members: ['upnp:linn', 'upnp:kitchen'] };
-      let liveZones = [z1, z2, z3];
+      let liveZones = [z1, z2, z3]; let posts = 0;
       const liveOutputs = [
         { id: 'upnp:linn', name: 'Linn Klimax DS3', kind: 'upnp', caps: { hw_volume: 'percent' } },
         { id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } },
@@ -395,7 +397,7 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
       });
       await context.route(/\/v1\/zones\/[^/]+\/transport$/, (r) => {
         const id = decodeURIComponent(new URL(r.request().url()).pathname.split('/')[3]);
-        const b = JSON.parse(r.request().postData() || '{}');
+        const b = JSON.parse(r.request().postData() || '{}'); posts++;
         const cur = liveZones.find((z) => z.id === id);
         if (cur && (b.action === 'play' || b.action === 'pause')) cur.transport = b.action === 'play' ? 'playing' : 'paused';
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(cur || {}) });
@@ -413,8 +415,8 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
         // 1. Enter on Play/Pause keeps focus on that card's toggle button
         await page.focus('[data-zcard="linn"] [data-zt="toggle"]');
         await page.keyboard.press('Enter');
-        await page.waitForFunction(() => document.querySelector('[data-zcard="linn"] [data-zt="toggle"]')?.title === 'Pause', null, { timeout: 3000 }).catch(() => {});
-        check(await page.evaluate(() => document.activeElement?.matches('[data-zcard="linn"] [data-zt="toggle"]')), `${width}: Play/Pause on zone card keeps focus on toggle`);
+        const plays = await page.waitForFunction(() => document.querySelector('[data-zcard="linn"] [data-zt="toggle"]')?.title === 'Pause', null, { timeout: 5000 }).then(() => true, () => false);
+        check(plays && await page.evaluate(() => document.activeElement?.matches('[data-zcard="linn"] [data-zt="toggle"]')), `${width}: Play/Pause on zone card keeps focus on toggle`);
 
         // 2. WebSocket zone update that redraws /zones (transport + volume change) while slider is focused replaces DOM and keeps focus on slider
         await page.focus('[data-zcard="kitchen"] [data-zvol="kitchen"]');
@@ -431,8 +433,12 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
 
         // 4. Enter on Ungroup removes group card and moves focus to adjacent card or #zgroup (not BODY)
         await page.focus('[data-zcard="group:g1"] [data-zone-del="group:g1"]');
-        await page.keyboard.press('Enter');
-        await page.waitForFunction(() => !document.querySelector('[data-zcard="group:g1"]'), null, { timeout: 3000 }).catch(() => {});
+        const sent = posts; await page.keyboard.down('Enter');
+        await page.waitForFunction(() => !document.querySelector('[data-zcard="group:g1"]'), null, { timeout: 5000 }).catch(() => {});
+        // (Enter still held: its repeats press nothing on the speaker the focus went to)
+        for (let i = 0; i < 3; i++) await page.keyboard.down('Enter');
+        await page.keyboard.up('Enter'); await page.evaluate(() => new Promise((res) => setTimeout(res, 100)));
+        check(posts === sent, `${width}: Enter held on Ungroup starts no other speaker (${posts - sent})`);
         check(await page.evaluate(() => { const a = document.activeElement; return !!a && a !== document.body && a !== document.getElementById('main') && (a.matches('[data-zcard="kitchen"] [data-zt="toggle"]') || a.id === 'zgroup'); }), `${width}: Ungroup moves focus to adjacent card toggle or #zgroup`);
 
         // 5. Focused Play to button whose zone disappears on WS snapshot falls back to adjacent card instead of BODY

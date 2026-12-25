@@ -417,6 +417,22 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
         const b2 = await targetBox(sel, ctlSel);
         check(beforeUrl === url && advOk && b1 && b1.st > 0 && b1.inView && b2 && b2.inView, `${at}: ${url} jumps to ${sel} and keeps target across reload (${beforeUrl}, adv=${advOk}, before=${JSON.stringify(b1)}, after=${JSON.stringify(b2)})`);
       }
+      // Their own wheel on the page before its parts are in, then the page drawn again (a scan ended): it stays where they are
+      for (const [url, sel] of [['/settings/people', '#peoplebox'], ['/settings/backup', '#backupcard']]) {
+        let free; const slow = new Promise((res) => { free = res; });
+        const people = async (r) => { await slow; await r.fallback().catch(() => {}); };
+        await context.route('**/v1/people', people); state.fixtures['/info'] = info(true);
+        await fx.go(page, url); await page.waitForSelector(sel, { state: 'attached', timeout: 8000 });
+        const jumped = await page.waitForFunction(() => document.querySelector('#main').scrollTop > 0, null, { timeout: 8000 }).then(() => true, () => false);
+        await page.evaluate(() => { const m = document.querySelector('#main'); m.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); m.scrollTo({ top: 0, behavior: 'instant' }); document.querySelector('.set-panel').dataset.before = '1'; });
+        state.fixtures['/info'] = info(false);
+        const drew = await page.waitForFunction(() => { const p = document.querySelector('.set-panel'); return !!p && !p.dataset.before; }, null, { timeout: 8000 }).then(() => true, () => false);
+        const first = await top(page); free();
+        const whole = await page.waitForFunction((q) => !document.querySelector('#set-node .skeleton') && !!document.querySelector(q), sel, { timeout: 8000 }).then(() => true, () => false);
+        await page.evaluate(() => new Promise((res) => setTimeout(res, 100)));
+        check(jumped && drew && whole && first === 0 && await top(page) === 0, `${at}: ${url}: scrolled away before the page is complete, a redraw doesn't jump back (${jumped}, ${drew}, ${first}, ${await top(page)})`);
+        await context.unroute('**/v1/people', people);
+      }
       check(!state.errors.length, `${at}: reload/jumps: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
@@ -451,11 +467,14 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       holdFirstSources = null; freeSources();
       await page.waitForSelector('details.set-adv[data-adv="services"][open]', { timeout: 8000 });
       await page.evaluate(() => { document.querySelector('details.set-adv[data-adv="services"]').open = false; document.querySelector('#main').scrollTop = 0; });
+      await page.evaluate(() => { window.__adv = document.querySelector('#svcadv'); });
       holdNodeSettings = null; freeSettings();
       check(await within(secondSourcesDone, 8000), `${at}: /settings/apps second draw's /sources finished`);
-      await page.waitForTimeout(250);
+      // (the second list is on screen: its own Advanced part)
+      const second = await page.waitForFunction(() => { const a = document.querySelector('#svcadv'); return !!a && a !== window.__adv; }, null, { timeout: 8000 }).then(() => true, () => false);
+      await page.evaluate(() => new Promise((res) => setTimeout(res, 50)));
       const stayedClosed = await page.evaluate(() => !document.querySelector('details.set-adv[data-adv="services"]')?.open && document.querySelector('#main').scrollTop === 0);
-      check(stayedClosed, `${at}: /settings/apps overlapping redraw does not reopen or jump to Advanced a second time`);
+      check(second && stayedClosed, `${at}: /settings/apps overlapping redraw does not reopen or jump to Advanced a second time`);
       check(!state.errors.length, `${at}: apps no double-jump: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }

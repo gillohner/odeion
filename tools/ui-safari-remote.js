@@ -26,13 +26,6 @@ const check = (ok, what) => {
   if (ok) passed++;
   else failed++;
 };
-// A context closed while the app opens its next socket: Playwright's own ask for that socket (WebSocketRoute,
-// 1.49) then ends as an unhandled rejection, which stopped the whole run. Only that one is let go.
-process.on('unhandledRejection', (e) => {
-  if (e && /Target page, context or browser has been closed/.test(e.message)) return;
-  console.error(e);
-  process.exit(1);
-});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 6000) => {
   const end = Date.now() + ms;

@@ -138,7 +138,7 @@ const stateSnapshot = (page) => page.evaluate(() => {
       await page.setViewportSize({ width: 390, height: 540 });
       await sleep(120);
       await page.evaluate(() => document.activeElement && document.activeElement.blur());
-      await sleep(100);
+      await page.waitForFunction(() => !document.body.classList.contains('kb-open'), null, { timeout: 3000 }).catch(() => {});
       const blurredStillSmall = await stateSnapshot(page);
       check(!blurredStillSmall.kbOpen, `blur while closing: kb-open clears (${blurredStillSmall.kbOpen})`);
       await page.setViewportSize({ width: 390, height: 844 });

@@ -736,7 +736,7 @@
       if (suggEl.isConnected && sug) {
         suggEl.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, own));
         bindTagSuggestions(suggEl, (lbl, _chip, ev) => submitLabel(lbl, true, ev));
-        if (inflight) syncSuggSending(inflight.label, inflight.p, null);
+        if (inflight) syncSuggSending(inflight.label, inflight.p, { type: 'redrawn' });
       }
     }
   };

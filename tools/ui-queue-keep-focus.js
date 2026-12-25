@@ -224,6 +224,35 @@ const pushQueue = (z, items, v, qv = v) => { z.set(items); z.sock.send(JSON.stri
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
+    await check('1280: the speaker renamed on another device: a Queue with songs shows the new name', async () => {
+      const { page, context, state, z } = await zoneQueue(browser, 1280);
+      try {
+        await page.focus('[data-qrm="1"]');
+        z.Z.name = 'Kitchen shelf'; z.sock.send(JSON.stringify({ type: 'zone', seq: 2, state: z.Z }));
+        await until(async () => page.evaluate(() => /Kitchen shelf/.test(document.querySelector('#main .page-head')?.textContent || '')), 'the new name shows');
+        assert.equal(await focused(page), 'qrm 1', 'the focus stays on its row');
+        assert.equal(await queueIds(page), '1,2,3,4', 'the songs stay');
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+    // The page opened while the speaker plays and its queue is slow to come: it is drawn, and the speaker's
+    // next events ask for nothing more
+    await check('1280: a playing speaker and a slow queue: the Queue page is drawn, not asked for again at each of its events', async () => {
+      const { page, context, state, z } = await zoneQueue(browser, 1280);
+      let gets = 0;
+      await context.route(/\/v1\/zones\/z1\/queue$/, async (r) => { if (r.request().method() !== 'GET') return r.fallback(); gets++; await sleep(900); return r.fallback().catch(() => {}); });
+      let seq = 10; z.Z.transport = 'playing';
+      const tick = setInterval(() => { z.Z.now_playing = { ...z.Z.now_playing, position_ms: 1000 + seq * 100 }; try { z.sock.send(JSON.stringify({ type: 'zone', seq: ++seq, state: z.Z })); } catch { /* the socket of the page before */ } }, 100);
+      try {
+        await fx.go(page, '/queue'); // (loaded anew: no queue of this speaker is known yet)
+        await until(async () => (await queueIds(page)) === '1,2,3,4', 'the queue is drawn', 6000);
+        await sleep(1200); // (a read asked for before the queue was drawn has landed)
+        const drawn = gets; const from = seq; await until(() => seq >= from + 10, 'ten more events');
+        console.log(`     (${drawn} reads until the queue was drawn)`);
+        assert.ok(drawn >= 1 && gets === drawn, `ten events of a playing speaker ask for the queue ${gets - drawn} more times`);
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { clearInterval(tick); await context.close(); }
+    });
     // 3e. Clear (and removing the last song) on a node zone: when the zone's "stopped, empty" event
     // arrives after the queue's own redraw, focus that landed on Radio as fallback moves to Shuffle
     // my music (#qmine) once it appears; unless the person moved or toggled Radio meanwhile

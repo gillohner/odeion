@@ -4,12 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 // A context closed while the app opens its next socket: Playwright's own ask for that socket (WebSocketRoute,
-// 1.49) can end as an unhandled rejection; ignore only that closed-target race across all fixture tests.
+// 1.49) can end as an unhandled rejection; only that one is let go. A test's own call on a page that is gone names the call
+// first ("page.click: Target page, …"): that ends the run, or a test whose browser went away would pass.
 if (!globalThis.__pmFixtureRejectionHook) {
   globalThis.__pmFixtureRejectionHook = true;
   process.on('unhandledRejection', (e) => {
-    if (e && /Target page, context or browser has been closed/.test(e.message)) return;
-    if (process.listenerCount('unhandledRejection') > 1) return;
+    if (e && /^Target page, context or browser has been closed/.test(e.message)) return;
     console.error(e);
     process.exit(1);
   });

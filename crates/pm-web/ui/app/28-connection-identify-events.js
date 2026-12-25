@@ -859,7 +859,10 @@
         checkZoneStart(old, ev.state);
         if (!old) { if (ev.state.id === state.zone && state.zonesSeen) ensureZone(); renderZoneName(); refreshAlong(); }
         if (ev.state.id === state.zone && (!old || old.queue_version !== ev.state.queue_version)) refreshQueue();
-        else if (ev.state.id === state.zone && state.view === 'queue') queueShown();
+        // (the speaker renamed, which changes no queue_version; an empty Queue page: Shuffle my music comes
+        // once the speaker says it is empty too. Not while the page still reads the queue: a playing speaker
+        // sends four events a second, each would ask again and the page never be drawn)
+        else if (ev.state.id === state.zone && state.view === 'queue' && state.queueKey != null && (!state.queue.length || old.name !== ev.state.name)) queueShown();
         // (also a song that stops or starts with the queue as it was: a plain Stop changes no
         // queue_version, so no queue fetch draws it, and Now playing would keep the stopped song.
         // No song is held first, for a queue replace's new song: see holdNpIdle)
