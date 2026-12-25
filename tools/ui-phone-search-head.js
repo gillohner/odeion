@@ -148,6 +148,43 @@ const fmt = (m) => `box ${m.search && m.search.bottom}, heading ${m.head && `${m
         await page.screenshot({ path: path.join(SHOTS, `desktop-${w}-search.png`) });
       } finally { await context.close(); }
     }
+    // Landscape phone (740x360): phone shell hides "/", keeps "Search music" across resizes, and keeps
+    // Search scopes on one scrolling row beside Filters even with many connected sources.
+    {
+      const services = ['tidal', 'qobuz', 'spotify', 'deezer', 'bandcamp', 'soundcloud'].map((id, i) => ({ id, name: ['TIDAL', 'Qobuz', 'Spotify', 'Deezer', 'Bandcamp', 'SoundCloud'][i], enabled: true, status: 'signed in', features: ['search'] }));
+      const run = await fx.create(browser, 740, { mobile: true, searchHits, fixtures: { '/sources': { body: services } } });
+      const { page, context } = run;
+      try {
+        await page.setViewportSize({ width: 740, height: 360 });
+        await fx.go(page, '/search?q=journey');
+        await page.waitForSelector('#sresults section'); await page.waitForTimeout(300);
+        const land = await page.evaluate(() => {
+          const kbd = document.querySelector('.search kbd');
+          const s = document.querySelector('#search');
+          const sc = document.querySelector('#scopechips');
+          const chips = [...document.querySelectorAll('#scopechips .chip')].filter((e) => e.getClientRects().length);
+          const rows = new Set(chips.map((c) => Math.round(c.getBoundingClientRect().top))).size;
+          return {
+            shell: document.documentElement.dataset.shell,
+            ph: s && s.placeholder,
+            kbdHidden: !kbd || getComputedStyle(kbd).display === 'none',
+            rows,
+            scrolls: !!sc && sc.scrollWidth > sc.clientWidth + 1,
+            filters: !!document.querySelector('[data-sfilters]'),
+            ow: document.documentElement.scrollWidth - innerWidth,
+          };
+        });
+        check(land.shell === 'phone' && land.ph === 'Search music' && land.kbdHidden, `land-740: phone shell uses "Search music" without "/" hint (${JSON.stringify(land)})`);
+        check(land.rows === 1 && land.scrolls && land.filters && land.ow <= 0, `land-740: source chips stay one scrolling row beside Filters (${JSON.stringify(land)})`);
+        await page.setViewportSize({ width: 1024, height: 900 }); await page.waitForTimeout(200);
+        const desk = await page.evaluate(() => ({ shell: document.documentElement.dataset.shell, ph: document.querySelector('#search')?.placeholder, kbdHidden: getComputedStyle(document.querySelector('.search kbd')).display === 'none' }));
+        check(desk.shell === 'desktop' && desk.ph === 'Search library, services and Pubky' && !desk.kbdHidden, `land-740 -> 1024: desktop restores full placeholder and "/" hint (${JSON.stringify(desk)})`);
+        await page.setViewportSize({ width: 740, height: 360 }); await page.waitForTimeout(200);
+        const backLand = await page.evaluate(() => ({ shell: document.documentElement.dataset.shell, ph: document.querySelector('#search')?.placeholder, kbdHidden: getComputedStyle(document.querySelector('.search kbd')).display === 'none' }));
+        check(backLand.shell === 'phone' && backLand.ph === 'Search music' && backLand.kbdHidden, `1024 -> land-740: restores "Search music" without "/" hint (${JSON.stringify(backLand)})`);
+        check(!run.state.errors.length, `land-740: no page errors (${run.state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`\n${passed} passed; ${failed} failed`);
   if (failed) process.exitCode = 1;
