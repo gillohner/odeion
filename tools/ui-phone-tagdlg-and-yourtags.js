@@ -247,6 +247,87 @@ const reachMetrics = (el) => {
       check(!state.errors.length, `1280-desktop: no page errors (${state.errors.join(' | ')})`);
       await context.close();
     }
+
+    // 4. Duplicate suggestion chip across two groups in Tag dialog marks all copies busy before & after redraw and joins in-flight PUT
+    for (const cfg of [{ label: '1280-desktop', width: 1280, mobile: false }, { label: '360-phone', width: 360, mobile: true }]) {
+      let puts = 0;
+      let holdTagsGet = false;
+      let relTags = null;
+      let tagsGetSeen = false;
+      let tagsGate = new Promise((res) => { relTags = res; });
+      let relPut = null;
+      let putSeen = null;
+      const putWait = new Promise((res) => { putSeen = res; });
+      const putGate = new Promise((res) => { relPut = res; });
+      const dupFixtures = {
+        '/pubky': { body: { user: PID, name: 'Me', connected: true } },
+        '/tags/suggestions': {
+          body: {
+            mine: [{ label: 'ambient', count: 4 }],
+            following: [{ label: 'ambient', by: [PID] }, { label: 'dub', by: [PID] }],
+            genres: [{ label: 'ambient' }],
+          },
+        },
+      };
+      const { context, page, state } = await fx.create(browser, cfg.width, {
+        mobile: cfg.mobile,
+        tracks: [longTrack],
+        fixtures: dupFixtures,
+      });
+      await page.route(/\/v1\/tags(\?.*)?$/, async (r) => {
+        const m = r.request().method();
+        if (m === 'GET') {
+          if (holdTagsGet) {
+            tagsGetSeen = true;
+            if (tagsGate) await tagsGate;
+          }
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: fx.SONG, tags: [], own: [] }) });
+        }
+        if (m === 'PUT') {
+          puts++;
+          putSeen();
+          await putGate;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: fx.SONG, pending: false }) });
+        }
+        return r.fallback();
+      });
+      try {
+        await fx.go(page, '/song/lib-1');
+        await page.waitForSelector('#imore');
+        holdTagsGet = true;
+        await page.click('#imore');
+        await page.locator('.menu .pop-item').filter({ hasText: /^Tag…$/ }).click();
+        await page.waitForFunction(() => document.querySelectorAll('#tdsugg [data-tsugg="ambient"]').length === 3, null, { timeout: 10000 });
+        const sawGet = tagsGetSeen;
+        check(sawGet, `${cfg.label}: duplicate-tag check held initial GET /tags`);
+        await page.locator('#tdsugg [data-tsugg="ambient"]').first().click();
+        await Promise.race([putWait, sleep(10000).then(() => { throw new Error('PUT /tags was not sent'); })]);
+        const beforeRedraw = await page.evaluate(() => [...document.querySelectorAll('#tdsugg [data-tsugg="ambient"]')].map((b) => ({
+          busy: b.getAttribute('aria-busy'),
+          dis: b.getAttribute('aria-disabled'),
+        })));
+        check(beforeRedraw.length === 3 && beforeRedraw.every((x) => x.busy === 'true' && x.dis === 'true'),
+          `${cfg.label}: clicking one duplicate suggestion marks all copies busy immediately (${JSON.stringify(beforeRedraw)})`);
+        // Let GET /tags resolve so paint() redraws the dialog while PUT /tags is still in flight
+        tagsGate = null; relTags();
+        await page.waitForSelector('#tdbody .muted');
+        const afterRedraw = await page.evaluate(() => [...document.querySelectorAll('#tdsugg [data-tsugg="ambient"]')].map((b) => ({
+          busy: b.getAttribute('aria-busy'),
+          dis: b.getAttribute('aria-disabled'),
+        })));
+        check(afterRedraw.length === 3 && afterRedraw.every((x) => x.busy === 'true' && x.dis === 'true'),
+          `${cfg.label}: redraw keeps all duplicate suggestion chips busy (${JSON.stringify(afterRedraw)})`);
+        // Clicking the second copy while the first PUT is in flight joins without sending a duplicate PUT
+        await page.evaluate(() => document.querySelectorAll('#tdsugg [data-tsugg="ambient"]')[1].click());
+        await sleep(100);
+        check(puts === 1, `${cfg.label}: pressing duplicate suggestion while in flight sends no second PUT (${puts})`);
+        relPut();
+        await page.waitForSelector('#tdbody [data-tdrm="ambient"]', { timeout: 10000 });
+        const leftSuggs = await page.locator('#tdsugg [data-tsugg="ambient"]').count();
+        check(leftSuggs === 0, `${cfg.label}: duplicate suggestion chips removed once tagged (${leftSuggs})`);
+        check(!state.errors.length, `${cfg.label}: duplicate suggestion no page errors`);
+      } finally { await context.close(); }
+    }
   } finally {
     await browser.close();
   }

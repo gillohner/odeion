@@ -27,6 +27,8 @@
   // Keeps a pressed control's busy() mark across redraws while its async change is in flight.
   const trackBusyJob = (jobs, key, sel, ev, fn, extra = null) => {
     if (!key) return fn();
+    const cur = jobs.get(key);
+    if (cur && cur.p) return cur.p;
     let done;
     const p = new Promise((res) => { done = res; });
     const job = { ...(extra || {}), sel, p, ev: ev || { type: 'saving' } };
@@ -42,8 +44,7 @@
     if (!root) return;
     for (const job of jobs.values()) {
       if (!job.sel || !job.p || (match && !match(job))) continue;
-      const el = $(job.sel, root);
-      if (el && !BUSY.has(el)) busy(el, () => job.p, job.ev);
+      $$(job.sel, root).forEach((el) => { if (!BUSY.has(el)) busy(el, () => job.p, job.ev); });
     }
   };
 
@@ -228,9 +229,11 @@
     };
 
     const applyLabel = (raw, from, ev) => {
-      const sel = from ? `[data-tsugg="${CSS.escape(raw)}"]` : null;
-      return trackBusyJob(saving, sel, sel, ev, async () => {
-      const label = cleanTag(raw);
+      const clean = cleanTag(raw);
+      const sel = from && clean ? `[data-tsugg="${CSS.escape(clean)}" i]` : (from ? `[data-tsugg="${CSS.escape(raw)}"]` : null);
+      const key = from ? `tsugg:${clean || raw}` : null;
+      const out = trackBusyJob(saving, key, sel, ev, async () => {
+      const label = clean;
       if (!label) return;
       if (!closed) $('#tdmsg', d).textContent = '';
       if (multi) {
@@ -265,6 +268,8 @@
       if (!closed && (!applied || (hsState && (!hsState.connected || hsState.lost)))) loadDlg(); // (connected on the way: the note goes)
       landed();
       });
+      if (from) reapplyBusyJobs(d, saving);
+      return out;
     };
 
     // (held down, or ending a word of an input method: Enter doesn't send)

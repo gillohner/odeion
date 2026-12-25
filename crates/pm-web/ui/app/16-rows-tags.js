@@ -1002,22 +1002,33 @@
     stars.addEventListener('focusout', () => paint(cur));
     // Saved notes show their first lines; More shows them all (measured again when the width or the
     // text size changes, as the About blurb is)
-    const notes = $('#notes'); const more = $('#notesmore');
+    const savedText = older ? (kept.text || '') : ((r && r.text) || '');
+    const ed = $('#notesedit'); const nb = $('#notesbtn'); const nt = $('#notestext');
+    let notes = $('#notes'); let more = $('#notesmore');
+    if (older) {
+      nb.textContent = savedText ? 'Edit notes' : 'Add notes';
+      if (savedText) {
+        if (!notes && ed) { ed.insertAdjacentHTML('beforebegin', '<div class="notes clamp" id="notes"></div><button type="button" class="lnk small notes-more" id="notesmore" aria-controls="notes" aria-expanded="false" hidden>More</button>'); notes = $('#notes'); more = $('#notesmore'); }
+        if (notes) notes.textContent = savedText;
+      } else {
+        if (notes) { notes.remove(); notes = null; }
+        if (more) { more.remove(); more = null; }
+      }
+    }
     const syncMore = () => { if (notes && more && !notes.hidden && notes.classList.contains('clamp')) more.hidden = !(notes.scrollHeight > notes.clientHeight + 2); };
     if (notes && more) {
       more.onclick = () => { const open = notes.classList.toggle('clamp') === false; more.textContent = open ? 'Less' : 'More'; more.setAttribute('aria-expanded', String(open)); };
       syncMore(); if (window.ResizeObserver) new ResizeObserver(syncMore).observe(notes);
     }
-    const ed = $('#notesedit');
     if (ed) ed.onkeydown = (e) => { if (escKey(e)) { e.preventDefault(); e.stopPropagation(); $('#notescancel').click(); } };
     // The box stays open with what is typed in it, and the cursor's place, when the page is drawn again: after
     // a star, a tag, or an answer that was on its way when it was opened. Left and opened again: only if something was typed
-    const nt = $('#notestext');
-    const openNotes = (was, mark) => { notesDrafts.set(key, { ta: nt, was, gen: navGen, mark }); $('#notesedit').hidden = false; $('#notesbtn').hidden = true; if (notes) { notes.hidden = true; more.hidden = true; } };
+    const openNotes = (was, mark) => { notesDrafts.set(key, { ta: nt, was, gen: navGen, mark }); $('#notesedit').hidden = false; nb.hidden = true; if (notes) { notes.hidden = true; more.hidden = true; } };
     const dr = notesDrafts.get(key); const typed = !!dr && dr.ta.value !== dr.was;
     if (typed) nt.value = dr.ta.value;
+    else if (older) nt.value = savedText;
     if (typed || (dr && dr.gen === navGen)) { nt.setSelectionRange(dr.ta.selectionStart, dr.ta.selectionEnd); openNotes(typed ? dr.was : nt.value, dr.mark); } else notesDrafts.delete(key);
-    $('#notesbtn').onclick = () => { openNotes(nt.value, {}); nt.focus(); };
-    $('#notescancel').onclick = () => { notesDrafts.delete(key); nt.value = (r && r.text) || ''; $('#notesedit').hidden = true; $('#notesbtn').hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } const nb = $('#notesbtn'); const to = (!nb.disabled && nb) || $(`#stars [data-rate="${cur || 1}"]`, main) || $('[data-rate]', stars); if (to) to.focus(); };
+    nb.onclick = () => { openNotes(nt.value, {}); nt.focus(); };
+    $('#notescancel').onclick = () => { notesDrafts.delete(key); nt.value = savedText; $('#notesedit').hidden = true; nb.hidden = false; if (notes) { notes.hidden = false; more.hidden = notes.classList.contains('clamp'); syncMore(); } const to = (!nb.disabled && nb) || $(`#stars [data-rate="${cur || 1}"]`, main) || $('[data-rate]', stars); if (to) to.focus(); };
     $('#notessave').onclick = () => save('notes', nt.value.trim());
   };
