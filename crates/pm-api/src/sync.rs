@@ -440,7 +440,15 @@ impl PubkySync {
             let lib = self.lib(library)?;
             crate::tags::before_sync(&lib);
         }
-        match self.sync_once(library).await {
+        let done = self.sync_once(library).await;
+        // Another sign-in replaced this session meanwhile: that is the pass's answer, whatever its
+        // last step said. This person is no longer the node's owner then, so a read of their own
+        // public folders can fail for that alone (`NodeHomeserver::set_owner`).
+        if self.is_retired() {
+            crate::home::invalidate_owner_sections(&self.z32, &["following", "similar-people", "yours"]);
+            return Err(SyncError::Replaced);
+        }
+        match done {
             Ok(mut report) => {
                 if report.pulled > 0 || report.pushed > 0 || report.deleted > 0 {
                     crate::home::invalidate_owner_sections(
