@@ -266,6 +266,14 @@ const K_CAROL = 'c'.repeat(52);
         await until(() => presenceReads > readsBefore && page.evaluate(() => /Carol/.test(document.querySelector('#h-listening')?.textContent || '')));
         assert.match(await activeAlongName(), /^Alice\b/, 'poll redraw keeps focus on Alice Listen along');
 
+        // Unchanged presence poll skips rewriting #h-listening DOM nodes
+        const readsSame = presenceReads;
+        await page.evaluate(() => { const el = document.querySelector('#h-listening'); if (el) el._kept = 1; });
+        wsSend({ type: 'snapshot', seq: 101, boot: 'fixture-boot', library_rev: 0, zones: [Z1, Z2, Z3] });
+        assert.ok(await until(() => presenceReads > readsSame), 'presence read fired on snapshot');
+        await sleep(50);
+        assert.equal(await page.evaluate(() => document.querySelector('#h-listening')?._kept), 1, 'unchanged presence poll keeps #h-listening DOM intact');
+
         // When the focused listener (Carol) disappears on poll redraw -> the heading, never someone else's button
         // (a press meant for Carol would join Alice, and stop what plays here)
         await page.keyboard.press('Shift+Tab');

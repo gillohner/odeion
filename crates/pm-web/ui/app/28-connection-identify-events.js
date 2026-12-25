@@ -57,18 +57,25 @@
   const setConn = (kind, text) => {
     if (kind === true) kind = 'ok'; else if (kind === false) kind = 'bad';
     const c = $('#conn');
-    c.className = 'node-status ' + kind;
-    c.dataset.state = kind === 'ok' ? 'connected' : kind === 'wait' ? 'reconnecting' : 'offline';
+    const cCls = 'node-status ' + kind;
+    const cSt = kind === 'ok' ? 'connected' : kind === 'wait' ? 'reconnecting' : 'offline';
     const ms = kind === 'ok' && link.rtt != null ? ` · ${link.rtt} ms` : '';
+    const ttl = kind === 'ok' ? (link.rtt != null ? `${text}. Round trip ${link.rtt} ms.` : text) : `${text}. Click to retry now.`;
+    if (c.className !== cCls) c.className = cCls;
+    if (c.dataset.state !== cSt) c.dataset.state = cSt;
     wordsIn($('.node-text', c), text + ms);
-    c.title = kind === 'ok' ? (link.rtt != null ? `${text}. Round trip ${link.rtt} ms.` : text) : `${text}. Click to retry now.`;
+    if (c.title !== ttl) c.title = ttl;
     const bar = $('#connbar');
     if (bar) {
       const was = bar.hidden;
-      bar.hidden = kind === 'ok'; bar.className = 'connbar ' + kind + (bar.classList.contains('low') ? ' low' : ''); wordsIn($('.connbar-text', bar), text);
+      const hide = kind === 'ok';
+      const bCls = 'connbar ' + kind + (bar.classList.contains('low') ? ' low' : '');
+      if (bar.hidden !== hide) bar.hidden = hide;
+      if (bar.className !== bCls) bar.className = bCls;
+      wordsIn($('.connbar-text', bar), text);
       // (on a phone it sits above the mini player: placed each time, and a toast on screen moves
       // above it or back down. It keeps .low meanwhile: placeConnbar decides where it goes)
-      placeConnbar();
+      if (was !== bar.hidden || !bar.hidden) placeConnbar();
       if (was !== bar.hidden && toastBox.classList.contains('show')) placeToast(toastBox);
     }
   };

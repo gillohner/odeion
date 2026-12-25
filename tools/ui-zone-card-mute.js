@@ -336,6 +336,53 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
         await context.close();
       }
     } finally { await zoomed.close(); }
+
+    // applyVol skips redundant DOM/style writes on unchanged zone updates; This browser skips queue redraws on node snapshots
+    {
+      const browserQueue = [{ id: 1, uri: 'track:1', title: 'Browser Track', artist: 'Sefa', album: 'Journey', duration_ms: 240000 }];
+      const zPlay = { ...zones[2], now_playing: null };
+      let sock = null;
+      const { context, page, state } = await fx.create(browser, 390, {
+        mobile: true,
+        zone: 'browser',
+        fixtures: { '/zones': { body: [zPlay] }, '/outputs': { body: outputs } },
+      });
+      await context.addInitScript((bq) => {
+        localStorage.setItem('pm.browserQueue', JSON.stringify(bq));
+        localStorage.setItem('pm.browserIndex', '0');
+      }, browserQueue);
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        sock = ws;
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'b1', library_rev: 0, zones: [zPlay] }));
+      });
+      try {
+        await fx.go(page, '/zones');
+        await page.waitForSelector('[data-zcard="frame"] [data-zvol]');
+        const writes = await page.evaluate(() => {
+          const el = document.querySelector('[data-zcard="frame"] [data-zvol]');
+          window.__volWrites = 0;
+          const origSetAttr = el.setAttribute.bind(el);
+          el.setAttribute = (k, v) => { window.__volWrites++; return origSetAttr(k, v); };
+          const origSetProp = el.style.setProperty.bind(el.style);
+          el.style.setProperty = (k, v) => { window.__volWrites++; return origSetProp(k, v); };
+          return window.__volWrites;
+        });
+        sock.send(JSON.stringify({ type: 'zone', seq: 1, state: { ...zPlay, volume: { ...zPlay.volume } } }));
+        await page.waitForTimeout(150);
+        const volWritesAfter = await page.evaluate(() => window.__volWrites);
+        check(writes === 0 && volWritesAfter === 0, `applyVol skips redundant DOM/style writes on unchanged volume (${volWritesAfter})`);
+
+        await page.click('#np');
+        await page.waitForSelector('#nowplaying:not([hidden]) #npclose');
+        await page.evaluate(() => { const b = document.querySelector('#nowplaying #npclose'); if (b) b._kept = 1; });
+        sock.send(JSON.stringify({ type: 'snapshot', seq: 2, boot: 'b1', library_rev: 0, zones: [zPlay] }));
+        await page.waitForTimeout(150);
+        const keptNp = await page.evaluate(() => document.querySelector('#nowplaying #npclose')?._kept === 1);
+        check(keptNp, 'This browser skips refreshQueue/Now playing redraw on node snapshot when zone did not change');
+        check(!state.errors.length, `applyVol/browser-queue: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`\n${ok} ok, ${fail} failed`);
   process.exit(fail ? 1 : 0);

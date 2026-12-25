@@ -573,10 +573,19 @@
   // A slider shows the zone's level; one being dragged is left alone until it is let go
   const applyVol = (el, r) => {
     if (!el || !r || el.dataset.dragging) return;
-    el.min = r.min; el.max = r.max; el.step = r.step;
-    el.classList.toggle('unknown', r.value == null); el.classList.toggle('muted', !!r.muted);
-    el.value = r.value == null ? r.min : r.value;
-    el.setAttribute('aria-valuetext', levelText(r)); setFill(el);
+    const min = String(r.min); const max = String(r.max); const step = String(r.step);
+    const unk = r.value == null; const mut = !!r.muted;
+    const val = String(r.value == null ? r.min : r.value);
+    const txt = levelText(r);
+    let fillNeed = el.min !== min || el.max !== max || el.step !== step || !el.style.getPropertyValue('--fill');
+    if (el.min !== min) el.min = min;
+    if (el.max !== max) el.max = max;
+    if (el.step !== step) el.step = step;
+    if (el.classList.contains('unknown') !== unk) el.classList.toggle('unknown', unk);
+    if (el.classList.contains('muted') !== mut) el.classList.toggle('muted', mut);
+    if (el.value !== val) { el.value = val; fillNeed = true; }
+    if (el.getAttribute('aria-valuetext') !== txt) el.setAttribute('aria-valuetext', txt);
+    if (fillNeed) setFill(el);
   };
   const volSliders = (z) => { const els = new Set(); if (z.id === state.zone) for (const el of [$('#vol'), $('#npvol'), $('#volpopvol')]) if (el) els.add(el); for (const el of $$(`[data-zvol="${cssStr(z.id)}"]`)) els.add(el); return [...els]; };
   const syncVolumeSliders = (z, except) => {
@@ -740,8 +749,8 @@
       for (const t of $$(`[data-vollevel="${cssStr(z.id)}"]`)) t.textContent = now;
     };
     const done = () => { delete el.dataset.dragging; touchDrag = null; };
-    const guardFarTouch = () => el.id === 'npvol' || el.id === 'volpopvol';
-    const guardScrollTouch = () => el.hasAttribute('data-zvol');
+    const guardFarTouch = () => el.id === 'npvol' || el.id === 'volpopvol' || !!el.closest('#volpop');
+    const guardScrollTouch = () => !guardFarTouch() && el.hasAttribute('data-zvol');
     const farFromThumb = (clientX) => {
       const min = Number(el.min); const max = Number(el.max); const step = Number(el.step) || 1;
       const rect = el.getBoundingClientRect();

@@ -85,6 +85,26 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
         check(!state.errors.length, `${w} playing: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+    // Ended group ("Pick a zone"): Sound pill aria-label says no zone selected, not "Nothing playing on this zone"
+    {
+      const grp = { id: 'group:z1+z2', name: 'Kitchen + Study', output: 'group:z1+z2', transport: 'stopped', now_playing: null, queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 0, volume: { percent: 40 } };
+      const fixtures = { '/zones': { body: [grp] }, '/zones/group%3Az1%2Bz2': { body: grp }, '/outputs': { body: [] } };
+      const { page, context, state } = await fx.create(browser, 360, { mobile: true, fixtures, zone: 'group:z1+z2' });
+      let wsSock = null;
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        wsSock = ws;
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [grp] }));
+      });
+      try {
+        await fx.go(page, '/');
+        await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Kitchen + Study'));
+        wsSock.send(JSON.stringify({ type: 'zone_removed', seq: 1, zone: 'group:z1+z2' }));
+        const s = await until(async () => { const v = await pillState(page); return /Pick a zone/.test(v.words) ? v : null; });
+        check(!!s && /No zone selected/.test(s.label) && !/this zone/.test(s.label), `360 Pick a zone: Sound label says no zone selected (${s ? s.label : 'missing'})`);
+        check(!state.errors.length, `360 Pick a zone: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} failed`);
   process.exit(failed ? 1 : 0);

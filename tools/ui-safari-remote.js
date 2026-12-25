@@ -529,8 +529,45 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       const grpDragPosts = volPosts.slice(beforeGrpDrag);
       check(stepPost?.z === 'z1' && stepPost?.volume?.percent === z1BeforeStep + 1 && grpDragPosts.length === 1 && grpDragPosts[0]?.z === 'group:z1+z2' && grpDragPosts[0]?.volume?.percent === 35,
         `A3 [${ENGINE}]: member step targets z1 (${JSON.stringify(stepPost)}) and group slider sends single group POST (${JSON.stringify(grpDragPosts)})`);
+
+      // Far-from-thumb tap on #volpop .volpop-members [data-zvol] does not jump volume (guardFarTouch)
+      wsSock.send(JSON.stringify({ type: 'zone', seq: 29, state: { ...z1, volume: { percent: 10, muted: false } } }));
+      await until(() => page.evaluate(() => document.querySelector('#volpop .volpop-members [data-zvol="z1"]')?.value === '10'), 1500);
+      const beforeMemberFar = volPosts.length;
+      const memberFar = await page.evaluate(() => {
+        const s = document.querySelector('#volpop .volpop-members [data-zvol="z1"]');
+        const startVal = Number(s.value);
+        const r = s.getBoundingClientRect();
+        const x = r.left + r.width * 0.95;
+        const y = r.top + r.height / 2;
+        s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 21, isPrimary: true, clientX: x, clientY: y }));
+        s.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 21, isPrimary: true, clientX: x, clientY: y }));
+        s.value = '95';
+        s.dispatchEvent(new Event('input', { bubbles: true }));
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+        return { startVal, endVal: Number(s.value), w: Math.round(r.width) };
+      });
+      await sleep(80);
+      check(memberFar.endVal === memberFar.startVal && volPosts.length === beforeMemberFar,
+        `A3 [${ENGINE}]: far-from-thumb touch on #volpop member [data-zvol] does not jump (${memberFar.startVal}->${memberFar.endVal}, w=${memberFar.w}, posts=${volPosts.length - beforeMemberFar})`);
+
       await page.keyboard.press('Escape');
       await page.waitForSelector('#volpop', { state: 'hidden' });
+
+      // renderBar does not re-read pm.bar from localStorage once zones are seen
+      await page.evaluate(() => {
+        window.__pmBarGets = 0;
+        const orig = Storage.prototype.getItem;
+        window.__restoreStorageGet = () => { Storage.prototype.getItem = orig; };
+        Storage.prototype.getItem = function (k) {
+          if (k === 'pm.bar') window.__pmBarGets++;
+          return orig.call(this, k);
+        };
+      });
+      wsSock.send(JSON.stringify({ type: 'zone', seq: 30, state: { ...grp, now_playing: { ...grp.now_playing, position_ms: 45000 } } }));
+      await sleep(100);
+      const pmBarGets = await page.evaluate(() => { const n = window.__pmBarGets; window.__restoreStorageGet(); return n; });
+      check(pmBarGets === 0, `A3 [${ENGINE}]: renderBar skips localStorage pm.bar reads once zones are seen (${pmBarGets})`);
 
       // Unknown-level zone step + sends "up", not jumping from 0%
       const zUnknown = makeZone('z1', 'Dining', 'upnp:z1', 'playing', makeSong(1, 'Dinner Jazz'), null);
