@@ -12,7 +12,7 @@
 //! The group's topology comes from `ZoneGroupTopology.GetZoneGroupState`.
 
 use crate::output::UpnpOutput;
-use crate::{soap, Renderer, UpnpError, AV_TRANSPORT};
+use crate::{guard, soap, Renderer, UpnpError, AV_TRANSPORT};
 use async_trait::async_trait;
 use pm_model::{AudioFormat, OutputCaps, Volume};
 use pm_zones::{AudioSink, Output, OutputId, QueueItem, SinkError};
@@ -130,6 +130,8 @@ pub fn transport_target(player: &Renderer) -> String {
             .find(|g| g.members.iter().any(|(id, _)| *id == me))
             .filter(|g| g.coordinator != me)
             .and_then(|g| g.members.iter().find(|(id, _)| *id == g.coordinator))
+            // (another player: the one address a speaker names that is not its own)
+            .filter(|(_, loc)| guard::found_at(loc) || guard::same_host(loc, &player.location))
             .and_then(|(_, loc)| av_transport_at(loc))
             .unwrap_or_else(|| player.av_transport.clone()),
         Err(e) => {
@@ -488,6 +490,26 @@ mod tests {
                 "B BecomeCoordinatorOfStandaloneGroup".into()
             ]
         );
+    }
+
+    #[test]
+    fn a_coordinator_is_a_player_on_this_network() {
+        let state = Arc::new(Mutex::new(String::new()));
+        let b = fake_player("B", state.clone(), Arc::default());
+        let me = player("RINCON_B", &b);
+        for (at, there) in [
+            ("http://192.168.1.10:1400", true),
+            ("http://127.0.0.2:1400", false),
+            ("http://169.254.169.254:80", false),
+            ("http://8.8.8.8:1400", false),
+        ] {
+            *state.lock().unwrap() = format!(
+                r#"<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_A"><ZoneGroupMember UUID="RINCON_A" Location="{at}/xml/device_description.xml"/><ZoneGroupMember UUID="RINCON_B" Location="{b}/xml/device_description.xml"/></ZoneGroup></ZoneGroups></ZoneGroupState>"#
+            );
+            let theirs = av_transport_at(&format!("{at}/x")).unwrap();
+            let want = if there { theirs } else { me.av_transport.clone() };
+            assert_eq!(transport_target(&me), want, "{at}");
+        }
     }
 
     const STATE: &str = r#"<ZoneGroupState><ZoneGroups>

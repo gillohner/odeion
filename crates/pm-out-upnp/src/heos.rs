@@ -11,12 +11,12 @@
 //! Follows Music Assistant's `heos` provider (Apache-2.0; see NOTICE), which groups the same way.
 
 use crate::output::UpnpOutput;
-use crate::{Renderer, UpnpError};
+use crate::{guard, Renderer, UpnpError};
 use async_trait::async_trait;
 use pm_model::{AudioFormat, OutputCaps, Volume};
 use pm_zones::{AudioSink, Output, OutputId, QueueItem, SinkError};
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,18 +46,15 @@ pub struct Player {
 
 /// One CLI command (`player/get_players`, `group/set_group?pid=1,2`) to `host:port`, blocking.
 /// Skips the interim "command under process" answers and the change events a connection may
-/// carry, and fails unless the answer says `success`.
+/// carry, and fails unless the answer says `success` (within the first megabyte sent).
 pub fn command(host: &str, port: u16, cmd: &str) -> Result<serde_json::Value, UpnpError> {
-    let addr = (host, port)
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| UpnpError::Other(format!("HEOS: no address for {host}")))?;
+    let addr = guard::address(host, port)?;
     let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     stream.write_all(format!("heos://{cmd}\r\n").as_bytes())?;
     let name = cmd.split('?').next().unwrap_or(cmd);
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(stream.take(guard::ANSWER_MAX as u64));
     let mut line = String::new();
     loop {
         line.clear();
@@ -311,7 +308,6 @@ impl Drop for GroupSink {
 mod tests {
     use super::*;
     use pm_zones::outputs::PullOutput;
-    use std::io::Read;
     use std::sync::Mutex;
 
     /// A fake HEOS CLI: logs each command, answers `get_players` after an interim "command under
@@ -350,6 +346,17 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn a_cli_that_talks_without_end_is_given_up() {
+        let (d, _) = crate::guard::tests::device("127.0.0.1", |_, s| {
+            let _ = s.write_all(&vec![b' '; 2 * guard::ANSWER_MAX]);
+            let done = r#"{"heos": {"command": "player/get_players", "result": "success", "message": ""}}"#;
+            let _ = s.write_all(format!("\n{done}\n").as_bytes());
+        });
+        assert!(players("127.0.0.1", d.port()).is_err());
+        assert!(players("localhost", d.port()).is_err());
     }
 
     /// A fake UPnP renderer: logs `"<name> <action>"` (lower case) and answers every SOAP call.

@@ -1,5 +1,6 @@
 //! Minimal SOAP 1.1 client for UPnP control actions (blocking).
 
+use crate::guard::Http;
 use crate::UpnpError;
 use std::time::Duration;
 
@@ -45,17 +46,19 @@ pub fn call(
     let action_name = action.to_string();
     std::thread::scope(|sc| {
         sc.spawn(move || -> Result<String, UpnpError> {
-            let client = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(8))
-                .build()?;
-            let resp = client
-                .post(&url)
+            let http = Http::new(Duration::from_secs(8))?;
+            let resp = http
+                .request(reqwest::Method::POST, &url)?
                 .header("Content-Type", "text/xml; charset=\"utf-8\"")
                 .header("SOAPAction", soap_action)
                 .body(body)
                 .send()?;
             let status = resp.status();
-            let text = resp.text().unwrap_or_default();
+            // (the device did what it was asked, whatever became of its answer)
+            let text = http.text(resp).unwrap_or_else(|e| {
+                tracing::debug!(%url, "a SOAP answer was not read: {e}");
+                String::new()
+            });
             if !status.is_success() {
                 let detail = element_text(&text, "errorDescription")
                     .or_else(|| element_text(&text, "faultstring"))
@@ -138,6 +141,30 @@ pub fn didl(meta: &pm_zones::TrackMeta, uri: &str, protocol_info: &str) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_stays_on_the_renderers_host_and_reads_so_much() {
+        use crate::guard::tests::{device, whole};
+        use crate::guard::ANSWER_MAX;
+        use std::sync::atomic::Ordering;
+        let (other, asked) = device("127.0.0.2", |_, s| whole(s, "200 OK", "", "<a/>"));
+        let (d, _) = device("127.0.0.1", move |req, s| match req.split(' ').nth(1) {
+            Some("/away") => {
+                let to = format!("Location: http://{other}/av\r\n");
+                whole(s, "307 Temporary Redirect", &to, "")
+            }
+            Some("/large") => whole(s, "200 OK", "", &"x".repeat(2 * ANSWER_MAX)),
+            _ => whole(s, "200 OK", "", "<a/>"),
+        });
+        let play = |path: &str| call(&format!("http://{d}{path}"), crate::AV_TRANSPORT, "Play", &[]);
+        assert_eq!(play("/av").unwrap(), "<a/>");
+        assert!(play("/away").is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the other host was never asked");
+        // It was done; its answer is dropped
+        assert_eq!(play("/large").unwrap(), "");
+        let named = format!("http://localhost:{}/av", d.port());
+        assert!(call(&named, crate::AV_TRANSPORT, "Play", &[]).is_err());
+    }
 
     #[test]
     fn envelope_and_parsing() {
