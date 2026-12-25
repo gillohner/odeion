@@ -6,6 +6,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-25
 
+- **On a phone, a shared collection's page starts with a small cover beside its title and author,** as your own collections do, so its first songs show right away. Test: `tools/ui-phone-shared-copy.js`.
+- **In *Layout › Phone* on a wide screen, *Play* at the start of a song's row in *Songs*, *Bookmarks* and a genre is easier to hit:** 44 px instead of 32. Test: `tools/ui-phone-shared-list-and-row-actions.js`.
+- **Songs you have removed from your library no longer stop *Play* or *Add to queue* of an album or a list of your library's songs.** The other songs go in and the message says how many are gone. *Play* on a removed song's own row says that it isn't in the library any more, and starts nothing else. (Not yet for a removed song that you had already played or seen in a list since you opened the app.) Test: `tools/ui-item-radio-zone.js`.
+- **A *Play* no longer says what it left out once you have pressed *Play* on something else for that speaker.** Test: `tools/ui-item-radio-zone.js`.
+- **On a phone, *Rename* and *Remove* in *Your tags* no longer overlap:** there are 8 px between them. Test: `tools/ui-phone-tags-smart-select-focus.js`.
 - **Tagging a song in *Now playing* keeps the keyboard's place when the player is drawn again meanwhile.** After you add a suggested tag or take one off, the focus goes to the next one. The same tag isn't sent twice while your tags are read. Test: `tools/ui-phone-np-tags.js`.
 - **Back closes the dialog of a menu's choice also when you closed another menu with *Esc*, or picked from it, while that choice was at work.** With nothing open, one Back still leaves the page. Test: `tools/ui-menu-keys.js`.
 - **Notes you have just saved stay on the page** when an older answer arrives after them, and *Cancel* goes back to the saved words. Test: `tools/ui-search-redraw-focus-and-review.js`.

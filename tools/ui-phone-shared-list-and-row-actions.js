@@ -25,6 +25,14 @@ const fixtures = {
       { id: '0035WKVKQDHSM', name: 'Alice Ambient Picks With A Long Title', items: 3, description: 'Shared ambient tracks from late night sessions' },
     ],
   },
+  // (a long title without a space, and links beside the songs: the header's words at their widest)
+  [`/shared/${PK}/playlists/0035WKVKQDHSM`]: {
+    body: {
+      summary: { id: '0035WKVKQDHSM', name: 'Alice Ambient Picks Donaudampfschifffahrtsgesellschaftskapitaen', description: '', link: `pubky://${PK}/pub/social/v1/posts/0035WKVKQDHSM` },
+      entries: [{ kind: 'track', uri: fx.SONG }],
+      play_from: { items: [{ index: 0, uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', track_id: 1, plays_from: { service: 'library', label: 'Your library' } }] },
+    },
+  },
   '/favourites': {
     body: {
       uris: [fx.SONG, LINK],
@@ -106,6 +114,26 @@ const fixtures = {
           const opened = await page.waitForFunction(() => location.pathname.endsWith('/0035WKVKQDHSM'), null, { timeout: 3000 }).then(() => true, () => false);
           check(opened, `${cfg.name}: Enter on focused [data-shpl] opens the shared collection`);
         }
+        // The collection's own page: nothing of its header lies over another part or runs out of the screen, also with a
+        // long title and large text; the author's link, Play and the others keep 44 px on a phone
+        await fx.go(page, `/shared/${PK}/0035WKVKQDHSM`);
+        await page.waitForSelector('#shsongs [data-srow="0"]');
+        if (cfg.zoom > 1) { await textZoom(page, cfg.zoom); await page.waitForTimeout(100); }
+        const hero = await page.evaluate(() => {
+          const h = document.querySelector('#main > .hero'); const m = document.querySelector('#main'); const hr = h.getBoundingClientRect();
+          const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
+          const parts = { art: h.querySelector('.art'), eyebrow: h.querySelector('.eyebrow'), h1: h.querySelector('h1'), sub: h.querySelector('.sub'), ...Object.fromEntries([...h.querySelectorAll('.actions button')].map((b) => [b.id, b])) };
+          const names = Object.keys(parts); const b = Object.fromEntries(names.map((n) => [n, box(parts[n])]));
+          const over = []; for (let i = 0; i < names.length; i++) for (let k = i + 1; k < names.length; k++) { const p = b[names[i]]; const q = b[names[k]]; if (Math.min(p.r, q.r) - Math.max(p.l, q.l) > 0.5 && Math.min(p.b, q.b) - Math.max(p.t, q.t) > 0.5) over.push(`${names[i]}/${names[k]}`); }
+          const out = names.filter((n) => b[n].l < hr.left - 0.5 || b[n].r > hr.right + 0.5 || (n !== 'eyebrow' && parts[n].scrollWidth > parts[n].clientWidth + 1));
+          const a = document.querySelector('#shauthor').getBoundingClientRect(); if (a.left < hr.left - 0.5 || a.right > hr.right + 0.5) out.push('author'); const code = document.querySelector('#shauthor code'); if (code.scrollWidth > code.clientWidth + 1) out.push('author cut'); const cy = a.top + a.height / 2; const cx = a.left + a.width / 2;
+          const on = (y) => { const t = document.elementFromPoint(cx, y); return !!t && !!t.closest('#shauthor'); };
+          return { art: Math.round(b.art.r - b.art.l), beside: b.h1.l >= b.art.r, over, out, small: names.filter((n) => n.startsWith('sh') && b[n].b - b[n].t < 43.5), author: on(cy - 21) && on(cy + 21), doc: document.documentElement.scrollWidth - document.documentElement.clientWidth, main: m.scrollWidth - m.clientWidth };
+        });
+        const phone = cfg.mobile || cfg.layoutPhone;
+        check(hero.art === (phone ? 112 : 220) && hero.beside && !hero.over.length && !hero.out.length && hero.doc <= 0 && hero.main <= 0, `${cfg.name}: a shared collection's header with a long title fits, no part over another (${JSON.stringify(hero)})`);
+        if (phone) check(!hero.small.length && hero.author, `${cfg.name}: its buttons and the author's link are 44 px (${JSON.stringify(hero)})`);
+        await page.screenshot({ path: path.join(SHOTS, `shared-one-${cfg.name}.png`) });
       } finally { await context.close(); }
     }
 
@@ -187,9 +215,11 @@ const fixtures = {
             const cx = r.left + r.width / 2; const cy = r.top + r.height / 2;
             const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === b || b.contains(h)); };
             const run = (dx, dy) => { let d = 0; while (d < 40 && on(cx + dx * (d + 0.5), cy + dy * (d + 0.5))) d += 0.5; return d; };
-            return { w: r.width, h: r.height, reachW: run(-1, 0) + run(1, 0), reachH: run(0, -1) + run(0, 1) };
+            const row = b.closest('.track').getBoundingClientRect(); const name = document.querySelector('#favsongs .track .main-col .title').getBoundingClientRect();
+            return { w: r.width, h: r.height, reachW: run(-1, 0) + run(1, 0), reachH: run(0, -1) + run(0, 1), toName: name.left - (cx + 22), inRow: cy - 22 >= row.top - 0.5 && cy + 22 <= row.bottom + 0.5 };
           });
           check(!!rp && rp.reachW >= 43.5 && rp.reachH >= 43.5, `${cfg.name}: Bookmarks .rowplay has >= 44 px reach (${JSON.stringify(rp)})`);
+          check(!!rp && rp.toName >= 0 && rp.inRow, `${cfg.name}: that reach stays in its row and clear of the song's name (${JSON.stringify(rp)})`);
         }
         check(!state.errors.length, `${cfg.name}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }

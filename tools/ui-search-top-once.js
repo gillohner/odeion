@@ -426,8 +426,11 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
           tracks,
           fixtures: {
             '/search/tags': { body: { mine: [{ label: 'rock', count: 5 }], others: ['rock', 'ambient'] } },
+            '/library/tracks/2': { body: tracks[1] },
           },
         });
+        // (the album's songs do play in the end: that ends the spinner)
+        await run.context.addInitScript(() => { HTMLMediaElement.prototype.play = async function () { this.dispatchEvent(new Event('playing')); }; });
         await streamed(run.context, 'library,deezer', [line('library', [{ ...album, exact: true }, ...songs])]);
         await run.page.route('**/v1/item/album/lib-7', async (route) => {
           await Promise.race([
