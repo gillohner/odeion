@@ -197,19 +197,24 @@ const described = async (page, loc) => {
         {
           const at = `${width} nested-reply-draw`;
           const r0 = { post: `pubky://${ME}/pub/social/v1/posts/r0`, id: 'r0', author: ME, content: 'First reply', at: Date.now() - 2000, replies: 0, mine: true, parent: one.post };
+          const r1 = { post: `pubky://${ME}/pub/social/v1/posts/r1`, id: 'r1', author: ME, content: 'Other reply', at: Date.now() - 1000, replies: 0, mine: false, parent: one.post };
           const topNew = { post: `pubky://${ME}/pub/social/v1/posts/top1`, id: 'top1', author: ME, content: 'Top comment', at: Date.now(), replies: 0, mine: true, parent: fx.SONG };
-          let getUriCount = 0; let releaseShow; const showGate = new Promise((res) => { releaseShow = res; });
+          let getUriCount = 0; let getPostCount = 0; let dropR0 = false;
+          let releaseShow; const showGate = new Promise((res) => { releaseShow = res; });
           let showWaiting = false;
           const { page, context, state } = await fx.create(browser, width, { mobile, fixtures: base });
           await page.route(/\/v1\/comments(\?.*)?$/, async (r) => {
             const req = r.request(); const u = new URL(req.url());
-            if (req.method() === 'GET' && u.searchParams.get('post')) return r.fulfill({ json: { parent: one.post, comments: [r0], indexed: true } });
+            if (req.method() === 'GET' && u.searchParams.get('post')) {
+              getPostCount++;
+              return r.fulfill({ json: { parent: one.post, comments: dropR0 ? [r1] : [r0, r1], indexed: true } });
+            }
             if (req.method() === 'GET') {
               getUriCount++;
-              if (getUriCount === 1) return r.fulfill({ json: { parent: fx.SONG, comments: [{ ...one, replies: 1 }], indexed: true } });
+              if (getUriCount === 1) return r.fulfill({ json: { parent: fx.SONG, comments: [{ ...one, replies: 2 }], indexed: true } });
               showWaiting = true;
               await showGate;
-              return r.fulfill({ json: { parent: fx.SONG, comments: [topNew, { ...one, replies: 1 }], indexed: true } });
+              return r.fulfill({ json: { parent: fx.SONG, comments: [topNew, { ...one, replies: 2 }], indexed: true } });
             }
             if (req.method() === 'POST') return r.fulfill({ json: topNew });
             return r.fallback();
@@ -219,6 +224,7 @@ const described = async (page, loc) => {
             const sec = page.locator('#icomments');
             await sec.locator('[data-creplies]').first().click();
             await sec.locator('.comment-replies li.comment').first().waitFor();
+            const postReadsBefore = getPostCount;
             await sec.locator('.comments-body > form.comment-form textarea').fill('Top comment');
             await sec.locator('.comments-body > form.comment-form button').click();
             for (let i = 0; i < 200 && !showWaiting; i++) await page.waitForTimeout(25);
@@ -230,14 +236,38 @@ const described = async (page, loc) => {
             await nestedTa.fill('Nested draft');
             releaseShow();
             await sec.locator('li.comment', { hasText: 'Top comment' }).waitFor();
-            const focusOk = await page.evaluate((p) => {
+            const afterRedraw = await page.evaluate((p) => {
               const a = document.activeElement;
-              return !!a && a.matches('[data-creplies]') && a.dataset.creplies === p;
+              const open = document.querySelector(`[data-creplies="${p}"]`)?.getAttribute('aria-expanded');
+              return {
+                open,
+                stillInNested: !!a && a.matches('.comment-replies form.comment-form textarea') && a.value === 'Nested draft',
+              };
             }, one.post);
-            check(focusOk, `${at}: outer redraw while typing two levels down moves focus to parent replies button`);
-            await sec.locator(`[data-creplies="${one.post}"]`).click();
-            const keptDraft = await sec.locator('.comment-replies li.comment').first().locator('textarea').inputValue();
-            check(keptDraft === 'Nested draft', `${at}: nested draft survives redraw ("${keptDraft}")`);
+            check(afterRedraw.open === 'true' && getPostCount === postReadsBefore, `${at}: outer redraw keeps open replies from cache without extra /comments?post read (${JSON.stringify(afterRedraw)}, reads=${getPostCount - postReadsBefore})`);
+            check(afterRedraw.stillInNested, `${at}: nested draft and focus survive outer redraw`);
+            // Regression guard (pre-existing typing.chain fallback): replies refresh dropping the active nested reply moves focus to parent replies button
+            dropR0 = true;
+            let releaseReplies; const repliesGate = new Promise((res) => { releaseReplies = res; });
+            let holdReplies = false;
+            await page.route(/\/v1\/comments(\?.*)?$/, async (r) => {
+              const req = r.request(); const u = new URL(req.url());
+              if (req.method() === 'GET' && u.searchParams.get('post') && holdReplies) {
+                await repliesGate;
+                return r.fulfill({ json: { parent: one.post, comments: [r1, { post: `pubky://${ME}/pub/social/v1/posts/r2`, id: 'r2', author: ME, content: 'Posted while nested', at: Date.now(), replies: 0, mine: true, parent: one.post }], indexed: true } });
+              }
+              return r.fallback();
+            });
+            await sec.locator(`li.comment[data-cpost="${one.post}"] > .toolbar [data-creply]`).click();
+            const rForm = sec.locator(`li.comment[data-cpost="${one.post}"] > .comment-sub > form.comment-form`);
+            await rForm.locator('textarea').fill('Posted while nested');
+            holdReplies = true;
+            await rForm.locator('button').click();
+            await sec.locator('.comment-replies li.comment').first().locator(':scope > .comment-sub > form.comment-form textarea').focus();
+            releaseReplies();
+            await sec.locator('.comment-replies li.comment', { hasText: 'Posted while nested' }).waitFor();
+            const chainOk = await page.evaluate((p) => document.activeElement?.matches(`[data-creplies="${p}"]`), one.post);
+            check(chainOk, `${at}: replies refresh dropping active nested reply moves focus to parent replies button`);
             check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
           } finally { await context.close(); }
         }

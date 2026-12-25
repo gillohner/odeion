@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **Open reply threads stay open when a song or album page draws again** (such as after rating it or toggling a bookmark), without asking the node for the replies again. Reading replies that don't answer ends after 35 seconds so a hanging request no longer holds back updates. Tests: `tools/ui-comments-focus.js`, `tools/ui-comments-public.js`.
+
 ### 2026-12-24
 
 - **Back works while a menu's choice is still running.** One press leaves the page; before, the first one did nothing. A dialog or menu that opens a moment later still closes with Back and the page stays. Closing a sheet of Now playing right before Now playing itself no longer leaves an extra step for Back. Tests: `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-phone-dialog-actions.js`, `tools/ui-np-stop.js`.
