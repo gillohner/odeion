@@ -3598,6 +3598,8 @@ html[data-shell="phone"] .player .np-art-wait .spin { width: 20px; height: 20px;
 .np-bsheet[data-tab="lyrics"] .np-sheet-body { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
 .np-bsheet[data-tab="lyrics"] .lyrics { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 0; }
 .np-bsheet[data-tab="lyrics"] .lyrics[hidden] { display: none; }
+.lyrics-err { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); }
+.lyrics-err[hidden] { display: none; }
 .np-bsheet[data-tab="lyrics"] .lyric-lines { flex: 1; min-height: 0; max-height: none; overscroll-behavior: contain; padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
 .lyric-head { display: flex; align-items: center; gap: var(--sp-2); min-height: 48px; margin-bottom: var(--sp-1); }
 .lyric-how { flex: 1; min-width: 0; }
