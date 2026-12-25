@@ -37,9 +37,9 @@ async function openPicker(page, phone) {
 }
 // Presses (`press`) and waits until the page has said `words`
 const says = async (page, words, press) => {
-  await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+  await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
   await press();
-  await page.waitForFunction((w) => document.querySelector('#toast').textContent.includes(w), words);
+  await page.waitForFunction((w) => (document.querySelector('#toast')?.textContent || '').includes(w), words, { timeout: 10000 });
 };
 const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' && h.v === '/playlists').map((h) => { try { return JSON.parse(h.body).name; } catch { return null; } });
 
@@ -49,9 +49,9 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
     for (const width of [360, 412, 1280]) {
       const phone = width < 600; const at = `${width}px`;
       // (the album page has two songs: a list of one has no Select)
-      const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: { '/item/album/lib-7': { body: fx.itemPage('album', 'lib-7', [fx.track, { ...fx.track, id: 2, title: 'Journey Home', mbid: null, canonical_uri: null }]) } } });
+      const { context, page, state } = await fx.create(browser, width, { mobile: phone, tracks: [fx.track, fx.track2], fixtures: { '/item/album/lib-7': { body: fx.itemPage('album', 'lib-7', [fx.track, { ...fx.track, id: 2, title: 'Journey Home', mbid: null, canonical_uri: null }]) } } });
       if (phone) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
-      const tap = (sel) => (phone ? page.locator(sel).tap() : page.locator(sel).click());
+      const tap = (sel) => (phone ? page.locator(sel).first().tap() : page.locator(sel).first().click());
       try {
         // 1. no collection yet: the field names the new one; the row says the name it gets
         state.collections = [];
@@ -223,10 +223,123 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 
+        // 10. Add overtaken by a rename keeps the new name and updated count
+        state.collections = [{ ...cOlder, description: 'Old desc', items: 4, updated_at: 400 }];
+        let letRenAdd; const holdRenAdd = new Promise((res) => { letRenAdd = res; }); let sawRenAdd = false;
+        await page.unroute('**/v1/playlists/c1/items');
+        await page.route('**/v1/playlists/c1/items', async (r) => {
+          sawRenAdd = true;
+          await holdRenAdd;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: { ...cOlder, name: 'Older mix', description: 'Old desc', items: 5, updated_at: 500 } }) });
+        });
+        await page.route('**/v1/playlists/c1', async (r) => {
+          if (r.request().method() === 'GET') {
+            const cur = state.collections[0];
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: cur, playlist: { ...cur, items: [{ uri: fx.SONG }] }, tracks: [fx.track], entries: [{ kind: 'track', uri: fx.SONG }], local_tracks: [] }) });
+          }
+          if (r.request().method() === 'PUT') {
+            const b = r.request().postDataJSON();
+            const cur = state.collections[0];
+            const next = { ...cur, ...b, updated_at: 450 };
+            if (b.description === '') delete next.description;
+            state.collections = [next];
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: next }) });
+          }
+          return r.fallback();
+        });
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('#main .track');
+        await tap('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        await tap('dialog[open] [data-ppi="0"]');
+        for (let i = 0; i < 100 && !sawRenAdd; i++) await page.waitForTimeout(50);
+        await page.evaluate(() => { history.pushState({ v: 'playlist', arg: 'c1', depth: 1 }, '', '/playlist/c1'); dispatchEvent(new PopStateEvent('popstate', { state: history.state })); });
+        await page.waitForSelector('#plmore');
+        await tap('#plmore');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Rename' }).click();
+        await page.waitForSelector('dialog[open] input');
+        await page.locator('dialog[open] input').fill('Renamed mix');
+        await tap('dialog[open] button.primary');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await says(page, 'Added to “Older mix”', async () => letRenAdd());
+        await page.evaluate(() => { history.pushState({ v: 'tracks', depth: 2 }, '', '/tracks'); dispatchEvent(new PopStateEvent('popstate', { state: history.state })); });
+        await page.waitForSelector('#main .track');
+        await tap('#main .track [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first().click();
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        const renList = await page.evaluate(() => [...document.querySelectorAll('dialog[open] [data-ppi]')].map((b) => ({ name: b.querySelector('.name').textContent.trim(), sub: b.querySelector('.sub').textContent.trim() })));
+        check(renList.length === 1 && renList[0].name === 'Renamed mix' && /5 items/.test(renList[0].sub), `${at} add overtaken by rename keeps new name and count (${JSON.stringify(renList)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        // 11. New collection via createCollectionWith keeps the created collection in the picker if the follow-up GET /playlists fails
+        state.collections = [{ ...cOlder, items: 1, updated_at: 100 }];
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#isongs [data-selstart]');
+        await tap('#isongs [data-selstart]');
+        await page.locator('#isongs .selbox input').first().check();
+        await tap('.selbar [data-sel="playlist"]');
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        let failPlaylists = true;
+        await page.route('**/v1/playlists', async (r) => {
+          if (r.request().method() === 'POST') {
+            const { name } = r.request().postDataJSON();
+            const summary = { ...fx.summary, id: 'c-new', name, items: 1, updated_at: 999 };
+            state.collections = [summary, ...state.collections];
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary }) });
+          }
+          if (failPlaylists) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'playlists down' }) });
+          return r.fallback();
+        });
+        await page.locator('dialog[open] #ppq').fill('Kept on fail');
+        await says(page, 'Created “Kept on fail”', () => tap('dialog[open] [data-ppnew]'));
+        await tap('#isongs [data-selstart]');
+        await page.locator('#isongs .selbox input').first().check();
+        await tap('.selbar [data-sel="playlist"]');
+        await page.waitForSelector('dialog[open] [data-ppi]');
+        const keptNames = await page.evaluate(() => [...document.querySelectorAll('dialog[open] [data-ppi] .name')].map((b) => b.textContent.trim()));
+        check(keptNames.includes('Kept on fail'), `${at} New collection keeps new collection when /playlists refresh fails (${JSON.stringify(keptNames)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        failPlaylists = false;
+        await page.unroute('**/v1/playlists');
+        await page.unroute('**/v1/playlists/c1/items');
+        await page.unroute('**/v1/playlists/c1');
+
         await fx.cleanCopy(page);
         check(!state.errors.length, `${at} no page errors (${state.errors.join(' | ')})`);
       } catch (e) {
         check(false, `${at}: ${e.message.split('\n')[0]}`);
+      } finally { await context.close(); }
+    }
+
+    // 12. Hung GET /playlists in askPlaylists times out in 15 s instead of waiting forever
+    {
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track] });
+      await page.clock.install();
+      let asks = 0;
+      await page.route('**/v1/playlists', (r) => {
+        if (r.request().method() === 'GET') { asks++; return; } // hang forever
+        return r.fallback();
+      });
+      try {
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('#main .track [data-act="more"]');
+        await page.click('#main .track [data-act="more"]');
+        for (let i = 0; i < 40 && asks === 0; i++) await page.clock.fastForward(100);
+        await page.clock.fastForward(15500);
+        const addItem = page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).first();
+        await addItem.waitFor({ timeout: 5000 });
+        await addItem.click();
+        await page.waitForSelector('dialog[open] #ppfail:not([hidden]) [data-ppretry]', { timeout: 5000 });
+        const failText = await page.locator('dialog[open] #ppfail').innerText();
+        check(asks === 1 && /didn’t load/i.test(failText), `1280px hung GET /playlists times out after 15 s (${failText.trim()})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        check(!state.errors.length, `1280px timeout: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) {
+        check(false, `1280px timeout: ${e.message.split('\n')[0]}`);
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }

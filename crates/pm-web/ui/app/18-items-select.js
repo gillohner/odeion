@@ -134,15 +134,35 @@
   // from having none
   // One rule for the kept list: only an answer to askPlaylists replaces it, in the order they were asked. A change
   // made here shows at once (editPlaylists), and an answer asked for before it may not know it, so that one asks again
+  const PL_READ_MS = 15000;
   let playlistsAsked = 0; let playlistsKept = 0; let playlistsChanged = 0;
   const askPlaylists = async () => {
-    const seq = ++playlistsAsked; const list = await api('GET', '/playlists');
+    const seq = ++playlistsAsked;
+    const cut = new AbortController();
+    cut.signal.why = new Error('Couldn’t load your collections: the node didn’t answer in time.');
+    const limit = setTimeout(() => cut.abort(cut.signal.why), PL_READ_MS);
+    let list;
+    try { list = await api('GET', '/playlists', undefined, { signal: cut.signal }); }
+    finally { clearTimeout(limit); }
     if (seq < playlistsKept) return undefined; // (a later answer is in)
     if (seq < playlistsChanged) return askPlaylists();
     playlistsKept = seq; state.playlists = list; state.playlistsFailed = false; return undefined;
   };
   // (with no list kept there is nothing to change: a list made up from none would pass for all of them)
   const editPlaylists = (change) => { playlistsChanged = ++playlistsAsked; if (state.playlists.length) state.playlists = change(state.playlists); };
+  const playlistWriteSeq = () => ++playlistsAsked;
+  const applyPlaylistSummary = async (plId, seq, summary) => {
+    const cur = summary ? state.playlists.find((x) => x.id === plId) : null;
+    if (cur) {
+      // (a rename or edit made after this add started keeps its newer name and description)
+      const next = { ...summary };
+      if (seq < playlistsChanged || seq < playlistsKept) {
+        next.name = cur.name;
+        if ('description' in cur) next.description = cur.description; else delete next.description;
+      }
+      editPlaylists((l) => l.map((x) => (x.id === plId ? next : x)));
+    } else await readPlaylists(true);
+  };
   const readPlaylists = async (again) => {
     if (state.playlists.length && !again) return;
     const seq = playlistsAsked + 1; // (askPlaylists takes it)
@@ -257,8 +277,12 @@
     toast(head + col.note);
   };
   const createCollectionWith = async (name, col) => {
-    await api('POST', '/playlists', postColBody(col, { name }));
-    await askPlaylists();
+    const d = await api('POST', '/playlists', postColBody(col, { name }));
+    if (d && d.summary) {
+      if (state.playlists.length) editPlaylists((l) => [d.summary, ...l.filter((p) => p.id !== d.summary.id)]);
+      else if (playlistsKept > 0 && !state.playlistsFailed) { playlistsChanged = ++playlistsAsked; state.playlists = [d.summary]; }
+    }
+    await askPlaylists().catch(() => {});
     toast(`Created “${name}”${col.note}`);
   };
   // (a collection's links and posts can't be tagged; an album among them, a listener's, can)
@@ -460,7 +484,7 @@
   // answered is read again. A read under a hold that doesn't answer in 15 s shows "Couldn't load
   // this playlist" with Try again, so the list is never left inert. (one hold per playlist;
   // plDraws: each playlist draw's number)
-  const plHolds = new Map(); let plDraws = 0; const PL_HOLD_MS = 30000; const PL_READ_MS = 15000;
+  const plHolds = new Map(); let plDraws = 0; const PL_HOLD_MS = 30000;
   let plShown = null; // (the playlist whose rows were drawn last, its songs' uris in their order)
   const plHeld = (id) => plHolds.has(id);
   const plHoldShow = () => { $$('#plsongs, #pllocal').forEach((x) => { x.inert = true; }); if (selBar) $$('button', selBar).forEach((b) => { b.disabled = true; }); };
