@@ -1760,7 +1760,7 @@ html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn:acti
    their baselines meet (owner, 2026-10-31) */
 .pagebar { display: flex; align-items: center; gap: var(--sp-1) var(--sp-4); flex-wrap: wrap; margin-bottom: var(--sp-3h); }
 .pagebar .back { margin-bottom: 0; }
-.pagebar .back, .pagebar .crumbs ol { font-size: inherit; line-height: 20px; }
+.pagebar .back, .pagebar .crumbs ol { font-size: inherit; line-height: 1.43; }
 .crumbs ol { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); list-style: none; margin: 0; padding: 0; font-size: var(--fs-sm); color: var(--muted); }
 .crumbs li + li::before { content: '›'; margin-right: var(--sp-1); color: var(--muted); }
 .crumbs li[aria-current] { color: var(--fg-2); max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2375,12 +2375,20 @@ html[data-shell="phone"] .porder-grip { min-width: 44px; min-height: 44px; align
    two arrows, so a note wrapped into it ("Spotify · plays / on a Spotify / Connect device"). The
    note is its own line under the name, from the name's start to the row's end, without the "·"
    (8 px between the columns, not 10, so the longest note fits that line at 360). */
-html[data-shell="phone"] .porder-row { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr) auto auto; column-gap: var(--sp-2); row-gap: 0; }
+html[data-shell="phone"] .porder-row { container: porder / inline-size; display: grid; grid-template-columns: auto auto auto minmax(0, 1fr) auto auto; column-gap: var(--sp-2); row-gap: 0; }
 html[data-shell="phone"] .porder-row .grow { display: contents; }
 html[data-shell="phone"] .porder-name { grid-row: 1; grid-column: 4; min-width: 0; overflow-wrap: anywhere; }
 html[data-shell="phone"] .porder-note { grid-row: 2; grid-column: 4 / -1; margin: -2px 0 var(--sp-0h); }
 html[data-shell="phone"] .porder-dot { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } /* unseen, still read out: "Spotify · plays on …" */
 html[data-shell="phone"] .porder-row [data-odown] { margin-left: var(--sp-0h); } /* the two arrows stay 10 px apart, as their 6 px touch reach was */
+@container porder (width < 28ch) {
+  html[data-shell="phone"] .porder-name { grid-column: 4 / -1; }
+  html[data-shell="phone"] .porder-note { margin: 0; }
+  html[data-shell="phone"] .porder-row > :is([data-oup], [data-odown]) { grid-row: 2; margin-top: var(--sp-1); }
+  html[data-shell="phone"] .porder-row:has(.porder-note) > :is([data-oup], [data-odown]) { grid-row: 3; }
+  html[data-shell="phone"] .porder-row > [data-oup] { grid-column: 5; justify-self: end; }
+  html[data-shell="phone"] .porder-row > [data-odown] { grid-column: 6; }
+}
 /* Phone: inline tag input stays >= 44 px tall, >= 16 px so mobile browsers do not zoom on focus,
    and scales with text zoom up to the container width. */
 html[data-shell="phone"] .taginput { min-height: 44px; font-size: var(--fs-lg); width: min(100%, max(160px, 18ch)); }
@@ -3445,6 +3453,7 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
   /* Your tags' Rename and Remove already reach 44 px on phones; drop .btn.sm's extra -8px/-4px
      touch reach so adjacent buttons and rows never overlap. */
   html[data-shell="phone"] .yourtag-acts .btn.sm::before { content: none; }
+  html[data-shell="phone"] .qrbox .actions .btn.sm.lineact::before { content: none; }
   /* A zone card's Previous, Play and Next sit 6 px apart: 6 px round gave each gap to the later
      button (a tap just right of Previous played or paused, just right of Play skipped). The gaps
      are shared half and half instead; the outer edges keep their 6 px (45/46/45 px wide) */

@@ -213,6 +213,40 @@ async function noPush(page, selector, at, most) {
         check(!state.errors.length, `${at} long Back: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+    // At 200 % text size on a phone (both WebView text-size-adjust and inline font scaling),
+    // .pagebar .back and .back-l scale their line-height with the text instead of clipping
+    // descenders ("Journey" -> "Journev") at a fixed 20 px line-height.
+    const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+    const zoomed = await chromium.launch({ args: ZOOM_ARGS });
+    try {
+      for (const [mode, useTextZoom] of [['text-zoom-200', true], ['font-scale-200', false]]) {
+        const b = useTextZoom ? zoomed : browser;
+        const { page, context, state } = await fx.create(b, 360, { mobile: true, fixtures });
+        try {
+          await fx.go(page, '/song/lib-1');
+          await page.waitForSelector('#main .pagebar > .back .back-l');
+          if (useTextZoom) {
+            await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }' });
+            await page.waitForTimeout(100);
+          } else {
+            await page.evaluate(() => {
+              const all = [document.documentElement, ...document.querySelectorAll('body, body *')];
+              const fs = all.map((e) => parseFloat(getComputedStyle(e).fontSize));
+              all.forEach((e, i) => { e.style.fontSize = `${fs[i] * 2}px`; });
+            });
+          }
+          const scaled = await page.locator('#main .pagebar > .back').evaluate((btn) => {
+            const l = btn.querySelector('.back-l');
+            const cs = getComputedStyle(l);
+            const rect = l.getBoundingClientRect();
+            return { fs: parseFloat(cs.fontSize), lh: parseFloat(cs.lineHeight), h: rect.height, sh: l.scrollHeight, wide: document.documentElement.scrollWidth - innerWidth };
+          });
+          check(scaled.lh >= scaled.fs * 1.3 && scaled.sh <= scaled.h + 1 && scaled.wide <= 0, `360 at ${mode}: item page Back keeps full line height without clipping descenders (${JSON.stringify(scaled)})`);
+          if (!useTextZoom) await page.screenshot({ path: path.join(SHOTS, 'back-360-zoom.png') });
+          check(!state.errors.length, `360 at ${mode}: no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
+    } finally { await zoomed.close(); }
     // These rules belong to the phone layout: the desktop layout keeps its compact Back and top bar.
     const { page, context } = await fx.create(browser, 1024, { fixtures });
     try {
