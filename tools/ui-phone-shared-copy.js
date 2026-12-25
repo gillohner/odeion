@@ -265,11 +265,11 @@ async function runOlderCreateRead(browser) {
     await until(() => reads === 2, 'the read after New collection never came');
     await page.evaluate((u) => { history.pushState(null, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/shared/${PK2}/${SH1}`);
     await page.waitForSelector('#shcopy');
-    const behind = fx.landed(page, /\/v1\/playlists$/, () => {});
     await page.click('#shcopy');
     await page.waitForFunction(() => location.pathname === '/playlist/c-copied', null, { timeout: 10000 });
-    await behind;
+    // (the new collection is kept at once, so the copy sends no read of its own; the older answer lacks the copy: asked again)
     await fx.landed(page, /\/v1\/playlists$/, relSlow);
+    await until(() => reads === 3, 'the older answer was not asked again');
     await page.click('#plsongs [data-smore="0"]');
     await page.locator('[data-mi]:has-text("Add to collection")').click();
     await page.waitForSelector('dialog[open] #pplist');
@@ -308,7 +308,7 @@ async function runChangeDuringRead(browser) {
     await page.click('dialog[open] [data-ppnew]');
     await until(() => reads === 2, 'the read after New collection never came');
     await picker();
-    await page.click('dialog[open] [data-ppi]');
+    await page.locator('dialog[open] [data-ppi]', { hasText: 'Music and notes' }).click(); // (the new one is listed already, first)
     await page.waitForFunction(() => /Added to/.test(document.querySelector('#toast').textContent), null, { timeout: 10000 });
     await fx.landed(page, /\/v1\/playlists$/, relSlow);
     await until(() => ended === 3, 'the list was not read again after the change'); // (its answer is in, not only asked for)
