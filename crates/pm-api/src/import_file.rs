@@ -78,7 +78,7 @@ fn unpacks_too_large(file: &[u8], part: u64, whole: u64) -> bool {
     let mut buf = vec![0u8; 64 << 10];
     let mut all = 0;
     for i in 0..zip.len() {
-        // (one that can't be unpacked here can't be read by the import either)
+        // (one that can't be unpacked is the import's to refuse)
         let Ok(mut f) = zip.by_index(i) else { continue };
         let mut size = 0;
         while let Ok(n @ 1..) = f.read(&mut buf) {

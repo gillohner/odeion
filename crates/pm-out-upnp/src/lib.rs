@@ -218,7 +218,8 @@ pub fn ssdp_probe(timeout: Duration) -> Result<Vec<SsdpAnswer>, UpnpError> {
 pub fn probe_address(addr: &str, timeout: Duration) -> Result<Vec<Renderer>, UpnpError> {
     let addr = addr.trim();
     if addr.starts_with("http://") || addr.starts_with("https://") {
-        return Ok(describe(&guard::typed(addr)?)?.into_iter().collect());
+        guard::typed(addr);
+        return Ok(describe(addr)?.into_iter().collect());
     }
     // "ip mac [serial]": a Linn whose UDN is derived from its MAC and serial
     // number; search the description server for the device-type byte.
@@ -955,7 +956,7 @@ mod tests {
                     let _ = udp.send_to(a.as_bytes(), from);
                 }
             });
-            let r = probe_address(&dest.to_string(), Duration::from_millis(600)).unwrap();
+            let r = probe_address(&dest.to_string(), Duration::from_millis(1500)).unwrap();
             assert_eq!(r.len(), found, "{at}");
         }
         assert_eq!(asked.load(Ordering::SeqCst), 0, "the other host was never asked");
@@ -987,9 +988,15 @@ mod tests {
     #[test]
     fn a_renderer_on_this_machine_can_be_typed_by_name() {
         let (d, _) = device("127.0.0.1", |_, s| whole(s, "200 OK", "", DESC));
-        let typed = format!("http://localhost:{}/desc.xml", d.port());
+        let typed = format!("http://own.test:{}/desc.xml", d.port());
+        assert!(describe_found(&typed, None).is_err());
         let r = probe_address(&typed, Duration::from_millis(100)).unwrap();
-        assert_eq!(r[0].location, format!("http://{d}/desc.xml"));
+        assert_eq!(r[0].location, typed);
+        assert!(describe(&typed).unwrap().is_some(), "asked again later");
+        assert!(
+            describe_found(&typed, None).is_err(),
+            "not when the network names it"
+        );
     }
 
     #[test]

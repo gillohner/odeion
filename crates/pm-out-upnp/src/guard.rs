@@ -8,14 +8,15 @@
 //! - a redirect stays on the host that sent it;
 //! - an answer is read up to [`ANSWER_MAX`] and for as long as the request may take.
 //!
-//! An address the owner typed may be any, loopback too (a renderer on the node's own machine),
-//! except the ones cloud machines get their credentials from.
+//! An address or a name the owner typed may lead anywhere, to loopback too (a renderer on the node's
+//! own machine), except where cloud machines get their credentials from.
 
 use crate::UpnpError;
 use reqwest::blocking::{Client, RequestBuilder, Response};
+use std::collections::BTreeSet;
 use std::io::Read;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
-use std::sync::Arc;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use url::{Host, Url};
 
@@ -23,24 +24,35 @@ use url::{Host, Url};
 /// Sonos home some 100 KB.
 pub(crate) const ANSWER_MAX: usize = 1 << 20;
 
-/// Whether no speaker is ever at `ip`, whoever named it: not one device's address, or where cloud
-/// machines ask for their metadata and credentials.
+/// Where cloud machines ask for their metadata and credentials (AWS, Azure, Google, Oracle and
+/// others at the first; containers on AWS, Scaleway, Alibaba).
+const METADATA_V4: [Ipv4Addr; 5] = [
+    Ipv4Addr::new(169, 254, 169, 254),
+    Ipv4Addr::new(169, 254, 170, 2),
+    Ipv4Addr::new(169, 254, 170, 23),
+    Ipv4Addr::new(169, 254, 42, 42),
+    Ipv4Addr::new(100, 100, 100, 200),
+];
+
+/// The same over IPv6 (AWS and its containers, Google, Oracle, Scaleway, OpenStack).
+const METADATA_V6: [Ipv6Addr; 6] = [
+    Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x254),
+    Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x23),
+    Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x254),
+    Ipv6Addr::new(0xfd00, 0x00c1, 0, 0, 0, 0, 0xa9fe, 0xa9fe),
+    Ipv6Addr::new(0xfd00, 0x0042, 0, 0, 0, 0, 0, 0x42),
+    Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0xa9fe, 0xa9fe),
+];
+
+/// Whether no speaker is ever at `ip`, whoever named it: not one device's address, or a cloud's
+/// metadata service.
 fn never(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(v4) => {
             let o = v4.octets();
-            o[0] == 0
-                || o[0] >= 224
-                || (o[0] == 169 && o[1] == 254 && matches!(o[2], 169 | 170))
-                || o == [100, 100, 100, 200]
+            o[0] == 0 || o[0] >= 224 || METADATA_V4.contains(&v4)
         }
-        IpAddr::V6(v6) => {
-            let s = v6.segments();
-            v6.is_unspecified()
-                || v6.is_multicast()
-                || s[..2] == [0xfd00, 0x0ec2]
-                || (s[0] == 0xfe80 && s[6..] == [0xa9fe, 0xa9fe])
-        }
+        IpAddr::V6(v6) => v6.is_unspecified() || v6.is_multicast() || METADATA_V6.contains(&v6),
     }
 }
 
@@ -100,10 +112,21 @@ fn web(url: &str) -> Option<Url> {
     (matches!(url.scheme(), "http" | "https") && url.host().is_some()).then_some(url)
 }
 
-/// Whether `location`, named by a device on the network, is a place to look for a speaker. (A name
-/// passes; where it leads is checked when it is looked up.)
+/// The names the owner typed that lead out of the home network or to this machine: they may, when
+/// the owner gave them ([`typed`]).
+static TYPED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn is_typed(name: &str) -> bool {
+    TYPED.lock().unwrap_or_else(|e| e.into_inner()).contains(name)
+}
+
+/// Whether `location`, named by a device on the network, is a place to look for a speaker. (Where a
+/// name leads is checked when it is looked up; one that may lead anywhere is only for the owner.)
 pub(crate) fn found_at(location: &str) -> bool {
-    web(location).is_some_and(|u| literal(&u).is_none_or(speaker_at))
+    web(location).is_some_and(|u| match u.host() {
+        Some(Host::Domain(name)) => !is_typed(name),
+        _ => literal(&u).is_some_and(speaker_at),
+    })
 }
 
 /// Whether `location` is at the address `ip`.
@@ -133,52 +156,64 @@ pub(crate) fn on_its_host(location: &Url, url: Url) -> Option<Url> {
     Some(own)
 }
 
-/// A description URL the owner typed. A name for a place where no speaker is found (`localhost`,
-/// this machine's own name, a host elsewhere) is replaced by its address: the owner may name any,
-/// while a name from the network may not lead there.
-pub(crate) fn typed(url: &str) -> Result<String, UpnpError> {
-    let Some(mut u) = web(url).filter(|u| u.scheme() == "http") else {
-        return Ok(url.to_string());
+/// The owner typed this description URL: a name in it may lead where no speaker is looked for
+/// (`localhost`, this machine's own name, a host elsewhere), for as long as the node runs.
+pub(crate) fn typed(url: &str) {
+    let url = web(url);
+    let Some(Host::Domain(name)) = url.as_ref().and_then(Url::host) else {
+        return;
     };
-    let Some(Host::Domain(name)) = u.host() else {
-        return Ok(url.to_string());
-    };
-    let port = u.port_or_known_default().unwrap_or(80);
-    let mut all: Vec<IpAddr> = (name, port).to_socket_addrs()?.map(|a| a.ip()).collect();
-    if !all.iter().any(|ip| speaker_at(*ip)) {
-        all.sort_by_key(|ip| ip.is_ipv6());
-        if let Some(ip) = all.into_iter().find(|ip| !never(*ip)) {
-            let _ = u.set_ip_host(ip);
-            return Ok(u.to_string());
-        }
+    if lookup(name, 0).is_ok_and(|all| all.iter().any(|a| !speaker_at(a.ip()))) {
+        TYPED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_string());
     }
-    Ok(url.to_string())
+}
+
+/// The addresses of `name`.
+fn lookup(name: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    // (tests need names for this machine that are the same on every machine)
+    #[cfg(test)]
+    if name.ends_with(".test") {
+        return Ok(vec![([127, 0, 0, 3], port).into(), ([127, 0, 0, 1], port).into()]);
+    }
+    Ok((name, port).to_socket_addrs()?.collect())
+}
+
+/// The addresses of `name` the node may connect to: a speaker's, or any for a name the owner typed.
+fn allowed(name: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    let any = is_typed(name);
+    let mut all = lookup(name, port)?;
+    all.retain(|a| if any { !never(a.ip()) } else { speaker_at(a.ip()) });
+    if all.is_empty() {
+        return Err(std::io::Error::other(format!(
+            "{name} leads to no address a speaker has"
+        )));
+    }
+    Ok(all)
 }
 
 /// Where to connect for `host` (an address or a name) and `port`, by the same rules.
-pub(crate) fn address(host: &str, port: u16) -> Result<SocketAddr, UpnpError> {
+pub(crate) fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, UpnpError> {
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    let found = match host.parse::<IpAddr>() {
-        Ok(ip) => (!never(ip)).then(|| SocketAddr::new(ip, port)),
-        Err(_) => (host, port).to_socket_addrs()?.find(|a| speaker_at(a.ip())),
-    };
-    found.ok_or_else(|| UpnpError::Other(format!("{host} is not an address a speaker has")))
+    match host.parse::<IpAddr>() {
+        Ok(ip) if never(ip) => Err(UpnpError::Other(format!(
+            "{host} is not an address a speaker has"
+        ))),
+        Ok(ip) => Ok(vec![SocketAddr::new(ip, port)]),
+        Err(_) => Ok(allowed(host, port)?),
+    }
 }
 
-/// Names lead only to addresses a speaker has ([`speaker_at`]).
+/// Names lead only where [`allowed`] says.
 struct Speakers;
 
 impl reqwest::dns::Resolve for Speakers {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let found: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await?
-                .filter(|a| speaker_at(a.ip()))
-                .collect();
-            if found.is_empty() {
-                return Err(format!("{host} leads to no address a speaker has").into());
-            }
+            let found = tokio::task::spawn_blocking(move || allowed(&host, 0)).await??;
             Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
         })
     }
@@ -297,6 +332,7 @@ pub(crate) mod tests {
             "100.64.3.4",
             // No DHCP: every device picked its own
             "169.254.10.20",
+            "169.254.169.7",
             "fd12:3456::7",
             "fe80::1",
             "::ffff:192.168.1.20",
@@ -316,9 +352,11 @@ pub(crate) mod tests {
             // Clouds' metadata and credentials
             "169.254.169.254",
             "169.254.170.2",
+            "169.254.42.42",
             "::ffff:169.254.169.254",
             "100.100.100.200",
             "fd00:ec2::254",
+            "fd20:ce::254",
             "fe80::a9fe:a9fe",
             // Carrying another address
             "64:ff9b::a9fe:a9fe",
@@ -373,7 +411,7 @@ pub(crate) mod tests {
         }
         assert!(is_at("http://127.0.0.1:1/x", ip("127.0.0.1")));
         assert!(!is_at("http://127.0.0.2:1/x", ip("127.0.0.1")));
-        assert!(!is_at("http://localhost/x", ip("127.0.0.1")));
+        assert!(!is_at("http://here.test/x", ip("127.0.0.1")));
     }
 
     #[test]
@@ -396,19 +434,23 @@ pub(crate) mod tests {
     #[test]
     fn a_name_leads_only_to_a_speaker_unless_the_owner_typed_it() {
         let (d, asked) = device("127.0.0.1", |_, s| whole(s, "200 OK", "", "ok"));
-        let named = format!("http://localhost:{}/desc.xml", d.port());
+        let named = format!("http://typed.test:{}/desc.xml", d.port());
         let http = Http::new(Duration::from_secs(5)).unwrap();
         assert!(http.get(&named).is_err());
-        assert!(address("localhost", d.port()).is_err());
+        assert!(addresses("typed.test", d.port()).is_err());
+        assert!(found_at(&named), "looked up when it is asked");
         assert_eq!(asked.load(Ordering::SeqCst), 0);
-        let own = typed(&named).unwrap();
-        assert_eq!(own, format!("http://{d}/desc.xml"));
-        assert_eq!(http.get(&own).unwrap().1, "ok");
-        // An address stays as typed; the metadata service is nobody's speaker
-        assert_eq!(typed("http://1.2.3.4/d.xml").unwrap(), "http://1.2.3.4/d.xml");
+        typed(&named);
+        // Each of its addresses is tried: the device is at the second
+        assert_eq!(http.get(&named).unwrap().1, "ok");
+        assert_eq!(addresses("typed.test", 1).unwrap().len(), 2);
+        // A device on the network can't use it, nor another name for the same place
+        assert!(!found_at(&named));
+        assert!(http.get(&named.replace("typed", "other")).is_err());
+        // The metadata service is nobody's speaker
         let e = http.get("http://169.254.169.254/latest/").unwrap_err();
         assert!(e.to_string().contains("not an address a speaker has"), "{e}");
-        assert!(address("169.254.169.254", 1255).is_err());
+        assert!(addresses("169.254.169.254", 1255).is_err());
     }
 
     #[test]

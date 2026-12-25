@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 0, "the other host was never asked");
         // It was done; its answer is dropped
         assert_eq!(play("/large").unwrap(), "");
-        let named = format!("http://localhost:{}/av", d.port());
+        let named = format!("http://here.test:{}/av", d.port());
         assert!(call(&named, crate::AV_TRANSPORT, "Play", &[]).is_err());
     }
 

@@ -339,7 +339,7 @@ mod tests {
         assert!(renew(&away, "uuid:1").is_err());
         assert!(unsubscribe(&away, "uuid:1").is_err());
         assert_eq!(asked.load(Ordering::SeqCst), 0, "the other host was never asked");
-        let named = format!("http://localhost:{}/ev", d.port());
+        let named = format!("http://here.test:{}/ev", d.port());
         assert!(subscribe(&named, "http://node/cb").is_err());
     }
 
