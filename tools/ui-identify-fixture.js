@@ -550,15 +550,57 @@ const server = http.createServer(async (req, res) => {
       const redrawnWrite = await until(async () => page.evaluate(() => { const b = document.querySelector('#idwritenow'); return !!b && b !== window.__wn0; }), 4000);
       const midRedrawn = await page.evaluate(() => { const b = document.querySelector('#idwritenow'); return b ? { active: document.activeElement?.id, dis: b.disabled, busy: b.getAttribute('aria-busy'), ariaDis: b.getAttribute('aria-disabled') } : null; });
       check(redrawnWrite && !!midRedrawn && midRedrawn.active === 'idwritenow' && !midRedrawn.dis && midRedrawn.busy === 'true' && midRedrawn.ariaDis === 'true', `${W} Write now keeps focus and busy across running-card redraw (${JSON.stringify(midRedrawn)})`);
+      await page.evaluate(() => {
+        window.__writeToasts = 0;
+        const t = document.querySelector('#toast');
+        if (t) new MutationObserver(() => { if (/files updated/.test(t.textContent || '')) window.__writeToasts++; }).observe(t, { childList: true });
+      });
       await page.keyboard.press('Enter');
       await sleep(100);
       check(asked('POST', '/library/identify/write').length === 1, `${W} duplicate Enter on redrawn busy Write now sends nothing (${asked('POST', '/library/identify/write').length})`);
       relWrite();
       check(await until(async () => /4 files updated/.test(await page.locator('#toast').textContent())), `${W} Write now shows how many files updated`);
+      await sleep(50);
+      const toastWrites = await page.evaluate(() => window.__writeToasts);
+      check(toastWrites === 1, `${W} duplicate Enter on redrawn busy Write now says one result, not two (${toastWrites})`);
       const afterWrite = await page.evaluate(() => { const b = document.querySelector('#idwritenow'); return b ? { active: document.activeElement?.id, busy: b.getAttribute('aria-busy'), ariaDis: b.getAttribute('aria-disabled') } : null; });
       check(!!afterWrite && afterWrite.active === 'idwritenow' && !afterWrite.busy && !afterWrite.ariaDis, `${W} Write now keeps focus and clears busy after answer (${JSON.stringify(afterWrite)})`);
       check(!errors.length, `${W} no page errors ${errors.slice(0, 3).join(' | ')}`);
       check(!outside.length, `${W} nothing asked outside the loopback server ${outside.slice(0, 3).join(' ')}`);
+      await ctx.close();
+    }
+    // Redraws of Write now during an active write must not keep refreshing pressing++ in usage insights
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', serviceWorkers: 'block' });
+      await ctx.addInitScript(() => {
+        localStorage.setItem('pm.token', 't'); localStorage.setItem('pm.zone', 'browser');
+        window.__usageApis = [];
+        window.PM_USAGE = { mount() {}, end() {}, nav() {}, loaded() {}, shortcut() {}, renderPersonal() {}, renderNode() {}, on() { return false; }, apiDone(m, p) { window.__usageApis.push(`${m} ${p}`); } };
+      });
+      const page = await ctx.newPage();
+      let relWrite; const writeGate = new Promise((res) => { relWrite = res; });
+      let idReads = 0;
+      fx = {
+        log: [],
+        routes: {
+          'GET /library/identify': async () => { idReads++; return [200, status({ write_ids: true, phase: 'running', progress: { running: true, total: 30, done: 10, identified: 5, suggested: 0, unknown: 0, errors: 0 }, counts: { total: 120, identified: 90, suggested: 0, unknown: 4, unchecked: 26, by: { tags: 10, album: 80 } } })]; },
+          'POST /library/identify/write': async () => { await writeGate; return [200, { written: 2, skipped: [] }]; },
+        },
+      };
+      await page.clock.install();
+      await page.goto(`${BASE}/library/node`);
+      await page.waitForSelector('#idwritenow', { timeout: 6000 });
+      await page.locator('#idwritenow').focus();
+      await page.keyboard.press('Enter');
+      await until(async () => fx.log.some((x) => x.method === 'POST' && x.path === '/library/identify/write'));
+      for (let t = 0; t < 10500; t += 1500) await page.clock.fastForward(1500);
+      const readsBefore = idReads;
+      await page.evaluate(() => { window.__usageApis = []; });
+      await page.clock.fastForward(2000);
+      await until(async () => idReads > readsBefore);
+      const usageAfter = await page.evaluate(() => window.__usageApis.filter((x) => x === 'GET /library/identify'));
+      check(idReads > readsBefore && usageAfter.length === 0, `Write now redraws do not count later polling reads in usage insights (reads ${readsBefore}->${idReads}, usage=${JSON.stringify(usageAfter)})`);
+      relWrite();
       await ctx.close();
     }
   } finally {

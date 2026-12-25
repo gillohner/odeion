@@ -365,6 +365,150 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       check(!state.errors.length, `${at} (${asListener ? 'listener' : 'owner'}): code-refill: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
+    // 9. Reloading Settings target addresses keeps Advanced & section target; section routes jump there
+    {
+      const { context, page, state } = await open({
+        '/people': { body: { people: Array.from({ length: 8 }, (_, k) => ({ key: 'a'.repeat(51) + k, name: `Person ${k + 1}`, access: 'music', music_enabled: true })), invites: [], homeserver: { configured: false, reachable: false } } },
+        '/people/zones': { body: { zones: [] } },
+        '/party': { body: [] },
+        '/usage/me': { body: { schema: 'pm-usage/1', node_on: true, sharing: true, saved: true, choice: 1, generation: 1, notice_seen: 1, notice_version: 1, role: 'owner', limits: { raw_retention_days: 14, aggregate_retention_days: 90 } } },
+        '/node/usage': { body: { enabled: false, saved: true, generation: 1, events: 0, aliases: 0, limits: { raw_retention_days: 14, aggregate_retention_days: 90 } } },
+        '/homeserver/bundled': { body: { configured: true, reachable: true, icann_domain: 'hs.example', users: 2, unused_invites: 1, disk_used_mb: 12 } },
+        '/remote/tunnel': { body: { available: true, configured: true, homeserver_domain: 'pub.example', homeserver_reachable: true } },
+      });
+      await page.setViewportSize({ width, height: 640 });
+      for (const [url, tab, sel, adv, ctlSel] of [
+        ['/settings/privacy', 'accounts', '#usageme', true, '[data-usage="stop"]'],
+        ['/settings/apps', 'services', '#svcadv', true, null],
+        ['/settings/usage', 'node', '#usagenode', true, '[data-usage-node="on"]'],
+        ['/settings/backup', 'node', '#backupcard', true, null],
+        ['/settings/people', 'node', '#peoplebox', false, null],
+        ['/settings/discover', 'node', '#set-discover', false, null],
+        ['/settings/homeserver', 'node', '#set-homeserver', false, null],
+        ['/settings/remote', 'node', '#remotebox', false, null],
+      ]) {
+        const targetBox = (s, ctl) => page.evaluate(([q, c]) => {
+          const m = document.querySelector('#main');
+          const el = document.querySelector(q);
+          const box = el && getComputedStyle(el).display === 'contents' ? (el.firstElementChild || el.closest('.set-group') || el) : el;
+          if (!m || !box) return null;
+          const r = box.getBoundingClientRect(); const mr = m.getBoundingClientRect();
+          const cr = c ? document.querySelector(`${q} ${c}`)?.getBoundingClientRect() : null;
+          return { st: m.scrollTop, inView: r.height > 0 && r.top < mr.bottom && r.bottom > mr.top && (!c || (!!cr && cr.height > 0 && cr.top >= mr.top && cr.bottom <= mr.bottom)) };
+        }, [s, ctl]);
+        const waitSettled = (s, ctl) => page.waitForFunction(([t, q, c]) => {
+          const m = document.querySelector('#main');
+          const el = document.querySelector(q);
+          const box = el && getComputedStyle(el).display === 'contents' ? (el.firstElementChild || el.closest('.set-group') || el) : el;
+          if (!m || !box || document.querySelector(`#set-${t} .skeleton`)) return false;
+          const r = box.getBoundingClientRect(); const mr = m.getBoundingClientRect();
+          const cr = c ? document.querySelector(`${q} ${c}`)?.getBoundingClientRect() : null;
+          return m.scrollTop > 0 && r.height > 0 && r.top < mr.bottom && r.bottom > mr.top && (!c || (!!cr && cr.height > 0 && cr.top >= mr.top && cr.bottom <= mr.bottom));
+        }, [tab, s, ctl], { timeout: 8000 }).catch(() => {});
+        await fx.go(page, url);
+        await page.waitForSelector(`#set-${tab}:not([hidden]) ${sel}`, { state: 'attached', timeout: 8000 });
+        await waitSettled(sel, ctlSel);
+        const beforeUrl = await page.evaluate(() => location.pathname + location.search);
+        const b1 = await targetBox(sel, ctlSel);
+        await page.reload({ waitUntil: 'load' });
+        await page.waitForSelector(`#set-${tab}:not([hidden]) ${sel}`, { state: 'attached', timeout: 8000 });
+        await waitSettled(sel, ctlSel);
+        const advOk = !adv || await page.$eval(`#set-${tab} details.set-adv`, (d) => d.open);
+        const b2 = await targetBox(sel, ctlSel);
+        check(beforeUrl === url && advOk && b1 && b1.st > 0 && b1.inView && b2 && b2.inView, `${at}: ${url} jumps to ${sel} and keeps target across reload (${beforeUrl}, adv=${advOk}, before=${JSON.stringify(b1)}, after=${JSON.stringify(b2)})`);
+      }
+      check(!state.errors.length, `${at}: reload/jumps: no page errors (${state.errors.join('; ')})`);
+      await context.close();
+    }
+    // 10. /settings/apps never jumps to Advanced a second time when an overlapping draw finishes after the first list
+    {
+      let holdNodeSettings = null; let holdFirstSources = null; let sourcesRead = 0;
+      let settingsHits = 0; let onSecondSettings; const secondSettingsHit = new Promise((res) => { onSecondSettings = res; });
+      let onSecondSources; const secondSourcesDone = new Promise((res) => { onSecondSources = res; });
+      const { context, page, state } = await open({ '/info': info(true) });
+      await page.setViewportSize({ width, height: 640 });
+      await context.route('**/v1/sources', async (r) => {
+        sourcesRead++;
+        if (sourcesRead === 1 && holdFirstSources) await holdFirstSources;
+        await r.fulfill({ contentType: 'application/json', body: JSON.stringify(listOf()) });
+        if (sourcesRead >= 2) onSecondSources();
+      });
+      await context.route('**/v1/node/settings', async (r) => {
+        if (r.request().method() === 'GET') {
+          settingsHits++;
+          if (settingsHits === 2) onSecondSettings();
+          if (holdNodeSettings) await holdNodeSettings;
+        }
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ contact: '', discovery: false, token_replaceable: true }) });
+      });
+      let freeSources; holdFirstSources = new Promise((res) => { freeSources = res; });
+      await fx.go(page, '/settings/apps');
+      await page.waitForSelector('#servicesbox', { state: 'attached', timeout: 8000 });
+      let freeSettings; holdNodeSettings = new Promise((res) => { freeSettings = res; });
+      // Wait for a second Settings draw (scan ended) to block on GET /node/settings while the first /sources is still open
+      state.fixtures['/info'] = info(false);
+      check(await within(secondSettingsHit, 8000), `${at}: /settings/apps second Settings draw started while first /sources waited`);
+      holdFirstSources = null; freeSources();
+      await page.waitForSelector('details.set-adv[data-adv="services"][open]', { timeout: 8000 });
+      await page.evaluate(() => { document.querySelector('details.set-adv[data-adv="services"]').open = false; document.querySelector('#main').scrollTop = 0; });
+      holdNodeSettings = null; freeSettings();
+      check(await within(secondSourcesDone, 8000), `${at}: /settings/apps second draw's /sources finished`);
+      await page.waitForTimeout(250);
+      const stayedClosed = await page.evaluate(() => !document.querySelector('details.set-adv[data-adv="services"]')?.open && document.querySelector('#main').scrollTop === 0);
+      check(stayedClosed, `${at}: /settings/apps overlapping redraw does not reopen or jump to Advanced a second time`);
+      check(!state.errors.length, `${at}: apps no double-jump: no page errors (${state.errors.join('; ')})`);
+      await context.close();
+    }
+    // 11. Leaving Settings while Add renderer or Restore is in flight throws no error, and typed backup passphrase stays
+    {
+      const { context, page, state } = await open();
+      let freeRend; const slowRend = new Promise((res) => { freeRend = res; });
+      let freeRest; const slowRest = new Promise((res) => { freeRest = res; });
+      let freeBk; const slowBk = new Promise((res) => { freeBk = res; });
+      await context.route('**/v1/outputs/upnp', async (r) => { await slowRend; return r.fulfill({ contentType: 'application/json', body: JSON.stringify([{ id: 'u1', name: 'Speaker' }]) }); });
+      await context.route('**/v1/restore*', async (r) => {
+        const u = new URL(r.request().url());
+        if (u.searchParams.get('check')) return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ from_node: 'Old', made_at: 1700000000, counts: { tracks: 1, identified: 0, playlists: 0, favourites: 0, tags: 0, plays: 0 }, locked_signins: false, left_out: [] }) });
+        await slowRest;
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ restored: { tracks: 1, identified: 0, playlists: 0, favourites: 0, tags: 0, plays: 0 }, rescan_started: false, signed_in: [], sign_in_again: [], notes: [], missing_folders: [] }) });
+      });
+      await context.route('**/v1/backup', async (r) => { await slowBk; return r.fulfill({ contentType: 'application/octet-stream', headers: { 'content-disposition': 'attachment; filename="x.pmbackup"' }, body: 'x' }); });
+      // (a) Add renderer -> leave Settings before answer
+      await fx.go(page, '/settings/playback');
+      await page.waitForSelector('#set-playback details.set-adv', { state: 'attached', timeout: 8000 });
+      await page.evaluate(() => { const d = document.querySelector('#set-playback details.set-adv'); if (d) d.open = true; });
+      await page.locator('#rendaddr').fill('192.168.1.50');
+      await page.locator('#rendadd').click();
+      await page.evaluate(() => document.querySelector('[data-view="playlists"]').click());
+      await page.waitForSelector('#rendaddr', { state: 'detached' });
+      freeRend();
+      await page.waitForFunction(() => /Renderer added/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 6000 });
+      const rendErr = await page.evaluate(() => document.querySelector('#toast')?.classList.contains('error'));
+      check(!rendErr && !state.errors.length, `${at}: leaving Settings before Add renderer settles shows no error toast`);
+      // (b) Restore -> leave Settings before answer
+      await fx.go(page, '/settings/backup');
+      await page.locator('#rsfile').setInputFiles({ name: 'test.pmbackup', mimeType: 'application/octet-stream', buffer: Buffer.from('x') });
+      await page.locator('#rsgo').click(); // arm
+      await page.locator('#rsgo').click(); // start
+      await page.evaluate(() => document.querySelector('[data-view="playlists"]').click());
+      await page.waitForSelector('#rsreport', { state: 'detached' });
+      freeRest();
+      await page.waitForFunction(() => /Backup restored/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 6000 });
+      const restErr = await page.evaluate(() => document.querySelector('#toast')?.classList.contains('error'));
+      check(!restErr && !state.errors.length, `${at}: leaving Settings before Restore settles shows no error toast`);
+      // (c) Typing a new passphrase while backup is in flight keeps the new passphrase
+      await fx.go(page, '/settings/backup');
+      await page.locator('#bkpass').fill('first');
+      await page.locator('#bkpass2').fill('first');
+      await page.locator('#bkdown').click();
+      await page.locator('#bkpass').fill('second');
+      freeBk();
+      await page.waitForFunction(() => /Backup saved/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 6000 });
+      const keptPass = await page.locator('#bkpass').inputValue();
+      check(keptPass === 'second', `${at}: passphrase typed during backup is kept (${keptPass})`);
+      check(!state.errors.length, `${at}: async settings forms: no page errors (${state.errors.join('; ')})`);
+      await context.close();
+    }
   }
   await browser.close();
   console.log(`\n${passed} ok, ${failed} FAIL`);

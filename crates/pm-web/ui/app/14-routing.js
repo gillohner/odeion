@@ -121,11 +121,11 @@
     dac: { tab: 'device' },
     node: { tab: 'node' },
     about: { tab: 'node' },
-    people: { tab: 'node' },
+    people: { tab: 'node', jump: 'people' },
     nodehome: { tab: 'node', adv: true, jump: 'nodehome' },
-    remote: { tab: 'node' },
-    discover: { tab: 'node' },
-    homeserver: { tab: 'node' },
+    remote: { tab: 'node', jump: 'remote' },
+    discover: { tab: 'node', jump: 'discover' },
+    homeserver: { tab: 'node', jump: 'homeserver' },
     backup: { tab: 'node', adv: true, jump: 'restore' },
     usage: { tab: 'node', adv: true, jump: 'usage' },
   };
@@ -317,7 +317,7 @@
         // (an id with `/`, `../` or `%` in it stays one segment of the address: its page, not another)
         ['item', { kind: 'album', id: 'mb-x/../../playlists' }], ['item', { kind: 'song', id: 'mb-100%/x' }], ['releases', { id: 'mb-x/../../y', section: 'albums' }],
         ['home-section', { section: 'trending-songs' }], ['home-section', { section: 'trending-albums', window: '30d' }], ['tag', 'hip-hop,german'],
-        ['playlist', 'abc123'], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o' }], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o', id: '0035WKVKQDHSM' }], ['genre', 4], ['settings', { tab: 'services', source: 'tidal' }], ['settings', { tab: 'accounts', adv: true, jump: 'privacy' }], ['settings', { tab: 'node', adv: true, jump: 'restore' }], ['search', { q: 'queen' }], ['search', { q: 'queen', in: 'tidal' }]];
+        ['playlist', 'abc123'], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o' }], ['shared', { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o', id: '0035WKVKQDHSM' }], ['genre', 4], ['settings', { tab: 'services', source: 'tidal' }], ['settings', { tab: 'accounts', adv: true, jump: 'privacy' }], ['settings', { tab: 'node', jump: 'people' }], ['settings', { tab: 'node', adv: true, jump: 'restore' }], ['search', { q: 'queen' }], ['search', { q: 'queen', in: 'tidal' }]];
       const saved = location.pathname + location.search;
       const out = cases.map(([v, arg]) => {
         const path = pathFor(v, arg); if (!path) return `FAIL ${v}: no path`;

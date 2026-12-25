@@ -7,15 +7,14 @@
           const sDraw = ++settingsDraw; // (a slower, older read of Settings doesn't draw over a newer one: a Try again after Save)
           drawStale = () => sDraw !== settingsDraw || state.view !== 'settings'; // (nor does its error page: a read that fails after a newer draw, or once another page is open)
           const viewArgObj = state.viewArg && typeof state.viewArg === 'object' ? state.viewArg : null;
-          const askedSource = viewArgObj && viewArgObj.source && state.askedSourceGen !== navGen ? viewArgObj.source : null;
-          const askedAdv = !!(viewArgObj && viewArgObj.adv) && state.askedAdvGen !== navGen;
-          const argJump = viewArgObj && viewArgObj.jump && state.argJumpGen !== navGen ? viewArgObj.jump : null;
+          const askedSource = () => (viewArgObj && viewArgObj.source && state.askedSourceGen !== navGen ? viewArgObj.source : null);
+          const askedAdv = () => !!(viewArgObj && viewArgObj.adv) && state.askedAdvGen !== navGen;
+          const argJump = () => (viewArgObj && viewArgObj.jump && state.argJumpGen !== navGen ? viewArgObj.jump : null);
           // (what an address asks of Music services is done once its list is on screen, which is read after the page)
-          const markConsumed = (listDrawn) => {
-            if (!listDrawn && viewArgObj && viewArgObj.tab === 'services') return;
-            if (askedSource) state.askedSourceGen = navGen;
-            if (askedAdv) state.askedAdvGen = navGen;
-            if (argJump) state.argJumpGen = navGen;
+          const markConsumed = (listDrawn = !(viewArgObj && viewArgObj.tab === 'services'), advDrawn = listDrawn, jumpDrawn = advDrawn) => {
+            if (listDrawn && askedSource()) state.askedSourceGen = navGen;
+            if (advDrawn && askedAdv()) state.askedAdvGen = navGen;
+            if (jumpDrawn && argJump()) state.argJumpGen = navGen;
           };
           const sameSettings = state.drawnPage === 'settings';
           // Drawn again in place: Music services stays on screen until it is read again, and the scroll and the
@@ -30,7 +29,7 @@
           const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
           const row = (label, h, ctl, cls = '') => `<div class="set-row ${cls}"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
           const block = (label, h, body, id = '') => `<div class="set-row set-block"${id ? ` id="${id}"` : ''}>${label || h ? `<div class="set-label">${label ? `<div class="set-name">${label}</div>` : ''}${help(h)}</div>` : ''}<div class="set-body">${body}</div></div>`;
-          const group = (title, body) => `<div class="set-group">${title ? `<h3 class="set-h">${title}</h3>` : ''}<div class="set-rows">${body}</div></div>`;
+          const group = (title, body, id = '') => `<div class="set-group"${id ? ` id="${id}"` : ''}>${title ? `<h3 class="set-h">${title}</h3>` : ''}<div class="set-rows">${body}</div></div>`;
           const appDiagRow = () => (window.pmDesktop && window.pmDesktop.platform === 'android' && window.pmDesktop.playbackLog && tauriInvoke() ? row('Playback log', 'Recent service, session, focus and transport times on this device (no addresses or tokens).', `<div class="toolbar"><button class="btn sm" id="pmdlogcopy">Copy</button><button class="btn sm ghost" id="pmdlogshare">Share</button></div>`) : '');
           const wireAppDiag = (root) => {
             const copy = $('#pmdlogcopy', root);
@@ -131,7 +130,7 @@
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
             bindLayoutPick();
             loadOrder();
-            if (hasPhoneSources) mountMusicServices($('#servicesbox', main), { api, phoneOnly: true, askedSource, sameSettings, onDrawn: () => markConsumed(true) });
+            if (hasPhoneSources) mountMusicServices($('#servicesbox', main), { api, phoneOnly: true, askedSource: askedSource(), sameSettings, onDrawn: (listOk) => markConsumed(listOk, true) });
             bindDac(phoneOut);
             wireAppDiag(main);
             $('#phoneleave').onclick = (e) => phoneCmd(e.currentTarget, 'phone_leave', true);
@@ -163,7 +162,8 @@
             const { active } = tabs;
             if (active) state.settingsTab = active;
             const panel = (k, html) => tabs.panel(k, html);
-            const accOpenAdv = (active === 'accounts' && askedAdv) || openAdvs.has('accounts');
+            const wantJump = argJump();
+            const accOpenAdv = (active === 'accounts' && askedAdv()) || openAdvs.has('accounts');
             const accPanel = group('You', row(esc((who && who.name) || 'Signed in with Pubky Ring'), keyHtml(me.key), `<button class="btn" id="lsignout">${icon('logout')} Log out</button>`) + hsRow)
               + group('Your sign-ins on this node', '<div id="mysignins" class="pa-rows"></div>')
               + `<details class="set-adv" data-adv="accounts" ${accOpenAdv ? 'open' : ''}><summary>Advanced</summary>`
@@ -174,24 +174,28 @@
             const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + diagGroup();
             const placed = put(tabs.page(`${panel('accounts', accPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playPanel)}${panel('device', devPanel)}`));
             tabs.wire(main, onTab);
-            markConsumed(); placed();
-            let autoTop = null;
+            markConsumed(!(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services') && (!window.PM_USAGE || wantJump !== 'privacy')); placed();
+            let userMoved = false;
+            const onMove = () => { userMoved = true; };
+            ['pointerdown', 'wheel', 'touchstart', 'keydown'].forEach((ev) => main.addEventListener(ev, onMove, { passive: true }));
+            const unbindMove = () => ['pointerdown', 'wheel', 'touchstart', 'keydown'].forEach((ev) => main.removeEventListener(ev, onMove));
             const jumpPrivacy = () => {
-              if (argJump !== 'privacy' || sDraw !== settingsDraw) return;
-              if (autoTop !== null && Math.abs(main.scrollTop - autoTop) > 4) return;
+              if (wantJump !== 'privacy' || sDraw !== settingsDraw || userMoved) return;
               const u = $('#usageme', main);
-              if (u) { u.scrollIntoView({ block: 'nearest', behavior: 'instant' }); autoTop = main.scrollTop; }
+              const target = u && getComputedStyle(u).display === 'contents' ? (u.closest('.set-group') || u.firstElementChild || u) : u;
+              if (target) target.scrollIntoView({ block: 'nearest', behavior: 'instant' });
             };
             jumpPrivacy();
             state.drawnPage = 'settings';
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
             bindLayoutPick();
             loadOrder();
-            if (window.PM_USAGE) Promise.resolve(PM_USAGE.renderPersonal($('#usageme', main))).finally(jumpPrivacy);
+            if (window.PM_USAGE) Promise.resolve(PM_USAGE.renderPersonal($('#usageme', main))).finally(() => { jumpPrivacy(); unbindMove(); if (sDraw === settingsDraw && wantJump === 'privacy') state.argJumpGen = navGen; });
+            else unbindMove();
             wireLogOut($('#lsignout'));
             wireAppDiag(main);
             mountSignIns($('#mysignins', main), { kept: keptSignIns() });
-            mountMusicServices($('#servicesbox', main), { api, listener: true, askedSource, sameSettings, onDrawn: () => markConsumed(true) });
+            mountMusicServices($('#servicesbox', main), { api, listener: true, askedSource: askedSource(), sameSettings, onDrawn: (listOk) => markConsumed(listOk, !!(viewArgObj && viewArgObj.tab === 'services')) });
             const hon = $('#hson'); if (hon) hon.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) { loadFavourites().catch(() => {}); render(); } };
             const hoff = $('#hsoff'); if (hoff) hoff.onclick = async () => { hoff.disabled = true; try { await api('DELETE', '/me/homeserver'); state.followedCache = null; state.followedUnchecked = 0; state.followedReq = null; state.followedGen = (state.followedGen || 0) + 1; toast('Disconnected: your homeserver keeps your bookmarks'); clearFavourites(); render(); } catch (e) { hoff.disabled = false; toast(e.message, 'error'); } };
             break;
@@ -236,7 +240,9 @@
             ? group('Playback quality', qEntries.map(([src, q]) => row(esc(SERVICE_NAMES[src] || srcName(src)), applies(q.applies), `<span class="pill">${esc(String(q.value == null ? '—' : q.value))}</span>${q.applies === 'yours' ? ` <button class="btn ghost sm" data-qreset="${esc(src)}">Use the node’s</button>` : ''}`)).join(''))
             : '';
           const personalPlayFrom = group('', block('Where songs play from', 'Your personal source order applies to every collection. A pinned song keeps its source.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
-          const playAdvOpen = (active === 'playback' && askedAdv) || openAdvs.has('playback');
+          const wantAdv = askedAdv();
+          const wantJump = argJump();
+          const playAdvOpen = (active === 'playback' && wantAdv) || openAdvs.has('playback');
           const playbackPanel = personalPlayFrom
             + qualityGroup
             + group('Source behaviour', row('Prefer full tracks', 'On a service\u2019s song page, Play plays that service, even a 30 s preview. With this on, a preview gives way to the full track from your Play from order.', `<input type="checkbox" class="switch" role="switch" id="preferfull" ${ns.prefer_full ? 'checked' : ''} aria-label="Prefer full tracks">`))
@@ -248,7 +254,7 @@
             + group('Subsonic apps', row('Jukebox zone', 'The zone Subsonic apps (Symfonium, Feishin…) control with their jukebox mode.', `<select class="input" id="jukeboxzone" aria-label="Subsonic jukebox zone"><option value="" ${ns.jukebox_zone ? '' : 'selected'}>First zone by name</option>${zoneList().filter((z) => z.id !== BROWSER).map((z) => `<option value="${esc(z.id)}" ${ns.jukebox_zone === z.id ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}</select>`))
             + group('For developers', row('Developer outputs', 'Show the Null output (it plays to nowhere, for testing) in the zone lists.', `<input type="checkbox" class="switch" role="switch" id="devouts" ${ns.dev_outputs ? 'checked' : ''} aria-label="Developer outputs">`))
             + '</details>';
-          const accAdvOpen = (active === 'accounts' && askedAdv) || openAdvs.has('accounts');
+          const accAdvOpen = (active === 'accounts' && wantAdv) || openAdvs.has('accounts');
           const accountsPanel = group('Pubky', pk ? (
               (!pk.user && hsHere ? row('Create your Pubky account on this node\u2019s homeserver', 'Your collections, bookmarks, tags and files stay on this machine. Pubky Ring creates the account here and signs this node in.', '<button class="btn primary" id="pkhscreate">Create account here</button>') : '')
               + row(pk.user ? 'Signed in' : hsHere ? 'Use an existing homeserver' : 'Not signed in', pk.user ? keyHtml(pk.user) : hsHere ? 'Already have a Pubky account somewhere else? Sign in with Pubky Ring instead.' : 'Sign in with the Pubky Ring app to keep your collections, bookmarks and tags in your own Pubky storage.', pk.user ? (pk.needs_resign && !state.token ? '<button class="btn primary" id="pklogin">Approve in Pubky Ring</button>' : '') : `<button class="btn ${hsHere ? 'ghost' : 'primary'}" id="pklogin">Sign in</button>`)
@@ -267,7 +273,7 @@
             + group('Keyboard', block('', '', '<p class="muted small">Shortcuts: <kbd>/</kbd> search · <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> previous/next · <kbd>N</kbd> now playing · <kbd>Esc</kbd> close</p>'));
           const unreadWhy = ns.unread ? String(ns.unread).trim().replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase()) : '';
           const typedContact = (() => { const i = $('#contact'); return i && i.value.trim() && i.value !== i.defaultValue && i.value.trim() !== (ns.contact || '').trim() ? i.value : null; })();
-          const discover = group('Contact', block('Your email or website', 'The music index (Pinakes), MusicBrainz and Wikipedia ask each app for a way to reach whoever runs it. It goes only to them, and turns on what people on Pubky play.', `<div class="toolbar"><input class="input" id="contact" placeholder="you@example.org or https://your.site" value="${esc(ns.contact)}" aria-label="Your email or website"><button class="btn primary" id="contactsave">Save</button><span class="pill ${ns.discovery ? 'ok' : 'warn'}">${ns.unread ? 'Couldn’t read this' : ns.discovery ? 'Music from Pubky is on' : (ns.contact || '').trim() ? 'Music from Pubky is off: Save tries again' : 'Music from Pubky is off'}</span>${ns.unread ? `<span class="muted small" id="contactwhy">${esc(unreadWhy)}</span><button class="btn sm again" type="button" id="contactreload">Try again</button>` : ''}</div>`))
+          const discover = group('Contact', block('Your email or website', 'The music index (Pinakes), MusicBrainz and Wikipedia ask each app for a way to reach whoever runs it. It goes only to them, and turns on what people on Pubky play.', `<div class="toolbar"><input class="input" id="contact" placeholder="you@example.org or https://your.site" value="${esc(ns.contact)}" aria-label="Your email or website"><button class="btn primary" id="contactsave">Save</button><span class="pill ${ns.discovery ? 'ok' : 'warn'}">${ns.unread ? 'Couldn’t read this' : ns.discovery ? 'Music from Pubky is on' : (ns.contact || '').trim() ? 'Music from Pubky is off: Save tries again' : 'Music from Pubky is off'}</span>${ns.unread ? `<span class="muted small" id="contactwhy">${esc(unreadWhy)}</span><button class="btn sm again" type="button" id="contactreload">Try again</button>` : ''}</div>`), 'set-discover')
             + group('Concerts', block('Your city', 'For concerts near you on Home. Looked up once on OpenStreetMap; it stays on this node.', '<div class="toolbar"><input class="input" id="loccity" placeholder="City" aria-label="Your city"><button class="btn" id="locsave">Save</button><button class="btn ghost" id="locclear">Clear</button><span class="muted small" id="loccur"></span></div>'));
           const backup = `<div id="backupcard">${group('Download a backup', block('', 'One file with everything needed to rebuild this node: matches and corrections, collections, bookmarks, tags, play history, queues and settings. Never your music files.', `<form id="bkform" class="stack"><label class="small" for="bkpass">Passphrase for your sign-ins (TIDAL, Spotify, ListenBrainz, Pubky…)</label><input class="input" id="bkpass" type="password" autocomplete="new-password" placeholder="Leave empty to leave sign-ins out"><input class="input" id="bkpass2" type="password" autocomplete="new-password" placeholder="The same passphrase again" aria-label="Repeat the passphrase" hidden><p class="muted small">Without it you can restore everything else and sign in to those services again. Nothing opens the sign-ins without it.</p><div class="actions"><button class="btn primary" id="bkdown" type="submit">${icon('download')} Download a backup</button></div></form>`))
             + group('Every day or week, to a folder', block('', '', '<div id="bksched"><div class="skeleton" style="height:60px"></div></div>'))
@@ -286,8 +292,8 @@
             + row('Status', '', bundled.reachable ? `<span class="pill ok">Running${bundled.version ? ` · ${esc(bundled.version)}` : ''}</span>` : `<span class="pill bad">Not reachable</span>${bundled.error ? ` <span class="muted small">${esc(bundled.error)}</span>` : ''}`)
             + row('People', '', `${countOf(bundled.users || 0, 'accounts')}${bundled.disabled_users ? ` · ${bundled.disabled_users} turned off` : ''}`)
             + row('Invites', '', countOf(bundled.unused_invites || 0, 'unused invites'))
-            + row('Storage', '', bundled.disk_used_mb != null ? `${bundled.disk_used_mb} MB used` : '—')) : '';
-          const nodeAdvOpen = (active === 'node' && askedAdv) || openAdvs.has('node');
+            + row('Storage', '', bundled.disk_used_mb != null ? `${bundled.disk_used_mb} MB used` : '—'), 'set-homeserver') : '';
+          const nodeAdvOpen = (active === 'node' && wantAdv) || openAdvs.has('node');
           const nodePanel = about
             + '<div id="peoplebox" class="pa-box"><div class="skeleton" style="height:160px"></div></div>'
             + getStartedGroup
@@ -302,19 +308,22 @@
           const placed = put(tabs.page(`${panel('accounts', accountsPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playbackPanel)}${panel('device', devicePanel)}${panel('node', nodePanel)}`));
           if (typedContact != null) $('#contact').value = typedContact;
           const showTab = tabs.wire(main, onTab);
-          markConsumed(); placed();
-          let autoTop = null;
+          markConsumed(false, !(viewArgObj && viewArgObj.tab === 'services'), false); placed();
+          let userMoved = false;
+          const onMove = () => { userMoved = true; };
+          ['pointerdown', 'wheel', 'touchstart', 'keydown'].forEach((ev) => main.addEventListener(ev, onMove, { passive: true }));
+          const unbindMove = () => ['pointerdown', 'wheel', 'touchstart', 'keydown'].forEach((ev) => main.removeEventListener(ev, onMove));
           const jumpEl = (el, block = 'nearest') => {
-            if (!el || !el.isConnected || sDraw !== settingsDraw) return false;
-            if (autoTop !== null && Math.abs(main.scrollTop - autoTop) > 4) return false;
-            el.scrollIntoView({ block, behavior: 'instant' });
-            autoTop = main.scrollTop;
+            if (!el || !el.isConnected || sDraw !== settingsDraw || userMoved) return false;
+            const target = getComputedStyle(el).display === 'contents' ? (el.closest('.set-group') || el.firstElementChild || el) : el;
+            target.scrollIntoView({ block, behavior: 'instant' });
             return true;
           };
           const jumpOwner = () => {
-            if (argJump) {
-              const jSel = { home: '#sethomeedit', privacy: '#usageme', restore: '#backupcard', usage: '#usagenode', nodehome: '#sethomedefault' }[argJump];
-              if (jSel) jumpEl($(jSel, main));
+            if (wantJump) {
+              const jSel = { home: '#sethomeedit', privacy: '#usageme', restore: '#backupcard', usage: '#usagenode', nodehome: '#sethomedefault', people: '#peoplebox', remote: '#remotebox', discover: '#set-discover', homeserver: '#set-homeserver' }[wantJump];
+              const blk = ['people', 'remote', 'discover', 'homeserver'].includes(wantJump) ? 'start' : 'nearest';
+              if (jSel) jumpEl($(jSel, main), blk);
             }
           };
           jumpOwner();
@@ -335,11 +344,12 @@
           mountMusicServices($('#servicesbox', main), {
             api,
             apps,
-            askedSource,
+            askedSource: askedSource(),
             sameSettings,
-            openAdv: (active === 'services' && askedAdv) || openAdvs.has('services'),
-            jumpApps: argJump === 'apps',
-            onDrawn: () => markConsumed(true),
+            openAdv: (active === 'services' && wantAdv) || openAdvs.has('services'),
+            askedAdv: active === 'services' && wantAdv,
+            jumpApps: wantJump === 'apps',
+            onDrawn: (listOk) => markConsumed(listOk, !!(viewArgObj && viewArgObj.tab === 'services')),
             onSetTab: (k) => { showTab(k); const t = $(`#settab-${k}`, main); if (t && !phone) t.focus(); },
           });
           bindDac(myOut);
@@ -396,9 +406,9 @@
           const showSaved = async () => { try { const r = await api('GET', '/outputs/discovery?quick=1'); const box = $('#rendsaved'); if (!box) return; box.innerHTML = r.saved_addresses.length ? 'Added by address: ' + r.saved_addresses.map((a) => `<span class="rendrow"><code>${esc(a)}</code> <button class="link" data-rendrm="${esc(a)}" aria-label="Forget ${esc(a)}">forget</button></span>`).join('<span class="rendsep"> · </span>') : ''; $$('[data-rendrm]', box).forEach((b) => b.onclick = async () => { try { await api('DELETE', `/outputs/upnp/${encodeURIComponent(b.dataset.rendrm)}`); toast('Address forgotten (its zone stays until restart)'); showSaved(); } catch (e) { toast(e.message, 'error'); } }); } catch { /* older node */ } };
           showSaved();
           needsText($('#rendaddr'), $('#rendadd'));
-          const ra = $('#rendadd'); if (ra) ra.onclick = async () => {
-            const address = $('#rendaddr').value.trim(); if (!address) return; ra.disabled = true;
-            try { const outs = await api('POST', '/outputs/upnp', { address }); toast(`Renderer added · ${outs.length} outputs`); $('#rendaddr').value = ''; render(); } catch (e) { toast(e.message, 'error'); }
+          const ra = $('#rendadd'); const rf = $('#rendaddr'); if (ra && rf) ra.onclick = async () => {
+            const address = rf.value.trim(); if (!address) return; ra.disabled = true;
+            try { const outs = await api('POST', '/outputs/upnp', { address }); toast(`Renderer added · ${outs.length} outputs`); if (rf.isConnected && rf.value.trim() === address) rf.value = ''; if (ra.isConnected) render(); } catch (e) { toast(e.message, 'error'); }
             ra.disabled = false;
           };
           const sc = $('#netscan'); if (sc) sc.onclick = async () => {
@@ -469,9 +479,9 @@
               const res = await fetch('/v1/backup', { method: 'POST', headers: { ...authH(), ...(p ? { 'x-backup-passphrase': p } : {}) } });
               if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.status);
               const name = (/filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '') || [])[1] || 'pubky-music.pmbackup';
-              saveBlob(await res.blob(), name); toB = document.activeElement === f2; f1.value = ''; f2.value = ''; f2.hidden = true; toast(p ? 'Backup saved, sign-ins locked with your passphrase' : 'Backup saved (without sign-ins)');
+              saveBlob(await res.blob(), name); toB = document.activeElement === f2; if (f1.value === p) { f1.value = ''; if (f2.value === p) f2.value = ''; f2.hidden = true; } toast(p ? 'Backup saved, sign-ins locked with your passphrase' : 'Backup saved (without sign-ins)');
             } catch (er) { toast(er.message, 'error'); }
-            b.disabled = false; if (toB) b.focus(); // (Enter in the field that is hidden now)
+            b.disabled = false; if (toB && f2.hidden && b.isConnected) b.focus(); // (Enter in the field that is hidden now)
           };
           const when = (t) => (t ? new Date(t * 1000).toLocaleString() : 'never');
           const nOf = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -501,7 +511,7 @@
               ${info.locked_signins ? '<label class="small" for="rspass">Its sign-ins are locked with a passphrase</label><input class="input" id="rspass" type="password" autocomplete="current-password" placeholder="Passphrase"><label class="check small"><input type="checkbox" id="rsskip"> Restore without the sign-ins</label>' : (info.left_out.length ? `<p class="small muted">Not in this backup: ${esc(info.left_out.join(', '))}. Sign in to those again afterwards.</p>` : '')}
               <div class="actions"><button class="btn primary" id="rsgo">Restore this backup</button></div></div><div id="rsreport"></div>`;
             $('#rsgo').onclick = async () => {
-              const b = $('#rsgo');
+              const b = $('#rsgo'); const rep = $('#rsreport');
               if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Replace this node’s library?'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Restore this backup'; } }, 4000); return; }
               b.disabled = true; b.textContent = 'Restoring…';
               const pass = $('#rspass') ? $('#rspass').value : ''; const skip = $('#rsskip') && $('#rsskip').checked;
@@ -509,10 +519,12 @@
                 const res = await fetch(`/v1/restore${skip ? '?skip_secrets=true' : ''}`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', ...authH(), ...(pass ? { 'x-backup-passphrase': pass } : {}) }, body: bytes });
                 const r = await res.json(); if (!res.ok) throw new Error(r.error || res.status);
                 const rc = r.restored;
-                $('#rsreport').innerHTML = `<div class="notice ok-notice" role="status" style="margin-top:10px"><p><b>Restored.</b> ${countsLine(rc)}.${r.rescan_started ? ' Checking your music folders now; unchanged files keep their matches.' : ''}</p>
+                if (rep && rep.isConnected) {
+                  rep.innerHTML = `<div class="notice ok-notice" role="status" style="margin-top:10px"><p><b>Restored.</b> ${countsLine(rc)}.${r.rescan_started ? ' Checking your music folders now; unchanged files keep their matches.' : ''}</p>
                   ${r.signed_in.length ? `<p class="small">Signed in again: ${esc(r.signed_in.join(', '))}.</p>` : ''}${r.sign_in_again.length ? `<p class="small">Sign in again: ${esc(r.sign_in_again.join(', '))}.</p>` : ''}${r.notes.map((n) => `<p class="small muted">${esc(n)}</p>`).join('')}
                   ${r.missing_folders.map((m, k) => `<div class="toolbar" style="margin-top:8px"><span class="small">Not on this computer: <code>${esc(m)}</code>. Where is that music now?</span><input class="input" data-mvto="${k}" placeholder="/path/to/the/music" aria-label="New place of ${esc(m)}"><button class="btn sm" data-mv="${k}">Use this folder</button></div>`).join('')}</div>`;
-                $$('[data-mv]', out).forEach((mb) => mb.onclick = async () => { const k = Number(mb.dataset.mv); const to = $(`[data-mvto="${k}"]`, out).value.trim(); if (!to) return; try { const m = await api('POST', '/library/folders/move', { from: r.missing_folders[k], to }); toast(`${m.moved_files} files found in their new place`); mb.closest('.toolbar').remove(); } catch (er) { toast(er.message, 'error'); } });
+                  $$('[data-mv]', rep).forEach((mb) => mb.onclick = async () => { const k = Number(mb.dataset.mv); const to = $(`[data-mvto="${k}"]`, rep).value.trim(); if (!to) return; try { const m = await api('POST', '/library/folders/move', { from: r.missing_folders[k], to }); toast(`${m.moved_files} files found in their new place`); mb.closest('.toolbar').remove(); } catch (er) { toast(er.message, 'error'); } });
+                }
                 b.textContent = 'Restored'; forgetPubkyUser(); forgetAlbums(); homeCache.clear(); toast('Backup restored');
               } catch (er) { toast(er.message, 'error'); b.disabled = false; b.textContent = 'Restore this backup'; delete b.dataset.armed; }
             };
@@ -989,7 +1001,7 @@
           // in the same navigation, a library scan's end, starts no sign-in by itself)
           if (jumpHere('create') && hc) { hc.click(); hc.scrollIntoView({ block: 'center' }); }
           ownerAsync.push(loadPeople(), loadRemote());
-          Promise.allSettled(ownerAsync).then(() => { jumpOwner(); if (hadRestore) jumpRestore(); });
+          Promise.allSettled(ownerAsync).then(() => { jumpOwner(); if (hadRestore) jumpRestore(); if (sDraw === settingsDraw && wantJump && wantJump !== 'apps') state.argJumpGen = navGen; }).finally(unbindMove);
           if (jumpHere('resign') && pl) { pl.click(); pl.scrollIntoView({ block: 'center' }); }
           break;
         }
