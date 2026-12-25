@@ -2009,7 +2009,7 @@ async fn phone_mode_bookmark_names_cache_reopen_offline_corrupt_and_app_hint() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let fav: Value = r.json().await.unwrap();
-    assert_eq!(fav["other"].as_array().unwrap().len(), 2);
+    assert_eq!(fav["other"].as_array().unwrap().len(), 3);
 }
 
 #[tokio::test]

@@ -77,8 +77,9 @@
       const edgeIOS = isIOSUa() && (e.clientX < 24 || e.clientX > window.innerWidth - 24);
       s = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId, dir: null, from: o.origin ? o.origin(e) : null, move: o.move ? o.move(e) : null, xok: !seek && !edgeIOS && (o.x ? o.x(e) : true), seek, seekRect: seek ? seek.getBoundingClientRect() : null, seekStart: seek ? seek.value : null };
       // (held from the press on: a redraw would take the slider from under the finger, so renderNowPlaying waits. A pen
-      // that sends no touch events would move the slider by its mouse events too)
-      if (seek) { seek.dataset.dragging = '1'; e.preventDefault(); }
+      // that sends no touch events would move the slider by its mouse events too. Its release comes here also when Now
+      // playing was closed meanwhile)
+      if (seek) { seek.dataset.dragging = '1'; e.preventDefault(); try { el.setPointerCapture(e.pointerId); } catch { /* not a live pointer (a test's) */ } }
     });
     el.addEventListener('pointermove', (e) => {
       if (!s || e.pointerId !== s.id) return;
