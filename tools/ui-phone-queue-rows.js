@@ -100,7 +100,8 @@ async function desktop(browser, width) {
         await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
         await page.setViewportSize({ width, height: 640 });
         await fx.go(page, '/queue');
-        await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }' });
+        // (the grip's ⋮ as wide as in a font that draws it a full square, as on GitHub's machines or a phone with a Chinese font)
+        await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; } html .list.queue .list-row > .qgrip { letter-spacing: 0.7em; }' });
         await page.waitForSelector('.list.queue .list-row');
         await page.waitForTimeout(300);
         const z = await page.evaluate(() => {

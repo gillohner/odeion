@@ -275,12 +275,14 @@ const fixtures = { '/library/albums/formats': { body: formats }, '/library/track
       check(penUp && !seeks.length, `360x640: a pen's swipe up on #npseek opens Up next without seeking (${JSON.stringify({ penUp, seeks })})`);
       // Now playing closed while the pen is down on the seek bar: it draws again when it is opened next
       if (penUp) { await page.click('#npgrab'); await page.waitForFunction(() => document.querySelector('#nowplaying .np-bsheet')?.hidden, null, { timeout: 5000 }); }
+      seeks.length = 0;
       await pen('mousePressed', sb.left + sb.width * 0.5, sb.y);
+      const pressed = await page.evaluate(() => !!document.querySelector('#npseek[data-dragging]'));
       await page.evaluate(() => document.querySelector('#npclose').click());
       await page.waitForFunction(() => document.querySelector('#nowplaying').hidden, null, { timeout: 5000 });
       await pen('mouseReleased', sb.left + sb.width * 0.5, sb.y); await sleep(300);
       const held = await page.evaluate(() => !!document.querySelector('#npseek[data-dragging]'));
-      check(!held, '360x640: a pen let go after Now playing closed leaves no seek bar held');
+      check(pressed && !held && !seeks.length, `360x640: a pen let go after Now playing closed leaves no seek bar held and seeks nothing (${JSON.stringify({ pressed, held, seeks })})`);
     }
     check(!state.errors.length, `${w}x${h}: no page errors${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
     await context.close();

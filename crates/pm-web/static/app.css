@@ -1053,7 +1053,8 @@ html[data-shell="phone"] .list.queue .qgrip::before { content: ''; position: abs
    8 px, not 14, so the title gets 20 px more. The grip is 4 px wider and it and Play from here share
    the gap between them, so each is still a 44 px tap (6 + 34 + 4; 4 + 36 + 4); ⋯ keeps its 6 px. */
 html[data-shell="phone"] .list.queue .list-row { gap: var(--sp-2); }
-html[data-shell="phone"] .list.queue .qgrip { min-width: 34px; }
+/* (an icon: it doesn't grow with the text and take the title's room) */
+html[data-shell="phone"] .list.queue .qgrip { min-width: 34px; -webkit-text-size-adjust: none; text-size-adjust: none; }
 html[data-shell="phone"] .list.queue .qgrip::before { inset: 0 -4px 0 -6px; }
 @media (pointer: coarse) { html[data-shell="phone"] .list.queue [data-qi]::before { inset: -6px -4px; } }
 @container qlist (width < 26ch) {

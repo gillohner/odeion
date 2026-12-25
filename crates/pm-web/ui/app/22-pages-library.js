@@ -424,7 +424,7 @@
               const n = arr.filter((it) => it && !it.title && it.error && !it.gone).length;
               if (!n) return '';
               const label = n === 1 ? (arr.length === 1 ? 'this name' : '1 name') : `${fmtCount(n)} names`;
-              return `<div class="notice warn" role="status" data-favfail>Couldn\u2019t load ${label}. <button class="btn sm" type="button" data-favretry>Try again</button></div>`;
+              return `<div class="notice warn retry" role="status" data-favfail>Couldn\u2019t load ${label}. <button class="btn sm" type="button" data-favretry>Try again</button></div>`;
             };
             const aliveFav = () => { const bx = $('#favother'); return bx && state.view === 'favourites' && state.favDraw === favMine ? bx : null; };
             let items = [];

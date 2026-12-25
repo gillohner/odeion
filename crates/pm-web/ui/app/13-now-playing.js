@@ -101,7 +101,8 @@
       const dx = e.clientX - s.x; const dy = e.clientY - s.y; const v = Math.abs(dx) / Math.max(1, e.timeStamp - s.t);
       const g = s; s = null;
       if (g.seek && g.dir !== 'y') {
-        if (g.seek.isConnected) {
+        delete g.seek.dataset.dragging;
+        if (g.seek.isConnected && !el.hidden) { // (Now playing closed under the finger: no seek)
           g.seek.value = seekVal(g.seekRect, e.clientX);
           g.seek.dispatchEvent(new Event('input', { bubbles: true }));
           delete g.seek.dataset.dragging;
