@@ -460,9 +460,9 @@
       $$('[data-mplay]', list).forEach((b) => b.onclick = () => {
         const row = b.closest('.mrow'); const f = row && files[Number(row.dataset.mrow)];
         const path = f ? f.path : null;
-        const p = readAndPlay(f && f.song ? f.song.title || '' : '', (signal) => api('GET', `/library/tracks/${b.dataset.mplay}`, undefined, signal ? { signal } : {}), (t, ask, turn) => {
+        const p = readAndPlay(f && f.song ? f.song.title || '' : '', (signal) => api('GET', `/library/tracks/${b.dataset.mplay}`, undefined, signal ? { signal } : {}), (t, ask, turn, gen) => {
           const hadMpath = path && state.starting && state.starting.mpath === path;
-          const out = playTracks([t], true, 'end', { ask, ...(turn ? { turn } : {}) });
+          const out = playTracks([t], true, 'end', { ask, gen, ...(turn ? { turn } : {}) });
           if (hadMpath && state.starting && !state.starting.mpath) {
             state.starting.mpath = path;
             if (!state.starting.anchor) {

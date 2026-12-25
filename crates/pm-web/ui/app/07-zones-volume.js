@@ -573,10 +573,19 @@
   // A slider shows the zone's level; one being dragged is left alone until it is let go
   const applyVol = (el, r) => {
     if (!el || !r || el.dataset.dragging) return;
-    el.min = r.min; el.max = r.max; el.step = r.step;
-    el.classList.toggle('unknown', r.value == null); el.classList.toggle('muted', !!r.muted);
-    el.value = r.value == null ? r.min : r.value;
-    el.setAttribute('aria-valuetext', levelText(r)); setFill(el);
+    const min = String(r.min); const max = String(r.max); const step = String(r.step);
+    const val = String(r.value == null ? r.min : r.value);
+    const unk = r.value == null; const muted = !!r.muted;
+    const vt = levelText(r);
+    let fill = false;
+    if (el.min !== min) { el.min = min; fill = true; }
+    if (el.max !== max) { el.max = max; fill = true; }
+    if (el.step !== step) el.step = step;
+    if (el.classList.contains('unknown') !== unk) el.classList.toggle('unknown', unk);
+    if (el.classList.contains('muted') !== muted) el.classList.toggle('muted', muted);
+    if (el.value !== val) { el.value = val; fill = true; }
+    if (el.getAttribute('aria-valuetext') !== vt) el.setAttribute('aria-valuetext', vt);
+    if (fill || !el.style.getPropertyValue('--fill')) setFill(el);
   };
   const volSliders = (z) => { const els = new Set(); if (z.id === state.zone) for (const el of [$('#vol'), $('#npvol'), $('#volpopvol')]) if (el) els.add(el); for (const el of $$(`[data-zvol="${cssStr(z.id)}"]`)) els.add(el); return [...els]; };
   const syncVolumeSliders = (z, except) => {
@@ -598,7 +607,10 @@
       for (const b of $$(`[data-volmute="${cssStr(z.id)}"]`)) { const m = String(muted); if (b.getAttribute('aria-pressed') !== m) { b.setAttribute('aria-pressed', m); b.title = muted ? 'Unmute' : 'Mute'; } }
     }
     const stepOk = canVolStep(z, r);
-    for (const b of $$(`[data-volstep][data-volzone="${cssStr(z.id)}"]`)) { b.hidden = !stepOk; b.disabled = !stepOk; }
+    for (const b of $$(`[data-volstep][data-volzone="${cssStr(z.id)}"]`)) {
+      if (b.hidden !== !stepOk) b.hidden = !stepOk;
+      if (b.disabled !== !stepOk) b.disabled = !stepOk;
+    }
     if (r) {
       for (const el of volSliders(z)) if (el !== except) applyVol(el, r);
       // (asked on every event of the zone: the same level and mute as shown write nothing)
@@ -961,15 +973,17 @@
   const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|subsonic|jellyfin):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
   // Source tracks (TIDAL, archive…) as queue items for the current zone.
   // `o.shuffle` (a page's Play or Shuffle): the queue is loaded with that mode (see playTracks)
-  const needZone = (zid, { play = false } = {}) => {
+  const needZone = (zid, { play = false, gen = navGen, ref = null } = {}) => {
     if (!state.zonesSeen) {
       if (play && zid && zid !== BROWSER) return true;
+      if (ref) ref.zoneRefused = true;
       toast('Still connecting to the node. Try again in a moment.');
       return false;
     }
     if (state.zones[zid]) return true;
+    if (ref) ref.zoneRefused = true;
     toast(zid ? 'That zone isn’t available right now' : 'Pick a zone to play');
-    openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn');
+    if (zonePop.hidden && gen === navGen) openZonePop(!overlay.hidden ? '#npzone' : '#zonebtn');
     return false;
   };
   // How many of these a node zone leaves out: YouTube's player lives in this page, it can't send audio
@@ -977,6 +991,7 @@
   const ytLeftOut = (qitems, o) => (onBrowser(o) || (state.sources || []).some((x) => x.id === 'youtube' && x.enabled !== false && /zones/.test(x.status)) ? 0 : qitems.filter((q) => ytOf(q.uri)).length);
   // (true once in, false when nothing started or it failed and said so, as playTracks)
   const playSourceItems = async (qitems, replace = true, at = 'end', o = {}) => {
+    const gen = o.gen ?? navGen;
     if (!qitems.length) return false;
     if (ytLeftOut(qitems, o)) {
       const rest = qitems.filter((q) => !ytOf(q.uri));
@@ -1000,7 +1015,7 @@
     }
     // (every change of the zone's queue takes its turn: an add can't be lost to a replace still waiting)
     const zid = zoneOf(o);
-    if (!needZone(zid, { play: true })) return false;
+    if (!needZone(zid, { play: true, gen, ref: o.ref })) return false;
     if (at === 'now') { try { await zoneOp(zid, async (t) => { await api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { items: qitems, at: 'next', replace: false, play: false }, { signal: t.signal }); const ev0 = evOf(zid); const st = await api('POST', `/zones/${encodeURIComponent(zid)}/transport`, { action: 'next' }, { repeat: true, signal: t.signal }); applyAnswer(st, ev0); }, o.turn); renderBar(); refreshQueue(); return true; } catch (e) { toast(e.message, 'error'); return false; } }
     if (replace && o.shuffle !== undefined) return loadZoneQueue(qitems, o.shuffle, o);
     const wait = replace ? startWait('play', zid, qitems[0].title || '', true, true) : null;

@@ -50,6 +50,7 @@
   // (library songs: true once in, false when it failed and said so, as playTracks)
   const isSpotifyUri = (u) => /^spotify:/i.test(String(u || ''));
   const playSongs = async (songs, k = 0, how = 'replace', pf, anchorEl, fallback, o = {}) => {
+    if (o.gen == null) o = { ...o, gen: navGen };
     // (Spotify Connect plays on Spotify's own device: in no zone's turn, with the number of its own press
     // even when the zone in use has changed since, and not waited for: its device list may take long.
     // false: nothing went into a queue)
@@ -97,6 +98,7 @@
     let addedCount = list.length;
     let ok = false;
     if (list.every((t) => t.track_id != null)) {
+      if (!onBrowser(o) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
       // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
       // no song under "Starting on…": a random one starts, not the first)
       const reads = how === 'replace' && list.some((t) => !state.trackCache.has('track:' + t.track_id));
@@ -656,7 +658,7 @@
       };
       const runSel = (what, ev, fn, closeOnDone = true) => {
         const tf = trackSelFocus();
-        const job = { page: selNow.page, where: selNow.where, what, ev, tf, p: null };
+        const job = { page: selNow.page, where: selNow.where, what, ev, tf, p: null, ref: null };
         const raw = (async () => {
           try { return await fn(job); }
           finally {
@@ -664,8 +666,9 @@
             const still = selBusy.get(what) === job;
             if (still) selBusy.delete(what);
             if (selOn() && selNow.page === job.page && selNow.where === job.where) {
-              if (closeOnDone && still) endSelect(false, tf.ok());
-              else if (!closeOnDone && lostFocus()) {
+              const refused = !!(job.ref && job.ref.zoneRefused);
+              if (closeOnDone && still && !refused) endSelect(false, tf.ok());
+              else if ((!closeOnDone || (refused && zonePop.hidden)) && lostFocus()) {
                 const nb = $(`[data-sel="${what}"]`, selBar);
                 if (nb && !nb.disabled) nb.focus({ preventScroll: true });
               }
@@ -686,8 +689,8 @@
         if ((what === 'play' || what === 'queue') && !songsPicked.length) { toast('Nothing to play: links and posts open, they don’t play'); return; }
         const toTag = canBeTagged(picked);
         if (what === 'tag' && !toTag.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
-        if (what === 'play') return runSel('play', e, () => playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback));
-        if (what === 'queue') return runSel('queue', e, () => playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback));
+        if (what === 'play') return runSel('play', e, (job) => { job.ref = { zoneRefused: false }; return playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback, { ref: job.ref, gen: navGen }); });
+        if (what === 'queue') return runSel('queue', e, (job) => { job.ref = { zoneRefused: false }; return playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback, { ref: job.ref, gen: navGen }); });
         if (what === 'playlist') {
           return runSel('playlist', e, async (job) => {
             const col = collectionItems(picked);
@@ -858,7 +861,7 @@
   const itemRowList = (tiles) => `<div class="list compact">${tiles.map((a, k) => { const badge = coverBadge(coverSvc(a), true); const from = coverFrom(coverSvc(a)).replace(/<[^>]*>/g, ''); return `<div class="list-row clickable" data-tile="${k}" tabindex="0" role="link" title="${esc(a.title)}" aria-label="${esc(a.title)}${a.year ? `, ${esc(a.year)}` : ''}${from}">${mosaic([a.image], a.title, `pl-thumb${badge ? ' badged' : ''}`).replace(/<\/div>$/, `${badge}</div>`)}<div class="grow"><div class="name">${esc(a.title)}</div>${a.year ? `<div class="sub">${esc(a.year)}</div>` : ''}</div><button class="icon-btn" data-tileplay="${k}" title="Play" aria-label="Play ${esc(a.title)}">${icon('play')}</button></div>`; }).join('')}</div>`;
   const bindItemTiles = (box, tiles, kind) => {
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; setView('item', { kind, id: tiles[Number(b.dataset.tile)].id }); });
-    $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const tile = tiles[Number(b.dataset.tileplay)]; return readAndPlay((tile && tile.title) || '', (signal) => api('GET', `/item/${kind}/${encodeURIComponent(tile.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn) => playSongs(pg.songs, 0, 'replace', pg.plays_from, b, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, ...(turn ? { turn } : {}) })); });
+    $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const tile = tiles[Number(b.dataset.tileplay)]; return readAndPlay((tile && tile.title) || '', (signal) => api('GET', `/item/${kind}/${encodeURIComponent(tile.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn, gen) => playSongs(pg.songs, 0, 'replace', pg.plays_from, b, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, gen, ...(turn ? { turn } : {}) })); });
   };
 
   // An artist's releases (owner's report on /artist/tidal-4805908: one "Albums" grid of every
