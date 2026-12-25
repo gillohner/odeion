@@ -507,8 +507,6 @@ pub(crate) struct Item {
     #[serde(default)]
     image: Option<String>,
     #[serde(default)]
-    kind: Option<String>,
-    #[serde(default)]
     site: Option<String>,
 }
 
@@ -630,7 +628,6 @@ async fn bookmark(p: &Arc<Phone>, it: &Item, on: bool) -> Response {
                 it.title.as_deref(),
                 it.artist.clone(),
                 it.image.clone(),
-                it.kind.clone(),
                 it.site.clone(),
             )
             .await;

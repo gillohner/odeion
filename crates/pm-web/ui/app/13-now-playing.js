@@ -76,13 +76,16 @@
       if ((o.when && !o.when(e)) || (!seek && e.target.closest('input, textarea, select, [data-noswipe]'))) return;
       const edgeIOS = isIOSUa() && (e.clientX < 24 || e.clientX > window.innerWidth - 24);
       s = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId, dir: null, from: o.origin ? o.origin(e) : null, move: o.move ? o.move(e) : null, xok: !seek && !edgeIOS && (o.x ? o.x(e) : true), seek, seekRect: seek ? seek.getBoundingClientRect() : null, seekStart: seek ? seek.value : null };
+      // (held from the press on: a redraw would take the slider from under the finger, so renderNowPlaying waits. A pen
+      // that sends no touch events would move the slider by its mouse events too)
+      if (seek) { seek.dataset.dragging = '1'; e.preventDefault(); }
     });
     el.addEventListener('pointermove', (e) => {
       if (!s || e.pointerId !== s.id) return;
       const dx = e.clientX - s.x; const dy = e.clientY - s.y;
       if (!s.dir && Math.hypot(dx, dy) > 10) {
         s.dir = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
-        if (s.dir === 'x' && s.seek) s.seek.dataset.dragging = '1';
+        if (s.dir === 'y' && s.seek) delete s.seek.dataset.dragging;
         // The rest of the gesture comes here even when a redraw replaces what the finger pressed
         // (the mini player redraws several times a second while it plays); not on the press, or a
         // tap on a button in it would land here instead

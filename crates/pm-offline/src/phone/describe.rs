@@ -151,7 +151,6 @@ impl NameCache {
         title: Option<&str>,
         artist: Option<String>,
         image: Option<String>,
-        kind: Option<String>,
         site: Option<String>,
     ) {
         let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) else {
@@ -159,11 +158,12 @@ impl NameCache {
         };
         let key = cache_key(uri);
         let svc_info = service_item_of_url(&key).or_else(|| service_item_of_url(uri));
-        let resolved_kind = kind
-            .map(|k| if k == "song" { "track".into() } else { k })
-            .filter(|k| matches!(k.as_str(), "track" | "album" | "artist"))
-            .or_else(|| svc_info.as_ref().map(|(_, k, _)| (*k).to_string()))
-            .unwrap_or_else(|| "track".into());
+        // The link says what it is. One this phone can't read (Spotify's, YouTube's, a shared
+        // collection's) stays "other", as without a name: the page then opens it where it belongs.
+        let resolved_kind = svc_info
+            .as_ref()
+            .map_or("other", |(_, k, _)| *k)
+            .to_string();
         let resolved_site = site
             .map(|s| cap_str(s.trim(), 64))
             .filter(|s| !s.is_empty())

@@ -1058,12 +1058,12 @@ html[data-shell="phone"] .list.queue .qgrip::before { inset: 0 -4px 0 -6px; }
 @media (pointer: coarse) { html[data-shell="phone"] .list.queue [data-qi]::before { inset: -6px -4px; } }
 @container qlist (width < 26ch) {
   html[data-shell="phone"] .list.queue .list-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; row-gap: var(--sp-0h); }
-  html[data-shell="phone"] .list.queue .list-row > .qgrip { grid-column: 1; grid-row: 1 / -1; }
-  html[data-shell="phone"] .list.queue .list-row > [data-qi] { grid-column: 2; grid-row: 1 / -1; }
+  html[data-shell="phone"] .list.queue .list-row > .qgrip { grid-column: 1; grid-row: 1 / span 2; }
+  html[data-shell="phone"] .list.queue .list-row > [data-qi] { grid-column: 2; grid-row: 1 / span 2; }
   html[data-shell="phone"] .list.queue .list-row > .grow { grid-column: 3; grid-row: 1; }
   html[data-shell="phone"] .list.queue .list-row > .grow .name { white-space: normal; overflow-wrap: anywhere; }
   html[data-shell="phone"] .list.queue .list-row > span.muted.small { grid-column: 3; grid-row: 2; justify-self: start; }
-  html[data-shell="phone"] .list.queue .list-row > .qmore { grid-column: 4; grid-row: 1 / -1; }
+  html[data-shell="phone"] .list.queue .list-row > .qmore { grid-column: 4; grid-row: 1 / span 2; }
 }
 /* A button that can't act here is dimmed and doesn't answer a hover or a press: the queue's, and a
    list's ↑/↓ that can't move its row (the first row's ↑, the last row's ↓) in a collection's songs,

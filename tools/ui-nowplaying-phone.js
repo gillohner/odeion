@@ -241,6 +241,35 @@ const fixtures = { '/library/albums/formats': { body: formats }, '/library/track
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       const seek2 = await waitSeek2;
       check(!!seek2 && seeks.length === 2 && seeks[1].position_ms < 90000, `360x640: touch tap on #npseek still seeks (${JSON.stringify({ seeks })})`);
+      // A second tap whose finger is down when the first seek's answer draws Now playing again: it seeks too
+      await sleep(500);
+      const isSeek = (r) => r.method() === 'POST' && /"seek"/.test(r.postData() || '');
+      const at = (f) => touch(sb.left + sb.width * f, sb.y);
+      const answer = fx.held(); state.delay = (v, m) => (m === 'POST' && v.startsWith('/zones/') ? answer.wait : 0);
+      seeks.length = 0;
+      const first = page.waitForRequest(isSeek, { timeout: 10000 }).catch(() => null);
+      const firstBack = page.waitForResponse((r) => isSeek(r.request()), { timeout: 10000 }).catch(() => null);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0.6) });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await first;
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0.8) });
+      state.delay = 0; answer.go(); await firstBack; await sleep(300);
+      const second = page.waitForRequest(isSeek, { timeout: 3000 }).catch(() => null);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      check(!!(await second) && seeks.length === 2 && seeks[1].position_ms > seeks[0].position_ms, `360x640: a tap on #npseek held while Now playing is drawn again still seeks (${JSON.stringify({ seeks })})`);
+      // A pen without touch events (Windows): one seek for a drag, none for a swipe up
+      await sleep(500); seeks.length = 0;
+      const pen = (type, x, y) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, pointerType: 'pen' });
+      await pen('mousePressed', sb.left + sb.width * 0.3, sb.y);
+      for (let i = 1; i <= 8; i++) { await pen('mouseMoved', sb.left + sb.width * 0.3 + i * 12, sb.y); await sleep(16); }
+      await pen('mouseReleased', sb.left + sb.width * 0.3 + 96, sb.y); await sleep(600);
+      check(seeks.length === 1, `360x640: a pen's drag on #npseek seeks once (${JSON.stringify({ seeks })})`);
+      seeks.length = 0;
+      await pen('mousePressed', sb.left + sb.width * 0.7, sb.y);
+      for (let i = 1; i <= 10; i++) { await pen('mouseMoved', sb.left + sb.width * 0.7, sb.y - i * 16); await sleep(16); }
+      await pen('mouseReleased', sb.left + sb.width * 0.7, sb.y - 160); await sleep(600);
+      const penUp = await page.evaluate(() => document.querySelector('#nowplaying .np-bsheet:not([hidden])')?.dataset.tab === 'queue');
+      check(penUp && !seeks.length, `360x640: a pen's swipe up on #npseek opens Up next without seeking (${JSON.stringify({ penUp, seeks })})`);
     }
     check(!state.errors.length, `${w}x${h}: no page errors${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
     await context.close();

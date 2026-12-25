@@ -1901,6 +1901,18 @@ async fn phone_mode_bookmark_names_cache_reopen_offline_corrupt_and_app_hint() {
         .unwrap();
     assert_eq!(r.status(), 200);
 
+    // One of a service this phone can't read keeps its name, but is no song with a page here
+    let spotify = "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC";
+    let r = f
+        .http
+        .put(format!("{}/v1/favourites", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({ "uri": spotify, "title": "From Spotify", "kind": "track", "site": "Spotify" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+
     // Fetch live name for track/2, populating bookmark-names.json
     let r = f
         .http
@@ -1916,7 +1928,7 @@ async fn phone_mode_bookmark_names_cache_reopen_offline_corrupt_and_app_hint() {
         .http
         .post(format!("{}/v1/discover/describe", f.base))
         .bearer_auth(f.phone.key())
-        .json(&json!({ "uris": [url, hint_url] }))
+        .json(&json!({ "uris": [url, hint_url, spotify] }))
         .send()
         .await
         .unwrap();
@@ -1925,6 +1937,9 @@ async fn phone_mode_bookmark_names_cache_reopen_offline_corrupt_and_app_hint() {
     assert_eq!(rows[0]["title"], "Fixture Song");
     assert_eq!(rows[1]["title"], "Shown In App");
     assert_eq!(rows[1]["artist"], "Shown Artist");
+    assert_eq!(rows[1]["kind"], "track");
+    assert_eq!(rows[2]["title"], "From Spotify");
+    assert_eq!(rows[2]["kind"], "other", "{}", rows[2]);
 
     let saved_dir = tempfile::tempdir().unwrap();
     let dir = saved_dir.path().to_path_buf();
