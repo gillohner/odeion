@@ -53,6 +53,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
       let postGate = null;
       let delGate = null;
       let failGet = false;
+      let indexedTop = true;
       let failReplyGet = false;
       let hangReplyGet = false;
       let failPost = false;
@@ -100,7 +101,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
           if (!p && getGate) await getGate;
           if (failGet || (p && failReplyGet)) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Nexus unavailable' }) });
           if (p) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: p, indexed: true, comments: snapReplies }) });
-          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: fx.SONG, indexed: true, comments: snapTop }) });
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ parent: fx.SONG, indexed: indexedTop, comments: snapTop }) });
         }
         if (req.method() === 'POST') {
           postsSent++;
@@ -936,9 +937,30 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         const rowX = sec.locator(`li.comment[data-cpost="${post(ME, '0034X')}"]`); await rowX.locator('[data-cdel]').click();
         await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click(); await rowX.waitFor({ state: 'detached' });
         topThread = [...topThread, { post: post(ME, '0034X'), id: '0034X', author: ME, name: 'Me', content: '[DELETED]', at: Date.now() - 95000, replies: 1, mine: true, parent: fx.SONG }];
+        await page.route(/\/v1\/comments\?post=/, async (r) => {
+          const u = new URL(r.request().url());
+          if (r.request().method() === 'GET' && u.searchParams.get('post') === post(ME, '0034X')) {
+            return r.fulfill({ json: { parent: post(ME, '0034X'), indexed: true, comments: [{ post: post(THEM, '0034XR1'), id: '0034XR1', author: THEM, name: 'Ann', content: 'Reply on deleted', at: Date.now() - 1000, replies: 0, mine: false, parent: post(ME, '0034X') }] } });
+          }
+          return r.fallback();
+        });
         await newSec('7x drawn again, deleted', true);
-        check(await rowX.count() === 1 && (await rowX.locator(':scope > .comment-text').textContent()) === '[DELETED]' && await rowX.locator('[data-creplies]').count() === 1, `${at}: a deleted comment with replies is listed as [DELETED], its replies can be opened`);
+        await rowX.locator('[data-creplies]').click();
+        const xReplyVis = await rowX.locator('.comment-replies li.comment', { hasText: 'Reply on deleted' }).waitFor({ timeout: 5000 }).then(() => true, () => false);
+        check(await rowX.count() === 1 && (await rowX.locator(':scope > .comment-text').textContent()) === '[DELETED]' && await rowX.locator('[data-creplies]').count() === 1 && xReplyVis, `${at}: a deleted comment with replies is listed as [DELETED] and its replies open`);
         topThread = topThread.filter((x) => x.id !== '0034X');
+        // A comment whose own text is literally "[DELETED]" (with 0 replies) stays gone after Delete
+        const litDelPost = { post: post(ME, '0034XLIT'), id: '0034XLIT', author: ME, name: 'Me', content: '[DELETED]', at: Date.now() - 94000, replies: 0, mine: true, parent: fx.SONG };
+        topThread = [...topThread, litDelPost];
+        await newSec('7x2 drawn with literal [DELETED]', true);
+        const rowX2 = sec.locator(`li.comment[data-cpost="${post(ME, '0034XLIT')}"]`);
+        await rowX2.locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await rowX2.waitFor({ state: 'detached' });
+        topThread = [...topThread, litDelPost]; // Nexus still lists it after delete
+        await newSec('7x2 drawn again while Nexus lags', true);
+        check(await rowX2.count() === 0, `${at}: deleted comment whose own words were "[DELETED]" with 0 replies stays gone until Nexus drops it`);
+        topThread = topThread.filter((x) => x.id !== '0034XLIT');
 
         // 7t. A read asked first and answered last, two redraws later, doesn't take the place of the newer one
         annReplies = [{ ...lagging[0], replies: 0 }]; count(1);
@@ -991,6 +1013,220 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         const inV = await page.evaluate(() => (document.activeElement && document.activeElement.matches('textarea') ? document.activeElement.value : ''));
         check(inV !== 'Meant for the other one' && (await otherV.locator('textarea').inputValue()) === 'Meant for the other one', `${at}: a redraw doesn't move the focus from an empty reply box into another comment's reply ("${inV}")`);
         await otherV.locator('textarea').fill('');
+
+        // 7y. Closed thread whose reply (or all replies) was deleted stays at the lowered count across redraws while Nexus lags
+        topThread = [{ post: NEST_P, id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 2, mine: false, parent: fx.SONG }];
+        annReplies = [
+          { post: post(ME, '0034Y1'), id: '0034Y1', author: ME, name: 'Me', content: 'Closed del 1', at: Date.now() - 30000, replies: 0, mine: true, parent: NEST_P },
+          { post: post(ME, '0034Y2'), id: '0034Y2', author: ME, name: 'Me', content: 'Closed del 2', at: Date.now() - 20000, replies: 0, mine: true, parent: NEST_P },
+        ];
+        await fx.go(page, '/playlists'); await fx.go(page, '/song/lib-1');
+        await annBtn.click(); await annRow.locator('.comment-replies li.comment', { hasText: 'Closed del 2' }).waitFor();
+        const laggingY = annReplies;
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Closed del 1' }).locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Closed del 1' }).waitFor({ state: 'detached' });
+        await annBtn.click(); // close thread
+        annReplies = laggingY; count(2);
+        await newSec('7y closed thread redraw 1', false);
+        await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && !!s.querySelector('[data-creplies]'); }, '7y closed redraw');
+        const closedCount1 = (await annBtn.textContent()).trim();
+        check(closedCount1 === '1 reply', `${at}: closed thread with deleted reply keeps "1 reply" across redraw (${closedCount1})`);
+        // Delete the last remaining reply too, then redraw while Nexus still counts 1
+        await annBtn.click(); await annRow.locator('.comment-replies li.comment', { hasText: 'Closed del 2' }).waitFor();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Closed del 2' }).locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await annRow.locator('.comment-sub p', { hasText: 'No replies yet.' }).waitFor();
+        annReplies = laggingY.slice(1); count(1);
+        await newSec('7y all deleted redraw', false);
+        await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && !!s.querySelector('li.comment'); }, '7y all deleted');
+        check((await annBtn.count()) === 0, `${at}: closed/empty thread after deleting all replies keeps 0 count across lagging redraw (${await annBtn.count()})`);
+
+        // 7z. Thread of exactly 20 replies with 1 deleted keeps "19 replies" across redraw AND reopen
+        annReplies = Array.from({ length: 20 }, (_, i) => ({ post: post(ME, `0034Z${i}`), id: `0034Z${i}`, author: ME, name: 'Me', content: `Twenty reply ${i}`, at: Date.now() - 20000 + i, replies: 0, mine: true, parent: NEST_P }));
+        const twentyLagging = annReplies;
+        await visit(20);
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Twenty reply 0' }).locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Twenty reply 0' }).waitFor({ state: 'detached' });
+        annReplies = twentyLagging; count(20);
+        await newSec('7z twenty minus one redraw', true);
+        const twentyRedraw = (await annBtn.textContent()).trim();
+        await annBtn.click(); await annBtn.click();
+        await until(page, () => !document.querySelector('#icomments [data-rloading]'), '7z reopened');
+        const twentyReopen = (await annBtn.textContent()).trim();
+        const twentyRows = await annRow.locator('.comment-replies li.comment').count();
+        check(twentyRedraw === '19 replies' && twentyReopen === '19 replies' && twentyRows === 19, `${at}: thread of 20 replies with 1 deleted shows "19 replies" on redraw (${twentyRedraw}) and reopen (${twentyReopen}, rows=${twentyRows})`);
+
+        // 7z2. Thread > 20 replies (e.g. 21) with 1 or 2 deleted stays at lowered count on redraw AND reopen while Nexus lags
+        const over20Lagging = Array.from({ length: 20 }, (_, i) => ({ post: post(ME, `0034Z2_${i}`), id: `0034Z2_${i}`, author: ME, name: 'Me', content: `Over20del reply ${i}`, at: Date.now() - 20000 + i, replies: 0, mine: true, parent: NEST_P }));
+        annReplies = over20Lagging;
+        await visit(21);
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Over20del reply 0' }).locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Over20del reply 0' }).waitFor({ state: 'detached' });
+        annReplies = over20Lagging; count(21);
+        await newSec('7z2 21 minus one redraw', true);
+        const twentyOneRedraw = (await annBtn.textContent()).trim();
+        await annBtn.click(); await annBtn.click();
+        await until(page, () => !document.querySelector('#icomments [data-rloading]'), '7z2 reopened');
+        const twentyOneReopen = (await annBtn.textContent()).trim();
+        // Deleting a second loaded reply (20 -> 19 while 1 unlisted reply remains on Nexus) keeps "19 replies" across reopen
+        await annRow.locator(`.comment-replies li.comment[data-cpost="${post(ME, '0034Z2_1')}"] [data-cdel]`).click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await annRow.locator(`.comment-replies li.comment[data-cpost="${post(ME, '0034Z2_1')}"]`).waitFor({ state: 'detached' });
+        annReplies = over20Lagging; count(21);
+        await annBtn.click(); await annBtn.click();
+        await until(page, () => !document.querySelector('#icomments [data-rloading]'), '7z2 reopened after 2nd delete');
+        const nineteenOver20Reopen = (await annBtn.textContent()).trim();
+        // Whole-page redraw while Nexus still counts one deleted reply keeps "19 replies" (over20 protects unlisted reply)
+        annReplies = over20Lagging.slice(1); count(20);
+        await newSec('7z2 partial nexus catchup redraw', true);
+        const nineteenOver20Redraw = (await annBtn.textContent()).trim();
+        check(twentyOneRedraw === '20 replies' && twentyOneReopen === '20 replies' && nineteenOver20Reopen === '19 replies' && nineteenOver20Redraw === '19 replies', `${at}: thread of 21 replies with 1/2 deleted keeps lowered counts on redraw (${twentyOneRedraw}, ${nineteenOver20Redraw}) and reopen (${twentyOneReopen}, after2=${nineteenOver20Reopen})`);
+
+        // 7aa. Post in thread > 20 replies while a lagging show() is in flight keeps +1 count (26 replies)
+        annReplies = Array.from({ length: 20 }, (_, i) => ({ post: post(THEM, `0034AA${i}`), id: `0034AA${i}`, author: THEM, name: 'Ann', content: `Over20 reply ${i}`, at: Date.now() - 20000 + i, replies: 0, mine: false, parent: NEST_P }));
+        await visit(25);
+        await topBox.fill('Lagging show trigger');
+        let releaseLagShow; getGate = new Promise((res) => { releaseLagShow = res; });
+        const readsPreAA = getsAsked;
+        await topBtn.click();
+        await page.locator('.toast', { hasText: 'Comment posted' }).waitFor();
+        for (let k = 0; k < 200 && getsAsked === readsPreAA; k++) await sleep(40);
+        // Post a reply while the earlier show() (still counting Ann at 25) is in flight, wait for 26 replies, then release lagging show()
+        await annRow.locator(':scope > .toolbar [data-creply]').click();
+        await annRow.locator(':scope > .comment-sub > form.comment-form textarea').fill('Twenty-sixth reply');
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        await annRow.locator(':scope > .comment-sub > form.comment-form button').click();
+        await until(page, () => document.querySelector('#icomments [data-creplies]')?.textContent.trim() === '26 replies', '26 replies shown');
+        releaseLagShow(); getGate = null;
+        await sec.locator('li.comment', { hasText: 'Lagging show trigger' }).waitFor();
+        const aaCount = (await annBtn.textContent()).trim();
+        check(aaCount === '26 replies', `${at}: lagging show() after post in >20 thread keeps "26 replies" (${aaCount})`);
+
+        // 7ab. Nested reply posted while parent replies() runs AFTER postSeq already includes it: no double-count
+        const AB_R1 = post(ME, '0034ABR1');
+        let abReplies = [{ post: post(ME, '0034ABR11'), id: '0034ABR11', author: ME, name: 'Me', content: 'Nested base', at: Date.now() - 10000, replies: 0, mine: true, parent: AB_R1 }];
+        topThread = [{ post: NEST_P, id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 1, mine: false, parent: fx.SONG }];
+        annReplies = [{ post: AB_R1, id: '0034ABR1', author: ME, name: 'Me', content: 'Parent reply', at: Date.now() - 30000, replies: 1, mine: true, parent: NEST_P }];
+        await page.route(/\/v1\/comments\?post=/, async (r) => {
+          const u = new URL(r.request().url());
+          if (r.request().method() === 'GET' && u.searchParams.get('post') === AB_R1) {
+            return r.fulfill({ json: { parent: AB_R1, indexed: true, comments: abReplies } });
+          }
+          return r.fallback();
+        });
+        await fx.go(page, '/playlists'); await fx.go(page, '/song/lib-1');
+        await annBtn.click();
+        const r1AB = annRow.locator('.comment-replies li.comment', { hasText: 'Parent reply' });
+        await r1AB.waitFor();
+        // Mark Ann stale BEFORE nested POST so reopening Ann after postSeq runs parent replies() with no section show()
+        count(2);
+        await newSec('7ab Ann stale while open', true);
+        count(1);
+        await r1AB.locator(':scope > .toolbar [data-creplies]').click();
+        await r1AB.locator('.comment-replies li.comment', { hasText: 'Nested base' }).waitFor();
+        await r1AB.locator(':scope > .toolbar [data-creply]').click();
+        await r1AB.locator(':scope > .comment-sub > form.comment-form textarea').fill('Nested double check');
+        let releaseABPost; postGate = new Promise((res) => { releaseABPost = res; });
+        await r1AB.locator(':scope > .comment-sub > form.comment-form button').focus();
+        await page.keyboard.press('Enter');
+        await until(page, () => document.querySelector('#icomments .comment-replies form.comment-form button')?.getAttribute('aria-disabled') === 'true', '7ab nested POST in flight');
+        // Now trigger parent (Ann) replies() AFTER postSeq (without running show()), returning AB_R1 already at replies: 2
+        annReplies = [{ ...annReplies[0], replies: 2 }];
+        abReplies = [...abReplies, { post: post(ME, '0034ABR12'), id: '0034ABR12', author: ME, name: 'Me', content: 'Nested double check', at: Date.now(), replies: 0, mine: true, parent: AB_R1 }];
+        await annBtn.click(); // close Ann
+        await annBtn.click(); // triggers Ann GET /comments?post= AFTER postSeq (since Ann sub.stale was true)
+        await until(page, () => document.querySelector('#icomments .comment-replies li.comment [data-creplies]')?.textContent.trim() === '2 replies', '7ab parent replies() drew 2 replies');
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        releaseABPost(); postGate = null;
+        await page.locator('.toast', { hasText: 'Reply posted' }).waitFor();
+        await until(page, () => !document.querySelector('#icomments .comment-sub[data-rloading]'), '7ab replies settled');
+        const abCount = (await annRow.locator('.comment-replies li.comment', { hasText: 'Parent reply' }).locator(':scope > .toolbar [data-creplies]').textContent()).trim();
+        check(abCount === '2 replies', `${at}: nested replies() read after postSeq counting the reply doesn't double-count (${abCount})`);
+
+        // 7ac. gone stays until a real Nexus answer asked after delete (nested thread + indexed: false)
+        const AC_R1 = post(ME, '0034ACR1');
+        let acReplies = [
+          { post: post(ME, '0034ACR11'), id: '0034ACR11', author: ME, name: 'Me', content: 'AC del 1', at: Date.now() - 10000, replies: 0, mine: true, parent: AC_R1 },
+          { post: post(ME, '0034ACR12'), id: '0034ACR12', author: ME, name: 'Me', content: 'AC keep 2', at: Date.now() - 5000, replies: 0, mine: true, parent: AC_R1 },
+        ];
+        const acLagging = acReplies;
+        topThread = [{ post: NEST_P, id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 1, mine: false, parent: fx.SONG }];
+        annReplies = [{ post: AC_R1, id: '0034ACR1', author: ME, name: 'Me', content: 'AC parent reply', at: Date.now() - 30000, replies: 2, mine: true, parent: NEST_P }];
+        await page.route(/\/v1\/comments\?post=/, async (r) => {
+          const u = new URL(r.request().url());
+          if (r.request().method() === 'GET' && u.searchParams.get('post') === AC_R1) {
+            return r.fulfill({ json: { parent: AC_R1, indexed: true, comments: acReplies } });
+          }
+          return r.fallback();
+        });
+        await page.route(/\/v1\/comments\?post=.*0034ACR/, async (r) => {
+          if (r.request().method() === 'DELETE') {
+            const target = new URL(r.request().url()).searchParams.get('post');
+            acReplies = acReplies.filter((x) => x.post !== target);
+            return r.fulfill({ json: { deleted: 1 } });
+          }
+          return r.fallback();
+        });
+        await fx.go(page, '/playlists'); await fx.go(page, '/song/lib-1');
+        await annBtn.click();
+        const r1AC = annRow.locator('.comment-replies li.comment', { hasText: 'AC parent reply' });
+        await r1AC.waitFor();
+        await r1AC.locator(':scope > .toolbar [data-creplies]').click();
+        await r1AC.locator('.comment-replies li.comment', { hasText: 'AC del 1' }).waitFor();
+        await r1AC.locator('.comment-replies li.comment', { hasText: 'AC del 1' }).locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await r1AC.locator('.comment-replies li.comment', { hasText: 'AC del 1' }).waitFor({ state: 'detached' });
+        acReplies = acLagging; // Nexus still lags with 2
+        // Whole-page redraw (restores nested AC_R1 from Ann's replyCache whose count was locally lowered to 1!)
+        await newSec('7ac nested redraw while Nexus lags', true);
+        // Now make Ann fetch fresh from Nexus (still saying AC_R1 has replies: 2)
+        await annBtn.click(); count(2);
+        await newSec('7ac mark Ann stale', false);
+        await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && !!s.querySelector('li.comment'); }, '7ac mark Ann stale');
+        count(1);
+        await annBtn.click();
+        await until(page, () => !document.querySelector('#icomments .comment-sub[data-rloading]'), '7ac Ann fresh read');
+        const acCountNested = (await annRow.locator('.comment-replies li.comment', { hasText: 'AC parent reply' }).locator(':scope > .toolbar [data-creplies]').textContent()).trim();
+        check(acCountNested === '1 reply', `${at}: nested thread keeps gone across local-cache redraw until parent Nexus read catches up (${acCountNested})`);
+
+        // indexed: false section read does not clear gone for top-level thread
+        topThread = [{ post: NEST_P, id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 2, mine: false, parent: fx.SONG }];
+        annReplies = [
+          { post: post(ME, '0034AD1'), id: '0034AD1', author: ME, name: 'Me', content: 'AD del 1', at: Date.now() - 10000, replies: 0, mine: true, parent: NEST_P },
+          { post: post(ME, '0034AD2'), id: '0034AD2', author: ME, name: 'Me', content: 'AD keep 2', at: Date.now() - 5000, replies: 0, mine: true, parent: NEST_P },
+        ];
+        const adLagging = annReplies;
+        await fx.go(page, '/playlists'); await fx.go(page, '/song/lib-1');
+        await annBtn.click(); await annRow.locator('.comment-replies li.comment', { hasText: 'AD del 1' }).waitFor();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'AD del 1' }).locator('[data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'AD del 1' }).waitFor({ state: 'detached' });
+        annReplies = adLagging;
+        // First redraw: indexed: false (Nexus down, local count only 0/1)
+        indexedTop = false; count(0);
+        await newSec('7ac unindexed redraw', true);
+        // Next redraw: indexed: true, Nexus still lags at 2
+        indexedTop = true; count(2);
+        await newSec('7ac re-indexed lagging redraw', true);
+        const adCount = (await annBtn.textContent()).trim();
+        check(adCount === '1 reply', `${at}: indexed: false redraw does not clear gone (${adCount})`);
+
+        // 7ad. Whole-page redraw preserves reply textarea cursor selection
+        await annRow.locator(':scope > .toolbar [data-creply]').click();
+        const adBox = annRow.locator(':scope > .comment-sub > form.comment-form textarea');
+        await adBox.fill('Hello world');
+        await adBox.focus();
+        await adBox.evaluate((t) => t.setSelectionRange(5, 5));
+        await newSec('7ad whole-page redraw cursor', true);
+        const keptCursor = await page.evaluate(() => {
+          const a = document.activeElement;
+          return { isTa: !!a && a.matches('.comment-sub form.comment-form textarea'), val: a?.value || '', start: a?.selectionStart, end: a?.selectionEnd };
+        });
+        check(keptCursor.isTa && keptCursor.val === 'Hello world' && keptCursor.start === 5 && keptCursor.end === 5, `${at}: whole-page redraw keeps reply focus and cursor position (${JSON.stringify(keptCursor)})`);
+        await page.evaluate(() => { const a = document.activeElement; if (a && a.matches('textarea')) { a.value = ''; a.dispatchEvent(new Event('input', { bubbles: true })); } });
 
         if (mobile) {
           topThread = [{ post: post(ME, '0034LASTTAP'), id: '0034LASTTAP', author: ME, name: 'Me', content: 'Only mine tap', at: Date.now(), replies: 0, mine: true, parent: fx.SONG }];
@@ -1059,6 +1295,34 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         }));
         check(afterAbort.rloading === 0 && afterAbort.expanded === 'false' && itemGets > itemsBeforeHang, `1280: hanging /comments?post= aborts after 65 s, clears data-rloading, and unblocks deferred star redraw (${JSON.stringify(afterAbort)}, itemGets=${itemGets - itemsBeforeHang})`);
         check(state.errors.length === 0, `1280 timeout: no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 9. Hanging GET /comments?uri= (section's own read) aborts after 65 s, clears _loading, and shows Try again
+    {
+      const { page, context, state } = await fx.create(browser, 1280, {
+        mobile: false,
+        fixtures: { '/tags': { body: { uri: fx.SONG, tags: [] } } },
+      });
+      try {
+        await page.clock.install();
+        await page.route('**/v1/comments*', async (r) => {
+          const req = r.request(); const u = new URL(req.url());
+          if (req.method() === 'GET' && !u.searchParams.get('post')) {
+            return new Promise(() => {}); // hang until client aborts at 65 s
+          }
+          return r.fallback();
+        });
+        await fx.go(page, '/song/lib-1');
+        await page.waitForSelector('#icomments .skeleton', { state: 'attached' });
+        await page.clock.fastForward(60000);
+        check(await page.evaluate(() => !!document.querySelector('#icomments .skeleton') && !document.querySelector('#icomments [data-cagain]')), '1280: GET /comments?uri= is not cut within 60 s');
+        await page.clock.fastForward(5500);
+        const sawAgain = await page.locator('#icomments [data-cagain]').waitFor({ timeout: 5000 }).then(() => true, () => false);
+        check(sawAgain && await page.evaluate(() => /didn’t answer in time/.test(document.querySelector('#icomments [data-cunread]')?.textContent || '')), '1280: hanging GET /comments?uri= aborts after 65 s and shows Try again');
+        check(state.errors.length === 0, `1280 top comments timeout: no page errors (${state.errors.join('; ')})`);
       } finally {
         await context.close();
       }

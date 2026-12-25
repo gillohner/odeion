@@ -333,7 +333,7 @@
     // taken out or moved before it in the queue meanwhile don't matter)
     mine.src = String(audio.src || '').startsWith('blob:') ? webStreamUrl(itemUrl(it)) : audio.src;
     mine.at = at;
-    mine.timer = setTimeout(() => { mine.timer = null; if (state.browserQueue[state.browserIndex] !== it || (state.natOn && nat.held)) return; if (!String(mine.src || '').startsWith('blob:') && activeBlobUrl) releaseActiveBlob(); audio.src = mine.src; audio.currentTime = at; audio.play().catch(() => {}); }, 1500);
+    mine.timer = setTimeout(() => { mine.timer = null; if (state.browserQueue[state.browserIndex] !== it || (state.natOn && nat.held)) return; if (!String(mine.src || '').startsWith('blob:') && activeBlobUrl) releaseActiveBlob(); audio.src = mine.src; audio.currentTime = at; audio.play().catch(() => {}); renderBar(); hereCardAgain(); if (!$('#nowplaying').hidden) renderNowPlaying(); }, 1500);
   });
   // A pick-up still due is off when the listener pauses (the bar, a media key, the sleep timer, a
   // Move): before, 1.5 s later the song went back to where it broke off and played. A seek or
@@ -754,7 +754,7 @@
       const finding = 'Finding where these songs play…';
       await readAndPlay(title, async (signal, ask) => {
         let showed = false;
-        const slow = setTimeout(() => { if (lastAsked(BROWSER, ask)) { showed = true; findingAsk = ask; toast(finding); } }, 800);
+        const slow = setTimeout(() => { if (lastAsked(BROWSER, ask)) { showed = true; findingAsk = ask; toast(finding, 'wait'); } }, 800);
         const opts = signal ? { signal } : undefined;
         try {
           return await Promise.all([
