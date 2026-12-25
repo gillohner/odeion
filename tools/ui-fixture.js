@@ -66,8 +66,9 @@ async function create(browser, width, opts={}) {
   if(u.origin!==ORIGIN) return r.abort();
   if(!p.startsWith('/v1/')) {const f=path.join(STATIC, p==='/'||!path.extname(p)?'index.html':p.slice(1));return ui.has(STATIC,path.basename(f))&&(fs.existsSync(f)||p==='/app.js')?r.fulfill({body:ui.read(STATIC,path.basename(f)),contentType:({'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'})[path.extname(f)]||'application/octet-stream'}):r.fulfill({status:404,body:''});}
   const v=p.slice(3), m=req.method();state.hits.push({v,m,q:u.search,body:req.postData(),at:Date.now(),auth:req.headers().authorization||''});
-  // opts.delay: ms (or (path, method) => ms) before the answer, for loading states (ui-busy.js)
-  const wait=typeof state.delay==='function'?state.delay(v,m):state.delay; if(wait) await new Promise(res=>setTimeout(res,wait));
+  // opts.delay: ms (or (path, method) => ms) before the answer, for loading states (ui-busy.js); a promise (held())
+  // holds it until the test lets it go, whatever the machine's speed
+  const wait=typeof state.delay==='function'?state.delay(v,m):state.delay; if(wait) await (wait.then?wait:new Promise(res=>setTimeout(res,wait)));
   if(state.fixtures?.[v]) return json(r,state.fixtures[v].body,state.fixtures[v].status||200);
   if(v==='/info') return json(r,{name:'Fixture node',offline:state.offline,library:{tracks:state.tracks?.length??1,albums:1,artists:2,files:1,missing_files:0}});
   if(v==='/me') return json(r,{role:state.role,key:null,zones:null});
@@ -126,4 +127,6 @@ const landed=async(page,re,go)=>{
  go();if(!await end)throw new Error(`no answer to ${re} reached the page`);
  await page.evaluate(()=>new Promise((res)=>{setTimeout(()=>requestAnimationFrame(()=>setTimeout(res,100)),50);}));
 };
-module.exports={landed,create,go,cleanCopy,itemPage,ORIGIN,track,artists,detail,summary,SONG,LINK,track2,detail2,pf2,twoSongs,SONG2};
+// An answer held until go(): `const h = held(); state.delay = (v, m) => (… ? h.wait : 0)`
+const held=()=>{let go;const wait=new Promise(r=>{go=r;});return {wait,go};};
+module.exports={held,landed,create,go,cleanCopy,itemPage,ORIGIN,track,artists,detail,summary,SONG,LINK,track2,detail2,pf2,twoSongs,SONG2};

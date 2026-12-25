@@ -38,6 +38,7 @@
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
 const fx = require('./ui-fixture');
+const connUpdates = require('./ui-conn-updates');
 const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'phone-connbar-place-shots'));
 fs.mkdirSync(SHOTS, { recursive: true });
 let failed = 0;
@@ -62,6 +63,7 @@ const manyFixtures = { '/playlists/c2': { body: manyDetail } };
 // A page whose node is there until net.drop(), then gone until net.back()
 async function open(browser, width, opts = {}) {
   const { page, context, state } = await fx.create(browser, width, opts);
+  await context.addInitScript(connUpdates);
   if (opts.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
   if (opts.init) await opts.init(context);
   if (opts.motion) await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -126,12 +128,11 @@ const placeRead = (page) => page.evaluate(() => {
   const fits = panel - 8 - cb.offsetHeight >= top + 8;
   return { low, t: b.top, b: b.bottom, panel, fits, right: low === fits && (fits ? Math.abs(b.bottom - (panel - 8)) <= 0.6 : Math.abs(b.top - 10) <= 0.6 && b.bottom <= panel) };
 });
-// The app's next update of the bar, drawn (each second while the node is gone it writes the node status's class, then
-// the bar's: a class written again counts as a change, the same text doesn't). False: none came
+// The app's next update of the bar, drawn (each second while the node is gone it goes over the node status, then
+// the bar, and writes what is new). False: none came
 const nextUpdate = (page) => page.evaluate(() => new Promise((res) => {
-  const mo = new MutationObserver(() => done(true)); const timer = setTimeout(() => done(false), 3000);
-  const done = (came) => { mo.disconnect(); clearTimeout(timer); requestAnimationFrame(() => requestAnimationFrame(() => res(came))); };
-  mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class'] });
+  const stop = window.onConnUpdate(() => done(true)); const timer = setTimeout(() => done(false), 3000);
+  const done = (came) => { stop(); clearTimeout(timer); requestAnimationFrame(() => requestAnimationFrame(() => res(came))); };
 }));
 
 (async () => {
@@ -222,15 +223,14 @@ const nextUpdate = (page) => page.evaluate(() => new Promise((res) => {
       // top, updated: the bar's text was set again between the act and the read })
       const after = (act) => page.evaluate(async ([q, act]) => {
         const p = document.querySelector(q); const cb = document.querySelector('#connbar');
-        // (each second while the node is gone the bar writes #conn's class, then updates the bar;
-        // watching #conn's class catches repeated ticks even when .connbar-text stays identical)
+        // (each second while the node is gone the bar is updated, also when it says the same again)
         let updates = 0;
-        const mo = new MutationObserver(() => { updates++; }); mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class'] });
+        const stop = window.onConnUpdate(() => { updates++; });
         if (act && !cb.hidden) { const end = Date.now() + 1500; while (!updates && Date.now() < end) await new Promise((r) => setTimeout(r, 10)); }
         const before = updates;
         if (act === 'show') p.hidden = false; else if (act === 'hide') p.hidden = true; else if (act === 'min') document.querySelector('#ytmin').click();
         if (act) await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-        mo.takeRecords().forEach(() => { updates++; }); mo.disconnect();
+        stop();
         const b = cb.getBoundingClientRect();
         const r = document.querySelector('#connretry').getBoundingClientRect(); const at = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
         const pl = document.querySelector('.player'); const top = document.querySelector('.topbar').getBoundingClientRect();
@@ -858,8 +858,7 @@ const nextUpdate = (page) => page.evaluate(() => new Promise((res) => {
       const scrollAtOnce = async (to, undo, wantHidden) => {
         const step = (y, wh) => page.evaluate(async ([y, wh]) => {
           const main = document.querySelector('#main'); const sh = document.querySelector('.stickyhead'); const cb = document.querySelector('#connbar');
-          let updates = 0; const mo = new MutationObserver(() => { updates++; });
-          mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class'] });
+          let updates = 0; const stop = window.onConnUpdate(() => { updates++; });
           const waitTick = Date.now() + 1500;
           while (!updates && Date.now() < waitTick) await new Promise((r) => setTimeout(r, 10));
           const before = updates;
@@ -867,7 +866,7 @@ const nextUpdate = (page) => page.evaluate(() => new Promise((res) => {
           const waitSh = Date.now() + 500;
           while (sh.hidden !== wh && Date.now() < waitSh) await new Promise((r) => requestAnimationFrame(r));
           for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
-          mo.takeRecords().forEach(() => { updates++; }); mo.disconnect();
+          stop();
           const hit = (q) => { const el = document.querySelector(q); if (!el || !el.getClientRects().length) return false; const b = el.getBoundingClientRect(); const at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2); return !!at && (at === el || el.contains(at)); };
           const box = (q) => { const el = document.querySelector(q); if (!el || !el.getClientRects().length) return null; const b = el.getBoundingClientRect(); return { t: Math.round(b.top), b: Math.round(b.bottom) }; };
           return { updated: updates > before, hidden: sh.hidden, low: cb.classList.contains('low'), cb: box('#connbar'), sticky: box('.stickyhead'), sel: box('.selbar'), playHit: hit('.stickyhead [data-sticky-play]'), retryHit: hit('#connretry') };

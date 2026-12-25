@@ -6,6 +6,7 @@
 // mn-infra's, against API-copy-library-2026-11-01.md); the node only serves the page.
 //   node tools/ui-copy-library.js <api token> <node URL>
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const connUpdates = require('./ui-conn-updates');
 const TOKEN = process.argv[2] || 'ci-token';
 const BASE = process.argv[3] || 'http://127.0.0.1:7788';
 const KEY = 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy';
@@ -33,6 +34,7 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
     for (const [w, h] of [[1280, 900], [390, 844]]) {
       const ctx = await browser.newContext({ viewport: { width: w, height: h }, locale: 'en-US', reducedMotion: 'reduce' });
       await ctx.addInitScript((t) => { localStorage.setItem('pm.token', t); localStorage.setItem('pm.zone', 'browser'); }, TOKEN);
+      await ctx.addInitScript(connUpdates);
       const log = []; const slow = { tree: 0, music: 0, dry: 0 }; const holdDry = []; let paged = true; const musicAsks = []; let jobs500 = 0;
       const job = { current: null, queued: [], last: null };
       let sock = null; let wsDown = false; let pong = null;
@@ -159,9 +161,9 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
         const took = p.evaluate((a) => new Promise((ok) => {
           const r = document.querySelector(`.ctrow[data-cpath="/music/${a}"]`); let late = 0; let beat = 0; let free = performance.now();
           const next = () => { free = performance.now(); beat = setTimeout(next, 0); }; next();
-          const mo = new MutationObserver(() => { mo.disconnect(); clearTimeout(late); clearTimeout(beat); window.pongWait = false; r.click(); requestAnimationFrame(() => ok(performance.now() - free)); });
-          late = setTimeout(() => { mo.disconnect(); clearTimeout(beat); window.pongWait = false; ok(null); }, 3000);
-          mo.observe(document.querySelector('#conn'), { attributes: true, attributeFilter: ['class'] }); window.pongWait = true;
+          const stop = window.onConnUpdate(() => { stop(); clearTimeout(late); clearTimeout(beat); window.pongWait = false; r.click(); requestAnimationFrame(() => ok(performance.now() - free)); });
+          late = setTimeout(() => { stop(); clearTimeout(beat); window.pongWait = false; ok(null); }, 3000);
+          window.pongWait = true;
         }), a);
         await p.waitForFunction(() => window.pongWait === true, null, { timeout: 5000 }).catch(() => {});
         sock.send(pong); return took;

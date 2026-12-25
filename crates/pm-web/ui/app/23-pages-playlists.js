@@ -270,10 +270,10 @@
             b.onclick = (e) => {
               e.stopPropagation();
               const sid = b.dataset.splay;
-              return readAndPlay('Smart collection', (signal) => api('GET', `/smart/${encodeURIComponent(sid)}/tracks`, undefined, { signal }), async (d, ask, turn) => {
+              return readAndPlay('Smart collection', (signal) => api('GET', `/smart/${encodeURIComponent(sid)}/tracks`, undefined, { signal }), async (d, ask, turn, gen) => {
                 const songs = (typeof smartSongsOf === 'function' ? smartSongsOf(d) : []).filter((t) => !t.unavailable && (t.track_id != null || t.uri));
                 if (!songs.length) { toast('Nothing here plays on your services', 'error'); return false; }
-                return playSongs(songs, 0, 'replace', null, b, undefined, { shuffle: false, ask, turn });
+                return playSongs(songs, 0, 'replace', null, b, undefined, { shuffle: false, ask, turn, gen });
               });
             };
             keyAct(b);

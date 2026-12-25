@@ -427,7 +427,7 @@ async function pendingAdd(browser, width) {
     await page.waitForSelector('#tracklist .track');
     for (let i = 0; i < 40 && !state.hits.some((h) => h.v === '/zones/z1/queue'); i++) await sleep(50);
     await sleep(200);
-    state.delay = (v, m) => (v === '/zones/z1/queue' && m === 'POST' ? 3000 : 0);
+    const onWay = fx.held(); state.delay = (v, m) => (v === '/zones/z1/queue' && m === 'POST' ? onWay.wait : 0);
     const row = page.locator('#tracklist .track').nth(0);
     await row.hover(); await row.locator('[data-act="add"]').click();
     await sleep(200);
@@ -436,8 +436,8 @@ async function pendingAdd(browser, width) {
     await sleep(200);
     assert.ok(!/queue is empty/.test((await toastNow(page)).text), `${width}: no empty-queue note while the Add is on its way`);
     assert.equal(zonePosts(state, 'z1').filter((v) => v === '/zones/z1/transport').length, 1, `${width}: Play is sent (${JSON.stringify(zonePosts(state, 'z1'))})`);
-    state.delay = 0;
-    await sleep(3100);
+    state.delay = 0; onWay.go();
+    await sleep(400);
     assert.deepEqual(state.errors, [], `${width}: no page errors`);
   } finally { await context.close(); }
 }
@@ -453,7 +453,7 @@ async function radioOnItsWay(browser, width) {
     await page.locator('[data-st-play="st1"]').waitFor();
     for (let i = 0; i < 40 && !state.hits.some((h) => h.v === '/zones/z1/queue'); i++) await sleep(50);
     await sleep(200);
-    state.delay = (v, m) => (v === '/radio/play' && m === 'POST' ? 3000 : 0);
+    const onWay = fx.held(); state.delay = (v, m) => (v === '/radio/play' && m === 'POST' ? onWay.wait : 0);
     await page.click('[data-st-play="st1"]');
     await sleep(200);
     await hideToast(page);
@@ -461,8 +461,8 @@ async function radioOnItsWay(browser, width) {
     await sleep(200);
     assert.ok(!/queue is empty/.test((await toastNow(page)).text), `${width}: no empty-queue note while the station is on its way (${JSON.stringify(await toastNow(page))})`);
     assert.equal(zonePosts(state, 'z1').filter((v) => v === '/zones/z1/transport').length, 1, `${width}: Play is sent (${JSON.stringify(zonePosts(state, 'z1'))})`);
-    state.delay = 0;
-    await sleep(3100);
+    state.delay = 0; onWay.go();
+    await page.waitForFunction(() => document.querySelector('#toast').textContent.trim() === 'Tuning to Fixture FM', null, { timeout: 10000 }).catch(() => {});
     assert.equal(state.hits.filter((h) => h.v === '/radio/play' && h.m === 'POST').length, 1, `${width}: the station is asked for once`);
     assert.equal((await toastNow(page)).text, 'Tuning to Fixture FM', `${width}: then says it is tuning`);
     assert.deepEqual(state.errors, [], `${width}: no page errors`);
@@ -481,7 +481,7 @@ async function radioPlayRefused(browser, width) {
     await page.locator('[data-st-play="st1"]').waitFor();
     for (let i = 0; i < 40 && !state.hits.some((h) => h.v === '/zones/z1/queue'); i++) await sleep(50);
     await sleep(200);
-    state.delay = (v, m) => (v === '/radio/play' && m === 'POST' ? 3000 : 0);
+    const onWay = fx.held(); state.delay = (v, m) => (v === '/radio/play' && m === 'POST' ? onWay.wait : 0);
     await page.click('[data-st-play="st1"]');
     await sleep(200);
     await hideToast(page);
@@ -494,8 +494,8 @@ async function radioPlayRefused(browser, width) {
     const wait = await page.evaluate(() => (document.querySelector('#np .np-wait') || {}).textContent || '');
     assert.match(wait, /Starting on/, `${width}: the bar still says the station is starting (${wait})`);
     await page.screenshot({ path: path.join(shots, `radio-play-refused-${width}.png`) });
-    state.delay = 0;
-    await sleep(3100);
+    state.delay = 0; onWay.go();
+    await page.waitForFunction(() => document.querySelector('#toast').textContent.trim() === 'Tuning to Fixture FM', null, { timeout: 10000 }).catch(() => {});
     assert.equal((await toastNow(page)).text, 'Tuning to Fixture FM', `${width}: then says it is tuning`);
     assert.deepEqual(state.errors, [], `${width}: no page errors`);
   } finally { await context.close(); }
@@ -512,7 +512,7 @@ async function playErrorWhileBusy(browser, width) {
     await page.waitForSelector('#tracklist .track');
     for (let i = 0; i < 40 && !state.hits.some((h) => h.v === '/zones/z1/queue'); i++) await sleep(50);
     await sleep(200);
-    state.delay = (v, m) => (v === '/zones/z1/queue' && m === 'POST' ? 3000 : 0);
+    const onWay = fx.held(); state.delay = (v, m) => (v === '/zones/z1/queue' && m === 'POST' ? onWay.wait : 0);
     const row = page.locator('#tracklist .track').nth(1);
     await row.hover(); await row.locator('[data-act="add"]').click();
     await sleep(200);
@@ -522,8 +522,8 @@ async function playErrorWhileBusy(browser, width) {
     await sleep(300);
     const t = await toastNow(page);
     assert.ok(t.shown && /node busy/i.test(t.text), `${width}: the node's answer to Play is said (${JSON.stringify(t)})`);
-    state.delay = 0;
-    await sleep(3100);
+    state.delay = 0; onWay.go();
+    await sleep(400);
     assert.deepEqual(state.errors, [], `${width}: no page errors`);
   } finally { await context.close(); }
 }
@@ -746,7 +746,7 @@ async function shuffleAfterSharedOvertaken(browser, width, by = 'song') {
 }
 
 async function shuffleAfterBrowserShuffleOvertaken(browser, width, fail = false) {
-  // 21. On This browser, the note's Shuffle my music while the library is read (3 s), then a song's
+  // 21. On This browser, the note's Shuffle my music while the library is read (held), then a song's
   // Play from Songs (it starts at once), then Get started's Shuffle my music: the first shuffle will
   // start nothing now, so the second is not dropped (before, it said the songs were on their way and
   // did nothing): the library is read again and the new shuffle plays. While it waits behind the
@@ -757,13 +757,12 @@ async function shuffleAfterBrowserShuffleOvertaken(browser, width, fail = false)
   try {
     await fx.go(page, '/tracks');
     await page.waitForSelector('#tracklist .track');
-    state.delay = (v, m) => (v === '/library/tracks' && m === 'GET' ? 3000 : 0);
+    const first = fx.held(); state.delay = (v, m) => (v === '/library/tracks' && m === 'GET' ? first.wait : 0);
     const asked = state.hits.length;
     await hideToast(page);
     await page.click('#toggle');
     assert.equal((await toastNow(page)).act, 'Shuffle my music', `${width}: the note offers Shuffle my music`);
     await page.click('#toast .toast-act');
-    const pressed = Date.now();
     const row = page.locator('#tracklist .track').nth(1);
     await row.hover(); await row.locator('[data-act="play"]').click();
     await page.waitForFunction(() => /\/v1\/library\/tracks\/2\//.test(document.querySelector('audio')?.getAttribute('src') || ''), null, { timeout: 2000 });
@@ -775,7 +774,6 @@ async function shuffleAfterBrowserShuffleOvertaken(browser, width, fail = false)
     // (the first shuffle's read is already on its way: only the new one's fails)
     if (fail) await page.route(/\/v1\/library\/tracks\?limit=200/, (r) => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'The library could not be read' }) }));
     await page.click('#setupplay');
-    assert.ok(Date.now() - pressed < 2800, `${width}: Get started is pressed while the first shuffle still reads the library (${Date.now() - pressed} ms)`);
     const said = await toastNow(page);
     const w = await barWait(page);
     await page.screenshot({ path: path.join(shots, `shuffle-overtaken-press-${width}.png`) });
@@ -784,6 +782,7 @@ async function shuffleAfterBrowserShuffleOvertaken(browser, width, fail = false)
     // (the song playing meanwhile pausing or going on doesn't end it: the shuffle is still to come)
     await page.evaluate(() => { const a = document.querySelector('audio'); a.dispatchEvent(new Event('pause')); a.dispatchEvent(new Event('playing')); });
     assert.ok((await barWait(page)).wait, `${width}: the wait stays while the song plays on`);
+    first.go();
     if (fail) {
       await page.waitForFunction(() => /Couldn.t start/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 6000 });
       const b = await barWait(page); const t = await toastNow(page);

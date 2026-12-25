@@ -19,7 +19,7 @@ the encrypted sign-ins are described in [VAULT.md](../crates/pm-appdata/VAULT.md
 | A website open in a visitor's browser | send requests to the node, frame its page, use DNS rebinding | checks of `Host`, `Origin` and `Sec-Fetch-*`; the page can't be framed |
 | A person you invited, an app, a party guest | use what is the owner's, or another person's account | one capability per route, checked in one place |
 | Someone who queues an address | make the node fetch from the home network | guarded fetches |
-| Other people's data on Pubky, a feed, a service's answer | slip in script, huge answers or redirects | escaping, size and time limits, no redirects where they matter |
+| Other people's data on Pubky, a feed, a service's or a speaker's answer | slip in script, huge answers or redirects | escaping, size and time limits, no redirects where they matter |
 | The homeserver's operator | read or replace streaming sign-ins | the vault: encrypted and signed on the device |
 | Another app on the same phone or computer | call the app's local server | a random key made at each start |
 | Someone who tampers with an update | install their own build | signed updates |
@@ -44,6 +44,8 @@ the encrypted sign-ins are described in [VAULT.md](../crates/pm-appdata/VAULT.md
 | Remote access carries requests to the same API, with the same sign-ins | `crates/pm-remote`, `crates/pm-api/src/peer.rs` (`serve_remote`) |
 | The page runs only its own scripts and YouTube's player; no framing | `crates/pm-web/src/csp.rs` |
 | What a listener queues is fetched from public addresses only; name lookups and redirects are checked too | `crates/pm-api/src/sources.rs` (`open_http_stream_guarded`), `crates/pm-renderer/src/lib.rs` (`ip_allowed`) |
+| What a device on the network says about a UPnP speaker leads only to addresses a speaker has; its answers have a size and a time limit, a redirect stays on the same host | `crates/pm-out-upnp/src/guard.rs` |
+| The renderer sends an event only where its subscriber could send it itself | `crates/pm-renderer/src/lib.rs` (`addresses_for`) |
 | Reads of other people's public data follow no redirect and reach no local address but the node's own bundled homeserver | `crates/pm-pubky/src/public_reads.rs` |
 | A token for a service is sent only to that service's own address | `crates/pm-api/src/sources.rs`, `tidal.rs`, `spotify.rs` |
 | Feeds, stations, pictures and similar answers are read up to a size | `crates/pm-api/src/capped.rs` |

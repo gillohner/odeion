@@ -144,7 +144,8 @@ const FIXTURES = { '/library/albums': { body: albums }, '/item/album/lib-7': { b
   const lib = (v) => `#main .libnav [data-libnav="${v}"]`;
   {
     await p.click(nav('library')); await p.waitForSelector(nav('playlists'));
-    slow['/playlists'] = 2600;
+    // (its answer waits until "Still loading…" has been looked at)
+    const answer = fx.held(); slow['/playlists'] = answer.wait;
     const t0 = Date.now(); await p.click(nav('playlists'));
     const at = await p.evaluate(() => ({ bar: !!document.querySelector('#navprog:not([hidden])'), on: document.querySelector('.sidebar .nav-item[data-view="playlists"]').classList.contains('on') }));
     check(at.bar, `the bar along the top shows at once (${Date.now() - t0} ms)`);
@@ -153,10 +154,11 @@ const FIXTURES = { '/library/albums': { body: albums }, '/item/album/lib-7': { b
     check(await p.locator('#main .navskel').isVisible(), 'the page shows its skeleton before its answer');
     check(await p.evaluate(() => { const s = document.querySelector('#navstatus'); return !!s && s.getAttribute('role') === 'status' && s.textContent === 'Loading…' && !document.querySelector('#main').contains(s); }), 'and says "Loading…" in a status region outside the page');
     await p.screenshot({ path: path.join(SHOTS, 'loading.png') });
-    await sleep(2000);
-    check(await p.locator('#main .slow-note').isVisible(), '"Still loading…" after 2 s');
+    const slowNote = await p.locator('#main .slow-note').waitFor({ timeout: 5000 }).then(() => true, () => false);
+    check(slowNote, '"Still loading…" after 2 s');
     await p.screenshot({ path: path.join(SHOTS, 'loading-slow.png') });
-    await p.waitForSelector('#main .navskel', { state: 'detached', timeout: 3000 }).catch(() => {});
+    answer.go();
+    await p.waitForSelector('#main .navskel', { state: 'detached', timeout: 5000 }).catch(() => {});
     await sleep(100);
     check(await p.evaluate(() => !document.querySelector('#main .navskel') && !!document.querySelector('#navprog[hidden]')), 'the answer replaces the skeleton and the bar goes');
     check((await attrs(nav('playlists'))).busy === null, 'the place pressed is not left busy');
