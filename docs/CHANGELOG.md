@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **On a shared collection, *Select* picks several songs at once to play, queue, add to a collection or tag.** A smart collection keeps its title and *Play* at the top of the screen while you scroll. Test: `tools/ui-person-shared-focus.js`.
+
 ### 2026-12-24
 
 - **Play on a collection in the list, and on a song in *My music*, turns right away until the music starts,** also when *My music* is drawn again while it saves. When you play something else meanwhile, the slow answer to the first press no longer takes over the queue or shows a message. A big collection has 2 minutes to find its songs. Tests: `tools/ui-play-starting.js`, `tools/ui-copy-jobs-retry.js`.

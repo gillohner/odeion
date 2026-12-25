@@ -80,11 +80,20 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       let copyGate = null;
       let plPublic = false;
       let plFail = false;
+      let addedToCol = [];
 
       const { page, context, state } = await fx.create(browser, w, {
         mobile,
+        collections: [fx.summary],
         fixtures: {
           '/pubky': { body: { user: PK2, sync: { running: false } } },
+          '/smart/s1/tracks': {
+            body: {
+              playlist: { id: 's1', name: 'High energy', count: 20, tags: ['ambient'], match: 'any', reach: 'all' },
+              tracks: Array.from({ length: 20 }, (_, k) => ({ ...fx.track, title: `${fx.track.title} ${k + 1}` })),
+              matched: 20,
+            },
+          },
         },
       });
 
@@ -123,6 +132,10 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         const b = JSON.parse(r.request().postData() || '{}');
         plPublic = !!b.public;
         return json(r, { summary: { ...fx.summary, id: 'c1', visibility: plPublic ? 'public' : 'private', synced: false } });
+      });
+      await page.route('**/v1/playlists/c1/items', async (r) => {
+        addedToCol.push(JSON.parse(r.request().postData() || '{}'));
+        return json(r, fx.detail);
       });
       await page.route('**/v1/playlists/c1', (r) => (plFail
         ? json(r, { error: 'collection unavailable' }, 502)
@@ -289,6 +302,43 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
 
         // ---- 2. Shared collection: stickyHead, Save a copy navigation guard ----
         await page.waitForSelector('#shcopy');
+        // #shsongs section-head alignment + Select multi-select
+        const shHead = await page.evaluate(() => {
+          const head = document.querySelector('#shsongs .section-head');
+          const h3 = head?.querySelector('h3')?.getBoundingClientRect();
+          const sub = head?.querySelector('.muted')?.getBoundingClientRect();
+          const sel = head?.querySelector('[data-selstart]')?.getBoundingClientRect();
+          return { h3, sub, sel, over: document.documentElement.scrollWidth - innerWidth };
+        });
+        check(!!shHead.sel && shHead.over <= 0, `${tag}: shared collection has Select without overflow (${JSON.stringify(shHead)})`);
+        if (mobile) {
+          check(shHead.h3.top >= shHead.sel.top && shHead.h3.bottom <= shHead.sel.bottom && shHead.sub.top >= shHead.sel.bottom, `${tag}: phone #shsongs wraps subtitle clear below Songs + Select (${JSON.stringify(shHead)})`);
+        }
+        // Select 2 songs -> Add to collection…
+        addedToCol = [];
+        await page.click('#shsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        if (mobile) {
+          const chipHidden = await page.evaluate(() => [...document.querySelectorAll('#shsongs .srow .srcchip')].every((el) => getComputedStyle(el).display === 'none'));
+          check(chipHidden, `${tag}: phone Select hides shared source chips so titles keep width`);
+        }
+        await page.click('#shsongs .srow[data-srow="0"] .grow');
+        await page.click('#shsongs .srow[data-srow="1"] .grow');
+        const selCount = await page.locator('.selbar .selcount').textContent();
+        check(/2 songs selected/.test(selCount || ''), `${tag}: shared Select counts 2 songs (${selCount})`);
+        if (mobile) await page.screenshot({ path: path.join(SHOTS, `after-shared-select-${tag}.png`) });
+        await page.click('.selbar [data-sel="playlist"]');
+        await page.waitForSelector('dialog[open] [data-ppi="0"]');
+        await page.click('dialog[open] [data-ppi="0"]');
+        const addedDone = await until(async () => addedToCol.length > 0 && await page.evaluate(() => !document.querySelector('.selbar')));
+        check(!!addedDone, `${tag}: shared Select Add to collection adds selected songs and closes Select`);
+        // Keyboard Escape closes Select and returns focus to #shsongs [data-selstart]
+        await page.focus('#shsongs [data-selstart]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.selbar');
+        await page.keyboard.press('Escape');
+        const backSel = await until(() => page.evaluate(() => !document.querySelector('.selbar') && document.activeElement?.matches('#shsongs [data-selstart]')));
+        check(!!backSel, `${tag}: Escape closes shared Select and restores focus to Select`);
         // stickyHead on scroll
         await page.evaluate(() => { const m = document.querySelector('#main'); m.scrollTop = 600; });
         const stickyShown = await until(() => page.evaluate(() => { const s = document.querySelector('.stickyhead'); return s && !s.hidden; }));
@@ -339,6 +389,14 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
           const badHrefs = await page.evaluate(() => [...document.querySelectorAll('.hero.person a')].map((a) => a.getAttribute('href')));
           check(badHrefs.length === 1 && badHrefs[0] === 'https://example.org/ok', `${tag}: Person profile omits invalid/empty profile_url and links (${JSON.stringify(badHrefs)})`);
         }
+
+        // ---- 4. Smart collection: stickyHead Play appears on scroll ----
+        await fx.go(page, '/smart/s1');
+        await page.waitForSelector('#smplay');
+        await page.evaluate(() => { const m = document.querySelector('#main'); m.scrollTop = 600; });
+        const smartSticky = await until(() => page.evaluate(() => { const s = document.querySelector('.stickyhead'); return s && !s.hidden && !!s.querySelector('[data-sticky-play]'); }));
+        check(!!smartSticky, `${tag}: smart collection shows stickyHead Play on scroll`);
+        if (mobile) await page.screenshot({ path: path.join(SHOTS, `after-smart-sticky-${tag}.png`) });
 
         check(!state.errors.length, `${tag}: no page errors ${state.errors.join('; ')}`);
       } finally {
