@@ -46,10 +46,13 @@ impl<S: Send + Sync> FromRequest<S> for ImportFile {
         }
         let why = if size > FILE_LIMIT {
             format!("It takes files of up to {} MB.", FILE_LIMIT >> 20)
-        } else if unpacks_too_large(&file, PART_LIMIT) {
-            "Split this Excel file into parts.".into()
         } else {
-            return Ok(Self(file));
+            // (unpacking takes a moment: not on a thread that answers others)
+            let unpack = move || (!unpacks_too_large(&file, PART_LIMIT, WHOLE_LIMIT)).then_some(file);
+            match tokio::task::spawn_blocking(unpack).await {
+                Ok(Some(file)) => return Ok(Self(file)),
+                _ => "Split this Excel file into parts.".into(),
+            }
         };
         Err(ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -62,12 +65,31 @@ impl<S: Send + Sync> FromRequest<S> for ImportFile {
 /// 400 MB, read row by row, but the texts beside it are held whole.
 const PART_LIMIT: u64 = 512 << 20;
 
-/// An Excel file (a zip) with a part that says it is larger than `most`.
-fn unpacks_too_large(file: &[u8], most: u64) -> bool {
+/// The most all its parts come to: a file of [`FILE_LIMIT`] with several sheets.
+const WHOLE_LIMIT: u64 = 2 * PART_LIMIT;
+
+/// Whether an Excel file (a zip) has a part larger than `part`, or parts larger than `whole`
+/// together. They are unpacked to see, up to there: the sizes the file gives may be wrong.
+fn unpacks_too_large(file: &[u8], part: u64, whole: u64) -> bool {
+    use std::io::Read;
     let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(file)) else {
         return false;
     };
-    (0..zip.len()).any(|i| zip.by_index_raw(i).is_ok_and(|f| f.size() > most))
+    let mut buf = vec![0u8; 64 << 10];
+    let mut all = 0;
+    for i in 0..zip.len() {
+        // (one that can't be unpacked here can't be read by the import either)
+        let Ok(mut f) = zip.by_index(i) else { continue };
+        let mut size = 0;
+        while let Ok(n @ 1..) = f.read(&mut buf) {
+            size += n as u64;
+            all += n as u64;
+            if size > part || all > whole {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Do an import on a blocking thread, one at a time: a large one takes memory many times its
@@ -227,19 +249,36 @@ mod tests {
     /// Excel files are packed: what counts for the memory is what comes out.
     #[test]
     fn a_workbook_that_unpacks_too_large_is_refused() {
-        let packed = |size: usize| {
+        let packed = |parts: usize, size: usize| {
             use std::io::Write;
             let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-            z.start_file("xl/sharedStrings.xml", zip::write::SimpleFileOptions::default())
-                .unwrap();
-            z.write_all(&vec![b' '; size]).unwrap();
+            for n in 0..parts {
+                z.start_file(format!("xl/{n}.xml"), zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                z.write_all(&vec![b' '; size]).unwrap();
+            }
             z.finish().unwrap().into_inner()
         };
         let most = 1 << 20;
-        assert!(packed(most + 1).len() < most / 100);
-        assert!(unpacks_too_large(&packed(most + 1), most as u64));
-        assert!(!unpacks_too_large(&packed(most), most as u64));
-        assert!(!unpacks_too_large(b"PK\x03\x04 not a zip", 1));
-        assert!(!unpacks_too_large(b"Title,Artist\n", 1));
+        let too_large = |file: &[u8]| unpacks_too_large(file, most as u64, 2 * most as u64);
+        assert!(packed(1, most + 1).len() < most / 100);
+        assert!(too_large(&packed(1, most + 1)));
+        assert!(!too_large(&packed(1, most)));
+        assert!(!too_large(b"PK\x03\x04 not a zip"));
+        assert!(!too_large(b"Title,Artist\n"));
+        // Whatever size the file gives for it
+        let mut says_less = packed(1, most + 1);
+        let real = (most as u32 + 1).to_le_bytes();
+        let at: Vec<usize> = (0..says_less.len() - 4)
+            .filter(|i| says_less[*i..i + 4] == real)
+            .collect();
+        assert_eq!(at.len(), 2, "beside the part and in the list of parts");
+        for i in at {
+            says_less[i..i + 4].copy_from_slice(&9u32.to_le_bytes());
+        }
+        assert!(too_large(&says_less));
+        // Several parts, each within the limit
+        assert!(!too_large(&packed(2, most)));
+        assert!(too_large(&packed(3, most)));
     }
 }
