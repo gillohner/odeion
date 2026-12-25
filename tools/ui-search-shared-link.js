@@ -84,10 +84,20 @@ async function run(browser, width, { phone, android }) {
       await page.goBack(); await until(() => where(page) !== `/shared/${KEY}/${ID}`);
       if (!phone) await page.click('#search');
     }
-    // Unchanged: a bare key opens the person, and other text searches
-    await paste(page, `pubky://${KEY}`);
-    check(await until(() => where(page) === `/person/${KEY}`), `${tag}: a bare key still opens the person (at ${where(page)})`);
-    await page.goBack(); await until(() => where(page) !== `/person/${KEY}`);
+    // Unchanged: a bare key, pk: key, uppercase pubky:// key, or Pubky profile link opens the person, and other text searches
+    for (const [label, personText] of [
+      ['bare key', `pubky://${KEY}`],
+      ['pk: key', `pk:${KEY}`],
+      ['uppercase key', `PUBKY://${KEY.toUpperCase()}`],
+      ['Pubky profile link', `https://pubky.app/profile/${KEY}`],
+    ]) {
+      const before = searched(state);
+      await paste(page, personText);
+      check(await until(() => where(page) === `/person/${KEY}`), `${tag}: a pasted ${label} opens the person (at ${where(page)})`);
+      check(searched(state) === before, `${tag}: nothing is searched for the ${label}`);
+      await page.goBack(); await until(() => where(page) !== `/person/${KEY}`);
+      if (!phone) await page.click('#search');
+    }
     for (const [label, bad] of [['a post id too long', `${LINK}X`], ['a post id with a letter no id has (I)', LINK.replace(/M$/, 'I')]]) {
       const n = searched(state);
       await paste(page, bad);
@@ -515,6 +525,62 @@ async function run(browser, width, { phone, android }) {
   } finally { await context.close(); }
 }
 
+async function runSearchTagsAndRowRepeat(browser) {
+  for (const width of [1280, 360]) {
+    const phone = width < 600;
+    const tag = `${width}${phone ? ' phone' : ''}`;
+    const tagPrefixes = [];
+    const profileFixtures = {
+      '/item/song/lib-1/extras': { body: { related: [], similar: [], concerts: [{ uri: 'https://example.com/show', page: 'https://example.com/show', title: 'Live at Paradiso', site: 'example.com' }] } },
+    };
+    const { context, page, state } = await fx.create(browser, width, { fixtures: profileFixtures, ...(phone ? { mobile: true } : {}) });
+    await page.route((u) => u.pathname === '/v1/search/tags', async (r) => {
+      tagPrefixes.push(new URL(r.request().url()).searchParams.get('prefix'));
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ mine: [{ label: 'ambient', count: 1 }], others: [] }) });
+    });
+    await page.route((u) => u.pathname === '/v1/search', (r) => r.fulfill({ status: 200, contentType: 'application/x-ndjson', headers: { 'x-pm-sources': 'library' }, body: '' }));
+    try {
+      await fx.go(page, '/tracks'); await page.locator('.tracks .track').first().waitFor();
+      if (phone) { await page.click('[data-bnav="search"]'); await until(() => where(page) === '/search'); }
+      else await page.click('#search');
+      for (const q of ['#Ambient', 'tag:Ambient']) {
+        const before = tagPrefixes.length;
+        await paste(page, q);
+        check(await until(() => tagPrefixes.length > before), `${tag}: ${q} asks /search/tags`);
+        check(tagPrefixes[tagPrefixes.length - 1] === 'ambient', `${tag}: ${q} asks lowercase prefix "ambient" (${tagPrefixes[tagPrefixes.length - 1]})`);
+      }
+      // Holding Enter or Space on a clickable row (e.g. an Upcoming concert row that stays mounted) activates it once
+      await fx.go(page, '/song/lib-1');
+      await page.locator('[data-iconcert="0"]').waitFor();
+      await page.evaluate(() => {
+        const row = document.querySelector('[data-iconcert="0"]');
+        window.__rowOpens = 0;
+        window.open = () => { window.__rowOpens++; return null; };
+        row.focus();
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, repeat: false }));
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, repeat: true }));
+        row.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, cancelable: true, repeat: true }));
+      });
+      const opens = await page.evaluate(() => window.__rowOpens);
+      check(opens === 1, `${tag}: repeated Enter/Space on clickable row fires once (${opens})`);
+      check(state.errors.length === 0, `${tag}: no page errors (${state.errors.join('; ')})`);
+    } finally { await context.close(); }
+  }
+  // When Pubky is not offered (phone mode without a node), a Pubky profile URL does not open /song/u-...
+  {
+    const { context, page, state } = await fx.create(browser, 360, {
+      mobile: true,
+      fixtures: { '/info': { body: { mode: 'phone', capabilities: ['search', 'items', 'sources'], name: 'This phone', api: 'v1', offline: false, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 }, zones: 0, outputs: 0 } } },
+    });
+    try {
+      await fx.go(page, '/search'); await page.locator('#search').waitFor();
+      await paste(page, `https://pubky.app/profile/${KEY}`);
+      check(await until(() => where(page) === '/search' && searchedFor(state, `https://pubky.app/profile/${KEY}`) === 1), `360 phone-mode (no pubky): Pubky profile link searches instead of opening /song/ (at ${where(page)})`);
+      check(state.errors.length === 0, `360 phone-mode (no pubky): no page errors (${state.errors.join('; ')})`);
+    } finally { await context.close(); }
+  }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -522,6 +588,7 @@ async function run(browser, width, { phone, android }) {
     await run(browser, 412, { phone: true });
     await run(browser, 360, { phone: true, android: true });
     await run(browser, 1280, {});
+    await runSearchTagsAndRowRepeat(browser);
   } finally { await browser.close(); }
   console.log(`\n${ok} ok, ${fail} FAIL`);
   if (fail) process.exitCode = 1;
