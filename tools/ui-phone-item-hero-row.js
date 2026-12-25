@@ -90,6 +90,24 @@ async function hero(browser, kind, width, android, k, zoom) {
     try {
       for (const kind of ['album', 'artist']) for (const width of [320, 340, 360, 412]) for (const k of [1.15, 1.3]) await hero(zoomed, kind, width, true, k, true);
       await hero(zoomed, 'song', 320, true, 1.3, true);
+      // At 200 % text size on a 360 px phone, the cover stacks above the title so long titles use the full hero width.
+      {
+        const { page, context } = await fx.create(zoomed, 360, { mobile: true, fixtures: { ...fixtures } });
+        await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#iplay');
+        await page.waitForTimeout(200);
+        await textZoom(page, 2);
+        await page.waitForTimeout(100);
+        const stacked = await page.evaluate(() => {
+          const h = document.querySelector('#main > .hero.item-hero');
+          const art = h.querySelector('.art').getBoundingClientRect();
+          const h1 = h.querySelector('h1').getBoundingClientRect();
+          return { hw: Math.round(h.getBoundingClientRect().width), h1W: Math.round(h1.width), h1Top: Math.round(h1.top), artBot: Math.round(art.bottom), ov: document.documentElement.scrollWidth - innerWidth };
+        });
+        check(stacked.h1Top >= stacked.artBot - 1 && stacked.h1W >= stacked.hw - 1 && stacked.ov <= 0, `album android 360 at 200 % text zoom: title stacks below cover at full hero width (${JSON.stringify(stacked)})`);
+        await context.close();
+      }
     } finally { await zoomed.close(); }
     // Desktop with a mouse: the row is as before and the hero is not a size container
     const { page, context } = await fx.create(browser, 1280, { fixtures: { ...fixtures } });
