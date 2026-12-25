@@ -93,6 +93,55 @@ const read = () => [...document.querySelectorAll('#gorder .porder-row')].map((r)
         await page.locator('#gordercard').screenshot({ path: path.join(shots, `play-from-notes-${w}.png`) });
       } finally { await context.close(); }
     }
+    // At 200 % text size on a 360 px phone (both WebView text-size-adjust and inline font scaling),
+    // service names span full remaining row width instead of squeezing beside Earlier/Later, while
+    // keeping >= 10 px between buttons and 0 overflow.
+    const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+    const zoomed = await chromium.launch({ args: ZOOM_ARGS });
+    try {
+      for (const [mode, useTextZoom] of [['text-zoom-200', true], ['font-scale-200', false]]) {
+        const b = useTextZoom ? zoomed : browser;
+        const { page, context, state } = await fx.create(b, 360, { mobile: true, fixtures: { '/play-order': { body: { order: services.map((s) => s.id), services } } } });
+        try {
+          await fx.go(page, '/settings/playfrom');
+          await page.waitForSelector('#gorder .porder-row');
+          if (useTextZoom) {
+            await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }' });
+          } else {
+            await page.evaluate(() => {
+              const all = [document.documentElement, ...document.querySelectorAll('body, body *')];
+              const fs = all.map((e) => parseFloat(getComputedStyle(e).fontSize));
+              all.forEach((e, i) => { e.style.fontSize = `${fs[i] * 2}px`; });
+            });
+          }
+          await page.waitForTimeout(100);
+          const scaled = await page.evaluate(() => {
+            const reachH = (el) => {
+              const bb = el.getBoundingClientRect();
+              const cx = bb.left + bb.width / 2, cy = bb.top + bb.height / 2;
+              const on = (y) => { const h = document.elementFromPoint(cx, y); return !!h && (h === el || el.contains(h)); };
+              let up = 0; while (up < 40 && on(cy - up - 0.5)) up += 0.5;
+              let dn = 0; while (dn < 40 && on(cy + dn + 0.5)) dn += 0.5;
+              return up + dn;
+            };
+            const rows = [...document.querySelectorAll('#gorder .porder-row')].map((r) => {
+              r.scrollIntoView({ block: 'center', behavior: 'instant' });
+              const name = r.querySelector('.porder-name').getBoundingClientRect();
+              const upEl = r.querySelector('[data-oup]');
+              const downEl = r.querySelector('[data-odown]');
+              const up = upEl.getBoundingClientRect();
+              const down = downEl.getBoundingClientRect();
+              return { nameW: Math.round(name.width), nameTop: Math.round(name.top), upTop: Math.round(up.top), upReach: reachH(upEl), downReach: reachH(downEl), gap: Math.round(down.left - up.right) };
+            });
+            return { rows, over: document.documentElement.scrollWidth - innerWidth };
+          });
+          check(scaled.over <= 0, `360 at ${mode}: no horizontal overflow (${scaled.over})`);
+          check(scaled.rows.every((r) => r.nameW >= 150 && r.upTop > r.nameTop && r.gap >= 10 && r.upReach >= 44 && r.downReach >= 44), `360 at ${mode}: Play from names keep full width and arrows stay below (${JSON.stringify(scaled.rows[0])})`);
+          if (!useTextZoom) await page.locator('#gordercard').screenshot({ path: path.join(shots, 'play-from-notes-360-zoom.png') });
+          check(!state.errors.length, `360 at ${mode}: no page errors (${state.errors.join('; ')})`);
+        } finally { await context.close(); }
+      }
+    } finally { await zoomed.close(); }
   } finally { await browser.close(); }
   console.log(`\n${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);

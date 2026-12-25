@@ -33,6 +33,32 @@ const FIX = (hs, stepIds = ['music', 'play', 'pubky'], doneIds = []) => ({
 });
 const posts = (state, v) => state.hits.filter((h) => h.v === v && h.m === 'POST').length;
 const press = async (page, phone, sel) => { await page.waitForSelector(sel, { timeout: 15000 }); if (phone) await page.tap(sel); else await page.click(sel); };
+async function qrGapCheck(page, boxSel) {
+  await page.evaluate(() => {
+    const all = [document.documentElement, ...document.querySelectorAll('body, body *')];
+    all.forEach((e) => { e.dataset.origFs = e.style.fontSize; });
+    const fs = all.map((e) => parseFloat(getComputedStyle(e).fontSize));
+    all.forEach((e, i) => { e.style.fontSize = `${fs[i] * 2}px`; });
+  });
+  const qr = await page.evaluate((sel) => {
+    const boxEl = document.querySelector(sel);
+    const actions = boxEl && boxEl.querySelector('.actions');
+    if (actions) actions.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const btns = boxEl ? [...boxEl.querySelectorAll(':is(a.btn, button.btn)')] : [];
+    const box = boxEl ? boxEl.getBoundingClientRect() : null;
+    const rects = btns.map((b) => {
+      const r = b.getBoundingClientRect();
+      return { text: b.textContent.trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom, h: Math.round(r.height * 10) / 10, inBox: !!box && r.left >= box.left - 1 && r.right <= box.right + 1 };
+    });
+    const [a, c] = rects;
+    const gap = a && c ? (c.top >= a.bottom - 1 ? c.top - a.bottom : c.left - a.right) : 0;
+    const midHit = a && c && c.top >= a.bottom - 1 ? document.elementFromPoint(a.left + 12, (a.bottom + c.top) / 2) : null;
+    const stealsGap = !!midHit && btns.some((b) => b === midHit || b.contains(midHit));
+    return { hasActions: !!actions, rects, gap: Math.round(gap * 10) / 10, stealsGap, over: document.documentElement.scrollWidth - innerWidth };
+  }, boxSel);
+  await page.evaluate(() => { document.querySelectorAll('[data-orig-fs]').forEach((e) => { e.style.fontSize = e.dataset.origFs; delete e.dataset.origFs; }); });
+  return qr;
+}
 const where = (page) => page.evaluate(() => {
   const a = document.activeElement; const tab = document.querySelector('.set-panel:not([hidden])');
   const card = document.querySelector('#backupcard');
@@ -74,6 +100,10 @@ const picker = (page) => page.evaluate(() => {
         await press(page, phone, btn);
         await page.waitForFunction((t) => location.pathname === `/settings/${t}`, tab);
         check(await done() === 1, `${at}: the press opens Settings › ${tab} and ${v ? `starts Pubky Ring (one POST ${v})` : 'puts the focus on Choose a backup file'}`);
+        if (v && phone) {
+          const qr = await qrGapCheck(page, '#pkurl .qrbox');
+          check(qr.hasActions && qr.over <= 0 && qr.gap >= 7.5 && !qr.stealsGap && qr.rects.length >= 2 && qr.rects.every((b) => b.h >= 44 && b.inBox), `${at}: Pubky Ring QR buttons wrap inside .actions with >= 8 px clear gap at 200% text (${JSON.stringify(qr)})`);
+        }
         if (!v) {
           const w = await where(page); const k = await picker(page);
           check(!!k && k.seen, `${at}: Choose a backup file is in sight, above the bottom bars (${k && `${k.top}-${k.bottom}, visible to ${k.floor}`})`);
@@ -165,6 +195,32 @@ const picker = (page) => page.evaluate(() => {
       } catch (e) { check(false, `${at}: ${e.message}`); }
       await context.close();
     }
+  }
+  // Check inviteQr (.pa-qr .actions) under Settings › This node at 200 % text on a 360 px touch phone
+  {
+    const { context, page } = await fx.create(browser, 360, {
+      mobile: true,
+      touch: true,
+      fixtures: {
+        '/people': {
+          body: {
+            owner: null,
+            homeserver: { configured: true, reachable: true, public_key: 'pkhs' },
+            people: [],
+            invites: [{ id: 'inv1', name: 'Alex', access: 'homeserver_music', token: 'tok1', created_at: 1700000000, url: 'pubkyauth://direct_signup?hs=pkhs&st=tok1' }],
+          },
+        },
+      },
+    });
+    const errors = []; page.on('pageerror', (e) => errors.push(String(e)));
+    try {
+      await fx.go(page, '/settings/node');
+      await page.locator('[data-fk="inv:inv1"]').click();
+      await page.waitForSelector('.pa-qr .actions');
+      const qr = await qrGapCheck(page, '.pa-qr');
+      check(qr.hasActions && qr.over <= 0 && qr.gap >= 7.5 && !qr.stealsGap && qr.rects.length >= 2 && qr.rects.every((b) => b.h >= 44 && b.inBox), `360 node inviteQr: buttons wrap inside .actions with >= 8 px clear gap at 200% text (${JSON.stringify(qr)})`);
+      check(!errors.length, `360 node inviteQr: no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
+    } finally { await context.close(); }
   }
   await browser.close();
   console.log(failed ? `${failed} FAIL` : 'all ok');
