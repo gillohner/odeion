@@ -24,14 +24,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const fmt = { kind: 'pcm', rate_hz: 44100, bits: 16, channels: 2 };
 const tracks = Array.from({ length: 600 }, (_, i) => ({ ...fx.track, id: i + 1, title: `Song number ${i + 1}`, track_no: (i % 12) + 1 }));
-const item = (n) => ({ id: n, uri: `track:${n}`, title: `Song number ${n}`, artist: 'Sefa, Dr. Peacock', album: 'Journey', duration_ms: 240000 });
+const item = (n) => ({ id: n, uri: `track:${n}`, title: `Song number ${n}`, artist: 'Sefa, Dr. Peacock', album: 'Journey', album_id: 7, duration_ms: 240000 });
 const playing = (n, pos) => ({ item: item(n), index: n - 1, position_ms: pos, duration_ms: 240000, source_format: fmt, output_format: fmt, signal_path: { stages: [] }, format: { codec: 'FLAC', lossless: true, service: 'library', preview: false } });
 const zone = (id, name, transport, np, extra = {}) => ({ id, name, output: `upnp:${id}`, transport, queue: [item(1), item(2)], queue_index: np ? np.index : null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 20, muted: false }, now_playing: np, ...extra });
 const outputs = ['kitchen', 'study'].map((id) => ({ id: `upnp:${id}`, name: id, kind: 'upnp', caps: { hw_volume: 'percent', max_pcm_bits: 24, pcm_rates: [44100] } }));
 
 const open = async (browser, width, start) => {
   const zones = [zone('kitchen', 'Kitchen', start.transport, start.np), zone('study', 'Study', 'playing', playing(2, 5000))];
-  const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, zone: 'kitchen', tracks, fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: { items: zones[0].queue, index: 0, version: 1 } } } });
+  const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, zone: 'kitchen', tracks, fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue } } });
   const sock = { ws: null, seq: 0 };
   await context.routeWebSocket(/\/v1\/events/, (ws) => { sock.ws = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones })); });
   const send = async (z) => { sock.ws.send(JSON.stringify({ type: 'zone', seq: ++sock.seq, state: z })); await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))); };
@@ -55,11 +55,13 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
 
     // 20 ticks of the same song
     const link = width >= 600 ? await page.evaluate(() => { const a = document.querySelector('#np .np-title [data-np-song], #np .np-title a, #np .np-title button'); if (!a) return false; a.focus(); return document.activeElement === a; }) : null;
-    await page.evaluate(() => { window.__cover = document.querySelector('#np .np-art'); window.__icon = document.querySelector('#toggle .ic'); window.__title = document.querySelector('#np .np-title'); });
-    await watch(page, '#np'); await watch(page, '#toggle'); await watch(page, '#main'); await watch(page, '#quality');
+    await page.evaluate(() => { window.__cover = document.querySelector('#np .np-art'); window.__icon = document.querySelector('#toggle .ic'); window.__title = document.querySelector('#np .np-title'); window.__posNode = document.querySelector('#pos').firstChild; });
+    await watch(page, '#np'); await watch(page, '#toggle'); await watch(page, '#main'); await watch(page, '#quality'); await watch(page, '#pos');
     const before = await page.evaluate(() => ({ pos: document.querySelector('#pos').textContent, seek: document.querySelector('#seek').value, mini: getComputedStyle(document.querySelector('#miniprog')).getPropertyValue('--p') }));
     for (let i = 1; i <= 20; i++) await send(zone('kitchen', 'Kitchen', 'playing', playing(1, 61000 + i * 250)));
     check(await seen(page, '#np') === 0, `${at}: 20 ticks add or remove nothing in the mini player (${await seen(page, '#np')} changes)`);
+    check(await seen(page, '#pos') === 0 && await page.evaluate(() => window.__posNode === document.querySelector('#pos').firstChild), `${at}: #pos keeps the same text node across ticks (${await seen(page, '#pos')} changes)`);
+    if (width >= 600) check(await page.evaluate(() => document.querySelector('#np .np-sub').classList.contains('has-album')), `${at}: .np-sub carries .has-album when the album link shows`);
     check(await page.evaluate(() => window.__cover === document.querySelector('#np .np-art') && window.__cover.isConnected && window.__title.isConnected), `${at}: its cover and title are the elements they were`);
     check(await seen(page, '#toggle') === 0 && await page.evaluate(() => window.__icon === document.querySelector('#toggle .ic')), `${at}: the Play button's icon is the element it was`);
     check(await seen(page, '#quality') === 0, `${at}: the sound pill is not written again (${await seen(page, '#quality')} changes)`);
@@ -84,6 +86,17 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
       console.log(`     ${at}: 40 ticks, 600 songs listed: ${b.LayoutCount - a.LayoutCount} layouts, ${b.RecalcStyleCount - a.RecalcStyleCount} style passes, ${Math.round((b.ScriptDuration - a.ScriptDuration) * 1000)} ms script, ${Math.round((b.LayoutDuration - a.LayoutDuration + b.RecalcStyleDuration - a.RecalcStyleDuration) * 1000)} ms style and layout (4× slower CPU)`);
     }
 
+    // Now playing's #nppos updates in place without replacing its text node
+    await page.locator(width >= 600 ? '#np .np-art' : '#np').click();
+    await page.waitForSelector('#nowplaying:not([hidden]) #nppos', { state: 'attached' });
+    await page.evaluate(() => { window.__npPosNode = document.querySelector('#nppos').firstChild; });
+    await watch(page, '#nppos');
+    await send(zone('kitchen', 'Kitchen', 'playing', playing(1, 77000)));
+    await sleep(650);
+    check(await seen(page, '#nppos') === 0 && await page.evaluate(() => document.querySelector('#nppos').textContent === '1:17' && window.__npPosNode === document.querySelector('#nppos').firstChild), `${at}: #nppos updates to 1:17 without replacing its text node (${await seen(page, '#nppos')} changes)`);
+    await page.click('#npclose');
+    await page.waitForFunction(() => document.querySelector('#nowplaying').hidden);
+
     // pause
     await send(zone('kitchen', 'Kitchen', 'paused', playing(1, 80000)));
     check(await page.evaluate(() => document.querySelector('#toggle').getAttribute('aria-label') === 'Play' && /#i-play$/.test(document.querySelector('#toggle use').getAttribute('href'))), `${at}: a pause shows Play at once`);
@@ -104,8 +117,10 @@ const seen = (page, sel) => page.evaluate((s) => { const w = window.__w[s]; w.n 
     // paused by a lost device: said where the artist is; then an error stop; then nothing
     await send(zone('kitchen', 'Kitchen', 'paused', playing(1, 90000), { error: 'The USB DAC went away' }));
     check(await page.evaluate(() => /The USB DAC went away/.test(document.querySelector('#np .np-sub').innerText)), `${at}: a pause by a lost device says why`);
+    if (width >= 600) check(await page.evaluate(() => !document.querySelector('#np .np-sub').classList.contains('has-album')), `${at}: pausedBy removes .has-album from .np-sub`);
     await send(zone('kitchen', 'Kitchen', 'paused', playing(1, 90000)));
     check(await page.evaluate(() => !/USB DAC/.test(document.querySelector('#np .np-sub').innerText) && /Sefa/.test(document.querySelector('#np .np-sub').innerText)), `${at}: the artist is back once the reason is gone`);
+    if (width >= 600) check(await page.evaluate(() => document.querySelector('#np .np-sub').classList.contains('has-album')), `${at}: .has-album returns once pausedBy clears`);
     await send(zone('kitchen', 'Kitchen', 'stopped', null, { error: 'The device refused' }));
     check(await page.evaluate(() => /Stopped/.test(document.querySelector('#np .np-title').innerText) && /The device refused/.test(document.querySelector('#np .np-sub').innerText) && document.querySelectorAll('#main .track.cur').length === 0), `${at}: a stop on an error says so, and no song is marked`);
     await send(zone('kitchen', 'Kitchen', 'stopped', null));

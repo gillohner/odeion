@@ -1,3 +1,6 @@
+  // Words that change by themselves every second (track times, job progress, connection line) update
+  // the sole text node in place so replacing it doesn't restyle a 2 000-row list on screen.
+  const wordsIn = (el, s) => { if (!el) return; const v = s == null ? '' : String(s); const t = el.firstChild; if (!t || t !== el.lastChild || t.nodeType !== 3) { if (el.textContent !== v) el.textContent = v; } else if (t.data !== v) t.data = v; };
   // One place for the toast on a phone (owner's recording, 2026-11-08: it floated mid-screen): 8 px
   // above the highest bar at the bottom (the mini player, the tabs, a selection's) or the keyboard, whichever is
   // higher; 16 px above the screen's bottom when none shows (Now playing). Wider screens: the CSS.

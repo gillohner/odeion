@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **Long lists no longer stutter every second while music plays or a copy runs.** Updating the song time in the player bar and *Now playing* and the copy chip's progress changes the text and width in place, and the player bar's album row and Discover rows with a source chip carry their layout class when drawn instead of recalculating styles across the whole list. Tests: `tools/ui-bar-ticks.js`, `tools/ui-copy-jobs-retry.js`, and `tools/ui-source-kinds.js`.
+
 ### 2026-12-24
 
 - **Music no longer stops when you leave the Android app while the next song is loading.** Leaving the app or turning the screen off while a song opens keeps audio focus and playback active until it plays, and a stalled stream no longer holds up a new choice. With a USB DAC or USB-C headset that can play unchanged, a notification now pauses the music for its length instead of lowering it. Settings also offers Copy and Share for a short timestamped playback log (no addresses, names or tokens). Tests: `pm-app-player`, `pm-desktop`, `tools/ui-native-player.js`, and `tools/android-phone-mode.py`.

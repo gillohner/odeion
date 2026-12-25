@@ -703,7 +703,7 @@
       $$('[data-npt="toggle"]', overlay).forEach((b) => { b.innerHTML = icon(playing ? 'pause' : 'play'); b.setAttribute('aria-label', playing ? 'Pause' : 'Play'); const ic = $('.ic', b); if (ic) ic.classList.add('swap'); });
     }
     s.value = np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0; setFill(s);
-    const p = $('#nppos'); if (p) p.textContent = fmt(np.position_ms);
+    const p = $('#nppos'); if (p) wordsIn(p, fmt(np.position_ms));
     followLyrics(np.position_ms);
     renderNowPlaying.lastItem = np.item;
   }, 500);

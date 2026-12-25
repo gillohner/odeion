@@ -700,9 +700,19 @@
     const done = jobDone(p);
     const stopped = jobStopped(p);
     c.classList.toggle('done', done && !stopped); c.classList.toggle('stopped', stopped);
-    c.innerHTML = `${icon(p.kind === 'bring' ? 'download' : 'upload')}<span class="jc-text">${stopped ? jobStopShort(p) : done ? (p.failed ? `${p.failed} failed` : 'Done') : p.state === 'paused' ? 'Paused' : p.state === 'queued' ? 'Waiting' : `${p.done + (p.failed || 0)}/${p.total}`}</span><span class="jc-bar"><span style="width:${jobPct(p)}%"></span></span>`;
+    const ic = p.kind === 'bring' ? 'download' : 'upload';
+    const text = stopped ? jobStopShort(p) : done ? (p.failed ? `${p.failed} failed` : 'Done') : p.state === 'paused' ? 'Paused' : p.state === 'queued' ? 'Waiting' : `${p.done + (p.failed || 0)}/${p.total}`;
+    const pct = `${jobPct(p)}%`;
+    const jcText = $('.jc-text', c); const jcFill = $('.jc-bar > span', c);
+    if (c.dataset.jcIcon !== ic || !jcText || !jcFill) {
+      c.dataset.jcIcon = ic;
+      c.innerHTML = `${icon(ic)}<span class="jc-text">${esc(text)}</span><span class="jc-bar"><span style="width:${pct}"></span></span>`;
+    } else {
+      wordsIn(jcText, text);
+      if (jcFill.style.width !== pct) jcFill.style.width = pct;
+    }
     const tl = `${jobTitle(p)}: ${fmtCount(p.done + (p.failed || 0))} of ${countOf(p.total, 'files')}, ${fmtBytes(p.bytes_done)} of ${fmtBytes(p.bytes_total)}${stopped ? `. ${jobStopWhy(p)}` : ''}`;
-    c.title = tl; c.setAttribute('aria-label', tl);
+    if (c.title !== tl) { c.title = tl; c.setAttribute('aria-label', tl); }
   };
   const drawJobs = () => {
     drawJobChip();

@@ -1287,10 +1287,10 @@ html[data-shell="phone"] .list-row .subkind { display: inline; }
    own line under the title (next to Play and More a "Connect TIDAL" chip left the title ~28 px), a
    long one wrapping in its column; its Connect link there takes the whole chip and a touch area of
    at least 44 px between the line above and the row's end */
-html[data-shell="phone"] .list-row:has(> .plays) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "art text act" "art chip act"; row-gap: var(--sp-2h); }
-html[data-shell="phone"] .list-row:has(> .plays) > :first-child { grid-area: art; }
-html[data-shell="phone"] .list-row:has(> .plays) > .grow { grid-area: text; }
-html[data-shell="phone"] .list-row:has(> .plays) > .row-actions { grid-area: act; }
+html[data-shell="phone"] .list-row.has-plays { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "art text act" "art chip act"; row-gap: var(--sp-2h); }
+html[data-shell="phone"] .list-row.has-plays > :first-child { grid-area: art; }
+html[data-shell="phone"] .list-row.has-plays > .grow { grid-area: text; }
+html[data-shell="phone"] .list-row.has-plays > .row-actions { grid-area: act; }
 .list-row[data-ditem] > .row-actions { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; }
 html[data-shell="phone"] .list-row[data-ditem] > .row-actions > .icon-btn { position: relative; isolation: isolate; width: 40px; height: 40px; }
 html[data-shell="phone"] .list-row[data-ditem] > .row-actions > .icon-btn::before { content: ''; position: absolute; inset: -4px -2px; z-index: var(--z-below); }
@@ -1714,11 +1714,11 @@ html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn:acti
 :is(.player, #nowplaying) a.lnk:is([data-np-song], [data-np-album]) { display: inline-block; vertical-align: top; }
 /* A narrow bar's artists · album line: each name is cut with "…" inside its own box (by its length), so
    the album stays on screen and clickable (an atomic box that did not fit whole became the line's "…") */
-.player .np-sub:has(> a[data-np-album]) { display: flex; }
-.player .np-sub:has(> a[data-np-album]) > * { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.player .np-sub:has(> a[data-np-album]) > .np-sep { flex: none; white-space: pre; }
+.player .np-sub.has-album { display: flex; }
+.player .np-sub.has-album > * { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player .np-sub.has-album > .np-sep { flex: none; white-space: pre; }
 /* (room on the artists' right for a focused artist's ring, which their box would clip; the line stays put) */
-.player .np-sub:has(> a[data-np-album]) > span:not(.np-sep) { padding-right: var(--sp-1); margin-right: calc(-1 * var(--sp-1)); }
+.player .np-sub.has-album > span:not(.np-sep) { padding-right: var(--sp-1); margin-right: calc(-1 * var(--sp-1)); }
 /* Appearance switch (Settings) */
 .themeswitch, .layoutswitch { gap: var(--sp-1h); }
 /* A field the user is sent to (Sources › Search …): a short ring */
