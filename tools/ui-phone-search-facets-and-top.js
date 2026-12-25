@@ -109,6 +109,34 @@ const measure = (page) => page.evaluate(() => {
   const sar = sallsongs ? sallsongs.getBoundingClientRect() : null;
   const slr = songList ? songList.getBoundingClientRect() : null;
   const topTabStops = [...document.querySelectorAll('#stop [tabindex], #stop a[href], #stop button')].length;
+  const topRow = document.querySelector('#stop .toprow');
+  const topArt = topRow?.querySelector('.art')?.getBoundingClientRect();
+  const topGrow = topRow?.querySelector('.grow')?.getBoundingClientRect();
+  const topPlay = topRow?.querySelector('[data-splaytop]')?.getBoundingClientRect();
+  const topLayout = topRow && topArt && topGrow && topPlay ? {
+    cardW: Math.round(topRow.getBoundingClientRect().width),
+    artB: Math.round(topArt.bottom),
+    growW: Math.round(topGrow.width),
+    growT: Math.round(topGrow.top),
+    growB: Math.round(topGrow.bottom),
+    playT: Math.round(topPlay.top),
+  } : null;
+  const snoteRows = [...document.querySelectorAll('.snotes .snote')].map((n) => {
+    const b = n.querySelector('button');
+    const m = n.querySelector('.snote-main');
+    const nr = n.getBoundingClientRect();
+    const br = b ? b.getBoundingClientRect() : null;
+    const mr = m ? m.getBoundingClientRect() : null;
+    return {
+      wrap: getComputedStyle(n).flexWrap,
+      hasMain: !!m,
+      nW: Math.round(nr.width),
+      mW: mr ? Math.round(mr.width) : null,
+      mB: mr ? Math.round(mr.bottom) : null,
+      bT: br ? Math.round(br.top) : null,
+      bW: br ? Math.round(br.width) : null,
+    };
+  });
   return {
     shell: document.documentElement.dataset.shell || '',
     over: document.documentElement.scrollWidth - innerWidth,
@@ -123,6 +151,8 @@ const measure = (page) => page.evaluate(() => {
     sallsongsH: sar ? Math.round(sar.height) : null,
     sallsongsReachH: sallsongs ? Math.round(reachBox(sallsongs).h) : null,
     topTabStops,
+    topLayout,
+    snoteRows,
   };
 });
 
@@ -136,6 +166,7 @@ const measure = (page) => page.evaluate(() => {
       { name: '360-android', w: 360, mobile: true, phone: true, android: true },
       { name: '412', w: 412, mobile: true, phone: true },
       { name: '320-z200', w: 320, mobile: true, phone: true, zoom: 2 },
+      { name: '360-z200', w: 360, mobile: true, phone: true, zoom: 2 },
       { name: '800-layout-phone', w: 800, mobile: false, phone: true, layoutPhone: true },
       { name: '1280', w: 1280, mobile: false, phone: false },
     ];
@@ -177,6 +208,16 @@ const measure = (page) => page.evaluate(() => {
           check(r.snotesGap >= 8, `${c.name}: phone source notes gap >= 8 px (${r.snotesGap})`);
           check(!r.badNoteBtns.length, `${c.name}: stacked source note buttons keep own taps (${r.badNoteBtns.join(', ') || 'none'})`);
           check(r.sallsongsH >= 44, `${c.name}: phone "See all N songs" >= 44 px tall (${r.sallsongsH} px)`);
+          check(r.snoteRows.length >= 2 && r.snoteRows.every((x) => x.wrap === 'wrap' && x.hasMain), `${c.name}: phone source notes wrap cleanly (${JSON.stringify(r.snoteRows)})`);
+          if (c.zoom) {
+            check(!!r.topLayout && r.topLayout.artB <= r.topLayout.growT + 1 && r.topLayout.growB <= r.topLayout.playT + 1 && r.topLayout.growW >= r.topLayout.cardW - 40,
+              `${c.name}: enlarged text stacks Top result cover above title and Play (${JSON.stringify(r.topLayout)})`);
+            check(r.snoteRows.every((x) => !x.bW || (x.mW >= x.nW - 8 && x.bT >= x.mB - 1)),
+              `${c.name}: enlarged text wraps wide source note button below message (${JSON.stringify(r.snoteRows)})`);
+          } else if (c.w >= 360) {
+            check(!!r.topLayout && r.topLayout.growT < r.topLayout.artB && r.topLayout.growW >= 180,
+              `${c.name}: standard-size Top result keeps cover beside title (${JSON.stringify(r.topLayout)})`);
+          }
 
           // Tapping the bottom edge of row-1 facet chip activates that chip, not row-2 below it
           const firstChip = page.locator('#sfacets [data-facet="kind:song"]');

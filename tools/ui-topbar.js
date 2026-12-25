@@ -59,10 +59,12 @@ const STATES = [
         const shown = (e) => e && !e.hidden && e.getBoundingClientRect().width > 0 && getComputedStyle(e).display !== 'none';
         const parts = ['.topbar .search', '#status', '#help button.fb-help', '.topbar #upstreams', '#installbtn', '#me'].map((s) => document.querySelector(s)).filter(shown).map(box);
         const dot = document.querySelector('.topbar #upstreams:not([hidden]) .dot');
-        return { scroll: document.documentElement.scrollWidth - innerWidth, inner: innerWidth, parts, search: box(document.querySelector('.topbar .search')), dot: dot && box(dot) };
+        const searchInput = document.querySelector('#search');
+        return { scroll: document.documentElement.scrollWidth - innerWidth, inner: innerWidth, parts, search: box(document.querySelector('.topbar .search')), searchEllipsis: searchInput ? getComputedStyle(searchInput).textOverflow : '', dot: dot && box(dot) };
       });
       const where = `${width} px, ${name}`;
       check(m.scroll <= 0, `${where}: no sideways scroll (${m.scroll} px)`);
+      check(m.searchEllipsis === 'ellipsis', `${where}: search input truncates with ellipsis (${m.searchEllipsis})`);
       const off = m.parts.filter((p) => p.left < -0.5 || p.right > m.inner + 0.5).map((p) => `${p.id} ${p.left.toFixed(0)}–${p.right.toFixed(0)}`);
       check(!off.length, `${where}: every control on screen${off.length ? ': ' + off.join(', ') : ''}`);
       const under = m.parts.slice(1).filter((p, i) => p.left < m.parts[i].right - 0.5).map((p) => p.id);
@@ -207,6 +209,41 @@ const STATES = [
       await page.screenshot({ path: path.join(SHOTS, `topbar-look-${width}-${scheme}.png`), clip: { x: Math.max(0, width - 420), y: 0, width: Math.min(420, width), height: 64 } });
       await context.close();
     }
+  }
+  // An empty #search with a squeezed placeholder and a blurred long query on a narrow phone both truncate with text-overflow: ellipsis and no sideways scroll
+  {
+    const { context, page, state } = await fx.create(browser, 320, { mobile: true, fixtures: { '/info': info(true), '/health': { body: bad } } });
+    await fx.go(page, '/');
+    await page.locator('#search').waitFor();
+    await page.locator('.topbar #upstreams:not([hidden])').waitFor();
+    const phSearch = await page.evaluate(() => {
+      const s = document.querySelector('#search');
+      const cs = getComputedStyle(s);
+      const c = document.createElement('canvas').getContext('2d');
+      c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const phW = c.measureText(s.placeholder || '').width;
+      return {
+        textOverflow: cs.textOverflow,
+        phClipped: phW > s.clientWidth,
+        docOverflow: document.documentElement.scrollWidth - innerWidth,
+      };
+    });
+    check(phSearch.textOverflow === 'ellipsis' && phSearch.phClipped && phSearch.docOverflow <= 0,
+      `320 px crowded bar empty #search placeholder: truncates with ellipsis without sideways scroll (${JSON.stringify(phSearch)})`);
+    await page.fill('#search', 'SupercalifragilisticexpialidociousSearchQuery');
+    await page.evaluate(() => document.querySelector('#search').blur());
+    const longSearch = await page.evaluate(() => {
+      const s = document.querySelector('#search');
+      return {
+        textOverflow: getComputedStyle(s).textOverflow,
+        clipped: s.scrollWidth > s.clientWidth,
+        docOverflow: document.documentElement.scrollWidth - innerWidth,
+      };
+    });
+    check(longSearch.textOverflow === 'ellipsis' && longSearch.clipped && longSearch.docOverflow <= 0,
+      `320 px blurred long query in #search: truncates with ellipsis without sideways scroll (${JSON.stringify(longSearch)})`);
+    check(!state.errors.length, `320 px #search ellipsis checks: no page errors ${state.errors.join('; ')}`);
+    await context.close();
   }
   // While scanning stays on across 2 s /info polls, #status keeps the same .scanning node (spinner does not restart)
   {
