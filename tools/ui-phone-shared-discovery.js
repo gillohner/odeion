@@ -685,6 +685,17 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       await page.locator('#favother [data-ditem="0"] .name').tap();
       check(!!(await until(() => page.evaluate(() => location.pathname === '/song/tidal-12345'))), `${label} a bookmarked TIDAL song opens its page here (${await page.evaluate(() => location.pathname)})`);
       check((await page.evaluate(() => window.__opened)).length === 0, `${label} and opening the song opens no site beside it`);
+      // Pasting Spotify or YouTube links into Search on a phone without a node opens the site once on submit instead of a 404 item page or double-opening from debounce
+      await fx.go(page, '/favourites');
+      await page.evaluate(() => { window.__opened = []; });
+      await page.locator('#search').fill(SPOTIFY_Q);
+      await page.waitForTimeout(350);
+      check((await page.evaluate(() => window.__opened.length)) === 0, `${label} pasting Spotify link does not auto-open before Enter`);
+      await page.locator('#search').press('Enter');
+      await page.locator('#search').fill(YT_Q);
+      await page.locator('#search').press('Enter');
+      const searchOpened = await until(() => page.evaluate(([s, y]) => window.__opened.filter((u) => u === s).length === 1 && window.__opened.filter((u) => u === y).length === 1, [SPOTIFY_Q, YT_Q]));
+      check(!!searchOpened && await page.evaluate(() => location.pathname === '/favourites'), `${label} pasting Spotify/YouTube link in Search opens site once externally without navigating to a broken item page (${await page.evaluate(() => location.pathname)})`);
       check(!state.errors.length, `${label}: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }

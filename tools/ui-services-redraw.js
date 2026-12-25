@@ -242,18 +242,18 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
     }
     // 8. Code sign-in pressed while the list refreshes still draws the pending code into the live box (owner and listener)
     for (const [asListener, again] of [[false, false], [true, false], [false, true], [true, true]]) {
-      let pending = null;
+      let pending = null; let inUse = null; let uSignedIn = false; let browserWay = false; let browserPending = false;
       let releaseLogin = null;
-      let loginAsked = null; let logins = 0; let signGate = null; let signAsked = null; let heldRead = null; let signBroken = false; let signReads = 0;
+      let loginAsked = null; let logins = 0; let signGate = null; let signAsked = null; let heldRead = null; let signBroken = false; let failOnce = false; let signReads = 0;
       const loginGate = new Promise((res) => { releaseLogin = res; });
       const loginSeen = within(new Promise((res) => { loginAsked = res; }));
-      const tidalSignin = () => ({ source: 'tidal', chosen: 'device', in_use: null, ways: [{ id: 'device', label: 'A code', note: 'Enter it', available: true, recommended: true }, { id: 'paste', label: 'Paste', note: 'Paste it', action: 'paste', available: true }], details: { status: {}, unofficial: { pending, signed_in: false, enabled: false } }, imports: [], places: [] });
+      const tidalSignin = () => ({ source: 'tidal', chosen: 'device', in_use: inUse, ways: [...(browserWay ? [{ id: 'browser', label: 'Sign in with TIDAL', note: 'Browser', available: true }] : []), { id: 'device', label: 'A code', note: 'Enter it', available: true, recommended: true }, { id: 'paste', label: 'Paste', note: 'Paste it', action: 'paste', available: true }], details: { status: {}, unofficial: { pending, browser_pending: browserPending, browser_available: browserWay, signed_in: uSignedIn, enabled: uSignedIn } }, imports: [], places: [] });
       const own = ['tidal', 'qobuz', 'spotify'].map((source) => ({ source, name: source, connected: false, available: true }));
       const { context, page, state } = asListener
         ? await fx.create(browser, width, { mobile: width < 600, role: 'listener', token: 'pml_fixture-listener', fixtures: { '/info': info(true), '/me/sources': { body: { plays_with: 'own', use: 'own', may_choose: false, policy: 'own' } }, '/me/services': { body: own }, '/sources/tidal/signin': { body: tidalSignin() } } })
         : await open({ '/info': info(true), '/sources/tidal/signin': { body: tidalSignin() } });
       const logged = []; page.on('console', (m) => logged.push(m.text()));
-      await context.route('**/v1/sources/tidal/signin', async (r) => { const snap = JSON.stringify(tidalSignin()); const broken = signBroken && r.request().method() === 'GET'; if (r.request().method() === 'GET') signReads++; if (r.request().method() === 'GET' && signGate) { heldRead = r.request(); signAsked(); await signGate; } return r.fulfill(broken ? { status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'no answer' }) } : { contentType: 'application/json', body: snap }).catch(() => {}); });
+      await context.route('**/v1/sources/tidal/signin', async (r) => { const snap = JSON.stringify(tidalSignin()); const once = failOnce && r.request().method() === 'GET'; if (once) failOnce = false; const broken = once || (signBroken && r.request().method() === 'GET'); if (r.request().method() === 'GET') signReads++; if (r.request().method() === 'GET' && signGate) { heldRead = r.request(); signAsked(); await signGate; } return r.fulfill(broken ? { status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'no answer' }) } : { contentType: 'application/json', body: snap }).catch(() => {}); });
       // (the held read, once the page has had its answer: as the node had it when it was asked)
       const heldAnswered = async () => { const a = await heldRead.response(); if (a) await a.finished(); await page.evaluate(() => new Promise((res) => setTimeout(res, 50))); return !!a; };
       await context.route('**/v1/sources/tidal/unofficial/login', async (r) => {
@@ -388,6 +388,90 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
         const shows6 = await page.evaluate(() => document.querySelector('#tidalsignin #tfcode')?.textContent || '');
         check(reading6 && code6 && old6 && anew6 && shows6 === 'ABCDE', `${who}: the list drawn again with an answer from before the code: the code stays (${reading6}, ${code6}, ${old6}, ${anew6}, ${shows6})`);
       }
+      // Typing in Paste while a code is pending holds the 3 s poll redraw until focus leaves
+      pending = { ...goodCode, user_code: 'ABCDE' }; await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfcode').waitFor();
+      await page.locator('[data-sg="other"] > summary').click(); await page.locator('[data-sg-way="paste"]').click();
+      await page.locator('[data-sg="paste"] textarea').waitFor();
+      await page.locator('[data-sg="paste"] textarea').fill('half-typed-tok');
+      await page.locator('[data-sg="paste"] button[type="submit"]').focus();
+      const readsBeforeHold = signReads;
+      await page.evaluate(() => { document.querySelector('[data-sg="paste"]').dataset.before = '1'; });
+      const pollArrived = await within(new Promise((res) => { const t = setInterval(() => { if (signReads > readsBeforeHold) { clearInterval(t); res(); } }, 50); }), 6000);
+      await page.waitForTimeout(150);
+      const stillTyped = await page.evaluate(() => { const f = document.querySelector('[data-sg="paste"]'); const ta = f?.querySelector('textarea'); const btn = f?.querySelector('button[type="submit"]'); return !!f && f.dataset.before === '1' && ta?.value === 'half-typed-tok' && document.activeElement === btn; });
+      check(pollArrived && stillTyped, `${who}: 3 s poll holds redraw while Paste field has text and focus stays inside box`);
+      await page.evaluate(() => document.activeElement?.blur());
+      const flushedPaste = await page.waitForFunction(() => { const f = document.querySelector('[data-sg="paste"]'); return !!f && !f.dataset.before; }, null, { timeout: 3000 }).then(() => true, () => false);
+      check(flushedPaste, `${who}: held Paste redraw runs once focus leaves the box`);
+      // Held async GET /sources/tidal/signin resolving while typing in Paste holds until focus leaves
+      pending = null; await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfin').waitFor();
+      let freePaste; signGate = new Promise((res) => { freePaste = res; }); const pasteSeen = within(new Promise((res) => { signAsked = res; }));
+      await page.locator('#tfin').click(); const pasteReading = await pasteSeen;
+      await page.locator('[data-sg="other"] > summary').click(); await page.locator('[data-sg-way="paste"]').click();
+      await page.locator('[data-sg="paste"] textarea').waitFor();
+      await page.locator('[data-sg="paste"] textarea').fill('half-typed-read');
+      await page.evaluate(() => { document.querySelector('[data-sg="paste"]').dataset.before = '1'; });
+      signGate = null; freePaste(); await heldAnswered();
+      const readKept = await page.evaluate(() => { const f = document.querySelector('[data-sg="paste"]'); const ta = f?.querySelector('textarea'); return !!f && f.dataset.before === '1' && ta?.value === 'half-typed-read' && document.activeElement === ta; });
+      check(pasteReading && readKept, `${who}: held sign-in read holds redraw while Paste field has focus and text`);
+      await page.evaluate(() => document.activeElement?.blur());
+      const readFlushed = await page.waitForFunction(() => { const f = document.querySelector('[data-sg="paste"]'); return !!f && !f.dataset.before; }, null, { timeout: 3000 }).then(() => true, () => false);
+      check(readFlushed, `${who}: held sign-in read flushes once focus leaves the box`);
+      // Half-typed TIDAL browser redirect address (#tbfinish) holds 3 s poll redraw until focus leaves
+      browserWay = true; browserPending = true; pending = { ...goodCode, user_code: 'ABCDE' };
+      await fx.go(page, '/settings/playback'); await fx.go(page, '/settings/services?source=tidal');
+      await page.locator('[data-sg="other"] > summary').click(); await page.locator('[data-sg-way="browser"]').click();
+      await page.locator('#tbfinish input[name="text"]').waitFor();
+      await page.locator('#tbfinish input[name="text"]').fill('https://tidal.com/android/login/auth?code=half');
+      const readsBeforeAddr = signReads;
+      await page.evaluate(() => { document.querySelector('#tbfinish').dataset.before = '1'; });
+      const addrPollArrived = await within(new Promise((res) => { const t = setInterval(() => { if (signReads > readsBeforeAddr) { clearInterval(t); res(); } }, 50); }), 6000);
+      await page.waitForTimeout(150);
+      const addrKept = await page.evaluate(() => { const f = document.querySelector('#tbfinish'); const inp = f?.querySelector('input[name="text"]'); return !!f && f.dataset.before === '1' && inp?.value === 'https://tidal.com/android/login/auth?code=half' && document.activeElement === inp; });
+      check(addrPollArrived && addrKept, `${who}: 3 s poll holds redraw while TIDAL address field (#tbfinish) has focus and text`);
+      await page.evaluate(() => document.activeElement?.blur());
+      const addrFlushed = await page.waitForFunction(() => { const f = document.querySelector('#tbfinish'); return !!f && !f.dataset.before; }, null, { timeout: 3000 }).then(() => true, () => false);
+      check(addrFlushed, `${who}: held TIDAL address redraw runs once focus leaves #tbfinish`);
+      // Submitting #tbfinish via Enter while focus stays on input replaces the form with signed-in view immediately
+      await page.route('**/v1/sources/tidal/unofficial/browser/finish', (r) => {
+        browserPending = false; pending = null;
+        inUse = { way: 'browser', label: 'Sign in with TIDAL', gives: 'full tracks' }; uSignedIn = true;
+        return r.fulfill({ contentType: 'application/json', body: '{}' });
+      });
+      await page.locator('#tbfinish input[name="text"]').waitFor();
+      await page.locator('#tbfinish input[name="text"]').fill('https://tidal.com/android/login/auth?code=done');
+      await page.locator('#tbfinish input[name="text"]').press('Enter');
+      const addrSubmitted = await page.locator(`${svc('tidal')} [data-sg="signed-in"]`).waitFor({ timeout: 5000 }).then(() => true, () => false);
+      check(addrSubmitted && await page.locator('#tbfinish').count() === 0, `${who}: Enter in #tbfinish draws signed-in state without staying stuck in box`);
+      await context.unroute('**/v1/sources/tidal/unofficial/browser/finish');
+      inUse = null; uSignedIn = false;
+      browserWay = false; browserPending = false;
+      if (!asListener) {
+        let qbSignedIn = false;
+        await context.route(/\/v1\/sources\/qobuz\/unofficial/, (r) => {
+          if (r.request().method() === 'POST') { qbSignedIn = true; return r.fulfill({ contentType: 'application/json', body: '{}' }); }
+          return r.fulfill({ contentType: 'application/json', body: JSON.stringify(qbSignedIn ? { signed_in: true, enabled: true, user: 'qobuz-user', quality: 'max', hires: true } : { signed_in: false, enabled: false }) });
+        });
+        await fx.go(page, '/settings/playback');
+        await fx.go(page, '/settings/services?source=qobuz');
+        await page.locator('#qbin input[name="email"]').waitFor();
+        await page.locator('#qbin input[name="email"]').fill('user@example.test');
+        await page.locator('#qbin input[name="password"]').fill('pw123');
+        await page.locator('#qbin input[name="password"]').press('Enter');
+        const qbDone = await page.locator('#signin-qobuz [data-sg="signed-in"]').waitFor({ timeout: 5000 }).then(() => true, () => false);
+        check(qbDone && await page.locator('#qbin').count() === 0, `${who}: Enter in #qbin draws Qobuz signed-in row without leaving form stuck`);
+        await context.unroute(/\/v1\/sources\/qobuz\/unofficial/);
+      }
+      // Transient 500 on TIDAL's 3 s poll recovers on the next 3 s tick and completes sign-in
+      pending = { ...goodCode, user_code: 'ABCDE' }; inUse = null; uSignedIn = false;
+      await fx.go(page, '/settings/playback'); await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfcode').waitFor();
+      const readsBeforeErr = signReads;
+      failOnce = true;
+      const errPollSent = await within(new Promise((res) => { const t = setInterval(() => { if (signReads > readsBeforeErr && !failOnce) { clearInterval(t); res(); } }, 50); }), 6000);
+      pending = null; inUse = { way: 'device', label: 'A code', gives: 'full tracks' }; uSignedIn = true;
+      const signedInRecovered = await page.locator(`${svc('tidal')} [data-sg="signed-in"]`).waitFor({ timeout: 6000 }).then(() => true, () => false);
+      check(errPollSent && signedInRecovered && signReads >= readsBeforeErr + 2, `${who}: TIDAL 3 s poll keeps polling after transient read failure and completes sign-in (${signReads - readsBeforeErr} polls)`);
+      inUse = null; uSignedIn = false;
       check(!state.errors.length, `${at} (${asListener ? 'listener' : 'owner'}): code-refill: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }

@@ -2142,6 +2142,10 @@ html[data-shell="phone"] .set-row:has(> .set-ctl) .set-help:has(.guide-lnk) { pa
 .set-rows > .sg-lead { margin: 0; padding: var(--sp-3h) var(--sp-4) 0; }
 .set-rows > .sg-lead + .set-row { border-top: 0; padding-top: var(--sp-2h); }
 .set-rows > .sg-other { padding: 0 var(--sp-4) var(--sp-3); }
+.set-rows > #qbin { padding: 0 var(--sp-4) var(--sp-3h); }
+.set-rows > #qbin .toolbar .input { flex: 1 1 220px; min-width: 0; width: auto; }
+html[data-shell="phone"] .set-rows > #qbin .btn { min-height: 44px; }
+html[data-shell="phone"] .set-rows > #qbin .showpw { min-width: 44px; min-height: 44px; }
 .sg-other { margin-top: var(--sp-1); }
 /* A bold name in a step (Create app, Redirect URIs) never breaks across lines */
 .setup-step .steps b { white-space: nowrap; }

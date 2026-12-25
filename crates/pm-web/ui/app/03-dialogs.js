@@ -778,7 +778,12 @@
     }
     const act = watchAct(had, attr ? `[${attr}="${CSS.escape(String(id))}"]` : b);
     importing.add(key); b.disabled = true; matches().forEach((x) => { x.disabled = true; });
-    try { const r = await api('POST', `/sources/${service}/playlists/${encodeURIComponent(id)}/import${how === 'keep' ? '?keep_source=true' : ''}`); await collectionMade(r.playlist && r.playlist.summary); toast(`Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}${r.kept ? `, ${countOf(r.kept, 'kept as links')}` : ''}${r.skipped ? `, ${r.skipped} skipped` : ''}${how === 'keep' ? `, pinned to ${name}` : ''}`); }
+    try {
+      const r = await api('POST', `/sources/${service}/playlists/${encodeURIComponent(id)}/import${how === 'keep' ? '?keep_source=true' : ''}`);
+      const summary = r.playlist && r.playlist.summary;
+      collectionMade(summary).catch(() => {});
+      toast(`Imported “${(summary && summary.name) || called || 'collection'}”: ${countOf(r.imported, 'songs')}${r.kept ? `, ${countOf(r.kept, 'kept as links')}` : ''}${r.skipped ? `, ${r.skipped} skipped` : ''}${how === 'keep' ? `, pinned to ${name}` : ''}`);
+    }
     catch (e) { toast(e.message, 'error'); }
     finally {
       act.stop(); importing.delete(key); b.disabled = false;

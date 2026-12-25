@@ -728,13 +728,27 @@ const armGate = (sim, kind) => {
         holdPlaylists = false;
         if (relPlaylists) relPlaylists();
         await im.page.waitForSelector(sel, { timeout: 4000 }).catch(() => null);
+        let relCols = null; let colsAsked = false; let colsReleased = false;
         if (dlg) {
+          if (svc.id === 'tidal') {
+            await im.page.route('**/v1/playlists', async (r) => {
+              if (r.request().method() !== 'GET') return r.fallback();
+              colsAsked = true;
+              await new Promise((res) => { relCols = res; });
+              return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'c1', name: svc.plName, items: 4 }]) });
+            });
+          }
           await im.page.click('dialog[open] button.primary');
           const toastOk = await until(() => im.page.evaluate(() => /Imported/.test(document.querySelector('#toast')?.textContent || '')));
           check(importedCount === 1 && !!toastOk, `${at} importPlaylist (${svc.id}): import completes after scan-end reload (${importedCount})`);
         }
         const focusedBack = await until(() => im.page.evaluate((s) => document.activeElement?.matches?.(s), sel));
         check(!!focusedBack, `${at} importPlaylist (${svc.id}): focus returns to newly rendered Import button`);
+        if (svc.id === 'tidal') {
+          const unlockedWhileColsPending = await im.page.evaluate((s) => { const b = document.querySelector(s); return !!b && !b.disabled; }, sel);
+          check(colsAsked && !colsReleased && unlockedWhileColsPending, `${at} importPlaylist (tidal): toast and button unlock immediately while GET /playlists is still pending`);
+          if (relCols) { colsReleased = true; relCols(); relCols = null; }
+        }
         // Closing <details> while /play-order is in flight must still cancel without opening dialog
         let relOrder2 = null; let onOrder2 = null;
         await im.page.unroute(/\/v1\/play-order$/);

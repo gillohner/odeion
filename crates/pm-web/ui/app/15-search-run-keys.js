@@ -229,8 +229,13 @@
     // A pasted Pubky profile link or key (with or without `pk:`, `pubky://`, or `pubky`) opens that person
     const asked = /^(?:https?:\/\/(?:www\.)?pubky\.app\/profile\/([a-z0-9]{52})(?:[/?#]|$)|(?:pk:|pubky:\/\/|pubky)?([a-z0-9]{52})\/?$)/i.exec(q); const pk = asked && keyFrom(asked[1] || asked[2]);
     if (pk && (offers('pubky') || phoneMode())) { setView('person', pk, how === 'replace' ? 'replace' : 'push'); return; }
-    // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…").
-    if (!pk && isLink(q)) { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
+    // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…"), or its site on a phone without a node.
+    if (!pk && isLink(q)) {
+      if (noPageHere(q)) {
+        if (!how) { openWebOrTell(q); return; }
+        if (how === 'input') return;
+      } else { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
+    }
     let scope = savedScope || (state.viewArg && state.view === 'search' && state.viewArg.in) || state.searchScope || 'everywhere';
     // A new search (typed, or a menu's Search "…") in the app with no node isn't kept in a Library or
     // Pubky it can't search (a link's in=pubky, in=library before the phone has songs): it searches
@@ -246,7 +251,7 @@
     startSearch(q, scope);
     setView('search', { q, in: scope }, how === 'pop' || how === 'replace' ? how : 'push');
   };
-  search.addEventListener('input', () => { searchKeys.reset(); clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
+  search.addEventListener('input', () => { searchKeys.reset(); clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch('input'), 250); });
   search.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(); } if (e.key === 'Escape') { clearTimeout(searchTimer); searchKeys.reset(); search.value = ''; search.blur(); if (searchOver) searchOver.escaped = true; leaveSearch(); } });
 
   // Whether the focused element got its focus from a click on it (not from the keyboard or the page)

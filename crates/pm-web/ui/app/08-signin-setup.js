@@ -4,11 +4,11 @@
   // The fallback for a sign-in whose last step could not reach this node (another network, an app allowing only
   // loopback redirects): paste the address the sign-in page landed on; the node finishes from its parameters.
   const pasteBack = (svc) => `<details class="small"><summary>Landed on a page that didn't load?</summary><form class="toolbar" id="${svc}paste"><input class="input" name="url" placeholder="Paste that page's address (…?code=…)" autocomplete="off" spellcheck="false" required aria-label="The address you landed on"><button class="btn sm" type="submit">Finish sign-in</button></form></details>`;
-  const wirePasteBack = (svc, done) => { const f = $(`#${svc}paste`); if (f) f.onsubmit = async (e) => { e.preventDefault(); const b = f.querySelector('button'); b.disabled = true; try { await api('POST', `/sources/${svc}/callback`, { url: String(new FormData(f).get('url') || '').trim() }); toast(done); state.sources = null; render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } }; };
+  const wirePasteBack = (svc, done) => { const f = $(`#${svc}paste`); if (f) f.onsubmit = async (e) => { e.preventDefault(); const b = f.querySelector('button'); b.disabled = true; try { await api('POST', `/sources/${svc}/callback`, { url: String(new FormData(f).get('url') || '').trim() }); f.reset(); toast(done); state.sources = null; render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; const m = signinMem(svc); if (m.flush) m.flush(); } }; };
   const spotAppRow = (sp) => sp.app_from === 'settings' ? `<p class="muted small">Your Spotify app: <code class="path">${esc(sp.client_id || '')}</code> <button class="btn ghost sm" id="spotappchange">Change</button> <button class="btn ghost sm" id="spotappforget">Forget</button></p>` : sp.app_from === 'config' ? '<p class="muted small">This node’s Spotify app is set in its config.</p>' : '';
   const wireSpotSetup = () => {
     const f = $('#spotapp'); if (!f) return;
-    const save = async (client_id, msg) => { try { await api('PUT', '/sources/spotify/app', { client_id }); toast(msg); render(); } catch (e) { toast(e.message, 'error'); } };
+    const save = async (client_id, msg) => { try { await api('PUT', '/sources/spotify/app', { client_id }); const inp = $('#spotid', f); if (inp) inp.defaultValue = inp.value; toast(msg); render(); } catch (e) { toast(e.message, 'error'); } };
     f.onsubmit = (e) => { e.preventDefault(); return save(String(new FormData(f).get('id') || '').trim(), 'Spotify app saved. Now connect Spotify'); };
     const cp = $('#spotcopy'); if (cp) cp.onclick = () => { const t = f.querySelector('code').textContent; (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Redirect URI copied')).catch(() => toast(t)); };
     const ch = $('#spotappchange'); if (ch) ch.onclick = () => { f.hidden = false; $('#spotid').focus(); };
@@ -74,20 +74,50 @@
     }
     return el;
   };
+  const boxEditing = (el) => {
+    const a = document.activeElement;
+    if (!el || !el.isConnected || !a || !el.contains(a)) return false;
+    return [...el.querySelectorAll('textarea, input')].some((f) => !f.disabled && !f.readOnly
+      && !['checkbox', 'radio', 'range', 'file', 'submit', 'button', 'hidden'].includes(f.type)
+      && f.value !== f.defaultValue && f.value !== '');
+  };
+  const holdBoxRedraw = (el, mem, src, draw) => {
+    mem.held = draw;
+    if (el.dataset.sgHold) return;
+    el.dataset.sgHold = '1';
+    const flush = () => {
+      const cur = liveBox(el, src);
+      if (!cur || !cur.isConnected) { mem.held = null; return; }
+      if (boxEditing(cur) || cur.contains(document.activeElement) || cur.querySelector('button[type="submit"][disabled], #qbinerr:not([hidden]), #tbfinisherr:not([hidden]), [data-sg="error"]:not([hidden])')) return;
+      const fn = mem.held; mem.held = null;
+      if (fn) fn();
+    };
+    mem.flush = flush;
+    el.addEventListener('focusout', () => setTimeout(flush, 80));
+  };
   // Each read of a service's sign-in has a number from when it was asked for; an answer older than the one on screen
   // doesn't replace it, however late it comes. Without a number `si` is the one on screen (another way, Change)
   const signinMem = (source) => { const mem = state.signin = state.signin || {}; return mem[source] = mem[source] || {}; };
   const signinAsk = (source) => { const m = signinMem(source); return m.asked = (m.asked || 0) + 1; };
-  const signinChooser = async (cfg, si, no) => {
+  const signinChooser = async (cfg, si, no, opts = {}) => {
     let el = liveBox(cfg.el, cfg.source); if (!el || !el.isConnected) return;
     if (typeof cfg.el !== 'string') cfg.el = el;
     const m = signinMem(cfg.source); const read = !si;
-    if (read) { no = signinAsk(cfg.source); try { si = await api('GET', `/sources/${cfg.source}/signin`); } catch (e) { el = liveBox(cfg.el, cfg.source); if (no > (m.drawn || 0) && el && el.isConnected) { if (typeof cfg.el !== 'string') cfg.el = el; el.innerHTML = `<div class="notice warn retry" role="alert">${esc(e.message)} <button class="btn sm" type="button" data-sg="retry">Try again</button></div>`; const r = el.querySelector('[data-sg="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(el, () => signinChooser(cfg), '[data-sg="retry"]'), ev); } return; } }
+    const showErr = (box, err) => { box.innerHTML = `<div class="notice warn retry" role="alert">${esc(err.message)} <button class="btn sm" type="button" data-sg="retry">Try again</button></div>`; const r = box.querySelector('[data-sg="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(box, () => signinChooser(cfg), '[data-sg="retry"]'), ev); };
+    if (read) { no = signinAsk(cfg.source); try { si = await api('GET', `/sources/${cfg.source}/signin`); } catch (e) { el = liveBox(cfg.el, cfg.source); if (no > (m.drawn || 0) && (!m.heldNo || no >= m.heldNo) && el && el.isConnected) { if (typeof cfg.el !== 'string') cfg.el = el; if (!opts.force && boxEditing(el)) { m.heldNo = no; holdBoxRedraw(el, m, cfg.source, () => { const cur = liveBox(cfg.el, cfg.source); if (no > (m.drawn || 0) && cur && cur.isConnected) { if (typeof cfg.el !== 'string') cfg.el = cur; showErr(cur, e); } }); } else { m.held = null; m.heldNo = 0; showErr(el, e); } } return; } }
     // (handed in too late, by the service's details drawn again: their box is new and empty, it gets the newer one)
     if (no < (m.drawn || 0)) { if (read) return; si = m.si; }
+    if (m.heldNo && no < m.heldNo) return;
     el = liveBox(cfg.el, cfg.source); if (!el || !el.isConnected) return;
     if (typeof cfg.el !== 'string') cfg.el = el;
-    m.si = si; if (no > (m.drawn || 0)) m.drawn = no;
+    m.si = si;
+    if (!opts.force && boxEditing(el)) {
+      m.heldNo = Math.max(no || 0, m.heldNo || 0);
+      holdBoxRedraw(el, m, cfg.source, () => signinChooser(cfg, si, Math.max(no || 0, m.drawn || 0), { force: true }));
+      return;
+    }
+    m.held = null; m.heldNo = 0;
+    if (no > (m.drawn || 0)) m.drawn = no;
     const wayOf = (id) => si.ways.find((w) => w.id === id) || {};
     const inUse = cfg.inUse ? cfg.inUse(si) : si.in_use;
     // Only the ways that work here (owner, 2026-11-08): no greyed rows; the everyday ones first
@@ -123,9 +153,9 @@
       si, el, m, wayOf,
       pick: () => pick,
       choose: async (way) => { m.way = way; try { await api('PUT', `/sources/${cfg.source}/signin`, { way }); return true; } catch (e) { toast(e.message, 'error'); return false; } },
-      refill: (now, no) => signinChooser(cfg, now, no),
-      done: () => { m.change = false; m.way = null; state.sources = null; render(); },
-      useImport: async (body, what) => { try { const r = await api('POST', `/sources/${cfg.source}/signin/import`, body); toast(`Saved ${r.in_use ? r.in_use.label : what}`); m.change = false; m.way = null; state.sources = null; render(); } catch (e) { const notice = el.querySelector('[data-sg="error"]'); if (notice) { notice.querySelector('[data-sg="error-text"]').textContent = e.message; notice.hidden = false; } else toast(e.message, 'error'); } },
+      refill: (now, no, ropts) => signinChooser(cfg, now, no, ropts),
+      done: () => { el.querySelectorAll('form').forEach((fm) => fm.reset()); m.held = null; m.heldNo = 0; m.change = false; m.way = null; state.sources = null; render(); },
+      useImport: async (body, what) => { try { const r = await api('POST', `/sources/${cfg.source}/signin/import`, body); el.querySelectorAll('form').forEach((fm) => fm.reset()); toast(`Saved ${r.in_use ? r.in_use.label : what}`); m.held = null; m.heldNo = 0; m.change = false; m.way = null; state.sources = null; render(); } catch (e) { const notice = el.querySelector('[data-sg="error"]'); if (notice) { notice.querySelector('[data-sg="error-text"]').textContent = e.message; notice.hidden = false; } else { toast(e.message, 'error'); if (m.flush) m.flush(); } } },
       useButton: (w, who) => `<div class="toolbar"><button class="btn primary" data-sg="use">Use ${esc(w.label)}</button><span class="muted small">Already signed in with it${who || ''}.</span></div>`,
       // What other apps on this machine hold (read-only), the file itself, where the node looked
       importArea: (o = {}) => {
@@ -152,10 +182,10 @@
       if (cfg.wire) cfg.wire(pick, si, h, act);
     }
     // Another way swaps in as the action; the focus goes to it
-    el.querySelectorAll('[data-sg-way]').forEach((b) => b.onclick = () => { m.way = b.dataset.sgWay; signinChooser(cfg, si).then(() => { const a = el.querySelector('[data-sg="action"]'); const f = a && a.querySelector('button, input, textarea, select, a[href]'); if (f) f.focus(); }); });
+    el.querySelectorAll('[data-sg-way]').forEach((b) => b.onclick = () => { m.way = b.dataset.sgWay; signinChooser(cfg, m.si || si, undefined, { force: true }).then(() => { const a = el.querySelector('[data-sg="action"]'); const f = a && a.querySelector('button, input, textarea, select, a[href]'); if (f) f.focus(); }); });
     const another = el.querySelector('[data-sg="another"]'); if (another) another.onclick = () => { const d = el.querySelector('[data-sg="other"]'); if (d) { d.open = true; const b = d.querySelector('[data-sg-way]'); if (b) b.focus(); } };
-    const ch = el.querySelector('[data-sg="change"]'); if (ch) ch.onclick = () => { m.change = !m.change; m.way = null; signinChooser(cfg, si).then(() => { const a = m.change && el.querySelector('[data-sg="action"]'); const f = (a && a.querySelector('button, input, textarea, select, a[href]')) || el.querySelector('[data-sg="change"]'); if (f) f.focus(); }); };
-    const out = el.querySelector('[data-sg="out"]'); if (out) out.onclick = async () => { try { if (cfg.signOut) { if ((await cfg.signOut(h)) === false) return; } else await api('DELETE', `/sources/${cfg.source}/signin`); toast(`Signed out of ${cfg.name}`); m.change = false; m.way = null; state.sources = null; render(); } catch (e) { toast(e.message, 'error'); } };
+    const ch = el.querySelector('[data-sg="change"]'); if (ch) ch.onclick = () => { m.change = !m.change; m.way = null; signinChooser(cfg, m.si || si, undefined, { force: true }).then(() => { const a = m.change && el.querySelector('[data-sg="action"]'); const f = (a && a.querySelector('button, input, textarea, select, a[href]')) || el.querySelector('[data-sg="change"]'); if (f) f.focus(); }); };
+    const out = el.querySelector('[data-sg="out"]'); if (out) out.onclick = async () => { try { if (cfg.signOut) { if ((await cfg.signOut(h)) === false) return; } else await api('DELETE', `/sources/${cfg.source}/signin`); toast(`Signed out of ${cfg.name}`); m.held = null; m.heldNo = 0; m.change = false; m.way = null; state.sources = null; render(); } catch (e) { toast(e.message, 'error'); } };
     if (cfg.after) cfg.after(si, h, el);
   };
   // TIDAL (owner, 2026-11-04 and 11-08): Sign in with TIDAL (the browser sign-in: full tracks,
@@ -230,7 +260,7 @@
       const cf = $('#tfclient'); if (cf) {
         wireSecretToggles(cf); wireAppPaste(cf, 'tidal');
         const tc = $('#tfcheck'); if (tc) tc.onclick = () => { const f = new FormData(cf); runCheck(tc, $('#tfcheckout'), '/sources/tidal/unofficial/client/check', { client_id: f.get('id'), client_secret: f.get('secret') }); };
-        cf.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(cf); cf.querySelector('button[type=submit]').disabled = true; try { await api('PUT', '/sources/tidal/unofficial', { client_id: f.get('id'), client_secret: f.get('secret') }); toast('Device client saved'); h.m.way = 'device'; if (await h.choose('device')) await api('POST', '/sources/tidal/unofficial/login'); } catch (er) { toast(er.message, 'error'); } h.refill(); };
+        cf.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(cf); const b = cf.querySelector('button[type=submit]'); b.disabled = true; let saved = false; try { await api('PUT', '/sources/tidal/unofficial', { client_id: f.get('id'), client_secret: f.get('secret') }); saved = true; cf.reset(); toast('Device client saved'); h.m.way = 'device'; if (await h.choose('device')) await api('POST', '/sources/tidal/unofficial/login'); } catch (er) { toast(er.message, 'error'); if (!saved) { b.disabled = false; if (h.m.flush) h.m.flush(); return; } } h.refill(); };
       }
       const cfg = $('#tfclientforget'); if (cfg) cfg.onclick = async () => { try { await api('PUT', '/sources/tidal/unofficial', { client_id: '' }); toast('Device client forgotten'); } catch (e) { toast(e.message, 'error'); } h.refill(); };
     },
@@ -276,7 +306,7 @@
       if (ss && ss.cls === 'bad') rows.push(sgRow(`Status <span class="pill bad">${esc(ss.label)}</span>`, esc(ss.long), ''));
       return rows;
     },
-    after: (si, h) => {
+    after: (si, h, box) => {
       const u = si.details.unofficial || {};
       const putU = async (body, ok) => { try { await api('PUT', '/sources/tidal/unofficial', body); if (ok) toast(ok); } catch (e) { toast(e.message, 'error'); } h.refill(); };
       // Select the retained full-tracks session as well as enabling it. If its original sign-in
@@ -290,15 +320,41 @@
       const a2 = $('#tsiapp2'); if (a2) a2.onclick = () => tidalBrowserSignIn(a2);
       // From a code sign-in to the browser one: the chooser opens on it and TIDAL's tab opens
       const ag = $('#tbagain'); if (ag) ag.onclick = () => { h.m.change = true; h.m.way = 'browser'; tidalPkceStart(h, ag); };
-      const out = $('#tfout'); if (out) out.onclick = async () => { try { await api('DELETE', '/sources/tidal/unofficial/login'); toast('Signed out of TIDAL full tracks'); h.m.change = false; h.m.codeExpired = false; h.m.browserUrl = null; state.sources = null; render(); } catch (e) { toast(e.message, 'error'); } };
+      const out = $('#tfout'); if (out) out.onclick = async () => { try { await api('DELETE', '/sources/tidal/unofficial/login'); toast('Signed out of TIDAL full tracks'); h.m.held = null; h.m.heldNo = 0; h.m.change = false; h.m.codeExpired = false; h.m.browserUrl = null; state.sources = null; render(); } catch (e) { toast(e.message, 'error'); } };
+      const minNo = () => Math.max(h.m.drawn || 0, h.m.heldNo || 0);
+      const armTidalPoll = (curSi) => {
+        clearTimeout(state.tidalFullPoll);
+        const cu = (curSi && curSi.details && curSi.details.unofficial) || {};
+        if (!cu.pending) return;
+        // The node notices the approval; this page asks every few seconds and continues by itself
+        state.tidalFullPoll = setTimeout(async () => {
+          const live = liveBox(box, 'tidal');
+          if (!live || !live.isConnected) return;
+          const no = signinAsk('tidal');
+          let now;
+          try { now = await api('GET', '/sources/tidal/signin'); } catch {
+            const cur = liveBox(box, 'tidal');
+            if (cur && cur.isConnected && no >= minNo() && !cur.querySelector('[data-sg="retry"]')) armTidalPoll(curSi);
+            return;
+          }
+          const nu = (now.details && now.details.unofficial) || {};
+          if (now.in_use && now.in_use.way === 'device' && !(curSi.in_use && curSi.in_use.way === 'device')) { h.m.codeExpired = false; toast('TIDAL signed in: full tracks'); h.done(); return; }
+          if (no < minNo()) return; // (a newer one is drawn or held, and asks on)
+          if (!nu.pending && !nu.signed_in) h.m.codeExpired = true;
+          h.refill(now, no);
+          if (nu.pending && h.m.held) {
+            const cur = liveBox(box, 'tidal');
+            if (cur && cur.isConnected) armTidalPoll(now);
+          }
+        }, 3000);
+      };
       clearTimeout(state.tidalFullPoll); clearInterval(state.tidalCountdown);
       if (u.pending) {
         // The time left, each second; gone, the page says so and offers a new code
         const count = $('#tfcount'); const ends = Number(u.pending.expires_at) * 1000;
         const tick = () => { if (!count || !count.isConnected) { clearInterval(state.tidalCountdown); return; } const left = Math.max(0, Math.round((ends - Date.now()) / 1000)); count.textContent = left > 0 ? `The code is good for ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'The code expired'; if (left <= 0) { clearInterval(state.tidalCountdown); h.m.codeExpired = true; } };
         tick(); state.tidalCountdown = setInterval(tick, 1000);
-        // The node notices the approval; this page asks every few seconds and continues by itself
-        state.tidalFullPoll = setTimeout(async () => { const no = signinAsk('tidal'); let now; try { now = await api('GET', '/sources/tidal/signin'); } catch { return; } const nu = now.details.unofficial || {}; if (now.in_use && now.in_use.way === 'device' && !(si.in_use && si.in_use.way === 'device')) { h.m.codeExpired = false; toast('TIDAL signed in: full tracks'); h.done(); } else { if (no < (h.m.drawn || 0)) return; /* (a newer one is drawn, and asks on) */ if (!nu.pending && !nu.signed_in) h.m.codeExpired = true; h.refill(now, no); } }, 3000);
+        armTidalPoll(si);
       }
     },
   });
@@ -306,14 +362,23 @@
   // Copy for a device where that doesn't work; the time left under it (wired in `after`)
   const tidalCodeBox = (p) => `<div class="codebox" id="tfpending"><p class="small">Open link.tidal.com, sign in to TIDAL and enter this code. The button opens it with the code filled in. This page continues by itself once TIDAL says yes.</p><div class="toolbar"><code class="tf-code big" id="tfcode">${esc(p.user_code)}</code><button class="btn ghost sm" type="button" data-copylink="${esc(p.user_code)}" aria-label="Copy the code">${icon('copy')} Copy</button></div><div class="toolbar"><a class="btn primary" id="tfopen" href="${esc(webUrl(p.uri))}" target="_blank" rel="noopener">${icon('external')} Open link.tidal.com</a><span class="muted small" id="tfcount" role="status"></span></div></div>`;
   // ---- Qobuz: one account card; web-player app discovery happens on the node ----
-  const qobuzSetup = async (el) => {
+  const qobuzSetup = async (el, opts = {}) => {
     el = liveBox(el, 'qobuz');
     if (!el || !el.isConnected) return;
-    const seq = (state.qobuzSeq = (state.qobuzSeq || 0) + 1);
-    let u;
-    try { u = await api('GET', '/sources/qobuz/unofficial'); } catch (e) { el = liveBox(el, 'qobuz'); if (seq === state.qobuzSeq && el && el.isConnected) el.innerHTML = `<div class="notice warn" role="alert">${esc(e.message)}</div>`; return; }
-    el = liveBox(el, 'qobuz');
-    if (seq !== state.qobuzSeq || !el || !el.isConnected) return;
+    const m = signinMem('qobuzSetup');
+    const seq = opts.seq || (state.qobuzSeq = (state.qobuzSeq || 0) + 1);
+    let u = opts.u; let err = opts.err;
+    if (!('u' in opts) && !('err' in opts)) {
+      try { u = await api('GET', '/sources/qobuz/unofficial'); } catch (e) { err = e; }
+      el = liveBox(el, 'qobuz');
+      if (seq !== state.qobuzSeq || !el || !el.isConnected) return;
+    }
+    if (!opts.force && boxEditing(el)) {
+      holdBoxRedraw(el, m, 'qobuz', () => { if (seq === state.qobuzSeq) qobuzSetup(el, { force: true, seq, u, err }); });
+      return;
+    }
+    m.held = null;
+    if (err) { el.innerHTML = `<div class="notice warn" role="alert">${esc(err.message)}</div>`; return; }
     const broke = !!(u.health && !u.health.ok);
     const quality = u.quality === 'mp3' ? 'MP3 320 kbps' : u.quality === 'cd' || !u.hires ? 'up to 16-bit/44.1 kHz' : 'up to 24-bit/192 kHz';
     const st = !u.signed_in ? { cls: '', label: 'Needs sign-in', text: 'Sign in with your Qobuz account below.' }
@@ -329,7 +394,7 @@
     const playback = u.signed_in ? sgGroup('Playback', sgRow('Quality', 'Max plays up to 24-bit/192 kHz where Qobuz has it and your plan allows.', `<select class="input" id="qbq" aria-label="Qobuz quality"><option value="max" ${u.quality === 'max' ? 'selected' : ''}>Max (up to 24-bit/192 kHz)</option><option value="cd" ${u.quality === 'cd' ? 'selected' : ''}>CD (16-bit/44.1 kHz)</option><option value="mp3" ${u.quality === 'mp3' ? 'selected' : ''}>MP3 (320 kbps)</option></select>`)
       + (u.health && u.health.ok ? sgRow('Health', `Working: ${esc(u.health.detail)}.`, '<span class="pill ok">OK</span>') : '')) : '';
     el.innerHTML = sgGroup('Sign in with your Qobuz account', lead + account) + playback;
-    const refill = () => qobuzSetup(el);
+    const refill = (ropts = { force: true }) => qobuzSetup(el, ropts);
     const put = async (body, ok) => { try { await api('PUT', '/sources/qobuz/unofficial', body); if (ok) toast(ok); } catch (e) { toast(e.message, 'error'); } state.sources = null; refill(); };
     const on = $('#qbon'); if (on) on.onchange = (e) => put({ enabled: e.target.checked }, e.target.checked ? 'Qobuz full tracks are on' : 'Qobuz full tracks are off');
     const retry = $('#qbretry'); if (retry) retry.onclick = () => put({ enabled: true }, 'Trying Qobuz again');
@@ -338,8 +403,8 @@
     const qi = $('#qbin'); if (qi) {
       wireSecretToggles(qi);
       qi.onsubmit = async (e) => {
-        e.preventDefault(); const f = new FormData(qi); const b = qi.querySelector('button[type=submit]'); const err = $('#qbinerr'); b.disabled = true; err.hidden = true;
-        try { await api('POST', '/sources/qobuz/unofficial/login', { email: f.get('email'), password: f.get('password') }); toast('Signed in to Qobuz'); state.sources = null; render(); } catch (er) { err.textContent = er.message; err.hidden = false; b.disabled = false; }
+        e.preventDefault(); const f = new FormData(qi); const b = qi.querySelector('button[type=submit]'); const errEl = $('#qbinerr'); b.disabled = true; errEl.hidden = true;
+        try { await api('POST', '/sources/qobuz/unofficial/login', { email: f.get('email'), password: f.get('password') }); qi.reset(); m.held = null; toast('Signed in to Qobuz'); state.sources = null; render(); } catch (er) { errEl.textContent = er.message; errEl.hidden = false; b.disabled = false; }
       };
     }
     const qq = $('#qbq'); if (qq) qq.onchange = () => put({ quality: qq.value }, 'Quality saved');
@@ -390,7 +455,7 @@
       return null;
     },
     wire: (pick, si, h, act) => {
-      const kf = act.querySelector('[data-yt="key"]'); if (kf) kf.onsubmit = async (e) => { e.preventDefault(); const b = kf.querySelector('button'); b.disabled = true; try { await api('PUT', '/sources/youtube/key', { key: String(new FormData(kf).get('key') || '').trim() }); toast('YouTube key saved'); if (await h.choose('key')) h.done(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } };
+      const kf = act.querySelector('[data-yt="key"]'); if (kf) kf.onsubmit = async (e) => { e.preventDefault(); const b = kf.querySelector('button'); b.disabled = true; try { await api('PUT', '/sources/youtube/key', { key: String(new FormData(kf).get('key') || '').trim() }); kf.reset(); toast('YouTube key saved'); if (await h.choose('key')) h.done(); } catch (er) { toast(er.message, 'error'); b.disabled = false; if (h.m.flush) h.m.flush(); } };
       const kg = act.querySelector('[data-yt="forget"]'); if (kg) kg.onclick = async () => { try { await api('PUT', '/sources/youtube/key', { key: '' }); toast('YouTube key forgotten'); h.done(); } catch (e) { toast(e.message, 'error'); } };
     },
   });
@@ -414,7 +479,7 @@
       return null;
     },
     wire: (pick, si, h, act) => {
-      const af = act.querySelector('[data-lf="app"]'); if (af) af.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(af); try { await api('PUT', '/lastfm', { api_key: String(f.get('key') || '').trim(), api_secret: String(f.get('secret') || '').trim() }); toast('Last.fm app saved'); h.refill(); } catch (er) { toast(er.message, 'error'); } };
+      const af = act.querySelector('[data-lf="app"]'); if (af) af.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(af); try { await api('PUT', '/lastfm', { api_key: String(f.get('key') || '').trim(), api_secret: String(f.get('secret') || '').trim() }); af.reset(); toast('Last.fm app saved'); h.refill(); } catch (er) { toast(er.message, 'error'); } };
       const ag = act.querySelector('[data-lf="appforget"]'); if (ag) ag.onclick = async () => { try { await api('PUT', '/lastfm', { api_key: '' }); toast('Last.fm app forgotten'); h.refill(); } catch (er) { toast(er.message, 'error'); } };
       const li = act.querySelector('[data-lf="in"]'); if (li) li.onclick = async () => { if (await h.choose('own')) { try { const r = await api('GET', '/lastfm/login'); location.href = r.url; } catch (er) { toast(er.message, 'error'); } } };
     },
