@@ -694,11 +694,11 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await sleep(80);
       const kbFit = await page.evaluate(() => {
         const s = document.querySelector('#search').getBoundingClientRect();
-        const p = document.querySelector('.player').getBoundingClientRect();
-        return { kbOpen: document.body.classList.contains('kb-open'), kbVar: getComputedStyle(document.documentElement).getPropertyValue('--kb').trim(), searchBottom: s.bottom, playerBottom: p.bottom, maxVis: 844 - 290 };
+        const p = document.querySelector('.player');
+        return { kbOpen: document.body.classList.contains('kb-open'), kbVar: getComputedStyle(document.documentElement).getPropertyValue('--kb').trim(), searchBottom: s.bottom, playerHidden: !!p && getComputedStyle(p).display === 'none', maxVis: 844 - 290 };
       });
-      check(kbFit.kbOpen && kbFit.kbVar === '290px' && kbFit.searchBottom <= kbFit.maxVis && kbFit.playerBottom <= kbFit.maxVis,
-        `A4 [${ENGINE}]: real visualViewport kb resize leaves search (${Math.round(kbFit.searchBottom)}) and player (${Math.round(kbFit.playerBottom)}) above ${kbFit.maxVis}px`);
+      check(kbFit.kbOpen && kbFit.kbVar === '290px' && kbFit.searchBottom <= kbFit.maxVis && kbFit.playerHidden,
+        `A4 [${ENGINE}]: real visualViewport kb resize leaves search (${Math.round(kbFit.searchBottom)}) above ${kbFit.maxVis}px and hides mini player (${kbFit.playerHidden})`);
       await page.evaluate(() => {
         const vv = window.visualViewport;
         if (vv) {

@@ -4125,11 +4125,8 @@ html[data-shell="phone"] :is(#plname, #plshared) { flex-basis: max(160px, 18ch);
 .volpop-subrow { padding: var(--sp-1) 0; }
 .volpop-subname { display: block; font-size: var(--fs-xs); color: var(--fg-2); padding: 0 var(--sp-2h) var(--sp-0h); }
 html[data-shell="phone"] body.kb-open .shell { padding-bottom: var(--kb, 0px); }
-body.kb-open .bottomnav { padding-bottom: var(--sp-0h); }
-@media (max-height: 500px) {
-  html[data-shell="phone"] body.kb-open .bottomnav,
-  html[data-shell="phone"] body.kb-open .player { display: none; }
-}
+html[data-shell="phone"] body.kb-open .bottomnav,
+html[data-shell="phone"] body.kb-open .player { display: none; }
 
 @media (orientation: landscape) {
   .sidebar { padding-left: max(var(--sp-3), env(safe-area-inset-left, 0px)); }

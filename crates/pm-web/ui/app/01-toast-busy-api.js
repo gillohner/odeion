@@ -43,12 +43,13 @@
     const root = document.documentElement;
     if (cb.hidden) delete cb.dataset.seen;
     const bars = root.dataset.shell === 'phone' ? [...bottomBars(), ...selBars()] : [];
+    const kbLow = root.dataset.shell === 'phone' && document.body.classList.contains('kb-open') && !document.body.classList.contains('np-open');
     let bottom = null; let lift = 0;
-    if (bars.length) {
-      const low = Math.min(...bars.map(topOf));
+    if (bars.length || kbLow) {
+      const low = bars.length ? Math.min(...bars.map(topOf)) : window.innerHeight;
       const top = Math.min(low, ...embedPanels().map(topOf));
       lift = low - top;
-      if (!cb.hidden) bottom = Math.max(window.innerHeight - top + 8, kbHeight() + 8);
+      if (!cb.hidden) bottom = Math.max(window.innerHeight - top + 8, kbHeight() + 8, 16);
       if (bottom != null) {
         const floor = Math.max(0, ...['.topbar', '#main > .stickyhead:not([hidden])', '#main > .libnav']
           .map((q) => document.querySelector(q))
@@ -121,29 +122,66 @@
     if (cb) cb.addEventListener('animationstart', (e) => { if (e.target !== cb) return; cb.dataset.seen = '1'; placeConnbar(); }); }
   window.addEventListener('resize', placeConnbar);
   // The soft keyboard (Android WebView, iOS): how much of the screen's bottom it covers, for the
-  // phone's Now playing sheet and the toast; a field focused in the sheet scrolls into view above it
+  // phone's Now playing sheet and the toast; a field focused in the sheet scrolls into view above it.
+  // On Android (adjustResize), window.innerHeight shrinks alongside visualViewport.height, so track
+  // the baseline layout height while a text input is focused on phones without setting --kb.
   if (window.visualViewport) {
     const vv = window.visualViewport;
     let kbWas = 0;
+    const baseByW = new Map([[window.innerWidth, window.innerHeight]]);
+    let lastW = window.innerWidth;
+    let kbClosedAt = 0;
+    let kbBlurT = 0;
+    const isTextInput = (el) => {
+      if (!el || !el.matches) return false;
+      if (el.isContentEditable || el.tagName === 'TEXTAREA') return true;
+      return el.tagName === 'INPUT' && !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(el.type || 'text');
+    };
     const kbMove = () => {
+      const w = window.innerWidth;
+      const ih = window.innerHeight;
+      const kbWasOpen = document.body.classList.contains('kb-open');
+      if (Math.abs(w - lastW) > 20) {
+        if (!baseByW.has(w)) baseByW.set(w, kbWasOpen ? Math.max(ih, lastW) : ih);
+        lastW = w;
+      }
+      let baseH = baseByW.get(lastW) ?? ih;
+      if (ih > baseH) { baseH = ih; baseByW.set(lastW, ih); }
+      else if (!kbWasOpen && !isTextInput(document.activeElement) && Math.round(ih - vv.height) <= 80 && Date.now() - kbClosedAt > 600) {
+        baseH = ih; baseByW.set(lastW, ih);
+      }
       const unzoomed = (vv.scale || 1) <= 1.05;
-      const h = unzoomed ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
+      const h = unzoomed ? Math.max(0, Math.round(ih - vv.height - vv.offsetTop)) : 0;
       document.documentElement.style.setProperty('--kb', `${h}px`);
       // (the keyboard's height is the viewport's lost height; a pan moves offsetTop only)
-      const kbH = Math.round(window.innerHeight - vv.height);
-      const kbWasOpen = document.body.classList.contains('kb-open');
-      const kbNow = unzoomed && kbH > 80;
+      const kbH = Math.round(ih - vv.height);
+      const a = document.activeElement;
+      const phoneResizeKb = (document.documentElement.dataset.shell || 'desktop') === 'phone' && isTextInput(a)
+        ? Math.round(baseH - vv.height) : 0;
+      const kbNow = unzoomed && (kbH > 80 || phoneResizeKb > 80);
+      if (kbWasOpen && !kbNow) kbClosedAt = Date.now();
       document.body.classList.toggle('kb-open', kbNow);
       if (kbWasOpen !== kbNow) window.dispatchEvent(new Event('pm:kb'));
-      const a = document.activeElement;
-      if (kbH !== kbWas && kbNow && a && a.matches && a.matches('input, textarea, select') && a.closest('.np-bsheet, .main, .dialog')) {
+      const effH = Math.max(kbH, phoneResizeKb);
+      if (effH !== kbWas && kbNow && a && a.matches && a.matches('input, textarea, select') && a.closest('.np-bsheet, .main, .dialog')) {
         requestAnimationFrame(() => a.scrollIntoView({ block: a.closest('.np-bsheet') ? 'center' : 'nearest' }));
       }
-      kbWas = kbH;
+      kbWas = effH;
       placeConnbar();
       const t = document.getElementById('toast'); if (t && t.classList.contains('show')) placeToast(t);
     };
     vv.addEventListener('resize', kbMove); vv.addEventListener('scroll', kbMove);
+    window.addEventListener('resize', kbMove);
+    document.addEventListener('focusin', (e) => {
+      if (!isTextInput(e.target) && !document.body.classList.contains('kb-open')) return;
+      clearTimeout(kbBlurT);
+      requestAnimationFrame(kbMove);
+    });
+    document.addEventListener('focusout', () => {
+      if (!document.body.classList.contains('kb-open') && !isTextInput(document.activeElement)) return;
+      clearTimeout(kbBlurT);
+      kbBlurT = setTimeout(kbMove, 50);
+    });
   }
   document.addEventListener('focusin', (e) => {
     const a = e.target;
