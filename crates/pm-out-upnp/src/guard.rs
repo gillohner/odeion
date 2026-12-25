@@ -25,12 +25,13 @@ use url::{Host, Url};
 pub(crate) const ANSWER_MAX: usize = 1 << 20;
 
 /// Where cloud machines ask for their metadata and credentials (AWS, Azure, Google, Oracle and
-/// others at the first; containers on AWS, Scaleway, Alibaba).
-const METADATA_V4: [Ipv4Addr; 5] = [
+/// others at the first; containers on AWS, Scaleway, Tencent, Alibaba).
+const METADATA_V4: [Ipv4Addr; 6] = [
     Ipv4Addr::new(169, 254, 169, 254),
     Ipv4Addr::new(169, 254, 170, 2),
     Ipv4Addr::new(169, 254, 170, 23),
     Ipv4Addr::new(169, 254, 42, 42),
+    Ipv4Addr::new(169, 254, 0, 23),
     Ipv4Addr::new(100, 100, 100, 200),
 ];
 
@@ -157,13 +158,14 @@ pub(crate) fn on_its_host(location: &Url, url: Url) -> Option<Url> {
 }
 
 /// The owner typed this description URL: a name in it may lead where no speaker is looked for
-/// (`localhost`, this machine's own name, a host elsewhere), for as long as the node runs.
+/// (`localhost`, this machine's own name, a host elsewhere), for as long as the node runs. So may
+/// one that can't be looked up yet (a node that is up before its network).
 pub(crate) fn typed(url: &str) {
     let url = web(url);
     let Some(Host::Domain(name)) = url.as_ref().and_then(Url::host) else {
         return;
     };
-    if lookup(name, 0).is_ok_and(|all| all.iter().any(|a| !speaker_at(a.ip()))) {
+    if !lookup(name, 0).is_ok_and(|all| all.iter().all(|a| speaker_at(a.ip()))) {
         TYPED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -175,8 +177,13 @@ pub(crate) fn typed(url: &str) {
 fn lookup(name: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
     // (tests need names for this machine that are the same on every machine)
     #[cfg(test)]
-    if name.ends_with(".test") {
-        return Ok(vec![([127, 0, 0, 3], port).into(), ([127, 0, 0, 1], port).into()]);
+    match name {
+        "down.test" => return Err(std::io::ErrorKind::NotFound.into()),
+        "lan.test" => return Ok(vec![([192, 168, 1, 20], port).into()]),
+        n if n.ends_with(".test") => {
+            return Ok(vec![([127, 0, 0, 3], port).into(), ([127, 0, 0, 1], port).into()])
+        }
+        _ => {}
     }
     Ok((name, port).to_socket_addrs()?.collect())
 }
@@ -447,6 +454,10 @@ pub(crate) mod tests {
         // A device on the network can't use it, nor another name for the same place
         assert!(!found_at(&named));
         assert!(http.get(&named.replace("typed", "other")).is_err());
+        // One that can't be looked up yet is the owner's too; one on the home network needs nothing
+        typed("http://down.test/desc.xml");
+        typed("http://lan.test/desc.xml");
+        assert!(is_typed("down.test") && !is_typed("lan.test"));
         // The metadata service is nobody's speaker
         let e = http.get("http://169.254.169.254/latest/").unwrap_err();
         assert!(e.to_string().contains("not an address a speaker has"), "{e}");
