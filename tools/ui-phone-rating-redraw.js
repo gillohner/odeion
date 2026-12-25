@@ -182,7 +182,8 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     await watch(page);
     s.lags = [3500];
     await press(page, 6);
-    await until(() => s.review && s.review.rating === 6); await sleep(500);
+    await until(() => s.review && s.review.rating === 6);
+    await until(async () => (await frames(page)).filter((x) => /Journey/.test(x.h1) && !x.pre).length >= 12, 2500);
     const ft = (await frames(page)).filter((x) => /Journey/.test(x.h1) && !x.pre);
     const no3 = ft.filter((x) => x.skel || !x.tags.includes('third')).length;
     check(ft.length > 10 && !no3, `${at}: a third redraw stands in the first ask's answer that landed (${no3} of ${ft.length} frames without "third")`);

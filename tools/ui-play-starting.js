@@ -751,6 +751,163 @@ async function runNodeZoneStaleAndSwitch(browser) {
   }
 }
 
+async function runStartupTransportBeforeZones(browser) {
+  const living = { id: 'living', name: 'Living Room', output: 'upnp:living', transport: 'stopped', queue: [], queue_index: 0, queue_version: 1, repeat: 'off', radio: false, shuffle: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: 40, muted: false, now_playing: null };
+
+  // 1. App (pmDesktop) and desktop web (without pmDesktop) with no room ever picked: pressing Play/Next/Prev
+  // right after startup (before /zones lands) starts the local player on the first press instead of claiming the zone changed.
+  for (const [label, isApp, btnSel, wantTrack] of [
+    ['App startup (#toggle)', true, '#toggle', 1],
+    ['App startup (#prev)', true, '#prev', 1],
+    ['Desktop web startup (#next)', false, '#next', 2],
+  ]) {
+    let releaseZ = null;
+    const { context, page, state } = await fx.create(browser, 1280, {
+      zone: '',
+      tracks: [fx.track, fx.track2],
+      fixtures: {
+        '/zones': { body: [living] },
+        '/zones/living/queue': { body: [] },
+        '/outputs': { body: [{ id: 'upnp:living', name: 'Living Room', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+      },
+    });
+    await context.addInitScript(({ app, want }) => {
+      if (app) window.pmDesktop = { platform: 'desktop', version: 'fixture' };
+      if (!sessionStorage.getItem('__startup_init')) {
+        sessionStorage.setItem('__startup_init', '1');
+        localStorage.removeItem('pm.zone');
+        localStorage.removeItem('pm.zonePicked');
+        localStorage.removeItem('pm.bar');
+        localStorage.setItem('pm.browserQueue', JSON.stringify([
+          { id: 1, uri: 'track:1', title: 'Song 1', artist: 'Sefa', duration_ms: 240000 },
+          { id: 2, uri: 'track:2', title: 'Song 2', artist: 'Sefa', duration_ms: 240000 },
+        ]));
+        if (want === 2) localStorage.setItem('pm.browserAt', JSON.stringify({ index: 0, id: 1, pos: 0 }));
+        else localStorage.removeItem('pm.browserAt');
+      }
+    }, { app: isApp, want: wantTrack });
+    let holdZ = true;
+    await context.route(/\/v1\/zones$/, async (r) => {
+      if (holdZ) { holdZ = false; await new Promise((res) => { releaseZ = res; }); }
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([living]) });
+    });
+    let wsSock = null;
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { wsSock = ws; });
+    try {
+      const navP = fx.go(page, '/').catch(() => {});
+      await page.waitForSelector(btnSel, { state: 'visible' });
+      await page.waitForFunction((s) => typeof document.querySelector(s)?.onclick === 'function', btnSel);
+      await page.click(btnSel);
+      await page.waitForTimeout(50);
+      if (wsSock) wsSock.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'app-startup', library_rev: 0, zones: [living] }));
+      if (releaseZ) releaseZ();
+      await navP;
+      const re = new RegExp(`/library/tracks/${wantTrack}/`);
+      await page.waitForFunction((pat) => new RegExp(pat).test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), re.source, { timeout: 5000 }).catch(() => {});
+      const src = await page.evaluate(() => (document.querySelector('audio') || {}).getAttribute?.('src') || '');
+      const toastText = await page.locator('#toast').innerText();
+      check(re.test(src) && !/zone changed while reconnecting/i.test(toastText),
+        `1280 ${label} with no picked zone: first press starts local player without false zone-changed toast (src=${src}, toast="${toastText.trim()}")`);
+      check(!state.errors.length, `1280 ${label} with no picked zone: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+
+  // 2. Stored unavailable zone or missing group (including delayed /presence, both before and after /zones lands):
+  // unavailable/ended opens #zonepop directly on the first press; replaced group switches and asks to press again.
+  for (const [kind, storedZone, storedGroup, pressAfterZones, presenceBody, expectPop, expectToast] of [
+    ['unavailable zone', 'missing-room', '', false, null, true, /isn’t available right now/i],
+    ['ended group (delayed presence)', 'group:party', 'group:party', false, [], true, /Pick a zone to play|Party Room ended/i],
+    ['replaced group (delayed presence)', 'group:party', 'group:party', false, [{ key: 'host-1', you: false, mine: true, zone: { id: 'living', name: 'Living Room' }, your_zone: 'living' }], false, /That zone changed while reconnecting — press again/i],
+    ['replaced group (pressed after /zones while presence waits)', 'group:party', 'group:party', true, [{ key: 'host-1', you: false, mine: true, zone: { id: 'living', name: 'Living Room' }, your_zone: 'living' }], false, /That zone changed while reconnecting — press again/i],
+  ]) {
+    let releaseZ = null;
+    let releaseP = null;
+    const { context, page, state } = await fx.create(browser, 390, {
+      mobile: true,
+      zone: storedZone,
+      tracks: [fx.track],
+      fixtures: {
+        '/zones': { body: [living] },
+        '/zones/living/queue': { body: [] },
+        '/outputs': { body: [{ id: 'upnp:living', name: 'Living Room', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+      },
+    });
+    await context.addInitScript(({ z, g }) => {
+      if (!sessionStorage.getItem('__startup_missing_init_' + z)) {
+        sessionStorage.setItem('__startup_missing_init_' + z, '1');
+        localStorage.setItem('pm.zone', z);
+        localStorage.setItem('pm.zoneName', 'Party Room');
+        if (g) localStorage.setItem('pm.zoneGroup', g); else localStorage.removeItem('pm.zoneGroup');
+        localStorage.setItem('pm.bar', JSON.stringify({ zone: 'Party Room', title: 'Old Song', sub: 'Old Artist', transport: 'paused' }));
+      }
+    }, { z: storedZone, g: storedGroup });
+    let holdZ = true;
+    await context.route(/\/v1\/zones$/, async (r) => {
+      if (holdZ) { holdZ = false; await new Promise((res) => { releaseZ = res; }); }
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([living]) });
+    });
+    let pAsked = false;
+    if (presenceBody) {
+      let pReleased = false;
+      let resolveP = null;
+      const pGate = new Promise((res) => { resolveP = res; });
+      releaseP = () => { pReleased = true; resolveP(); };
+      await context.route(/\/v1\/presence$/, async (r) => {
+        pAsked = true;
+        if (!pReleased) await pGate;
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(presenceBody) });
+      });
+    }
+    let wsSock = null;
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { wsSock = ws; });
+    try {
+      const navP = fx.go(page, '/').catch(() => {});
+      await page.waitForSelector('#toggle', { state: 'visible' });
+      await page.waitForFunction(() => typeof document.querySelector('#toggle')?.onclick === 'function');
+      if (pressAfterZones) {
+        if (wsSock) wsSock.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'missing-startup', library_rev: 0, zones: [living] }));
+        if (releaseZ) releaseZ();
+        for (let k = 0; k < 40 && !pAsked; k++) await page.waitForTimeout(25);
+        await page.click('#toggle');
+      } else {
+        await page.click('#toggle');
+        await page.waitForTimeout(50);
+        if (wsSock) wsSock.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'missing-startup', library_rev: 0, zones: [living] }));
+        if (releaseZ) releaseZ();
+      }
+      if (presenceBody) {
+        for (let k = 0; k < 40 && !pAsked; k++) await page.waitForTimeout(25);
+        await page.waitForTimeout(80);
+        const beforeRelease = await page.evaluate(() => ({
+          popOpen: !!(document.querySelector('#zonepop') && !document.querySelector('#zonepop').hidden),
+          toast: document.querySelector('#toast')?.textContent?.trim() || '',
+        }));
+        check(!beforeRelease.popOpen && !beforeRelease.toast,
+          `390 Stored ${kind}: waits for delayed /presence before acting (${JSON.stringify(beforeRelease)})`);
+        if (releaseP) releaseP();
+      }
+      await navP;
+      if (expectPop) {
+        const popOpen = await page.waitForFunction(() => {
+          const zp = document.querySelector('#zonepop');
+          return !!zp && !zp.hidden;
+        }, null, { timeout: 4000 }).then(() => true, () => false);
+        const toastText = await page.locator('#toast').innerText();
+        check(popOpen && expectToast.test(toastText),
+          `390 Stored ${kind} before /zones: first press opens zone picker directly (open=${popOpen}, toast="${toastText.trim()}")`);
+      } else {
+        await page.waitForFunction(() => /That zone changed while reconnecting/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
+        const popOpen = await page.evaluate(() => { const zp = document.querySelector('#zonepop'); return !!zp && !zp.hidden; });
+        const zoneName = await page.evaluate(() => document.querySelector('#zonename')?.textContent || '');
+        const toastText = await page.locator('#toast').innerText();
+        check(!popOpen && zoneName === 'Living Room' && expectToast.test(toastText),
+          `390 Stored ${kind} before /zones: switches to replacement zone and asks to press again (open=${popOpen}, zone="${zoneName}", toast="${toastText.trim()}")`);
+      }
+      check(!state.errors.length, `390 Stored ${kind} before /zones: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -760,6 +917,7 @@ async function runNodeZoneStaleAndSwitch(browser) {
     }
     await runPhoneTagSlow(browser);
     await runNodeZoneStaleAndSwitch(browser);
+    await runStartupTransportBeforeZones(browser);
   } finally { await browser.close(); }
   console.log(`\n${ok} ok, ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
