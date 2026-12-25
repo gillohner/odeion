@@ -411,6 +411,64 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         check(false, `1280px slow list: ${e.message.split('\n')[0]}`);
       } finally { await context.close(); }
     }
+
+    // 14. askPlaylists discards late answer & skips retry after session ends (accountForgotten)
+    {
+      const { context, page, state } = await fx.create(browser, 1280, {
+        tracks: [fx.track],
+        fixtures: { '/pubky': { body: { user: 'pk123', homeserver: 'https://hs.example', sync: { running: false } } } },
+      });
+      await context.addInitScript(() => {
+        const origGo = history.go.bind(history);
+        history.go = (d) => (window.__delayBack ? setTimeout(() => origGo(d), 450) : origGo(d));
+      });
+      const heldPl = [];
+      let logoutDone = false;
+      let plReqsAfterLogout = 0;
+      const waitCond = async (fn, ms = 5000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 30)); } return false; };
+      await page.route('**/v1/playlists', async (r) => {
+        if (r.request().method() !== 'GET') return r.fallback();
+        if (logoutDone) plReqsAfterLogout++;
+        let resolve;
+        const gate = new Promise((res) => { resolve = res; });
+        heldPl.push({ resolve });
+        await gate;
+        return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' }).catch(() => {});
+      });
+      await page.route('**/v1/playlists/from-queue', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ playlist: { summary: { id: 'c-q', name: 'Queue · test', items: 1 } }, skipped: [] }) }));
+      await page.route(/\/v1\/(bookmarks|favourites)/, (r) => {
+        if (r.request().method() !== 'PUT') return r.fallback();
+        logoutDone = true;
+        setTimeout(() => { if (heldPl[0]) heldPl[0].resolve(); }, 80);
+        return r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'missing or wrong bearer token' }) });
+      });
+      await page.route((u) => logoutDone && (u.pathname === '/tracks' || u.pathname === '/queue' || u.pathname === '/'), async (r) => {
+        while (heldPl.length) heldPl.pop().resolve();
+        return r.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>logged-out</title>' });
+      });
+      try {
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('#main .track [data-act="add"]');
+        await page.click('#main .track [data-act="add"]');
+        await page.click('#main .track [data-act="more"]');
+        const got1 = await waitCond(() => heldPl.length >= 1, 5000);
+        await page.click('#np');
+        await page.waitForSelector('#npq');
+        await page.click('#npq');
+        await page.waitForSelector('#qsave');
+        await page.click('#qsave');
+        const got2 = await waitCond(() => heldPl.length >= 2, 5000);
+        await page.goBack();
+        await page.waitForSelector('#main .track [data-act="fav"]');
+        await page.click('#zonebtn');
+        await page.waitForSelector('#zonepop:not([hidden])');
+        await page.evaluate(() => { window.__delayBack = true; document.querySelector('#main .track [data-act="fav"]').click(); });
+        await page.waitForFunction(() => document.title === 'logged-out', null, { timeout: 8000 });
+        check(got1 && got2 && plReqsAfterLogout === 0 && !state.errors.length, `1280px askPlaylists after logout: ignores late answer without post-logout retry (got=${got1},${got2}, afterLogout=${plReqsAfterLogout}, errs=${state.errors.length})`);
+      } catch (e) {
+        check(false, `1280px askPlaylists after logout: ${e.message.split('\n')[0]}`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);

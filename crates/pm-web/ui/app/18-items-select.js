@@ -142,6 +142,7 @@
     // (15 s without an answer. One that has begun gets a minute more: a long list on a slow line isn't cut off)
     let limit = setTimeout(() => cut.abort(why), PL_READ_MS); const begun = () => { clearTimeout(limit); limit = setTimeout(() => cut.abort(why), 60000); };
     let list; try { list = await api('GET', '/playlists', undefined, { signal: cut.signal, onHeaders: begun }); } finally { clearTimeout(limit); }
+    if (signedOut() || accountForgotten) return undefined;
     if (seq < playlistsKept) return undefined; // (a later answer is in)
     if (seq < playlistsChanged) return askPlaylists();
     playlistsKept = seq; state.playlists = list; state.playlistsFailed = false; return undefined;
