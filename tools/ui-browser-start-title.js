@@ -26,6 +26,9 @@ const spinning = (page) => page.evaluate(() => [...document.querySelectorAll('#t
 const playRow = async (page, i) => { const row = page.locator('#tracklist .track').nth(i); await row.hover(); await row.locator('[data-act="play"]').click(); };
 
 async function stillLoading(browser, width) {
+  for (let n = 1; ; n++) { try { return await stillLoadingOnce(browser, width); } catch (e) { if (!e.slow || n >= 3) throw e; } }
+}
+async function stillLoadingOnce(browser, width) {
   // 1. No song ever plays (a fixture's play() does nothing): Song 1's Play, then Song 2's, then Next
   const { page, context, state } = await fx.create(browser, width, { fixtures });
   try {
@@ -44,7 +47,6 @@ async function stillLoading(browser, width) {
     await page.evaluate(() => { window.__pressAt = {}; document.addEventListener('click', (e) => { const b = e.target.closest('#next, #tracklist .track [data-act="play"]'); if (b) window.__pressAt[b.id === 'next' ? 'next' : 'play'] = Date.now(); }, true); });
     await playRow(page, 1);
     await sleep(200);
-    await page.screenshot({ path: path.join(shots, `second-play-${width}.png`) });
     b = await bar(page);
     assert.match(b.wait || '', /^Starting on This browser/, `${width}: still starting (${JSON.stringify(b)})`);
     assert.equal(b.sub, 'Song 2', `${width}: Song 2's Play while Song 1 loads: the bar names Song 2 (${JSON.stringify(b)})`);
@@ -52,13 +54,16 @@ async function stillLoading(browser, width) {
     // Next while Song 2 still loads: Song 3
     await page.click('#next');
     const gap = await page.evaluate(() => window.__pressAt.next - window.__pressAt.play);
-    assert.ok(gap >= 0 && gap < 1500, `${width}: Next came ${gap} ms after Song 2's Play (must be under 1.5 s for this check to mean anything)`);
+    if (gap < 0 || gap >= 1500) { const e = new Error(`${width}: Next came ${gap} ms after Song 2's Play (must be under 1.5 s for this check to mean anything)`); e.slow = true; throw e; }
     await sleep(200);
     await page.screenshot({ path: path.join(shots, `after-next-${width}.png`) });
     b = await bar(page);
     assert.equal(b.sub, 'Song 3', `${width}: Next while Song 2 loads: the bar names Song 3 (${JSON.stringify(b)})`);
     assert.match(await page.evaluate(() => document.querySelector('audio').getAttribute('src') || ''), /\/library\/tracks\/3\//, `${width}: Song 3 is the one loading`);
     assert.deepEqual(await spinning(page), [], `${width}: Next soon after Song 2's Play: no row's Play spins (Song 3 wasn't started from one)`);
+    await playRow(page, 1);
+    await page.waitForFunction(() => document.querySelector('#np .np-sub')?.textContent.trim() === 'Song 2');
+    await page.screenshot({ path: path.join(shots, `second-play-${width}.png`) });
     assert.deepEqual(state.errors, [], `${width}: no page errors`);
   } finally { await context.close(); }
 }

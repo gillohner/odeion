@@ -30,37 +30,81 @@
   // Home can be hidden or done), and its field takes the keyboard, ready to type
   const openContact = () => setView('settings', 'discover').then(() => { const c = state.view === 'settings' && $('#contact'); if (c) c.focus(); });
   // (each request of a match ends after a minute: Match on the song's page waits with it, and would be busy for good)
-  const inAMinute = async (who, method, path) => {
-    const ac = new AbortController(); ac.signal.why = new Error(`${who} didn’t answer in a minute. Try again later.`); const cut = setTimeout(() => ac.abort(ac.signal.why), 60000);
-    try { return await api(method, path, undefined, { signal: ac.signal }); } finally { clearTimeout(cut); }
+  const inAMinute = async (who, method, path, outerSignal) => {
+    const ac = new AbortController();
+    const why = Object.assign(new Error(`${who} didn’t answer in a minute. Try again later.`), { timedOut: true });
+    const cut = setTimeout(() => { ac.signal.why = why; ac.abort(why); }, 60000);
+    const onOuter = () => { ac.signal.why = Object.assign(new Error('aborted'), { silent: true }); ac.abort(ac.signal.why); };
+    if (outerSignal) {
+      if (outerSignal.aborted) onOuter();
+      else outerSignal.addEventListener('abort', onOuter, { once: true });
+    }
+    try { return await api(method, path, undefined, { signal: ac.signal }); }
+    finally { clearTimeout(cut); if (outerSignal) outerSignal.removeEventListener('abort', onOuter); }
   };
-  const whichSong = async (t, stillOpen) => {
+  let whichActive = null;
+  const takeWhichSlot = (tid, still, p = null) => {
+    if (whichActive) {
+      if (whichActive.still()) return null;
+      whichActive.ac.abort();
+    }
+    const slot = { tid, still, p, ac: new AbortController() };
+    whichActive = slot;
+    return slot;
+  };
+  const whichSong = async (t, stillOpen, slot = null) => {
+    const owned = !slot;
     const gen = navGen;
     const still = stillOpen || (() => navGen === gen);
-    if (!still()) return null;
-    const who = artists(t);
-    // (said only when it takes a moment: a quick answer opens its dialog with no flash of words first)
-    const looking = `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => { if (still()) toast(looking); }, 400);
-    let c; try { c = await inAMinute('MusicBrainz', 'GET', `/library/tracks/${t.id}/candidates`); } catch (e) { if (still()) toast(e.message, 'error'); return null; } finally { clearTimeout(slow); }
-    toastDone(looking);
-    if (!still()) return null;
-    const about = `“${songTitle(t)}”${who ? ` by ${who}` : ''}`;
-    if (c.needs_contact) {
-      const go = await choiceDialog({ title: 'Which song is this?', text: `Collections and bookmarks name each song the way other apps understand, by its entry in MusicBrainz (the open music encyclopedia). To look ${about} up there, the node first needs your email or website.`, choices: [{ label: 'Add it', value: 'contact', primary: true }] });
-      if (go) openContact();
-      return null;
+    if (owned) {
+      slot = takeWhichSlot(t && t.id, still);
+      if (!slot) return null;
     }
-    if (!c.suggestions.length) {
-      const byHand = isOwner() && offers('library-admin'); // (the page that takes a title and artist typed by hand: renderFixMatches)
-      const next = await choiceDialog({ title: 'Which song is this?', text: `MusicBrainz has nothing that matches ${about}${who ? '' : ' (the file has no artist)'}, so it can't go into collections or bookmarks yet. You can still play it and queue it. Giving the file its proper title and artist tags usually fixes this${byHand ? ', or search for it by hand' : ''}.`, choices: [...(byHand ? [{ label: 'Search MusicBrainz…', value: 'search' }] : []), { label: 'OK', value: 'ok', primary: true }] });
-      if (next === 'search') setView('identify', { fix: [t.id] });
-      return null;
+    try {
+      if (!still() || slot.ac.signal.aborted) return null;
+      const who = artists(t);
+      // (said only when it takes a moment: a quick answer opens its dialog with no flash of words first)
+      const looking = `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => { if (still() && !slot.ac.signal.aborted) toast(looking); }, 400);
+      let c; try { c = await inAMinute('MusicBrainz', 'GET', `/library/tracks/${t.id}/candidates`, slot.ac.signal); } catch (e) { if (still() && !(e && e.silent)) toast(e.message, 'error'); return null; } finally { clearTimeout(slow); }
+      toastDone(looking);
+      if (!still() || slot.ac.signal.aborted) return null;
+      const about = `“${songTitle(t)}”${who ? ` by ${who}` : ''}`;
+      if (c.needs_contact) {
+        const go = await choiceDialog({ title: 'Which song is this?', text: `Collections and bookmarks name each song the way other apps understand, by its entry in MusicBrainz (the open music encyclopedia). To look ${about} up there, the node first needs your email or website.`, choices: [{ label: 'Add it', value: 'contact', primary: true }] });
+        if (go) openContact();
+        return null;
+      }
+      if (!c.suggestions.length) {
+        const byHand = isOwner() && offers('library-admin'); // (the page that takes a title and artist typed by hand: renderFixMatches)
+        const next = await choiceDialog({ title: 'Which song is this?', text: `MusicBrainz has nothing that matches ${about}${who ? '' : ' (the file has no artist)'}, so it can't go into collections or bookmarks yet. You can still play it and queue it. Giving the file its proper title and artist tags usually fixes this${byHand ? ', or search for it by hand' : ''}.`, choices: [...(byHand ? [{ label: 'Search MusicBrainz…', value: 'search' }] : []), { label: 'OK', value: 'ok', primary: true }] });
+        if (next === 'search') setView('identify', { fix: [t.id] });
+        return null;
+      }
+      const mins = (ms) => (ms ? fmt(ms) : '');
+      const pick = await choiceDialog({ title: 'Which song is this?', text: `Collections and bookmarks name each song by its entry in MusicBrainz (the open music encyclopedia). Pick the one that is ${about}${t.duration_ms ? ` (${mins(t.duration_ms)})` : ''}; it is remembered for this file.`, choices: c.suggestions.map((x, k) => ({ label: `${recTitle(x)}${x.artist ? ` · ${x.artist}` : ''}`, note: [x.release_title, `${Math.round(x.score * 100)}% match`].filter(Boolean).join(' · '), value: x.id, primary: k === 0 })) });
+      // Dialog is closed: release the UI slot before saving on the node
+      if (whichActive === slot) whichActive = null;
+      if (pick == null) return null;
+      const picked = c.suggestions.find((x) => x.id === pick);
+      try {
+        const done = await inAMinute('The node', 'POST', `/library/suggestions/${pick}/accept?track_id=${encodeURIComponent(t.id)}${picked ? `&recording_mbid=${encodeURIComponent(picked.recording_mbid)}` : ''}`);
+        rememberTracks([done]);
+        return done;
+      } catch (e) {
+        // Accepted on the node, answered past a minute: read the song again and take it as done if stored
+        if (e && e.timedOut && t.id != null) {
+          const ac = new AbortController(); const cut = setTimeout(() => ac.abort(), 10000);
+          try {
+            const now = await api('GET', `/library/tracks/${encodeURIComponent(t.id)}`, undefined, { signal: ac.signal });
+            if (now && trackHasId(now)) { rememberTracks([now]); return now; }
+          } catch { /* keep the original timeout message */ } finally { clearTimeout(cut); }
+        }
+        toast(e.message, 'error');
+        return null;
+      }
+    } finally {
+      if (owned && whichActive === slot) whichActive = null;
     }
-    const mins = (ms) => (ms ? fmt(ms) : '');
-    const pick = await choiceDialog({ title: 'Which song is this?', text: `Collections and bookmarks name each song by its entry in MusicBrainz (the open music encyclopedia). Pick the one that is ${about}${t.duration_ms ? ` (${mins(t.duration_ms)})` : ''}; it is remembered for this file.`, choices: c.suggestions.map((x, k) => ({ label: `${recTitle(x)}${x.artist ? ` · ${x.artist}` : ''}`, note: [x.release_title, `${Math.round(x.score * 100)}% match`].filter(Boolean).join(' · '), value: x.id, primary: k === 0 })) });
-    if (pick == null) return null;
-    const picked = c.suggestions.find((x) => x.id === pick);
-    try { const done = await inAMinute('The node', 'POST', `/library/suggestions/${pick}/accept?track_id=${encodeURIComponent(t.id)}${picked ? `&recording_mbid=${encodeURIComponent(picked.recording_mbid)}` : ''}`); rememberTracks([done]); return done; } catch (e) { toast(e.message, 'error'); return null; }
   };
   // "Wrong match?" (owner, 2026-11-11): the Confirm matches view for songs that have a match, each
   // with its match now, the options it was chosen from, a MusicBrainz search and "Not matched".
@@ -743,18 +787,24 @@
     if (existing) return existing.p;
     const gen = navGen;
     const still = pageKey ? sameItemPage(pageKey) : (() => navGen === gen);
+    if (whichActive && whichActive.still()) return whichActive.tid === tid && whichActive.p ? whichActive.p : Promise.resolve(null);
+    const slot = takeWhichSlot(tid, still);
     const mark = { gen };
     mark.p = (async () => {
       let done = null;
       try {
-        done = await whichSong(state.trackCache.get('track:' + tid) || await inAMinute('The node', 'GET', `/library/tracks/${encodeURIComponent(tid)}`).catch(() => fallback), still);
+        const tr = state.trackCache.get('track:' + tid) || await inAMinute('The node', 'GET', `/library/tracks/${encodeURIComponent(tid)}`, slot.ac.signal).catch(() => fallback);
+        if (slot.ac.signal.aborted || !still()) return null;
+        done = await whichSong(tr, still, slot);
         if (done) toast(`Identified: ${songTitle(done)}`);
       } finally {
         if (pageKey && heroMatching.get(pageKey) === mark) heroMatching.delete(pageKey);
+        if (whichActive === slot) whichActive = null;
       }
       if (onDone) await onDone(done, gen);
       return done;
     })();
+    slot.p = mark.p;
     if (pageKey) heroMatching.set(pageKey, mark);
     return mark.p;
   };

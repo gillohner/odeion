@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-25
+
+- **On a tablet, Search’s filter chips sit far enough apart across lines that a tap near the foot of one line doesn’t pick a filter below.** Test: `tools/ui-search-chip-rows.js`.
+- **Accepting a match that takes longer than a minute checks whether the node saved it anyway,** and starting *Which song is this?…* from a list twice or for a second song while the first lookup is still running no longer opens two questions at once. Test: `tools/ui-item-match-and-relretry-focus.js`.
+
 ### 2026-12-24
 
 - **Play on a collection in the list, and on a song in *My music*, turns right away until the music starts,** also when *My music* is drawn again while it saves. When you play something else meanwhile, the slow answer to the first press no longer takes over the queue or shows a message. A big collection has 2 minutes to find its songs. Tests: `tools/ui-play-starting.js`, `tools/ui-copy-jobs-retry.js`.
