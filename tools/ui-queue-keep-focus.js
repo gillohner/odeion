@@ -225,19 +225,23 @@ const pushQueue = (z, items, v) => { z.set(items); z.sock.send(JSON.stringify({ 
       } finally { await context.close(); }
     });
     // 3d. Phone, a node zone: ⋯ › Remove still on its way when another page is opened; coming back
-    // to the Queue later doesn't put the focus on a row's ⋯
+    // to the Queue later doesn't put the focus on a row's ⋯. (By the Library tab and a real Back: a menu's
+    // history entry stays until its item is done, and the app takes any popstate onto the page's own depth
+    // meanwhile, a made-up one too, for a Back out of the page)
     await check('360: a ⋯ edit that lands after leaving the Queue doesn\'t take the focus later', async () => {
-      let release = null; const held = new Promise((r) => { release = r; });
-      const { page, context, state } = await zoneQueue(browser, 360, { hold: (m) => (m === 'DELETE' ? held : null) });
+      let release = null; const held = new Promise((r) => { release = r; }); let asked = false;
+      const { page, context, state } = await zoneQueue(browser, 360, { hold: (m) => { if (m !== 'DELETE') return null; asked = true; return held; } });
       try {
         await page.focus('[data-qmore="1"]'); await page.keyboard.press('Enter');
         const item = page.locator('[data-mi]', { hasText: 'Remove from queue' }).first();
         await item.waitFor(); await item.focus(); await page.keyboard.press('Enter');
-        await sleep(200);
-        await page.evaluate(() => { history.pushState(null, '', '/songs'); dispatchEvent(new PopStateEvent('popstate', { state: null })); });
-        await until(async () => page.evaluate(() => !document.querySelector('.queue [data-qrow]') && location.pathname === '/songs'), 'Songs opens');
-        release(); await sleep(400);
-        await page.evaluate(() => { document.activeElement && document.activeElement.blur(); history.pushState(null, '', '/queue'); dispatchEvent(new PopStateEvent('popstate', { state: null })); });
+        await until(async () => asked, 'the Remove is on its way');
+        await page.click('#bottomnav [data-bnav="library"]');
+        await until(async () => page.evaluate(() => !document.querySelector('.queue [data-qrow]') && location.pathname === '/library'), 'Library opens');
+        await fx.landed(page, /\/zones\/z1\/queue\/102$/, release);
+        assert.equal(await page.evaluate(() => location.pathname), '/library', 'the Remove landing leaves Library open');
+        await page.evaluate(() => { document.activeElement && document.activeElement.blur(); });
+        await page.goBack();
         await until(async () => (await queueIds(page)) === '1,3,4', `the queue shows without Song 2 (${await queueIds(page)})`);
         await sleep(400);
         assert.notEqual((await focused(page)).split(' ')[0], 'qmore', `the focus isn't on a row's ⋯ (${await focused(page)})`);

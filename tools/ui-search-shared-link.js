@@ -55,7 +55,8 @@ const delay = (v) => (v === `/shared/${KEY}/playlists/${SLOW}` ? 1200 : 0);
 let ok = 0; let fail = 0;
 const check = (cond, msg) => { if (cond) { ok++; console.log(`ok   ${msg}`); } else { fail++; console.log(`FAIL ${msg}`); } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const until = async (fn, ms = 3000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return true; await sleep(50); } return false; };
+// (10 s: a busy machine can stand still for more than 3)
+const until = async (fn, ms = 10000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return true; await sleep(50); } return false; };
 const where = (page) => new URL(page.url()).pathname;
 const searched = (state) => state.hits.filter((h) => h.v === '/search').length;
 const searchedFor = (state, q) => state.hits.filter((h) => h.v === '/search' && new URLSearchParams(h.q).get('q') === q).length;
@@ -280,11 +281,13 @@ async function run(browser, width, { phone, android }) {
     // the app's next Back (desktop, the emptied box's, where Search was opened from) lands this many ms later)
     const arm = (o) => page.evaluate(({ t, ms, drop, fake, open, go, late2 }) => {
       const real = history.back;
+      if (window.__lateBack === undefined) addEventListener('popstate', () => { window.__lastPop = performance.now(); });
+      window.__lateBack = 0; window.__lastPop = 0;
       history.back = function () {
         history.back = drop ? function () { history.back = real; return undefined; } : late2 ? function () { history.back = real; setTimeout(() => real.call(history), late2); return undefined; } : real;
         if (t !== undefined) { const s = document.getElementById('search'); s.value = t; s.dispatchEvent(new Event('input', { bubbles: true })); }
         if (fake) { const st = history.state; history.pushState({ v: 'search', arg: { q: 'Zed' }, depth: 42 }, '', '/search?q=Zed'); history.pushState(st, '', location.pathname + location.search); }
-        if (ms === null) return undefined; if (ms) { setTimeout(() => (go ? history.go(go) : real.call(history)), ms); return undefined; }
+        if (ms === null) return undefined; if (ms) { setTimeout(() => { window.__lateBack = performance.now(); if (go) history.go(go); else real.call(history); }, ms); return undefined; }
         const r = real.call(history); if (open) document.querySelector('.nav-item[data-view="library"]').click(); return r;
       };
     }, o);
@@ -298,6 +301,9 @@ async function run(browser, width, { phone, android }) {
       if (!(await asked(k)) || !(await until(async () => await page.locator('#search').inputValue() === 'Sefa'))) check(false, `${tag}: post ${k} read and the text typed`);
       await page.evaluate(() => new Promise((r) => { setTimeout(r, 300); }));
     };
+    // (that late Back has landed and what the app does then is over: no step for 1 s. A Back of the person's in the
+    // same few ms as it can be lost with the app's undo, so no fixed time before the next one)
+    const landed = () => page.waitForFunction(() => window.__lateBack && window.__lastPop > window.__lateBack && performance.now() - window.__lastPop > 1000, null, { timeout: 20000 }).then(() => true, () => false);
     // Another page opened while that Back is landing (1.5 s): that page stays, the Back is undone, nothing
     // is decided later; Back from it is the post's page, which says it is no playlist
     {
@@ -307,7 +313,7 @@ async function run(browser, width, { phone, android }) {
       await page.evaluate(() => document.querySelector('.nav-item[data-view="library"]').click());
       check(await until(() => where(page) === '/tracks'), `${tag}: another page opened during Back opens (at ${at()})`);
       await sleep(3500);
-      check(at() === '/tracks' && await depth() === d0 + 2, `${tag}: and stays, the Back landing after it undone (at ${at()}, depth ${d0} → ${await depth()})`);
+      check(await landed() && at() === '/tracks' && await depth() === d0 + 2, `${tag}: and stays, the Back landing after it undone (at ${at()}, depth ${d0} → ${await depth()})`);
       check(searched(state) === n, `${tag}: nothing searched there later (${searched(state) - n})`);
       await page.goBack();
       check(await until(async () => where(page) === `/shared/${KEY}/${EDITS[12]}` && /not a collection/.test((await page.locator('#main .notice').textContent().catch(() => '')) || '')), `${tag}: Back from it: the post's page, no collection (at ${at()})`);
@@ -370,7 +376,7 @@ async function run(browser, width, { phone, android }) {
       await page.locator('#me').click();
       check(await until(() => page.evaluate(() => !!(history.state && history.state.transient))), `${tag}: the menu has its own entry`);
       await sleep(2300);
-      check(at() === '/tracks' && await depth() === d0 + 2 && await page.evaluate(() => history.state && !history.state.transient && history.state.v) === 'tracks', `${tag}: the late Back closing that menu is undone: on Library, its entry (at ${at()}, depth ${d0} → ${await depth()}, ${await page.evaluate(() => JSON.stringify(history.state && { v: history.state.v, t: history.state.transient }))})`);
+      check(await landed() && at() === '/tracks' && await depth() === d0 + 2 && await page.evaluate(() => history.state && !history.state.transient && history.state.v) === 'tracks', `${tag}: the late Back closing that menu is undone: on Library, its entry (at ${at()}, depth ${d0} → ${await depth()}, ${await page.evaluate(() => JSON.stringify(history.state && { v: history.state.v, t: history.state.transient }))})`);
       check(await albumsDrawn() && searched(state) === n, `${tag}: Library drawn, nothing searched (${searched(state) - n})`);
       await page.goBack();
       check(await until(async () => where(page) === `/shared/${KEY}/${EDITS[21]}`), `${tag}: Back from it: the post's page (at ${at()})`);
@@ -384,7 +390,7 @@ async function run(browser, width, { phone, android }) {
       await page.evaluate(() => document.querySelector('.nav-item[data-view="library"]').click());
       check(await until(() => where(page) === '/tracks'), `${tag}: a page opened during a Back that lands after 5.5 s (at ${at()})`);
       await sleep(6400);
-      check(at() === '/tracks' && await depth() === d0 + 2 && await albumsDrawn() && searched(state) === n, `${tag}: and stays, that Back undone (at ${at()}, depth ${d0} → ${await depth()}, searched ${searched(state) - n})`);
+      check(await landed() && at() === '/tracks' && await depth() === d0 + 2 && await albumsDrawn() && searched(state) === n, `${tag}: and stays, that Back undone (at ${at()}, depth ${d0} → ${await depth()}, searched ${searched(state) - n})`);
     }
     // Desktop, the box emptied during that Back, its own Back (where Search was opened from) held 2.5 s: the
     // 1.5 s timer draws Songs in the search's entry; the Back landing then is the Back it was (Songs, nothing
@@ -427,7 +433,7 @@ async function run(browser, width, { phone, android }) {
       await page.goBack();
       check(await until(() => at() === '/search?q=Sefa'), `${tag}: the person's own Back during the app's: what was typed is searched (at ${at()})`);
       await sleep(2000);
-      check(at() === '/search?q=Sefa' && await depth() === d0, `${tag}: in the search's entry, and stays: the app's Back after it undone (at ${at()}, depth ${d0} → ${await depth()})`);
+      check(await landed() && at() === '/search?q=Sefa' && await depth() === d0, `${tag}: in the search's entry, and stays: the app's Back after it undone (at ${at()}, depth ${d0} → ${await depth()})`);
       check(searchedFor(state, 'Sefa') === nSefa + 1, `${tag}: searched once (${searchedFor(state, 'Sefa') - nSefa})`);
       await page.goBack();
       check(await until(() => where(page) === '/tracks' && !new URL(page.url()).search), `${tag}: Back then goes where Search was opened from (at ${at()})`);

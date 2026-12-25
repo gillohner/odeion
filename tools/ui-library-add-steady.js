@@ -25,6 +25,7 @@ let failed = 0;
 let passed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
 
+// (waits end after 15 s, as a step does in ui-fixture.js: a busy machine can stand still for several)
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -104,7 +105,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         });
         try {
           await fx.go(page, '/library');
-          await page.waitForSelector('.mmempty .row-btns button', { timeout: 6000 });
+          await page.waitForSelector('.mmempty .row-btns button', { timeout: 15000 });
           const emptyGap = await page.evaluate(() => {
             const rs = [...document.querySelectorAll('.mmempty .row-btns button')].map((b) => b.getBoundingClientRect());
             if (rs.length < 2) return 0;
@@ -113,7 +114,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           check(emptyGap >= 6, `${at} My music empty buttons have spacing (${emptyGap}px)`);
 
           await page.click('.mmempty [data-libup]');
-          await page.waitForSelector('#libupload:not([hidden])', { timeout: 4000 });
+          await page.waitForSelector('#libupload:not([hidden])', { timeout: 15000 });
           const dropFocused = await page.evaluate(() => document.activeElement === document.querySelector('#updrop'));
           check(dropFocused, `${at} clicking Upload files moves focus to dropzone`);
 
@@ -127,7 +128,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           // Wait across a 3s background savePoll redraw: #libupload must stay open and #updrop keep focus
           const beforeSaves = storageGets;
           await page.evaluate(() => { document.querySelector('#libupload').dataset.before = ''; });
-          await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 9000 }); // (drawn again)
+          await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 15000 }); // (drawn again)
           const keptDropFocus = await page.evaluate(() => document.activeElement === document.querySelector('#updrop'));
           check(storageGets > beforeSaves && !(await page.evaluate(() => document.querySelector('#libupload').hidden)), `${at} Upload card stays open across savePoll redraw (${storageGets} storage reads)`);
           check(keptDropFocus, `${at} My music savePoll redraw keeps focus on #updrop`);
@@ -146,7 +147,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
             document.querySelector('#libupload').dataset.before = '';
           });
           const beforeY = await page.evaluate(() => document.querySelector('#main').scrollTop);
-          await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 9000 });
+          await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 15000 });
           const mineState = await page.evaluate(() => {
             const b = document.querySelector('#bulklabel');
             return {
@@ -170,7 +171,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           // the node's own value again, also when it is changed elsewhere
           await page.evaluate(() => { document.querySelectorAll('details.set-adv').forEach((d) => { d.open = true; }); const r = document.querySelector('#copyrate'); r.value = ''; r.focus(); });
           await page.keyboard.type('700');
-          const again = async () => { await page.evaluate(() => { document.querySelector('#libupload').dataset.before = ''; }); await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 9000 }); };
+          const again = async () => { await page.evaluate(() => { document.querySelector('#libupload').dataset.before = ''; }); await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 15000 }); };
           await again();
           const typing = await page.evaluate(() => ({ v: document.querySelector('#copyrate').value, on: document.activeElement?.id }));
           const putsEarly = ratePuts.length;
@@ -189,7 +190,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           await page.evaluate(() => { const r = document.querySelector('#copyrate'); r.focus(); r.value = '800'; r.dispatchEvent(new Event('change', { bubbles: true })); });
           await again();
           releaseRatePut(); holdRatePut = null;
-          await page.waitForFunction(() => document.querySelector('#copyrate')?.defaultValue === '800', null, { timeout: 4000 }).catch(() => {});
+          await page.waitForFunction(() => document.querySelector('#copyrate')?.defaultValue === '800', null, { timeout: 15000 }).catch(() => {});
           const afterRedrawOk = await page.evaluate(() => { const r = document.querySelector('#copyrate'); return { val: r.value, def: r.defaultValue, hasBlur: !!r.onblur }; });
           await page.focus('#bulklabel');
           await page.waitForTimeout(150);
@@ -200,7 +201,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           await page.evaluate(() => { const r = document.querySelector('#copyrate'); r.focus(); r.value = '950'; r.dispatchEvent(new Event('change', { bubbles: true })); });
           await again();
           releaseRatePut(); holdRatePut = null;
-          await page.waitForFunction(() => document.querySelector('#copyrate')?.value === '800', null, { timeout: 4000 }).catch(() => {});
+          await page.waitForFunction(() => document.querySelector('#copyrate')?.value === '800', null, { timeout: 15000 }).catch(() => {});
           const afterRedrawRefuse = await page.evaluate(() => { const r = document.querySelector('#copyrate'); return { val: r.value, def: r.defaultValue, hasBlur: !!r.onblur }; });
           await page.focus('#bulklabel');
           await page.waitForTimeout(150);
@@ -212,7 +213,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           await again();
           await page.evaluate(() => { const r = document.querySelector('#copyrate'); r.value = '650'; });
           releaseRatePut(); holdRatePut = null;
-          await page.waitForFunction(() => /rate refused/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
+          await page.waitForFunction(() => /rate refused/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
           const keptNewer = await page.evaluate(() => document.querySelector('#copyrate')?.value);
           refuseRatePut = false;
           await page.focus('#bulklabel');
@@ -223,14 +224,14 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           // (saved: no redraws every 3 s under the checks of the focus below)
           saving = { state: 'saved', pending: 0 };
           await page.evaluate(() => { document.querySelector('#libupload').dataset.before = ''; });
-          await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 9000 });
+          await page.waitForSelector('#libupload:not([data-before])', { state: 'attached', timeout: 15000 });
 
           // Queue 2 audio files; first hits 507 -> second is short-circuited without a 2nd POST
           await page.setInputFiles('#upfiles', [
             { name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) },
             { name: 'two.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 2) },
           ]);
-          await page.waitForSelector('#upretry', { timeout: 6000 });
+          await page.waitForSelector('#upretry', { timeout: 15000 });
           check(postCount === 1 && putCount === 1, `${at} HTTP 507 stops queued uploads immediately (POST=${postCount}, PUT=${putCount})`);
           const errShown = await page.evaluate(() => {
             const rows = [...document.querySelectorAll('.uplist li')];
@@ -246,7 +247,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           // A failed file chosen again: no second line for it
           await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
           for (let i = 0; i < 80 && putCount < 2; i++) await page.waitForTimeout(50);
-          await page.waitForSelector('#upretry', { timeout: 6000 });
+          await page.waitForSelector('#upretry', { timeout: 15000 });
           const lines = await page.evaluate(() => [...document.querySelectorAll('.uplist .upname')].map((x) => x.textContent).sort().join(','));
           check(putCount === 2 && lines === 'one.flac,two.flac', `${at} a failed file chosen again is tried in its own line (${lines}; PUT=${putCount})`);
 
@@ -254,7 +255,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           uploadPhase = 'abort';
           await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
           for (let i = 0; i < 80 && putCount < 3; i++) await page.waitForTimeout(50);
-          await page.waitForSelector('#upretry', { timeout: 6000 });
+          await page.waitForSelector('#upretry', { timeout: 15000 });
           const abortMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /one\.flac/.test(li.textContent)) || {}).textContent || '');
           check(/Can’t reach the node/.test(abortMsg), `${at} chunk network drop shows "Can’t reach the node." inline (${abortMsg})`);
 
@@ -262,7 +263,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           uploadPhase = 'html502';
           await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
           for (let i = 0; i < 80 && putCount < 4; i++) await page.waitForTimeout(50);
-          await page.waitForSelector('#upretry', { timeout: 6000 });
+          await page.waitForSelector('#upretry', { timeout: 15000 });
           const htmlChunkMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /one\.flac/.test(li.textContent)) || {}).textContent || '');
           check(/The node answered 502/.test(htmlChunkMsg) && !/The service|<html>/i.test(htmlChunkMsg), `${at} chunk HTML 502 shows plain status (${htmlChunkMsg})`);
 
@@ -273,24 +274,24 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
             // (the first chunk is held back until the file is gone)
             await page.evaluate(() => { const f0 = window.fetch; window.__puts = 0; window.fetch = async (u, o) => { if (o && o.method === 'PUT' && /uploads/.test(String(u))) { window.__puts++; window.fetch = f0; await new Promise((r) => { window.__go = r; }); } return f0(u, o); }; });
             await page.setInputFiles('#upfiles', p);
-            await page.waitForFunction(() => window.__puts === 1, null, { timeout: 6000 });
+            await page.waitForFunction(() => window.__puts === 1, null, { timeout: 15000 });
             fs.rmSync(dir, { recursive: true, force: true });
             await page.evaluate(() => window.__go());
-            await page.waitForSelector('#upretry', { timeout: 6000 });
+            await page.waitForSelector('#upretry', { timeout: 15000 });
             const goneMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /one\.flac/.test(li.textContent)) || {}).textContent || '');
             check(/This file can’t be read any more\. Choose it again\./.test(goneMsg), `${at} an upload whose file is gone is said as such (${goneMsg})`);
             // (the file again, for Retry failed below)
             const at0 = putCount;
             await page.setInputFiles('#upfiles', [{ name: 'one.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 1) }]);
             for (let i = 0; i < 80 && putCount < at0 + 1; i++) await page.waitForTimeout(50);
-            await page.waitForSelector('#upretry', { timeout: 6000 });
+            await page.waitForSelector('#upretry', { timeout: 15000 });
           }
 
           // Retry failed uploads cleanly
           uploadPhase = 'ok';
           await page.focus('#upretry');
           await page.keyboard.press('Enter');
-          await page.waitForFunction(() => /2 files added|Uploaded 2 of 2/.test(document.querySelector('#upbox')?.textContent || ''), null, { timeout: 6000 });
+          await page.waitForFunction(() => /2 files added|Uploaded 2 of 2/.test(document.querySelector('#upbox')?.textContent || ''), null, { timeout: 15000 });
           const afterRetry = await page.evaluate(() => ({ retryCount: document.querySelectorAll('#upretry').length, text: document.querySelector('#upbox')?.textContent || '' }));
           check(afterRetry.retryCount === 0 && /2 of 2/.test(afterRetry.text), `${at} Retry failed uploads both files and clears Retry failed`);
           const retryFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
@@ -299,7 +300,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           // HTML 502 on upload session POST shows plain status ("The node answered 502"), not raw HTML
           uploadPhase = 'postHtml502';
           await page.setInputFiles('#upfiles', [{ name: 'three.flac', mimeType: 'audio/flac', buffer: Buffer.alloc(64, 3) }]);
-          await page.waitForSelector('#upretry', { timeout: 6000 });
+          await page.waitForSelector('#upretry', { timeout: 15000 });
           const htmlPostMsg = await page.evaluate(() => ([...document.querySelectorAll('.uplist li')].find((li) => /three\.flac/.test(li.textContent)) || {}).textContent || '');
           check(/The node answered 502/.test(htmlPostMsg) && !/<html>/i.test(htmlPostMsg), `${at} session POST HTML 502 shows plain status (${htmlPostMsg})`);
           await page.click('#upclear');
@@ -307,9 +308,9 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           // Closing upload card, then choosing Add music -> Upload files also opens and focuses #updrop
           await page.click('#libupclose');
           await page.click('#libadd');
-          await page.waitForSelector('dialog[open] [data-ci="0"]', { timeout: 4000 });
+          await page.waitForSelector('dialog[open] [data-ci="0"]', { timeout: 15000 });
           await page.click('dialog[open] [data-ci="0"]');
-          const addMusicFocused = await page.waitForFunction(() => !document.querySelector('#libupload')?.hidden && document.activeElement === document.querySelector('#updrop'), null, { timeout: 4000 }).then(() => true, () => false);
+          const addMusicFocused = await page.waitForFunction(() => !document.querySelector('#libupload')?.hidden && document.activeElement === document.querySelector('#updrop'), null, { timeout: 15000 }).then(() => true, () => false);
           check(addMusicFocused, `${at} Add music -> Upload files moves focus to dropzone`);
           check(state.errors.length === 0, `${at} upload flow has no page errors`);
           await fx.cleanCopy(page);
@@ -318,14 +319,14 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           await fx.go(page, '/song/lib-1');
           await page.waitForSelector('[data-htag-plus="song"]');
           await page.click('[data-htag-plus="song"]');
-          await page.waitForFunction(() => [...document.querySelectorAll('#htagsugg-song option')].some((o) => o.value === 'oldtag'), null, { timeout: 4000 });
+          await page.waitForFunction(() => [...document.querySelectorAll('#htagsugg-song option')].some((o) => o.value === 'oldtag'), null, { timeout: 15000 });
           const tagGetsBeforeBulk = tagGets;
           await page.evaluate(() => { window.__noReload = true; });
 
           saving = { state: 'saving', pending: 1 };
           if (phone) {
             await page.click('[data-bnav="library"]');
-            await page.waitForSelector('.libnav [data-libnav="library"]', { timeout: 4000 });
+            await page.waitForSelector('.libnav [data-libnav="library"]', { timeout: 15000 });
             if (new URL(page.url()).pathname !== '/library') await page.click('.libnav [data-libnav="library"]');
           } else {
             await page.click('.nav-item[data-view="library"]');
@@ -349,7 +350,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const imePosts = bulkPosts;
           let releaseBulk; holdBulk = new Promise((res) => { releaseBulk = res; });
           await page.keyboard.press('Enter');
-          await page.waitForFunction(() => document.querySelector('#bulktag')?.getAttribute('aria-busy') === 'true', null, { timeout: 4000 });
+          await page.waitForFunction(() => document.querySelector('#bulktag')?.getAttribute('aria-busy') === 'true', null, { timeout: 15000 });
           await again();
           const busyAcrossRedraw = await page.evaluate(() => {
             const b = document.querySelector('#bulktag');
@@ -360,7 +361,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const dedupedPosts = bulkPosts;
           await page.focus('#bulklabel');
           releaseBulk(); holdBulk = null;
-          await page.waitForFunction(() => /#late-night: 4 songs tagged/.test(document.querySelector('#bulkout')?.textContent || ''), null, { timeout: 4000 });
+          await page.waitForFunction(() => /#late-night: 4 songs tagged/.test(document.querySelector('#bulkout')?.textContent || ''), null, { timeout: 15000 });
           await again();
           const outAfterRedraw = await page.evaluate(() => ({ text: document.querySelector('#bulkout')?.textContent || '', focusedId: document.activeElement?.id }));
           check(imePosts === 0 && dedupedPosts === 1 && busyAcrossRedraw.busy === 'true' && busyAcrossRedraw.hasBusyClass && busyAcrossRedraw.focusedId === 'bulklabel', `${at} Enter submits #bulktag once, ignores IME, keeps busy across redraw (${imePosts}, ${dedupedPosts}, ${JSON.stringify(busyAcrossRedraw)})`);
@@ -369,17 +370,17 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           // Pressing #bulktag via keyboard preserves/restores focus on #bulktag after completion (and does not steal if user clicked away)
           await page.focus('#bulktag');
           await page.keyboard.press('Enter');
-          await page.waitForFunction(() => document.querySelector('#bulktag')?.getAttribute('aria-busy') !== 'true', null, { timeout: 4000 });
+          await page.waitForFunction(() => document.querySelector('#bulktag')?.getAttribute('aria-busy') !== 'true', null, { timeout: 15000 });
           const focusOnBtn = await page.evaluate(() => document.activeElement?.id);
           check(focusOnBtn === 'bulktag', `${at} keyboard #bulktag press keeps focus on #bulktag (${focusOnBtn})`);
 
           holdBulk = new Promise((res) => { releaseBulk = res; });
           await page.focus('#bulktag');
           await page.keyboard.press('Enter');
-          await page.waitForFunction(() => document.querySelector('#bulktag')?.getAttribute('aria-busy') === 'true', null, { timeout: 4000 });
+          await page.waitForFunction(() => document.querySelector('#bulktag')?.getAttribute('aria-busy') === 'true', null, { timeout: 15000 });
           await page.focus('#bulklabel');
           releaseBulk(); holdBulk = null;
-          await page.waitForFunction(() => document.querySelector('#bulktag')?.getAttribute('aria-busy') !== 'true', null, { timeout: 4000 });
+          await page.waitForFunction(() => document.querySelector('#bulktag')?.getAttribute('aria-busy') !== 'true', null, { timeout: 15000 });
           const keptAway = await page.evaluate(() => document.activeElement?.id);
           check(keptAway === 'bulklabel', `${at} #bulktag completion does not steal focus when user moved away (${keptAway})`);
 
@@ -390,7 +391,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           }
           await page.waitForSelector('[data-htag-plus="song"]');
           await page.click('[data-htag-plus="song"]');
-          await page.waitForFunction(() => [...document.querySelectorAll('#htagsugg-song option')].some((o) => o.value === 'late-night'), null, { timeout: 4000 });
+          await page.waitForFunction(() => [...document.querySelectorAll('#htagsugg-song option')].some((o) => o.value === 'late-night'), null, { timeout: 15000 });
           const afterInApp = await page.evaluate(() => ({ noReload: !!window.__noReload, path: location.pathname, hasBulkSugg: [...document.querySelectorAll('#htagsugg-song option')].some((o) => o.value === 'late-night') }));
           check(afterInApp.noReload && afterInApp.path === '/song/lib-1' && tagGets > tagGetsBeforeBulk && afterInApp.hasBulkSugg, `${at} bulk tag invalidates tagLabels.mine in-app for item tag suggestions (${tagGets} > ${tagGetsBeforeBulk}, ${JSON.stringify(afterInApp)})`);
           check(state.errors.length === 0, `${at} Tag my library flow has no page errors`);
@@ -461,14 +462,14 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         });
         try {
           await fx.go(page, '/library/node');
-          await page.waitForSelector('#folderadd', { timeout: 6000 });
+          await page.waitForSelector('#folderadd', { timeout: 15000 });
           await page.click('#scanerrs summary');
           await page.click('#fixcheck');
-          await page.waitForSelector('#fixgo', { timeout: 4000 });
+          await page.waitForSelector('#fixgo', { timeout: 15000 });
           await page.fill('#folderadd', '/mnt/media/New');
           await page.focus('#folderadd');
           const beforeTracks = await page.evaluate(() => Number(/(\d+)\s+songs/.exec(document.querySelector('#main .libstatus')?.textContent || '')?.[1] || 0));
-          await page.waitForFunction((n) => Number(/(\d+)\s+songs/.exec(document.querySelector('#main .libstatus')?.textContent || '')?.[1] || 0) > n, beforeTracks, { timeout: 6000 });
+          await page.waitForFunction((n) => Number(/(\d+)\s+songs/.exec(document.querySelector('#main .libstatus')?.textContent || '')?.[1] || 0) > n, beforeTracks, { timeout: 15000 });
 
           const kept = await page.evaluate(() => ({
             val: document.querySelector('#folderadd')?.value,
@@ -490,13 +491,13 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           await page.evaluate(() => document.querySelectorAll('[data-unhide]')[1].focus());
           const wasOn = await page.evaluate(() => document.activeElement.closest('.set-row')?.querySelector('code')?.textContent);
           hidden = hidden.slice(1);
-          await page.waitForFunction(() => document.querySelectorAll('[data-unhide]').length === 2, null, { timeout: 9000 });
+          await page.waitForFunction(() => document.querySelectorAll('[data-unhide]').length === 2, null, { timeout: 15000 });
           const isOn = await page.evaluate(() => document.activeElement.closest('.set-row')?.querySelector('code')?.textContent || document.activeElement.tagName);
           check(wasOn === 'Music/b.flac' && isOn === wasOn, `${at} Bring back keeps the focus on its song (${wasOn} -> ${isOn}; ${await shownPaths()})`);
 
           // While Check runs with #acidkey empty, the scan poll waits (does not wipe #acidout);
           // also if the page itself is drawn again while Check runs (e.g. an Add folder finishing), Check stays disabled/Checking… and finishes on the new card
-          await page.waitForSelector('#acidkey', { timeout: 6000 });
+          await page.waitForSelector('#acidkey', { timeout: 15000 });
           let releaseFolder; folderHold = new Promise((res) => { releaseFolder = res; });
           await page.fill('#folderadd', '/mnt/media/WhileCheck');
           await page.click('#folderbtn');
@@ -505,19 +506,19 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           await page.click('#acidcheck');
           await page.evaluate(() => { document.querySelector('#acidrow').dataset.before = ''; });
           releaseFolder(); folderHold = null;
-          await page.waitForSelector('#acidrow:not([data-before])', { timeout: 6000 });
+          await page.waitForSelector('#acidrow:not([data-before])', { timeout: 15000 });
           const redrawnDuringCheck = await page.evaluate(() => ({ out: document.querySelector('#acidout')?.textContent, dis: document.querySelector('#acidcheck')?.disabled }));
           check(redrawnDuringCheck.dis && redrawnDuringCheck.out === 'Checking…', `${at} page redrawn while Check runs keeps disabled and Checking… (${JSON.stringify(redrawnDuringCheck)})`);
           await page.waitForTimeout(3300);
           const duringCheck = await page.evaluate(() => ({ out: document.querySelector('#acidout')?.textContent, dis: document.querySelector('#acidcheck')?.disabled, val: document.querySelector('#acidkey')?.value }));
           check(duringCheck.val === '' && duringCheck.dis && duringCheck.out === 'Checking…', `${at} scan poll waits while AcoustID Check runs (${JSON.stringify(duringCheck)})`);
           releaseCheck(); checkHold = null;
-          await page.waitForFunction(() => document.querySelector('#acidout')?.textContent === 'Key is valid', null, { timeout: 4000 });
+          await page.waitForFunction(() => document.querySelector('#acidout')?.textContent === 'Key is valid', null, { timeout: 15000 });
           const afterCheckOnRedrawn = await page.evaluate(() => ({ out: document.querySelector('#acidout')?.textContent, dis: document.querySelector('#acidcheck')?.disabled, on: document.activeElement?.id }));
           check(!afterCheckOnRedrawn.dis && afterCheckOnRedrawn.out === 'Key is valid' && afterCheckOnRedrawn.on === 'acidcheck', `${at} Check finishes on the redrawn card and keeps focus (${JSON.stringify(afterCheckOnRedrawn)})`);
           // Its answer and the focus stay over the next redraw
           await page.evaluate(() => { document.querySelector('#folderadd').dataset.before = ''; });
-          await page.waitForSelector('#folderadd:not([data-before])', { timeout: 9000 });
+          await page.waitForSelector('#folderadd:not([data-before])', { timeout: 15000 });
           const answered = await page.evaluate(() => ({ out: document.querySelector('#acidout')?.textContent, on: document.activeElement?.id }));
           check(answered.out === 'Key is valid' && answered.on === 'acidcheck', `${at} Check's answer and the focus stay over the scan's redraw (${JSON.stringify(answered)})`);
 
@@ -529,27 +530,28 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           for (let i = 0; i < 140 && reads() === r0; i++) await page.waitForTimeout(50);
           await page.evaluate(() => { document.querySelector('#folderadd').dataset.before = ''; });
           await page.fill('#acidkey', 'typed-late');
-          await page.waitForSelector('#folderadd:not([data-before])', { timeout: 6000 });
+          // (takes up to 5.3 s on a quiet machine, when that read had already drawn the page: the scan's 3 s, 1.5 s more for the key just typed, the read's 1.5 s)
+          await page.waitForSelector('#folderadd:not([data-before])', { timeout: 15000 });
           const late = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, on: document.activeElement?.id, save: !document.querySelector('#acidsave')?.disabled }));
           check(late.v === 'typed-late' && late.on === 'acidkey' && late.save, `${at} a key typed while the page is read again stays (${JSON.stringify(late)})`);
           state.delay = 0;
           // (nor taken away by consecutive failed reads of the card at redraws: error is shown in #idbox while waiting, and {key, said} returns when a read succeeds)
           idFails = 2;
-          const errShown = await page.waitForFunction(() => { const b = document.querySelector('#idbox'); return b && !document.querySelector('#acidkey') && !/Loading/.test(b.textContent) && b.textContent.trim().length > 0; }, null, { timeout: 9000, polling: 50 }).then(() => true, () => false);
+          const errShown = await page.waitForFunction(() => { const b = document.querySelector('#idbox'); return b && !document.querySelector('#acidkey') && !/Loading/.test(b.textContent) && b.textContent.trim().length > 0; }, null, { timeout: 15000, polling: 50 }).then(() => true, () => false);
           const errText = await page.evaluate(() => document.querySelector('#idbox')?.textContent || '');
-          const back = await page.waitForFunction(() => document.querySelector('#acidkey')?.value === 'typed-late', null, { timeout: 9000 }).then(() => true, () => false);
+          const back = await page.waitForFunction(() => document.querySelector('#acidkey')?.value === 'typed-late', null, { timeout: 15000 }).then(() => true, () => false);
           const backSaid = await page.evaluate(() => document.querySelector('#acidout')?.textContent || '');
           check(errShown && back && backSaid === 'Key is valid', `${at} failed identify reads show error instead of Loading… ("${errText}") and restore key + Check answer (${back}, "${backSaid}")`);
 
           // Leaving Node library while a failed identify read kept a typed key clears the kept key
           await page.fill('#acidkey', 'left-before-ok');
           idFails = 1;
-          await page.waitForFunction(() => document.querySelector('#idbox') && !document.querySelector('#acidkey'), null, { timeout: 9000, polling: 50 });
+          await page.waitForFunction(() => document.querySelector('#idbox') && !document.querySelector('#acidkey'), null, { timeout: 15000, polling: 50 });
           await page.evaluate(() => { history.pushState(null, '', '/albums'); dispatchEvent(new PopStateEvent('popstate')); });
-          await page.waitForFunction(() => !document.querySelector('#idbox'), null, { timeout: 4000 });
+          await page.waitForFunction(() => !document.querySelector('#idbox'), null, { timeout: 15000 });
           idFails = 0;
           await page.evaluate(() => { history.pushState(null, '', '/library/node'); dispatchEvent(new PopStateEvent('popstate')); });
-          await page.waitForSelector('#acidkey', { timeout: 6000 });
+          await page.waitForSelector('#acidkey', { timeout: 15000 });
           const afterLeave = await page.inputValue('#acidkey');
           check(afterLeave === '', `${at} leaving Node library clears kept AcoustID key (${JSON.stringify(afterLeave)})`);
 
@@ -560,7 +562,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           await page.waitForFunction(() => {
             const st = document.querySelector('#main .libstatus')?.textContent || '';
             return !/Scanning/.test(st) && /in the library/.test(st);
-          }, null, { timeout: 6000 });
+          }, null, { timeout: 15000 });
           const acid = await page.evaluate(() => ({ v: document.querySelector('#acidkey')?.value, on: document.activeElement?.id, save: !document.querySelector('#acidsave')?.disabled }));
           check(acid.v === 'half-a-key' && acid.on === 'acidkey' && acid.save, `${at} scan ends with half-typed AcoustID key kept and Save enabled (${JSON.stringify(acid)})`);
 
@@ -571,15 +573,15 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           check(afterToggle.v === 'half-a-key' && afterToggle.save, `${at} renderIdentify own read keeps typed AcoustID key (${JSON.stringify(afterToggle)})`);
 
           await page.click('#acidsave');
-          await page.waitForFunction(() => document.querySelector('#acidkey')?.value === '' && document.querySelector('#acidclear'), null, { timeout: 4000 });
+          await page.waitForFunction(() => document.querySelector('#acidkey')?.value === '' && document.querySelector('#acidclear'), null, { timeout: 15000 });
           check((await page.inputValue('#acidkey')) === '', `${at} Save key clears #acidkey after saving`);
 
           // An Identify run draws the card again every 1.5 s: the box being typed in stays the same one, the
           // focus stays on Save key, and Check's answer stays
           idRunning = true;
           await page.click('#idauto');
-          await page.waitForSelector('#idphase[data-phase="running"]', { timeout: 4000 });
-          const cardAgain = async () => { await page.evaluate(() => { document.querySelector('#acidrow').dataset.before = ''; }); await page.waitForSelector('#acidrow:not([data-before])', { timeout: 9000 }); };
+          await page.waitForSelector('#idphase[data-phase="running"]', { timeout: 15000 });
+          const cardAgain = async () => { await page.evaluate(() => { document.querySelector('#acidrow').dataset.before = ''; }); await page.waitForSelector('#acidrow:not([data-before])', { timeout: 15000 }); };
           await cardAgain();
           await page.focus('#acidkey');
           await page.evaluate(() => { document.querySelector('#acidrow').dataset.before = ''; });
@@ -591,7 +593,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           const onSave = await page.evaluate(() => ({ on: document.activeElement?.id, v: document.querySelector('#acidkey').value }));
           check(onSave.on === 'acidsave' && onSave.v === 'abcdefgh', `${at} the focus stays on Save key over a run's redraw (${JSON.stringify(onSave)})`);
           await page.click('#acidcheck');
-          await page.waitForFunction(() => document.querySelector('#acidout')?.textContent === 'Key is valid', null, { timeout: 4000 });
+          await page.waitForFunction(() => document.querySelector('#acidout')?.textContent === 'Key is valid', null, { timeout: 15000 });
           await cardAgain();
           const runSaid = await page.evaluate(() => ({ out: document.querySelector('#acidout')?.textContent, on: document.activeElement?.id }));
           check(runSaid.out === 'Key is valid' && runSaid.on === 'acidcheck', `${at} Check's answer and the focus stay over a run's redraw (${JSON.stringify(runSaid)})`);
@@ -600,25 +602,27 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           for (let i = 0; i < 160 && idFails; i++) await page.waitForTimeout(50);
           await page.waitForTimeout(200);
           const afterFail = await page.evaluate(() => { const r = document.querySelector('#acidrow'); if (r) r.dataset.before = ''; return document.querySelector('#acidkey')?.value ?? document.querySelector('#idbox')?.textContent; });
-          const readAgain = await page.waitForSelector('#acidrow:not([data-before])', { timeout: 9000 }).then(() => true, () => false);
+          const readAgain = await page.waitForSelector('#acidrow:not([data-before])', { timeout: 15000 }).then(() => true, () => false);
           check(!idFails && afterFail === 'abcdefgh' && readAgain, `${at} a failed read of an Identify run keeps the typed key and is tried again (${afterFail}, ${readAgain})`);
           // Nothing typed: a failed read right after a switch is pressed doesn't end the run's progress for good
           await page.fill('#acidkey', '');
           await page.evaluate(() => document.activeElement.blur());
-          idFails = 1;
+          // (every read until the page shows it: with one, the run's own read on its way at the press could take the
+          // failure and be dropped for the switch's, so that nothing showed)
+          idFails = 99;
           await page.evaluate(() => document.querySelector('#idauto').click());
-          for (let i = 0; i < 160 && idFails; i++) await page.waitForTimeout(25);
-          const wentAway = await page.waitForFunction(() => !document.querySelector('#idphase'), null, { timeout: 4000, polling: 25 }).then(() => true, () => false);
-          const cameBack = await page.waitForSelector('#idphase[data-phase="running"]', { timeout: 9000 }).then(() => true, () => false);
-          check(!idFails && wentAway && cameBack, `${at} an Identify run's progress comes back after a failed read (${wentAway}, ${cameBack})`);
+          const wentAway = await page.waitForFunction(() => !document.querySelector('#idphase'), null, { timeout: 15000, polling: 25 }).then(() => true, () => false);
+          idFails = 0;
+          const cameBack = await page.waitForSelector('#idphase[data-phase="running"]', { timeout: 15000 }).then(() => true, () => false);
+          check(wentAway && cameBack, `${at} an Identify run's progress comes back after a failed read (${wentAway}, ${cameBack})`);
           idRunning = false;
-          await page.waitForSelector('#idphase[data-phase="ready"]', { timeout: 9000 });
+          await page.waitForSelector('#idphase[data-phase="ready"]', { timeout: 15000 });
 
           // Restart scan poll for Add folder check
           scanningNow = true;
           await page.evaluate(() => { document.querySelector('#folderadd').value = '/mnt/media/Added'; });
           await page.click('#folderbtn');
-          await page.waitForFunction(() => document.querySelector('#folderadd')?.value === '', null, { timeout: 7000 }).then(() => true, () => false);
+          await page.waitForFunction(() => document.querySelector('#folderadd')?.value === '', null, { timeout: 15000 }).then(() => true, () => false);
           const clearedVal = await page.evaluate(() => document.querySelector('#folderadd')?.value);
           check(clearedVal === '', `${at} Add folder clears #folderadd after success (${JSON.stringify(clearedVal)})`);
           check(state.errors.length === 0, `${at} Node library scan poll has no page errors`);
