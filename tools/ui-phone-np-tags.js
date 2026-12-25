@@ -437,13 +437,80 @@ const CONFIGS = [
       )));
       check(retryDone && retryDone.open === 'ambient', `${at}: successful #nptagretry moves focus to loaded tag (${JSON.stringify(retryDone)})`);
 
-      // (Play from here belongs to its song too)
+      // 8. A background /tags/suggestions or /tags answer landing while a chip/remove button is pressed waits for release so the tap isn't lost
+      holdGet = false; holdSugg = true;
+      await redraw(19, { ...second, stream_title: 'Press holds sugg' });
+      const liveBtn = await page.locator('#nptagsugg [data-tsugg="live"]').boundingBox();
+      check(!!liveBtn, `${at}: cached #live suggestion visible before held read finishes`);
+      if (liveBtn) {
+        const putBefore = putCalls;
+        await page.mouse.move(liveBtn.x + liveBtn.width / 2, liveBtn.y + liveBtn.height / 2);
+        await page.mouse.down();
+        const goSugg = await until(() => releaseSugg); releaseSugg = null;
+        if (goSugg) await fx.landed(page, /\/v1\/tags\/suggestions/, goSugg);
+        await page.mouse.up();
+        const addedLive = await until(() => page.evaluate((b) => document.querySelector('#nppubky [data-np-tag="live"]') ? true : false, putBefore), 2500);
+        check(!!addedLive && putCalls > putBefore, `${at}: suggestion tap during in-flight /tags/suggestions is not lost (${putBefore} -> ${putCalls})`);
+      }
+      holdSugg = false;
+      holdGet = true;
+      await page.click('#nppubky [data-nptagrm="live"]');
+      const goHoldGet = await until(() => releaseGet); releaseGet = null;
+      const rmBtn = await page.locator('#nppubky [data-nptagrm="ambient"]').boundingBox();
+      check(!!rmBtn, `${at}: remove button visible before held /tags read finishes`);
+      if (rmBtn) {
+        await page.mouse.move(rmBtn.x + rmBtn.width / 2, rmBtn.y + rmBtn.height / 2);
+        await page.mouse.down();
+        if (goHoldGet) await fx.landed(page, /\/v1\/tags$/, goHoldGet);
+        holdGet = false;
+        await page.mouse.up();
+        const rmDone = await until(() => {
+          if (releaseGet) { const g = releaseGet; releaseGet = null; g(); }
+          return !tags.some((t) => t.label === 'ambient') && page.evaluate(() => !document.querySelector('#nppubky [data-np-tag="ambient"]'));
+        }, 2500);
+        check(!!rmDone, `${at}: remove tap during in-flight /tags read is not lost`);
+      }
       holdGet = false;
+      tags = [{ label: 'ambient', synced: true }];
+      await redraw(21, { ...second, stream_title: 'After press checks' });
+
+      // Swiping > 10 px off a button inside Now playing while /tags is in flight still flushes waitNpPress
+      if (cfg.phoneShell) {
+        holdGet = true;
+        await page.click('#nppubky [data-nptagrm="ambient"]');
+        const goSwipeGet = await until(() => releaseGet); releaseGet = null;
+        const rmBox = await page.locator('#nppubky [data-nptagrm="ambient"]').boundingBox();
+        check(!!rmBox, `${at}: remove button visible before swipe-scroll`);
+        if (rmBox) {
+          await page.evaluate(({ x, y }) => {
+            const t = document.elementFromPoint(x, y);
+            window.__swipeT = t;
+            const ev = (type, yy) => t.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 9, pointerType: 'touch', isPrimary: true, clientX: x, clientY: yy }));
+            ev('pointerdown', y);
+            ev('pointermove', y - 24);
+          }, { x: rmBox.x + rmBox.width / 2, y: rmBox.y + rmBox.height / 2 });
+          holdGet = false;
+          if (goSwipeGet) await fx.landed(page, /\/v1\/tags$/, goSwipeGet);
+          check(await page.evaluate(() => !!document.querySelector('#nppubky [data-np-tag="ambient"]')), `${at}: held /tags read waits while swipe is still down`);
+          await page.evaluate(({ x, y }) => {
+            const t = window.__swipeT;
+            delete window.__swipeT;
+            if (t) t.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 9, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y - 24 }));
+          }, { x: rmBox.x + rmBox.width / 2, y: rmBox.y + rmBox.height / 2 });
+          const flushed = await until(() => page.evaluate(() => !document.querySelector('#nppubky [data-np-tag="ambient"]')), 2500);
+          check(!!flushed, `${at}: swiping off a pressed button flushes waitNpPress so tags finish painting`);
+        }
+        holdGet = false;
+        tags = [{ label: 'ambient', synced: true }];
+        await redraw(22, { ...second, stream_title: 'After swipe flush' });
+      }
+
+      // (Play from here belongs to its song too)
       if (!cfg.phoneShell) {
         await page.click('.np-sheet-tabs [data-npsheet="sources"]');
         await page.locator('[data-npswitch="0"]').focus();
         await page.evaluate(() => { document.querySelector('[data-npswitch="0"]').dataset.before = '1'; });
-        wsRef.send(JSON.stringify({ type: 'snapshot', seq: 19, boot: 'fixture-boot', library_rev: 0, zones: [zoneBase] }));
+        wsRef.send(JSON.stringify({ type: 'snapshot', seq: 23, boot: 'fixture-boot', library_rev: 0, zones: [zoneBase] }));
         await page.waitForSelector('[data-npswitch="0"]:not([data-before])');
         const src = await page.evaluate(() => document.activeElement?.dataset?.npswitch || '');
         check(!src, `${at}: another song's Play from here doesn't take the focus (${src || 'none'})`);

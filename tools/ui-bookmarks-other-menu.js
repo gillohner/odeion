@@ -395,6 +395,31 @@ const DESCR = {
         const jump = await now();
         check(jump.path === '/albums', `${T} a jump two pages back goes no further (${JSON.stringify(jump)})`);
         await fx.landed(page, /\/v1\/favourites$/, held[CONCERT].go);
+        await page.waitForFunction(() => location.pathname === '/albums');
+
+        // Reverse order: dismissing a second menu via Escape or finishing a second choice first keeps the transient entry for the earlier choice
+        await inApp('favourites');
+        await page.waitForSelector('#favother [data-dmore]');
+        hold('lists');
+        await pick('Liner notes', 'Add to collection');
+        await page.locator('#favother .list-row').filter({ hasText: 'Liner notes' }).locator('[data-dmore]').click();
+        await page.waitForSelector('.popover.menu:not([hidden])');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !!document.querySelector('.popover.menu')?.hidden);
+        await page.waitForTimeout(100);
+        const midEsc = await now();
+        check(midEsc.transient, `${T} dismissing a second menu via Escape keeps the entry for the earlier choice (${JSON.stringify(midEsc)})`);
+        await pick('Liner notes', 'Remove from Bookmarks');
+        await page.waitForFunction(() => !/Liner notes/.test((document.querySelector('#favother') || {}).textContent || ''));
+        await page.waitForTimeout(150);
+        const mid = await now();
+        check(mid.transient, `${T} the choice picked last ends first, the entry stays for the earlier choice (${JSON.stringify(mid)})`);
+        await fx.landed(page, /\/v1\/playlists$/, held.lists.go); delete held.lists;
+        await page.waitForSelector('dialog[open] #ppq');
+        await page.goBack();
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        const afterDlg = await now();
+        check(afterDlg.path === '/favourites' && !afterDlg.transient && afterDlg.open === 0, `${T} closing the earlier choice's dialog via Back keeps the page on Bookmarks (${JSON.stringify(afterDlg)})`);
         check(state.errors.length === 0, `${T} no page errors (${state.errors.join('; ')})`);
       } finally {
         for (const k of Object.values(held)) k.go();

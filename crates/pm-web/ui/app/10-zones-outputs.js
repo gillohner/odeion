@@ -67,7 +67,7 @@
       const out = z && z.id === BROWSER ? (nat.status() || {}).output : z && z.output;
       if (!np || !np.signal_path || !/(^|\/)cpal:/.test(String(out || ''))) return np;
       const of = np.output_format;
-      const st = { name: 'system mixer', in_format: of, out_format: of, quality: 'lossless', note: 'shared: the system may convert it and mixes in other sounds' };
+      const st = { name: 'system mixer', in_format: of, out_format: of, quality: 'lossless', note: 'shared: the system may convert it and mix in other sounds' };
       return { ...np, signal_path: { ...np.signal_path, stages: [...np.signal_path.stages, st] } };
     }
     const of = np.output_format;
@@ -75,7 +75,7 @@
       ? { name: 'DAC', in_format: of, out_format: of, quality: 'bit_perfect', note: n.ex ? dacExLine(n) : `Android confirmed bit-perfect to ${n.d.name}` }
       // The app's own driver, not (yet) confirmed for this format: never said bit-perfect
       : n.ex ? { name: 'USB driver', in_format: of, out_format: of, quality: 'lossless', note: `Exclusive USB · ${n.d.name}: not confirmed for this format${n.why && !/not confirmed/.test(n.why) ? `; ${n.why}` : ''}` }
-      : { name: 'Android mixer', in_format: of, out_format: of, quality: 'lossless', note: `shared: Android may convert it and mixes in other sounds${n.why ? `; ${n.why}` : ''}` };
+      : { name: 'Android mixer', in_format: of, out_format: of, quality: 'lossless', note: `shared: Android may convert it and mix in other sounds${n.why ? `; ${n.why}` : ''}` };
     return { ...np, signal_path: { ...np.signal_path, stages: [...np.signal_path.stages, stage] } };
   };
   // "Exclusive USB · FiiO KA17 · 96 kHz / 24 bit"
