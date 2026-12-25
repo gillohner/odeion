@@ -28,6 +28,8 @@ const PK2 = 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o';
 const PK3 = 'a'.repeat(52);
 const SH1 = '0035WKVKQDHSP';
 const SH2 = '0035WKVKQDHSR';
+const SH_NOLINK = '0035WKVKQDHSN';
+const SH_PLAYWAIT = '0035WKVKQDHST';
 
 const makePerson = (id, name, following) => ({
   id,
@@ -45,8 +47,8 @@ const makePerson = (id, name, following) => ({
   tagged: Array.from({ length: 12 }, (_, k) => ({ kind: 'song', id: 'lib-1', title: `Tagged song ${k + 1}`, subtitle: 'Sefa' })),
 });
 
-const makeShared = (id, name, n = 20) => ({
-  summary: { id, name, items: n, tracks_only: true, visibility: 'public', synced: true, link: `pubky://${PK1}/pub/social/v1/posts/${id}` },
+const makeShared = (id, name, n = 20, opts = {}) => ({
+  summary: { id, name, items: n, tracks_only: true, visibility: 'public', synced: true, link: opts.noLink ? null : `pubky://${PK1}/pub/social/v1/posts/${id}` },
   entries: Array.from({ length: n }, () => ({ kind: 'track', uri: fx.SONG })),
   play_from: {
     items: Array.from({ length: n }, (_, k) => ({
@@ -55,8 +57,8 @@ const makeShared = (id, name, n = 20) => ({
       title: `${fx.track.title} ${k + 1}`,
       artist: 'Sefa, Dr. Peacock',
       duration_ms: fx.track.duration_ms,
-      track_id: k + 1,
-      plays_from: { service: 'library', label: 'Your library' },
+      track_id: opts.unplayable ? null : k + 1,
+      plays_from: opts.unplayable ? null : { service: 'library', label: 'Your library' },
     })),
   },
 });
@@ -79,6 +81,9 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       let sharedCalls = 0;
       let copyCalls = 0;
       let copyGate = null;
+      let shPfGate = null;
+      let shPfPlayable = false;
+      let shPhoneMode = false;
       let plPublic = false;
       let plFail = false;
       let addedToCol = [];
@@ -88,6 +93,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         collections: [fx.summary],
         fixtures: {
           '/pubky': { body: { user: PK2, sync: { running: false } } },
+          '/smart': { body: [{ id: 's1', name: 'High energy', tags: ['ambient'] }] },
           '/smart/s1/tracks': {
             body: {
               playlist: { id: 's1', name: 'High energy', count: 20, tags: ['ambient'], match: 'any', reach: 'all' },
@@ -98,6 +104,12 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         },
       });
 
+      await context.route('**/v1/info', (r) => json(r, {
+        name: shPhoneMode ? 'This phone' : 'Fixture node',
+        ...(shPhoneMode ? { mode: 'phone', capabilities: ['search', 'items', 'sources', 'songs', 'bookmarks', 'collections', 'tags', 'home'] } : {}),
+        offline: false,
+        library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 },
+      }));
       await page.route(/\/v1\/profiles\/[^/]+$/, async (r) => {
         profileCalls++;
         const id = new URL(r.request().url()).pathname.split('/').pop();
@@ -120,9 +132,15 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         if (sharedStatus !== 200) return json(r, { error: 'their homeserver did not answer' }, sharedStatus);
         return json(r, [{ id: SH1, name: 'Late Night Dub', items: 20, tracks_only: true, visibility: 'public', synced: true }]);
       });
+      await page.route(/\/v1\/shared\/[^/]+\/playlists\/[^/]+\/play-from$/, async (r) => {
+        if (shPfGate) await shPfGate;
+        return json(r, { items: [{ index: 0, uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', duration_ms: fx.track.duration_ms, track_id: shPfPlayable ? 1 : null, plays_from: shPfPlayable ? { service: 'library', label: 'Your library' } : null }] });
+      });
       await page.route(/\/v1\/shared\/[^/]+\/playlists\/[^/]+$/, async (r) => {
         const parts = new URL(r.request().url()).pathname.split('/');
         const id = parts[parts.length - 1];
+        if (id === SH_NOLINK) return json(r, makeShared(id, 'No Link Shared', 2, { noLink: true }));
+        if (id === SH_PLAYWAIT) return json(r, makeShared(id, 'Pending Shared', 1, { noLink: true }));
         return json(r, makeShared(id, id === SH1 ? 'Late Night Dub' : 'Older Shared'));
       });
       await page.route(/\/v1\/shared\/[^/]+\/collections\/[^/]+\/duplicate$/, async (r) => {
@@ -362,6 +380,31 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         relCopy(); copyGate = null;
         await sleep(250);
         check(await page.evaluate(() => location.pathname === '/'), `${tag}: leaving shared page in-SPA during Save a copy does not hijack navigation`);
+
+        // Shared collection without link omits #shtag
+        await fx.go(page, `/shared/${PK1}/${SH_NOLINK}`);
+        await page.waitForSelector('#shfollow[aria-pressed]');
+        check(await page.locator('#shtags #shtag').count() === 0, `${tag}: shared collection without link omits #shtag`);
+
+        if (mobile) {
+          // Phone mode: playSharedAt non-add overtaken by This browser add stays silent
+          shPhoneMode = true;
+          let relShPf2; shPfGate = new Promise((res) => { relShPf2 = res; }); shPfPlayable = false;
+          await fx.go(page, `/shared/${PK1}/${SH_PLAYWAIT}`);
+          await page.waitForSelector('#shplay');
+          await page.click('#shplay');
+          await page.click('#bottomnav [data-bnav="library"]');
+          await page.waitForSelector('[data-list="all"] .track [data-act="more"]');
+          await page.click('[data-list="all"] .track [data-act="more"]');
+          await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Add to queue' }).click();
+          await page.locator('#toast').waitFor({ state: 'visible' });
+          await page.evaluate(() => { window.__shToasts = []; const t = document.querySelector('#toast'); if (t) { new MutationObserver(() => { if (t.textContent) window.__shToasts.push(t.textContent); }).observe(t, { childList: true, characterData: true, subtree: true }); } });
+          relShPf2(); shPfGate = null;
+          await sleep(300);
+          const staleShToast = await page.evaluate(() => (window.__shToasts || []).join(' | '));
+          check(!/None of these songs/.test(staleShToast), `${tag}: playSharedAt non-add overtaken by This browser add stays silent (${staleShToast})`);
+          shPhoneMode = false;
+        }
 
         // ---- 3. Playlist visibility toggle keeps keyboard focus on #plshare ----
         plPublic = false; plFail = false;

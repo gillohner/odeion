@@ -21,6 +21,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 const PK1 = 'pk' + 'a'.repeat(50);
 const SONG = fx.SONG;
 const SONG2 = 'https://musicbrainz.org/recording/0d4a6c1e-5b0f-4e9a-9f3c-2a7e8b1c6d55';
+const RELEASE = 'https://musicbrainz.org/release/833f00e1-781f-4edd-90e4-e52712618862';
 const LINK = 'https://example.com/liner-notes';
 const track2 = { ...fx.track, id: 2, title: 'Road Home', track_no: 2, mbid: SONG2.split('/').pop(), canonical_uri: SONG2 };
 
@@ -63,9 +64,16 @@ const track2 = { ...fx.track, id: 2, title: 'Road Home', track_no: 2, mbid: SONG
       };
 
       const pfTidal = { ...pfTwo, items: pfTwo.items.map((x) => ({ ...x, track_id: null, plays_from: { service: 'tidal', label: 'TIDAL' } })) };
+      const pfMixedOut = {
+        ...pfTwo,
+        items: [
+          pfTwo.items[0],
+          { index: 1, uri: SONG2, title: track2.title, artist: 'Sefa, Dr. Peacock', track_id: null, plays_from: { service: 'spotify', mode: 'connect', label: 'Spotify' }, sources: [] },
+        ],
+      };
       const none = { ...detailOne, summary: { ...detailOne.summary, items: 0 }, playlist: { ...detailOne.playlist, items: [] }, tracks: [], entries: [] };
       const detailNow = () => ({ one: detailOne, none }[c1State] || detailTwo);
-      const pfNow = () => ({ one: pfOne, tidal: pfTidal, none: { ...pfOne, items: [] } }[c1State] || pfTwo);
+      const pfNow = () => ({ one: pfOne, tidal: pfTidal, mixed_out: pfMixedOut, none: { ...pfOne, items: [] } }[c1State] || pfTwo);
 
       const fixtures = {
         '/me': { body: { role: 'owner', key: PK1, zones: null } },
@@ -108,15 +116,61 @@ const track2 = { ...fx.track, id: 2, title: 'Road Home', track_no: 2, mbid: SONG
       if (cfg.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
       await page.setViewportSize({ width: cfg.width, height: cfg.height });
       let wsConn = null;
+      let zonesNow = [
+        { id: 'z1', name: 'Kitchen', transport: 'stopped', queue: [], shuffle: false, repeat: 'off' },
+        { id: 'z2', name: 'Study', transport: 'stopped', queue: [], shuffle: false, repeat: 'off' },
+      ];
+      let albumGate = null;
+      let listenerRole = false;
+      let phoneModeOn = false;
+      let discoverHits = 0;
+      const zoneQueues = [];
       await context.routeWebSocket(/\/v1\/events/, (ws) => {
         wsConn = ws;
         ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
-        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: zonesNow }));
       });
+      await context.route('**/v1/info', (r) => r.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          name: phoneModeOn ? 'This phone' : 'Fixture node',
+          ...(phoneModeOn ? { mode: 'phone', capabilities: ['search', 'items', 'sources', 'songs', 'bookmarks', 'collections', 'tags', 'home'] } : {}),
+          offline: false,
+          library: { tracks: 2, albums: 1, artists: 2, files: 2, missing_files: 0 },
+        }),
+      }));
+      await context.route('**/v1/me', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ role: listenerRole ? 'listener' : 'owner', key: PK1, zones: null }) }));
+      await context.route('**/v1/me/homeserver', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ connected: true, lost: false, pending: 0, stale: false }) }));
+      await context.route('**/v1/library/albums/7/tracks', async (r) => {
+        if (albumGate) await albumGate;
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tracks: [track2] }) });
+      });
+      await context.route(/\/v1\/zones\/[^/]+\/(queue|load|play|shuffle)$/, (r) => {
+        const u = new URL(r.request().url()).pathname;
+        const m = r.request().method() === 'POST' && /\/v1\/zones\/([^/]+)\/(queue|load)$/.exec(u);
+        if (m) zoneQueues.push({ zid: m[1], body: JSON.parse(r.request().postData() || '{}') });
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      });
+      await context.route('**/v1/playlists/c_album', (r) => r.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          summary: { id: 'c_album', name: 'Listener Album Mix', items: 3, covers: [], visibility: 'private', synced: true, layout: 'list' },
+          playlist: { id: 'c_album', name: 'Listener Album Mix', items: [{ uri: RELEASE }, { uri: LINK }, { uri: SONG }], visibility: 'private', synced: true, layout: 'list' },
+          tracks: [null, null, fx.track],
+          entries: [{ kind: 'album', uri: RELEASE, album: { id: 7, title: 'Lists', album_artist: 'Tester' } }, { kind: 'link', uri: LINK }, { kind: 'track', uri: SONG }],
+          local_tracks: [],
+        }),
+      }));
       await context.route('**/v1/playlists/c1', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(detailNow()) }));
       await context.route('**/v1/playlists/c1/play-from', async (r) => {
         if (pfGate) await pfGate;
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(pfNow()) });
+      });
+      await context.route('**/v1/discover/play*', (r) => {
+        discoverHits++;
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', track_id: 1 }) });
       });
 
       // 1. Empty collection: #plplay disabled, no stickyHead
@@ -150,7 +204,7 @@ const track2 = { ...fx.track, id: 2, title: 'Road Home', track_no: 2, mbid: SONG
       // 3. The same songs, both from TIDAL by now, the answer at once: no "Your library" chip any more, the focus goes to "2 songs"
       await fx.go(page, '/playlist/c1');
       await page.waitForSelector('#plsongs [data-pfilter="library"]');
-      await page.evaluate(() => { document.querySelector('#plsongs [data-pfilter="library"]').focus(); const real = Date.now; Date.now = () => real.call(Date) + 31000; window.__sk = 0; new MutationObserver(() => { if (document.querySelector('#plsongs .chip-sk')) window.__sk++; }).observe(document.querySelector('#main'), { childList: true, subtree: true }); });
+      await page.evaluate(() => { document.querySelector('#plsongs [data-pfilter="library"]').focus(); const real = Date.now; window.__nowShift = 31000; Date.now = () => real.call(Date) + window.__nowShift; window.__sk = 0; new MutationObserver(() => { if (document.querySelector('#plsongs .chip-sk')) window.__sk++; }).observe(document.querySelector('#main'), { childList: true, subtree: true }); });
       c1State = 'tidal';
       assert.ok(wsConn, 'events websocket connected');
       wsConn.send(JSON.stringify({ type: 'library_changed', seq: 1 }));
@@ -184,6 +238,108 @@ const track2 = { ...fx.track, id: 2, title: 'Road Home', track_no: 2, mbid: SONG
       await page.waitForFunction(() => document.querySelector('#plplay')?.disabled === true, null, { timeout: 15000 });
       const offPlay = await until((f) => f.id === 'plmore');
       check(offPlay.id === 'plmore', `${cfg.label} Play goes off under the focus: on to ⋯ (${JSON.stringify(offPlay)})`);
+
+      // 6. Phone mode (!mine): overtaken playAll / playPlRow while play-from waits suppresses stale left-out toast and does not overwrite the overtaking queue
+      const goAway = async () => {
+        await page.click(cfg.mobile ? '#bottomnav [data-bnav="playlists"]' : '.nav-item[data-view="playlists"]');
+        await page.waitForFunction(() => location.pathname === '/playlists');
+      };
+      const pickZone = async (zid) => {
+        if (cfg.mobile) {
+          await page.click('#np');
+          await page.click('#npzone');
+          await page.locator(`#zonepop [data-zone="${zid}"]`).click();
+          await page.click('#npclose');
+        } else {
+          await page.click('#zonebtn');
+          await page.locator(`#zonepop [data-zone="${zid}"]`).click();
+        }
+      };
+      if (cfg.mobile) {
+        phoneModeOn = true;
+        c1State = 'mixed_out';
+        let relPf; pfGate = new Promise((res) => { relPf = res; });
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs .chip-sk');
+        await page.waitForSelector('#plplay');
+        await page.click('#plplay');
+        await page.click('#bottomnav [data-bnav="library"]');
+        await page.waitForSelector('[data-dlplay="all"]');
+        await page.click('[data-dlplay="all"]');
+        await page.waitForFunction(() => /Journey Through Time|Road Home/.test(document.querySelector('.player')?.textContent || ''));
+        await page.evaluate(() => { window.__toasts = []; const t = document.querySelector('#toast'); if (t) { t.textContent = ''; t.classList.remove('show'); new MutationObserver(() => { if (t.textContent) window.__toasts.push(t.textContent); }).observe(t, { childList: true, characterData: true, subtree: true }); } });
+        relPf(); pfGate = null;
+        await page.waitForTimeout(300);
+        const staleOutToast = await page.evaluate(() => (window.__toasts || []).join(' | '));
+        check(!/left out/.test(staleOutToast), `${cfg.label}: overtaken playAll (!mine) does not flash left-out toast (${staleOutToast})`);
+
+        let relRowOv; pfGate = new Promise((res) => { relRowOv = res; });
+        discoverHits = 0;
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs .chip-sk');
+        await page.waitForSelector('#plsongs [data-srow="1"] .grow');
+        await page.click('#plsongs [data-srow="1"] .grow');
+        await page.click('#bottomnav [data-bnav="library"]');
+        await page.waitForSelector('[data-dlplay="all"]');
+        await page.click('[data-dlplay="all"]');
+        await page.waitForFunction(() => /Journey Through Time|Road Home/.test(document.querySelector('.player')?.textContent || ''));
+        await page.evaluate(() => { window.__rowToasts = []; const t = document.querySelector('#toast'); if (t) { t.textContent = ''; t.classList.remove('show'); new MutationObserver(() => { if (t.textContent) window.__rowToasts.push(t.textContent); }).observe(t, { childList: true, characterData: true, subtree: true }); } });
+        relRowOv(); pfGate = null;
+        await page.waitForTimeout(300);
+        const rowOvToast = await page.evaluate(() => (window.__rowToasts || []).join(' | '));
+        check(discoverHits === 0 && !/Nothing here plays/.test(rowOvToast), `${cfg.label}: overtaken playPlRow skips discoverPlay and stale toast (${discoverHits}, ${rowOvToast})`);
+        await page.click('#np');
+        await page.waitForSelector('[data-npsheet="queue"]');
+        await page.click('[data-npsheet="queue"]');
+        const qText = await page.evaluate(() => document.querySelector('#npbsheet')?.textContent || '');
+        check(/Journey Through Time|Road Home/.test(qText) && !qText.includes('Nothing after this song'), `${cfg.label}: overtaken playPlRow does not overwrite the overtaking queue (${qText})`);
+        await page.click('#npgrab');
+        await page.click('#npclose');
+        phoneModeOn = false;
+      }
+
+      // 7. playAll (mine, listener) takes zone turn first, suppresses overtaken left-out toast, and guards late #zonepop
+      listenerRole = true;
+      await fx.go(page, '/playlist/c_album');
+      await pickZone('z1');
+      await page.waitForSelector('#plshuffle');
+      let relAlb; albumGate = new Promise((res) => { relAlb = res; });
+      zoneQueues.length = 0;
+      await page.click('#plshuffle');
+      await pickZone('z2');
+      relAlb(); albumGate = null;
+      await page.waitForFunction(() => document.querySelector('#toast')?.textContent?.includes('left out of the queue') || false, null, { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(200);
+      check(zoneQueues.some((q) => q.zid === 'z1') && !zoneQueues.some((q) => q.zid === 'z2'), `${cfg.label}: listener playAll keeps pressed zone z1 after switching to z2 (${JSON.stringify(zoneQueues.map((q) => q.zid))})`);
+
+      await fx.go(page, '/playlist/c_album');
+      await pickZone('z1');
+      await page.waitForSelector('#plshuffle');
+      let relAlb2; albumGate = new Promise((res) => { relAlb2 = res; });
+      await page.click('#plshuffle');
+      await page.click(cfg.mobile ? '#plsongs [data-srow="2"] .grow' : '#plsongs [data-srow="2"] [data-splay]');
+      await page.waitForTimeout(100);
+      await page.evaluate(() => { window.__toasts = []; const t = document.querySelector('#toast'); if (t) { t.textContent = ''; t.classList.remove('show'); new MutationObserver(() => { if (t.textContent) window.__toasts.push(t.textContent); }).observe(t, { childList: true, characterData: true, subtree: true }); } });
+      relAlb2(); albumGate = null;
+      await page.waitForTimeout(300);
+      const staleMineToast = await page.evaluate(() => (window.__toasts || []).join(' | '));
+      check(!/left out/.test(staleMineToast), `${cfg.label}: overtaken listener playAll suppresses left-out toast (${staleMineToast})`);
+
+      let relAlb3; albumGate = new Promise((res) => { relAlb3 = res; });
+      await fx.go(page, '/playlist/c_album');
+      await pickZone('z1');
+      await page.waitForSelector('#plshuffle');
+      await page.click('#plshuffle');
+      await goAway();
+      wsConn.send(JSON.stringify({ type: 'zone_removed', seq: 10, zone: 'z1' }));
+      await page.waitForTimeout(80);
+      relAlb3(); albumGate = null;
+      await page.waitForTimeout(250);
+      check(await page.evaluate(() => !!document.querySelector('#zonepop')?.hidden), `${cfg.label}: listener playAll late zone refusal after navigating away keeps #zonepop closed`);
+
+      wsConn.send(JSON.stringify({ type: 'snapshot', seq: 11, boot: 'fixture-boot', library_rev: 0, zones: zonesNow }));
+      listenerRole = false;
+      await page.evaluate(() => localStorage.setItem('pm.zone', 'browser'));
 
       await fx.cleanCopy(page).then(() => check(true, `${cfg.label}: clean copy and no overflow`), (e) => check(false, `${cfg.label}: ${e.message}`));
       check(!state.errors.length, `${cfg.label}: no page errors (${state.errors.join('; ')})`);
