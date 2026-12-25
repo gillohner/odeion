@@ -458,6 +458,7 @@ async function concertAndSourceMore(browser, width) {
     await page.waitForFunction(() => !document.querySelector('[data-srcmore]'), null, { timeout: 3000 });
     const unavailFocus = await page.evaluate(() => document.activeElement?.id || '');
     assert.equal(unavailFocus, 'izone', `${where}: unavailable song moves focus forward to #izone instead of skipping to #imore (${unavailFocus})`);
+    assert.equal(await page.locator('.stickyhead').count(), 0, `${where}: unavailable song renders no sticky Play bar`);
     assert.deepEqual(state.errors, [], `${where}: no page errors`);
   } finally { await run.context.close(); }
 }

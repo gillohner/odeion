@@ -269,7 +269,8 @@
     $$('[data-connect-svc]', main).forEach((b) => b.onclick = () => setView('settings', { tab: 'services', source: b.dataset.connectSvc }));
     bindShuffleMine(main);
     const anySvcShown = () => SVC_HOME_ROWS.some(([k]) => { const el = document.getElementById('h-' + k); return el && !el.hidden; });
-    const sourcesDone = state.sources ? Promise.resolve(state.sources) : api('GET', '/sources').then((l) => { if (!state.sources) state.sources = l; return state.sources; }).catch(() => []);
+    const srcGen = state.svcRankGen || 0;
+    const sourcesDone = state.sources ? Promise.resolve(state.sources) : api('GET', '/sources').then((l) => { if (!state.sources && srcGen === (state.svcRankGen || 0)) { state.sources = l; applySourcesOff(); } return state.sources || []; }).catch(() => []);
     const infoTracks = !!(state.info && state.info.library && state.info.library.tracks > 0);
     const songsDone = (infoTracks || !offers('songs')) ? Promise.resolve(infoTracks) : api('GET', '/offline').then((d) => !!(d && Array.isArray(d.tracks) && d.tracks.length)).catch(() => false);
     let hasPhoneSongs = infoTracks;
