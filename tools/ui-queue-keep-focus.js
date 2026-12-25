@@ -67,7 +67,7 @@ async function zoneQueue(browser, width, opts = {}) {
   return { ...run, z };
 }
 // Another device changes the zone's queue (the page hears it on the socket)
-const pushQueue = (z, items, v) => { z.set(items); z.sock.send(JSON.stringify({ type: 'zone', seq: v, state: { ...z.Z, queue: items, queue_version: v } })); };
+const pushQueue = (z, items, v, qv = v) => { z.set(items); z.sock.send(JSON.stringify({ type: 'zone', seq: v, state: { ...z.Z, queue: items, queue_version: qv } })); };
 
 (async () => {
   const browser = await chromium.launch();
@@ -221,6 +221,57 @@ const pushQueue = (z, items, v) => { z.set(items); z.sock.send(JSON.stringify({ 
         await until(async () => (await queueIds(page)) === '', `the queue empties (${await queueIds(page)})`);
         await sleep(300);
         assert.equal(await focused(page), 'qradio', 'focus');
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+    // 3e. Clear (and removing the last song) on a node zone: when the zone's "stopped, empty" event
+    // arrives after the queue's own redraw, focus that landed on Radio as fallback moves to Shuffle
+    // my music (#qmine) once it appears; unless the person moved or toggled Radio meanwhile
+    await check('1280: Clear moves fallback focus from Radio to Shuffle my music when stopped event lands', async () => {
+      const { page, context, state, z } = await zoneQueue(browser, 1280);
+      try {
+        await page.focus('#qclear'); await page.keyboard.press('Enter');
+        await until(async () => (await queueIds(page)) === '', `the queue empties (${await queueIds(page)})`);
+        await until(async () => (await focused(page)) === 'qradio', 'fallback lands on Radio first');
+        z.Z.transport = 'stopped'; z.Z.now_playing = null;
+        // Keep queue_version unchanged so the stopped event tests queueShown() even without refreshQueue()
+        pushQueue(z, [], 2, z.Z.queue_version);
+        await until(async () => page.evaluate(() => !!document.querySelector('#qmine')), '#qmine appears');
+        await sleep(200);
+        assert.equal(await focused(page), 'qmine', 'focus moves from fallback Radio to #qmine');
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+    await check('1280: removing the last song moves fallback focus from Radio to Shuffle my music when stopped event lands', async () => {
+      const { page, context, state, z } = await zoneQueue(browser, 1280);
+      try {
+        // Leave only Song 1 in the queue while paused
+        pushQueue(z, z.items.slice(0, 1), 2);
+        await until(async () => (await queueIds(page)) === '1', 'one song left');
+        await page.focus('[data-qrm="0"]'); await page.keyboard.press('Enter');
+        await until(async () => (await queueIds(page)) === '', 'the queue empties');
+        await until(async () => (await focused(page)) === 'qradio', 'fallback lands on Radio first');
+        z.Z.transport = 'stopped'; z.Z.now_playing = null;
+        pushQueue(z, [], 3);
+        await until(async () => page.evaluate(() => !!document.querySelector('#qmine')), '#qmine appears');
+        await sleep(200);
+        assert.equal(await focused(page), 'qmine', 'focus moves from fallback Radio to #qmine');
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+    await check('1280: user toggling Radio before stopped event keeps focus on Radio', async () => {
+      const { page, context, state, z } = await zoneQueue(browser, 1280);
+      try {
+        await page.focus('#qclear'); await page.keyboard.press('Enter');
+        await until(async () => (await queueIds(page)) === '', 'the queue empties');
+        await until(async () => (await focused(page)) === 'qradio', 'fallback lands on Radio');
+        await page.keyboard.press('Enter');
+        await until(async () => page.evaluate(() => /Radio on/.test(document.querySelector('#qradio')?.textContent || '')), 'Radio turned on');
+        z.Z.transport = 'stopped'; z.Z.now_playing = null; z.Z.radio = true;
+        pushQueue(z, [], 2);
+        await until(async () => page.evaluate(() => !!document.querySelector('#qmine')), '#qmine appears');
+        await sleep(200);
+        assert.equal(await focused(page), 'qradio', 'focus stays on Radio after user interacted');
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });

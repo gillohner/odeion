@@ -859,6 +859,7 @@
         checkZoneStart(old, ev.state);
         if (!old) { if (ev.state.id === state.zone && state.zonesSeen) ensureZone(); renderZoneName(); refreshAlong(); }
         if (ev.state.id === state.zone && (!old || old.queue_version !== ev.state.queue_version)) refreshQueue();
+        else if (ev.state.id === state.zone && state.view === 'queue') queueShown();
         // (also a song that stops or starts with the queue as it was: a plain Stop changes no
         // queue_version, so no queue fetch draws it, and Now playing would keep the stopped song.
         // No song is held first, for a queue replace's new song: see holdNpIdle)

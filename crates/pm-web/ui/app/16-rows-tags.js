@@ -671,25 +671,54 @@
     const close = () => { pickingSugg = false; heroDrafts.delete(dk); heroDraftFocus.delete(dk); inp.remove(); hint.remove(); suggEl.remove(); b.hidden = false; };
     if (focus) inp.focus();
     inp.oninput = () => { if (inp.value.trim()) heroDrafts.set(dk, inp.value); else heroDrafts.delete(dk); };
-    const submitLabel = async (raw, fromSugg = false) => {
+    let inflight = null;
+    const syncSuggSending = (label, p, ev) => {
+      $$('[data-tsugg]', suggEl).forEach((el) => {
+        if (cleanTag(el.dataset.tsugg) === label) {
+          if (!BUSY.has(el)) busy(el, () => p, ev);
+        } else {
+          el.disabled = true;
+        }
+      });
+    };
+    const resetSuggDisabled = () => {
+      if (suggEl.isConnected) $$('[data-tsugg]', suggEl).forEach((el) => { el.disabled = false; });
+    };
+    const submitLabel = (raw, fromSugg = false, ev = null) => {
       pickingSugg = false;
-      const label = cleanTag(raw); if (!label) { toast('Enter a tag', 'error'); return; }
+      const clean = cleanTag(raw);
+      if (inflight) {
+        if (clean === inflight.label) {
+          syncSuggSending(inflight.label, inflight.p, ev);
+          return inflight.p;
+        }
+        return Promise.resolve();
+      }
+      const label = clean; if (!label) { toast('Enter a tag', 'error'); return Promise.resolve(); }
       const at = document.activeElement; const tr = trackHeroFocus(suggEl.contains(at) ? at : inp, ht.page);
       inp.disabled = true; if (!fromSugg && inp.value.trim()) heroDrafts.set(dk, label); heroSending.add(dk);
-      try {
-        await api('PUT', '/tags', { ...g.ref, label });
-        markTagNoticeSeen(); invalidateTagCaches();
-        heroSending.delete(dk); heroDrafts.delete(dk); heroDraftFocus.delete(dk); toast(`Tagged #${label}`);
-        render().then(() => heldDrawn(ht), () => heldDrawn(ht));
-        await latestDraw(tr.gen);
-        tr.done((nb) => heroAddFocus(nb, g.scope));
-      } catch (er) {
-        heroSending.delete(dk); toast(er.message, 'error');
-        if (inp.isConnected) { inp.disabled = false; if (tr.active() && lostFocus()) inp.focus(); tr.clear(); if (ht.later) { ht.later = false; drawHeroTags(ht); } }
-        // The page was drawn again meanwhile (the other group's tag landed): what was typed comes back there
-        // (a redraw this page held won't come now)
-        else { if (tr.active() && lostFocus()) heroDraftFocus.add(dk); tr.clear(); if (heroNow && heroNow.page === ht.page) drawHeroTags(heroNow); if (!$('#htags')) heroDraftFocus.delete(dk); heldDrawn(ht); }
-      }
+      const p = (async () => {
+        try {
+          await api('PUT', '/tags', { ...g.ref, label });
+          markTagNoticeSeen(); invalidateTagCaches();
+          heroSending.delete(dk); heroDrafts.delete(dk); heroDraftFocus.delete(dk); toast(`Tagged #${label}`);
+          render().then(() => heldDrawn(ht), () => heldDrawn(ht));
+          await latestDraw(tr.gen);
+          tr.done((nb) => heroAddFocus(nb, g.scope));
+        } catch (er) {
+          heroSending.delete(dk); toast(er.message, 'error');
+          if (inp.isConnected) { inp.disabled = false; resetSuggDisabled(); if (tr.active() && lostFocus()) inp.focus(); tr.clear(); if (ht.later) { ht.later = false; drawHeroTags(ht); } }
+          // The page was drawn again meanwhile (the other group's tag landed): what was typed comes back there
+          // (a redraw this page held won't come now)
+          else { if (tr.active() && lostFocus()) heroDraftFocus.add(dk); tr.clear(); if (heroNow && heroNow.page === ht.page) drawHeroTags(heroNow); if (!$('#htags')) heroDraftFocus.delete(dk); heldDrawn(ht); }
+        } finally {
+          if (inflight && inflight.p === p) inflight = null;
+          resetSuggDisabled();
+        }
+      })();
+      inflight = { label, p };
+      syncSuggSending(label, p, ev);
+      return p;
     };
     inp.onkeydown = async (e) => {
       if (escKey(e)) { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
@@ -706,7 +735,8 @@
       const sug = await api('GET', `/tags/suggestions?${qsOf(g.ref)}`).catch(() => null);
       if (suggEl.isConnected && sug) {
         suggEl.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, own));
-        bindTagSuggestions(suggEl, (lbl) => submitLabel(lbl, true));
+        bindTagSuggestions(suggEl, (lbl, _chip, ev) => submitLabel(lbl, true, ev));
+        if (inflight) syncSuggSending(inflight.label, inflight.p, null);
       }
     }
   };

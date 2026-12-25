@@ -368,6 +368,82 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
         await context.close();
       }
     } finally { await zoomed.close(); }
+
+    // Keyboard focus & scroll continuity across /zones redraws (transport, Play to, WS zone update, Ungroup)
+    for (const width of [1280, 1024, 768]) {
+      const z1 = { ...zone('linn', 'Linn Klimax DS3', 'upnp', { percent: 20, muted: false }), queue: [{ id: 1, title: 'S', uri: 'track:1' }], queue_index: 0 };
+      const z2 = { ...zone('kitchen', 'Kitchen', 'upnp', { percent: 35, muted: false }), queue: [{ id: 2, title: 'S2', uri: 'track:2' }], queue_index: 0 };
+      const z3 = zone('group:g1', 'All rooms', 'group:g1', { percent: 30, muted: false });
+      z3.now_playing = { item: { title: 'Group Song', artist: 'Sefa' }, members: ['upnp:linn', 'upnp:kitchen'] };
+      let liveZones = [z1, z2, z3];
+      const liveOutputs = [
+        { id: 'upnp:linn', name: 'Linn Klimax DS3', kind: 'upnp', caps: { hw_volume: 'percent' } },
+        { id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } },
+      ];
+      const sock = {};
+      const { context, page, state } = await fx.create(browser, width, {
+        zone: 'browser',
+        fixtures: {
+          '/zones': () => ({ body: liveZones }),
+          '/outputs': { body: liveOutputs },
+        },
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        sock.ws = ws;
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: liveZones }));
+      });
+      await context.route(/\/v1\/zones\/[^/]+\/transport$/, (r) => {
+        const id = decodeURIComponent(new URL(r.request().url()).pathname.split('/')[3]);
+        const b = JSON.parse(r.request().postData() || '{}');
+        const cur = liveZones.find((z) => z.id === id);
+        if (cur && (b.action === 'play' || b.action === 'pause')) cur.transport = b.action === 'play' ? 'playing' : 'paused';
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(cur || {}) });
+      });
+      await context.route(/\/v1\/zones\/group%3Ag1$/, (r) => {
+        if (r.request().method() !== 'DELETE') return r.fallback();
+        liveZones = liveZones.filter((z) => z.id !== 'group:g1');
+        return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      });
+      try {
+        await fx.go(page, '/zones');
+        await page.waitForSelector('[data-zcard="group:g1"] [data-zone-del="group:g1"]');
+        await page.waitForTimeout(200);
+
+        // 1. Enter on Play/Pause keeps focus on that card's toggle button
+        await page.focus('[data-zcard="linn"] [data-zt="toggle"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.querySelector('[data-zcard="linn"] [data-zt="toggle"]')?.title === 'Pause', null, { timeout: 3000 }).catch(() => {});
+        check(await page.evaluate(() => document.activeElement?.matches('[data-zcard="linn"] [data-zt="toggle"]')), `${width}: Play/Pause on zone card keeps focus on toggle`);
+
+        // 2. WebSocket zone update that redraws /zones (transport + volume change) while slider is focused replaces DOM and keeps focus on slider
+        await page.focus('[data-zcard="kitchen"] [data-zvol="kitchen"]');
+        await page.evaluate(() => { window.__oldSlider = document.querySelector('[data-zcard="kitchen"] [data-zvol="kitchen"]'); });
+        sock.ws.send(JSON.stringify({ type: 'zone', seq: 2, state: { ...z2, transport: 'playing', volume: { percent: 55, muted: false } } }));
+        await page.waitForFunction(() => window.__oldSlider && !window.__oldSlider.isConnected && document.querySelector('[data-zcard="kitchen"] .vol-level')?.textContent?.includes('55'), null, { timeout: 3000 }).catch(() => {});
+        check(await page.evaluate(() => window.__oldSlider && !window.__oldSlider.isConnected && document.activeElement?.matches('[data-zcard="kitchen"] [data-zvol="kitchen"]')), `${width}: WS zone redraw replaces slider and keeps focus on it`);
+
+        // 3. Enter on Play to (which turns into "selected" pill) moves focus to that card's Play/Pause
+        await page.focus('[data-zcard="linn"] [data-zsel="linn"]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('[data-zcard="linn"].on .pill.ok', { timeout: 3000 }).catch(() => {});
+        check(await page.evaluate(() => document.activeElement?.matches('[data-zcard="linn"] [data-zt="toggle"]')), `${width}: Play to moves focus to selected card toggle`);
+
+        // 4. Enter on Ungroup removes group card and moves focus to adjacent card or #zgroup (not BODY)
+        await page.focus('[data-zcard="group:g1"] [data-zone-del="group:g1"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('[data-zcard="group:g1"]'), null, { timeout: 3000 }).catch(() => {});
+        check(await page.evaluate(() => { const a = document.activeElement; return !!a && a !== document.body && a !== document.getElementById('main') && (a.matches('[data-zcard="kitchen"] [data-zt="toggle"]') || a.id === 'zgroup'); }), `${width}: Ungroup moves focus to adjacent card toggle or #zgroup`);
+
+        // 5. Focused Play to button whose zone disappears on WS snapshot falls back to adjacent card instead of BODY
+        await page.focus('[data-zcard="kitchen"] [data-zsel="kitchen"]');
+        liveZones = [z1];
+        sock.ws.send(JSON.stringify({ type: 'snapshot', seq: 3, boot: 'fixture-boot', library_rev: 0, zones: liveZones }));
+        await page.waitForFunction(() => !document.querySelector('[data-zcard="kitchen"]'), null, { timeout: 3000 }).catch(() => {});
+        check(await page.evaluate(() => { const a = document.activeElement; return !!a && a !== document.body && a !== document.getElementById('main') && a.matches('[data-zcard="linn"] [data-zt="toggle"]'); }), `${width}: removed zone while Play to focused moves focus to remaining card toggle`);
+        check(!state.errors.length, `${width} focus: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`\n${ok} ok, ${fail} failed`);
   process.exit(fail ? 1 : 0);

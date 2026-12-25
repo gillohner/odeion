@@ -352,6 +352,38 @@ const tidalSong = () => ({
       check(/Tagged #ambient/.test(tagToast), `${at}: hero tag add toasts Tagged #ambient (${tagToast})`);
       await page.waitForSelector('#htags [data-htag-plus="song"]', { timeout: 3000 });
 
+      // 3c. Duplicate suggestion chips (same label across groups, differing case): clicking one marks
+      //     every matching chip busy and clicking/activating the duplicate joins the in-flight request
+      await page.route('**/v1/tags/suggestions*', (r) => r.fulfill({
+        json: {
+          mine: [],
+          following: [{ label: 'house', by: ['pk1'] }, { label: 'techno', by: ['pk1'] }],
+          genres: [{ label: 'House' }],
+        },
+      }));
+      own[SONG] = [];
+      await fx.go(page, '/song/tidal-123');
+      await page.waitForSelector('#htags [data-htag-plus="song"]');
+      await page.click('#htags [data-htag-plus="song"]');
+      await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="House"]');
+      putGate = gate();
+      const putsBeforeDup = puts;
+      await page.click('[data-htag-sugg="song"] [data-tsugg="house"]');
+      const dupBusy = await page.evaluate(() => {
+        const chips = [...document.querySelectorAll('[data-htag-sugg="song"] [data-tsugg]')];
+        return chips.map((c) => ({ label: c.dataset.tsugg, busy: c.getAttribute('aria-busy'), ariaDisabled: c.getAttribute('aria-disabled'), disabled: c.disabled }));
+      });
+      const houseChips = dupBusy.filter((c) => c.label.toLowerCase() === 'house');
+      const otherChip = dupBusy.find((c) => c.label === 'techno');
+      check(houseChips.length === 2 && houseChips.every((c) => c.busy === 'true' && c.ariaDisabled === 'true') && !!otherChip && otherChip.disabled === true, `${at}: duplicate hero suggestion chips mark busy and other chips disable (${JSON.stringify(dupBusy)})`);
+      await page.click('[data-htag-sugg="song"] [data-tsugg="House"]', { force: true });
+      await page.click('[data-htag-sugg="song"] [data-tsugg="techno"]', { force: true });
+      await page.waitForTimeout(80);
+      check(puts === putsBeforeDup + 1, `${at}: clicking duplicate or other hero suggestion chip while in flight sends only 1 PUT /tags (${puts - putsBeforeDup})`);
+      putGate.go(); putGate = null;
+      await page.waitForSelector('#htags [data-htag-del="song"][data-label="house"]', { state: 'attached' });
+      await page.unroute('**/v1/tags/suggestions*');
+
       // 4. Review notes: saving with keyboard returns focus to #notesbtn
       await page.focus('#notesbtn');
       await page.keyboard.press('Enter');
