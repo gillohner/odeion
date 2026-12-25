@@ -35,7 +35,7 @@ const albumFor = (tracks) => ({
 });
 const queue = (page) => page.evaluate(() => { try { return { q: JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').map((x) => x.title), sh: localStorage.getItem('pm.shuffle') }; } catch { return null; } });
 const settleQueue = (page, n) => page.waitForFunction((k) => { try { return JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').length === k; } catch { return false; } }, n, { timeout: 3000 }).catch(() => {});
-const rows = (page) => page.$$eval('#main .src-tracks > .track', (rs) => rs.map((r) => ({ title: r.querySelector('.title').textContent, play: !!r.querySelector('[data-aplay]'), add: !!r.querySelector('[data-aadd1]'), more: !!r.querySelector('[data-amore1]'), text: r.querySelector('.title').textContent, colour: getComputedStyle(r.querySelector('.title')).color, cursor: getComputedStyle(r).cursor, tip: r.title })));
+const rows = (page) => page.$$eval('#main .src-tracks > .track', (rs) => rs.map((r) => { const ra = r.querySelector('.row-actions'); const addBtn = r.querySelector('[data-aadd1]'); const moreBtn = r.querySelector('[data-amore1]'); return { title: r.querySelector('.title').textContent, play: !!r.querySelector('[data-aplay]'), add: !!addBtn, more: !!moreBtn, hasMore: !!(ra && ra.classList.contains('has-more')), addShown: !!(addBtn && getComputedStyle(addBtn).display !== 'none'), moreShown: !!(moreBtn && getComputedStyle(moreBtn).display !== 'none'), text: r.querySelector('.title').textContent, colour: getComputedStyle(r.querySelector('.title')).color, cursor: getComputedStyle(r).cursor, tip: r.title }; }));
 
 (async () => {
   const browser = await chromium.launch();
@@ -62,7 +62,7 @@ const rows = (page) => page.$$eval('#main .src-tracks > .track', (rs) => rs.map(
           check(await pg.$eval('#aplay', (b) => b.disabled), `${at}: Play is greyed out`);
           check(!(await pg.$('#ashuffle')), `${at}: no Shuffle`);
           const rs = await rows(pg);
-          check(rs.every((r) => !r.play && !r.add && !r.more), `${at}: the rows have no ▶, + or ⋯ (${JSON.stringify(rs.map((r) => [r.play, r.add, r.more]))})`);
+          check(rs.every((r) => !r.play && !r.add && !r.more && !r.hasMore), `${at}: the rows have no ▶, +, ⋯, or .has-more (${JSON.stringify(rs.map((r) => [r.play, r.add, r.more, r.hasMore]))})`);
           check(rs.every((r) => r.cursor !== 'pointer'), `${at}: the rows don't show a pointer (${rs.map((r) => r.cursor).join()})`);
           check(rs.every((r) => /SoundCloud gives no address/.test(r.tip)), `${at}: a row's tooltip says why it can't play (${rs[0] && rs[0].tip})`);
           check(await pg.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at}: no sideways scroll`);
@@ -96,8 +96,8 @@ const rows = (page) => page.$$eval('#main .src-tracks > .track', (rs) => rs.map(
         try {
           check(!(await pg.$eval('#aplay', (b) => b.disabled)), `${at}: Play is on`);
           const rs = await rows(pg);
-          check(rs[0].more && rs[2].more && (mobile || (rs[0].add && rs[0].play && rs[2].add)), `${at}: the playable rows keep their ⋯${mobile ? '' : ', + and ▶'} (${JSON.stringify(rs.map((r) => [r.play, r.add, r.more]))})`);
-          check(!rs[1].play && !rs[1].add && !rs[1].more, `${at}: the row that can't play has no ▶, + or ⋯`);
+          check(rs[0].more && rs[0].hasMore && rs[2].more && rs[2].hasMore && (mobile ? (!rs[0].addShown && rs[0].moreShown) : (rs[0].add && rs[0].play && rs[2].add)), `${at}: the playable rows keep their ⋯ (.has-more)${mobile ? ' and hide +' : ', + and ▶'} (${JSON.stringify(rs.map((r) => [r.play, r.add, r.more, r.hasMore]))})`);
+          check(!rs[1].play && !rs[1].add && !rs[1].more && !rs[1].hasMore, `${at}: the row that can't play has no ▶, +, ⋯, or .has-more`);
           check(rs[1].colour !== rs[0].colour, `${at}: its title is quieter (${rs[1].colour} vs ${rs[0].colour})`);
           check(rs[0].cursor === 'pointer' && rs[1].cursor !== 'pointer', `${at}: only the playable rows show a pointer (${rs.map((r) => r.cursor).join()})`);
           await pg.screenshot({ path: path.join(SHOTS, `mixed-${tag.replace(' ', '-')}.png`) });

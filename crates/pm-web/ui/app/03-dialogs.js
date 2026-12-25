@@ -692,10 +692,11 @@
   const barPlain = () => shellMode() !== 'desktop' || !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   const coarsePhone = () => !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
   const smallScreen = () => typeof screen === 'undefined' || !screen || !screen.width || !screen.height || Math.min(screen.width, screen.height) < 600;
+  const kbOnScreen = () => !!(document.body && document.body.classList.contains('kb-open')) || !!(document.activeElement && document.activeElement.matches && document.activeElement.matches('input:not([type="file"], [type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="color"]), textarea, [contenteditable="true"]'));
   const shellFor = (w, pref) => {
     if (pref === 'phone' || w < (pref === 'desktop' ? 480 : 600)) return 'phone';
     const h = window.innerHeight || w;
-    if (pref !== 'desktop' && coarsePhone() && smallScreen() && w > h && w >= 660 && w < 1000 && h <= 440) return 'phone';
+    if (pref !== 'desktop' && coarsePhone() && smallScreen() && w > h && w >= 660 && w < 1000 && h <= 440 && !(document.documentElement.dataset.shell === 'desktop' && kbOnScreen())) return 'phone';
     return 'desktop';
   };
   const shellMode = () => document.documentElement.dataset.shell || 'desktop';

@@ -55,6 +55,7 @@ async function openTouch(browser, w, h) {
   const b2 = Object.create(browser); b2.newContext = (o) => orig({ ...o, ...ctxOpts });
   const run = await fx.create(b2, w, { fixtures: { '/zones': { body: [zone] }, '/item/album/lib-7': { body: albumPage }, '/item/album/lib-7/extras': { body: { collections: [], related: [], concerts: [], similar: [] } } } });
   await run.context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage(() => {}); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+  await run.context.addInitScript(() => { new MutationObserver((ms, o) => { const e = document.documentElement; if (e && e.dataset.shell) { window.__firstShell = e.dataset.shell; o.disconnect(); } }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-shell'] }); });
   await run.context.addInitScript(([z]) => { localStorage.setItem('pm.zone', z); }, [zone.id]);
   return run;
 }
@@ -261,6 +262,36 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
     await fx.go(page, '/settings/appearance'); await page.waitForSelector('[data-layout-pick]', { state: 'attached' }).catch(() => {});
     const s = await page.evaluate(() => ({ first: window.__firstShell, shell: document.documentElement.dataset.shell, kept: localStorage.getItem('pm.layout'), picks: [...document.querySelectorAll('[data-layout-pick]')].map((b) => `${b.dataset.layoutPick}${b.classList.contains('on') ? '*' : ''}`).join(',') }));
     check(!state.errors.length && s.first === now && s.shell === now && s.kept === kept && s.picks === `auto,phone,desktop`.replace(kept || 'auto', (kept || 'auto') + '*'), `Layout "${was}" at ${w}: ${now} (${JSON.stringify(s)})`);
+    await context.close();
+  }
+  // Landscape phone (844x390 coarse touch): index.html paints phone from the very first frame (no desktop flash)
+  {
+    const { page, context, state } = await open(browser, 844, 390, { touch: true });
+    await fx.go(page, '/album/lib-7'); await page.waitForSelector('#isongs [data-selstart]'); await page.waitForTimeout(200);
+    const s = await page.evaluate(() => ({ first: window.__firstShell, shell: document.documentElement.dataset.shell }));
+    check(!state.errors.length && s.first === 'phone' && s.shell === 'phone', `landscape phone 844×390 touch: index.html starts in phone layout (${JSON.stringify(s)})`);
+    await context.close();
+  }
+  // Small coarse-pointer tablet (853x533): opening the on-screen keyboard on an input keeps desktop layout
+  {
+    const { page, context, state } = await open(browser, 853, 533, { touch: true });
+    await fx.go(page, '/album/lib-7'); await page.waitForSelector('#isongs [data-selstart]'); await page.waitForTimeout(200);
+    const beforeKb = await page.evaluate(() => document.documentElement.dataset.shell);
+    await page.locator('#search').focus();
+    await page.setViewportSize({ width: 853, height: 360 });
+    await page.waitForTimeout(200);
+    const duringKb = await page.evaluate(() => ({ shell: document.documentElement.dataset.shell, active: document.activeElement?.id }));
+    await page.locator('#search').blur();
+    await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+    await page.waitForTimeout(200);
+    const afterBlur = await page.evaluate(() => document.documentElement.dataset.shell);
+    await page.setViewportSize({ width: 853, height: 533 });
+    await page.waitForTimeout(200);
+    await page.locator('#seek').focus();
+    await page.setViewportSize({ width: 853, height: 360 });
+    await page.waitForTimeout(200);
+    const rangeResize = await page.evaluate(() => document.documentElement.dataset.shell);
+    check(!state.errors.length && beforeKb === 'desktop' && duringKb.shell === 'desktop' && duringKb.active === 'search' && afterBlur === 'phone' && rangeResize === 'phone', `small tablet 853×533 touch: keyboard shrink keeps desktop while text input focused, flips on blur or non-text range input (${JSON.stringify({ beforeKb, duringKb, afterBlur, rangeResize })})`);
     await context.close();
   }
   await browser.close();
