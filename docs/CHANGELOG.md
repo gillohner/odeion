@@ -28,6 +28,10 @@ Newest first. Dates are when the change landed on `main`.
 
 - **Tagging a song, album or artist from its header keeps all matching suggestion chips busy and drops duplicate presses,** leaves what you were typing editable, and keeps focus on a refused suggestion instead of popping open the keyboard. Test: `tools/ui-phone-hero-tags-and-zone.js`.
 
+### 2026-12-26
+
+- **Retrying a failed tag page or Home section cleans up cleanly once the page updates.** Test: `tools/ui-tag-retry-focus.js`.
+
 ### 2026-12-25
 
 - ***Bring files here* keeps your folder path on a blank or failed submit** so you can fix it without re-opening the dialog and re-typing it, and still tracks a started job if you close the dialog while it starts. Submitting a blank API token on the Log in screen asks you to paste a token and puts focus in the box, and other node errors stay on the Log in screen instead of signing you in. Tests: `tools/ui-copy-jobs-retry.js`, `tools/ui-logout-limit.js`.

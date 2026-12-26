@@ -237,7 +237,7 @@
             const el = $('#hsfull'); if (state.view !== 'home-section' || state.viewArg !== shown || !el) return;
             saveCityDraft(el);
             el.innerHTML = homeBody(sc, section, true); el.classList.add('fadein'); bindHome(el, sc);
-            retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); });
+            retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); }, false);
             if (place) place('[data-hretry]');
           };
           await fill(null);
@@ -291,7 +291,7 @@
             cot.innerHTML = co.length ? `<div class="chips" style="margin-bottom:14px"><span class="muted small">Also tagged:</span>${co.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-add="${esc(l)}"`, title: `Narrow to ${labels.join(', ')} and ${l}` })).join('')}</div>` : '';
             $$('[data-tag-add]', cot).forEach((b) => b.onclick = () => setView('tag', [...labels, b.dataset.tagAdd].join(',')));
             el.innerHTML = homeBody(sc, 'tag', true); el.classList.add('fadein'); bindHome(el, sc);
-            retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); });
+            retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); }, false);
             if (place) place('[data-hretry]');
           };
           await fill(null);

@@ -33,12 +33,14 @@
     for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
     return { acted: () => acted, stop: () => ctl.abort() };
   };
-  const retryOn = (el, again) => {
+  // (`track`: pass false when the caller already uses holdFocus(el) instead of focusRetry, so no
+  // extra trackHomeAct() document listeners are left unstopped)
+  const retryOn = (el, again, track = true) => {
     const b = $('[data-hretry]', el);
     if (b) b.onclick = () => {
       const had = document.activeElement === b;
-      const act = had ? trackHomeAct() : null;
-      return again(had ? { act } : null);
+      const act = track && had ? trackHomeAct() : null;
+      return again(had ? (track ? { act } : true) : null);
     };
   };
   const holdRow = (el) => { el.innerHTML = `<div class="skeleton" style="height:${Math.round(el.offsetHeight)}px"></div>`; };
