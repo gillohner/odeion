@@ -296,7 +296,7 @@ const OTHERS = ['new-collections', 'tags', 'similar-people', 'concerts', 'podcas
           const m = document.getElementById('main');
           return { tag: a ? a.tagName : null, id: a ? a.id : null, inMain: !!(a && m && m.contains(a)) };
         });
-        check(focusInfo.inMain, `${at}: focus stays inside #main instead of dropping to body (${JSON.stringify(focusInfo)})`);
+        check(focusInfo.inMain && focusInfo.id === 'h-setup', `${at}: focus goes to Get started instead of dropping to body (${JSON.stringify(focusInfo)})`);
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
       } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
     }

@@ -474,8 +474,7 @@
         const p = (async () => {
           try {
             const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body());
-            busyEdit = null;
-            toast(`Saved “${saved.name}”`);
+            toast(`Saved “${saved.name}”`); // (busyEdit stays: the editor stands until Back has come, and saves no second time)
             if (editor()) {
               // Replace the new-collection editor so Back returns to where it was opened (never the empty form);
               // when editing an existing one from its page, pop back to that page instead of stacking a duplicate.
@@ -510,7 +509,7 @@
           const had = document.activeElement === del;
           const wa = had ? watchAct(true, '#smdel') : null;
           const p = (async () => {
-            try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); busyEdit = null; toast('Smart collection deleted'); if (editor()) setView('playlists'); }
+            try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); toast('Smart collection deleted'); if (editor()) setView('playlists'); }
             catch (e) {
               if (del.isConnected) { delete del.dataset.armed; del.innerHTML = `${icon('trash')} Delete`; }
               failEdit(e, '#smdel', had, wa);

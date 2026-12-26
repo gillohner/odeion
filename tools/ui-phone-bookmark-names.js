@@ -317,9 +317,11 @@ function makeMeta(uri, idx) {
         let relRetry; holdDescribe = new Promise((res) => { relRetry = res; });
         await page.keyboard.press('Enter');
         await page.locator('.topbar').click({ position: { x: 10, y: 10 } });
-        holdDescribe = null; relRetry();
-        await until(() => page.locator('#favother [data-favretry]').count().then((n) => n === 1));
-        await page.waitForTimeout(100);
+        // (Try again is away while the names are read: there again, the answer is read and the row drawn)
+        check(await page.locator('#favother [data-favretry]').count() === 0, '1280 node describe error: Try again is away while the names are read');
+        await fx.landed(page, /\/discover\/describe$/, () => { holdDescribe = null; relRetry(); });
+        await page.locator('#favother [data-favretry]').waitFor();
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
         check(await page.evaluate(() => !document.activeElement?.closest('#favother')), '1280 node describe error: clicking elsewhere during retry does not steal focus back');
         // Keyboard Enter on Try again recovers and keeps focus inside #favother
         await page.locator('#favother [data-favretry]').focus();

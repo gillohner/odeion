@@ -347,6 +347,8 @@ async function runCase(browser, label, width, { mobile = false, android = false 
         // Submitting # only in Rename or Merge warns and keeps the dialog open & focused
         await page.click('[data-ytrename="rare"]');
         await page.waitForSelector('dialog[open] [data-field]');
+        await page.fill('dialog[open] [data-field]', '');
+        check(await page.locator('dialog[open] .choice.primary').isDisabled(), `${label} /tags: Rename is off while its box is empty`);
         await page.fill('dialog[open] [data-field]', '###');
         await page.click('dialog[open] .choice.primary');
         const renInvalid = await page.evaluate(() => ({
@@ -364,6 +366,7 @@ async function runCase(browser, label, width, { mobile = false, android = false 
         await page.click('#ytmerge');
         await page.waitForSelector('dialog[open] [data-field]');
         await page.fill('dialog[open] [data-field]', '  #  ');
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); // (Rename said the same words)
         await page.click('dialog[open] .choice.primary');
         const mergeInvalid = await page.evaluate(() => ({
           open: !!document.querySelector('dialog[open]'),

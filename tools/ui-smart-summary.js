@@ -97,15 +97,16 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       await page.waitForSelector('#smedit');
       await page.click('#smedit');
       await page.waitForSelector('#smname');
-      await page.waitForTimeout(450);
+      // (the editor's own first preview is there before anything is counted)
+      await page.waitForSelector('#smprev [data-srow]', { timeout: 10000 });
       const prevBeforeSeed = previewReqs;
       // Typing in #smseedq searches seeds without firing POST /smart/preview until a seed is picked
       await page.locator('#smseedq').fill('Se');
       await page.waitForSelector('[data-smseed="0"]');
-      await page.waitForTimeout(450);
-      check(previewReqs === prevBeforeSeed, `${at}: typing in #smseedq does not trigger POST /smart/preview (${prevBeforeSeed} -> ${previewReqs})`);
+      await page.evaluate(() => new Promise((r) => setTimeout(r, 500))); // (a timer of the page's own, set after its 350 ms one and longer)
+      check(prevBeforeSeed > 0 && previewReqs === prevBeforeSeed, `${at}: typing in #smseedq does not trigger POST /smart/preview (${prevBeforeSeed} -> ${previewReqs})`);
       await page.click('[data-smseed="0"]');
-      await page.waitForTimeout(450);
+      for (let i = 0; i < 100 && previewReqs === prevBeforeSeed; i++) await page.waitForTimeout(50);
       check(previewReqs > prevBeforeSeed, `${at}: picking a seed triggers POST /smart/preview (${prevBeforeSeed} -> ${previewReqs})`);
       check(await page.evaluate(() => document.activeElement?.id === 'smseedq' && !!document.querySelector('[data-smseedrm="0"]')), `${at}: adding first seed keeps focus on seed search`);
       await page.locator('#smseedq').fill('Dr');

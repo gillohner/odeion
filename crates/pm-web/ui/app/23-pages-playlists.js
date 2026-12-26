@@ -1024,11 +1024,14 @@
             const sel = !el ? null
               : el.id ? `#${CSS.escape(el.id)}`
               : el.matches && el.matches('[data-sticky-play]') ? '[data-sticky-play]'
-              : row ? `#plsongs [data-srow="${row.dataset.srow}"] ${el.matches('[data-splay]') ? '[data-splay]' : ''}`.trim()
+              : row ? (el.matches('[data-splay]') ? '[data-splay]' : '')
               : null;
+            // (a row by its song and which copy of it, plPlaceOf: one above it can go or move meanwhile)
+            const keys = d.playlist.items.map((it) => it.uri); const song = row && sel != null && !el.id ? keys[Number(row.dataset.srow)] : null;
+            const copy = song == null ? 0 : keys.slice(0, Number(row.dataset.srow)).filter((x) => x === song).length;
             const p = busy(el, fn);
-            if (p && typeof p.then === 'function' && sel) {
-              const wait = { id: plId, gen: navGen, sel, p, at: Date.now() };
+            if (p && typeof p.then === 'function' && (sel || song != null)) {
+              const wait = { id: plId, gen: navGen, sel, song, copy, p, at: Date.now() };
               state.plPlayWait = wait;
               const clear = () => { if (state.plPlayWait === wait) state.plPlayWait = null; };
               p.then(clear, clear);
@@ -1145,7 +1148,8 @@
           {
             const pw = state.plPlayWait;
             if (pw && pw.id === plId && pw.gen === navGen) {
-              const wb = $(pw.sel, main);
+              const j = pw.song == null ? -1 : plPlaceOf(d.playlist.items.map((it) => it.uri), pw.song, pw.copy);
+              const wb = pw.song == null ? $(pw.sel, main) : j < 0 ? null : $(`#plsongs [data-srow="${j}"] ${pw.sel}`.trim(), main);
               if (wb && !BUSY.has(wb)) {
                 busy(wb, () => pw.p.catch(() => {}), { type: 'redrawn' });
                 if (Date.now() - pw.at >= 150) wb.classList.add('is-spinning');

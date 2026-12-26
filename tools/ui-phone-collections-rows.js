@@ -287,15 +287,15 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     });
   });
   let cSyncPlayPfGate = null;
-  let cSyncPlayGets = 0;
+  let cSyncPlayGets = 0; let cSyncPlaySongs = [fx.track];
   await page.route('**/v1/playlists/c_sync_play', (r) => {
     if (r.request().method() === 'GET') cSyncPlayGets++;
     return r.fulfill({
       json: {
-        summary: { id: 'c_sync_play', name: 'Sync Play Mix', items: 1, covers: [], visibility: pub ? 'public' : 'private', synced, layout: 'list' },
-        playlist: { id: 'c_sync_play', name: 'Sync Play Mix', items: [{ uri: fx.SONG }], updated_at: 10 },
-        tracks: [fx.track],
-        entries: [{ index: 0, uri: fx.SONG, kind: 'track' }],
+        summary: { id: 'c_sync_play', name: 'Sync Play Mix', items: cSyncPlaySongs.length, covers: [], visibility: pub ? 'public' : 'private', synced, layout: 'list' },
+        playlist: { id: 'c_sync_play', name: 'Sync Play Mix', items: cSyncPlaySongs.map((t) => ({ uri: t.canonical_uri })), updated_at: 10 },
+        tracks: cSyncPlaySongs,
+        entries: cSyncPlaySongs.map((t, index) => ({ index, uri: t.canonical_uri, kind: 'track' })),
         local_tracks: [],
       },
     });
@@ -306,7 +306,7 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
       json: {
         order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] },
         own_order: false,
-        items: [{ index: 0, uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', track_id: 1, plays_from: { service: 'library', label: 'Your library' }, sources: [] }],
+        items: cSyncPlaySongs.map((t, index) => ({ index, uri: t.canonical_uri, title: t.title, artist: 'Sefa, Dr. Peacock', track_id: t.id, plays_from: { service: 'library', label: 'Your library' }, sources: [] })),
       },
     });
   });
@@ -491,10 +491,12 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     syncGate = new Promise((res) => { freeRetrySync = res; });
     await page.locator('#plsyncretry').click();
     for (let i = 0; i < 100 && syncHits < 1; i++) await page.waitForTimeout(20);
+    // (from here on the page's own look after 2 s doesn't run, so only the press can bring the answer)
+    await page.evaluate(() => { const st = window.setTimeout; window.setTimeout = (f, ms, ...a) => (ms === 2000 ? 0 : st(f, ms, ...a)); });
     cSyncPlayPfGate = null;
     freePlayPf();
     await page.waitForFunction(() => !document.querySelector('.plsummary[aria-hidden]'), null, { timeout: 10000 });
-    await page.waitForTimeout(220);
+    await page.waitForFunction(() => document.querySelector('#plsyncretry')?.classList.contains('is-spinning'), null, { timeout: 5000 }).catch(() => {});
     const retryAfterPf = await page.evaluate(() => {
       const b = document.querySelector('#plsyncretry');
       return b ? { busy: b.getAttribute('aria-busy'), ariaDis: b.getAttribute('aria-disabled'), cls: b.className } : null;
@@ -505,8 +507,8 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     synced = true;
     syncGate = null;
     freeRetrySync();
-    const retryAppliedAtOnce = await page.waitForFunction(() => !document.querySelector('#plsyncretry') && /Public on Pubky/.test(document.querySelector('#plsyncnote')?.textContent || ''), null, { timeout: 1200 }).then(() => true, () => false);
-    check(retryAppliedAtOnce, `${at}: bindSyncRetry applies its answer right away after a late play-from redraw (${retryAppliedAtOnce})`);
+    const retryAppliedAtOnce = await page.waitForFunction(() => !document.querySelector('#plsyncretry') && /Public on Pubky/.test(document.querySelector('#plsyncnote')?.textContent || ''), null, { timeout: 6000 }).then(() => true, () => false);
+    check(retryAppliedAtOnce, `${at}: bindSyncRetry applies its answer itself after a late play-from redraw (${retryAppliedAtOnce})`);
 
     // 7. pollSync defers and bindSyncRetry keeps the spinner on a Play button waiting for play-from
     syncError = '507 storage full';
@@ -516,7 +518,7 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     await page.locator('#plplay').waitFor({ timeout: 5000 });
     await page.waitForFunction(() => document.querySelector('.plsummary[aria-hidden]') !== null, null, { timeout: 5000 });
     await page.locator('#plplay').click();
-    await page.waitForTimeout(220);
+    await page.waitForFunction(() => document.querySelector('#plplay')?.classList.contains('is-spinning'), null, { timeout: 5000 }).catch(() => {});
     const spinStart = await page.evaluate(() => {
       const b = document.querySelector('#plplay');
       return b ? { cls: b.className } : null;
@@ -535,7 +537,7 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     check(heldDuringPoll.hasRetry && heldDuringPoll.cls.includes('is-spinning'), `${at}: pollSync defers redraw while #plplay waits for play-from (${JSON.stringify(heldDuringPoll)}, gets=${cSyncPlayGets - getsBeforePoll})`);
     await page.locator('#plsyncretry').click();
     await page.waitForFunction(() => !document.querySelector('#plsyncretry') && /Public on Pubky/.test(document.querySelector('#plsyncnote')?.textContent || ''), null, { timeout: 5000 });
-    await page.waitForTimeout(220);
+    await page.waitForFunction(() => document.querySelector('#plplay')?.classList.contains('is-spinning'), null, { timeout: 5000 }).catch(() => {});
     const spinAfterRetry = await page.evaluate(() => {
       const b = document.querySelector('#plplay');
       return b ? { busy: b.getAttribute('aria-busy'), ariaDis: b.getAttribute('aria-disabled'), cls: b.className } : null;
@@ -547,6 +549,24 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     await page.waitForFunction(() => !document.querySelector('.plsummary[aria-hidden]') && !document.querySelector('#plplay')?.classList.contains('is-busy'), null, { timeout: 10000 });
     const qLen = await page.evaluate(() => window.pmPlayer ? window.pmPlayer.queue().length : 0);
     check(qLen === 1, `${at}: waiting #plplay finishes queuing once play-from arrives (${qLen})`);
+
+    // 8. A row's Play that waits keeps its spinner on its own song when the song above it is removed elsewhere
+    for (const [what, press, left, want] of [['the song pressed moves up', 1, [fx.track2], 0], ['the song pressed is gone', 0, [fx.track2], -1]]) {
+      cSyncPlaySongs = [fx.track, fx.track2]; syncError = '507 storage full'; synced = false;
+      cSyncPlayPfGate = new Promise((res) => { freePlayPf = res; });
+      await fx.go(page, '/playlist/c_sync_play');
+      await page.waitForFunction(() => document.querySelector('#plsyncretry') && document.querySelector('.plsummary[aria-hidden]') && document.querySelectorAll('#plsongs [data-srow]').length === 2, null, { timeout: 5000 });
+      await page.evaluate((k) => document.querySelector(`#plsongs [data-splay="${k}"]`).click(), press);
+      const began = await page.waitForFunction((k) => document.querySelector(`#plsongs [data-splay="${k}"]`)?.classList.contains('is-spinning'), press, { timeout: 5000 }).then(() => true, () => false);
+      cSyncPlaySongs = left; syncError = null; synced = true;
+      await page.locator('#plsyncretry').click();
+      const drawn = await page.waitForFunction(() => !document.querySelector('#plsyncretry') && document.querySelectorAll('#plsongs [data-srow]').length === 1, null, { timeout: 8000 }).then(() => true, () => false);
+      const spins = await page.evaluate(() => [...document.querySelectorAll('#plsongs [data-srow]')].findIndex((r) => r.matches('.is-busy') || !!r.querySelector('.is-busy')));
+      check(began && drawn && spins === want, `${at}: a waiting row Play after a removal, ${what}: the spinner is on ${want < 0 ? 'no other row' : 'its own song'} (${JSON.stringify({ began, drawn, spins })})`);
+      cSyncPlayPfGate = null; freePlayPf();
+      await page.waitForFunction(() => !document.querySelector('.plsummary[aria-hidden]') && !document.querySelector('#plsongs .is-busy'), null, { timeout: 10000 });
+    }
+    cSyncPlaySongs = [fx.track];
 
     check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
   } finally {

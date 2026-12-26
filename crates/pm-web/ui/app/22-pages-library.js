@@ -126,7 +126,7 @@
               el.innerHTML = '<p class="muted small hfail">The library did not answer. <button class="btn sm again" type="button" data-hretry>Try again</button></p>'; sect.hidden = false;
               retryOn(el, (kept) => { holdRow(el); loadLocal(kept ? { ...kept, k } : null); });
             }
-          }).then(() => { if (kept && here()) focusRetry($(`#h-${kept.k || kept} .hbody`) || $('#h-played .hbody') || $('#h-setup', main) || $('.page-head h2', main), kept); });
+          }).then(() => { if (kept && here()) focusRetry($(`#h-${kept.k || kept} .hbody`) || $('#h-played .hbody') || $('#h-setup:not(:empty)', main) || $('.page-head h2', main), kept); });
           loadLocal(null);
           // ListenBrainz's picks for the user, when connected (Settings › ListenBrainz).
           api('GET', '/listenbrainz').then(async (lb) => {
