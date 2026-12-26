@@ -1329,20 +1329,7 @@ pub(crate) fn clean_pinakes_err(ctx: &str, err: &pm_pubky::pinakes::PinakesError
 }
 
 pub(crate) fn clean_nexus_err(ctx: &str, err: &pm_pubky::nexus::NexusError) -> String {
-    tracing::warn!("{ctx}: {err}");
-    if matches!(
-        err,
-        pm_pubky::nexus::NexusError::RateLimited(_) | pm_pubky::nexus::NexusError::Status { status: 429, .. }
-    ) {
-        "Pubky is busy (429). Wait a minute.".into()
-    } else if matches!(
-        err,
-        pm_pubky::nexus::NexusError::Transport(e) if e.is_timeout()
-    ) {
-        "Pubky did not answer in time.".into()
-    } else {
-        "Pubky did not answer.".into()
-    }
+    pm_pubky::discovery::clean_nexus_error(ctx, err)
 }
 
 const DEAD_HS_TTL: Duration = Duration::from_secs(60);
@@ -1595,28 +1582,20 @@ async fn playlist_pairs_from_pinakes(
     Ok((pairs, cards, first_err))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ViewerFollowState {
-    FollowsSomeone,
-    FollowsNobody,
-    UserNotFound,
-}
+use pm_pubky::discovery::ViewerFollowState;
 
 async fn viewer_follow_state(
     s: &NodeState,
     d: &pm_pubky::Discovery,
     me: &str,
 ) -> Result<ViewerFollowState, String> {
-    if crate::profiles::has_fresh_local_follow(s, me) {
-        return Ok(ViewerFollowState::FollowsSomeone);
-    }
-    match tokio::time::timeout(Duration::from_secs(3), d.nexus().user(me, None)).await {
-        Ok(Ok(u)) if u.counts.following > 0 => Ok(ViewerFollowState::FollowsSomeone),
-        Ok(Ok(_)) => Ok(ViewerFollowState::FollowsNobody),
-        Ok(Err(pm_pubky::nexus::NexusError::NotFound)) => Ok(ViewerFollowState::UserNotFound),
-        Ok(Err(e)) => Err(clean_nexus_err("nexus viewer follow count", &e)),
-        Err(_) => Err("Pubky did not answer in time.".into()),
-    }
+    pm_pubky::discovery::viewer_follow_state(
+        d.nexus(),
+        me,
+        crate::profiles::has_fresh_local_follow(s, me),
+        Duration::from_secs(3),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -4629,6 +4608,41 @@ mod my_network_tests {
             net_404.reason
         );
 
+        // 2b. Refused `wot_2` (400) is remembered per Pinakes base without issuing another `wot_2` search
+        *mode.lock().unwrap() = "empty".into();
+        refuse_wot.store(true, Ordering::SeqCst);
+        let hits_before_refuse = wot_hits.load(Ordering::SeqCst);
+        let refused_1 = build_following(&s, &d, Some(ME.into()), Vec::new(), 12).await;
+        assert_eq!(
+            wot_hits.load(Ordering::SeqCst),
+            hits_before_refuse + 1,
+            "first refused wot_2 hits Pinakes once: {refused_1:?}"
+        );
+        assert!(
+            refused_1
+                .note
+                .as_deref()
+                .unwrap_or("")
+                .contains("doesn\u{2019}t support My network yet"),
+            "refused wot_2 must explain Pinakes refusal: {refused_1:?}"
+        );
+        let refused_2 = build_following(&s, &d, Some(ANA.into()), Vec::new(), 12).await;
+        assert_eq!(
+            wot_hits.load(Ordering::SeqCst),
+            hits_before_refuse + 1,
+            "remembered wot_2 refusal avoids repeat Pinakes call: {refused_2:?}"
+        );
+        assert!(
+            refused_2
+                .note
+                .as_deref()
+                .unwrap_or("")
+                .contains("doesn\u{2019}t support My network yet"),
+            "remembered refusal keeps explanation: {refused_2:?}"
+        );
+        refuse_wot.store(false, Ordering::SeqCst);
+        *mode.lock().unwrap() = "mixed".into();
+
         // 3. Nothing there: honest single-line messages for UserNotFound, FollowsNobody, FollowsSomeone
         *mode.lock().unwrap() = "not_found".into();
         let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4702,19 +4716,6 @@ mod my_network_tests {
         // 4. Node `/v1/tags/suggestions` returns `mine`, `following`, and `network` in strict order, dropping `network` on 404
         reach_404.store(false, Ordering::SeqCst);
         let dir3 = tempfile::tempdir().unwrap();
-        let s3 = crate::tests::state_with(
-            dir3.path(),
-            None,
-            pm_pubky::config::PmPubkyConfig {
-                pinakes_base: format!("http://127.0.0.1:{port}"),
-                nexus_base: format!("http://127.0.0.1:{port}/nexus"),
-                user_agent_contact: "test@example.org".into(),
-                ..Default::default()
-            },
-        )
-        .await;
-        s3.set_contact("test@example.org").unwrap();
-        s3.set_test_owner(Some(ME));
         let l3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let p3 = l3.local_addr().unwrap().port();
         let r404 = Arc::new(AtomicBool::new(false));

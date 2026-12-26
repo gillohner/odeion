@@ -297,6 +297,65 @@ pub async fn suggest_reach_tags(
     (following, network)
 }
 
+/// Whether a Pubky viewer follows anyone, follows nobody, or has no Nexus profile yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewerFollowState {
+    FollowsSomeone,
+    FollowsNobody,
+    UserNotFound,
+}
+
+/// Plain user-facing message for a Nexus failure, logging `ctx` at warn level.
+pub fn clean_nexus_error(ctx: &str, err: &NexusError) -> String {
+    tracing::warn!("{ctx}: {err}");
+    if matches!(
+        err,
+        NexusError::RateLimited(_) | NexusError::Status { status: 429, .. }
+    ) {
+        "Pubky is busy (429). Wait a minute.".into()
+    } else if matches!(err, NexusError::Transport(e) if e.is_timeout()) {
+        "Pubky did not answer in time.".into()
+    } else {
+        "Pubky did not answer.".into()
+    }
+}
+
+/// Check whether `me` follows anyone on Pubky, treating a local follow as positive without hitting Nexus.
+pub async fn viewer_follow_state(
+    nexus: &NexusClient,
+    me: &str,
+    has_local_follow: bool,
+    wait: std::time::Duration,
+) -> Result<ViewerFollowState, String> {
+    if has_local_follow {
+        return Ok(ViewerFollowState::FollowsSomeone);
+    }
+    match tokio::time::timeout(wait, nexus.user(me, None)).await {
+        Ok(Ok(u)) if u.counts.following > 0 => Ok(ViewerFollowState::FollowsSomeone),
+        Ok(Ok(_)) => Ok(ViewerFollowState::FollowsNobody),
+        Ok(Err(NexusError::NotFound)) => Ok(ViewerFollowState::UserNotFound),
+        Ok(Err(e)) => Err(clean_nexus_error("nexus viewer follow count", &e)),
+        Err(_) => Err("Pubky did not answer in time.".into()),
+    }
+}
+
+/// Honest empty-collection note for `reach = "wot"`, returning `Err` on transient Nexus failures
+/// so callers do not cache an unverified empty answer.
+pub async fn empty_wot_note(
+    nexus: &NexusClient,
+    me: &str,
+    has_local_follow: bool,
+    wait: std::time::Duration,
+) -> Result<String, String> {
+    match viewer_follow_state(nexus, me, has_local_follow, wait).await? {
+        ViewerFollowState::FollowsSomeone => Ok("Your network has no music with these tags yet.".to_string()),
+        ViewerFollowState::FollowsNobody => Ok("This account follows nobody on Pubky yet.".to_string()),
+        ViewerFollowState::UserNotFound => {
+            Ok("This account isn\u{2019}t on pubky.app yet (Nexus: user not found).".to_string())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

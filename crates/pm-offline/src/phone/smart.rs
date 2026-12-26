@@ -661,26 +661,25 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                         )
                                     })
                                     .collect();
+                                let mut cache_empty_wot = true;
                                 let empty_note = if rules.reach == "wot" && cards.is_empty() && !has_more {
                                     if let Some(me) = viewer.as_deref() {
-                                        if l.following.values().any(|f| f.on) {
-                                            Some("Your network has no music with these tags yet.".to_string())
-                                        } else {
-                                            match tokio::time::timeout(
-                                                std::time::Duration::from_secs(3),
-                                                d.nexus().user(me, None),
-                                            )
-                                            .await
-                                            {
-                                                Ok(Err(pm_pubky::nexus::NexusError::NotFound)) => Some(
-                                                    "This account isn\u{2019}t on pubky.app yet (Nexus: user not found).".into(),
-                                                ),
-                                                Ok(Ok(u)) if u.counts.following == 0 => Some(
-                                                    "This account follows nobody on Pubky yet.".into(),
-                                                ),
-                                                _ => Some(
-                                                    "Your network has no music with these tags yet.".into(),
-                                                ),
+                                        match pm_pubky::discovery::empty_wot_note(
+                                            d.nexus(),
+                                            me,
+                                            l.following.values().any(|f| f.on),
+                                            std::time::Duration::from_millis(if cfg!(test) {
+                                                500
+                                            } else {
+                                                3000
+                                            }),
+                                        )
+                                        .await
+                                        {
+                                            Ok(note) => Some(note),
+                                            Err(err_note) => {
+                                                cache_empty_wot = false;
+                                                Some(err_note)
                                             }
                                         }
                                     } else {
@@ -689,7 +688,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                 } else {
                                     None
                                 };
-                                {
+                                if cache_empty_wot {
                                     let mut g = phone_net_cache().lock().expect("phone net cache");
                                     g.retain(|_, (at, _, _, _)| at.elapsed() < PHONE_NET_CACHE_KEEP);
                                     g.insert(
@@ -1099,6 +1098,7 @@ mod my_network_phone_tests {
         let search_hits = Arc::new(AtomicUsize::new(0));
         let refuse_wot = Arc::new(AtomicBool::new(false));
         let reach_404 = Arc::new(AtomicBool::new(false));
+        let user_mode = Arc::new(Mutex::new(String::from("not_found")));
         let seen_reaches = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
 
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1124,7 +1124,7 @@ mod my_network_phone_tests {
                                 )
                                     .into_response();
                             }
-                            if q.get("tags").map(String::as_str) == Some("emptytag") {
+                            if q.get("tags").map(String::as_str).is_some_and(|t| t.starts_with("emptytag")) {
                                 return Json(json!({"items": []})).into_response();
                             }
                             Json(json!({
@@ -1182,8 +1182,41 @@ mod my_network_phone_tests {
             )
             .route(
                 "/nexus/v0/user/{id}",
-                get(|| async {
-                    (StatusCode::NOT_FOUND, Json(json!({"error": "not found"})))
+                get({
+                    let user_mode = user_mode.clone();
+                    move || {
+                        let user_mode = user_mode.clone();
+                        async move {
+                            let mode = user_mode.lock().unwrap().clone();
+                            match mode.as_str() {
+                                "error" => (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    Json(json!({"error": "nexus down"})),
+                                )
+                                    .into_response(),
+                                "timeout" => {
+                                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                                    Json(json!({
+                                        "details": {"id": ME, "name": "Me", "links": []},
+                                        "counts": {"followers": 0, "following": 2}
+                                    }))
+                                    .into_response()
+                                }
+                                "nobody" => Json(json!({
+                                    "details": {"id": ME, "name": "Me", "links": []},
+                                    "counts": {"followers": 0, "following": 0}
+                                }))
+                                .into_response(),
+                                "follows" => Json(json!({
+                                    "details": {"id": ME, "name": "Me", "links": []},
+                                    "counts": {"followers": 0, "following": 2}
+                                }))
+                                .into_response(),
+                                _ => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"})))
+                                    .into_response(),
+                            }
+                        }
+                    }
                 }),
             );
         tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
@@ -1242,7 +1275,7 @@ mod my_network_phone_tests {
                     "repeat phone preview hits cache"
                 );
 
-                // 2. Empty `wot` with user not found explains why
+                // 2. Empty `wot`: user not found, Nexus error/timeout (uncached -> immediate recovery), and follows nobody
                 let (st_e, pe) = run_preview(json!({"reach": "wot", "tags": ["emptytag"]})).await;
                 assert_eq!(st_e, StatusCode::OK, "{pe}");
                 assert!(
@@ -1253,13 +1286,81 @@ mod my_network_phone_tests {
                     "{pe}"
                 );
 
-                // 3. Phone picker `/v1/tags/suggestions` lists `following` then `network` (`ReachSet`), ignores out-of-reach
+                *user_mode.lock().unwrap() = "error".into();
+                let (st_err, pe_err) = run_preview(json!({"reach": "wot", "tags": ["emptytagerr"]})).await;
+                assert_eq!(st_err, StatusCode::OK, "{pe_err}");
+                assert!(
+                    pe_err["network_note"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("Pubky did not answer"),
+                    "phone Nexus error must report Pubky did not answer: {pe_err}"
+                );
+                *user_mode.lock().unwrap() = "nobody".into();
+                let (st_nb, pe_nb) = run_preview(json!({"reach": "wot", "tags": ["emptytagerr"]})).await;
+                assert_eq!(st_nb, StatusCode::OK, "{pe_nb}");
+                assert!(
+                    pe_nb["network_note"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("follows nobody"),
+                    "phone immediate retry after Nexus recovery must report follows nobody: {pe_nb}"
+                );
+
+                *user_mode.lock().unwrap() = "timeout".into();
+                let (st_to, pe_to) = run_preview(json!({"reach": "wot", "tags": ["emptytagto"]})).await;
+                assert_eq!(st_to, StatusCode::OK, "{pe_to}");
+                assert!(
+                    pe_to["network_note"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("Pubky did not answer in time"),
+                    "phone Nexus timeout must report Pubky did not answer in time: {pe_to}"
+                );
+                *user_mode.lock().unwrap() = "follows".into();
+                let (st_fl, pe_fl) = run_preview(json!({"reach": "wot", "tags": ["emptytagto"]})).await;
+                assert_eq!(st_fl, StatusCode::OK, "{pe_fl}");
+                assert_eq!(
+                    pe_fl["network_note"].as_str(),
+                    Some("Your network has no music with these tags yet."),
+                    "phone immediate retry after Nexus timeout must report empty network: {pe_fl}"
+                );
+
+                // 3. Phone picker `/v1/tags/suggestions` lists `following` then `network` (`ReachSet`), ignores out-of-reach,
+                // and keeps `following` with empty `network` when `reach-set` returns 404 for an uncached viewer
                 let tq: tags::TagQuery = serde_json::from_value(json!({ "uri": SONG_URI })).unwrap();
                 let (sts, sug) = read_json(tags::suggestions(State(p_cloned.clone()), Query(tq)).await).await;
                 assert_eq!(sts, StatusCode::OK, "{sug}");
                 assert_eq!(sug["following"][0]["label"], "dub", "{sug}");
                 assert_eq!(sug["network"][0]["label"], "idm", "{sug}");
                 assert_eq!(sug["network"].as_array().unwrap().len(), 1, "{sug}");
+
+                reach_404.store(true, Ordering::SeqCst);
+                let dir404 = tempfile::tempdir().unwrap();
+                let p_404 = Phone::new(Config {
+                    dir: dir404.path().join("data"),
+                    cache: dir404.path().join("cache"),
+                    version: "0".into(),
+                    pubky: Some(ANA.into()),
+                    tidal: TidalConf {
+                        auth_base: "http://127.0.0.1:9".into(),
+                        login_base: "http://127.0.0.1:9".into(),
+                        v1_base: "http://127.0.0.1:9".into(),
+                        browser: None,
+                        device: None,
+                    },
+                })
+                .unwrap();
+                let tq_404: tags::TagQuery = serde_json::from_value(json!({ "uri": SONG_URI })).unwrap();
+                let (sts_404, sug_404) =
+                    read_json(tags::suggestions(State(p_404), Query(tq_404)).await).await;
+                assert_eq!(sts_404, StatusCode::OK, "{sug_404}");
+                assert_eq!(sug_404["following"][0]["label"], "dub", "{sug_404}");
+                assert!(
+                    sug_404["network"].as_array().unwrap().is_empty(),
+                    "404 reach-set must keep following and return empty network: {sug_404}"
+                );
+                reach_404.store(false, Ordering::SeqCst);
 
                 // 4. Refused `wot_2` is remembered per Pinakes address without falling back to `everyone`
                 refuse_wot.store(true, Ordering::SeqCst);

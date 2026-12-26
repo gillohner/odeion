@@ -381,17 +381,20 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
     out.sort_by_key(|it| it.plays_from.is_none());
     let empty_wot_note = if r.reach == "wot" && out.is_empty() && !has_more {
         if let Some(me) = viewer.as_deref() {
-            if crate::profiles::has_fresh_local_follow(s, me) {
-                Some("Your network has no music with these tags yet.".to_string())
-            } else {
-                match tokio::time::timeout(std::time::Duration::from_secs(3), nexus.user(me, None)).await {
-                    Ok(Err(pm_pubky::nexus::NexusError::NotFound)) => Some(
-                        "This account isn\u{2019}t on pubky.app yet (Nexus: user not found).".to_string(),
-                    ),
-                    Ok(Ok(u)) if u.counts.following == 0 => {
-                        Some("This account follows nobody on Pubky yet.".to_string())
-                    }
-                    _ => Some("Your network has no music with these tags yet.".to_string()),
+            match pm_pubky::discovery::empty_wot_note(
+                &nexus,
+                me,
+                crate::profiles::has_fresh_local_follow(s, me),
+                std::time::Duration::from_millis(if cfg!(test) { 500 } else { 3000 }),
+            )
+            .await
+            {
+                Ok(note) => Some(note),
+                Err(err_note) => {
+                    return Err(NoAnswer {
+                        note: err_note,
+                        last_known: Vec::new(),
+                    });
                 }
             }
         } else {
@@ -712,6 +715,7 @@ mod tests {
         let search_hits = Arc::new(AtomicUsize::new(0));
         let reach_404 = Arc::new(AtomicBool::new(false));
         let refuse_wot = Arc::new(AtomicBool::new(false));
+        let user_mode = Arc::new(Mutex::new(String::from("follows")));
         let seen_reaches = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
 
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -737,7 +741,10 @@ mod tests {
                                 )
                                     .into_response();
                             }
-                            if q.get("tags").map(String::as_str) == Some("emptytag") {
+                            if q.get("tags")
+                                .map(String::as_str)
+                                .is_some_and(|t| t.starts_with("emptytag"))
+                            {
                                 return Json(serde_json::json!({"items": []})).into_response();
                             }
                             Json(serde_json::json!({
@@ -778,6 +785,48 @@ mod tests {
                                 return (StatusCode::NOT_FOUND, "not found").into_response();
                             }
                             Json(serde_json::json!({"authors": [ANA], "truncated": false})).into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/user/{id}",
+                get({
+                    let user_mode = user_mode.clone();
+                    move || {
+                        let user_mode = user_mode.clone();
+                        async move {
+                            let mode = user_mode.lock().unwrap().clone();
+                            match mode.as_str() {
+                                "error" => (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    Json(serde_json::json!({"error": "nexus down"})),
+                                )
+                                    .into_response(),
+                                "timeout" => {
+                                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                                    Json(serde_json::json!({
+                                        "details": {"id": ME, "name": "Me", "links": []},
+                                        "counts": {"followers": 0, "following": 2}
+                                    }))
+                                    .into_response()
+                                }
+                                "nobody" => Json(serde_json::json!({
+                                    "details": {"id": ME, "name": "Me", "links": []},
+                                    "counts": {"followers": 0, "following": 0}
+                                }))
+                                .into_response(),
+                                "not_found" => (
+                                    StatusCode::NOT_FOUND,
+                                    Json(serde_json::json!({"error": "not found"})),
+                                )
+                                    .into_response(),
+                                _ => Json(serde_json::json!({
+                                    "details": {"id": ME, "name": "Me", "links": []},
+                                    "counts": {"followers": 0, "following": 2}
+                                }))
+                                .into_response(),
+                            }
                         }
                     }
                 }),
@@ -842,6 +891,42 @@ mod tests {
             search_hits.load(Ordering::SeqCst),
             1,
             "second preview must reuse cached wot answer without hitting Pinakes"
+        );
+
+        // 2b. Empty `wot`: Nexus error & timeout report "Pubky did not answer..." and are NOT cached;
+        // once Nexus recovers, the immediate repeat returns "follows nobody" / "Your network has no music..."
+        *user_mode.lock().unwrap() = "error".into();
+        let rules_err: Rules = serde_json::from_value(json!({"reach": "wot", "tags": ["emptytag"]})).unwrap();
+        let err_nex = network(&s, &rules_err).await.unwrap_err();
+        assert!(
+            err_nex.note.contains("Pubky did not answer"),
+            "Nexus error must not say network has no music: {err_nex:?}"
+        );
+        *user_mode.lock().unwrap() = "nobody".into();
+        let ans_nobody = network(&s, &rules_err).await.unwrap();
+        assert!(
+            ans_nobody
+                .note
+                .as_deref()
+                .unwrap_or("")
+                .contains("follows nobody"),
+            "after Nexus recovery, immediate retry must report follows nobody (not cached error): {ans_nobody:?}"
+        );
+
+        *user_mode.lock().unwrap() = "timeout".into();
+        let rules_to: Rules =
+            serde_json::from_value(json!({"reach": "wot", "tags": ["emptytagto"]})).unwrap();
+        let err_to = network(&s, &rules_to).await.unwrap_err();
+        assert!(
+            err_to.note.contains("Pubky did not answer in time"),
+            "Nexus timeout must say Pubky did not answer in time: {err_to:?}"
+        );
+        *user_mode.lock().unwrap() = "follows".into();
+        let ans_follows = network(&s, &rules_to).await.unwrap();
+        assert_eq!(
+            ans_follows.note.as_deref(),
+            Some("Your network has no music with these tags yet."),
+            "after Nexus timeout recovery, immediate retry must report empty network: {ans_follows:?}"
         );
 
         // 3. When `/v1/user/{id}/reach-set` is 404 (uncached viewer `OTHER`), songs STILL come with nobody named wrongly

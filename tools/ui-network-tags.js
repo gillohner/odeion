@@ -43,13 +43,21 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         ...(mobile ? { '/info': { body: { name: 'Phone', version: '0', mode: 'phone', capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'suggested-tags'] } } } : {}),
         '/discover/tags/dub': { body: { count: 1, taggers: 1, items: [{ uri: fx.SONG, title: fx.track.title, artist: 'Kiasmos', kind: 'track', taggers: 1, plays_from: { service: 'library', kind: 'track', id: '1' } }] } },
         '/discover/co-tags': { body: { tags: [] } },
-        '/tags': { body: { tags: [] } },
+        '/tags': { body: { tags: [{ label: 'house', count: 1 }] } },
         '/tags/suggestions': {
           body: {
             mine: [{ label: 'chill', origin: 'mine', count: 2, by: [] }],
             following: [{ label: 'dub', origin: 'following', count: 1, by: ['o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy'] }],
-            network: [{ label: 'idm', origin: 'network', count: 1, by: ['bgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo'] }],
-            suggested: [{ label: 'frenchcore', origin: 'suggested:song', count: 0, by: [] }],
+            network: [
+              { label: 'house', origin: 'network', count: 1, by: ['bgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo'] },
+              { label: 'idm', origin: 'network', count: 1, by: ['bgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo'] },
+            ],
+            suggested: [
+              { label: 'chill', origin: 'suggested:song', count: 0, by: [] },
+              { label: 'house', origin: 'suggested:song', count: 0, by: [] },
+              { label: 'idm', origin: 'suggested:song', count: 0, by: [] },
+              { label: 'frenchcore', origin: 'suggested:song', count: 0, by: [] },
+            ],
             genres: [{ label: 'ambient', origin: 'genre', count: 0, by: [] }],
           },
         },
@@ -184,9 +192,13 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       await page.click('[data-htag-plus]');
       await page.waitForSelector('.htag-sugg [data-tsugg="idm"]');
       const pickOrder = await page.$$eval('.htag-sugg [data-tsugg]', (els) => els.map((e) => e.dataset.tsugg));
+      const ownCount = await page.$$eval('.htag-sugg [data-tsugg="house"]', (els) => els.length);
+      const chillCount = await page.$$eval('.htag-sugg [data-tsugg="chill"]', (els) => els.length);
+      const idmCount = await page.$$eval('.htag-sugg [data-tsugg="idm"]', (els) => els.length);
       check(
-        JSON.stringify(pickOrder) === JSON.stringify(['chill', 'dub', 'idm', 'frenchcore', 'ambient']),
-        `${at}: picker lists mine -> following -> network -> suggested -> genre (${JSON.stringify(pickOrder)})`,
+        JSON.stringify(pickOrder) === JSON.stringify(['chill', 'dub', 'idm', 'frenchcore', 'ambient'])
+        && ownCount === 0 && chillCount === 1 && idmCount === 1,
+        `${at}: picker lists mine -> following -> network -> suggested -> genre, drops own and deduplicates mine/network/suggested (${JSON.stringify(pickOrder)}, house=${ownCount}, chill=${chillCount}, idm=${idmCount})`,
       );
       const idmAttr = await page.evaluate(() => {
         const b = document.querySelector('.htag-sugg [data-tsugg="idm"]');
