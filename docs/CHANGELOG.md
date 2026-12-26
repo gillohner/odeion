@@ -32,6 +32,10 @@ Newest first. Dates are when the change landed on `main`.
 
 - **On Collections, *New › Open shared link…* keeps your pasted link in the dialog when it can’t be opened** so you can fix a typo or try again without starting over, and *Duplicate* on a shared collection refreshes your collections list even after an earlier read failed. Tests: `tools/ui-phone-page-buttons.js`, `tools/ui-phone-shared-copy.js`.
 
+### 2026-12-26
+
+- **Collections and selections that mix streaming songs with songs from your library now skip songs you removed from your library instead of queueing dead entries,** and tapping a removed song's own row says it isn't in the library any more without starting another song. Switching to a speaker while a lookup loads no longer overwrites the speaker's *Starting…* line. Tests: `tools/ui-playlist-said-once.js`, `tools/ui-late-start.js`.
+
 ### 2026-12-25
 
 - ***Bring files here* keeps your folder path on a blank or failed submit** so you can fix it without re-opening the dialog and re-typing it, and still tracks a started job if you close the dialog while it starts. Submitting a blank API token on the Log in screen asks you to paste a token and puts focus in the box, and other node errors stay on the Log in screen instead of signing you in. Tests: `tools/ui-copy-jobs-retry.js`, `tools/ui-logout-limit.js`.

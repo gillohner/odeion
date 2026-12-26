@@ -111,43 +111,50 @@
     ];
     let addedCount = list.length;
     let ok = false;
-    if (list.every((t) => t.track_id != null)) {
-      // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
-      // no song under "Starting on…": a random one starts, not the first)
-      const reads = how === 'replace' && list.some((t) => !trackRead(t.track_id));
-      // (This browser's too are read in its own turn, so a switch of zone while they are read can't
-      // send them to the zone switched to; before, they went there)
-      if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
-      const rw = reads ? readWait(zoneOf(o), o.shuffle ? '' : list[0].title || '', o.turn && o.turn.signal) : null;
-      try {
-        const tr = (await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null)).filter((t) => t && t.id != null);
-        // (songs removed from the library since the page was read are passed over, and said. The very song that was
-        // pressed gone: nothing starts, never the next one in its place)
-        const pressedGone = o.row && first === list[0] && !(tr.length && String(tr[0].id) === String(first.track_id));
-        if (!tr.length || pressedGone) {
-          if (add || !overtaken(o.ask)) toast(pressedGone || slice.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
-          return false;
-        }
-        addedCount = tr.length;
-        if (tr.length < list.length) leftParts.push(`${countOf(list.length - tr.length, 'songs')} no longer in the library`);
-        const callOpt = add && leftParts.length ? { ...o, quiet: true } : o;
-        if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep();
-        ok = await (how === 'replace' ? playTracks(tr, true, 'end', callOpt) : playTracks(tr, false, how, callOpt));
-      } catch (e) { if (add || !overtaken(o.ask)) toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
-    } else {
-      // In a mixed queue a library row has track_id, not a provider URI.
-      // Keep every playable row (and duplicates) in its original position.
-      let items = list.map((t) => qOf(t, fallback));
-      const yt = ytLeftOut(items, o);
-      const ytAll = yt > 0 && yt === items.length;
-      if (yt > 0 && !ytAll) {
-        items = items.filter((q) => !ytOf(q.uri));
-        leftParts.push(`${countOf(yt, 'YouTube items')} only ${hereOnly()}`);
-        addedCount = items.length;
+    // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
+    // no song under "Starting on…": a random one starts, not the first. In a mixed list its library songs are read too)
+    const lib = list.filter((t) => t.track_id != null);
+    const unread = lib.some((t) => !trackRead(t.track_id));
+    const reads = how === 'replace' && unread;
+    // (This browser's too are read in its own turn, so a switch of zone while they are read can't
+    // send them to the zone switched to; before, they went there)
+    if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
+    // (an add on This browser has the wait's time limit only: nothing starts, so nothing spins but its own button)
+    const rw = reads || (unread && onBrowser(o)) ? readWait(zoneOf(o), o.shuffle ? '' : list[0].title || '', o.turn && o.turn.signal, 20, !reads) : null;
+    try {
+      const read = new Map((await readTracks(lib.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null)).filter((t) => t && t.id != null).map((t) => [String(t.id), t]));
+      // (songs removed from the library since the page was read are passed over, and said. The very song that was
+      // pressed gone: nothing starts, never the next one in its place)
+      const still = list.filter((t) => t.track_id == null || read.has(String(t.track_id)));
+      const pressedGone = o.row && first === list[0] && still[0] !== first;
+      if (!still.length || pressedGone) {
+        if (add || !overtaken(o.ask)) toast(pressedGone || slice.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
+        return false;
       }
-      const callOpt = add && leftParts.length && !ytAll ? { ...o, quiet: true } : o;
-      ok = await (how === 'replace' ? playSourceItems(items, true, 'end', callOpt) : playSourceItems(items, false, how, callOpt));
-    }
+      addedCount = still.length;
+      if (still.length < list.length) leftParts.push(`${countOf(list.length - still.length, 'songs')} no longer in the library`);
+      const keep = () => { if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep(); };
+      if (lib.length === list.length) {
+        const tr = still.map((t) => read.get(String(t.track_id)));
+        const callOpt = add && leftParts.length ? { ...o, quiet: true } : o;
+        keep();
+        ok = await (how === 'replace' ? playTracks(tr, true, 'end', callOpt) : playTracks(tr, false, how, callOpt));
+      } else {
+        // In a mixed queue a library row has track_id, not a provider URI.
+        // Keep every playable row (and duplicates) in its original position.
+        let items = still.map((t) => qOf(t, fallback));
+        const yt = ytLeftOut(items, o);
+        const ytAll = yt > 0 && yt === items.length;
+        if (yt > 0 && !ytAll) {
+          items = items.filter((q) => !ytOf(q.uri));
+          leftParts.push(`${countOf(yt, 'YouTube items')} only ${hereOnly()}`);
+          addedCount = items.length;
+        }
+        const callOpt = add && leftParts.length && !ytAll ? { ...o, quiet: true } : o;
+        keep();
+        ok = await (how === 'replace' ? playSourceItems(items, true, 'end', callOpt) : playSourceItems(items, false, how, callOpt));
+      }
+    } catch (e) { if (add || !overtaken(o.ask)) toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
     const leftMsg = leftParts.length ? `${leftParts.join(', ')} left out` : '';
     if (ok && leftMsg && (add || !overtaken(o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
     return ok;
