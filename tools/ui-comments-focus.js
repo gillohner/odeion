@@ -1137,6 +1137,7 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); });
         await redrawPage();
         for (let k = 0; k < 200 && getsAsked === readsPreAE; k++) await sleep(40);
+        check(getsAsked > readsPreAE, `${at}: the comments are read while the DELETE is out (${getsAsked - readsPreAE} read)`);
         releaseAeDel(); delGate = null;
         await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
         releaseAeGet(); getGate = null;

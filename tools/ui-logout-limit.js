@@ -313,6 +313,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         }
         if (meMode === 'objerr') return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'busy' } }) });
         if (meMode === 'norole') return r.fulfill({ status: 200, contentType: 'text/html', body: '<html>login proxy</html>' });
+        if (meMode === 'otherjson') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
         if (meMode === '503') return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'node starting' }) });
         if (meMode === '401') return r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'unauthorized' }) });
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ role: 'owner', name: 'Owner' }) });
@@ -342,6 +343,12 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       const noRoleErr = await page.evaluate(() => ({ err: document.querySelector('#tokerr')?.textContent || '', hidden: document.querySelector('#loginpage').hidden }));
       check(!noRoleErr.hidden && noRoleErr.err.length > 0, `${at}: 200 without role in JSON stays on Log in (${JSON.stringify(noRoleErr)})`);
       if (!noRoleErr.hidden) {
+        meMode = 'otherjson';
+        await page.click('#tokform button[type="submit"]');
+        const other = await page.waitForFunction(() => { const b = document.querySelector('#tokform button[type="submit"]'); const s = document.querySelector('#tokerr')?.textContent || ''; return document.querySelector('#loginpage').hidden ? 'signed in' : s && b.getAttribute('aria-busy') !== 'true' ? s : null; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => 'nothing');
+        check(/Odeion node/.test(other), `${at}: another service's JSON without role stays on Log in (${other})`);
+      }
+      if (!await page.evaluate(() => document.querySelector('#loginpage').hidden)) {
         meMode = '401';
         await page.fill('#tok', 'wrong-token');
         await page.click('#tokform button[type="submit"]');
@@ -382,11 +389,13 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         await until(() => tokInfoCalls >= 1);
         await page.waitForTimeout(200);
         const callsAfterRing = tokInfoCalls;
+        const lateIn = page.waitForEvent('requestfinished', { predicate: (q) => q.headers().authorization === 'Bearer late-token', timeout: 30000 }).then(() => true, () => false);
         lateMeHold(); lateMeHold = null;
+        const lateCame = await lateIn;
         await page.waitForTimeout(200);
         const callsAfterLateMe = tokInfoCalls;
         const storedToken = await page.evaluate(() => localStorage.getItem('pm.token'));
-        check(callsAfterLateMe === callsAfterRing && storedToken === 'ring-token', `${at}: late /v1/me after Ring sign-in does not overwrite token or connect twice (${callsAfterRing}->${callsAfterLateMe}, tok=${storedToken})`);
+        check(lateCame && callsAfterLateMe === callsAfterRing && storedToken === 'ring-token', `${at}: late /v1/me after Ring sign-in does not overwrite token or connect twice (came ${lateCame}, ${callsAfterRing}->${callsAfterLateMe}, tok=${storedToken})`);
       }
     }
 

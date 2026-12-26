@@ -726,7 +726,7 @@ const armGate = (sim, kind) => {
           holdPlaylists = false;
           await im.page.evaluate(() => { const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; } });
           scanning = false;
-          await until(() => im.page.evaluate((id) => {
+          const outDrawn = await until(() => im.page.evaluate((id) => {
             const d = document.querySelector(`details[data-svc="${id}"][open]`);
             return !!d && !d.querySelector('#spotmine, #scmine, #tidalpls') && !!d.querySelector('.svc-body > div');
           }, svc.id));
@@ -734,7 +734,7 @@ const armGate = (sim, kind) => {
           const cameOut = await orderIn();
           await sleep(150);
           const outToast = await im.page.evaluate(() => (document.querySelector('#toast')?.classList.contains('show') ? document.querySelector('#toast').textContent.trim() : ''));
-          check(cameOut && !(await im.page.$('dialog[open]')) && !/isn’t on .* any more/i.test(outToast), `${at} importPlaylist (${svc.id} signed out during play-order): does not claim playlist is gone (${JSON.stringify(outToast)})`);
+          check(!!outDrawn && cameOut && !(await im.page.$('dialog[open]')) && !/isn’t on .* any more/i.test(outToast), `${at} importPlaylist (${svc.id} signed out during play-order): does not claim playlist is gone (${JSON.stringify(outToast)})`);
           await im.context.close(); continue;
         }
         scanning = false;

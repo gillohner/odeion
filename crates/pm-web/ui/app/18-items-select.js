@@ -187,6 +187,8 @@
   const keepMade = (made) => { if (made && !signedOut() && !accountForgotten) editPlaylists((l) => [made, ...l.filter((p) => p.id !== made.id)]); };
   const collectionMade = async (made) => { if (signedOut() || accountForgotten) return; keepMade(made); await readPlaylists(true); };
   const playlistWriteSeq = () => ++playlistsAsked;
+  // (collections whose sharing (`vis:<id>`) or deletion (`del:<id>`) is under way: the page can be drawn again meanwhile)
+  const plBusy = new Set();
   const applyPlaylistSummary = async (plId, seq, summary) => {
     const cur = summary ? state.playlists.find((x) => x.id === plId) : null;
     if (cur) {

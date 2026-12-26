@@ -158,7 +158,7 @@
           setTimeout(() => { m.classList.remove('snap'); m.style.transform = `translateX(${dx < 0 ? w * 0.4 : -w * 0.4}px)`; void m.offsetWidth; m.classList.add('snap'); m.style.transform = ''; m.style.opacity = ''; setTimeout(() => m.classList.remove('snap'), 260); }, 200);
         } else { m.style.transform = ''; m.style.opacity = ''; setTimeout(() => m.classList.remove('snap'), 260); }
       } else if (m) { m.classList.remove('dragging'); m.style.transform = ''; m.style.opacity = ''; }
-      if (g.dir && el === overlay) endNpPress(false);
+      if (g.dir && el === overlay) { endNpPress(false); clearNpTouch(); } // (its touchend is still to come: the swipe's own draw doesn't wait for it)
       if (run) run(g.from);
       if (g.dir && el === overlay) {
         flushNpPress();
@@ -400,7 +400,12 @@
     clearTimeout(npTouchTimer);
     npTouchTimer = setTimeout(() => { clearNpTouch(); if (!overlay.hidden && state.npNeedsRedraw) npStale(); }, 5000);
   };
-  overlay.addEventListener('touchstart', () => { if (!overlay.hidden) bumpNpTouch(); }, { capture: true, passive: true });
+  overlay.addEventListener('touchstart', (e) => {
+    if (overlay.hidden) return;
+    bumpNpTouch();
+    // (taken out of the page under the finger, what it pressed still gets the touch's end, the document doesn't)
+    for (const ev of ['touchend', 'touchcancel']) e.target.addEventListener(ev, onNpTouchDone, { passive: true });
+  }, { capture: true, passive: true });
   document.addEventListener('touchmove', () => { if (npTouch && !overlay.hidden) bumpNpTouch(); }, { capture: true, passive: true });
   const onNpTouchDone = (e) => {
     if (!npTouch || (e.touches && e.touches.length > 0)) return;
@@ -409,6 +414,14 @@
   };
   document.addEventListener('touchend', onNpTouchDone, { capture: true, passive: true });
   document.addEventListener('touchcancel', onNpTouchDone, { capture: true, passive: true });
+  // (a press that ends outside Now playing sends it no pointerup: what waits for it is drawn then too)
+  const onNpSwipeDone = (e) => {
+    if (!npSwiping || !e.isPrimary || e.pointerType === 'mouse') return;
+    npSwiping = false;
+    setTimeout(() => { if (!overlay.hidden && state.npNeedsRedraw) npStale(); }, 0);
+  };
+  document.addEventListener('pointerup', onNpSwipeDone, true);
+  document.addEventListener('pointercancel', onNpSwipeDone, true);
   const flushNpPress = () => {
     if (!npPressWait.length) return;
     const fns = npPressWait; npPressWait = [];
@@ -703,8 +716,8 @@
       x: (e) => (state.npSheet ? inSheet(origin(e)) : !!e.target.closest('.np-big')),
       left: (o) => { if (inSheet(o)) npStep(1); else if (o === 'cover' || o === 'cover-scroll') { $('#next').click(); setTimeout(renderNowPlaying, 400); } },
       right: (o) => { if (inSheet(o)) npStep(-1); else if (o === 'cover' || o === 'cover-scroll') { $('#prev').click(); setTimeout(renderNowPlaying, 400); } },
-      up: (o) => { if (!state.npSheet && !inSheet(o) && o !== 'cover-scroll' && o !== 'body-scroll' && !npScroller()) { state.npSheet = 'queue'; renderNowPlaying(); const f = $('.np-sheet-tabs [data-npsheet="queue"]', overlay); if (f) f.focus({ preventScroll: true }); } },
-      down: (o) => { if (o === 'head') closeNpSheet(); else if (!inSheet(o) && !state.npSheet && o !== 'cover-scroll' && o !== 'body-scroll' && !npScroller()) toggleNowPlaying(); },
+      up: (o) => { if (!state.npSheet && !inSheet(o) && o !== 'cover-scroll' && o !== 'body-scroll') { state.npSheet = 'queue'; renderNowPlaying(); const f = $('.np-sheet-tabs [data-npsheet="queue"]', overlay); if (f) f.focus({ preventScroll: true }); } },
+      down: (o) => { if (o === 'head') closeNpSheet(); else if (!inSheet(o) && !state.npSheet && o !== 'cover-scroll' && o !== 'body-scroll') toggleNowPlaying(); },
     });
   }
   // Put back what the last render had (scroll, focus) once the content it needs is there; for that

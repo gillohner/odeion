@@ -92,6 +92,8 @@ async function runCollectionDialogRetry(browser) {
     let delGate = null;
     let visSeen = null;
     let delSeen = null;
+    let sock = null;
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { sock = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
     await context.route('**/v1/playlists/c1', async (r) => {
       if (r.request().method() === 'DELETE') {
         if (delSeen) delSeen();
@@ -149,10 +151,36 @@ async function runCollectionDialogRetry(browser) {
     await page.waitForFunction(() => !document.querySelector('dialog[open]') && document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'true');
     check(true, '360 #plshare: 1-tap retry succeeds and marks collection Public');
 
-    // Reset back to private and test + Tag… (Share & tag)
+    // Share's dialog closed while the answer is still out: a press on Share sends nothing more, and the answer still marks it Public
+    const makePrivate = async () => {
+      await page.click('#plshare');
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Make private' }).click();
+      await page.waitForFunction(() => document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'false');
+    };
+    await makePrivate();
+    let visPuts = 0; const countPut = (r) => { if (r.method() === 'PUT' && /\/visibility$/.test(r.url())) visPuts++; }; page.on('request', countPut);
+    const visWaitC = new Promise((res) => { visSeen = res; });
+    visGate = new Promise((res) => { relVis = res; });
+    await page.click('#plshare'); await page.click('dialog[open] button.primary');
+    await Promise.race([visWaitC, sleep(5000).then(() => { throw new Error('PUT /visibility not sent'); })]);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !history.state?.transient);
+    // (the page is drawn again meanwhile, as after any change of the library)
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; document.querySelector('#plshare').dataset.before = '1'; });
+    sock.send(JSON.stringify({ type: 'library_changed' }));
+    const anew = await page.waitForFunction(() => { const b = document.querySelector('#plshare'); return !!b && !b.dataset.before; }, null, { timeout: 8000 }).then(() => true, () => false);
     await page.click('#plshare');
-    await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Make private' }).click();
-    await page.waitForFunction(() => document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'false');
+    const pressed = await page.waitForFunction(() => (document.querySelector('dialog[open]') ? 'a second dialog' : /Still updating sharing/.test(document.querySelector('#toast').textContent) ? 'said' : null), null, { timeout: 5000 }).then((h) => h.jsonValue(), () => 'nothing');
+    check(anew && pressed === 'said' && visPuts === 1, `360 #plshare: pressed again while the closed dialog's Share is still out, on a page drawn anew, says so and sends nothing (${anew}, ${pressed}, ${visPuts} sent)`);
+    if (await page.locator('dialog[open]').count()) { await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.querySelector('dialog[open]')); }
+    relVis(); visGate = null;
+    const cameIn = await page.waitForFunction(() => document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 }).then(() => true, () => false);
+    check(cameIn, '360 #plshare: a dialog closed while Share is out still ends with the collection Public');
+    page.off('request', countPut);
+    if (!cameIn) { await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plshare'); }
+
+    // Reset back to private and test + Tag… (Share & tag)
+    await makePrivate();
 
     visStatus = 500;
     await page.click('#pltag');
@@ -181,6 +209,23 @@ async function runCollectionDialogRetry(browser) {
     await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 
     // 2. ⋯ › Delete collection…: Delete dialog stays open & busy while DELETE runs and on error, then succeeds in 1 tap
+    // Its dialog closed while the DELETE is out: chosen again it says so and opens no second dialog
+    let relDelC; delGate = new Promise((res) => { relDelC = res; }); const delWaitC = new Promise((res) => { delSeen = res; });
+    await openMenu(page, '#plmore'); await page.locator(`${OPEN} .pop-item`, { hasText: 'Delete collection…' }).click();
+    await page.click('dialog[open] button.danger');
+    await Promise.race([delWaitC, sleep(5000).then(() => { throw new Error('DELETE /playlists/c1 not sent'); })]);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !history.state?.transient);
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    await openMenu(page, '#plmore'); await page.locator(`${OPEN} .pop-item`, { hasText: 'Delete collection…' }).click();
+    const delAgain = await page.waitForFunction(() => (document.querySelector('dialog[open]') ? 'a second dialog' : /Still deleting this collection/.test(document.querySelector('#toast').textContent) ? 'said' : null), null, { timeout: 5000 }).then((h) => h.jsonValue(), () => 'nothing');
+    check(delAgain === 'said', `360 Delete collection: chosen again while its DELETE is out says so and asks nothing (${delAgain})`);
+    if (await page.locator('dialog[open]').count()) await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !history.state?.transient);
+    relDelC(); delGate = null;
+    await page.waitForFunction(() => /homeserver offline/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+
     const m = await openMenu(page, '#plmore');
     check(last(m) === 'Delete collection…', `360 #plmore still ends with Delete collection…`);
     await page.locator(`${OPEN} .pop-item`, { hasText: 'Delete collection…' }).click();

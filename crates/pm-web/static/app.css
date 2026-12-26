@@ -3722,10 +3722,10 @@ html[data-shell="phone"] .player .np-art-wait .spin { width: 20px; height: 20px;
 .np2.compact .np-dock { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-1); flex: none; margin: var(--sp-1) -8px 0; }
 .np-dockbtn { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1h); min-width: 0; min-height: 48px; padding: var(--sp-1) var(--sp-1h); border: 0; border-radius: var(--r-pill); background: none; color: var(--fg-2); font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-semibold); line-height: 1.2; cursor: pointer; }
 .np-dockbtn .ic { width: 20px; height: 20px; flex: none; }
-@media (max-width: 359px) {
-  .np2.compact .np-dock:has(> :nth-child(3)) { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
-  .np-dockbtn { gap: var(--sp-1); padding: var(--sp-1); }
-}
+@media (max-width: 359px) { .np-dockbtn { gap: var(--sp-1); padding: var(--sp-1); } }
+/* (large text on the narrowest phones: the icon stands over the word, beside it Lyrics and More run out of their buttons) */
+@media (max-width: 343px) { .np2.compact .np-dock { container: npdock / inline-size; } }
+@container npdock (width < 26ch) { .np-dockbtn { flex-direction: column; gap: 0; } }
 /* (a dock button is drawn over the Mute above it: on a very short screen Mute's box comes down onto
    the dock's top edge, and a tap there opens the sheet, not mutes) */
 .np-dockbtn { position: relative; }

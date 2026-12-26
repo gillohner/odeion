@@ -281,6 +281,8 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       const upOpened = await page.waitForFunction(() => document.querySelector('#nowplaying .np-bsheet:not([hidden])')?.dataset.tab === 'queue', null, { timeout: 5000 }).then(() => true, () => false);
       const valAfterUp = await page.$eval('#npseek', (el) => el.value);
       check(upOpened && !seeks.length && valAfterUp === sb.val, `360x640: swipe up starting on #npseek opens Up next without seeking (${JSON.stringify({ upOpened, seeks, before: sb.val, after: valAfterUp })})`);
+      const upFocus = await page.evaluate(() => { const a = document.activeElement; return a?.closest('.np-sheet-tabs') ? a.dataset.npsheet : a?.id || a?.tagName; });
+      check(upFocus === 'queue', `360x640: Up next opened by a swipe has the focus on its tab (${upFocus})`);
       if (upOpened) {
         await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying')?.dataset.swiped || 0) >= 420, null, { timeout: 2000 });
         await page.click('#npgrab');
@@ -440,12 +442,25 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: finger(380) });
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: finger(330) });
         sock.send(JSON.stringify({ type: 'zone', seq: 1, state: { ...longZone, queue_index: 1, now_playing: { ...longNp, index: 1, position_ms: 0, item: { ...longItem, id: 2, uri: 'track:2', title: 'Flowing River (Extended Festival Mix)' } } } }));
+        // (the mini player shows it: Now playing has been asked to, too)
+        await page.waitForFunction(() => /Flowing River/.test(document.querySelector('#np .np-title')?.textContent || ''), null, { timeout: 5000 });
         await sleep(200);
         const heldDuringScroll = await page.$eval('#nowplaying .np-body', (b) => ({ before: b.dataset.before === '1', top: b.scrollTop }));
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
         const anew = await page.waitForFunction(() => /Flowing River/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || '') && !document.querySelector('#nowplaying .np-body').dataset.before, null, { timeout: 5000 }).then(() => true, () => false);
         const top2 = await page.$eval('#nowplaying .np-body', (b) => b.scrollTop);
         check(heldDuringScroll.before && anew && heldDuringScroll.top > 0 && Math.abs(top2 - heldDuringScroll.top) <= 1, `${at}: mid-scroll song change waits for finger lift and keeps scroll (${JSON.stringify({ heldDuringScroll, anew, top2 })})`);
+        // The cover redrawn under the finger, then the next song: drawn once the finger is up, not seconds later
+        const big = await page.$eval('#nowplaying .np-big', (h) => { h.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = h.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...big, radiusX: 12, radiusY: 12, force: 1 }] });
+        const swapped = await page.evaluate(({ x, y }) => { const h = document.querySelector('#nowplaying .np-big'); const on = h.contains(document.elementFromPoint(x, y)); h.replaceWith(h.cloneNode(true)); return on; }, big);
+        sock.send(JSON.stringify({ type: 'zone', seq: 2, state: { ...longZone, queue_index: 1, now_playing: { ...longNp, index: 1, position_ms: 0, item: { ...longItem, id: 3, uri: 'track:3', title: 'Flowing Again (Extended Festival Mix)' } } } }));
+        await page.waitForFunction(() => /Flowing Again/.test(document.querySelector('#np .np-title')?.textContent || ''), null, { timeout: 5000 });
+        const oldTitle = await page.$eval('#nowplaying .np-titles h1', (h) => h.textContent);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        const soon = await page.waitForFunction(() => /Flowing Again/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || ''), null, { timeout: 2500 }).then(() => true, () => false);
+        check(swapped && /Flowing River/.test(oldTitle) && soon, `${at}: what the finger pressed is gone from the page: the next song shows once the finger is up (${swapped}, "${oldTitle}", ${soon})`);
+        await page.$eval('#nowplaying .np-body', (b, top) => { b.scrollTop = top; }, heldDuringScroll.top);
         // Switching speakers resets Now playing's scroll to the top
         await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying')?.dataset.swiped || 0) >= 420, null, { timeout: 2000 });
         await page.click('#npzone');
@@ -556,25 +571,38 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
         const top3 = await page.$eval('#nowplaying .np-body', (b) => b.scrollTop);
         check(left.t > 0 && left.shut && top3 === 0, `${at}: opened again it starts at its top (${JSON.stringify(left)} -> ${top3})`);
       }
+      if (zoom > 1) {
+        // A swipe down from the top row, which doesn't scroll, closes Now playing at large text too
+        await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying').dataset.swiped || 0) >= 420, null, { timeout: 5000 });
+        const row = await page.evaluate(() => { const r = document.querySelector('#nowplaying .np-top').getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2; return { x, y, open: !document.querySelector('#nowplaying').hidden, sheet: !document.querySelector('#nowplaying .np-bsheet').hidden, on: !!document.elementFromPoint(x, y)?.closest('.np-top') }; });
+        const cdp2 = await context.newCDPSession(page); const on = (y) => [{ x: row.x, y, radiusX: 12, radiusY: 12, force: 1 }];
+        await cdp2.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: on(row.y) });
+        for (let i = 1; i <= 10; i++) { await cdp2.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: on(row.y + i * 16) }); await sleep(16); }
+        await cdp2.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        const closed = await page.waitForFunction(() => document.querySelector('#nowplaying').hidden, null, { timeout: 5000 }).then(() => true, () => false);
+        check(row.open && !row.sheet && row.on && closed, `${at}: a swipe down from the top row closes Now playing (${JSON.stringify({ ...row, closed })})`);
+      }
       check(!state.errors.length, `${at}: no page errors${state.errors.length ? ': ' + state.errors.join(' | ') : ''}`);
       await context.close();
     }
-    // 320x640 zoom200 with DejaVu Sans: .np-dockbtn icons and labels stay inside their buttons
+    // 320x640 zoom200 with letters as wide as DejaVu Sans (GitHub's runner has it, not every machine): .np-dockbtn icons and labels stay inside their buttons
     {
       const { page, context, state } = await fx.create(browser, 320, { mobile: true, touch: true, fixtures: twoZoneFixtures });
       await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [longZone] })); });
       await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
       await page.setViewportSize({ width: 320, height: 640 });
       await fx.go(page, '/albums'); await page.waitForSelector('#np');
-      await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; } body { font-family: "DejaVu Sans", sans-serif; }' });
+      await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; } * { font-size-adjust: ch-width 0.64 !important; }' });
       await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-dock'); await sleep(300);
+      const em = await page.evaluate(() => { const s = document.createElement('span'); s.style.cssText = 'position:absolute;font-size:20px'; s.textContent = '0'.repeat(20); document.body.append(s); const w = s.getBoundingClientRect().width / 20 / parseFloat(getComputedStyle(s).fontSize); s.remove(); return Math.round(w * 100) / 100; });
+      check(em >= 0.6, `320x640 zoom200 dock: the wide letters are drawn (0 is ${em} em)`);
       const dockBtns = await page.evaluate(() => [...document.querySelectorAll('#nowplaying .np-dockbtn')].map((b) => {
         const br = b.getBoundingClientRect();
         const ir = b.querySelector('.ic').getBoundingClientRect();
         const sr = b.querySelector('span').getBoundingClientRect();
         return { txt: b.textContent.trim(), icOut: Math.round((br.left - ir.left) * 10) / 10, spOut: Math.round((sr.right - br.right) * 10) / 10 };
       }));
-      check(dockBtns.length === 3 && dockBtns.every((b) => b.icOut <= 0.5 && b.spOut <= 0.5), `320x640 zoom200 DejaVu Sans: .np-dockbtn icons and labels stay inside their buttons (${JSON.stringify(dockBtns)})`);
+      check(dockBtns.length === 3 && dockBtns.every((b) => b.icOut <= 0.5 && b.spOut <= 0.5), `320x640 zoom200 wide letters: .np-dockbtn icons and labels stay inside their buttons (${JSON.stringify(dockBtns)})`);
       check(!state.errors.length, `320x640 zoom200 dock: no page errors`);
       await context.close();
     }

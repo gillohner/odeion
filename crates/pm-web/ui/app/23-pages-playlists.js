@@ -1140,11 +1140,10 @@
             const t = `pubky://${key.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
             toast(await copyText(t) ? 'Link copied' : t);
           };
-          let delBusy = false;
           const finishDelete = () => { if (state.view === 'playlist' && state.viewArg === plId) setView('playlists'); else if (state.view === 'playlists') render(); };
           const deleteCollection = async (keepDlg = false) => {
-            if (delBusy) { toast('Still deleting this collection…', 'wait'); return false; }
-            delBusy = true;
+            if (plBusy.has('del:' + plId)) { toast('Still deleting this collection…', 'wait'); return false; }
+            plBusy.add('del:' + plId);
             try {
               let kept = false;
               await api('DELETE', `/playlists/${d.summary.id}`, undefined, { onHeaders: (hdr) => { kept = hdr.get('x-public-kept') === '1'; } });
@@ -1155,11 +1154,12 @@
               if (!keepDlg) toast(er.message, 'error');
               else throw er;
               return false;
-            } finally { delBusy = false; }
+            } finally { plBusy.delete('del:' + plId); }
           };
           $('#plmore').onclick = (e) => itemMenu(e.currentTarget, { kind: 'playlist', title: d.summary.name, songs, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [...(pub && sharer ? [{ label: 'Copy Pubky link', icon: 'copy', run: () => copyLink() }] : []), { label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
             // Delete is beside Play only in a wide desktop window (CSS, so it follows a resize); else here
             ...($('#pldel') && $('#pldel').getClientRects().length ? [] : [{ label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => {
+              if (plBusy.has('del:' + plId)) { toast('Still deleting this collection…', 'wait'); return; }
               let deleted = false; let closed = false;
               const ok = await choiceDialog({
                 title: 'Delete this collection?',
@@ -1209,7 +1209,7 @@
               ...(t.connect && t.connect.length ? [{ label: `Connect ${t.connect.map((c) => SERVICE_NAMES[c] || c).join(' or ')}`, icon: 'plus', run: () => setView('sources', connectArg(t.connect)) }] : []),
               ...(t.id ? [{ label: 'Find another version', icon: 'disc', run: () => setView('item', { kind: 'song', id: t.id }) }] : [])]);
           });
-          let visBusy = false;
+          const visBusy = () => plBusy.has('vis:' + plId);
           const applyVis = async (nextPub, r, was, act, gen) => {
             const rSum = (r && r.summary) || {};
             toast(
@@ -1236,11 +1236,11 @@
             }
           };
           const saveVis = async (nextPub) => {
-            if (visBusy) { toast('Still updating sharing…', 'wait'); return null; }
-            visBusy = true;
+            if (visBusy()) { toast('Still updating sharing…', 'wait'); return null; }
+            plBusy.add('vis:' + plId);
             try {
               return await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: nextPub });
-            } finally { visBusy = false; }
+            } finally { plBusy.delete('vis:' + plId); }
           };
           const setVis = async (nextPub, had = false) => {
             const gen = navGen;
@@ -1277,7 +1277,7 @@
           let shBusy = false;
           const sh = $('#plshare'); if (sh) sh.onclick = async () => {
             if (shBusy) return;
-            if (visBusy) { toast('Still updating sharing…', 'wait'); return; }
+            if (visBusy()) { toast('Still updating sharing…', 'wait'); return; }
             shBusy = true;
             try {
               if (!pub) {
@@ -1307,7 +1307,7 @@
             const tb = $('#pltag', tagsBox); if (!tb) return;
             tb.onclick = async () => {
               if (tagBusy) return;
-              if (visBusy) { toast('Still updating sharing…', 'wait'); return; }
+              if (visBusy()) { toast('Still updating sharing…', 'wait'); return; }
               tagBusy = true;
               const gen = navGen;
               try {
