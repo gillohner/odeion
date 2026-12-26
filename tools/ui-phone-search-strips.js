@@ -18,7 +18,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 const NAMES = ['Journey', 'Journey Band', 'Journey South', 'Journeyman', 'The Journey', 'Journey Home'];
 const searchHits = [
   ...NAMES.map((t, i) => ({ kind: 'artist', id: i ? `mb-artist-${i}` : 'lib-11', title: `${t} Artists`, subtitle: '', keys: [`artist:${i ? `mb${i}` : 11}`] })),
-  ...NAMES.map((t, i) => ({ kind: 'album', id: i ? `mb-album-${i}` : 'lib-7', title: `${t} Record`, subtitle: 'Sefa', keys: [`album:${i ? `mb${i}` : 7}`] })),
+  ...NAMES.map((t, i) => ({ kind: 'album', id: i ? `mb-album-${i}` : 'lib-7', title: `${t} Record`, subtitle: 'Sefa', keys: [`album:${i ? `mb${i}` : 7}`], ...(i ? { source: 'tidal', site: 'TIDAL', sources: [{ source: 'tidal', id: `album:${i}`, label: 'TIDAL', url: `https://tidal.com/browse/album/${i}` }] } : {}) })), // (a service's cover also says "from TIDAL", read out only)
   ...NAMES.map((t, i) => ({ kind: 'song', id: `lib-${i + 1}`, title: `${t} Song`, subtitle: 'Sefa', keys: [`track:${i + 1}`], track_id: i + 1 })),
 ];
 const tracks = NAMES.map((t, i) => ({ ...fx.track, id: i + 1, title: `${t} Song` }));
@@ -69,6 +69,7 @@ const measure = (page) => page.evaluate(() => {
           check(s && s.firstLeft === s.headLeft, `${tag}: the first ${k} cover lines up with the heading (${s && `${s.firstLeft} vs ${s.headLeft}`})`);
           check(s && s.tileWidth >= 120 && s.third >= 24 && s.third < s.tileWidth / 2, `${tag}: two ${k} covers and part of a third show (${s && `covers ${s.tileWidth} px, ${s.third} px of the third`})`);
         }
+        check(await page.locator('#sresults [data-skind="album"] .tile > .sr-only').count() > 0, `${tag}: a service's cover says where it is from`);
         check(m.overflowX <= 0 && m.mainOverflowX <= 0, `${tag}: the page itself doesn't scroll sideways (document ${m.overflowX}, main ${m.mainOverflowX})`);
         // Before: the first song began 3.5 to 3.8 screens down
         check(m.songDown != null && m.songDown < 2 * m.screen, `${tag}: the first song is less than two screens down (${m.songDown} px, a screen is ${m.screen} px)`);
