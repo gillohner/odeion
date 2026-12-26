@@ -409,6 +409,8 @@ async function runZoneRefusalChecks(browser) {
     ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: zonesNow }));
   });
   let releaseAlbum = null;
+  let releasePlay;
+  let releaseDevs;
   try {
     let trackHits = 0;
     let holdTrack1 = false;
@@ -488,43 +490,222 @@ async function runZoneRefusalChecks(browser) {
     const staleOpen = await page.evaluate(() => !document.querySelector('#zonepop').hidden);
     check(!staleOpen, `stale menu Play next refusal after navigating away does not open #zonepop (${staleOpen})`);
 
-    // 4. Spotify Connect Select Play still closes selection
-    const spSong = { uri: 'spotify:track:123', title: 'Connect Song', artist: 'Sefa', duration_ms: 180000 };
-    await context.route('**/v1/playlists/c1', (r) => r.fulfill({
+    // 4. Spotify Connect Select Play waits until Spotify takes the play (and keeps Select open if no device is online)
+    const spSong = { title: 'Connect Song 1', artist: 'Sefa', uri: 'spotify:track:123', duration_ms: 180000 };
+    await context.route('**/v1/item/album/lib-7', (r) => r.fulfill({
       status: 200, contentType: 'application/json',
       body: JSON.stringify({
-        summary: { ...fx.summary, items: 2 },
-        playlist: { ...fx.summary, items: [{ uri: spSong.uri }, { uri: 'spotify:track:456' }] },
-        tracks: [null, null],
-        entries: [{ kind: 'track', uri: spSong.uri }, { kind: 'track', uri: 'spotify:track:456' }],
-        local_tracks: [],
+        kind: 'album', id: 'lib-7', title: 'Connect Album', source_id: 'spotify', source: 'Spotify',
+        target: { album_id: 7 }, artist: { id: 'lib-11', name: 'Sefa' }, year: 2024,
+        plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' },
+        songs: [spSong, { title: 'Connect Song 2', artist: 'Sefa', uri: 'spotify:track:456', duration_ms: 180000 }],
+        albums: [], releases: [], links: [], also_on: [], tags: [], connect: [], open_on: [], versions: [], about: [],
       }),
     }));
-    await context.route('**/v1/playlists/c1/play-from', (r) => r.fulfill({
-      status: 200, contentType: 'application/json',
-      body: JSON.stringify({
-        order: { order: ['spotify'], services: [{ id: 'spotify', name: 'Spotify', connected: true }] },
-        own_order: false,
-        mode: 'connect',
-        items: [
-          { index: 0, uri: spSong.uri, title: 'Connect Song 1', artist: 'Sefa', plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' } },
-          { index: 1, uri: 'spotify:track:456', title: 'Connect Song 2', artist: 'Sefa', plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' } },
-        ],
-      }),
-    }));
-    await fx.go(page, '/playlist/c1');
-    await page.waitForSelector('#plsongs [data-selstart]', { timeout: 5000 });
-    await page.click('#plsongs [data-selstart]');
-    await page.waitForSelector('.selbar');
-    await page.locator('#plsongs .selbox input').first().check();
-    await page.click('.selbar [data-sel="play"]');
-    await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
-    check(!(await page.$('.selbar')), 'Spotify Connect Select Play closes selection even though playSongs returns false');
-    check(!state.errors.length, `zone refusal checks: no page errors (${state.errors.join(' | ')})`);
-  } finally {
-    if (releaseAlbum) releaseAlbum();
-    await context.close();
-  }
+    let spDevices = [];
+    let holdDevs = null;
+    let devsSeen = null;
+    let holdPlay = null;
+    let playSeen = null;
+    await context.route('**/v1/sources/spotify/devices', async (r) => {
+      if (devsSeen) { devsSeen(); devsSeen = null; }
+      if (holdDevs) await holdDevs;
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(spDevices) });
+    });
+    await context.route('**/v1/sources/spotify/play', async (r) => {
+      if (playSeen) { playSeen(); playSeen = null; }
+      if (holdPlay) await holdPlay;
+      return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+    });
+    await context.route('**/v1/discover/play*', (r) => r.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify({
+          plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' },
+          spotify_uris: ['spotify:track:99'], items: [], connect: [],
+        }),
+      }));
+      await fx.go(page, '/album/lib-7');
+      await page.waitForSelector('#isongs [data-selstart]', { timeout: 5000 });
+      await page.click('#isongs [data-selstart]');
+      await page.waitForSelector('.selbar');
+      await page.locator('#isongs .selbox input').first().check();
+      holdDevs = new Promise((res) => { releaseDevs = res; });
+      const devsSeenP = new Promise((res) => { devsSeen = res; });
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.click('.selbar [data-sel="play"]');
+      await Promise.race([devsSeenP, new Promise((_, rej) => setTimeout(() => rej(new Error('spotify devices request not sent')), 10000))]);
+      const midDevs = await page.evaluate(() => ({
+        bar: !!document.querySelector('.selbar'),
+        ticked: document.querySelectorAll('#isongs .selbox input:checked').length,
+        busy: document.querySelector('.selbar [data-sel="play"]')?.getAttribute('aria-busy'),
+      }));
+      check(midDevs.bar && midDevs.ticked === 1 && midDevs.busy === 'true', `Spotify Connect Select Play stays open and busy while checking devices (${JSON.stringify(midDevs)})`);
+      releaseDevs();
+      releaseDevs = undefined;
+      holdDevs = null;
+      await page.waitForFunction(() => /No Spotify device online/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
+      const noDev = await page.evaluate(() => ({
+        bar: !!document.querySelector('.selbar'),
+        ticked: document.querySelectorAll('#isongs .selbox input:checked').length,
+        toast: document.querySelector('#toast')?.textContent || '',
+      }));
+      check(noDev.bar && noDev.ticked === 1 && /No Spotify device online/.test(noDev.toast), `Spotify Connect Select Play with no device online keeps selection open with toast (${JSON.stringify(noDev)})`);
+
+      if (!noDev.bar) {
+        await page.click('#isongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.locator('#isongs .selbox input').first().check();
+      }
+      // Queue on Spotify Connect keeps Select open with toast
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.click('.selbar [data-sel="queue"]');
+      await page.waitForFunction(() => /can’t join this queue/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
+      const noQ = await page.evaluate(() => ({
+        bar: !!document.querySelector('.selbar'),
+        ticked: document.querySelectorAll('#isongs .selbox input:checked').length,
+      }));
+      check(noQ.bar && noQ.ticked === 1, `Spotify Connect Select Queue keeps selection open on refusal (${JSON.stringify(noQ)})`);
+
+      if (!noQ.bar) {
+        await page.click('#isongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.locator('#isongs .selbox input').first().check();
+      }
+      // Single active device succeeds after held /play
+      spDevices = [{ id: 'sp-1', name: 'Speaker', type: 'Speaker', is_active: true }];
+      holdPlay = new Promise((res) => { releasePlay = res; });
+      const playSeenP = new Promise((res) => { playSeen = res; });
+      await page.click('.selbar [data-sel="play"]');
+      await Promise.race([playSeenP, new Promise((_, rej) => setTimeout(() => rej(new Error('spotify play request not sent')), 10000))]);
+      const midPlay = await page.evaluate(() => ({
+        bar: !!document.querySelector('.selbar'),
+        busy: document.querySelector('.selbar [data-sel="play"]')?.getAttribute('aria-busy'),
+      }));
+      check(midPlay.bar && midPlay.busy === 'true', `Spotify Connect Select Play stays open and busy until /play answers (${JSON.stringify(midPlay)})`);
+      releasePlay();
+      releasePlay = undefined;
+      holdPlay = null;
+      await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+      check(!(await page.$('.selbar')), 'Spotify Connect Select Play closes selection once play is taken');
+
+      // Failed /sources/spotify/play keeps Select open with error toast
+      await context.route('**/v1/sources/spotify/play', (r) => r.fulfill({
+        status: 502, contentType: 'application/json',
+        body: JSON.stringify({ error: 'Spotify offline' }),
+      }));
+      await page.click('#isongs [data-selstart]');
+      await page.waitForSelector('.selbar');
+      await page.locator('#isongs .selbox input').first().check();
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.click('.selbar [data-sel="play"]');
+      await page.waitForFunction(() => /Spotify offline/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
+      const failPlay = await page.evaluate(() => ({
+        bar: !!document.querySelector('.selbar'),
+        ticked: document.querySelectorAll('#isongs .selbox input:checked').length,
+      }));
+      check(failPlay.bar && failPlay.ticked === 1, `Spotify Connect Select Play keeps selection open when /play fails (${JSON.stringify(failPlay)})`);
+
+      // Two devices open picker menu while keeping Select open, then picking a device closes Select
+      await context.route('**/v1/sources/spotify/play', (r) => r.fulfill({
+        status: 200, contentType: 'application/json', body: '{}',
+      }));
+      spDevices = [
+        { id: 'sp-1', name: 'Speaker', type: 'Speaker', is_active: false },
+        { id: 'sp-2', name: 'Kitchen', type: 'Speaker', is_active: false },
+      ];
+      if (!failPlay.bar) {
+        await page.click('#isongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.locator('#isongs .selbox input').first().check();
+      }
+      await page.click('.selbar [data-sel="play"]');
+      await page.waitForSelector('.popover.menu:not([hidden]) [role="menuitem"]', { timeout: 5000 });
+      const midMenu = await page.evaluate(() => ({
+        bar: !!document.querySelector('.selbar'),
+        ticked: document.querySelectorAll('#isongs .selbox input:checked').length,
+        menu: document.querySelectorAll('.popover.menu:not([hidden]) [role="menuitem"]').length,
+      }));
+      check(midMenu.bar && midMenu.ticked === 1 && midMenu.menu === 2, `Spotify Connect Select Play keeps selection open while choosing a device (${JSON.stringify(midMenu)})`);
+      await page.locator('.popover.menu:not([hidden]) [role="menuitem"]').first().click();
+      await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+      check(!(await page.$('.selbar')), 'Spotify Connect Select Play closes selection after picking a device');
+
+      // Discoverable link row in Select also awaits Spotify Connect when /discover/play resolves to connect
+      await context.route('**/v1/item/album/lib-8', (r) => r.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify({
+          kind: 'album', id: 'lib-8', title: 'Discover Connect Album', source_id: 'tidal', source: 'TIDAL',
+          artist: { id: 'lib-11', name: 'Sefa' }, year: 2024,
+          plays_from: { service: 'spotify', label: 'Spotify', mode: 'connect' },
+          songs: [
+            { title: 'Link Song 1', artist: 'Sefa', page: 'https://tidal.com/track/99', duration_ms: 180000 },
+            { title: 'Link Song 2', artist: 'Sefa', page: 'https://tidal.com/track/100', duration_ms: 180000 },
+          ],
+          albums: [], releases: [], links: [], also_on: [], tags: [], connect: [], open_on: [], versions: [], about: [],
+        }),
+      }));
+      // Selecting 2 discoverable link rows with 1 active Spotify device closes Select and reports left-out song without claiming it missed a queue
+      spDevices = [{ id: 'sp-1', name: 'Speaker', type: 'Speaker', is_active: true }];
+      await fx.go(page, '/album/lib-8');
+      await page.waitForSelector('#isongs [data-selstart]', { timeout: 5000 });
+      await page.click('#isongs [data-selstart]');
+      await page.waitForSelector('.selbar');
+      await page.locator('#isongs .selbox input').nth(0).check();
+      await page.locator('#isongs .selbox input').nth(1).check();
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.click('.selbar [data-sel="play"]');
+      await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+      await page.waitForFunction(() => /Playing on Spotify \(1 song left out\)/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
+      const discMultiToast = await page.evaluate(() => document.querySelector('#toast')?.textContent || '');
+      check(/Playing on Spotify \(1 song left out\)/.test(discMultiToast), `Discover Spotify Connect multi-select Play reports Spotify playback and left-out song (${JSON.stringify(discMultiToast)})`);
+
+      spDevices = [];
+      await page.click('#isongs [data-selstart]');
+      await page.waitForSelector('.selbar');
+      await page.locator('#isongs .selbox input').first().check();
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.click('.selbar [data-sel="play"]');
+      await page.waitForFunction(() => /No Spotify device online/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
+      const discNoDev = await page.evaluate(() => ({
+        bar: !!document.querySelector('.selbar'),
+        ticked: document.querySelectorAll('#isongs .selbox input:checked').length,
+      }));
+      check(discNoDev.bar && discNoDev.ticked === 1, `Discover Spotify Connect Select Play with no device keeps selection open (${JSON.stringify(discNoDev)})`);
+
+      // Cancelling Select (even if immediately re-opened) while GET /sources/spotify/devices is in flight aborts starting or opening device menu
+      spDevices = [{ id: 'sp-1', name: 'Speaker', type: 'Speaker', is_active: true }];
+      await fx.go(page, '/album/lib-7');
+      await page.waitForSelector('#isongs [data-selstart]', { timeout: 5000 });
+      await page.click('#isongs [data-selstart]');
+      await page.waitForSelector('.selbar');
+      await page.locator('#isongs .selbox input').first().check();
+      holdDevs = new Promise((res) => { releaseDevs = res; });
+      const devsCancelP = new Promise((res) => { devsSeen = res; });
+      let cancelPlayHits = 0;
+      await context.route('**/v1/sources/spotify/play', (r) => { cancelPlayHits++; return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }); });
+      await page.click('.selbar [data-sel="play"]');
+      await Promise.race([devsCancelP, new Promise((_, rej) => setTimeout(() => rej(new Error('spotify devices request not sent')), 10000))]);
+      await page.click('.selbar [data-sel="cancel"]');
+      await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+      await page.click('#isongs [data-selstart]');
+      await page.waitForSelector('.selbar');
+      releaseDevs();
+      releaseDevs = undefined;
+      holdDevs = null;
+      await page.waitForTimeout(150);
+      const cancelState = await page.evaluate(() => ({
+        bar: !!document.querySelector('.selbar'),
+        menuOpen: !document.querySelector('.popover.menu')?.hidden,
+      }));
+      check(cancelPlayHits === 0 && !cancelState.menuOpen && cancelState.bar, `Cancelled and re-opened Select during Spotify Connect /devices does not start stale playback (hits=${cancelPlayHits}, ${JSON.stringify(cancelState)})`);
+
+      check(!state.errors.length, `zone refusal checks: no page errors (${state.errors.join(' | ')})`);
+    } finally {
+      if (releaseDevs) releaseDevs();
+      if (releasePlay) releasePlay();
+      if (releaseAlbum) releaseAlbum();
+      await context.close();
+    }
   // Desktop 768 and 1280 px: when #zonepop opens over #scrim while .selbar is open, #scrim and #zonepop sit above .selbar
   for (const w of [768, 1280]) {
     const { context: dCtx, page: dPage, state: dState } = await fx.create(browser, w, {

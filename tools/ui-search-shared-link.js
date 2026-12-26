@@ -90,6 +90,8 @@ async function run(browser, width, { phone, android }) {
       ['pk: key', `pk:${KEY}`],
       ['pk: key with ?query', `pk:${KEY}?tab=posts`],
       ['pk: key with #hash', `pk:${KEY}#top`],
+      ['PK: fragment', `PK:${KEY}#top`],
+      ['pk: slash query', `pk:${KEY}/?x=1`],
       ['uppercase key', `PUBKY://${KEY.toUpperCase()}`],
       ['Pubky profile link', `https://pubky.app/profile/${KEY}`],
     ]) {

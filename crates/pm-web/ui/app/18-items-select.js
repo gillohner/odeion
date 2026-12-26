@@ -73,12 +73,13 @@
       return false;
     }
     // (nothing of the library's in it: refused before it takes a number or a turn, so it calls off no Play still being read)
-    if (connect && add && !slice.some((t) => t.track_id != null) && slice.some((t) => t.uri)) return spotifyNoQueue();
+    if (connect && add && !slice.some((t) => t.track_id != null) && slice.some((t) => t.uri)) return spotifyNoQueue(o);
     if (connect) {
       const on = slice.filter((t) => isSpotifyUri(t.uri));
       const head = slice.find(playsDirectly);
       if (!add && !rowDiscover && on.length && head && isSpotifyUri(head.uri)) {
-        spotifyPlay((o.shuffle ? shuffleFrom(on) : on).map((t) => t.uri), anchorEl, o.ask || askQueue(zoneOf(o), false));
+        const p = spotifyPlay((o.shuffle ? shuffleFrom(on) : on).map((t) => t.uri), anchorEl, o.ask || askQueue(zoneOf(o), false), o);
+        if (o.fromSelect) return await p;
         return false;
       }
     }
@@ -101,7 +102,7 @@
       const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how });
       if (ok && o.fromSelect && slice.length > 1) {
         const left = slice.length - 1;
-        toast(add ? `Added to queue (${countOf(left, 'songs')} left out)` : `${countOf(left, 'songs')} that can’t join this queue left out`);
+        toast(o.ref && o.ref.connectPlayed ? `Playing on Spotify (${countOf(left, 'songs')} left out)` : add ? `Added to queue (${countOf(left, 'songs')} left out)` : `${countOf(left, 'songs')} that can’t join this queue left out`);
       }
       return ok;
     }
@@ -569,6 +570,7 @@
   // pin, the next search source, See all songs) takes Select over with the same songs ticked;
   // another page ends it
   let selNow = null;
+  let selSession = 0;
   const selOn = () => (selBar && selNow) || null;
   const selPage = () => pathFor(state.view, state.viewArg) || state.view;
   const selWhere = (section) => section.id || (section.dataset.skind ? `skind:${section.dataset.skind}` : '');
@@ -688,7 +690,7 @@
     if (can(ph)) { ph.tabIndex = -1; ph.focus({ preventScroll: true }); }
   };
   const endSelect = (keepBusy = false, restore = false) => {
-    if (!keepBusy) selBusy.clear();
+    if (!keepBusy) { selBusy.clear(); selSession += 1; }
     const was = selNow; const had = !!selBar;
     if (selBar) { selBar.ro.disconnect(); if (selBar.raf) cancelAnimationFrame(selBar.raf); window.removeEventListener('resize', selBar.onResize); if (window.visualViewport) { window.visualViewport.removeEventListener('resize', selBar.onResize); window.visualViewport.removeEventListener('scroll', selBar.onResize); } selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); document.documentElement.style.removeProperty('--selbar-bottom'); }
     $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); });
@@ -733,14 +735,14 @@
       };
       const runSel = (what, ev, fn, closeOnDone = true) => {
         const tf = trackSelFocus();
-        const job = { page: selNow.page, where: selNow.where, what, ev, tf, p: null, ref: null };
+        const job = { id: selNow.id, page: selNow.page, where: selNow.where, what, ev, tf, p: null, ref: null };
         const raw = (async () => {
           try { return await fn(job); }
           finally {
             tf.stop();
             const still = selBusy.get(what) === job;
             if (still) selBusy.delete(what);
-            if (selOn() && selNow.page === job.page && selNow.where === job.where) {
+            if (selOn() && selNow.id === job.id && selNow.page === job.page && selNow.where === job.where) {
               const refused = !!(job.ref && job.ref.zoneRefused);
               if (closeOnDone && still && !refused) endSelect(false, tf.ok());
               else if ((!closeOnDone || (refused && zonePop.hidden)) && lostFocus()) {
@@ -754,7 +756,7 @@
         selBusy.set(what, job);
         return raw;
       };
-      const closeSame = (job) => { if (selBusy.get(job.what) === job && selOn() && selNow.page === job.page && selNow.where === job.where) endSelect(false, !!(job.tf && job.tf.ok())); };
+      const closeSame = (job) => { if (selBusy.get(job.what) === job && selOn() && selNow.id === job.id && selNow.page === job.page && selNow.where === job.where) endSelect(false, !!(job.tf && job.tf.ok())); };
       $$('[data-sel]', selBar).forEach((b) => b.onclick = async (e) => {
         const what = b.dataset.sel;
         if (what === 'cancel') return endSelect(false, true);
@@ -764,8 +766,8 @@
         if ((what === 'play' || what === 'queue') && !songsPicked.length) { toast('Nothing to play: links and posts open, they don’t play'); return; }
         const toTag = canBeTagged(picked);
         if (what === 'tag' && !toTag.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
-        if (what === 'play') return runSel('play', e, (job) => { job.ref = { zoneRefused: false }; return playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback, { ref: job.ref, gen: navGen, fromSelect: true }); });
-        if (what === 'queue') return runSel('queue', e, (job) => { job.ref = { zoneRefused: false }; return playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback, { ref: job.ref, gen: navGen, fromSelect: true }); });
+        if (what === 'play') return runSel('play', e, (job) => { job.ref = { zoneRefused: false }; return playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback, { ref: job.ref, gen: navGen, selId: job.id, fromSelect: true, onTaken: () => { if (selOn() && selNow.id === job.id && selNow.page === job.page && selNow.where === job.where) endSelect(false, !!(job.tf && job.tf.ok())); } }); });
+        if (what === 'queue') return runSel('queue', e, (job) => { job.ref = { zoneRefused: false }; return playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback, { ref: job.ref, gen: navGen, selId: job.id, fromSelect: true }); });
         if (what === 'playlist') {
           return runSel('playlist', e, async (job) => {
             const col = collectionItems(picked);
@@ -804,7 +806,7 @@
     // Select starts with nothing ticked (or with the ticks a redraw carries over)
     const start = (btn, ticks, refocusBar = null, keepBusy = false) => {
       endSelect(keepBusy); sel.clear(); lastVis = new Set(shown()); section.classList.add('selecting'); btn.classList.remove('selone'); btn.setAttribute('aria-pressed', 'true');
-      selNow = { section, page: selPage(), where: selWhere(section), keys, sel };
+      selNow = { id: selSession, section, page: selPage(), where: selWhere(section), keys, sel };
       // (a carried tick on a row the filter hides is dropped: Remove would take it unseen)
       $$('.srow[data-srow], .track[data-i]', section).forEach((row) => { const k = Number(row.dataset.srow ?? row.dataset.i); row.insertAdjacentHTML('afterbegin', `<label class="selbox" title="Select"><input type="checkbox" data-k="${k}" aria-label="Select ${esc(songs[k] ? songs[k].title : '')}"></label>`); const c = $('.selbox input', row); if (ticks && ticks.has(k) && !row.classList.contains('filtered')) { c.checked = true; sel.add(k); } c.onclick = (ev) => ev.stopPropagation(); c.onchange = () => { if (c.checked) sel.add(k); else sel.delete(k); draw(); }; });
       draw(refocusBar);

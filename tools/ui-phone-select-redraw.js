@@ -487,6 +487,15 @@ async function selectZoneAndDiscover(browser) {
       '/sources/spotify/play': { body: {} },
     };
     const { context, page, state } = await fx.create(browser, 360, { mobile: true, zone: 'browser', fixtures: spFix });
+    let releaseDevs;
+    const holdDevs = new Promise((res) => { releaseDevs = res; });
+    let devsSeen;
+    const devsSeenP = new Promise((res) => { devsSeen = res; });
+    await context.route('**/v1/sources/spotify/devices', async (r) => {
+      if (devsSeen) { devsSeen(); devsSeen = null; }
+      await holdDevs;
+      return r.fallback();
+    });
     try {
       await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
       await fx.go(page, '/album/lib-7');
@@ -495,14 +504,20 @@ async function selectZoneAndDiscover(browser) {
       await page.waitForSelector('.selbar');
       await page.evaluate(() => { for (const c of document.querySelectorAll('#isongs .selbox input')) c.click(); });
       await page.click('.selbar [data-sel="play"]');
-      const closed = await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 3000 }).then(() => true, () => false);
-      // (Select closes at the press; the device list is read first and the play is asked for after it, so wait for that)
+      await Promise.race([devsSeenP, new Promise((_, rej) => setTimeout(() => rej(new Error('spotify devices request not sent')), 10000))]);
+      const midBusy = await page.evaluate(() => ({
+        bar: !!document.querySelector('.selbar'),
+        busy: document.querySelector('.selbar [data-sel="play"]')?.getAttribute('aria-busy'),
+      }));
+      check(midBusy.bar && midBusy.busy === 'true', `${at}: Spotify Connect keeps Select open and Play busy while checking devices (${JSON.stringify(midBusy)})`);
+      releaseDevs();
+      const closed = await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 }).then(() => true, () => false);
       const isPlay = (h) => h.v === '/sources/spotify/play';
       for (let i = 0; i < 100 && !state.hits.some(isPlay); i++) await new Promise((r) => setTimeout(r, 100));
       const spHit = state.hits.some(isPlay);
       check(closed && spHit, `${at}: Spotify Connect closes Select after starting (${closed}, hit=${spHit})`);
       check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
-    } finally { await context.close(); }
+    } finally { releaseDevs(); await context.close(); }
   }
 
   // 3. Multiple picked songs that all don't play directly: discoverPlay runs on first and reports left-out count

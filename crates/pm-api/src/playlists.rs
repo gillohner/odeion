@@ -555,7 +555,7 @@ pub(crate) async fn from_queue(
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!(
-                "{} in the queue {} matched to a song yet, so there is nothing to save: press the ? next to a song (Tracks, album pages) and pick which song it is",
+                "{} in the queue {} matched to a song yet, so there is nothing to save",
                 crate::plural(skipped.len() as u64, "song"),
                 if skipped.len() == 1 { "is not" } else { "are not" }
             ),

@@ -1059,6 +1059,19 @@ mod tests {
         assert_eq!(parse_link(&format!("https://evilpubky.app/profile/{KEY}")), None);
         assert_eq!(parse_link(&format!("https://pubky.app/profile/{KEY}extra")), None);
         assert_eq!(parse_link(&format!("pk:{KEY}/extra")), None);
+        assert_eq!(
+            parse_link(&format!("pk:{KEY}?tab=posts")),
+            Some((KEY.into(), None))
+        );
+        assert_eq!(parse_link(&format!("PK:{KEY}#top")), Some((KEY.into(), None)));
+        assert_eq!(parse_link(&format!("pk:{KEY}/?x=1")), Some((KEY.into(), None)));
+        for bad_ch in ['0', '2', 'l', 'v'] {
+            let bad = format!("{}{bad_ch}", &KEY[..51]);
+            assert_eq!(parse_link(&bad), None, "should reject {bad_ch}");
+            assert_eq!(parse_link(&format!("pk:{bad}")), None);
+            assert_eq!(parse_link(&format!("pubky://{bad}")), None);
+            assert_eq!(parse_link(&format!("https://pubky.app/profile/{bad}")), None);
+        }
     }
 
     /// Posts read: a collection, something else, or one that couldn't be read.

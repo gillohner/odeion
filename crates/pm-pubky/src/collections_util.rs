@@ -113,7 +113,11 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 /// `pubky<key>`, `pk:<key>`, `https://pubky.app/profile/<key>`, or the bare key.
 pub fn parse_link(input: &str) -> Option<(String, Option<String>)> {
     let t = input.trim();
-    let is_key = |k: &str| k.len() == 52 && k.bytes().all(|b| b.is_ascii_alphanumeric());
+    let is_key = |k: &str| {
+        k.len() == 52
+            && k.bytes()
+                .all(|b| b"ybndrfg8ejkmcpqxot1uwisza345h769".contains(&b.to_ascii_lowercase()))
+    };
     if let Some(after_scheme) = strip_prefix_ci(t, "https://").or_else(|| strip_prefix_ci(t, "http://")) {
         let rest = strip_prefix_ci(after_scheme, "www.").unwrap_or(after_scheme);
         let profile_rest = strip_prefix_ci(rest, "pubky.app/profile/")?;
@@ -121,7 +125,8 @@ pub fn parse_link(input: &str) -> Option<(String, Option<String>)> {
         return is_key(key).then(|| (key.to_ascii_lowercase(), None));
     }
     if let Some(after_pk) = strip_prefix_ci(t, "pk:") {
-        let key = after_pk.strip_suffix('/').unwrap_or(after_pk);
+        let before_q = after_pk.split(['?', '#']).next().unwrap_or("");
+        let key = before_q.strip_suffix('/').unwrap_or(before_q);
         return is_key(key).then(|| (key.to_ascii_lowercase(), None));
     }
     let rest = strip_prefix_ci(t, "pubky://").unwrap_or(t);
