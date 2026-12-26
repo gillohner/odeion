@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-26
 
+- **On a phone, tapping near a wrapped *Follow* button on a person card no longer steals taps from the gap below their tags, and rotating to landscape while the on-screen keyboard is open brings back the mini player and tabs as soon as you close the keyboard.** Tests: `tools/ui-tag-page.js`, `tools/ui-phone-keyboard.js`.
 - **Volume in *Now playing* and the volume panel now uses Mute and the slider without *−* and *+* buttons,** giving the slider the full width while keeping touch targets and safe first-touch behaviour. Tests: `tools/ui-nowplaying-phone.js`, `tools/ui-safari-remote.js`, `tools/ui-sound-pill-idle.js`, `tools/ui-zone-card-mute.js`.
 - **On a phone, song, album and artist initials fit inside their cover at 200 % text size,** instead of being clipped at the edges. Test: `tools/ui-hero-cover-fallback.js`.
 - **In *Edit smart collection* on a phone, *Add a rule* leaves room below a rule's remove button,** and a preview that fails to load offers *Try again* in place. Test: `tools/ui-smart-summary.js`.

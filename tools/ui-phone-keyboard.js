@@ -92,11 +92,18 @@ const stateSnapshot = (page) => page.evaluate(() => {
       const rotKb = await stateSnapshot(page);
       check(rotKb.kbOpen && rotKb.navDisp === 'none' && rotKb.playerDisp === 'none',
         `android rotate while kb open: kb-open=${rotKb.kbOpen}, nav=${rotKb.navDisp}, player=${rotKb.playerDisp}`);
-      await page.setViewportSize({ width: 844, height: 390 });
+      await page.setViewportSize({ width: 844, height: 290 });
       await sleep(120);
       const rotClosed = await stateSnapshot(page);
       check(!rotClosed.kbOpen && rotClosed.navDisp !== 'none',
-        `android rotate dismiss: kb-open=${rotClosed.kbOpen}, nav=${rotClosed.navDisp}`);
+        `android rotate dismiss (>80px landscape chrome): kb-open=${rotClosed.kbOpen}, nav=${rotClosed.navDisp}`);
+      await page.setViewportSize({ width: 844, height: 180 });
+      await sleep(120);
+      const rotReopen = await stateSnapshot(page);
+      check(rotReopen.kbOpen && rotReopen.navDisp === 'none',
+        `android landscape reopen after calibrated baseline: kb-open=${rotReopen.kbOpen}, nav=${rotReopen.navDisp}`);
+      await page.setViewportSize({ width: 844, height: 290 });
+      await sleep(120);
       await page.setViewportSize({ width: 390, height: 844 });
       await sleep(120);
 

@@ -423,6 +423,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
     };
     for (const cfg of [
       { label: '320-phone', width: 320, mobile: true, touch: true, zoom: 1, wrap: true },
+      { label: '320-layout-phone', width: 320, mobile: false, touch: false, zoom: 1, layoutPhone: true, wrap: true },
       { label: '360-phone', width: 360, mobile: true, touch: true, zoom: 1, wrap: false },
       { label: '412-android', width: 412, mobile: true, touch: true, zoom: 1, android: true, wrap: false },
       { label: '800-layout-phone', width: 800, mobile: false, touch: false, zoom: 1, layoutPhone: true, wrap: false },
@@ -441,10 +442,12 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           const row = document.querySelector('.hperson-row');
           const grow = row.querySelector('.grow');
           const follow = row.querySelector('[data-hfollow]');
+          follow.scrollIntoView({ block: 'center', behavior: 'instant' });
           const name = row.querySelector('.name');
           const chips = [...row.querySelectorAll('.hperson-tags .ptag-l')];
           const tagsBox = row.querySelector('.hperson-tags');
           const rb = follow.getBoundingClientRect();
+          const gapEl = document.elementFromPoint(rb.left + rb.width / 2, rb.top - 4);
           const b = getComputedStyle(follow, '::before');
           const hasBefore = b.content !== 'none';
           const hitW = rb.width - (hasBefore ? parseFloat(b.left || 0) + parseFloat(b.right || 0) : 0);
@@ -455,6 +458,8 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
             growBottom: Math.round(grow.getBoundingClientRect().bottom),
             followTop: Math.round(rb.top),
             tagsBottom: tagsBox ? Math.round(tagsBox.getBoundingClientRect().bottom) : 0,
+            gapEl: !!gapEl,
+            gapHitFollow: !!gapEl && (gapEl === follow || follow.contains(gapEl)),
             hitW: Math.round(hitW * 10) / 10,
             hitH: Math.round(hitH * 10) / 10,
             nameClip: name.scrollWidth > name.clientWidth + 1,
@@ -465,6 +470,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
         check(pinfo.hitW >= 43.5 && pinfo.hitH >= 43.5, `${cfg.label} person card: Follow target >= 44 px (${pinfo.hitW}×${pinfo.hitH})`);
         if (cfg.wrap) {
           check(pinfo.followTop >= pinfo.growBottom - 1 && pinfo.followTop >= pinfo.tagsBottom, `${cfg.label} person card: Follow wraps cleanly below details (${pinfo.followTop} >= ${pinfo.growBottom})`);
+          check(pinfo.gapEl && !pinfo.gapHitFollow, `${cfg.label} person card: 8 px gap above wrapped Follow does not hit Follow`);
           check(pinfo.growW >= (cfg.width >= 360 ? 200 : 170) && !pinfo.nameClip && pinfo.chipClips.length === 0, `${cfg.label} person card: name and tag chips keep full width without clipping (grow=${pinfo.growW}, nameClip=${pinfo.nameClip}, chips=${JSON.stringify(pinfo.chipClips)})`);
         } else {
           check(pinfo.followTop < pinfo.growBottom, `${cfg.label} person card: Follow stays side-by-side (${pinfo.followTop} < ${pinfo.growBottom})`);
@@ -480,7 +486,6 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           await page.click('#smadd');
           await page.fill('#smlimit', '1000');
           await page.fill('#smminutes', '1200');
-          if (await page.locator('#smexdays').count()) await page.fill('#smexdays', '365');
           await page.fill('[data-smrule="0"] [data-k="value"]', '1990');
           await page.fill('[data-smrule="0"] [data-k="to"]', '2020');
           await page.fill('[data-smrule="1"] [data-k="value"]', 'ambient');
@@ -500,22 +505,53 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
             return {
               wide: document.documentElement.scrollWidth - innerWidth,
               exart: fitPlaceholder(document.querySelector('#smexart')),
-              exgen: document.querySelector('#smexgen') ? fitPlaceholder(document.querySelector('#smexgen')) : null,
               limit: fitVal(document.querySelector('#smlimit')),
               minutes: fitVal(document.querySelector('#smminutes')),
-              exdays: document.querySelector('#smexdays') ? fitVal(document.querySelector('#smexdays')) : null,
               yFrom: fitVal(document.querySelector('[data-smrule="0"] [data-k="value"]')),
               yTo: fitVal(document.querySelector('[data-smrule="0"] [data-k="to"]')),
               sameRowRm: Math.abs(r1Rm.top - r1Inp.top) <= 10,
             };
           });
           check(sinfo.wide <= 0, `${cfg.label} smart-edit: no horizontal overflow (${sinfo.wide})`);
-          check(sinfo.exart.fits && (!sinfo.exgen || sinfo.exgen.fits), `${cfg.label} smart-edit: exclude placeholders fit without clipping (${JSON.stringify({ exart: sinfo.exart, exgen: sinfo.exgen })})`);
-          check(sinfo.limit.fits && sinfo.minutes.fits && (!sinfo.exdays || sinfo.exdays.fits) && sinfo.yFrom.fits && sinfo.yTo.fits, `${cfg.label} smart-edit: number inputs fit 3–4 digits (${JSON.stringify({ limit: sinfo.limit, minutes: sinfo.minutes, exdays: sinfo.exdays, yFrom: sinfo.yFrom, yTo: sinfo.yTo })})`);
+          check(sinfo.exart.fits, `${cfg.label} smart-edit: exclude artist placeholder fits without clipping (${JSON.stringify(sinfo.exart)})`);
+          check(sinfo.limit.fits && sinfo.minutes.fits && sinfo.yFrom.fits && sinfo.yTo.fits, `${cfg.label} smart-edit: number inputs fit 3–4 digits (${JSON.stringify({ limit: sinfo.limit, minutes: sinfo.minutes, yFrom: sinfo.yFrom, yTo: sinfo.yTo })})`);
           check(sinfo.sameRowRm, `${cfg.label} smart-edit: text rule keeps remove button on the same row`);
           await page.locator('#smmore').screenshot({ path: path.join(SHOTS, `smart-edit-rules-${cfg.label}.png`) });
         }
         check(!state.errors.length, `${cfg.label}: no page errors`);
+      } finally { await context.close(); }
+    }
+    // Narrow desktop (Layout > Desktop at 480 px, 200% text zoom) also renders #smexgen (22ch) and #smexdays (10ch)
+    {
+      const { page, context, state } = await fx.create(browser, 480, { mobile: false, touch: false, fixtures: TAG_FIX });
+      try {
+        await context.addInitScript(() => { localStorage.setItem('pm.layout', 'desktop'); });
+        await fx.go(page, '/tag/ambient');
+        await page.waitForSelector('#tagmkcol', { timeout: 8000 });
+        await textZoom(page, 2);
+        await page.waitForTimeout(100);
+        await page.click('#tagmkcol');
+        await page.waitForSelector('#smmore', { timeout: 8000 });
+        await page.evaluate(() => { document.querySelector('#smmore').open = true; });
+        await page.fill('#smexdays', '365');
+        const dinfo = await page.evaluate(() => {
+          const c = document.createElement('canvas').getContext('2d');
+          const fitPlaceholder = (el) => {
+            const st = getComputedStyle(el);
+            c.font = `${st.fontWeight} ${st.fontSize} ${st.fontFamily}`;
+            const textW = c.measureText(el.placeholder).width;
+            const innerW = el.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight);
+            return { w: Math.round(el.getBoundingClientRect().width), innerW: Math.round(innerW), textW: Math.round(textW), fits: innerW >= textW - 1 };
+          };
+          const exdays = document.querySelector('#smexdays');
+          return {
+            wide: document.documentElement.scrollWidth - innerWidth,
+            exgen: fitPlaceholder(document.querySelector('#smexgen')),
+            exdays: { w: Math.round(exdays.getBoundingClientRect().width), fits: exdays.scrollWidth <= exdays.clientWidth + 1 },
+          };
+        });
+        check(dinfo.wide <= 0 && dinfo.exgen.fits && dinfo.exdays.fits, `480-desktop-z200 smart-edit: #smexgen and #smexdays fit without clipping or overflow (${JSON.stringify(dinfo)})`);
+        check(!state.errors.length, `480-desktop-z200: no page errors`);
       } finally { await context.close(); }
     }
   }
