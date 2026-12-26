@@ -6202,3 +6202,114 @@ async fn shared_following_isolates_owner_and_listener_and_tracks_unchecked_bookm
     assert_eq!(l_rows.as_array().unwrap().len(), 1);
     assert_eq!(l_rows[0]["link"], listener_bm);
 }
+
+#[tokio::test]
+async fn describe_names_shared_pubky_collection_cards() {
+    let known_uri =
+        "pubky://o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy/pub/social/v1/posts/0035WKVKQDHSM";
+    let pending_uri =
+        "pubky://o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy/pub/social/v1/posts/0035WKVKQDHSN";
+    let unknown_uri =
+        "pubky://zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o/pub/social/v1/posts/0035WKVKQDHSP";
+    let card = serde_json::json!([
+        {
+            "id": "col-card-1",
+            "uri": known_uri,
+            "status": "ok",
+            "type": "MusicPlaylist",
+            "type_path": ["Thing", "CreativeWork", "MusicPlaylist"],
+            "name": "Late Night Dub",
+            "image": "https://example.org/dub.jpg",
+            "site": "Pubky",
+            "also_on": [],
+            "collections": 2,
+            "open_in": [],
+            "credits": []
+        },
+        {
+            "id": "col-card-pending",
+            "uri": pending_uri,
+            "status": "pending",
+            "type": "MusicPlaylist",
+            "type_path": ["Thing", "CreativeWork", "MusicPlaylist"],
+            "name": null,
+            "image": null,
+            "site": "Pubky",
+            "also_on": [],
+            "collections": 0,
+            "open_in": [],
+            "credits": []
+        }
+    ])
+    .to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let asked2 = asked.clone();
+    let mock = Router::new()
+        .route(
+            "/v1/resources/lookup",
+            post(move |body: String| {
+                asked2.lock().unwrap().push(body);
+                let card = card.clone();
+                async move { ([(header::CONTENT_TYPE, "application/json")], card) }
+            }),
+        )
+        .route(
+            "/nexus/v0/stream/users/by_ids",
+            post(move |Json(b): Json<serde_json::Value>| async move {
+                let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap_or_default();
+                let list: Vec<_> = ids
+                    .into_iter()
+                    .filter(|id| id == "o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy")
+                    .map(|id| {
+                        serde_json::json!({
+                            "details": {"id": id, "name": "Ada", "links": []},
+                            "relationship": {"following": false, "followed_by": false}
+                        })
+                    })
+                    .collect();
+                Json(list)
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{port}"),
+        nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), None, pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    let app = router(s);
+    let body = serde_json::json!({"uris": [known_uri, unknown_uri, pending_uri]});
+    let (st, v) = call(&app, "POST", "/v1/discover/describe", Some(body.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let v = v.as_array().unwrap();
+    assert_eq!(v.len(), 3);
+    assert_eq!(v[0]["kind"], "playlist", "{}", v[0]);
+    assert_eq!(v[0]["title"], "Late Night Dub", "{}", v[0]);
+    assert_eq!(v[0]["artist"], "Ada", "{}", v[0]);
+    assert_eq!(v[0]["image"], "https://example.org/dub.jpg", "{}", v[0]);
+    assert_eq!(v[0]["site"], "Pubky", "{}", v[0]);
+    assert_eq!(v[0]["pinakes_id"], "col-card-1", "{}", v[0]);
+    assert_eq!(v[0]["page"], known_uri, "{}", v[0]);
+    assert!(v[1]["title"].is_null(), "{}", v[1]);
+    assert_eq!(v[1]["site"], "Pubky", "{}", v[1]);
+    assert!(v[2]["pinakes_id"].is_null(), "{}", v[2]);
+    assert!(v[2]["title"].is_null(), "{}", v[2]);
+    assert_eq!(v[2]["kind"], "other", "{}", v[2]);
+    assert_eq!(v[2]["site"], "Pubky", "{}", v[2]);
+
+    asked.lock().unwrap().clear();
+    let (st, again) = call(&app, "POST", "/v1/discover/describe", Some(body)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(again[0]["kind"], "playlist");
+    assert_eq!(again[0]["title"], "Late Night Dub");
+    let asked = asked.lock().unwrap();
+    assert!(
+        !asked.iter().any(|b| b.contains("0035WKVKQDHSM")),
+        "asked again for cached shared collection card: {asked:?}"
+    );
+}

@@ -444,7 +444,8 @@
   // phone it stays in the line under the title: next to a plays chip a row-end word left the
   // title no room.
   const discoverRowHtml = (it, i) => {
-    const kind = it.kind && it.kind !== 'other' ? homeKind(it) : '';
+    const rawKind = it.kind && it.kind !== 'other' ? homeKind(it) : '';
+    const kind = rawKind === 'playlist' || rawKind === 'Collection' ? 'collection' : rawKind;
     const plays = playsChip(it);
     const label = itemName(it);
     const hint = it.title || it.uri;
