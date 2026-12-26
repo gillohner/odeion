@@ -1201,6 +1201,47 @@ impl Library {
         Ok(collect_ordered_tags(&sources, &rows, &artist_refs))
     }
 
+    /// URIs in `pinakes_uri_tags` sharing any normalized label in `labels`, ordered by overlap count.
+    pub fn uris_sharing_suggested_labels(
+        &self,
+        labels: &[String],
+        limit: usize,
+    ) -> Result<Vec<(String, usize)>> {
+        let mut clean: Vec<String> = Vec::new();
+        for l in labels {
+            let trimmed = pm_model::text::hyphenate_tag_label(l);
+            if !trimmed.is_empty() && !clean.contains(&trimmed) {
+                clean.push(trimmed);
+            }
+        }
+        clean.truncate(20);
+        if clean.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let ph = std::iter::repeat_n("?", clean.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT uri, COUNT(DISTINCT label) AS hits FROM pinakes_uri_tags
+             WHERE label IN ({ph})
+             GROUP BY uri
+             ORDER BY hits DESC
+             LIMIT ?{}",
+            clean.len() + 1
+        );
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&sql)?;
+        let mut params_vec: Vec<rusqlite::types::Value> =
+            clean.into_iter().map(rusqlite::types::Value::Text).collect();
+        params_vec.push(rusqlite::types::Value::Integer(limit as i64));
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(params_vec), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// Search library track IDs matching suggested labels via the `pinakes_uri_tags` index.
     /// Chunks `IN (...)` queries and batch-loads artist names so 20k-song queries stay fast.
     pub fn search_tracks_by_suggested_tags(

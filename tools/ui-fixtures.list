@@ -408,3 +408,4 @@ ui-lyrics.js lyrics-shots
 ui-suggested-tags.js suggested-tags-shots
 ui-network-tags.js network-tags-shots
 ui-collection-scope.js collection-scope-shots
+ui-tag-ranking.js tag-ranking-shots

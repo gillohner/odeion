@@ -53,16 +53,57 @@
     }
   };
 
+  // Canonical spelling key so user's applied variant (`dnb`) hides duplicates (`drum-and-bass`).
+  const tagConceptKey = (raw) => {
+    const s = cleanTag(raw).replace(/[-_\s&+.'`]/g, '');
+    if (['dnb', 'drumnbass', 'drumandbass', 'drumsnbass'].includes(s)) return 'drumandbass';
+    if (['rnb', 'rhythmnblues', 'rhythmandblues'].includes(s)) return 'rhythmandblues';
+    if (['idm', 'intelligentdancemusic'].includes(s)) return 'idm';
+    if (['ukg', 'ukgarage'].includes(s)) return 'ukgarage';
+    if (['altrock', 'alternativerock'].includes(s)) return 'alternativerock';
+    if (['lofi', 'lowfi'].includes(s)) return 'lofi';
+    return s || cleanTag(raw);
+  };
+
   // Suggestions without the tags already there (`own`: their labels, in any case)
   const newTagsOnly = (sug, own) => {
     if (!sug) return sug;
-    const has = new Set(own.map(cleanTag)); const keep = (l) => (l || []).filter((s) => !has.has(cleanTag(s.label)));
-    return { ...sug, mine: keep(sug.mine), following: keep(sug.following), network: keep(sug.network), suggested: keep(sug.suggested), genres: keep(sug.genres) };
+    const has = new Set(own.map(cleanTag));
+    const hasKeys = new Set(own.map(tagConceptKey));
+    const keep = (l) => (l || []).filter((s) => !has.has(cleanTag(s.label)));
+    const keepRanked = (l) => {
+      const seen = new Set(hasKeys);
+      const out = [];
+      for (const s of (l || [])) {
+        const lb = cleanTag(s && s.label);
+        const k = tagConceptKey(lb);
+        if (!lb || has.has(lb) || seen.has(k)) continue;
+        seen.add(k);
+        out.push(s);
+        if (out.length >= 8) break;
+      }
+      return out;
+    };
+    return {
+      ...sug,
+      ...(Array.isArray(sug.ranked) ? { ranked: keepRanked(sug.ranked) } : {}),
+      mine: keep(sug.mine),
+      following: keep(sug.following),
+      network: keep(sug.network),
+      suggested: keep(sug.suggested),
+      genres: keep(sug.genres),
+    };
   };
 
-  // Renders tag picker chips strictly ordered: mine -> following -> network -> pinakes -> genre.
+  // Renders unified ranked chips (up to 8, same chips, no text) when the node supplies `ranked`,
+  // falling back to grouped order for older nodes and fixtures.
   const tagSuggestionsHtml = (sug) => {
     if (!sug) return '';
+    if (Array.isArray(sug.ranked)) {
+      const top = sug.ranked.slice(0, 8);
+      if (!top.length) return '';
+      return `<div class="chips">${top.map((s) => `<button type="button" class="chip" data-tsugg="${esc(s.label)}" title="#${esc(s.label)}"><span class="tag-plus" aria-hidden="true">+</span>#${esc(s.label)}</button>`).join('')}</div>`;
+    }
     const usedByPeople = new Set([...(sug.mine || []), ...(sug.following || []), ...(sug.network || [])].map((x) => x && x.label ? cleanTag(x.label) : '').filter(Boolean));
     const pinakes = [];
     const seen = new Set(usedByPeople);

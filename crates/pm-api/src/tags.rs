@@ -373,7 +373,11 @@ pub(crate) async fn put(
             target_url(&lib, &target(&r))?
         };
         crate::suggested_tags::mark_wanted_uri(&s, &url, key, "track", "tag", None, &[]);
-        return crate::personal_tags::put(&s, key, &url, &label).await;
+        let resp = crate::personal_tags::put(&s, key, &url, &label).await?;
+        if resp.status().is_success() {
+            record_picker_feedback(&s, Some(key), &url, &label);
+        }
+        return Ok(resp);
     }
     let (url, post_id_opt, known_collection, local_public) = {
         let lib = s.library.lock().expect("library poisoned");
@@ -387,6 +391,7 @@ pub(crate) async fn put(
             }
             store_pending(&lib, &p)?;
             drop(lib);
+            record_picker_feedback(&s, None, &format!("track:{id}"), &label);
             crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
             s.notify_library();
             return Ok(Json(TagChanged {
@@ -462,6 +467,7 @@ pub(crate) async fn put(
         (tag.uri, tag.label)
     };
     crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
+    record_picker_feedback(&s, None, &url, &label);
     if let Some(tid) = r.track_id {
         crate::suggested_tags::mark_wanted_track_id(&s, tid, "", "tag");
     } else {
@@ -820,43 +826,82 @@ pub(crate) async fn merge(
 /// How long the suggestions wait for what followed and network people tagged.
 const NEXUS_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 500 } else { 3000 });
 
-/// The labels people `viewer` follows and their 2-hop Web of Trust put on `url`.
-async fn followed_and_network_tags(
-    s: &NodeState,
-    url: &str,
-    viewer: &str,
-) -> (Vec<TagSuggestion>, Vec<TagSuggestion>) {
-    let Some(d) = s.discovery() else {
-        return (Vec::new(), Vec::new());
+type PickerShownMap = std::sync::Mutex<HashMap<(String, String), (std::time::Instant, Vec<String>)>>;
+
+fn recent_picker_shown() -> &'static PickerShownMap {
+    static M: std::sync::OnceLock<PickerShownMap> = std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+fn feedback_setting_key(listener_key: Option<&str>) -> String {
+    match listener_key {
+        Some(k) => format!("person.{k}.tags.picker_feedback"),
+        None => "tags.picker_feedback".into(),
+    }
+}
+
+fn load_feedback(
+    lib: &Library,
+    listener_key: Option<&str>,
+) -> HashMap<String, pm_pubky::tag_ranking::AffinityStats> {
+    lib.get_setting(&feedback_setting_key(listener_key))
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn record_picker_feedback(s: &NodeState, listener_key: Option<&str>, target_url: &str, chosen_label: &str) {
+    let who = listener_key.unwrap_or("").to_string();
+    let shown = {
+        let mut g = recent_picker_shown().lock().expect("picker shown poisoned");
+        g.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(1800));
+        g.remove(&(who, target_url.to_string()))
+            .map(|(_, labels)| labels)
+            .unwrap_or_default()
     };
-    let (fol, net) = pm_pubky::discovery::suggest_reach_tags(d.nexus(), url, viewer).await;
-    let map_list = |list: Vec<pm_pubky::discovery::ReachTag>| -> Vec<TagSuggestion> {
-        list.into_iter()
-            .map(|t| TagSuggestion {
-                label: t.label,
-                origin: t.origin.into(),
-                count: t.count,
-                by: t.by,
-            })
-            .collect()
-    };
-    (map_list(fol), map_list(net))
+    let lib = s.library.lock().expect("library poisoned");
+    let mut fb = load_feedback(&lib, listener_key);
+    pm_pubky::tag_ranking::record_feedback(&mut fb, chosen_label, &shown);
+    if let Ok(json) = serde_json::to_string(&fb) {
+        let _ = lib.set_setting(&feedback_setting_key(listener_key), &json);
+    }
 }
 
 /// `GET /v1/tags/suggestions?uri=|track_id=|album_id=|artist_id=`:
-/// Suggests in order: your own tags -> tags people you follow put on it -> your network -> suggested -> the file's genres.
+/// Scores tags from this item, its album/artist, your similar songs, catalogue tags, and file
+/// genres (privately learning what you take vs pass over), returning at most 8 in `ranked` plus
+/// the grouped compatibility fields.
 pub(crate) async fn suggestions(
     State(s): State<Arc<NodeState>>,
     Extension(c): Extension<Caller>,
     Query(r): Query<TagRef>,
 ) -> ApiResult<TagSuggestions> {
+    use pm_pubky::tag_ranking::{rank_suggestions, EvidenceKind, Origin as RankOrigin, RankInput, Signal};
+
     let listener_key = listener(&c).map(str::to_string);
     let has_target = r.uri.is_some() || r.track_id.is_some() || r.album_id.is_some() || r.artist_id.is_some();
 
-    let (canonical_url, file_genres, owner_mine, owner_applied) = {
+    struct NodeSugCtx {
+        canonical_url: Option<String>,
+        fallback_key: Option<String>,
+        file_genres: Vec<String>,
+        artist_names: Vec<String>,
+        album_uris: Vec<String>,
+        artist_uris: Vec<String>,
+        same_album_uris: HashSet<String>,
+        same_artist_uris: HashSet<String>,
+        same_collection_uris: HashSet<String>,
+        owner_counts: HashMap<String, usize>,
+        owner_applied: HashSet<String>,
+        owner_tags_by_uri: HashMap<String, Vec<String>>,
+        feedback: HashMap<String, pm_pubky::tag_ranking::AffinityStats>,
+    }
+
+    let ctx = {
         let lib_lock = s.library.clone();
         let r_clone = r.clone();
-        let is_listener = listener_key.is_some();
+        let listener_c = listener_key.clone();
         tokio::task::spawn_blocking(move || {
             let lib = lib_lock.lock().expect("library poisoned");
             let canonical_url = if has_target {
@@ -864,70 +909,249 @@ pub(crate) async fn suggestions(
             } else {
                 None
             };
-            let mut raw_genres: Vec<String> = Vec::new();
+            let fallback_key = canonical_url
+                .clone()
+                .or_else(|| r_clone.track_id.map(|tid| format!("track:{tid}")));
+            let mut file_genres: Vec<String> = Vec::new();
+            let mut artist_names: Vec<String> = Vec::new();
+            let mut album_uris: Vec<String> = Vec::new();
+            let mut artist_uris: Vec<String> = Vec::new();
+            let mut same_album_uris: HashSet<String> = HashSet::new();
+            let mut same_artist_uris: HashSet<String> = HashSet::new();
+            let mut seen_artist_ids: HashSet<i64> = HashSet::new();
+            let mut seen_album_ids: HashSet<i64> = HashSet::new();
+
+            let mut collect_track_ctx = |tr: &pm_model::Track, skip_id: Option<i64>| {
+                file_genres.extend(tr.genres.iter().cloned());
+                for a in &tr.artists {
+                    if !artist_names.contains(&a.name) {
+                        artist_names.push(a.name.clone());
+                    }
+                    if let Some(mbid) = a.mbid {
+                        let au = format!("https://musicbrainz.org/artist/{mbid}");
+                        if !artist_uris.contains(&au) {
+                            artist_uris.push(au);
+                        }
+                    }
+                    if let Some(aid) = a.id {
+                        if seen_artist_ids.insert(aid) {
+                            if let Ok(ts) = lib.artist_tracks(aid) {
+                                for other in ts {
+                                    if other.id.map(|i| i.0) == skip_id {
+                                        continue;
+                                    }
+                                    if let Some(tid) = other.id.map(|i| i.0) {
+                                        same_artist_uris.insert(format!("track:{tid}"));
+                                    }
+                                    if let Some(pu) = other.publishable_uri() {
+                                        same_artist_uris.insert(pu.to_url());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(al) = &tr.album {
+                    if let Some(rm) = al.release_mbid {
+                        let u = format!("https://musicbrainz.org/release/{rm}");
+                        if !album_uris.contains(&u) {
+                            album_uris.push(u);
+                        }
+                    }
+                    if let Some(rg) = al.release_group_mbid {
+                        let u = format!("https://musicbrainz.org/release-group/{rg}");
+                        if !album_uris.contains(&u) {
+                            album_uris.push(u);
+                        }
+                    }
+                    if let Some(aid) = al.id {
+                        if seen_album_ids.insert(aid) {
+                            if let Ok(ts) = lib.album_tracks(aid) {
+                                for other in ts {
+                                    if other.id.map(|i| i.0) == skip_id {
+                                        continue;
+                                    }
+                                    if let Some(tid) = other.id.map(|i| i.0) {
+                                        same_album_uris.insert(format!("track:{tid}"));
+                                    }
+                                    if let Some(pu) = other.publishable_uri() {
+                                        same_album_uris.insert(pu.to_url());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+            let mut resolved_track_id = r_clone.track_id;
             if let Some(tid) = r_clone.track_id {
                 if let Ok(Some(t)) = lib.get_track(pm_model::TrackId(tid)) {
-                    raw_genres.extend(t.genres);
+                    collect_track_ctx(&t, Some(tid));
                 }
             } else if let Some(aid) = r_clone.album_id {
                 if let Ok(ts) = lib.album_tracks(aid) {
                     for t in ts {
-                        raw_genres.extend(t.genres);
+                        collect_track_ctx(&t, None);
+                    }
+                }
+                if let Ok(Some(al)) = lib.get_album(aid) {
+                    if let Some(aa) = al.album_artist {
+                        artist_names.push(aa);
+                    }
+                    if let Some(rm) = al.release_mbid {
+                        album_uris.push(format!("https://musicbrainz.org/release/{rm}"));
+                    }
+                    if let Some(rg) = al.release_group_mbid {
+                        album_uris.push(format!("https://musicbrainz.org/release-group/{rg}"));
                     }
                 }
             } else if let Some(arid) = r_clone.artist_id {
                 if let Ok(ts) = lib.artist_tracks(arid) {
                     for t in ts {
-                        raw_genres.extend(t.genres);
+                        collect_track_ctx(&t, None);
                     }
                 }
-            }
-
-            let mut owner_counts: HashMap<String, usize> = HashMap::new();
-            let mut owner_applied: HashSet<String> = HashSet::new();
-            if !is_listener {
-                for row in lib.list_tags(None)? {
-                    *owner_counts.entry(row.label.clone()).or_default() += 1;
-                    if canonical_url.as_deref() == Some(row.uri.as_str()) {
-                        owner_applied.insert(row.label);
-                    }
-                }
-                if let Some(tid) = r_clone.track_id {
-                    if let Some(list) = pending(&lib).get(&tid) {
-                        for (l, _) in list {
-                            owner_applied.insert(l.clone());
+            } else if let Some(u) = canonical_url.as_deref() {
+                if let Ok(mu) = pm_model::MusicUri::parse(u) {
+                    match mu {
+                        pm_model::MusicUri::Recording { .. }
+                        | pm_model::MusicUri::Isrc { .. }
+                        | pm_model::MusicUri::Service(_) => {
+                            if let Ok(ts) = lib.tracks_by_canonical(&mu) {
+                                for t in ts {
+                                    if resolved_track_id.is_none() {
+                                        resolved_track_id = t.id.map(|i| i.0);
+                                    }
+                                    collect_track_ctx(&t, t.id.map(|i| i.0));
+                                }
+                            }
+                        }
+                        pm_model::MusicUri::Release { mbid } | pm_model::MusicUri::ReleaseGroup { mbid } => {
+                            let al = if matches!(mu, pm_model::MusicUri::Release { .. }) {
+                                lib.album_by_release_mbid(mbid).ok().flatten()
+                            } else {
+                                lib.album_by_release_group_mbid(mbid).ok().flatten()
+                            };
+                            if let Some(al) = al {
+                                if let Some(aid) = al.id {
+                                    if let Ok(ts) = lib.album_tracks(aid) {
+                                        for t in ts {
+                                            collect_track_ctx(&t, None);
+                                        }
+                                    }
+                                }
+                                if let Some(aa) = al.album_artist {
+                                    artist_names.push(aa);
+                                }
+                                if let Some(rm) = al.release_mbid {
+                                    album_uris.push(format!("https://musicbrainz.org/release/{rm}"));
+                                }
+                                if let Some(rg) = al.release_group_mbid {
+                                    album_uris.push(format!("https://musicbrainz.org/release-group/{rg}"));
+                                }
+                            }
+                        }
+                        pm_model::MusicUri::Artist { mbid } => {
+                            if let Ok(Some(ar)) = lib.artist_by_mbid(mbid) {
+                                if let Ok(ts) = lib.artist_tracks(ar.id) {
+                                    for t in ts {
+                                        collect_track_ctx(&t, None);
+                                    }
+                                }
+                                artist_names.push(ar.name);
+                            }
                         }
                     }
                 }
             }
-            Ok::<_, pm_library::LibraryError>((canonical_url, raw_genres, owner_counts, owner_applied))
+
+            let same_collection_uris = if listener_c.is_none() {
+                crate::playlists::sibling_uris_in_collections(
+                    &lib,
+                    resolved_track_id,
+                    canonical_url.as_deref(),
+                )
+            } else {
+                HashSet::new()
+            };
+
+            let mut owner_counts: HashMap<String, usize> = HashMap::new();
+            let mut owner_applied: HashSet<String> = HashSet::new();
+            let mut owner_tags_by_uri: HashMap<String, Vec<String>> = HashMap::new();
+            if listener_c.is_none() {
+                for row in lib.list_tags(None)? {
+                    *owner_counts.entry(row.label.clone()).or_default() += 1;
+                    owner_tags_by_uri
+                        .entry(row.uri.clone())
+                        .or_default()
+                        .push(row.label.clone());
+                    if canonical_url.as_deref() == Some(row.uri.as_str()) {
+                        owner_applied.insert(row.label);
+                    }
+                }
+                for (tid, list) in pending(&lib) {
+                    let tk = format!("track:{tid}");
+                    for (l, _) in list {
+                        *owner_counts.entry(l.clone()).or_default() += 1;
+                        owner_tags_by_uri.entry(tk.clone()).or_default().push(l.clone());
+                        if resolved_track_id == Some(tid) {
+                            owner_applied.insert(l);
+                        }
+                    }
+                }
+            }
+            let feedback = load_feedback(&lib, listener_c.as_deref());
+            Ok::<_, pm_library::LibraryError>(NodeSugCtx {
+                canonical_url,
+                fallback_key,
+                file_genres,
+                artist_names,
+                album_uris,
+                artist_uris,
+                same_album_uris,
+                same_artist_uris,
+                same_collection_uris,
+                owner_counts,
+                owner_applied,
+                owner_tags_by_uri,
+                feedback,
+            })
         })
         .await
         .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??
     };
 
-    let (mine_counts, applied) = if let Some(key) = listener_key.as_deref() {
+    let same_collection_uris = if let Some(key) = listener_key.as_deref() {
+        crate::personal_collections::sibling_uris_in_collections(&s, key, ctx.canonical_url.as_deref())
+    } else {
+        ctx.same_collection_uris
+    };
+
+    let (mine_counts, applied, tags_by_uri) = if let Some(key) = listener_key.as_deref() {
         let entries = crate::personal_tags::all_tags(&s, key).await?;
         let mut counts: HashMap<String, usize> = HashMap::new();
         let mut app: HashSet<String> = HashSet::new();
+        let mut by_u: HashMap<String, Vec<String>> = HashMap::new();
         for e in entries {
             *counts.entry(e.label.clone()).or_default() += 1;
-            if canonical_url.as_deref() == Some(e.uri.as_str()) {
+            by_u.entry(e.uri.clone()).or_default().push(e.label.clone());
+            if ctx.canonical_url.as_deref() == Some(e.uri.as_str()) {
                 app.insert(e.label);
             }
         }
-        (counts, app)
+        (counts, app, by_u)
     } else {
-        (owner_mine, owner_applied)
+        (ctx.owner_counts, ctx.owner_applied, ctx.owner_tags_by_uri)
     };
 
     let mut mine: Vec<TagSuggestion> = mine_counts
-        .into_iter()
-        .filter(|(l, _)| !applied.contains(l))
+        .iter()
+        .filter(|(l, _)| !applied.contains(*l))
         .map(|(label, count)| TagSuggestion {
-            label,
+            label: label.clone(),
             origin: "mine".into(),
-            count,
+            count: *count,
             by: Vec::new(),
         })
         .collect();
@@ -940,6 +1164,7 @@ pub(crate) async fn suggestions(
     }
 
     let viewer = listener_key
+        .as_deref()
         .map(|k| k.trim_start_matches("pubky").to_string())
         .or_else(|| {
             s.sync_handle()
@@ -949,34 +1174,79 @@ pub(crate) async fn suggestions(
             s.test_owner_z32()
                 .map(|k| k.trim_start_matches("pubky").to_string())
         });
+
+    let mut reach_items: Vec<pm_pubky::discovery::SourcedReachTag> = Vec::new();
     let mut following: Vec<TagSuggestion> = Vec::new();
     let mut network: Vec<TagSuggestion> = Vec::new();
-    if let (Some(url), Some(viewer)) = (canonical_url.as_deref(), viewer.as_deref()) {
-        // (Nexus slow or away: the other groups don't wait for it)
-        let (mut fol, mut net) = tokio::time::timeout(NEXUS_WAIT, followed_and_network_tags(&s, url, viewer))
-            .await
-            .unwrap_or_default();
-        fol.retain(|t| seen_labels.insert(t.label.clone()));
-        net.retain(|t| seen_labels.insert(t.label.clone()));
-        following = fol;
-        network = net;
+    if let (Some(url), Some(viewer), Some(d)) =
+        (ctx.canonical_url.as_deref(), viewer.as_deref(), s.discovery())
+    {
+        let mut targets: Vec<(&'static str, &str)> = vec![("song", url)];
+        for u in ctx.album_uris.iter().take(2) {
+            if u != url {
+                targets.push(("album", u.as_str()));
+            }
+        }
+        for u in ctx.artist_uris.iter().take(2) {
+            if u != url {
+                targets.push(("artist", u.as_str()));
+            }
+        }
+        reach_items = tokio::time::timeout(
+            NEXUS_WAIT,
+            pm_pubky::discovery::suggest_reach_tags_for(d.nexus(), &targets, viewer),
+        )
+        .await
+        .unwrap_or_default();
+        for it in &reach_items {
+            if it.from != "song" {
+                continue;
+            }
+            if !seen_labels.insert(it.tag.label.clone()) {
+                continue;
+            }
+            let sug = TagSuggestion {
+                label: it.tag.label.clone(),
+                origin: it.tag.origin.into(),
+                count: it.tag.count,
+                by: it.tag.by.clone(),
+            };
+            if it.tag.origin == "following" {
+                following.push(sug);
+            } else {
+                network.push(sug);
+            }
+        }
     }
 
-    let raw_suggested = {
+    let mut cat_seed_labels: Vec<String> = ctx.file_genres.clone();
+    let (raw_suggested, cat_uris) = {
         let lib_lock = s.library.clone();
         let r_clone = r.clone();
+        let mut genres_c = cat_seed_labels.clone();
         tokio::task::spawn_blocking(move || {
             let lib = lib_lock.lock().expect("library poisoned");
-            crate::suggested_tags::suggested_for_ref(&lib, &r_clone).unwrap_or_default()
+            let sugs = crate::suggested_tags::suggested_for_ref(&lib, &r_clone).unwrap_or_default();
+            for st in &sugs {
+                if !genres_c.contains(&st.label) {
+                    genres_c.push(st.label.clone());
+                }
+            }
+            let overlap = lib
+                .uris_sharing_suggested_labels(&genres_c, 200)
+                .unwrap_or_default();
+            (sugs, overlap)
         })
         .await
         .unwrap_or_default()
     };
+    let _ = &mut cat_seed_labels;
+
     let mut suggested: Vec<TagSuggestion> = Vec::new();
-    for st in raw_suggested {
+    for st in &raw_suggested {
         if seen_labels.insert(st.label.clone()) {
             suggested.push(TagSuggestion {
-                label: st.label,
+                label: st.label.clone(),
                 origin: format!("suggested:{}", st.from),
                 count: 0,
                 by: Vec::new(),
@@ -985,8 +1255,8 @@ pub(crate) async fn suggestions(
     }
 
     let mut genres: Vec<TagSuggestion> = Vec::new();
-    for raw in file_genres {
-        if let Ok(lbl) = normal_label(&raw) {
+    for raw in &ctx.file_genres {
+        if let Ok(lbl) = normal_label(raw) {
             if seen_labels.insert(lbl.clone()) {
                 genres.push(TagSuggestion {
                     label: lbl,
@@ -998,11 +1268,491 @@ pub(crate) async fn suggestions(
         }
     }
 
+    // Build unified scoring signals cleanly from all collected sources.
+    let mut signals: Vec<Signal> = Vec::new();
+    for u in &ctx.album_uris {
+        if let Some(ls) = tags_by_uri.get(u) {
+            for l in ls {
+                signals.push(Signal {
+                    raw_label: l.clone(),
+                    kind: EvidenceKind::OwnAlbum,
+                    hits: 1,
+                    count: 1,
+                    by: Vec::new(),
+                    custom_weight: None,
+                });
+            }
+        }
+    }
+    for u in &ctx.artist_uris {
+        if let Some(ls) = tags_by_uri.get(u) {
+            for l in ls {
+                signals.push(Signal {
+                    raw_label: l.clone(),
+                    kind: EvidenceKind::OwnArtist,
+                    hits: 1,
+                    count: 1,
+                    by: Vec::new(),
+                    custom_weight: None,
+                });
+            }
+        }
+    }
+    let add_uri_hits = |uris: &HashSet<String>, kind: EvidenceKind, out: &mut Vec<Signal>| {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for u in uris {
+            if let Some(ls) = tags_by_uri.get(u) {
+                for l in ls {
+                    *counts.entry(l.clone()).or_default() += 1;
+                }
+            }
+        }
+        for (l, hits) in counts {
+            out.push(Signal {
+                raw_label: l,
+                kind,
+                hits,
+                count: hits,
+                by: Vec::new(),
+                custom_weight: None,
+            });
+        }
+    };
+    add_uri_hits(&ctx.same_album_uris, EvidenceKind::OwnSameAlbum, &mut signals);
+    add_uri_hits(&ctx.same_artist_uris, EvidenceKind::OwnSameArtist, &mut signals);
+    add_uri_hits(
+        &same_collection_uris,
+        EvidenceKind::OwnSameCollection,
+        &mut signals,
+    );
+
+    let mut cat_label_overlap: HashMap<String, usize> = HashMap::new();
+    for (cu, hits) in cat_uris {
+        if ctx.canonical_url.as_deref() == Some(cu.as_str()) {
+            continue;
+        }
+        if let Some(ls) = tags_by_uri.get(&cu) {
+            for l in ls {
+                *cat_label_overlap.entry(l.clone()).or_default() += hits;
+            }
+        }
+    }
+    for (l, overlap) in cat_label_overlap {
+        let tot = mine_counts.get(&l).copied().unwrap_or(1) as f64;
+        let lift = 3.8 * (overlap as f64).ln_1p().min(2.0) / (tot + 3.0).ln();
+        signals.push(Signal {
+            raw_label: l,
+            kind: EvidenceKind::OwnSameCatalogue,
+            hits: overlap,
+            count: overlap,
+            by: Vec::new(),
+            custom_weight: Some(lift),
+        });
+    }
+    for it in reach_items {
+        let kind = match (it.tag.origin, it.from) {
+            ("following", "album") => EvidenceKind::FollowingAlbum,
+            ("following", "artist") => EvidenceKind::FollowingArtist,
+            ("following", _) => EvidenceKind::FollowingSong,
+            (_, "album") => EvidenceKind::NetworkAlbum,
+            (_, "artist") => EvidenceKind::NetworkArtist,
+            _ => EvidenceKind::NetworkSong,
+        };
+        signals.push(Signal {
+            raw_label: it.tag.label,
+            kind,
+            hits: it.tag.count,
+            count: it.tag.count,
+            by: it.tag.by,
+            custom_weight: None,
+        });
+    }
+    for st in &raw_suggested {
+        let kind = match st.from.as_str() {
+            "album" => EvidenceKind::SuggestedAlbum,
+            "artist" => EvidenceKind::SuggestedArtist,
+            _ => EvidenceKind::SuggestedSong,
+        };
+        signals.push(Signal {
+            raw_label: st.label.clone(),
+            kind,
+            hits: 1,
+            count: 0,
+            by: Vec::new(),
+            custom_weight: None,
+        });
+    }
+    for g in &ctx.file_genres {
+        signals.push(Signal {
+            raw_label: g.clone(),
+            kind: EvidenceKind::FileGenre,
+            hits: 1,
+            count: 0,
+            by: Vec::new(),
+            custom_weight: None,
+        });
+    }
+
+    let artist_refs: Vec<&str> = ctx.artist_names.iter().map(String::as_str).collect();
+    let ranked_items = rank_suggestions(RankInput {
+        applied: &applied,
+        mine_counts: &mine_counts,
+        artist_names: &artist_refs,
+        feedback: &ctx.feedback,
+        signals,
+    });
+    let ranked: Vec<TagSuggestion> = ranked_items
+        .into_iter()
+        .map(|rt| TagSuggestion {
+            label: rt.label,
+            origin: match rt.origin {
+                RankOrigin::Mine => "mine".into(),
+                RankOrigin::Following => "following".into(),
+                RankOrigin::Network => "network".into(),
+                RankOrigin::Suggested => "suggested".into(),
+                RankOrigin::Genre => "genre".into(),
+            },
+            count: rt.count,
+            by: rt.by,
+        })
+        .collect();
+
+    if let Some(target_key) = ctx.fallback_key {
+        let shown: Vec<String> = ranked.iter().map(|t| t.label.clone()).collect();
+        let mut g = recent_picker_shown().lock().expect("picker shown poisoned");
+        g.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(1800));
+        if g.len() >= 256 {
+            g.clear();
+        }
+        g.insert(
+            (listener_key.unwrap_or_default(), target_key),
+            (std::time::Instant::now(), shown),
+        );
+    }
+
     Ok(Json(TagSuggestions {
+        ranked,
         mine,
         following,
         network,
         suggested,
         genres,
     }))
+}
+
+#[cfg(test)]
+mod ranking_tests {
+    use super::*;
+    use pm_library::suggested_tags::PinakesCardWrite;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn node_picker_ranks_similarity_spelling_noise_cap_and_learns_privately() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let rec1 = pm_model::Mbid::parse("11111111-1111-4111-8111-111111111111").unwrap();
+        let rec2 = pm_model::Mbid::parse("22222222-2222-4222-8222-222222222222").unwrap();
+        let rec3 = pm_model::Mbid::parse("33333333-3333-4333-8333-333333333333").unwrap();
+        let rec4 = pm_model::Mbid::parse("44444444-4444-4444-8444-444444444444").unwrap();
+        let rel_alb = pm_model::Mbid::parse("aaaaaaaa-1111-4111-8111-111111111111").unwrap();
+        let art_mb = pm_model::Mbid::parse("bbbbbbbb-1111-4111-8111-111111111111").unwrap();
+
+        let (tid1, tid4, u1) = {
+            let lib = s.library.lock().unwrap();
+            let make_song = |path: &str,
+                             title: &str,
+                             art: &str,
+                             art_m: Option<pm_model::Mbid>,
+                             alb: Option<&str>,
+                             rm: Option<pm_model::Mbid>,
+                             rec: pm_model::Mbid,
+                             gens: Vec<String>| {
+                let mut t = crate::tests::untagged_track(std::path::PathBuf::from(path), title, art);
+                if let Some(m) = art_m {
+                    t.artists[0].mbid = Some(m);
+                }
+                if let Some(an) = alb {
+                    t.album = Some(pm_model::Album {
+                        id: None,
+                        title: an.into(),
+                        album_artist: Some(art.into()),
+                        year: Some(2022),
+                        release_mbid: rm,
+                        release_group_mbid: None,
+                        upc: None,
+                        total_discs: None,
+                    });
+                }
+                t.recording_mbid = Some(rec);
+                t.canonical = Some((
+                    pm_model::MusicUri::Recording { mbid: rec },
+                    pm_model::Confidence::TaggedMbid,
+                ));
+                t.genres = gens;
+                (
+                    lib.upsert_track(&t).unwrap().0,
+                    format!("https://musicbrainz.org/recording/{rec}"),
+                )
+            };
+
+            let (tid1, u1) = make_song(
+                "/m/t1.flac",
+                "Target Song",
+                "Aphex Twin",
+                Some(art_mb),
+                Some("Ambient Works"),
+                Some(rel_alb),
+                rec1,
+                vec!["Drum and Bass".into(), "2024".into()],
+            );
+            let (_, u2) = make_song(
+                "/m/t2.flac",
+                "Same Artist",
+                "Aphex Twin",
+                Some(art_mb),
+                None,
+                None,
+                rec2,
+                vec![],
+            );
+            let (_, u3) = make_song(
+                "/m/t3.flac",
+                "Same Album",
+                "Aphex Twin",
+                Some(art_mb),
+                Some("Ambient Works"),
+                Some(rel_alb),
+                rec3,
+                vec![],
+            );
+            let (tid4, u4) = make_song(
+                "/m/t4.flac",
+                "Collection Friend",
+                "Other Artist",
+                None,
+                None,
+                None,
+                rec4,
+                vec![],
+            );
+
+            // Personal vocabulary + noise distractors ("favorites" x 10), user prefers spelling "dnb"
+            lib.add_tag(
+                "fav-1",
+                "https://musicbrainz.org/recording/99999999-1111-4111-8111-111111111101",
+                "favorites",
+                1,
+            )
+            .unwrap();
+            for n in 2..=10 {
+                lib.add_tag(
+                    &format!("fav-{n}"),
+                    &format!(
+                        "https://musicbrainz.org/recording/99999999-1111-4111-8111-1111111111{:02}",
+                        n
+                    ),
+                    "favorites",
+                    n as i64,
+                )
+                .unwrap();
+            }
+            lib.add_tag("t-dnb-1", &u4, "dnb", 11).unwrap();
+            lib.add_tag("t-deep", &u4, "deep", 12).unwrap();
+            lib.add_tag("t-warm", &u3, "warm", 13).unwrap();
+            lib.add_tag("t-idm", &u2, "idm", 14).unwrap();
+            lib.add_tag(
+                "t-alb",
+                &format!("https://musicbrainz.org/release/{rel_alb}"),
+                "acid",
+                15,
+            )
+            .unwrap();
+
+            // Pinakes card on target + u4 for suggested & catalogue overlap
+            lib.upsert_pinakes_card(&PinakesCardWrite {
+                uri: u1.clone(),
+                kind: "track".into(),
+                mbid: Some(rec1.to_string()),
+                isrcs: vec![],
+                labels: vec![
+                    "drum-and-bass".into(),
+                    "seen-live".into(),
+                    "Aphex Twin".into(),
+                    "breakbeat".into(),
+                ],
+                genres: vec![],
+                credits: vec![],
+                status: "ok".into(),
+                fetched_at: 10,
+                next_retry_at: 1000,
+            })
+            .unwrap();
+            lib.upsert_pinakes_card(&PinakesCardWrite {
+                uri: u4.clone(),
+                kind: "track".into(),
+                mbid: Some(rec4.to_string()),
+                isrcs: vec![],
+                labels: vec!["drum-and-bass".into()],
+                genres: vec![],
+                credits: vec![],
+                status: "ok".into(),
+                fetched_at: 10,
+                next_retry_at: 1000,
+            })
+            .unwrap();
+
+            (tid1, tid4, u1)
+        };
+
+        // Put target and u4 into a shared collection -> "deep" gets same-collection signal
+        let _ = crate::playlists::create(
+            State(s.clone()),
+            Json(CreatePlaylist {
+                name: "Night Mix".into(),
+                description: None,
+                image: None,
+                uris: vec![],
+                track_ids: vec![tid1, tid4],
+                sources: vec![],
+                layout: None,
+                public: Some(false),
+                original: None,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let owner = Caller {
+            role: Role::Owner,
+            key: None,
+        };
+        let q: TagRef = serde_json::from_value(json!({"track_id": tid1})).unwrap();
+        let Json(sug_val) = suggestions(State(s.clone()), Extension(owner.clone()), Query(q))
+            .await
+            .unwrap();
+        let sug = serde_json::to_value(sug_val).unwrap();
+        let ranked: Vec<&str> = sug["ranked"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["label"].as_str().unwrap())
+            .collect();
+
+        // Also query by canonical ?uri=... for the same library track -> must resolve album/artist/collection context.
+        let q_uri: TagRef = serde_json::from_value(json!({"uri": u1})).unwrap();
+        let Json(sug_uri_val) = suggestions(State(s.clone()), Extension(owner.clone()), Query(q_uri))
+            .await
+            .unwrap();
+        let sug_uri = serde_json::to_value(sug_uri_val).unwrap();
+        assert_eq!(
+            sug_uri["ranked"], sug["ranked"],
+            "?uri= lookup for a library track must yield identical ranked context"
+        );
+        assert!(ranked.len() <= 8, "at most 8 chips: {ranked:?}");
+        assert!(ranked.contains(&"dnb"), "user spelling dnb must win: {ranked:?}");
+        assert!(
+            !ranked.contains(&"drum-and-bass"),
+            "no spelling duplicate: {ranked:?}"
+        );
+        assert!(
+            !ranked.contains(&"2024") && !ranked.contains(&"seen-live") && !ranked.contains(&"aphex-twin"),
+            "noise dropped: {ranked:?}"
+        );
+        assert!(
+            ranked.contains(&"warm")
+                && ranked.contains(&"idm")
+                && ranked.contains(&"deep")
+                && ranked.contains(&"acid"),
+            "album/artist/collection signals included: {ranked:?}"
+        );
+        let fav_pos = ranked.iter().position(|x| *x == "favorites").unwrap_or(99);
+        assert!(
+            ranked.iter().position(|x| *x == "warm").unwrap() < fav_pos
+                && ranked.iter().position(|x| *x == "idm").unwrap() < fav_pos
+                && ranked.iter().position(|x| *x == "dnb").unwrap() < fav_pos,
+            "relevant tags rank ahead of unrelated high-count distractor: {ranked:?}"
+        );
+
+        // Private learning: pick "breakbeat" from suggestions on PUT /v1/tags -> updates private affinity,
+        // never published anywhere, and boosts breakbeat on subsequent runs while passed tags step back.
+        let put_body: TagRef =
+            serde_json::from_value(json!({"track_id": tid1, "label": "breakbeat"})).unwrap();
+        let resp_put = put(State(s.clone()), Extension(owner), Json(put_body))
+            .await
+            .unwrap();
+        assert_eq!(resp_put.status(), StatusCode::OK);
+        {
+            let lib = s.library.lock().unwrap();
+            let raw = lib.get_setting("tags.picker_feedback").unwrap().unwrap();
+            let fb: HashMap<String, pm_pubky::tag_ranking::AffinityStats> =
+                serde_json::from_str(&raw).unwrap();
+            assert_eq!(fb.get("breakbeat").map(|x| x.taken), Some(1), "{fb:?}");
+            assert!(
+                fb.get("warm").is_some_and(|x| x.passed >= 1),
+                "shown but unpicked tags record passed count privately: {fb:?}"
+            );
+            assert!(!u1.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_ranked_always_serializes_array_and_unmatched_collection_siblings_use_track_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let (tid1, tid2) = {
+            let lib = s.library.lock().unwrap();
+            let mut t1 =
+                crate::tests::untagged_track(std::path::PathBuf::from("/m/n1.flac"), "N1", "Artist One");
+            t1.genres = vec!["2024".into()];
+            let mut t2 =
+                crate::tests::untagged_track(std::path::PathBuf::from("/m/n2.flac"), "N2", "Artist Two");
+            t2.genres = vec!["2024".into()];
+            (lib.upsert_track(&t1).unwrap().0, lib.upsert_track(&t2).unwrap().0)
+        };
+        let owner = Caller {
+            role: Role::Owner,
+            key: None,
+        };
+        // Before any non-noise tags exist, all suggestions are filtered out -> "ranked": [] must still serialize!
+        let q: TagRef = serde_json::from_value(json!({"track_id": tid1})).unwrap();
+        let Json(sug_val) = suggestions(State(s.clone()), Extension(owner.clone()), Query(q.clone()))
+            .await
+            .unwrap();
+        let sug_json = serde_json::to_value(&sug_val).unwrap();
+        assert_eq!(
+            sug_json.get("ranked"),
+            Some(&json!([])),
+            "empty ranked array must still serialize explicitly: {sug_json}"
+        );
+
+        // Put both unmatched tracks into a collection and tag tid2 -> tid1 gets "dub" via "track:{tid2}"!
+        let _ = crate::playlists::create(
+            State(s.clone()),
+            Json(CreatePlaylist {
+                name: "Local Mix".into(),
+                description: None,
+                image: None,
+                uris: vec![],
+                track_ids: vec![tid1, tid2],
+                sources: vec![],
+                layout: None,
+                public: Some(false),
+                original: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let put_body: TagRef = serde_json::from_value(json!({"track_id": tid2, "label": "dub"})).unwrap();
+        let _ = put(State(s.clone()), Extension(owner.clone()), Json(put_body))
+            .await
+            .unwrap();
+
+        let Json(after_val) = suggestions(State(s), Extension(owner), Query(q)).await.unwrap();
+        let after_json = serde_json::to_value(&after_val).unwrap();
+        assert_eq!(
+            after_json["ranked"][0]["label"].as_str(),
+            Some("dub"),
+            "unmatched sibling track in collection must contribute track:{{id}} signal: {after_json}"
+        );
+    }
 }

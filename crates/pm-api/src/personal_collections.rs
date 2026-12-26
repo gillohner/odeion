@@ -357,6 +357,31 @@ pub(crate) fn pending(s: &NodeState, key: &str) -> Result<usize, ApiError> {
     Ok(load(s, key)?.items.iter().filter(|k| k.pending).count())
 }
 
+/// URIs of sibling items sharing any of this listener's collections with `target_uri`.
+pub(crate) fn sibling_uris_in_collections(
+    s: &NodeState,
+    key: &str,
+    target_uri: Option<&str>,
+) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let Some(target) = target_uri.map(str::trim).filter(|u| !u.is_empty()) else {
+        return out;
+    };
+    let Ok(sh) = load(s, key) else {
+        return out;
+    };
+    for k in sh.items {
+        if k.playlist.items.iter().any(|it| it.uri == target) {
+            for it in k.playlist.items {
+                if it.uri != target {
+                    out.insert(it.uri);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Whether the node's last read of their collections was incomplete (`GET /v1/me/homeserver`).
 pub(crate) fn behind(s: &NodeState, key: &str) -> Result<bool, ApiError> {
     Ok(load(s, key)?.behind)

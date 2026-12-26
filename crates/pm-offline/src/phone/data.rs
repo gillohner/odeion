@@ -233,6 +233,9 @@ pub struct Local {
     pub suggested_wanted: BTreeMap<String, (String, i64)>,
     #[serde(default)]
     pub suggested_enabled: Option<bool>,
+    /// Private on-phone learning from tag picker takes/passes (never synced to Vault).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tag_feedback: BTreeMap<String, pm_pubky::tag_ranking::AffinityStats>,
     #[serde(default)]
     pub suggested_cooldown_until: i64,
     #[serde(default)]

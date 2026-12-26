@@ -215,6 +215,13 @@ pub struct ReachTag {
     pub by: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcedReachTag {
+    pub tag: ReachTag,
+    /// Which target level this came from: `"song"`, `"album"`, or `"artist"`.
+    pub from: &'static str,
+}
+
 /// Tags on `url` from people `viewer` follows (`following`) and their 2-hop Web of Trust (`network`).
 /// Only people confirmed in `/v1/user/{viewer}/reach-set?depth=2` are included in `network`; when the
 /// reach-set route returns 404 or fails, `network` is empty while `following` still comes through.
@@ -223,23 +230,52 @@ pub async fn suggest_reach_tags(
     url: &str,
     viewer: &str,
 ) -> (Vec<ReachTag>, Vec<ReachTag>) {
+    let all = suggest_reach_tags_for(nexus, &[("song", url)], viewer).await;
+    let mut following = Vec::new();
+    let mut network = Vec::new();
+    for item in all {
+        if item.tag.origin == "following" {
+            following.push(item.tag);
+        } else {
+            network.push(item.tag);
+        }
+    }
+    (following, network)
+}
+
+/// Fetch reach tags across multiple target URIs (`("song", uri)`, `("album", uri)`, `("artist", uri)`)
+/// in one batched Nexus call.
+pub async fn suggest_reach_tags_for(
+    nexus: &NexusClient,
+    targets: &[(&'static str, &str)],
+    viewer: &str,
+) -> Vec<SourcedReachTag> {
     let viewer = viewer.trim_start_matches("pubky");
-    let tags = match nexus.resources_by_uris(&[url.to_string()], Some(viewer)).await {
-        Ok(views) => views.into_iter().next().map(|v| v.tags).unwrap_or_default(),
-        Err(NexusError::RouteUnavailable) => nexus
-            .resource_by_uri(url)
-            .await
-            .map(|v| v.tags)
-            .unwrap_or_default(),
+    let uris: Vec<String> = targets.iter().map(|(_, u)| (*u).to_string()).collect();
+    if uris.is_empty() {
+        return Vec::new();
+    }
+    let views: Vec<crate::nexus::ResourceView> = match nexus.resources_by_uris(&uris, Some(viewer)).await {
+        Ok(vs) => vs,
+        Err(NexusError::RouteUnavailable) => {
+            if let Some(u) = uris.first() {
+                nexus.resource_by_uri(u).await.into_iter().collect()
+            } else {
+                Vec::new()
+            }
+        }
         Err(_) => Vec::new(),
     };
-    let mut people: Vec<String> = tags.iter().flat_map(|t| t.taggers.iter().cloned()).collect();
+    let mut people: Vec<String> = views
+        .iter()
+        .flat_map(|v| v.tags.iter().flat_map(|t| t.taggers.iter().cloned()))
+        .collect();
     people.sort();
     people.dedup();
     people.retain(|p| p != viewer);
     people.truncate(500);
     if people.is_empty() {
-        return (Vec::new(), Vec::new());
+        return Vec::new();
     }
     let (users_res, reach_res) = tokio::join!(
         nexus.users_by_ids(&people, Some(viewer)),
@@ -255,46 +291,61 @@ pub async fn suggest_reach_tags(
         .map(|rs| rs.authors.into_iter().collect())
         .unwrap_or_default();
 
-    let mut following = Vec::new();
-    let mut network = Vec::new();
-    for t in tags {
-        let Ok(label) = normal_label(&t.label) else {
+    let by_uri: std::collections::HashMap<&str, &crate::nexus::ResourceView> =
+        views.iter().map(|v| (v.resource.uri.as_str(), v)).collect();
+    let mut out = Vec::new();
+    for &(from, target_uri) in targets {
+        let Some(view) = by_uri.get(target_uri).copied().or_else(|| {
+            views
+                .iter()
+                .find(|v| v.resource.uri.trim_end_matches('/') == target_uri.trim_end_matches('/'))
+        }) else {
             continue;
         };
-        let fol_by: Vec<String> = t
-            .taggers
-            .iter()
-            .filter(|k| followed.contains(*k))
-            .cloned()
-            .collect();
-        if !fol_by.is_empty() {
-            following.push(ReachTag {
-                label,
-                origin: "following",
-                count: fol_by.len(),
-                by: fol_by.into_iter().take(3).collect(),
-            });
-            continue;
+        let mut following = Vec::new();
+        let mut network = Vec::new();
+        for t in &view.tags {
+            let Ok(label) = normal_label(&t.label) else {
+                continue;
+            };
+            let fol_by: Vec<String> = t
+                .taggers
+                .iter()
+                .filter(|k| followed.contains(*k))
+                .cloned()
+                .collect();
+            if !fol_by.is_empty() {
+                following.push(ReachTag {
+                    label,
+                    origin: "following",
+                    count: fol_by.len(),
+                    by: fol_by.into_iter().take(3).collect(),
+                });
+                continue;
+            }
+            let net_by: Vec<String> = t
+                .taggers
+                .iter()
+                .filter(|k| *k != viewer && reach_set.contains(*k))
+                .cloned()
+                .collect();
+            if !net_by.is_empty() {
+                network.push(ReachTag {
+                    label,
+                    origin: "network",
+                    count: net_by.len(),
+                    by: net_by.into_iter().take(3).collect(),
+                });
+            }
         }
-        let net_by: Vec<String> = t
-            .taggers
-            .iter()
-            .filter(|k| *k != viewer && reach_set.contains(*k))
-            .cloned()
-            .collect();
-        if !net_by.is_empty() {
-            network.push(ReachTag {
-                label,
-                origin: "network",
-                count: net_by.len(),
-                by: net_by.into_iter().take(3).collect(),
-            });
+        let cmp = |a: &ReachTag, b: &ReachTag| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label));
+        following.sort_by(cmp);
+        network.sort_by(cmp);
+        for tag in following.into_iter().chain(network) {
+            out.push(SourcedReachTag { tag, from });
         }
     }
-    let cmp = |a: &ReachTag, b: &ReachTag| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label));
-    following.sort_by(cmp);
-    network.sort_by(cmp);
-    (following, network)
+    out
 }
 
 /// Someone who tagged a network item.

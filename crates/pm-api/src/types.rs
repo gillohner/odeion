@@ -526,6 +526,8 @@ fn is_zero_usize(n: &usize) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TagSuggestions {
+    #[serde(default)]
+    pub ranked: Vec<TagSuggestion>,
     pub mine: Vec<TagSuggestion>,
     pub following: Vec<TagSuggestion>,
     #[serde(default)]

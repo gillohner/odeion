@@ -194,6 +194,7 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
         Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
     let mut need_suggested = false;
+    let shown_for_target = take_phone_shown(&url);
     if let Err(e) = data::change(&p, |l| {
         l.tags.insert(
             id.clone(),
@@ -214,6 +215,13 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
             tag.created_at,
             None,
         );
+        let mut fb: HashMap<String, pm_pubky::tag_ranking::AffinityStats> = l
+            .tag_feedback
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        pm_pubky::tag_ranking::record_feedback(&mut fb, &tag.label, &shown_for_target);
+        l.tag_feedback = fb.into_iter().collect();
         need_suggested = super::suggested::record_wanted_in_local(l, &url, "track");
     }) {
         return data::not_kept(e);
@@ -509,8 +517,25 @@ pub(crate) async fn merge(State(p): State<Arc<Phone>>, Json(b): Json<MergeBody>)
     run_rename_merge(&p, &b.sources, &b.to)
 }
 
-/// `GET /v1/tags/suggestions?uri=&track_id=`: mine -> following -> network -> suggested -> genre.
+type PhoneShownMap = std::sync::Mutex<HashMap<String, (std::time::Instant, Vec<String>)>>;
+
+fn recent_phone_shown() -> &'static PhoneShownMap {
+    static M: std::sync::OnceLock<PhoneShownMap> = std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+fn take_phone_shown(url: &str) -> Vec<String> {
+    let mut g = recent_phone_shown().lock().expect("phone shown poisoned");
+    g.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(1800));
+    g.remove(url).map(|(_, ls)| ls).unwrap_or_default()
+}
+
+/// `GET /v1/tags/suggestions?uri=&track_id=`: scores tags from this item, its album/artist,
+/// your similar songs on this phone, and catalogue tags (privately learning what you take vs pass
+/// over), returning at most 8 in `ranked` plus the grouped compatibility fields.
 pub(crate) async fn suggestions(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery>) -> Response {
+    use pm_pubky::tag_ranking::{rank_suggestions, EvidenceKind, Origin as RankOrigin, RankInput, Signal};
+
     if let Some(r) = unsupported_target(&q) {
         return r;
     }
@@ -529,29 +554,87 @@ pub(crate) async fn suggestions(State(p): State<Arc<Phone>>, Query(q): Query<Tag
                 .collect()
         })
         .unwrap_or_default();
+    let mut mine_counts: HashMap<String, usize> = HashMap::new();
+    let mut tags_by_uri: HashMap<String, Vec<String>> = HashMap::new();
+    for t in l.tags.values() {
+        *mine_counts.entry(t.label.clone()).or_default() += 1;
+        tags_by_uri
+            .entry(t.uri.clone())
+            .or_default()
+            .push(t.label.clone());
+    }
     let mine: Vec<Value> = summaries_of(&l)
         .into_iter()
         .filter(|s| !on_target.contains(&s.label))
         .take(12)
         .map(|s| json!({ "label": s.label, "count": s.count }))
         .collect();
-    let mut seen: HashSet<String> = on_target;
+    let mut seen: HashSet<String> = on_target.clone();
     for m in &mine {
         if let Some(lb) = m["label"].as_str() {
             seen.insert(lb.to_string());
         }
     }
+
+    let all_songs = p.songs.list();
+    let target_song = all_songs.iter().find(|s| {
+        q.track_id == Some(s.id)
+            || target_url
+                .as_deref()
+                .is_some_and(|u| s.canonical.as_deref() == Some(u))
+    });
+    let artist_names: Vec<String> = target_song.map(|s| s.artists.clone()).unwrap_or_default();
+    let mut same_album_uris: HashSet<String> = HashSet::new();
+    let mut same_artist_uris: HashSet<String> = HashSet::new();
+    if let Some(ts) = target_song {
+        let target_album_id = ts.album_id();
+        let target_artists: HashSet<String> = ts.artists.iter().map(|a| a.trim().to_lowercase()).collect();
+        for other in &all_songs {
+            if other.id == ts.id {
+                continue;
+            }
+            let u = other
+                .canonical
+                .clone()
+                .unwrap_or_else(|| format!("track:{}", other.id));
+            if target_album_id.is_some() && other.album_id() == target_album_id {
+                same_album_uris.insert(u.clone());
+            }
+            if other
+                .artists
+                .iter()
+                .any(|a| target_artists.contains(&a.trim().to_lowercase()))
+            {
+                same_artist_uris.insert(u);
+            }
+        }
+    }
+    let mut same_collection_uris: HashSet<String> = HashSet::new();
+    for c in l.playlists.values() {
+        let has_t = target_url
+            .as_deref()
+            .is_some_and(|tu| c.playlist.items.iter().any(|it| it.uri == tu));
+        if has_t {
+            for it in &c.playlist.items {
+                if target_url.as_deref() != Some(it.uri.as_str()) {
+                    same_collection_uris.insert(it.uri.clone());
+                }
+            }
+        }
+    }
+
+    let mut reach_items: Vec<pm_pubky::discovery::SourcedReachTag> = Vec::new();
     let (mut following, mut network) = (Vec::new(), Vec::new());
     if let (Some(url), Some(viewer), Some(d)) = (target_url.as_deref(), p.pubky.as_deref(), data::discovery())
     {
         let wait = std::time::Duration::from_millis(if cfg!(test) { 500 } else { 3000 });
-        let (fol, net) = tokio::time::timeout(
+        reach_items = tokio::time::timeout(
             wait,
-            pm_pubky::discovery::suggest_reach_tags(d.nexus(), url, viewer),
+            pm_pubky::discovery::suggest_reach_tags_for(d.nexus(), &[("song", url)], viewer),
         )
         .await
         .unwrap_or_default();
-        let to_json = |t: pm_pubky::discovery::ReachTag| {
+        let to_json = |t: &pm_pubky::discovery::ReachTag| {
             json!({
                 "label": t.label,
                 "origin": t.origin,
@@ -559,18 +642,19 @@ pub(crate) async fn suggestions(State(p): State<Arc<Phone>>, Query(q): Query<Tag
                 "by": t.by,
             })
         };
-        following = fol
-            .into_iter()
-            .filter(|t| seen.insert(t.label.clone()))
-            .map(to_json)
-            .collect();
-        network = net
-            .into_iter()
-            .filter(|t| seen.insert(t.label.clone()))
-            .map(to_json)
-            .collect();
+        for it in &reach_items {
+            if !seen.insert(it.tag.label.clone()) {
+                continue;
+            }
+            if it.tag.origin == "following" {
+                following.push(to_json(&it.tag));
+            } else {
+                network.push(to_json(&it.tag));
+            }
+        }
     }
-    let suggested: Vec<Value> = target_url
+
+    let raw_suggested: Vec<super::suggested::PhoneSuggestedTag> = target_url
         .as_deref()
         .map(|u| {
             let from = match pm_pubky::tags_util::kind_of_music_uri(u, "track") {
@@ -582,22 +666,157 @@ pub(crate) async fn suggestions(State(p): State<Arc<Phone>>, Query(q): Query<Tag
                     _ => "song",
                 },
             };
-            let artist_names: Vec<String> = p
-                .songs
-                .list()
-                .into_iter()
-                .filter(|s| q.track_id == Some(s.id) || s.canonical.as_deref() == Some(u))
-                .flat_map(|s| s.artists)
-                .collect();
             let artist_refs: Vec<&str> = artist_names.iter().map(String::as_str).collect();
             super::suggested::tags_for_sources_excluding(&l, &[(from, u)], &artist_refs)
-                .into_iter()
-                .filter(|s| seen.insert(s.label.clone()))
-                .map(|s| json!({ "label": s.label, "origin": format!("suggested:{}", s.from), "count": 0, "by": [] }))
-                .collect()
         })
         .unwrap_or_default();
+    let suggested: Vec<Value> = raw_suggested
+        .iter()
+        .filter(|s| seen.insert(s.label.clone()))
+        .map(|s| json!({ "label": s.label, "origin": format!("suggested:{}", s.from), "count": 0, "by": [] }))
+        .collect();
+
+    let mut signals: Vec<Signal> = Vec::new();
+    let add_uri_hits = |uris: &HashSet<String>, kind: EvidenceKind, out: &mut Vec<Signal>| {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for u in uris {
+            if let Some(ls) = tags_by_uri.get(u) {
+                for l in ls {
+                    *counts.entry(l.clone()).or_default() += 1;
+                }
+            }
+        }
+        for (lb, hits) in counts {
+            out.push(Signal {
+                raw_label: lb,
+                kind,
+                hits,
+                count: hits,
+                by: Vec::new(),
+                custom_weight: None,
+            });
+        }
+    };
+    add_uri_hits(&same_album_uris, EvidenceKind::OwnSameAlbum, &mut signals);
+    add_uri_hits(&same_artist_uris, EvidenceKind::OwnSameArtist, &mut signals);
+    add_uri_hits(
+        &same_collection_uris,
+        EvidenceKind::OwnSameCollection,
+        &mut signals,
+    );
+
+    // Catalogue co-occurrence from cached suggested labels on this phone
+    let target_cat: HashSet<String> = raw_suggested.iter().map(|s| s.label.clone()).collect();
+    if !target_cat.is_empty() {
+        let mut overlap_by_user_label: HashMap<String, usize> = HashMap::new();
+        for (cu, cached) in &l.suggested_cache {
+            if target_url.as_deref() == Some(cu.as_str()) {
+                continue;
+            }
+            let hits = cached
+                .labels
+                .iter()
+                .chain(cached.genres.iter())
+                .filter(|c| target_cat.contains(*c))
+                .count();
+            if hits > 0 {
+                if let Some(ls) = tags_by_uri.get(cu) {
+                    for lb in ls {
+                        *overlap_by_user_label.entry(lb.clone()).or_default() += hits;
+                    }
+                }
+            }
+        }
+        for (lb, overlap) in overlap_by_user_label {
+            let tot = mine_counts.get(&lb).copied().unwrap_or(1) as f64;
+            let lift = 3.8 * (overlap as f64).ln_1p().min(2.0) / (tot + 3.0).ln();
+            signals.push(Signal {
+                raw_label: lb,
+                kind: EvidenceKind::OwnSameCatalogue,
+                hits: overlap,
+                count: overlap,
+                by: Vec::new(),
+                custom_weight: Some(lift),
+            });
+        }
+    }
+
+    for it in reach_items {
+        let kind = match (it.tag.origin, it.from) {
+            ("following", "album") => EvidenceKind::FollowingAlbum,
+            ("following", "artist") => EvidenceKind::FollowingArtist,
+            ("following", _) => EvidenceKind::FollowingSong,
+            (_, "album") => EvidenceKind::NetworkAlbum,
+            (_, "artist") => EvidenceKind::NetworkArtist,
+            _ => EvidenceKind::NetworkSong,
+        };
+        signals.push(Signal {
+            raw_label: it.tag.label,
+            kind,
+            hits: it.tag.count,
+            count: it.tag.count,
+            by: it.tag.by,
+            custom_weight: None,
+        });
+    }
+    for st in &raw_suggested {
+        let kind = match st.from.as_str() {
+            "album" => EvidenceKind::SuggestedAlbum,
+            "artist" => EvidenceKind::SuggestedArtist,
+            _ => EvidenceKind::SuggestedSong,
+        };
+        signals.push(Signal {
+            raw_label: st.label.clone(),
+            kind,
+            hits: 1,
+            count: 0,
+            by: Vec::new(),
+            custom_weight: None,
+        });
+    }
+
+    let fb: HashMap<String, pm_pubky::tag_ranking::AffinityStats> = l
+        .tag_feedback
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let artist_refs: Vec<&str> = artist_names.iter().map(String::as_str).collect();
+    let ranked_items = rank_suggestions(RankInput {
+        applied: &on_target,
+        mine_counts: &mine_counts,
+        artist_names: &artist_refs,
+        feedback: &fb,
+        signals,
+    });
+    if let Some(u) = target_url {
+        let shown: Vec<String> = ranked_items.iter().map(|r| r.label.clone()).collect();
+        let mut g = recent_phone_shown().lock().expect("phone shown poisoned");
+        g.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(1800));
+        if g.len() >= 256 {
+            g.clear();
+        }
+        g.insert(u, (std::time::Instant::now(), shown));
+    }
+    let ranked: Vec<Value> = ranked_items
+        .into_iter()
+        .map(|rt| {
+            json!({
+                "label": rt.label,
+                "origin": match rt.origin {
+                    RankOrigin::Mine => "mine",
+                    RankOrigin::Following => "following",
+                    RankOrigin::Network => "network",
+                    RankOrigin::Suggested => "suggested",
+                    RankOrigin::Genre => "genre",
+                },
+                "count": rt.count,
+                "by": rt.by,
+            })
+        })
+        .collect();
+
     Json(json!({
+        "ranked": ranked,
         "mine": mine,
         "following": following,
         "network": network,
@@ -768,5 +987,233 @@ pub(crate) async fn discover_uri(State(p): State<Arc<Phone>>, Query(q): Query<Ta
         }
         Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, &format!("Pubky did not answer: {e}")),
         Err(_) => err(StatusCode::BAD_GATEWAY, "Pubky timed out"),
+    }
+}
+
+#[cfg(test)]
+mod phone_ranking_tests {
+    use super::super::{data, Config, Phone, TidalConf};
+    use super::{put, suggestions, PutTag, TagQuery};
+    use axum::{body::to_bytes, extract::Query, extract::State, http::StatusCode, response::Response, Json};
+    use serde_json::{json, Value};
+
+    async fn read_json(resp: Response) -> (StatusCode, Value) {
+        let st = resp.status();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        (st, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn phone_picker_ranks_by_similarity_uses_user_spelling_drops_noise_and_learns_privately() {
+        let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("data/music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        let u1 = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+        let u2 = "https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222";
+        let u3 = "https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333";
+        let u4 = "https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444";
+
+        let make_song_json = |id: i64, title: &str, artist: &str, album: Option<&str>, canon: &str| {
+            json!({
+                "id": id,
+                "file": format!("{id}-t.flac"),
+                "title": title,
+                "artists": [artist],
+                "album": album,
+                "album_artist": album.map(|_| artist),
+                "year": 2023,
+                "container": "flac",
+                "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                "bytes": 1000,
+                "canonical": canon,
+            })
+        };
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![
+                make_song_json(1, "Target", "Aphex Twin", Some("Selected Works"), u1),
+                make_song_json(2, "Same Artist", "Aphex Twin", None, u2),
+                make_song_json(3, "Same Album", "Aphex Twin", Some("Selected Works"), u3),
+                make_song_json(4, "Col Peer", "Other", None, u4),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: None,
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        data::change(&p, |l| {
+            for n in 1..=8 {
+                l.tags.insert(
+                    format!("fav-{n}"),
+                    data::StoredTag {
+                        uri: format!("https://tidal.com/track/{n}"),
+                        label: "favorites".into(),
+                        created_at: n,
+                        synced: false,
+                        path: None,
+                    },
+                );
+            }
+            l.tags.insert(
+                "dnb-1".into(),
+                data::StoredTag {
+                    uri: u4.into(),
+                    label: "dnb".into(),
+                    created_at: 10,
+                    synced: false,
+                    path: None,
+                },
+            );
+            l.tags.insert(
+                "deep-1".into(),
+                data::StoredTag {
+                    uri: u4.into(),
+                    label: "deep".into(),
+                    created_at: 11,
+                    synced: false,
+                    path: None,
+                },
+            );
+            l.tags.insert(
+                "warm-1".into(),
+                data::StoredTag {
+                    uri: u3.into(),
+                    label: "warm".into(),
+                    created_at: 12,
+                    synced: false,
+                    path: None,
+                },
+            );
+            l.tags.insert(
+                "idm-1".into(),
+                data::StoredTag {
+                    uri: u2.into(),
+                    label: "idm".into(),
+                    created_at: 13,
+                    synced: false,
+                    path: None,
+                },
+            );
+            let pl = pm_pubky::schemas::Playlist::new(
+                "Late",
+                None,
+                None,
+                vec![
+                    pm_pubky::schemas::PlaylistItem::new(&pm_model::MusicUri::parse(u1).unwrap()),
+                    pm_pubky::schemas::PlaylistItem::new(&pm_model::MusicUri::parse(u4).unwrap()),
+                ],
+            );
+            l.playlists.insert(
+                "c1".into(),
+                data::StoredCollection {
+                    id: "c1".into(),
+                    playlist: pl,
+                    visibility: "private".into(),
+                    synced: false,
+                    priv_head: None,
+                    pub_head: None,
+                    base: None,
+                    pub_retry: false,
+                },
+            );
+            l.suggested_cache.insert(
+                u1.into(),
+                data::StoredSuggested {
+                    uri: u1.into(),
+                    kind: "track".into(),
+                    labels: vec![
+                        "drum-and-bass".into(),
+                        "seen-live".into(),
+                        "Aphex Twin".into(),
+                        "breakbeat".into(),
+                    ],
+                    artist_names: vec!["Aphex Twin".into()],
+                    status: "ok".into(),
+                    fetched_at: 10,
+                    next_retry_at: 1000,
+                    ..Default::default()
+                },
+            );
+            l.suggested_cache.insert(
+                u4.into(),
+                data::StoredSuggested {
+                    uri: u4.into(),
+                    kind: "track".into(),
+                    labels: vec!["drum-and-bass".into()],
+                    artist_names: vec!["Other".into()],
+                    status: "ok".into(),
+                    fetched_at: 10,
+                    next_retry_at: 1000,
+                    ..Default::default()
+                },
+            );
+        })
+        .unwrap();
+
+        let (st, sug) = read_json(
+            suggestions(
+                State(p.clone()),
+                Query(TagQuery {
+                    uri: None,
+                    track_id: Some(1),
+                    album_id: None,
+                    artist_id: None,
+                    label: None,
+                }),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{sug}");
+        let ranked: Vec<&str> = sug["ranked"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["label"].as_str().unwrap())
+            .collect();
+        assert!(ranked.len() <= 8, "{ranked:?}");
+        assert!(
+            ranked.contains(&"dnb") && !ranked.contains(&"drum-and-bass"),
+            "user spelling dnb wins: {ranked:?}"
+        );
+        assert!(
+            !ranked.contains(&"seen-live") && !ranked.contains(&"aphex-twin"),
+            "noise dropped: {ranked:?}"
+        );
+        assert!(
+            ranked.contains(&"warm") && ranked.contains(&"idm") && ranked.contains(&"deep"),
+            "{ranked:?}"
+        );
+
+        let (st_put, _) = read_json(
+            put(
+                State(p.clone()),
+                Json(PutTag {
+                    uri: None,
+                    track_id: Some(1),
+                    label: "breakbeat".into(),
+                }),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_put, StatusCode::OK);
+        let loaded = data::load(&p).unwrap();
+        assert_eq!(loaded.tag_feedback.get("breakbeat").map(|x| x.taken), Some(1));
+        assert!(loaded.tag_feedback.get("warm").is_some_and(|x| x.passed >= 1));
     }
 }
