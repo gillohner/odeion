@@ -221,13 +221,26 @@
   // isn't among the services the app can have at all (TIDAL and Qobuz, pm-offline's /v1/sources)
   const PHONE_SERVICES = ['tidal', 'qobuz'];
   const notSearchedHere = (scope) => (['library', 'pubky'].includes(scope) ? !offers(scope) : phoneMode() && scope !== 'everywhere' && (state.sources ? !searchServices().some((x) => x.id === scope) : !PHONE_SERVICES.includes(scope)));
+  // One table for Pubky person and shared-collection links pasted into Search.
+  const PUBKY_LINKS = [
+    ['person', (q) => {
+      const m = /^(?:https?:\/\/(?:www\.)?pubky\.app\/profile\/([a-z0-9]{52})(?:[/?#]|$)|(?:pk:|pubky:\/\/|pubky)?([a-z0-9]{52})(?:[?#]|\/(?:[?#]|$)|$))/i.exec(q);
+      return m && keyFrom(m[1] || m[2]);
+    }],
+    ['shared', (q) => sharedCollectionRef(q)],
+  ];
+  const pubkySearchLink = (q) => {
+    for (const [kind, parse] of PUBKY_LINKS) { const v = parse(q); if (v) return { kind, v }; }
+    return null;
+  };
   const runSearch = async (how, savedScope) => {
     // (a post's Back to the search under it not landed yet: the box's text then decides, there, overDecide)
     if (searchOver && state.view === 'shared') return;
     const q = search.value.trim();
     if (!q) { if (shellMode() !== 'phone') leaveSearch(); else if (state.view === 'search' && state.viewArg && state.viewArg.q) setView('search'); return; }
+    const pubLink = pubkySearchLink(q);
     // A pasted Pubky profile link or key (with or without `pk:`, `pubky://`, or `pubky`) opens that person
-    const asked = /^(?:https?:\/\/(?:www\.)?pubky\.app\/profile\/([a-z0-9]{52})(?:[/?#]|$)|(?:pk:|pubky:\/\/|pubky)?([a-z0-9]{52})\/?$)/i.exec(q); const pk = asked && keyFrom(asked[1] || asked[2]);
+    const pk = pubLink && pubLink.kind === 'person' ? pubLink.v : null;
     if (pk && (offers('pubky') || phoneMode())) { setView('person', pk, how === 'replace' ? 'replace' : 'push'); return; }
     // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…"), or its site on a phone without a node.
     if (!pk && isLink(q)) {
@@ -247,7 +260,7 @@
     // opens that playlist, as the Playlists page's shared-link box does. (q, in: a post that is no
     // playlist, a comment or an ordinary post, is searched as text instead, on the shared page; one
     // known to be none is searched at once, notPlaylists. A reload of its search takes its entry)
-    const post = /\/posts\/[^\s/?#]+\/?$/.test(q) ? sharedCollectionRef(q) : null;
+    const post = pubLink && pubLink.kind === 'shared' ? pubLink.v : null;
     if (post && canOpenShared() && !notPlaylist(`${post.user}/${post.id}`)) { setView('shared', { user: post.user, id: post.id, q, in: scope, ...(how === 'pop' || how === 'replace' ? { here: 1 } : {}) }, how === 'pop' || how === 'replace' ? 'replace' : 'push'); return; }
     startSearch(q, scope);
     setView('search', { q, in: scope }, how === 'pop' || how === 'replace' ? how : 'push');

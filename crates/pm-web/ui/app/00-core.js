@@ -92,11 +92,12 @@
   // A link from data (a homepage, a station's site, a pasted link) only when it is http or https: esc keeps
   // it inside the attribute, but a javascript: one would still run (security review 2026-10-27, #7).
   const webUrl = (u) => { if (!u) return ''; try { const x = new URL(String(u), location.href); return x.protocol === 'http:' || x.protocol === 'https:' ? x.href : ''; } catch { return ''; } };
+  const PUBKY_KEY_RE = /^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/;
   // A public Pubky collection link (`pubky://<key>/pub/social/v1/posts/<id>`): { user, id }, or null.
   const sharedCollectionRef = (u) => {
-    const s = String(u || '').trim().replace(/^pubky:\/\//i, '').replace(/^pubky(?=[a-z0-9]{52}\/)/i, '');
+    const s = String(u || '').trim().replace(/^(?:pk:|pubky:\/\/|pubky(?=[a-z0-9]{52}\/))/i, '');
     const m = /^([a-zA-Z0-9]{52})\/pub\/social\/v1\/posts\/([0-9A-HJKMNP-TV-Z]{13})(?:[/?#]|$)/.exec(s);
-    return m ? { user: m[1].toLowerCase(), id: m[2] } : null;
+    return m && PUBKY_KEY_RE.test(m[1].toLowerCase()) ? { user: m[1].toLowerCase(), id: m[2] } : null;
   };
   // Pubky Ring's deep links (pubkyauth:, pubkyring:) besides web ones
   const ringUrl = (u) => (/^pubky(auth|ring):\/\//i.test(String(u || '')) ? String(u) : webUrl(u));
