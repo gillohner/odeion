@@ -41,6 +41,8 @@ pub fn playlist_hit(p: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: page_url("playlist", &id),
     })
 }
@@ -284,6 +286,15 @@ mod tests {
         let it = playlist_item("77", &v);
         assert_eq!(it.id, "playlist:77");
         assert_eq!(it.tracks.len(), 1);
+        assert_eq!(it.tracks[0].album.as_deref(), Some("Spaces"));
+        assert_eq!(
+            it.tracks[0].album_url.as_deref(),
+            Some("https://open.qobuz.com/album/0060")
+        );
+        assert_eq!(
+            it.tracks[0].image.as_deref(),
+            Some("https://static.qobuz.com/a.jpg")
+        );
         assert_eq!(it.image.as_deref(), Some("https://static.qobuz.com/p.jpg"));
         let h = playlist_hit(&v).unwrap();
         assert_eq!((h.kind.as_str(), h.downloads), ("playlist", Some(2)));

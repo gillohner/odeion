@@ -20,6 +20,8 @@ pub struct QueueItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     /// Cover image URL for items that are not library tracks (streaming sources).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,6 +231,7 @@ impl QueueItem {
             title: None,
             artist: None,
             album: None,
+            album_id: None,
             duration_ms: None,
             image: None,
             limit: None,

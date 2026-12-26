@@ -184,6 +184,8 @@ pub(crate) fn hit(kind: &str, v: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: (kind == "track").then(|| track_uri(&id)),
+        album: None,
+        album_url: None,
         url: page_url(kind, &id),
     })
 }
@@ -202,6 +204,7 @@ fn source_track(v: &Value, n: u32) -> Option<SourceTrack> {
         format: "FLAC (Jamendo)".into(),
         url: track_uri(&id),
         artist: v["artist_name"].as_str().map(str::to_string),
+        ..Default::default()
     })
 }
 

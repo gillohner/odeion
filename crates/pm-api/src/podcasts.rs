@@ -1017,6 +1017,8 @@ impl StreamingService for Podcasts {
                 library_track_id: None,
                 library_album_id: None,
                 uri: None,
+                album: None,
+                album_url: None,
                 url: sh.links.first().map(|l| l.uri.clone()).unwrap_or(sh.feed),
             })
             .collect())
@@ -1057,6 +1059,9 @@ impl StreamingService for Podcasts {
                     format: e.mime.clone().unwrap_or_else(|| "audio".into()),
                     url: e.url.clone(),
                     artist: f.author.clone(),
+                    image: e.image.clone().or_else(|| f.image.clone()),
+                    album: Some(f.title.clone()),
+                    album_url: None,
                 })
                 .collect(),
             library_album_id: None,

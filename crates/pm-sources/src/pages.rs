@@ -181,6 +181,7 @@ pub fn page_of_queue_uri(uri: &str) -> Option<String> {
     let (kind, id) = rest.split_once(':')?;
     Some(match svc {
         "tidal" => format!("https://tidal.com/{kind}/{id}"),
+        "qobuz" => format!("https://open.qobuz.com/{kind}/{id}"),
         "deezer" => format!("https://www.deezer.com/{kind}/{id}"),
         "spotify" => format!("https://open.spotify.com/{kind}/{id}"),
         _ => return None,
@@ -221,6 +222,14 @@ mod tests {
         assert!(page_id("https://example.org/track/1").starts_with("u-"));
         assert_eq!(url_of_page("song", "tidal-1?x=1"), None);
         assert_eq!(url_of_page("song", "youtube-bSnlKl_PoQU&t=1"), None);
+        assert_eq!(
+            page_of_queue_uri("tidal:track:12345").as_deref(),
+            Some("https://tidal.com/track/12345")
+        );
+        assert_eq!(
+            page_of_queue_uri("qobuz:track:551").as_deref(),
+            Some("https://open.qobuz.com/track/551")
+        );
     }
 
     /// One table for the web UI, the node and the phone.

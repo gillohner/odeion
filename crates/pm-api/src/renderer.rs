@@ -42,6 +42,7 @@ fn item(uri: String, meta: Meta, peer: Option<std::net::IpAddr>) -> QueueItem {
         title: meta.title,
         artist: meta.artist,
         album: meta.album,
+        album_id: None,
         duration_ms: meta.duration_ms,
         image: meta.art,
         limit: Some(pm_zones::FetchLimit { peer, lan: true }),

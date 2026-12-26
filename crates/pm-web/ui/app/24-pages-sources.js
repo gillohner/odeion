@@ -27,7 +27,11 @@
             break;
           }
           if (gen !== navGen || state.view !== 'source-item' || !state.viewArg || state.viewArg.id !== id || state.viewArg.source !== source) return;
-          const qitems = it.tracks.map((t) => ({ uri: t.url, title: t.title, artist: t.artist || it.creator || '', album: it.title, duration_ms: t.duration_ms, image: it.image || null }));
+          const isList = /^(playlist|mix|track|video):/.test(String(id)) || source === 'radio';
+          const isAlbum = !isList;
+          const listAlbumId = isAlbum && it.url ? idOf(it.url) : null;
+          const canonTrackUri = (u) => { if (!u) return null; if (/^(https?:\/\/|pubky:\/\/)/.test(u)) return u; const p = npPageId(u); return (p && uriOf('song', p)) || null; };
+          const qitems = it.tracks.map((t) => ({ uri: t.url, title: t.title, artist: t.artist || it.creator || '', album: t.album || (isAlbum ? it.title : ''), album_id: (t.album_url ? idOf(t.album_url) : null) || listAlbumId, duration_ms: t.duration_ms, image: t.image || it.image || null }));
           // (a song the service gives no address for can't play: from a row, the songs from there that can;
           // that row itself has no ▶ or +, and a tap on it says why instead. Before, it went into the queue and
           // the player stayed on "Starting…")
@@ -40,27 +44,57 @@
           // empty Smart collection, instead of doing nothing)
           const playable = qitems.filter((q) => q.uri);
           const none = !playable.length;
-          main.innerHTML = backBtn('sources', srcName) + `<div class="artist-hero"><div class="portrait" style="border-radius:12px;background:hsl(${hue(it.title)} 35% 28%)"><span aria-hidden="true">${esc(initials(it.title))}</span>${it.image ? `<img src="${esc(it.image)}" alt="" data-err="remove">` : ''}${coverBadge(source)}</div><div class="grow"><div class="page-head"><div><div class="eyebrow">${esc(srcName)}</div><h1>${esc(it.title)}</h1><div class="muted">${esc([it.creator, it.year, countOf(it.tracks.length, 'songs')].filter(Boolean).join(' · '))} · <a href="${esc(webUrl(it.url))}" target="_blank" rel="noopener">open</a>${it.licence ? (/^https?:/.test(it.licence) ? ` · <a href="${esc(webUrl(it.licence))}" target="_blank" rel="noopener">licence</a>` : ` · ${esc(it.licence)}`) : ''}${it.library_album_id ? ` · <button class="link" id="ainlib">in your library</button>` : ''}</div></div><div class="actions"><button class="btn primary" id="aplay"${none ? ' disabled' : ''}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="ashuffle">${icon('shuffle')} Shuffle</button>` : ''}${canHeart ? `<button class="btn icon-only ${state.favUris.has(it.url) ? 'on' : ''}" id="aheart" aria-pressed="${state.favUris.has(it.url)}" title="${state.favUris.has(it.url) ? 'Remove from Bookmarks' : 'Add to Bookmarks'}" aria-label="${esc(heartWords(state.favUris.has(it.url), it.title || 'this album'))}">${icon(state.favUris.has(it.url) ? 'heart-fill' : 'heart')}</button>` : ''}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="amenu"${none ? ' disabled' : ''} title="More" aria-label="More">${icon('more')}</button></div></div>${it.description ? `<p class="bio">${esc(it.description.slice(0, 600))}${it.description.length > 600 ? '…' : ''}</p>` : ''}</div></div>`
-            + `<div class="tracks src-tracks">${it.tracks.map((t, i) => { const on = !!t.url && t.url === npUri(); return `<div class="track compact${on ? ' cur' : ''}${t.url ? '' : ' noaddr'}"${t.url ? '' : ` title="${esc(`Can’t play: ${srcName} gives no address for this song`)}"`} data-i="${i}" data-np="${esc(t.url || '')}"${on ? ' aria-current="true"' : ''}><div class="no"><span class="num">${t.track_no ?? i + 1}</span>${t.url ? `<button class="rowplay" data-aplay="${i}" title="Play from here" aria-label="${esc(rowWords.play(t.title))}">${icon('play')}</button>` : ''}</div><div class="main-col"><div class="title">${esc(t.title)}${t.url ? '' : '<span class="sr-only"> (can’t play)</span>'}</div><div class="by">${esc(t.artist || it.creator || '')}</div></div><div class="fmt-col"><span class="fmt">${esc(t.format)}</span></div><div class="dur">${t.duration_ms ? fmt(t.duration_ms) : ''}</div><div class="row-actions${t.url ? ' has-more' : ''}">${t.url ? `<button class="icon-btn" data-aadd1="${i}" title="Add to queue" aria-label="${esc(rowWords.add(t.title))}">${icon('plus')}</button><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-act="more" data-amore1="${i}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button>` : ''}</div></div>`; }).join('')}</div>`;
+          const songs = isList ? it.tracks.map((t) => {
+            const pid = npPageId(t.url);
+            const page = canonTrackUri(t.url);
+            return {
+              title: t.title,
+              artist: t.artist || it.creator || '',
+              album: t.album || '',
+              album_id: t.album_url ? idOf(t.album_url) : null,
+              duration_ms: t.duration_ms,
+              image: t.image || it.image || null,
+              uri: t.url || null,
+              ...(page ? { page } : {}),
+              ...(pid ? { id: pid } : {}),
+              unavailable: t.url ? null : `Can’t play: ${srcName} gives no address for this song`,
+            };
+          }) : null;
+          main.innerHTML = backBtn('sources', srcName) + `<div class="artist-hero"><div class="portrait" style="border-radius:12px;background:hsl(${hue(it.title)} 35% 28%)"><span aria-hidden="true">${esc(initials(it.title))}</span>${it.image ? `<img src="${esc(it.image)}" alt="" data-err="remove">` : ''}${coverBadge(source)}</div><div class="grow"><div class="page-head"><div><div class="eyebrow">${esc(srcName)}</div><h1>${esc(it.title)}</h1><div class="muted">${esc([it.creator, it.year, countOf(it.tracks.length, 'songs')].filter(Boolean).join(' · '))} · <a href="${esc(webUrl(it.url))}" target="_blank" rel="noopener">open</a>${it.licence ? (/^https?:/.test(it.licence) ? ` · <a href="${esc(webUrl(it.licence))}" target="_blank" rel="noopener">licence</a>` : ` · ${esc(it.licence)}`) : ''}${it.library_album_id ? ` · <button class="link" id="ainlib">in your library</button>` : ''}</div></div><div class="actions"><button class="btn primary" id="aplay"${none ? ' disabled' : ''}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="ashuffle">${icon('shuffle')} Shuffle</button>` : ''}${canHeart ? `<button class="btn icon-only ${state.favUris.has(it.url) ? 'on' : ''}" id="aheart" aria-pressed="${state.favUris.has(it.url)}" title="${state.favUris.has(it.url) ? 'Remove from Bookmarks' : 'Add to Bookmarks'}" aria-label="${esc(heartWords(state.favUris.has(it.url), it.title || (isList ? 'this list' : 'this album')))}">${icon(state.favUris.has(it.url) ? 'heart-fill' : 'heart')}</button>` : ''}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="amenu"${none ? ' disabled' : ''} title="More" aria-label="More">${icon('more')}</button></div></div>${it.description ? `<p class="bio">${esc(it.description.slice(0, 600))}${it.description.length > 600 ? '…' : ''}</p>` : ''}</div></div>`
+            + (isList
+              ? `<section class="section" id="srcsongs">${songRows(songs, { numbers: 'index', showAlbum: true, covers: true, rowClass: (t) => (t.unavailable ? 'noaddr unavail' : '') })}</section>`
+              : `<div class="tracks src-tracks">${it.tracks.map((t, i) => { const on = !!t.url && t.url === npUri(); return `<div class="track compact${on ? ' cur' : ''}${t.url ? '' : ' noaddr'}"${t.url ? '' : ` title="${esc(`Can’t play: ${srcName} gives no address for this song`)}"`} data-i="${i}" data-np="${esc(t.url || '')}"${on ? ' aria-current="true"' : ''}><div class="no"><span class="num">${t.track_no ?? i + 1}</span>${t.url ? `<button class="rowplay" data-aplay="${i}" title="Play from here" aria-label="${esc(rowWords.play(t.title))}">${icon('play')}</button>` : ''}</div><div class="main-col"><div class="title">${esc(t.title)}${t.url ? '' : '<span class="sr-only"> (can’t play)</span>'}</div><div class="by">${esc(t.artist || it.creator || '')}</div></div><div class="fmt-col"><span class="fmt">${esc(t.format)}</span></div><div class="dur">${t.duration_ms ? fmt(t.duration_ms) : ''}</div><div class="row-actions${t.url ? ' has-more' : ''}">${t.url ? `<button class="icon-btn" data-aadd1="${i}" title="Add to queue" aria-label="${esc(rowWords.add(t.title))}">${icon('plus')}</button><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-act="more" data-amore1="${i}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button>` : ''}</div></div>`; }).join('')}</div>`);
           // The same buttons as a library album's: Play, Shuffle, the heart and ⋯ (Play next, Add to queue,
           // Add to collection…: the collection only where they are kept, not in phone mode). Before, Add to
           // queue and Collection were buttons of their own, and on a phone the four took two rows.
+          const colUris = playable.map((q) => canonTrackUri(q.uri)).filter(Boolean);
           $('#aplay').onclick = () => playSourceItems(playable, true, 'end', { shuffle: false });
           const ash = $('#ashuffle'); if (ash) ash.onclick = () => playSourceItems(playable, true, 'end', { shuffle: true });
           $('#amenu').onclick = (e) => { e.stopPropagation(); const b = e.currentTarget; showMenu(b, [{ title: it.title },
             { label: 'Play next', icon: 'playnext', run: () => playSourceItems(playable, false, 'next') },
             { label: 'Add to queue', icon: 'plus', run: () => playSourceItems(playable, false, 'end') },
-            ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, playable.map((q) => q.uri), it.title)) }] : []),
+            ...(offers('collections') && colUris.length ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, colUris, it.title)) }] : []),
             ...((source === 'tidal' || source === 'qobuz') ? svcDlItems({ svc: source, id }, it.title) : [])]); };
           const ah = $('#aheart'); if (ah) ah.onclick = async () => {
             const on = state.favUris.has(it.url);
             try {
-              if (!await setFavourite({ uri: it.url }, !on, true, false, favMeta({ title: it.title, artist: it.creator, image: it.image, kind: 'album', site: srcName || source }))) return;
+              if (!await setFavourite({ uri: it.url }, !on, true, false, favMeta({ title: it.title, artist: it.creator, image: it.image, kind: isList ? 'playlist' : 'album', site: srcName || source }))) return;
               // (this page drawn again, or left and opened again, meanwhile: the heart on it now)
               const now = state.view === 'source-item' && state.viewArg && state.viewArg.id === id && state.viewArg.source === source ? $('#aheart', main) : null;
-              if (now) setHeart(now, state.favUris.has(it.url), it.title || 'this album');
+              if (now) setHeart(now, state.favUris.has(it.url), it.title || (isList ? 'this list' : 'this album'));
             } catch (er) { toast(er.message, 'error'); }
           };
+          const ainlib = $('#ainlib'); if (ainlib) ainlib.onclick = () => setView('album', it.library_album_id);
+          if (isList) {
+            bindSongRows($('#srcsongs', main), songs, {
+              play: (list, idx, how, _pf, anchorEl, _fb, opts) => {
+                const s = list[idx];
+                if (s && !s.uri) { toast(s.unavailable || `Can’t play: ${srcName} gives no address for this song`); return false; }
+                return playSongs(list, idx, how, null, anchorEl, undefined, opts);
+              },
+            });
+            break;
+          }
           $$('[data-aplay]', main).forEach((b) => b.onclick = () => playFrom(Number(b.dataset.aplay), true));
           // A click on a song's row plays from there, as on a library album's or a playlist's rows (on a
           // touch screen the ▶ only shows on hover, so the row is the way to it). Its buttons keep their
@@ -75,7 +109,6 @@
               playFrom(Number(r.dataset.i), true);
             };
           });
-          const ainlib = $('#ainlib'); if (ainlib) ainlib.onclick = () => setView('album', it.library_album_id);
           // (the + and the ⋯'s Add to queue: one song to the end, the same way as Play next)
           const add1 = (i) => playSourceItems([qitems[i]], false, 'end');
           $$('[data-aadd1]', main).forEach((b) => b.onclick = () => add1(Number(b.dataset.aadd1)));
@@ -89,7 +122,7 @@
           $$('[data-amore1]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const i = Number(b.dataset.amore1); const t = it.tracks[i]; showMenu(b, [{ title: t.title },
             { label: 'Play next', icon: 'playnext', run: () => playSourceItems([qitems[i]], false, 'next') },
             { label: 'Add to queue', icon: 'plus', run: () => add1(i) },
-            ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, [t.url], t.title)) }] : [])]); });
+            ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, [canonTrackUri(t.url) || t.url], t.title)) }] : [])]); });
           break;
         }
         case 'radio': {

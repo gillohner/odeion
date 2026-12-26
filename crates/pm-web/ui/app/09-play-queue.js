@@ -1,4 +1,4 @@
-  const hitItem = (h, album) => ({ uri: h.uri || `${h.source || 'tidal'}:track:${h.id.replace(/^track:/, '')}`, title: h.title, artist: h.creator || '', album: album || '', duration_ms: h.duration_ms || null, image: h.image || null });
+  const hitItem = (h, album, albumId) => ({ uri: h.uri || `${h.source || 'tidal'}:track:${h.id.replace(/^track:/, '')}`, title: h.title, artist: h.creator || '', album: album || h.album || '', album_id: albumId || (h.album_url ? idOf(h.album_url) : null) || null, duration_ms: h.duration_ms || null, image: h.image || null });
   // (`press`: a Play press starts it; a song ending, a skip, a retry or a queue change starts none)
   const isAudioMime = (ct) => /^audio\/|octet-stream|mpegurl|video\/mp2t/i.test(String(ct || '').split(';')[0].trim());
   const recordBrowserListen = (it) => {

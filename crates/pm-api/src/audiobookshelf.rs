@@ -219,6 +219,8 @@ pub(crate) fn hit(it: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: String::new(),
     })
 }
@@ -381,6 +383,7 @@ impl StreamingService for Audiobookshelf {
                     format: format_of(&it, &p.ino),
                     url: track_uri(raw, &p.ino),
                     artist: author_of(&it),
+                    ..Default::default()
                 })
                 .collect(),
             library_album_id: None,

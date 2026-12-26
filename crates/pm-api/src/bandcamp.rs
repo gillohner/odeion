@@ -359,6 +359,7 @@ pub fn item_from(band: &str, kind: &str, slug: &str, d: &Value) -> SourceItem {
                     .filter(|a| !a.is_empty())
                     .map(str::to_string)
                     .or_else(|| artist.clone()),
+                ..Default::default()
             })
         })
         .collect();
@@ -413,6 +414,8 @@ fn hit_from(r: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: public_url(&band, kind, &slug),
     })
 }
@@ -475,6 +478,8 @@ impl StreamingService for Bandcamp {
                 library_track_id: None,
                 library_album_id: None,
                 uri: None,
+                album: None,
+                album_url: None,
                 url: public_url(&band, &kind, &slug),
             }]);
         }

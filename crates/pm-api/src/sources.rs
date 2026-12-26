@@ -215,6 +215,11 @@ impl NodeSources {
         item.title = Some(track.title.clone());
         item.artist = track.artists.first().map(|a| a.name.clone());
         item.album = track.album.as_ref().map(|a| a.title.clone());
+        item.album_id = track
+            .album
+            .as_ref()
+            .and_then(|a| a.id)
+            .map(|i| format!("lib-{i}"));
         item.duration_ms = track.duration_ms;
         Some(item)
     }

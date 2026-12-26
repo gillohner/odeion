@@ -640,6 +640,8 @@ fn track_hit(t: &Value) -> Option<SourceHit> {
         library_album_id: None,
         // No queue URI: Spotify audio never enters a node zone; "Play on Spotify" uses the id.
         uri: None,
+        album: t["album"]["name"].as_str().map(str::to_string),
+        album_url: t["album"]["id"].as_str().map(|aid| spotify_url("album", aid)),
         url: spotify_url("track", &id),
     })
 }
@@ -661,6 +663,8 @@ fn album_hit(a: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: spotify_url("album", &id),
     })
 }
@@ -682,6 +686,8 @@ fn artist_hit(a: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: spotify_url("artist", &id),
     })
 }
@@ -695,6 +701,9 @@ fn source_track(t: &Value, n: u32) -> Option<SourceTrack> {
         format: "Spotify (plays on a Spotify device)".into(),
         url: format!("spotify:track:{}", t["id"].as_str().unwrap_or("")),
         artist: artists_of(t),
+        image: image_of(&t["album"]),
+        album: t["album"]["name"].as_str().map(str::to_string),
+        album_url: t["album"]["id"].as_str().map(|aid| spotify_url("album", aid)),
     })
 }
 

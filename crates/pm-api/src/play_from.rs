@@ -154,7 +154,8 @@ fn link_candidate(l: ServiceLink, a: Access, it: &DiscoverItem) -> Candidate {
             uri,
             title: it.title.clone(),
             artist: it.artist.clone(),
-            album: None,
+            album: it.album.clone(),
+            album_id: it.album_id.clone(),
             duration_ms: None,
             image: it.image.clone(),
             limit: None,
@@ -312,6 +313,15 @@ pub(crate) fn resolve_item(
                 .as_ref()
                 .and_then(|t| t.artists.first().map(|a| a.name.clone()))
                 .or_else(|| it.artist.clone()),
+            album: track_of
+                .as_ref()
+                .and_then(|t| t.album.as_ref().map(|a| a.title.clone()))
+                .or_else(|| it.album.clone()),
+            album_id: track_of
+                .as_ref()
+                .and_then(|t| t.album.as_ref().and_then(|a| a.id))
+                .map(|i| format!("lib-{i}"))
+                .or_else(|| it.album_id.clone()),
             image: it.image.clone(),
             page: it.page.clone().or_else(|| Some(item.uri.clone())),
             site: it.site.clone(),
@@ -458,9 +468,13 @@ pub(crate) async fn resolve_playlist(s: &Arc<NodeState>, p: &Playlist) -> (Vec<S
             r.view.artist = n.artist.clone().or_else(|| r.view.artist.clone());
         }
         r.view.image = n.image.clone().or_else(|| r.view.image.clone());
+        r.view.album = n.album.clone().or_else(|| r.view.album.clone());
+        r.view.album_id = n.album_id.clone().or_else(|| r.view.album_id.clone());
         if let Some(q) = r.queue.as_mut() {
             q.title = r.view.title.clone();
             q.artist = r.view.artist.clone();
+            q.album = r.view.album.clone();
+            q.album_id = r.view.album_id.clone();
             q.image = r.view.image.clone();
         }
     }

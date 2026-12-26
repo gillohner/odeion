@@ -596,6 +596,8 @@ fn official_playlist_hit(inc: &tidal::Included<'_>, p: &Value) -> Option<SourceH
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: format!("https://tidal.com/browse/playlist/{id}"),
     })
 }
@@ -650,6 +652,9 @@ pub(crate) async fn tidal_playlist(s: &NodeState, id: &str) -> Result<SourceItem
                 format: "TIDAL".into(),
                 url: h.uri.unwrap_or_default(),
                 artist: h.creator,
+                image: h.image,
+                album: h.album,
+                album_url: h.album_url,
             });
         }
     }

@@ -58,7 +58,15 @@ pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<Sou
     }
 }
 
-pub(crate) type SvcTrackMeta = (String, Option<String>, Option<String>, Option<u64>);
+#[derive(Clone, Debug)]
+pub(crate) struct SvcTrackMeta {
+    pub title: String,
+    pub artist: Option<String>,
+    pub image: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub album: Option<String>,
+    pub album_id: Option<String>,
+}
 
 enum CachedTrack {
     Ok(std::time::Instant, SvcTrackMeta),
@@ -178,9 +186,20 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
         .ok()
         .and_then(Result::ok)
         .map(|it| {
-            let duration_ms = it.tracks.first().and_then(|t| t.duration_ms).filter(|&d| d > 0);
-            let artist = it.tracks.first().and_then(|t| t.artist.clone()).or(it.creator);
-            (it.title, artist, it.image, duration_ms)
+            let first = it.tracks.first();
+            let duration_ms = first.and_then(|t| t.duration_ms).filter(|&d| d > 0);
+            let artist = first.and_then(|t| t.artist.clone()).or(it.creator);
+            let image = first.and_then(|t| t.image.clone()).or(it.image);
+            let album = first.and_then(|t| t.album.clone());
+            let album_id = first.and_then(|t| t.album_url.as_deref()).map(page_id);
+            SvcTrackMeta {
+                title: it.title,
+                artist,
+                image,
+                duration_ms,
+                album,
+                album_id,
+            }
         });
 
     {
@@ -221,22 +240,29 @@ async fn read_artist(p: &Arc<Phone>, svc: &str, id: &str) -> Result<SourceArtist
 
 /// An album or song page from the service's item.
 pub(crate) fn item_page(kind: &str, id: &str, svc: &str, skind: &str, sid: &str, it: &SourceItem) -> Value {
+    let is_album = skind == "album";
     let songs: Vec<Value> = it
         .tracks
         .iter()
         .map(|t| {
             let page = song_page(&t.url);
+            let album = t.album.clone().or_else(|| is_album.then(|| it.title.clone()));
+            let album_id = t
+                .album_url
+                .as_deref()
+                .map(page_id)
+                .or_else(|| is_album.then(|| id.to_string()));
             json!({
-                "no": t.track_no,
+                "no": is_album.then_some(t.track_no).flatten(),
                 "title": t.title,
                 "artist": t.artist.clone().or_else(|| it.creator.clone()),
                 "duration_ms": t.duration_ms,
                 "uri": t.url,
                 "page": page,
-                "image": it.image,
+                "image": t.image.clone().or_else(|| it.image.clone()),
                 "id": page.as_deref().map(page_id),
-                "album": (skind == "album").then(|| it.title.clone()),
-                "album_id": (skind == "album").then(|| id.to_string()),
+                "album": album,
+                "album_id": album_id,
             })
         })
         .collect();
@@ -614,6 +640,7 @@ mod tests {
                 format: "FLAC (Qobuz)".into(),
                 url: "qobuz:track:55".into(),
                 artist: None,
+                ..Default::default()
             }],
             library_album_id: None,
         };
@@ -625,5 +652,85 @@ mod tests {
         assert_eq!(pg["plays_from"]["service"], "qobuz");
         assert_eq!(pg["total_ms"], 1000);
         assert!(pg["unavailable"].is_null());
+    }
+
+    #[test]
+    fn playlist_item_page_omits_track_numbers_and_keeps_list_image_fallback_without_playlist_as_album() {
+        let it = SourceItem {
+            source: "tidal".into(),
+            id: "playlist:pl-1".into(),
+            title: "Audiophile Rock".into(),
+            creator: Some("TIDAL".into()),
+            year: None,
+            description: None,
+            licence: None,
+            image: Some("https://img/mix.jpg".into()),
+            url: "https://tidal.com/browse/playlist/pl-1".into(),
+            tracks: vec![pm_sources::types::SourceTrack {
+                title: "Owner of a Lonely Heart".into(),
+                track_no: Some(12),
+                disc_no: Some(1),
+                duration_ms: Some(267_000),
+                format: "FLAC".into(),
+                url: "tidal:track:101".into(),
+                artist: Some("Yes".into()),
+                ..Default::default()
+            }],
+            library_album_id: None,
+        };
+        let id = page_id(&it.url);
+        let pg = item_page("playlist", &id, "tidal", "playlist", "pl-1", &it);
+        assert!(
+            pg["songs"][0]["no"].is_null(),
+            "playlist row must not carry album track_no: {pg}"
+        );
+        assert_ne!(
+            pg["songs"][0]["album"].as_str(),
+            Some("Audiophile Rock"),
+            "playlist title must never be song album: {pg}"
+        );
+        assert_eq!(pg["songs"][0]["image"], "https://img/mix.jpg");
+    }
+
+    #[test]
+    fn two_disc_album_item_page_keeps_per_disc_track_numbers() {
+        let track = |title: &str, no: u32, disc: u32, tid: u32| pm_sources::types::SourceTrack {
+            title: title.into(),
+            track_no: Some(no),
+            disc_no: Some(disc),
+            duration_ms: Some(180_000),
+            format: "FLAC".into(),
+            url: format!("qobuz:track:{tid}"),
+            artist: Some("Band".into()),
+            ..Default::default()
+        };
+        let it = SourceItem {
+            source: "qobuz".into(),
+            id: "album:a2".into(),
+            title: "Double Album".into(),
+            creator: Some("Band".into()),
+            year: Some(2020),
+            description: None,
+            licence: None,
+            image: Some("https://img/double.jpg".into()),
+            url: "https://open.qobuz.com/album/a2".into(),
+            tracks: vec![
+                track("Intro", 1, 1, 11),
+                track("Part One", 2, 1, 12),
+                track("Disc Two Start", 1, 2, 21),
+                track("Finale", 2, 2, 22),
+            ],
+            library_album_id: None,
+        };
+        let id = page_id(&it.url);
+        let pg = item_page("album", &id, "qobuz", "album", "a2", &it);
+        let nos: Vec<Option<u64>> = pg["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["no"].as_u64())
+            .collect();
+        assert_eq!(nos, vec![Some(1), Some(2), Some(1), Some(2)]);
+        assert_eq!(pg["songs"][2]["album"], "Double Album");
     }
 }

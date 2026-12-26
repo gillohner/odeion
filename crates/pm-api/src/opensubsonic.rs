@@ -202,6 +202,8 @@ pub(crate) fn song_hit(v: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: Some(track_uri(&id)),
+        album: None,
+        album_url: None,
         url: canonical_song(v).map(|u| u.to_url()).unwrap_or_default(),
     })
 }
@@ -223,6 +225,8 @@ fn album_hit(v: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: v["musicBrainzId"]
             .as_str()
             .filter(|m| !m.is_empty())
@@ -246,6 +250,7 @@ fn source_track(v: &Value, n: u32) -> Option<SourceTrack> {
         format: fmt,
         url: track_uri(&id),
         artist: v["artist"].as_str().map(str::to_string),
+        ..Default::default()
     })
 }
 

@@ -309,19 +309,19 @@ async fn hydrate_cands(
         .buffer_unordered(8);
     while let Ok(Some((idx, meta))) = tokio::time::timeout_at(deadline, stream.next()).await {
         unfinished.remove(&idx);
-        if let Some((title, artist, image, duration_ms)) = meta {
+        if let Some(m) = meta {
             let c = &mut cands[idx];
             if c.title.is_none() {
-                c.title = Some(title);
+                c.title = Some(m.title);
             }
             if c.artist.is_none() {
-                c.artist = artist;
+                c.artist = m.artist;
             }
             if c.image.is_none() {
-                c.image = image;
+                c.image = m.image;
             }
             if c.duration_ms.is_none() {
-                c.duration_ms = duration_ms;
+                c.duration_ms = m.duration_ms;
             }
         }
     }
@@ -724,18 +724,18 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     // Fill cached metadata synchronously for all tag-matched candidates first.
     for c in &mut tag_matched {
         if let Some((svc, sid)) = c.service_lookup.as_ref() {
-            if let Some((title, artist, image, duration_ms)) = item::cached_service_track_now(svc, sid) {
+            if let Some(m) = item::cached_service_track_now(svc, sid) {
                 if c.title.is_none() {
-                    c.title = Some(title);
+                    c.title = Some(m.title);
                 }
                 if c.artist.is_none() {
-                    c.artist = artist;
+                    c.artist = m.artist;
                 }
                 if c.image.is_none() {
-                    c.image = image;
+                    c.image = m.image;
                 }
                 if c.duration_ms.is_none() {
-                    c.duration_ms = duration_ms;
+                    c.duration_ms = m.duration_ms;
                 }
             }
         }
