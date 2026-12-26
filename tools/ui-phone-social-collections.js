@@ -166,11 +166,23 @@ async function checkPerson(browser, width, opts, label) {
       check(uf.hitW >= 43.5 && uf.hitH >= 43.5, `${label}: Collections Following Unfollow reach >= 44x44 px (${uf.hitW.toFixed(1)}x${uf.hitH.toFixed(1)})`);
       if (opts.phoneShell) await page.screenshot({ path: path.join(SHOTS, `following-unfollow-${label}.png`) });
       if (width === 360) {
+        // The fake node keeps an Unfollow, as a node does: a list asked for before it still has the tile, one asked for after it hasn't.
+        // `folGate` holds the lists asked for from then on, `folAsks` has every request for one.
+        const gone = unfollowFixtures['/shared/following'].body;
+        let followed = gone; let folGate = null; const folAsks = [];
+        await context.route('**/v1/shared/following*', async (route) => {
+          const rows = followed; const gate = folGate; folAsks.push(route.request());
+          if (gate) await gate;
+          return route.fulfill({ json: rows });
+        });
+        const until = async (fn) => { for (let k = 0; k < 500 && !fn(); k++) await sleep(20); return fn(); };
+        const openFollowing = async () => { followed = gone; await fx.go(page, '/playlists'); await page.waitForSelector('[data-funfollow="0"]'); };
         let bmGate = null; let bmFail = false;
         await context.route('**/v1/bookmarks*', async (route) => {
           if (route.request().method() === 'DELETE') {
             const fail = bmFail; if (bmGate) await bmGate;
             if (fail) return route.fulfill({ status: 500, json: { error: 'Not removed' } });
+            followed = [];
             return route.fulfill({ json: { ok: true } });
           }
           return route.continue();
@@ -188,8 +200,7 @@ async function checkPerson(browser, width, opts, label) {
         check(actId === 'BODY', `${label}: tapping empty bar while Unfollow runs does not pull focus to #plnew (active=${actId})`);
 
         // The same when Unfollow fails: the button stays, the focus isn't put back on it
-        await fx.go(page, '/playlists');
-        await page.waitForSelector('[data-funfollow="0"]');
+        await openFollowing();
         bmFail = true; bmGate = new Promise((res) => { releaseBm = res; });
         await page.locator('[data-funfollow="0"]').focus();
         await page.keyboard.press('Enter');
@@ -203,8 +214,7 @@ async function checkPerson(browser, width, opts, label) {
         check(failId === 'BODY' && (await page.locator('[data-funfollow="0"]').count()) === 1, `${label}: tapping empty bar while an Unfollow fails does not pull focus back onto it (active=${failId})`);
 
         // Pressing the same busy Unfollow button again still moves focus to #plnew once removed (watchAct(had, b))
-        await fx.go(page, '/playlists');
-        await page.waitForSelector('[data-funfollow="0"]');
+        await openFollowing();
         bmGate = new Promise((res) => { releaseBm = res; });
         await page.locator('[data-funfollow="0"]').focus();
         await page.keyboard.press('Enter');
@@ -216,29 +226,37 @@ async function checkPerson(browser, width, opts, label) {
         const movedToNew = await page.evaluate(() => document.activeElement?.id === 'plnew');
         check(movedToNew, `${label}: repeating press on busy Unfollow keeps focus transition to #plnew`);
 
-        // In-place Collections redraw while Unfollow is in flight still removes the unfollowed tile
+        // In-place Collections redraw while Unfollow is in flight still removes the unfollowed tile, and the list that
+        // redraw asked for (before the Unfollow, so the tile is in it) doesn't bring it back when it comes after it
         let sendWs = null;
         await context.routeWebSocket(/\/v1\/events/, (ws) => {
           sendWs = (msg) => ws.send(JSON.stringify(msg));
           ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
           ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
         });
-        await fx.go(page, '/playlists');
-        await page.waitForSelector('[data-funfollow="0"]');
+        await openFollowing();
         bmGate = new Promise((res) => { releaseBm = res; });
         await page.locator('[data-funfollow="0"]').focus();
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
-        if (sendWs) {
-          sendWs({ type: 'library_changed', library_rev: 99 });
-          await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"]') && !document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
-        }
+        let releaseFol; folGate = new Promise((res) => { releaseFol = res; });
+        const asked = folAsks.length;
+        sendWs({ type: 'library_changed', library_rev: 99 });
+        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"]') && !document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
+        check(await until(() => folAsks.length > asked), `${label}: the redraw asks for the followed collections again`);
+        folGate = null;
         releaseBm();
         bmGate = null;
         await page.waitForFunction(() => !document.querySelector('[data-funfollow]'), null, { timeout: 3000 });
+        releaseFol();
+        // (that list is dropped and asked for once more; both have reached the page before the tiles are counted)
+        check(await until(() => folAsks.length > asked + 1), `${label}: a list from before the Unfollow is asked for once more`);
+        for (const q of folAsks.slice(asked)) await (await q.response()).finished();
+        await page.evaluate(() => new Promise((res) => { setTimeout(() => requestAnimationFrame(() => setTimeout(res, 100)), 50); }));
         const afterRedrawFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
         check((await page.locator('[data-funfollow]').count()) === 0 && afterRedrawFocus === 'plnew', `${label}: Unfollow after in-place redraw removes tile and moves focus to #plnew (active=${afterRedrawFocus})`);
         await context.unroute('**/v1/bookmarks*');
+        await context.unroute('**/v1/shared/following*');
       }
     }
     check(!state.errors.length, `${label}: no page errors`);
