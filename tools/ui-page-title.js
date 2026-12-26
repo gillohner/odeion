@@ -23,6 +23,8 @@ const titled = (page, t, timeout = 4000) => page.waitForFunction((x) => document
 const item = (kind, id, title, more = {}) => ({ kind, id, uri: null, target: {}, title, artist: null, album: null, year: 2020, image: null, source: 'library', source_id: id.slice(4), plays_from: { service: 'library', label: 'Your library' }, connect: [], reading: false, pending: false, songs: [], total_ms: 0, albums: [], versions: [], also_on: [], about: [], open_on: [], related: [], concerts: [], about_pending: false, section: 'library', ...more });
 const album = item('album', 'lib-7', 'Journey', { artist: { name: 'Sefa', id: 'lib-11' } });
 const extras = { body: { collections: [], related: [], concerts: [], similar: [] } };
+const PK1 = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
+const SH1 = '0035WKVKQDHSP';
 
 (async () => {
   const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM } : {});
@@ -38,7 +40,11 @@ const extras = { body: { collections: [], related: [], concerts: [], similar: []
         '/item/artist/lib-11': { body: item('artist', 'lib-11', 'Sefa', { albums: [{ id: 'lib-7', title: 'Journey', year: 2019, release_type: 'album', released: '2019-05-01' }] }) },
         '/item/artist/lib-11/extras': extras,
         '/item/song/lib-1': { body: { error: 'Not found' }, status: 404 },
+        '/smart/s1': { body: { id: 's1', name: 'Late night', tags: ['ambient'], rules: [], matches: 'all', reach: 'me' } },
         '/smart/s1/tracks': { body: { playlist: { id: 's1', name: 'Late night' }, tracks: [] } },
+        [`/profiles/${PK1}`]: { body: { id: PK1, name: 'Alice', known: true, you: false, following: false, followed_by: false, followers: 1, following_count: 1, tags: [], tagged: [] } },
+        [`/shared/${PK1}/playlists`]: { body: [{ id: SH1, name: 'Dawn Drone', items: 1, visibility: 'public', synced: true, link: `pubky://${PK1}/pub/social/v1/posts/${SH1}` }] },
+        [`/shared/${PK1}/playlists/${SH1}`]: { body: { owner: { id: PK1, name: 'Alice' }, summary: { id: SH1, name: 'Dawn Drone', items: 1, tracks_only: true, visibility: 'public', synced: true, link: `pubky://${PK1}/pub/social/v1/posts/${SH1}` }, entries: [], play_from: { items: [] } } },
       },
     });
     const at = `${width}px`;
@@ -95,6 +101,20 @@ const extras = { body: { collections: [], related: [], concerts: [], similar: []
     if (width === 1280) await page.screenshot({ path: path.join(SHOTS, `release-back-${width}.png`) });
     await page.goBack();
     check(await titled(page, 'Albums by Sefa · Odeion'), `${at}: Back gives the artist's albums' title again (got "${await page.title()}")`);
+
+    // Smart collection -> Edit: Back shows the smart collection's name; Person -> shared collection: Back shows the person's name
+    await fx.go(page, '/smart/s1');
+    await page.waitForSelector('#smedit');
+    await page.click('#smedit');
+    await page.waitForSelector('#smname');
+    const smartEditBack = ((await page.locator('#main .back').first().textContent().catch(() => '')) || '').trim();
+    check(smartEditBack === 'Late night', `${at}: smart-edit Back names the smart collection (got "${smartEditBack}")`);
+    await fx.go(page, `/person/${PK1}`);
+    check(await titled(page, 'Alice · Odeion'), `${at}: person page names its tab (got "${await page.title()}")`);
+    await page.locator('[data-pshared]').first().click();
+    await page.waitForURL(new RegExp(`/shared/${PK1}/${SH1}$`));
+    const personBack = ((await page.locator('#main .back').first().textContent().catch(() => '')) || '').trim();
+    check(personBack === 'Alice', `${at}: shared collection opened from person page names the person on Back (got "${personBack}")`);
 
     check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
     await context.close();
