@@ -47,6 +47,10 @@ pub struct SourceHit {
     /// Queue URI of a track hit (`tidal:track:…`, `deezer:track:…`, a stream URL).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_url: Option<String>,
     /// The source's own page for it.
     pub url: String,
 }
@@ -61,7 +65,7 @@ pub struct SourceResults {
     pub items: Vec<SourceHit>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SourceTrack {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,6 +81,12 @@ pub struct SourceTrack {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -312,6 +322,10 @@ pub struct DiscoverItem {
     pub uri: String,
     pub title: Option<String>,
     pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<String>,
     pub description: Option<String>,
     pub image: Option<String>,
     pub taggers: Option<u32>,
@@ -357,6 +371,9 @@ pub struct DiscoverItem {
     /// Person who tagged or shared it, when attributed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<PersonCard>,
+    /// Label when this item appears only via a Pinakes suggested tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested: Option<String>,
     /// Why naming this link failed (`None` when named or not looked up).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

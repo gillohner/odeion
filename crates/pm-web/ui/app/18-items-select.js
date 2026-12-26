@@ -34,7 +34,7 @@
     const keep = query.split('&').filter((p) => p && !isTokenKey(p));
     return path + (keep.length ? '?' + keep.join('&') : '') + (hash ? '#' + hash : '');
   };
-  const qOf = (t, fallback = {}) => ({ uri: t.track_id != null ? 'track:' + t.track_id : nodeRel(t.uri), track_id: t.track_id, artists: t.artists, title: t.title, artist: t.artist || fallback.artist || '', album: t.album || fallback.album || '', duration_ms: t.duration_ms || null, image: nodeRel(t.image || fallback.image || null) });
+  const qOf = (t, fallback = {}) => ({ uri: t.track_id != null ? 'track:' + t.track_id : nodeRel(t.uri), track_id: t.track_id, artists: t.artists, title: t.title, artist: t.artist || fallback.artist || '', album: t.album || fallback.album || '', album_id: t.album_id || fallback.album_id || null, duration_ms: t.duration_ms || null, image: nodeRel(t.image || fallback.image || null) });
   // Library tracks by id, in order and with duplicates: the ones a page already loaded come
   // from the track cache, the rest are read four at a time (not one request per song at once).
   // (`onRead`: after each song read; null in place of one that is no longer in the library, 404. Any other error ends the read.
@@ -111,43 +111,52 @@
     ];
     let addedCount = list.length;
     let ok = false;
-    if (list.every((t) => t.track_id != null)) {
-      // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
-      // no song under "Starting on…": a random one starts, not the first)
-      const reads = how === 'replace' && list.some((t) => !trackRead(t.track_id));
-      // (This browser's too are read in its own turn, so a switch of zone while they are read can't
-      // send them to the zone switched to; before, they went there)
-      if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
-      const rw = reads ? readWait(zoneOf(o), o.shuffle ? '' : list[0].title || '', o.turn && o.turn.signal) : null;
-      try {
-        const tr = (await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null)).filter((t) => t && t.id != null);
-        // (songs removed from the library since the page was read are passed over, and said. The very song that was
-        // pressed gone: nothing starts, never the next one in its place)
-        const pressedGone = o.row && first === list[0] && !(tr.length && String(tr[0].id) === String(first.track_id));
-        if (!tr.length || pressedGone) {
-          if (add || !overtaken(o.ask)) toast(pressedGone || slice.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
-          return false;
-        }
-        addedCount = tr.length;
-        if (tr.length < list.length) leftParts.push(`${countOf(list.length - tr.length, 'songs')} no longer in the library`);
-        const callOpt = add && leftParts.length ? { ...o, quiet: true } : o;
-        if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep();
-        ok = await (how === 'replace' ? playTracks(tr, true, 'end', callOpt) : playTracks(tr, false, how, callOpt));
-      } catch (e) { if (add || !overtaken(o.ask)) toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
-    } else {
-      // In a mixed queue a library row has track_id, not a provider URI.
-      // Keep every playable row (and duplicates) in its original position.
-      let items = list.map((t) => qOf(t, fallback));
-      const yt = ytLeftOut(items, o);
-      const ytAll = yt > 0 && yt === items.length;
-      if (yt > 0 && !ytAll) {
-        items = items.filter((q) => !ytOf(q.uri));
-        leftParts.push(`${countOf(yt, 'YouTube items')} only ${hereOnly()}`);
-        addedCount = items.length;
+    // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
+    // no song under "Starting on…": a random one starts, not the first. In a mixed list its library songs are read too)
+    const lib = list.filter((t) => t.track_id != null);
+    const unread = lib.some((t) => !trackRead(t.track_id));
+    const reads = how === 'replace' && unread;
+    // (This browser's too are read in its own turn, so a switch of zone while they are read can't
+    // send them to the zone switched to; before, they went there)
+    if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
+    // (an add too stays on This browser when a speaker is picked while its songs are read. It has the wait's time
+    // limit only: nothing starts, so nothing spins but its own button)
+    if (unread && onBrowser(o) && !o.turn) o = { ...o, turn: hereTurn() };
+    const rw = reads || (unread && onBrowser(o)) ? readWait(zoneOf(o), o.shuffle ? '' : list[0].title || '', o.turn && o.turn.signal, 20, !reads) : null;
+    try {
+      const read = new Map((await readTracks(lib.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null)).filter((t) => t && t.id != null).map((t) => [String(t.id), t]));
+      // (songs removed from the library since the page was read are passed over, and said. The very song that was
+      // pressed gone: nothing starts, never the next one in its place)
+      const still = list.filter((t) => t.track_id == null || read.has(String(t.track_id)));
+      const pressedGone = o.row && first === list[0] && still[0] !== first;
+      if (!still.length || pressedGone) {
+        if (add || !overtaken(o.ask)) toast(pressedGone || slice.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
+        return false;
       }
-      const callOpt = add && leftParts.length && !ytAll ? { ...o, quiet: true } : o;
-      ok = await (how === 'replace' ? playSourceItems(items, true, 'end', callOpt) : playSourceItems(items, false, how, callOpt));
-    }
+      addedCount = still.length;
+      if (still.length < list.length) leftParts.push(`${countOf(list.length - still.length, 'songs')} no longer in the library`);
+      const keep = () => { if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep(); };
+      if (lib.length === list.length) {
+        const tr = still.map((t) => read.get(String(t.track_id)));
+        const callOpt = add && leftParts.length ? { ...o, quiet: true } : o;
+        keep();
+        ok = await (how === 'replace' ? playTracks(tr, true, 'end', callOpt) : playTracks(tr, false, how, callOpt));
+      } else {
+        // In a mixed queue a library row has track_id, not a provider URI.
+        // Keep every playable row (and duplicates) in its original position.
+        let items = still.map((t) => qOf(t, fallback));
+        const yt = ytLeftOut(items, o);
+        const ytAll = yt > 0 && yt === items.length;
+        if (yt > 0 && !ytAll) {
+          items = items.filter((q) => !ytOf(q.uri));
+          leftParts.push(`${countOf(yt, 'YouTube items')} only ${hereOnly()}`);
+          addedCount = items.length;
+        }
+        const callOpt = add && leftParts.length && !ytAll ? { ...o, quiet: true } : o;
+        keep();
+        ok = await (how === 'replace' ? playSourceItems(items, true, 'end', callOpt) : playSourceItems(items, false, how, callOpt));
+      }
+    } catch (e) { if (add || !overtaken(o.ask)) toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
     const leftMsg = leftParts.length ? `${leftParts.join(', ')} left out` : '';
     if (ok && leftMsg && (add || !overtaken(o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
     return ok;
@@ -178,6 +187,8 @@
   const keepMade = (made) => { if (made && !signedOut() && !accountForgotten) editPlaylists((l) => [made, ...l.filter((p) => p.id !== made.id)]); };
   const collectionMade = async (made) => { if (signedOut() || accountForgotten) return; keepMade(made); await readPlaylists(true); };
   const playlistWriteSeq = () => ++playlistsAsked;
+  // (collections whose sharing (`vis:<id>`) or deletion (`del:<id>`) is under way: the page can be drawn again meanwhile)
+  const plBusy = new Set();
   const applyPlaylistSummary = async (plId, seq, summary) => {
     const cur = summary ? state.playlists.find((x) => x.id === plId) : null;
     if (cur) {
@@ -282,8 +293,9 @@
     const list = (rows || []).filter(Boolean); const inLib = (t) => t.track_id != null;
     const pid = (t) => (typeof t.id === 'number' ? trackPageId(t) : String(t.id || '')); // (a row of the library itself has its number)
     const at = (t) => (pid(t) && uriOf('song', pid(t))) || '';
+    const canon = (u) => { if (!u) return ''; if (/^(https?:\/\/|pubky:\/\/)/.test(u)) return u; const id = npPageId(u); return (id && uriOf('song', id)) || ''; };
     // (a library song's address is its match, or in a collection what the collection has; not its `page`, which can be the node's own library:track:<n>)
-    const addr = (t) => (inLib(t) ? (/^https?:/.test(at(t)) ? at(t) : '') : t.page || t.url || at(t) || (t.uri && /^(https?:\/\/|pubky:\/\/)/.test(t.uri) ? t.uri : '')) || null;
+    const addr = (t) => (inLib(t) ? (/^https?:/.test(at(t)) ? at(t) : '') : canon(t.page) || canon(t.url) || at(t) || canon(t.uri)) || null;
     const allLib = list.every(inLib); const byId = (t) => inLib(t) && (allLib || !addr(t));
     const trackIds = list.filter(byId).map((t) => t.track_id);
     const rowUris = list.filter((t) => !byId(t)).map(addr).filter(Boolean);
@@ -536,7 +548,7 @@
   // Where a song's title goes when a phone without a node has no page of it: its site. That is a song of a service it can't
   // read (noPageHere), and one known by no service's link (MusicBrainz, as a node keeps a matched song) that isn't on the phone
   const songSite = (t) => { const u = t && t.id ? uriOf('song', t.id) : null; return u && webUrl(u) && (noPageHere(u) || (phoneMode() && !offers('discover') && t.track_id == null && !t.pending && !svcLink(u))) ? u : null; };
-  const songRows = (songs, opts = {}) => { const covered = opts.covers !== false && songs.some((t) => !t.card && t.image); return `<div class="list${opts.listClass ? ' ' + opts.listClass : ''}">${songs.map((t, k) => t.card ? cardRow(t, k, opts, covered) : `<div class="list-row clickable srow${opts.rowClass ? ' ' + opts.rowClass(t, k) : ''}${songNpKey(t) && songNpKey(t) === npUri() ? ' cur" aria-current="true' : ''}" data-srow="${k}"${songNpKey(t) ? ` data-np="${esc(songNpKey(t))}"` : ''}><span class="num muted small">${opts.numbers === 'index' ? k + 1 : (t.no ?? k + 1)}</span><button class="icon-btn" data-splay="${k}" title="Play from here" aria-label="${esc(rowWords.play(t.title))}">${icon('play')}</button>${t.image && opts.covers !== false ? `<span class="thumbwrap">${rowMono(t.title, !t.sources && coverBadge(coverSvc(t)))}<img class="thumb" src="${esc(imgSrc(t.image))}" alt="" loading="lazy" data-err="remove">${t.sources ? '' : coverBadge(coverSvc(t))}</span>` : ''}<div class="grow"><div class="name">${t.id ? `<a class="lnk" data-ssong="${k}" ${songSite(t) ? `href="${esc(songSite(t))}" target="_blank" rel="noopener" title="Opens in a new tab"` : `href="${esc(pathFor('item', { kind: 'song', id: t.id }))}"`}${rowLinkTab()}>${esc(songTitle(t))}</a>` : `<span class="ntext">${esc(songTitle(t))}</span>`}</div>${songSub(t, k, opts)}${opts.under ? opts.under(t, k) : ''}</div><span class="muted small">${t.duration_ms ? fmt(t.duration_ms) : ''}</span>${opts.extra ? opts.extra(t, k) : ''}${songHeart(t, k)}<button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-smore="${k}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button></div>`).join('')}</div>`; };
+  const songRows = (songs, opts = {}) => { const covered = opts.covers !== false && songs.some((t) => !t.card && t.image); return `<div class="list${opts.listClass ? ' ' + opts.listClass : ''}">${songs.map((t, k) => t.card ? cardRow(t, k, opts, covered) : `<div class="list-row clickable srow${opts.rowClass ? ' ' + opts.rowClass(t, k) : ''}${songNpKey(t) && songNpKey(t) === npUri() ? ' cur" aria-current="true' : ''}" data-srow="${k}"${songNpKey(t) ? ` data-np="${esc(songNpKey(t))}"` : ''}><span class="num muted small">${opts.numbers === 'index' ? k + 1 : (t.no ?? k + 1)}</span><button class="icon-btn" data-splay="${k}" title="Play from here" aria-label="${esc(rowWords.play(t.title))}">${icon('play')}</button>${opts.covers !== false && (t.image || covered) ? `<span class="thumbwrap">${rowMono(t.title, !t.sources && coverBadge(coverSvc(t)))}${t.image ? `<img class="thumb" src="${esc(imgSrc(t.image))}" alt="" loading="lazy" data-err="remove">` : ''}${t.sources ? '' : coverBadge(coverSvc(t))}</span>` : ''}<div class="grow"><div class="name">${t.id ? `<a class="lnk" data-ssong="${k}" ${songSite(t) ? `href="${esc(songSite(t))}" target="_blank" rel="noopener" title="Opens in a new tab"` : `href="${esc(pathFor('item', { kind: 'song', id: t.id }))}"`}${rowLinkTab()}>${esc(songTitle(t))}</a>` : `<span class="ntext">${esc(songTitle(t))}</span>`}</div>${songSub(t, k, opts)}${opts.under ? opts.under(t, k) : ''}</div><span class="muted small">${t.duration_ms ? fmt(t.duration_ms) : ''}</span>${opts.extra ? opts.extra(t, k) : ''}${songHeart(t, k)}<button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-smore="${k}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button></div>`).join('')}</div>`; };
   // The list being selected from (while the bar is up): its page, its part of the page, each song's
   // key and the ticks. The same list drawn again where it stands (a playlist's sources answering, a
   // pin, the next search source, See all songs) takes Select over with the same songs ticked;

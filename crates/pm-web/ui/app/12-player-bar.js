@@ -44,6 +44,7 @@
   // Why the node converts, from the signal path's own notes (resample, requantize, DSD to PCM)
   const headline = (p) => p.stages.reduce((w, s) => (ORDER[s.quality] > ORDER[w] ? s.quality : w), 'bit_perfect');
   const albumIdOf = (it) => { const t = state.trackCache.get(it.uri); return t && t.album ? t.album.id : null; };
+  const albumPageIdOf = (it) => (it && it.album_id) || (albumIdOf(it) != null ? 'lib-' + albumIdOf(it) : null);
   // The artists a credit names ("Sefa, Dr. Peacock" → two links), like the node splits them
   // Credits are identities, not comma-delimited text: a real artist can have
   // commas (or an ampersand) in their name. Only structured library metadata
@@ -165,15 +166,16 @@
     if (plain) return { title: esc(live || itemName(it)), artistsHtml: esc(live ? [it.title, it.album].filter(Boolean).join(' · ') : [it.artist, it.album].filter(Boolean).join(' · ')), hasAlbum: false };
     const songPage = npPageId(it.uri);
     const title = !live && songPage ? `<a class="lnk" data-np-song="${esc(songPage)}"${hrefAttr(pathFor('item', { kind: 'song', id: songPage }))} title="Open this song's page">${esc(itemName(it))}</a>` : esc(live || itemName(it));
-    const albId = !live && it.album ? albumIdOf(it) : null;
-    const artistsHtml = live ? esc([it.title, it.album].filter(Boolean).join(' · ')) : [artistLinksHtml(it), it.album ? (albId ? `<a class="lnk" data-np-album="${albId}"${hrefAttr(pathFor('item', { kind: 'album', id: 'lib-' + albId }))} title="Open the album">${esc(it.album)}</a>` : esc(it.album)) : ''].filter(Boolean).join('<span class="np-sep"> · </span>');
-    return { title, artistsHtml, hasAlbum: !!albId };
+    const albPage = !live && it.album ? albumPageIdOf(it) : null;
+    const artistsHtml = live ? esc([it.title, it.album].filter(Boolean).join(' · ')) : [artistLinksHtml(it), it.album ? (albPage ? `<a class="lnk" data-np-album="${esc(albPage)}"${hrefAttr(pathFor('item', { kind: 'album', id: albPage }))} title="Open the album">${esc(it.album)}</a>` : esc(it.album)) : ''].filter(Boolean).join('<span class="np-sep"> · </span>');
+    return { title, artistsHtml, hasAlbum: !!albPage };
   };
   const bindNpLinks = (root, it, after) => {
     // (a click the browser takes to a new tab leaves the bar and Now playing as they are)
     const go = (fn) => (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); if (after) after(); fn(); };
     $$('[data-np-song]', root).forEach((b) => b.onclick = go(() => setView('item', { kind: 'song', id: b.dataset.npSong })));
-    $$('[data-np-album]', root).forEach((b) => b.onclick = go(() => setView('item', { kind: 'album', id: 'lib-' + b.dataset.npAlbum })));
+    $$('[data-np-album]', root).forEach((b) => b.onclick = go(() => setView('item', { kind: 'album', id: b.dataset.npAlbum })));
+    $$('[data-np-detail-album]', root).forEach((b) => b.onclick = go(() => setView('item', { kind: 'album', id: b.dataset.npDetailAlbum })));
     hydrateArtistCredits(root);
   };
   // The song playing now stands out in every track list on screen
@@ -442,9 +444,10 @@
   // is (before, they ended it, so Play stopped spinning while the songs were still read and spun
   // nothing when they started); a Play pressed meanwhile still takes over
   // (`secs`: how long without an answer; a collection's songs are looked up on the node in one read, so its Play has longer)
-  const readWait = (zoneId, title, turnSignal, secs = 20) => {
+  // (`limitOnly`: an add: only the time limit, nothing says it is starting)
+  const readWait = (zoneId, title, turnSignal, secs = 20, limitOnly = false) => {
     // (a readAndPlay-pinned This browser start after switching to a speaker keeps its 20 s abort without overwriting the speaker's spinner)
-    const quiet = zoneId === BROWSER && !isBrowser();
+    const quiet = limitOnly || (zoneId === BROWSER && !isBrowser());
     let s = null; let p = null;
     if (!quiet) { startWait('play', zoneId, title, true, true); s = state.starting; s.reads = true; p = s.anchor ? state.startAnchor : null; }
     let signal = turnSignal || null; let cut = null; let read = () => {};

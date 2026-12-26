@@ -260,6 +260,8 @@ impl StreamingService for YouTube {
                     library_track_id: None,
                     library_album_id: None,
                     uri: Some(video_uri(id)),
+                    album: None,
+                    album_url: None,
                     url: watch_url(id),
                 })
             })
@@ -298,6 +300,7 @@ impl StreamingService for YouTube {
                 format: "YouTube (in This browser)".into(),
                 url: video_uri(vid),
                 artist: channel_artist(i),
+                ..Default::default()
             }],
             library_album_id: None,
         })

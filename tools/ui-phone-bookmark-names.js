@@ -610,12 +610,13 @@ function makeMeta(uri, idx) {
         await fx.go(page, '/favourites');
         await until(async () => { const x = await rows(); return x.n === 50 && !x.loading && await page.locator('#favother [data-favretry]').count() === 1; }, 8000);
         const first = await rows();
-        check(new Set(asked.flat()).size === 50 && first.named === 25, `412 phone every second link broken: all 50 are asked for, the 25 good ones get their names (${new Set(asked.flat()).size} asked, ${JSON.stringify(first)})`);
+        const firstSizes = asked.map((x) => x.length);
+        check(firstSizes.length > 1 && Math.max(...firstSizes) <= 16 && new Set(asked.flat()).size === 50 && first.named === 25, `412 phone every second link broken: first requests run in batches <= 16 (${firstSizes.join(', ')}), all 50 are asked for, the 25 good ones get their names (${new Set(asked.flat()).size} asked, ${JSON.stringify(first)})`);
         mended = true; asked.length = 0;
         await page.click('#favother [data-favretry]');
         await until(async () => (await rows()).named === 50, 8000);
         const sizes = asked.map((x) => x.length);
-        check((await rows()).named === 50 && sizes.length > 1 && Math.max(...sizes) <= 16, `412 phone Try again: the 25 failed ones are asked for in batches and get their names (${sizes.join(', ')}, ${JSON.stringify(await rows())})`);
+        check((await rows()).named === 50 && sizes.length > 1 && Math.max(...sizes) <= 16 && asked.flat().length === 25 && new Set(asked.flat()).size === 25, `412 phone Try again: the 25 failed ones are asked for in batches <= 16 and get their names (${sizes.join(', ')}, total=${asked.flat().length}, ${JSON.stringify(await rows())})`);
         check(!state.errors.length, `412 phone every second link broken: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }

@@ -502,7 +502,7 @@
     const gone = !z && state.zonesSeen && !state.zone && !!state.zoneChoice.gone;
     const name = (!state.zonesSeen && !state.zonePicked && barKept().zone) || (z ? z.name : gone ? 'Pick a zone' : unavail ? (state.zoneChoice.name ? `${state.zoneChoice.name} (unavailable)` : 'Zone (unavailable)') : 'Zone');
     wordsIn($('#zonename'), name); $('#zonebtn').setAttribute('aria-label', gone ? 'No zone selected: choose where to play' : `Playing on ${name}: choose where to play`); $('#zonebtn').title = gone ? 'Choose where to play' : `Playing on ${name}`;
-    syncVolumeSliders(z); if (!volPop().hidden && volPop().dataset.drawn !== volPopKey()) drawVolPop();
+    syncVolumeSliders(z); maybeRedrawVolPop();
     updateSetupPlayWhere();
   };
   // ---- One volume, one source (TASK-volume-one-source) ----
@@ -606,7 +606,7 @@
     // The bar's Mute (beside its slider, from 1280 px) is the playing zone's
     if (z.id === state.zone) { const bm = $('#barmute'); if (bm && bm.getAttribute('data-volmute') !== z.id) bm.setAttribute('data-volmute', z.id); }
     // The owner's output list says the scale (and whether there is a volume at all); asked once
-    if (z.id !== BROWSER && isOwner() && !state.outputs && !state.outputsP) state.outputsP = api('GET', '/outputs').then((o) => { state.outputs = o; for (const cur of Object.values(state.zones || {})) syncVolumeSliders(cur); if (!volPop().hidden && volPop().dataset.drawn !== volPopKey()) drawVolPop(); }).catch(() => {}).finally(() => { state.outputsP = null; });
+    if (z.id !== BROWSER && isOwner() && !state.outputs && !state.outputsP) state.outputsP = api('GET', '/outputs').then((o) => { state.outputs = o; for (const cur of Object.values(state.zones || {})) syncVolumeSliders(cur); maybeRedrawVolPop(); }).catch(() => {}).finally(() => { state.outputsP = null; });
     const r = zoneVolume(z);
     const hasPopVol = !!(r || (typeof groupMemberZones === 'function' && groupMemberZones(z).some((mz) => zoneVolume(mz))));
     if (z.id === state.zone) {
@@ -631,7 +631,7 @@
   };
   const VOL_THROTTLE_MS = 150;
   const volQueue = new Map();
-  const mutePending = new Map(); let muteSeq = 0; const MUTE_MS = 15000;
+  const mutePending = new Map(); let muteSeq = 0; const MUTE_MS = 15000; const VOL_MS = 15000;
   // The volume to show when the node sends a zone's state. While a level set here is on its way the volume stays as it is
   // (the node's comes once that is done); while only a mute is on its way just the mute stays, the level is the node's
   const volShown = (zid, prev, next) => {
@@ -650,9 +650,11 @@
     q.busy = true;
     q.lastSentAt = Date.now();
     q.lastSuppressedVol = undefined;
+    const cut = new AbortController(); const why = cut.signal.why = new Error('The node didn’t answer in time.');
+    const limit = setTimeout(() => cut.abort(why), VOL_MS);
     try {
       if (state.bumpZonesSeq) state.bumpZonesSeq();
-      await api('POST', `/zones/${encodeURIComponent(zid)}/volume`, { volume: body });
+      await api('POST', `/zones/${encodeURIComponent(zid)}/volume`, { volume: body }, { signal: cut.signal });
       if (state.bumpZonesSeq) state.bumpZonesSeq();
       q.rollbackVol = sentObj;
       if (!q.pending) {
@@ -676,6 +678,7 @@
       }
       toast(e.message, 'error');
     } finally {
+      clearTimeout(limit);
       q.busy = false;
       if (q.pending) {
         const wait = Math.max(0, VOL_THROTTLE_MS - (Date.now() - q.lastSentAt));
@@ -762,7 +765,7 @@
       if (state.bumpZonesSeq) state.bumpZonesSeq();
       await api('POST', `/zones/${encodeURIComponent(z.id)}/volume`, { volume: { mute: m } }, { signal: cut.signal });
       const mp = mutePending.get(z.id);
-      if (mp && mp.tok !== tok) mp.was = m; else { mutePending.delete(z.id); show(m); }
+      if (mp && mp.tok !== tok) { mp.was = m; mp.none = false; } else { mutePending.delete(z.id); show(m); }
       if (state.bumpZonesSeq) state.bumpZonesSeq();
     } catch (e) {
       const mp = mutePending.get(z.id);
@@ -792,7 +795,7 @@
     };
     const done = () => { delete el.dataset.dragging; touchDrag = null; };
     const guardFarTouch = () => el.id === 'npvol' || el.id === 'volpopvol' || !!el.closest('#volpop');
-    const guardScrollTouch = () => !guardFarTouch() && el.hasAttribute('data-zvol');
+    const guardScrollTouch = () => el.hasAttribute('data-zvol');
     const farFromThumb = (clientX) => {
       const min = Number(el.min); const max = Number(el.max); const step = Number(el.step) || 1;
       const rect = el.getBoundingClientRect();
@@ -811,7 +814,7 @@
       return true;
     };
     el.addEventListener('touchstart', (e) => {
-      if (!guardFarTouch()) return;
+      if (!guardFarTouch() || guardScrollTouch()) return;
       if (e.touches.length !== 1) { if (touchDrag) { el.value = String(touchDrag.startVal); setFill(el); done(); } return; }
       if (beginGuardDrag(e.touches[0].clientX, e.touches[0].clientY, null)) e.preventDefault();
     }, { passive: false });
@@ -823,18 +826,16 @@
       dragZoneId = z ? z.id : null;
       el.dataset.dragging = dragZoneId || '1';
       if (e.pointerType !== 'touch' || !e.isPrimary) return;
+      if (guardFarTouch() && (touchDrag || beginGuardDrag(e.clientX, e.clientY, e.pointerId))) {
+        if (touchDrag.pointerId == null) touchDrag.pointerId = e.pointerId;
+        if (!guardScrollTouch()) {
+          e.preventDefault();
+          try { el.setPointerCapture(e.pointerId); } catch {}
+        }
+        return;
+      }
       if (guardScrollTouch() && z) {
         touchDrag = { kind: 'scroll', startX: e.clientX, startY: e.clientY, startVal: Number(el.value), pointerId: e.pointerId, zoneId: z.id, axis: null };
-        return;
-      }
-      if (!guardFarTouch()) return;
-      if (touchDrag) {
-        if (touchDrag.pointerId == null) { touchDrag.pointerId = e.pointerId; try { el.setPointerCapture(e.pointerId); } catch {} }
-        return;
-      }
-      if (beginGuardDrag(e.clientX, e.clientY, e.pointerId)) {
-        e.preventDefault();
-        try { el.setPointerCapture(e.pointerId); } catch {}
       }
     });
     el.addEventListener('pointermove', (e) => {
@@ -849,6 +850,8 @@
         touchDrag.axis = Math.abs(dy) > Math.abs(dx) ? 'y' : 'x';
         if (touchDrag.kind === 'scroll' && touchDrag.axis === 'y') {
           el.value = String(touchDrag.startVal); setFill(el);
+        } else if (touchDrag.kind === 'far' && touchDrag.axis === 'x' && guardScrollTouch()) {
+          try { el.setPointerCapture(e.pointerId); } catch {}
         }
       }
       if (touchDrag.kind !== 'far' || touchDrag.axis !== 'x') return;
@@ -864,6 +867,7 @@
     });
     const maybeRedrawNp = () => {
       if (el.id === 'npvol' && !$('#nowplaying').hidden && (state.npNeedsRedraw || (typeof npOnSong === 'function' && !npOnSong()))) renderNowPlaying();
+      if (el.closest('#volpop')) maybeRedrawVolPop();
     };
     // Let go: the slider catches up with the zone (after `change`, which follows the pointer)
     const letGo = (e) => {
@@ -883,7 +887,9 @@
       if (touchDrag) {
         if (e && touchDrag.pointerId != null && e.pointerId !== touchDrag.pointerId) return;
         const moved = touchDrag.axis === 'x';
-        const val = moved ? String(touchDrag.relVal) : String(touchDrag.startVal);
+        // (the panel took the finger to scroll after its first few px sideways: the level goes back to where it was)
+        const scrolled = !!e && e.type === 'pointercancel' && guardScrollTouch();
+        const val = moved && !scrolled ? String(touchDrag.relVal) : String(touchDrag.startVal);
         const dz = touchDrag.zoneId;
         touchRestoreVal = val;
         touchHandledUntil = Date.now() + 250;
@@ -943,6 +949,7 @@
   // What the open popover shows: its zone and scale (a redraw would drop the slider being moved)
   const volPopZoneName = (z) => (z ? z.name : (!state.zonesSeen && barKept().zone) || (state.zone && state.zoneChoice.name) || 'Zone');
   const volPopKey = () => { const z = currentZone(); const r = zoneVolume(z); const gm = groupMemberZones(z).map((m) => m.id).join(','); return `${z ? `${z.id}|${z.name}` : `:${state.zonesSeen ? 1 : 0}:${state.zone || ''}|${volPopZoneName(z)}`}|${r ? r.kind : ''}|${gm}`; };
+  const maybeRedrawVolPop = () => { const vp = volPop(); if (vp && !vp.hidden && vp.dataset.drawn !== volPopKey() && !$('[data-dragging]', vp)) drawVolPop(); };
   const drawVolPop = () => {
     const vp = volPop(); const z = currentZone(); const r = zoneVolume(z); vp.dataset.drawn = volPopKey();
     const members = groupMemberZones(z).map((mz) => ({ mz, mr: zoneVolume(mz) })).filter((x) => x.mr);
@@ -1050,7 +1057,7 @@
     // press starts nothing, as playTracks)
     { const z = onBrowser(o) ? BROWSER : zid; const a = ownAsk(o, z); if ((replace || at === 'now') && a && z === BROWSER && !lastAsked(BROWSER, a)) return false; if (!a) askQueue(z, !replace && at !== 'now'); }
     if (onBrowser(o)) {
-      const bitems = qitems.map((q, k) => ({ id: Date.now() + k, uri: q.uri, track_id: q.track_id ?? trackIdOf(q), artists: q.artists, stream: streamUrlFor(q.uri) || q.uri, title: q.title, artist: q.artist, album: q.album, duration_ms: q.duration_ms, image: q.image || null }));
+      const bitems = qitems.map((q, k) => ({ id: Date.now() + k, uri: q.uri, track_id: q.track_id ?? trackIdOf(q), artists: q.artists, stream: streamUrlFor(q.uri) || q.uri, title: q.title, artist: q.artist, album: q.album, album_id: q.album_id || null, duration_ms: q.duration_ms, image: q.image || null }));
       if (at === 'now' && state.browserQueue.length) { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); browserPlay(state.browserIndex + 1, 0, true); return true; }
       if (replace || at === 'now') browserLoad(bitems, o.shuffle); else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); if (typeof clearPreload === 'function') clearPreload(); } else browserAppend(bitems);
       // (as on a zone and for library songs: one song played next says so; one played now says nothing, it plays)

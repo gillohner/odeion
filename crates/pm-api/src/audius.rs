@@ -83,6 +83,8 @@ pub(crate) fn hit(host: &str, t: &serde_json::Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: Some(format!("{host}/v1/tracks/{id}/stream?app_name={APP_NAME}")),
+        album: None,
+        album_url: None,
         url: if permalink.is_empty() {
             format!("{host}/v1/tracks/{id}")
         } else {
@@ -104,6 +106,8 @@ pub(crate) fn item(host: &str, t: &serde_json::Value) -> Option<SourceItem> {
         format: "MP3 (Audius stream)".into(),
         url: format!("{host}/v1/tracks/{}/stream?app_name={APP_NAME}", h.id),
         artist: h.creator.clone(),
+        image: h.image.clone(),
+        ..Default::default()
     };
     Some(SourceItem {
         source: SOURCE_ID.into(),

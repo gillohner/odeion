@@ -681,6 +681,10 @@ fn source_track(
     let id = t["id"].as_str().unwrap_or("").to_string();
     let a = &t["attributes"];
     let artists = names(inc, t, "artists", "artists");
+    let alb = rel_ids(t, "albums")
+        .into_iter()
+        .next()
+        .and_then(|(aid, _)| inc.get(&("albums".to_string(), aid)).copied());
     SourceTrack {
         title: a["title"].as_str().unwrap_or("").to_string(),
         track_no,
@@ -693,15 +697,23 @@ fn source_track(
         } else {
             Some(artists.join(", "))
         },
+        image: alb.and_then(|al| artwork_url(inc, al)),
+        album: alb
+            .and_then(|al| al["attributes"]["title"].as_str())
+            .map(str::to_string),
+        album_url: alb
+            .and_then(|al| al["id"].as_str())
+            .map(|aid| tidal_url("album", aid)),
     }
 }
 
-/// Tracks by id (≤ 20 per call) with their artists and albums.
+/// Tracks by id (≤ 20 per call) with their artists, albums, and album covers.
 async fn tracks_by_ids(s: &NodeState, ids: &[String]) -> Result<Value, ApiError> {
     let mut q: Vec<(&str, String)> = vec![
         ("countryCode", country(s)),
         ("include", "artists".into()),
         ("include", "albums".into()),
+        ("include", "albums.coverArt".into()),
     ];
     for id in ids.iter().take(20) {
         q.push(("filter[id]", id.clone()));
@@ -849,6 +861,8 @@ impl StreamingService for Tidal {
                     library_track_id: None,
                     library_album_id: None,
                     uri: None,
+                    album: None,
+                    album_url: None,
                     url: tidal_url("album", &id),
                 });
             }
@@ -891,6 +905,12 @@ impl StreamingService for Tidal {
                     library_track_id: None,
                     library_album_id: None,
                     uri: Some(track_uri(&id)),
+                    album: album
+                        .and_then(|a| a["attributes"]["title"].as_str())
+                        .map(str::to_string),
+                    album_url: album
+                        .and_then(|a| a["id"].as_str())
+                        .map(|aid| tidal_url("album", aid)),
                     url: tidal_url("track", &id),
                 });
             }
@@ -2019,6 +2039,12 @@ pub(crate) async fn track_hits(
                 library_track_id: None,
                 library_album_id: None,
                 uri: Some(track_uri(&id)),
+                album: album
+                    .and_then(|a| a["attributes"]["title"].as_str())
+                    .map(str::to_string),
+                album_url: album
+                    .and_then(|a| a["id"].as_str())
+                    .map(|aid| tidal_url("album", aid)),
                 url: tidal_url("track", &id),
             });
             docs.push(t);
@@ -2172,6 +2198,8 @@ async fn album_releases(s: &NodeState, ids: &[String]) -> Result<Vec<ArtistRelea
                     library_track_id: None,
                     library_album_id: None,
                     uri: None,
+                    album: None,
+                    album_url: None,
                     url: tidal_url("album", &id),
                 },
             });
@@ -2218,6 +2246,8 @@ pub(crate) async fn artist_hits(s: &NodeState, ids: &[String]) -> Result<Vec<Sou
                         library_track_id: None,
                         library_album_id: None,
                         uri: None,
+                        album: None,
+                        album_url: None,
                         url: tidal_url("artist", id),
                     })
                 })

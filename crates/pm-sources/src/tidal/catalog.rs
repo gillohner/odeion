@@ -92,6 +92,8 @@ pub fn track_hit(t: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: Some(track_uri(&id)),
+        album: t["album"]["title"].as_str().map(str::to_string),
+        album_url: id_of(&t["album"]).map(|aid| page_url("album", &aid)),
         url: page_url("track", &id),
     })
 }
@@ -113,6 +115,8 @@ pub fn album_hit(a: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: page_url("album", &id),
     })
 }
@@ -134,6 +138,8 @@ pub fn artist_hit(a: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: page_url("artist", &id),
     })
 }
@@ -159,6 +165,9 @@ fn source_track(t: &Value) -> Option<SourceTrack> {
         format: format.into(),
         url: track_uri(&id),
         artist: artists_of(t),
+        image: image(t["album"]["cover"].as_str(), "640x640"),
+        album: t["album"]["title"].as_str().map(str::to_string),
+        album_url: id_of(&t["album"]).map(|aid| page_url("album", &aid)),
     })
 }
 

@@ -345,7 +345,7 @@ async fn tidal_searches_signs_in_and_lists_albums() {
         )
         .route("/albums", get({ let (album, artist, art) = (album.clone(), artist.clone(), art.clone()); move || async move { Json(serde_json::json!({"data": [album], "included": [artist, art]})) } }))
         .route("/albums/{id}", get({ let (album, artist, art, t1, t2) = (album.clone(), artist.clone(), art.clone(), t1.clone(), t2.clone()); move || async move { Json(serde_json::json!({"data": album, "included": [artist, art, t1, t2]})) } }))
-        .route("/tracks", get({ let (t1, artist, album) = (t1.clone(), artist.clone(), album.clone()); move || async move { Json(serde_json::json!({"data": [t1], "included": [artist, album]})) } }))
+        .route("/tracks", get({ let (t1, artist, album, art) = (t1.clone(), artist.clone(), album.clone(), art.clone()); move || async move { Json(serde_json::json!({"data": [t1], "included": [artist, album, art]})) } }))
         .route("/tracks/{id}", get({ let (t1, artist, album, art) = (t1.clone(), artist.clone(), album.clone(), art.clone()); move || async move { Json(serde_json::json!({"data": t1, "included": [artist, album, art]})) } }))
         .route(
             "/userCollectionTracks/{uid}/relationships/items",
@@ -593,6 +593,12 @@ async fn tidal_searches_signs_in_and_lists_albums() {
     assert_eq!(st, StatusCode::OK, "{pl}");
     assert_eq!(pl["title"], "Road trip");
     assert_eq!(pl["tracks"][0]["url"], "tidal:track:20115564", "{pl}");
+    assert_eq!(pl["tracks"][0]["image"], "https://img/640.jpg", "{pl}");
+    assert_eq!(pl["tracks"][0]["album"], "Random Access Memories", "{pl}");
+    assert_eq!(
+        pl["tracks"][0]["album_url"], "https://tidal.com/browse/album/20115556",
+        "{pl}"
+    );
     let (st, _) = call(&app, "GET", "/v1/sources/tidal/items/playlist:..%2Fx", None).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, r) = call(&app, "POST", "/v1/sources/tidal/collection/import", None).await;

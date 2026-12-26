@@ -267,6 +267,7 @@
   // again at a scan's end) is busy at once, as the one pressed was: its loader, and a press on it is
   // dropped (the node is asked once). A failure is said once, by the press that started it.
   const wireLogOut = (b) => { if (!b) return; b.onclick = logOut; if (loggingOut) busy(b, () => loggingOut.catch(() => {}), { type: 'redrawn' }); };
+  const errText = (j) => (j && typeof j.error === 'string' ? j.error.trim() : '');
   const logOutNow = async () => {
     const until = Date.now() + LOGOUT_MS;
     // Asked while still logged in: the node gives a code only to the owner, and only when needed
@@ -279,7 +280,7 @@
       let why = '';
       try {
         const { r, body } = await timedFetch('/v1/me/token', { method: 'DELETE', headers: { authorization: 'Bearer ' + state.token } }, until - Date.now());
-        if (!r.ok && r.status !== 401) why = (body && body.error) || `HTTP ${r.status}`;
+        if (!r.ok && r.status !== 401) why = errText(body) || `HTTP ${r.status}`;
       } catch { why = 'the node didn’t answer'; }
       if (why) {
         popTransient(); if (popPending) await popPending;
@@ -306,9 +307,18 @@
     const out = $('#tokerr'); out.textContent = '';
     const t = $('#tok').value.trim();
     if (!t) { out.textContent = 'Paste the node’s API token.'; $('#tok').focus(); return; }
-    let r; try { r = await fetch('/v1/me', { headers: { authorization: 'Bearer ' + t } }); } catch { out.textContent = 'Can’t reach the node. Try again.'; return; }
+    let res;
+    try { res = await timedFetch('/v1/me', { headers: { authorization: 'Bearer ' + t } }, LOGOUT_MS); }
+    catch (err) {
+      if (!signedOut()) return;
+      out.textContent = err && err.name === 'AbortError' ? 'The node didn’t answer in time. Try again.' : 'Can’t reach the node. Try again.';
+      return;
+    }
+    if (!signedOut()) return;
+    const { r, body } = res;
     if (r.status === 401) { out.textContent = 'The node doesn’t take that token.'; $('#tok').select(); return; }
-    if (!r.ok) { const j = await r.json().catch(() => null); out.textContent = (j && j.error) || `The node answered HTTP ${r.status}. Try again.`; return; }
+    if (!r.ok) { out.textContent = errText(body) || `The node answered HTTP ${r.status}. Try again.`; return; }
+    if (!body || typeof body.role !== 'string') { out.textContent = 'That didn’t come from an Odeion node. Try again.'; return; }
     clearPending(); state.token = t; try { localStorage.setItem('pm.token', t); } catch { /* this tab keeps it */ }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     hideLogin(); connect();

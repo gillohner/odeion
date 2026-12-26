@@ -423,6 +423,8 @@ fn track_hit(t: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: Some(track_uri(&id)),
+        album: None,
+        album_url: None,
         url: t["permalink_url"]
             .as_str()
             .map(str::to_string)
@@ -448,6 +450,8 @@ fn set_hit(p: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: p["permalink_url"].as_str().unwrap_or("").to_string(),
         id: format!("playlist:{id}"),
     })
@@ -463,6 +467,9 @@ fn source_track(t: &Value, no: u32) -> Option<SourceTrack> {
         format: format_of(t),
         url: track_uri(&id),
         artist: artist_of(t),
+        image: image_of(t),
+        album: None,
+        album_url: None,
     })
 }
 

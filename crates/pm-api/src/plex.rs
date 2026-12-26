@@ -228,6 +228,8 @@ pub(crate) fn hit(v: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: (kind == "track").then(|| track_uri(&id)),
+        album: None,
+        album_url: None,
         url: String::new(),
     })
 }
@@ -252,6 +254,7 @@ fn source_track(v: &Value, n: u32) -> Option<SourceTrack> {
         format: format_of(v),
         url: track_uri(&id),
         artist: artist_of(v),
+        ..Default::default()
     })
 }
 

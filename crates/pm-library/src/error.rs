@@ -26,6 +26,9 @@ pub enum LibraryError {
     #[error("musicbrainz: {0}")]
     MusicBrainz(String),
     #[cfg(feature = "musicbrainz")]
+    #[error("musicbrainz unreachable: {0}")]
+    MusicBrainzNetwork(String),
+    #[cfg(feature = "musicbrainz")]
     #[error("acoustid: {0}")]
     AcoustId(String),
     /// AcoustID refused the application key (error code 4): no lookup works until it changes.

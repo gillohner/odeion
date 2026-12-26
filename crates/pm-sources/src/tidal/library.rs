@@ -62,6 +62,8 @@ pub fn playlist_hit(p: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: page_url("playlist", id),
     })
 }
@@ -427,8 +429,9 @@ mod tests {
     #[test]
     fn a_playlist_keeps_only_its_songs() {
         let p = json!({"uuid": "abcd-12", "title": "Evening", "description": "", "squareImage": "dead-beef"});
+        let t1 = json!({"id": 1, "title": "Says", "duration": 200, "streamReady": true, "allowStreaming": true, "artist": {"name": "Nils Frahm"}, "album": {"id": 901, "title": "Spaces", "cover": "11111111-2222-3333-4444-555555555555"}});
         let entries = vec![
-            json!({"type": "track", "item": track(1, "Says")}),
+            json!({"type": "track", "item": t1}),
             json!({"type": "video", "item": {"id": 2, "title": "A video"}}),
             json!({"type": "track", "item": {"id": 3, "title": "Gone", "allowStreaming": false}}),
         ];
@@ -436,6 +439,15 @@ mod tests {
         assert_eq!(it.id, "playlist:abcd-12");
         assert_eq!(it.tracks.len(), 1);
         assert_eq!(it.tracks[0].url, "tidal:track:1");
+        assert_eq!(it.tracks[0].album.as_deref(), Some("Spaces"));
+        assert_eq!(
+            it.tracks[0].album_url.as_deref(),
+            Some("https://tidal.com/browse/album/901")
+        );
+        assert!(it.tracks[0]
+            .image
+            .as_deref()
+            .is_some_and(|u| u.contains("11111111")));
         assert_eq!(it.description, None);
         assert!(uuid("abcd/../x").is_err());
     }

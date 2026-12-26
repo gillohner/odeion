@@ -244,7 +244,7 @@
     const e = sp.entries && sp.entries[k];
     if (e && (e.kind === 'link' || e.kind === 'post')) return linkCardRow(k + 1, e.uri, e.kind);
     const lib = r.plays_from && r.plays_from.service === 'library';
-    return { no: k + 1, title: itemName({ title: r.title, site: r.site, uri: r.uri, plays: r.plays_from }), artist: r.artist, image: r.image, duration_ms: r.duration_ms, track_id: lib ? r.track_id : null, uri: r.stream_uri || null, page: r.page || r.uri, id: idOf(r.uri), plays: r.plays_from, pinned: !!(r.pin && !r.pin_unavailable), unavailable: r.plays_from ? null : (r.reason || 'Not on your connected services') };
+    return { no: k + 1, title: itemName({ title: r.title, site: r.site, uri: r.uri, plays: r.plays_from }), artist: r.artist, album: r.album || '', album_id: r.album_id || null, image: r.image, duration_ms: r.duration_ms, track_id: lib ? r.track_id : null, uri: r.stream_uri || null, page: r.page || r.uri, id: idOf(r.uri), plays: r.plays_from, pinned: !!(r.pin && !r.pin_unavailable), unavailable: r.plays_from ? null : (r.reason || 'Not on your connected services') };
   });
   const SHARED_GONE = 'This collection isn’t shared any more.'; const SHARED_NONE = 'This post is not a collection.';
   // Play on a shared collection's tile or row: the songs its page shows that play here; the others are left

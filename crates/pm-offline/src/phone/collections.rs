@@ -181,7 +181,7 @@ fn detail_json_with_meta(
     if summary["covers"].as_array().is_some_and(Vec::is_empty) {
         let mut svc_covers = Vec::new();
         for it in col.playlist.items.iter().take(60) {
-            if let Some((_, _, Some(img), _)) = svc_meta.get(&it.uri) {
+            if let Some(img) = svc_meta.get(&it.uri).and_then(|m| m.image.as_ref()) {
                 if !svc_covers.contains(img) {
                     svc_covers.push(img.clone());
                     if svc_covers.len() == 4 {
@@ -208,12 +208,14 @@ fn detail_json_with_meta(
                 v
             })
             .or_else(|| {
-                svc_meta.get(&it.uri).map(|(title, artist, image, duration_ms)| {
+                svc_meta.get(&it.uri).map(|m| {
                     json!({
-                        "title": title,
-                        "artist": artist,
-                        "image": image,
-                        "duration_ms": duration_ms,
+                        "title": m.title,
+                        "artist": m.artist,
+                        "image": m.image,
+                        "duration_ms": m.duration_ms,
+                        "album": m.album,
+                        "album_id": m.album_id,
                     })
                 })
             });
@@ -240,7 +242,11 @@ fn detail_json(p: &Phone, col: &data::StoredCollection) -> Value {
 }
 
 fn resolve_inputs(p: &Phone, uris: &[String], track_ids: &[i64]) -> Result<Vec<PlaylistItem>, Box<Response>> {
-    let mut items = parse_item_uris(uris).map_err(|e| Box::new(err(StatusCode::BAD_REQUEST, &e)))?;
+    let normalized: Vec<String> = uris
+        .iter()
+        .map(|u| item::song_page(u.trim()).unwrap_or_else(|| u.clone()))
+        .collect();
+    let mut items = parse_item_uris(&normalized).map_err(|e| Box::new(err(StatusCode::BAD_REQUEST, &e)))?;
     for id in track_ids {
         let url = data::item_url(p, None, Some(*id)).map_err(|e| Box::new(super::source_err(e)))?;
         let mu = pm_model::MusicUri::parse(&url)
@@ -607,11 +613,14 @@ fn play_from_items_with_meta(
     let mut out = Vec::with_capacity(items.len());
     for (index, it) in items.iter().enumerate() {
         if let Some(s) = by_url.get(&it.uri) {
+            let alb_id = s.album_id().map(|a| format!("lib-{a}"));
             out.push(json!({
                 "index": index,
                 "uri": it.uri,
                 "title": s.title,
                 "artist": s.artists.join(", "),
+                "album": s.album,
+                "album_id": alb_id,
                 "duration_ms": s.duration_ms.filter(|&d| d > 0),
                 "image": s.cover.is_some().then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover"))).flatten(),
                 "track_id": s.id,
@@ -622,17 +631,16 @@ fn play_from_items_with_meta(
         }
         if let Some((svc, "track", sid)) = item::service_item_of_url(&it.uri) {
             let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
-            let (title, artist, image, duration_ms) = svc_meta
-                .get(&it.uri)
-                .map(|(t, a, img, d)| (Some(t.clone()), a.clone(), img.clone(), *d))
-                .unwrap_or((None, None, None, None));
+            let meta = svc_meta.get(&it.uri);
             out.push(json!({
                 "index": index,
                 "uri": it.uri,
-                "title": title,
-                "artist": artist,
-                "image": image,
-                "duration_ms": duration_ms,
+                "title": meta.map(|m| m.title.clone()),
+                "artist": meta.and_then(|m| m.artist.clone()),
+                "album": meta.and_then(|m| m.album.clone()),
+                "album_id": meta.and_then(|m| m.album_id.clone()),
+                "image": meta.and_then(|m| m.image.clone()),
+                "duration_ms": meta.and_then(|m| m.duration_ms),
                 "stream_uri": on.then(|| format!("{svc}:track:{sid}")),
                 "plays_from": on.then(|| json!({ "service": svc, "label": svc.to_uppercase() })),
                 "reason": (!on).then(|| format!("Connect {} in Sources to play", svc.to_uppercase())),

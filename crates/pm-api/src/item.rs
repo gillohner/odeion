@@ -18,6 +18,7 @@ use std::sync::Arc;
 /// (STEWARD-UX-INSTANCES items 1 and 2).
 pub(crate) async fn page(
     State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<crate::accounts::Caller>,
     Path((kind, id)): Path<(String, String)>,
     axum::extract::Query(q): axum::extract::Query<LangQuery>,
     headers: axum::http::HeaderMap,
@@ -152,6 +153,20 @@ pub(crate) async fn page(
     if kind == "song" {
         pg.versions = other_recordings(&s, &pg);
     }
+    let who = if c.role == crate::accounts::Role::Owner {
+        ""
+    } else {
+        c.key.as_deref().unwrap_or("other")
+    };
+    crate::suggested_tags::mark_wanted_from_page(&s, who, &pg);
+    let lib_lock = s.library.clone();
+    let pg_for_tags = pg.clone();
+    pg.suggested_tags = tokio::task::spawn_blocking(move || {
+        let lib = lib_lock.lock().expect("library poisoned");
+        crate::suggested_tags::suggested_for_page(&lib, &pg_for_tags)
+    })
+    .await
+    .unwrap_or_default();
     Ok(Json(pg))
 }
 
@@ -1102,6 +1117,7 @@ async fn library_song(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPage
         mb_match: None,
         related: Vec::new(),
         concerts: Vec::new(),
+        suggested_tags: Vec::new(),
     })
 }
 
@@ -1242,6 +1258,7 @@ async fn library_album(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPag
         mb_match,
         related: Vec::new(),
         concerts: Vec::new(),
+        suggested_tags: Vec::new(),
     })
 }
 
@@ -1403,6 +1420,7 @@ async fn library_artist(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPa
         mb_match,
         related: Vec::new(),
         concerts: Vec::new(),
+        suggested_tags: Vec::new(),
     })
 }
 
@@ -1594,6 +1612,7 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
         about_pending: false,
         related: Vec::new(),
         concerts: Vec::new(),
+        suggested_tags: Vec::new(),
     }
 }
 
@@ -1625,6 +1644,7 @@ mod instance_tests {
             about_text: None,
             image_credit: None,
             about_pending: false,
+            suggested_tags: Vec::new(),
             target: serde_json::json!({}),
             versions: vec![
                 v("library", "Your library · FLAC", "", Some("track:7")),
