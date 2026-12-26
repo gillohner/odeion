@@ -13,8 +13,8 @@ use pm_model::ids::{parse_pinakes_uri, MusicUri};
 use pm_model::text::is_artist_name_label;
 use pm_model::text::{decide_cache_update, CacheDecision, CacheStatus};
 pub use pm_model::text::{ERROR_RETRY_SECS, NONE_RETRY_SECS, OK_REFRESH_SECS, PENDING_RETRY_SECS};
-use pm_model::TrackId;
-use rusqlite::{params, OptionalExtension};
+use pm_model::{Confidence, TrackId};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -116,6 +116,73 @@ pub fn artist_uri(mbid: &str) -> String {
     format!("https://musicbrainz.org/artist/{mbid}")
 }
 
+/// [`Track::recording`](pm_model::Track::recording) in SQL, for the songs of `tracks t` without an
+/// ID in their tags: `t.canonical_uri` is a recording that identification is sure of. (The `+`
+/// keeps SQLite on the index of `canonical_uri`: "no ID" is most of a library without tagged IDs.)
+pub(crate) fn identified_recording() -> String {
+    format!(
+        "+t.recording_mbid IS NULL
+         AND t.canonical_uri >= 'https://musicbrainz.org/recording/'
+         AND t.canonical_uri < 'https://musicbrainz.org/recording0'
+         AND t.canonical_confidence_source <> 'fuzzy' AND t.canonical_confidence_score >= {}",
+        Confidence::PUBLISH_THRESHOLD as f64
+    )
+}
+
+/// The library's recordings to ask Pinakes about (`due`: a condition on their cache row `c`), as
+/// two queries: by the ID in the tags, and by identification.
+fn library_recordings_sql(due: &str) -> [String; 2] {
+    let identified = identified_recording();
+    [
+        format!(
+            "SELECT 'https://musicbrainz.org/recording/' || t.recording_mbid AS uri
+             FROM tracks t
+             LEFT JOIN pinakes_tag_cache c ON c.uri = ('https://musicbrainz.org/recording/' || t.recording_mbid)
+             WHERE t.recording_mbid IS NOT NULL AND {due}
+             GROUP BY t.recording_mbid
+             LIMIT ?2"
+        ),
+        format!(
+            "SELECT t.canonical_uri AS uri
+             FROM tracks t
+             LEFT JOIN pinakes_tag_cache c ON c.uri = t.canonical_uri
+             WHERE {identified} AND {due}
+             GROUP BY t.canonical_uri
+             LIMIT ?2"
+        ),
+    ]
+}
+
+/// Tracks that are one of `n` recordings (bound as `?1`..`?n`), each with its recording's MBID.
+fn tracks_of_recordings_sql(n: usize) -> String {
+    let list = |before: &str| {
+        (1..=n)
+            .map(|i| format!("{before}?{i}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    format!(
+        "SELECT t.id, t.recording_mbid FROM tracks t WHERE t.recording_mbid IN ({})
+         UNION ALL
+         SELECT t.id, substr(t.canonical_uri, 35) FROM tracks t WHERE t.canonical_uri IN ({}) AND {}",
+        list(""),
+        list("'https://musicbrainz.org/recording/' || "),
+        identified_recording()
+    )
+}
+
+/// The library's tracks that are one of these recordings: `(track id, recording MBID)`.
+fn tracks_of_recordings(conn: &Connection, mbids: &[String]) -> Result<Vec<(i64, String)>> {
+    let mut out = Vec::new();
+    for chunk in mbids.chunks(500) {
+        let mut q = conn.prepare(&tracks_of_recordings_sql(chunk.len()))?;
+        for row in q.query_map(rusqlite::params_from_iter(chunk), |r| Ok((r.get(0)?, r.get(1)?)))? {
+            out.push(row?);
+        }
+    }
+    Ok(out)
+}
+
 fn dedupe_keep_order(items: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(items.len());
@@ -204,7 +271,7 @@ fn push_unique_uri(
 /// uncanonicalized saved links (e.g. `tidal.com/browse/track/1` or query-string URLs) match
 /// canonical cache keys and never re-queue forever or suffer SQL `LIMIT` starvation.
 fn plan_tagged_bookmarked_uris(
-    conn: &rusqlite::Connection,
+    conn: &Connection,
     now: i64,
     limit: usize,
     for_resolve: bool,
@@ -762,18 +829,13 @@ impl Library {
             return Ok((out, true));
         }
 
-        // 6. Library recordings (`recording_mbid`)
-        {
+        // 6. Library recordings (by the ID in the tags, then by identification)
+        for sql in library_recordings_sql(lib_rec_due) {
+            if out.len() >= cap {
+                break;
+            }
             let rem = (cap - out.len() + seen.len()) as i64;
-            let mut stmt = conn.prepare(&format!(
-                "SELECT 'https://musicbrainz.org/recording/' || t.recording_mbid AS uri
-                 FROM tracks t
-                 LEFT JOIN pinakes_tag_cache c ON c.uri = ('https://musicbrainz.org/recording/' || t.recording_mbid)
-                 WHERE t.recording_mbid IS NOT NULL
-                   AND {lib_rec_due}
-                 GROUP BY t.recording_mbid
-                 LIMIT ?2"
-            ))?;
+            let mut stmt = conn.prepare(&sql)?;
             for row in stmt.query_map(params![now, rem], |r| r.get::<_, String>(0))? {
                 if let Some(canon) = parse_pinakes_uri(&row?) {
                     push_unique_uri(&mut out, &mut seen, cap, canon, "track");
@@ -970,7 +1032,7 @@ impl Library {
         let mut isrc_artist_uris: Vec<String> = Vec::new();
         let mut artist_names: Vec<String> = Vec::with_capacity(track.artists.len() + 2);
 
-        if let Some(mbid) = track.recording_mbid {
+        if let Some(mbid) = track.recording() {
             song_uris.push(recording_uri(&mbid.to_string()));
         }
         if let Some(isrc) = track.isrc.as_ref() {
@@ -1264,23 +1326,12 @@ impl Library {
             }
         };
 
-        // 1. Direct recording MBID matches
+        // 1. Direct recording matches
         if !rec_labels.is_empty() {
-            let ids: Vec<&String> = rec_labels.keys().collect();
-            for chunk in ids.chunks(500) {
-                let ph = std::iter::repeat_n("?", chunk.len())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let mut q = conn.prepare(&format!(
-                    "SELECT id, recording_mbid FROM tracks WHERE recording_mbid IN ({ph})"
-                ))?;
-                for row in q.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                })? {
-                    let (tid, mbid) = row?;
-                    if let Some(lbls) = rec_labels.get(&mbid) {
-                        push_label(&mut by_track.entry(tid).or_default().0, lbls);
-                    }
+            let ids: Vec<String> = rec_labels.keys().cloned().collect();
+            for (tid, mbid) in tracks_of_recordings(&conn, &ids)? {
+                if let Some(lbls) = rec_labels.get(&mbid) {
+                    push_label(&mut by_track.entry(tid).or_default().0, lbls);
                 }
             }
         }
@@ -1771,26 +1822,16 @@ impl Library {
         }
 
         // Batch-check resolved recording MBIDs and ISRCs against local library `tracks` using indexes
-        let mut lib_recs: HashSet<String> = HashSet::new();
         let rec_list: Vec<String> = raw_hits
             .values()
             .filter_map(|c| c.mbid.clone())
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
-        for chunk in rec_list.chunks(500) {
-            let ph = std::iter::repeat_n("?", chunk.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut q = conn.prepare(&format!(
-                "SELECT DISTINCT recording_mbid FROM tracks WHERE recording_mbid IN ({ph})"
-            ))?;
-            for r in q.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
-                row.get::<_, String>(0)
-            })? {
-                lib_recs.insert(r?);
-            }
-        }
+        let lib_recs: HashSet<String> = tracks_of_recordings(&conn, &rec_list)?
+            .into_iter()
+            .map(|(_, mbid)| mbid)
+            .collect();
         let mut lib_isrcs: HashSet<String> = HashSet::new();
         let isrc_list: Vec<String> = raw_hits
             .values()
@@ -2021,22 +2062,12 @@ impl Library {
                 }
                 rows.push((uri, eff_rec, eff_isrcs, c_ok || rc_ok));
             }
-            let mut lib_recs: HashSet<String> = HashSet::new();
             recs_to_check.sort();
             recs_to_check.dedup();
-            for chunk in recs_to_check.chunks(500) {
-                let ph = std::iter::repeat_n("?", chunk.len())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let mut q = conn.prepare(&format!(
-                    "SELECT DISTINCT recording_mbid FROM tracks WHERE recording_mbid IN ({ph})"
-                ))?;
-                for r in q.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
-                    row.get::<_, String>(0)
-                })? {
-                    lib_recs.insert(r?);
-                }
-            }
+            let lib_recs: HashSet<String> = tracks_of_recordings(&conn, &recs_to_check)?
+                .into_iter()
+                .map(|(_, mbid)| mbid)
+                .collect();
             let mut lib_isrcs: HashSet<String> = HashSet::new();
             isrcs_to_check.sort();
             isrcs_to_check.dedup();
@@ -2131,9 +2162,15 @@ impl Library {
         };
 
         let unseen_bulk_tracks: u64 = conn.query_row(
-            "SELECT COUNT(*) FROM tracks t
-             WHERE t.recording_mbid IS NOT NULL
-               AND NOT EXISTS(SELECT 1 FROM pinakes_tag_cache c WHERE c.uri = ('https://musicbrainz.org/recording/' || t.recording_mbid))",
+            &format!(
+                "SELECT (SELECT COUNT(*) FROM tracks t
+                         WHERE t.recording_mbid IS NOT NULL
+                           AND NOT EXISTS(SELECT 1 FROM pinakes_tag_cache c WHERE c.uri = ('https://musicbrainz.org/recording/' || t.recording_mbid)))
+                      + (SELECT COUNT(*) FROM tracks t
+                         WHERE {}
+                           AND NOT EXISTS(SELECT 1 FROM pinakes_tag_cache c WHERE c.uri = t.canonical_uri))",
+                identified_recording()
+            ),
             [],
             |r| r.get::<_, i64>(0),
         )? as u64;
@@ -2190,20 +2227,9 @@ impl Library {
             }
         }
         let mut covered: HashSet<i64> = HashSet::new();
-        for chunk in ok_recs.chunks(500) {
-            let ph = std::iter::repeat_n("?", chunk.len())
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut q = conn.prepare(&format!(
-                "SELECT id, recording_mbid FROM tracks WHERE recording_mbid IN ({ph})"
-            ))?;
-            for r in q.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })? {
-                let (tid, mbid) = r?;
-                covered.insert(tid);
-                cached_ok_uris.insert(recording_uri(&mbid));
-            }
+        for (tid, mbid) in tracks_of_recordings(&conn, &ok_recs)? {
+            covered.insert(tid);
+            cached_ok_uris.insert(recording_uri(&mbid));
         }
         for chunk in ok_isrcs.chunks(500) {
             let ph = std::iter::repeat_n("?", chunk.len())
@@ -3005,5 +3031,163 @@ mod tests {
             res_on.iter().any(|(u, _)| u == tagged_service_u),
             "catalogue=true must offer due ok non-MB service link to Phase 2 resolve: {res_on:?}"
         );
+    }
+
+    /// Songs without a MusicBrainz ID in their file, known by their identity only.
+    mod identified {
+        use super::*;
+        use pm_model::Confidence;
+
+        /// Recording `n` of the songs below.
+        fn rec(n: usize) -> Mbid {
+            Mbid::parse(&format!("50000000-0000-4000-8000-{n:012}")).unwrap()
+        }
+
+        /// Song `n` as identification leaves it: no MusicBrainz ID in its file, `canonical` found for it.
+        fn identified(lib: &Library, n: usize, confidence: Confidence) -> i64 {
+            let mut t = sample_track(n);
+            t.recording_mbid = None;
+            t.isrc = None;
+            t.canonical = Some((MusicUri::Recording { mbid: rec(n) }, confidence));
+            lib.upsert_track(&t).unwrap().0
+        }
+
+        /// Four songs: one identified, one only suggested, one below the threshold, and one whose tags
+        /// name another recording than its identity. Their ids, in that order.
+        fn four_songs(lib: &Library) -> [i64; 4] {
+            let sure = identified(lib, 1, Confidence::AlbumFit { score: 0.87 });
+            let suggested = identified(lib, 2, Confidence::Fuzzy { score: 0.95 });
+            let unsure = identified(lib, 3, Confidence::Auto { score: 0.8 });
+            let mut t = sample_track(4);
+            t.recording_mbid = Some(rec(40));
+            t.isrc = None;
+            t.canonical = Some((MusicUri::Recording { mbid: rec(4) }, Confidence::ConfirmedByUser));
+            [sure, suggested, unsure, lib.upsert_track(&t).unwrap().0]
+        }
+
+        fn tag(lib: &Library, uri: &str, label: &str) {
+            lib.upsert_pinakes_card(&PinakesCardWrite {
+                uri: uri.into(),
+                kind: "track".into(),
+                mbid: None,
+                isrcs: vec![],
+                labels: vec![label.into()],
+                genres: vec![],
+                credits: vec![],
+                status: "ok".into(),
+                fetched_at: 100,
+                next_retry_at: 9_999_999_999,
+            })
+            .unwrap();
+        }
+
+        #[test]
+        fn pinakes_is_asked_about_songs_only_identification_knows() {
+            let lib = Library::open_in_memory().unwrap();
+            four_songs(&lib);
+            for catalogue_on in [true, false] {
+                let mut asked: Vec<String> = lib
+                    .plan_bulk_lookup(100, 50, catalogue_on)
+                    .unwrap()
+                    .0
+                    .into_iter()
+                    .filter_map(|(u, k)| (k == "track").then_some(u))
+                    .collect();
+                asked.sort();
+                assert_eq!(
+                    asked,
+                    [
+                        recording_uri(&rec(1).to_string()),
+                        recording_uri(&rec(40).to_string())
+                    ],
+                    "neither a suggestion nor an unsure identity is asked about, and tags go first"
+                );
+            }
+            // The page's "waiting" count has them too: nothing else waits here
+            lib.lock()
+                .execute_batch("UPDATE artists SET mbid = NULL; UPDATE albums SET release_group_mbid = NULL;")
+                .unwrap();
+            assert_eq!(lib.suggested_tags_status(true, true).unwrap().waiting, 4);
+            tag(&lib, &recording_uri(&rec(1).to_string()), "dub");
+            assert_eq!(lib.suggested_tags_status(true, true).unwrap().waiting, 3);
+            tag(&lib, &recording_uri(&rec(40).to_string()), "dub");
+            assert_eq!(lib.suggested_tags_status(true, true).unwrap().waiting, 0);
+        }
+
+        #[test]
+        fn a_song_only_identification_knows_shows_its_own_tags() {
+            let lib = Library::open_in_memory().unwrap();
+            let songs = four_songs(&lib);
+            for n in [1, 2, 3, 4, 40] {
+                tag(&lib, &recording_uri(&rec(n).to_string()), &format!("own-{n}"));
+            }
+            let shown = songs.map(|id| {
+                lib.suggested_tags_for_track(TrackId(id))
+                    .unwrap()
+                    .into_iter()
+                    .map(|t| (t.from, t.label))
+                    .collect::<Vec<_>>()
+            });
+            let own = |n: usize| vec![("song".to_string(), format!("own-{n}"))];
+            assert_eq!(shown, [own(1), vec![], vec![], own(40)]);
+        }
+
+        #[test]
+        fn a_tag_search_finds_songs_only_identification_knows_once() {
+            let lib = Library::open_in_memory().unwrap();
+            let songs = four_songs(&lib);
+            for n in [1, 2, 3, 4, 40] {
+                tag(&lib, &recording_uri(&rec(n).to_string()), "dub");
+            }
+            let found = |labels: &[String]| -> Vec<i64> {
+                lib.search_tracks_by_suggested_tags(labels, true, 50)
+                    .unwrap()
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect()
+            };
+            assert_eq!(found(&["dub".into()]), [songs[0], songs[3]]);
+            assert_eq!(lib.suggested_tags_status(true, true).unwrap().with_tags, 2);
+
+            // The same recording played from a service is the library's song, not a second one
+            let link = "https://tidal.com/track/501";
+            let id = rec(1).to_string();
+            lib.mark_wanted_uri(link, "", "track", "play", Some(&id), None, &[], 100)
+                .unwrap();
+            tag(&lib, link, "dub");
+            assert_eq!(
+                lib.search_wanted_uris_by_suggested_tags(&["dub".into()], true, true, true)
+                    .unwrap(),
+                []
+            );
+            assert_eq!(lib.suggested_tags_status(true, true).unwrap().total_songs, 4);
+        }
+
+        /// A big library stays fast by the plan, not by the clock: identified songs are read through
+        /// the index of their identity, in its order, never by reading or sorting every song.
+        #[test]
+        fn identified_songs_are_read_through_an_index() {
+            let lib = Library::open_in_memory().unwrap();
+            let conn = lib.lock();
+            let plan = |sql: &str, params: usize| -> String {
+                let mut q = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+                let steps: Vec<String> = q
+                    .query_map(rusqlite::params_from_iter(vec![1i64; params]), |r| r.get(3))
+                    .unwrap()
+                    .collect::<std::result::Result<_, _>>()
+                    .unwrap();
+                steps.join("\n")
+            };
+            for due in ["c.uri IS NULL", "(c.uri IS NULL OR c.next_retry_at <= ?1)"] {
+                let sql = &library_recordings_sql(due)[1].replace("LIMIT ?2", "LIMIT 1 + ?1");
+                let p = plan(sql, 1);
+                assert!(p.contains("USING INDEX tracks_canonical_uri"), "{p}");
+                assert!(!p.contains("SCAN t") && !p.contains("TEMP B-TREE"), "{p}");
+            }
+            let p = plan(&tracks_of_recordings_sql(3), 3);
+            assert!(p.contains("INDEX tracks_recording_mbid"), "{p}");
+            assert!(p.contains("INDEX tracks_canonical_uri"), "{p}");
+            assert!(!p.contains("SCAN t"), "{p}");
+        }
     }
 }

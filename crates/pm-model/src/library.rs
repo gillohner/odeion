@@ -152,6 +152,15 @@ impl Track {
             .filter(|(_, c)| c.publishable())
             .map(|(u, _)| u)
     }
+
+    /// The MusicBrainz recording this song is: the one in the file's tags, else the one
+    /// identification is sure of ([`Self::publishable_uri`]). Never a suggestion.
+    pub fn recording(&self) -> Option<Mbid> {
+        self.recording_mbid.or(match self.publishable_uri() {
+            Some(MusicUri::Recording { mbid }) => Some(*mbid),
+            _ => None,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -164,5 +173,51 @@ mod tests {
         assert!(Confidence::TaggedIsrc.publishable());
         assert!(Confidence::Fingerprint { score: 0.9 }.publishable());
         assert!(!Confidence::Fuzzy { score: 0.6 }.publishable());
+    }
+
+    #[test]
+    fn a_songs_recording_is_its_tagged_one_then_the_identified_one_never_a_guess() {
+        let id = |n: u8| Mbid::parse(&format!("50000000-0000-4000-8000-00000000000{n}")).unwrap();
+        let song = |tagged: Option<Mbid>, found: Option<(MusicUri, Confidence)>| {
+            Track {
+                id: None,
+                title: "Song".into(),
+                artists: Vec::new(),
+                album: None,
+                track_no: None,
+                disc_no: None,
+                duration_ms: None,
+                file: AudioFile {
+                    path: "/m/song.flac".into(),
+                    size_bytes: 0,
+                    mtime_unix: 0,
+                    container: "flac".into(),
+                    format: AudioFormat::pcm(44_100, 16, 2),
+                    duration_ms: None,
+                },
+                recording_mbid: tagged,
+                isrc: None,
+                acoustid: None,
+                canonical: found,
+                replaygain_track_gain_db: None,
+                replaygain_album_gain_db: None,
+                genres: Vec::new(),
+            }
+            .recording()
+        };
+        let found = |c| Some((MusicUri::Recording { mbid: id(2) }, c));
+        assert_eq!(song(None, None), None);
+        assert_eq!(song(Some(id(1)), found(Confidence::ConfirmedByUser)), Some(id(1)));
+        assert_eq!(
+            song(None, found(Confidence::Fingerprint { score: 0.9 })),
+            Some(id(2))
+        );
+        assert_eq!(song(None, found(Confidence::Auto { score: 0.8 })), None);
+        assert_eq!(song(None, found(Confidence::Fuzzy { score: 0.99 })), None);
+        let isrc = Isrc::parse("GBXYZ2200001").unwrap();
+        assert_eq!(
+            song(None, Some((MusicUri::Isrc { isrc }, Confidence::TaggedIsrc))),
+            None
+        );
     }
 }

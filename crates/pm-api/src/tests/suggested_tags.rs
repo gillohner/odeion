@@ -2429,3 +2429,110 @@ async fn real_zone_track_started_records_wanted_and_filters_artist_name() {
         "artist name label must be filtered: {tags:?}"
     );
 }
+
+/// A song whose file has no MusicBrainz ID, named by identification: it is asked about, shows its
+/// own tags, is found by them, and goes first once it was opened.
+#[tokio::test]
+async fn a_song_only_identification_knows_gets_its_own_tags_from_pinakes() {
+    let rec = "50000000-0000-4000-8000-000000000001";
+    let dir = tempfile::tempdir().unwrap();
+    let s = node_with_pinakes(dir.path(), move |u| u.ends_with(rec).then_some("dub techno")).await;
+    let mut t = mk_track(
+        "/m/heard.flac",
+        "Heard",
+        ("The Band", "bbbb1111-1111-1111-1111-111111111111"),
+        ("Album", "aaaa1111-1111-1111-1111-111111111111"),
+        None,
+        None,
+    );
+    t.canonical = Some((
+        pm_model::MusicUri::Recording {
+            mbid: Mbid::parse(rec).unwrap(),
+        },
+        pm_model::Confidence::AlbumFit { score: 0.87 },
+    ));
+    let tid = s.library.lock().unwrap().upsert_track(&t).unwrap().0;
+    let app = router(s.clone());
+
+    // Opened: noted, so the filler takes it before the rest of the library
+    let (st, page) = call_auth(&app, "GET", &format!("/v1/item/song/lib-{tid}"), "s3cret").await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    let first = s.library.lock().unwrap().plan_bulk_lookup(0, 1, true).unwrap().0;
+    assert_eq!(
+        first,
+        [(crate::suggested_tags::recording_uri(rec), "track".to_string())]
+    );
+
+    let report = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert_eq!(report.bulk_found, 1, "{report:?}");
+    let (st, page) = call_auth(&app, "GET", &format!("/v1/item/song/lib-{tid}"), "s3cret").await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    assert_eq!(page["suggested_tags"][0]["label"], "dub-techno", "{page}");
+    assert_eq!(page["suggested_tags"][0]["from"], "song", "{page}");
+    let hits = tag_hits(&app, "dub-techno").await;
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["track_id"], tid, "{hits:?}");
+    // The page joins this row with the same song from another source by this key
+    assert_eq!(
+        hits[0]["keys"],
+        serde_json::json!([format!("mb:{rec}")]),
+        "{hits:?}"
+    );
+}
+
+/// The library's rows of a search for `#label`.
+async fn tag_hits(app: &axum::Router, label: &str) -> Vec<serde_json::Value> {
+    let req = Request::builder()
+        .uri(format!("/v1/search?q=%23{label}&in=library"))
+        .header("authorization", "Bearer s3cret")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    String::from_utf8(body.to_vec())
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["source"] == "library")
+        .flat_map(|v| v["hits"].as_array().cloned().unwrap_or_default())
+        .collect()
+}
+
+/// Serves `app` for this test; its address.
+async fn serve(app: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// A node beside a Pinakes that has the MusicBrainz catalogue and gives an address the one tag
+/// `label_of` names for it.
+async fn node_with_pinakes(
+    dir: &std::path::Path,
+    label_of: impl Fn(&str) -> Option<&'static str> + Clone + Send + Sync + 'static,
+) -> Arc<NodeState> {
+    let lookup = move |Json(body): Json<serde_json::Value>| async move {
+        let uris = body["uris"].as_array().cloned().unwrap_or_default();
+        let card = |u: &serde_json::Value| {
+            let label = label_of(u.as_str()?)?;
+            Some(serde_json::json!({
+                "id": "r", "uri": u, "status": "ok", "type": "MusicRecording", "labels": [label]
+            }))
+        };
+        Json(uris.iter().filter_map(card).collect::<Vec<_>>())
+    };
+    let info = serde_json::json!({ "catalogues": [{ "name": "musicbrainz", "enabled": true }] });
+    let mock = Router::new()
+        .route("/v1/info", axum::routing::get(|| async { Json(info) }))
+        .route("/v1/resources/lookup", post(lookup));
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: serve(mock).await,
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir, Some("s3cret"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    s
+}

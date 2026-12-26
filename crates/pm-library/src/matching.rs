@@ -884,8 +884,8 @@ impl Library {
                     list.push(rel);
                 }
             }
-            let mut fp_stmt = conn.prepare(
-                "SELECT t.id, t.recording_mbid, t.album_id, al.title,
+            let mut fp_stmt = conn.prepare(&format!(
+                "SELECT t.id, COALESCE(t.recording_mbid, substr(t.canonical_uri, 35)), t.album_id, al.title,
                         (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
                          WHERE ta.track_id = t.id ORDER BY ta.position LIMIT 1),
                         fp.lookup_json
@@ -894,8 +894,9 @@ impl Library {
                  JOIN identify_file_keys k ON k.path = f.path
                  JOIN fingerprints fp ON fp.file_key = k.file_key
                  LEFT JOIN albums al ON al.id = t.album_id
-                 WHERE t.recording_mbid IS NOT NULL AND fp.lookup_json IS NOT NULL",
-            )?;
+                 WHERE (t.recording_mbid IS NOT NULL OR ({})) AND fp.lookup_json IS NOT NULL",
+                crate::suggested_tags::identified_recording()
+            ))?;
             let track_fps: Vec<BackfillFpRow> = fp_stmt
                 .query_map([], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
@@ -1648,6 +1649,50 @@ mod tests {
             lib.artist_match(artist_id).unwrap().unwrap().mbid.to_string(),
             ar_mbid
         );
+    }
+
+    /// A song without an ID in its tags, named by its audio: what the fingerprint lookup said of
+    /// that recording names its album and artist. One it was only suggested for names nothing.
+    #[test]
+    fn backfill_reads_the_fingerprint_of_songs_only_identification_knows() {
+        let rec = "33333333-3333-4333-8333-333333333333";
+        let (rg, ar) = (
+            "55555555-5555-4555-8555-555555555555",
+            "66666666-6666-4666-8666-666666666666",
+        );
+        for (confidence, named) in [
+            (pm_model::Confidence::Fingerprint { score: 0.95 }, true),
+            (pm_model::Confidence::Fuzzy { score: 0.95 }, false),
+        ] {
+            let lib = Library::open_in_memory().unwrap();
+            let mut t = track("/m/heard.flac", "Song One", "The Band", "Debut");
+            t.canonical = Some((
+                pm_model::MusicUri::Recording {
+                    mbid: Mbid::parse(rec).unwrap(),
+                },
+                confidence,
+            ));
+            lib.upsert_track(&t).unwrap();
+            let lookup = serde_json::json!({"status": "ok", "results": [{"id": "fp", "score": 0.99, "recordings": [{
+                "id": rec, "title": "Song One",
+                "artists": [{"id": ar, "name": "The Band"}],
+                "releasegroups": [{"id": rg, "title": "Debut"}],
+            }]}]});
+            lib.lock()
+                .execute_batch(&format!(
+                    "INSERT INTO identify_file_keys(path, size, mtime, file_key) VALUES ('/m/heard.flac', 1, 0, 'k');
+                     INSERT INTO fingerprints(file_key, duration_secs, fingerprint, lookup_json, looked_up_at)
+                     VALUES ('k', 200, 'fp', '{lookup}', 100);"
+                ))
+                .unwrap();
+            lib.backfill_matches_from_identify(200).unwrap();
+            let t = lib.list_tracks(None, 10).unwrap().remove(0);
+            let album = lib.album_match(t.album.unwrap().id.unwrap()).unwrap();
+            let artist = lib.artist_match(t.artists[0].id.unwrap()).unwrap();
+            let found = [album, artist].map(|m| m.map(|m| m.mbid.to_string()));
+            let want = [rg, ar].map(|id| named.then(|| id.to_string()));
+            assert_eq!(found, want);
+        }
     }
 
     #[test]

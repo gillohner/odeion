@@ -246,7 +246,7 @@ pub(crate) fn mark_wanted_uri(
     }
 }
 
-/// Mark a local track's recording MBID and ISRC as wanted (`open`, `play`, `bookmark`, `tag`).
+/// Mark a local track's recording and ISRC as wanted (`open`, `play`, `bookmark`, `tag`).
 pub(crate) fn mark_wanted_track_id(s: &NodeState, track_id: i64, who: &str, reason: &str) {
     let now = now_unix();
     let changed = {
@@ -259,7 +259,7 @@ pub(crate) fn mark_wanted_track_id(s: &NodeState, track_id: i64, who: &str, reas
         };
         let mut any = false;
         let artist_names: Vec<&str> = t.artists.iter().map(|a| a.name.as_str()).collect();
-        if let Some(mbid) = t.recording_mbid {
+        if let Some(mbid) = t.recording() {
             let u = recording_uri(&mbid.to_string());
             let _ = lib.mark_wanted_uri(
                 &u,

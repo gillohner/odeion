@@ -351,7 +351,7 @@ pub(crate) fn song_hit(t: &pm_model::Track) -> Option<SearchHit> {
     if let Some(i) = &t.isrc {
         keys.push(format!("isrc:{i}"));
     }
-    if let Some(m) = t.recording_mbid {
+    if let Some(m) = t.recording() {
         keys.push(format!("mb:{m}"));
     }
     Some(SearchHit {
