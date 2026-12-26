@@ -79,8 +79,7 @@ cookie proxy, not with each proxy product.
 - **Your speaker**: on a phone the app stays on the speaker you used last (the first time it picks
   one for you). It does not change to **This browser** or to another person’s room by itself. Until
   the node has answered, the player bar shows the last song it knew as **Last known**.
-- **Volume**: for a single speaker whose volume the node knows, Now playing and the volume panel have
-  `−` and `+`, and there a touch on its slider away from the knob does not change the volume. When
+- **Volume**: in Now playing and the volume panel, touching the slider away from the knob does not jump the volume to a loud level. When
   you play on **This browser** on an iPhone or iPad, there is no slider, because Safari does not let
   a web page set the volume: use the buttons on the device.
 

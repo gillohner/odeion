@@ -106,7 +106,7 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
         await page.waitForSelector('#volbtn', { timeout: 5000 });
         await page.click('#volbtn');
         await page.waitForSelector('#volpop:not([hidden]) #volpopvol', { timeout: 5000 });
-        await page.waitForSelector('#volpop [data-volstep="1"]:not([hidden])', { timeout: 5000 });
+        check(await page.evaluate(() => document.querySelectorAll('#volpop [data-volstep], #volpop .vol-step').length === 0), '1024 steady state: volume popover has no -/+ step buttons');
         // Wait for HTTP fallback poll (ws.close() triggers startHttpFallback) to settle at connected state
         await until(() => zonePolls >= 2 && page.evaluate(() => document.querySelector('#conn')?.dataset?.state === 'connected' && document.querySelector('#connbar')?.hidden === true), 15000);
         const beforePolls = zonePolls;
@@ -119,9 +119,9 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
           };
           window.__muts = [];
           const mo = new MutationObserver((list) => {
-            for (const m of list) window.__muts.push(`${m.target.id || m.target.dataset?.volstep || m.target.className}:${m.attributeName}`);
+            for (const m of list) window.__muts.push(`${m.target.id || m.target.className}:${m.attributeName}`);
           });
-          for (const el of [document.querySelector('#conn'), document.querySelector('#connbar'), document.querySelector('#volpopvol'), document.querySelector('[data-zvol="z1"]'), ...document.querySelectorAll('#volpop [data-volstep]')]) {
+          for (const el of [document.querySelector('#conn'), document.querySelector('#connbar'), document.querySelector('#volpopvol'), document.querySelector('#volpop [data-volmute]'), document.querySelector('[data-zvol="z1"]')]) {
             if (el) mo.observe(el, { attributes: true });
           }
           window.__mo = mo;
@@ -130,7 +130,7 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
         await sleep(100);
         const steady = await page.evaluate(() => { window.__mo.disconnect(); return { barReads: window.__barReads, muts: window.__muts }; });
         check(zonePolls > beforePolls && steady.barReads === 0, `1024 steady state: renderBar does not read pm.bar after zonesSeen (polls ${beforePolls}->${zonePolls}, reads ${steady.barReads})`);
-        check(zonePolls > beforePolls && steady.muts.length === 0, `1024 steady state: unchanged HTTP poll causes 0 #connbar/slider/volstep attribute mutations (${JSON.stringify(steady.muts)})`);
+        check(zonePolls > beforePolls && steady.muts.length === 0, `1024 steady state: unchanged HTTP poll causes 0 #connbar/slider/mute attribute mutations (${JSON.stringify(steady.muts)})`);
 
         // Fractional volume between steps (40.4 with step 1) is not rewritten on every poll
         singleSpeaker.volume = { percent: 40.4, muted: false };
