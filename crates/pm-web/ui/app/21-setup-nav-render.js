@@ -224,9 +224,11 @@
     return { acted: () => acted, stop: () => ctl && ctl.abort() };
   };
   // (`pick`: a better place than the heading, when the page could be read)
-  const retryPage = (draw, pick = null) => {
-    const had = main.contains(document.activeElement); const gen = navGen;
-    const act = watchAct(had, '[data-failed] [data-retry], #irelretry, #albumsfavretry');
+  const retryPage = (draw, pick = null, box = null) => {
+    const cur = document.activeElement;
+    const had = main.contains(cur); const gen = navGen;
+    const self = box || (had ? cur.closest('[data-failed], #irelretry, #albumsfavretry') || cur : null);
+    const act = watchAct(had, self);
     const out = draw();
     const place = () => {
       act.stop();
@@ -764,11 +766,11 @@
     let listFailed = null;
     // (kept for the rest of the app only when no switch or sign-in was saved since it was asked for: a slow
     // answer from before that would show the old state there)
-    let read = null; const gen = state.svcRankGen || 0;
-    try { read = await api('GET', '/sources'); } catch (e) { listFailed = e; }
+    try {
+      for (let k = 0; k < 3 && live(); k++) { if (await loadSources()) break; }
+    } catch (e) { listFailed = e; }
     if (!live()) return;
-    if (read && gen === (state.svcRankGen || 0)) { state.sources = read; applySourcesOff(); }
-    const srcs = state.sources || read || [];
+    const srcs = state.sources || [];
     const rk = await loadSvcRank().catch(() => null);
     if (!live()) return;
     const listNote = listFailed && !srcs.length ? failedHtml({ message: `Couldn’t read the services: ${listFailed.message}` }) : '';
@@ -803,7 +805,7 @@
     const kept = again() ? $('details[data-svc][open]', host) : null; const keptBody = kept && $('.svc-body', kept);
     const place = again() ? keepPlace() : null;
     host.innerHTML = listNote + (ordered.length ? `<div class="set-group"><div class="set-rows" id="svc-list">${ordered.map(svcRow).join('')}</div></div>` : listNote ? '' : '<p class="muted small">No music services listed.</p>') + advHtml;
-    const fr = $('[data-failed] [data-retry]', host); if (fr) fr.onclick = (ev) => busy(fr, () => retryPage(() => mountMusicServices(host, { ...opts, askedSource })), ev);
+    const fr = $('[data-failed] [data-retry]', host); if (fr) fr.onclick = (ev) => busy(fr, () => retryPage(() => mountMusicServices(host, { ...opts, askedSource }), null, fr.closest('[data-failed]') || fr), ev);
     const openPromises = new Map();
     const openDetail = (d) => {
       const id = d.dataset.svc;

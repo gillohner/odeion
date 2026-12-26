@@ -304,7 +304,7 @@
           }
           state.queueKey = queueKey(); state.qPage = main.firstElementChild;
           // (the queue could not be read: Try again asks again, the button busy meanwhile)
-          { const fr = $('[data-failed] [data-retry]', main); if (fr) fr.onclick = (ev) => busy(fr, () => retryPage(render), ev); }
+          { const fr = $('[data-failed] [data-retry]', main); if (fr) fr.onclick = (ev) => busy(fr, () => retryPage(render, null, fr.closest('[data-failed]') || fr), ev); }
           const moveItems = () => zoneList().filter((o) => o.id !== drawnZone).map((o) => ({ label: o.name, icon: 'zone', note: deviceWords(o), run: forDrawn(() => moveTo(o.id)) }));
           // (for the zone the page was drawn for; one save at a time, a second tap while the first is
           // on its way made a second playlist, and one the node hasn't answered yet says so)
@@ -338,7 +338,7 @@
           const outs = isListener() ? [] : state.outputs || (await loadOutputs().catch(() => []));
           if (state.view !== 'zones') return;
           const again = redrawing('zones');
-          if (again && $('#main [data-zvol][data-dragging]')) { state.zonesNeedsRedraw = true; return; }
+          if (again && zonesSliderBusy()) { state.zonesNeedsRedraw = true; return; }
           state.zonesNeedsRedraw = false;
           const capsOf = (z) => (outs.find((o) => o.id === z.output) || {}).caps || null;
           const zs = zoneList();
@@ -475,6 +475,18 @@
               toast(e.message, 'error');
             }
           };
+          clearTimeout(state.zonesFlushT);
+          state.zonesFlushT = null;
+          const flushZonesRedraw = (ms) => {
+            clearTimeout(state.zonesFlushT);
+            state.zonesFlushT = setTimeout(() => {
+              state.zonesFlushT = null;
+              if (state.zonesNeedsRedraw && state.view === 'zones' && !zonesSliderBusy()) {
+                state.zonesNeedsRedraw = false;
+                render();
+              }
+            }, ms);
+          };
           $$('[data-zcard]', main).forEach((card) => {
             const zid = card.dataset.zcard;
             $$('[data-zt]', card).forEach((b) => b.onclick = () => zoneTransport(zid, b.dataset.zt, b));
@@ -484,18 +496,17 @@
               applyVol(v, zoneVolume(zoneOf()));
               bindVolSlider(v, zoneOf);
               syncVolumeSliders(zoneOf());
-              let flushT = null;
-              const flushZonesRedraw = (ms) => {
-                clearTimeout(flushT);
-                flushT = setTimeout(() => {
-                  if (state.zonesNeedsRedraw && state.view === 'zones' && !$('#main [data-zvol][data-dragging]')) {
-                    state.zonesNeedsRedraw = false;
-                    render();
-                  }
-                }, ms);
-              };
-              // (a finger's `change`, which sends the level, can come a moment after its pointerup: letGo waits as long)
-              for (const [ev, ms] of [['change', 0], ['pointerup', 100], ['pointercancel', 100]]) v.addEventListener(ev, () => flushZonesRedraw(ms));
+              // (a finger's `change`, which sends the level, can come a moment after its pointerup: hold any card's
+              // pending redraw until every released slider's `change` arrives or 100 ms elapse)
+              let settleT = null;
+              const clearSettle = () => { clearTimeout(settleT); settleT = null; delete v.dataset.settling; };
+              v.addEventListener('pointerdown', clearSettle);
+              v.addEventListener('change', () => { clearSettle(); flushZonesRedraw(0); });
+              for (const ev of ['pointerup', 'pointercancel']) v.addEventListener(ev, () => {
+                clearSettle(); v.dataset.settling = '1';
+                settleT = setTimeout(() => { clearSettle(); flushZonesRedraw(0); }, 100);
+                flushZonesRedraw(100);
+              });
               const mb = $('[data-volmute]', card); if (mb) mb.onclick = () => setZoneMute(zoneOf(), mb.getAttribute('aria-pressed') !== 'true');
             }
           });
@@ -516,6 +527,7 @@
             if (!to && targetCard && ctrlAttr && (!curCard || curCard !== targetCard)) {
               const attrName = ctrlAttr === 'zoneDel' ? 'data-zone-del' : `data-${ctrlAttr}`;
               const cand = $(`[${attrName}="${cssStr(ctrlVal)}"]`, targetCard);
+              // (skip a disabled control so focus falls back to the card's Play/Pause rather than body)
               to = (cand && !cand.disabled ? cand : null) || $('[data-zt="toggle"]', targetCard);
             }
             if (!to && lostFocus() && faIdx >= 0) {

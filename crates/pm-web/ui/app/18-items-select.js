@@ -39,13 +39,13 @@
   // from the track cache, the rest are read four at a time (not one request per song at once).
   // (`onRead`: after each song read; null in place of one that is no longer in the library, 404. Any other error ends the read.
   // `fresh`: every one is asked for, as a song a page loaded can be gone from the library since)
-  const trackRead = (id) => !state.tracksOld.has('track:' + id) && state.trackCache.get('track:' + id);
   const readTracks = async (ids, signal, onRead, fresh = false) => {
+    const libGen = state.libGen || 0;
     const out = fresh ? ids.map(() => null) : ids.map((id) => trackRead(id) || null);
     const need = [...new Set(ids.filter((id, k) => !out[k]))]; const got = new Map();
     const worker = async () => { while (need.length) { const id = need.shift(); got.set(id, await api('GET', `/library/tracks/${id}`, undefined, { signal }).catch((e) => (e && e.status === 404 ? null : Promise.reject(e)))); if (onRead) onRead(); } };
     await Promise.all(Array.from({ length: Math.min(4, need.length) }, worker));
-    rememberTracks([...got.values()]);
+    rememberTracks([...got.values()], libGen);
     return ids.map((id, k) => out[k] || got.get(id));
   };
   // Play a list of item songs from index k: library tracks, streamed items, or Spotify Connect.

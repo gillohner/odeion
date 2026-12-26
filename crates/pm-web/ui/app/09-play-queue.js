@@ -458,7 +458,17 @@
   window.addEventListener('pmdesktop:resumed', checkStall);
   window.addEventListener('pmdesktop:suspended', () => { clearTimeout(stallCheck); stallCheck = null; });
 
-  const rememberTracks = (tracks) => { for (const t of tracks || []) if (t && t.id != null) { state.trackCache.set('track:' + t.id, t); state.tracksOld.delete('track:' + t.id); } };
+  const trackAskGen = new WeakMap();
+  const trackRead = (id) => !state.tracksOld.has('track:' + id) && state.trackCache.get('track:' + id);
+  const rememberTracks = (tracks, gen) => {
+    for (const t of tracks || []) if (t && t.id != null) {
+      if (!trackAskGen.has(t)) trackAskGen.set(t, gen ?? (state.libGen || 0));
+      const g = gen ?? trackAskGen.get(t);
+      const k = 'track:' + t.id;
+      if (g === (state.libGen || 0)) { state.trackCache.set(k, t); state.tracksOld.delete(k); }
+      else if (!state.trackCache.has(k) || state.tracksOld.has(k)) { state.trackCache.set(k, t); state.tracksOld.add(k); }
+    }
+  };
   // A node zone's new queue with a mode, in one call: the items in their order, shuffle on or off
   // (on: a random song first, the rest shuffled after it; the node keeps the order for shuffle off);
   // the zone's repeat and radio stay
@@ -488,7 +498,7 @@
     const gen = o.gen ?? navGen;
     tracks = (tracks || []).filter((t) => t && t.id != null);
     if (!tracks.length) return false;
-    rememberTracks(tracks);
+    rememberTracks(tracks, o.libGen);
     const zid = zoneOf(o);
     if (!onBrowser(o) && !needZone(zid, { play: true, gen, ref: o.ref })) return false;
     // (a new queue on This browser whose songs came late, fetched or read after its press (a shared
@@ -547,10 +557,11 @@
     const ask = askQueue(zid);
     const run = zoneOp(zid, async (turn) => {
       try {
+        const libGen = state.libGen || 0;
         const r = await api('GET', '/library/tracks?limit=200', undefined, { signal: turn.signal });
         { const s = mineWait(); if (s) s.reads = false; }
         // (no songs, or something asked there since: no shuffle starts, the wait ends)
-        if (!(await playTracks(r.tracks, true, 'end', { shuffle: true, turn, ask, gen })) && mineWait()) startDone();
+        if (!(await playTracks(r.tracks, true, 'end', { shuffle: true, turn, ask, gen, libGen })) && mineWait()) startDone();
       } catch (e) { if (mineWait()) startFail(e.message, true, wait); throw e; }
     }, undefined, ask);
     const mine = zoneOps.get(zid); shuffling.set(zid, mine);
@@ -732,13 +743,13 @@
   // A listener's own collection as what this library has of it, in its order: a song as itself, a
   // library album as its songs (as the node's Play on a zone queues it); `out` counts the items
   // with nothing here. Where songs play from is the owner's: no play-from for a listener.
-  const listenerSongs = async (d, signal, read = () => {}) => {
+  const listenerSongs = async (d, signal, read = () => {}, libGen = state.libGen || 0) => {
     const albums = new Map();
     const ids = [...new Set((d.entries || []).filter((e) => e && e.kind === 'album' && e.album && e.album.id != null).map((e) => e.album.id))];
     const opts = signal ? { signal } : undefined;
     await Promise.all(ids.map(async (aid) => { try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`, undefined, opts)).tracks || []); } catch (e) { if (signal && signal.aborted) throw e; albums.set(aid, []); } read(); }));
-    albums.forEach((ts) => rememberTracks(ts));
-    rememberTracks(d.tracks);
+    albums.forEach((ts) => rememberTracks(ts, libGen));
+    rememberTracks(d.tracks, libGen);
     const song = (t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, duration_ms: t.duration_ms });
     let out = 0;
     const songs = d.playlist.items.flatMap((it, k) => {
@@ -762,9 +773,9 @@
     const title = (state.playlists.find((x) => x.id === id) || {}).name || (state.view === 'playlist' && state.viewArg === id ? state.itemTitle : '') || '';
     if (isBrowser()) {
       if (isListener()) {
-        await readAndPlay(title, async (signal, ask, read) => {
+        await readAndPlay(title, async (signal, ask, read, libGen) => {
           const d = await api('GET', `/playlists/${encodeURIComponent(id)}`, undefined, signal ? { signal } : {});
-          read(); return listenerSongs(d, signal, read);
+          read(); return listenerSongs(d, signal, read, libGen);
         }, async ({ songs, out }, ask, turn) => {
           if (!songs.length) return toast('None of its songs is in this library', 'error');
           if (out > 0) toast(`${countOf(out, 'items')} not in this library; left out of ${hereName().toLowerCase()}'s queue`);
@@ -788,8 +799,8 @@
             api('GET', `/playlists/${encodeURIComponent(id)}/play-from`, undefined, opts),
           ]);
         } finally { clearTimeout(slow); if (showed && (lastAsked(BROWSER, ask) || findingAsk === ask)) { if (findingAsk === ask) findingAsk = null; toastDone(finding); } }
-      }, async ([d, pf], ask, turn) => {
-        rememberTracks(d.tracks); rememberTracks(d.local_tracks);
+      }, async ([d, pf], ask, turn, gen, libGen) => {
+        rememberTracks(d.tracks, libGen); rememberTracks(d.local_tracks, libGen);
         const elsewhere = [];
         const songs = pf.items.flatMap((r, k) => {
           if (['link', 'post'].includes(d.entries && d.entries[k] && d.entries[k].kind)) return [];
