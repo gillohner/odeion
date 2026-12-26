@@ -381,27 +381,29 @@ const PHONE_INFO = {
       await context.close();
     }
 
-    // 11. A refused address on screen while Settings is drawn again: the box goes on asking, and a sign-in that then
-    //     ends in the other tab is shown
+    // 11. Started again while a pasted address is on its way: the older form's late refusal doesn't stop the new box from
+    //     asking, and the sign-in that ends in the other tab is shown
     {
-      const scan = (scanning) => ({ body: { name: 'Fixture node', offline: false, scanning, library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } });
-      const { context, page, state, q } = await waitingBox(1280, { current: { browser_pending: true }, fixtures: { '/info': scan(true) } });
-      await page.route('**/v1/sources/qobuz/unofficial/browser/finish', (r) => r.fulfill({ status: 400, json: { error: 'That address does not match the sign-in waiting here' } }));
+      const { context, page, state, q } = await waitingBox(1280, { current: { browser_pending: true } });
+      const paste = fx.held();
+      await page.route('**/v1/sources/qobuz/unofficial/browser/finish', async (r) => { await paste.wait; await r.fulfill({ status: 409, json: { error: 'That Qobuz sign-in was cancelled' } }).catch(() => {}); });
       await fx.go(page, '/sources/qobuz');
       await page.locator('#qbpastedet > summary').click();
-      await page.locator('#qbfinish input[name="text"]').fill('http://127.0.0.1:7788/qobuz/callback/other?code_autorisation=x');
+      await page.locator('#qbfinish input[name="text"]').fill('http://127.0.0.1:7788/qobuz/callback/abc?code_autorisation=x');
+      await page.evaluate(() => { document.querySelector('#qbfinish').dataset.before = '1'; });
       await page.locator('#qbfinish button[type="submit"]').click();
-      await page.locator('#qbfinisherr:not([hidden])').waitFor({ timeout: 5000 });
-      await page.evaluate(() => { document.querySelector('.set-panel').dataset.before = '1'; });
-      const reads = q.answers;
-      state.fixtures['/info'] = scan(false); // (the scan's end draws the page again)
-      const redrawn = await page.waitForFunction(() => { const p = document.querySelector('.set-panel'); return p && !p.dataset.before && document.querySelector('#qbin'); }, null, { timeout: 10000 }).then(() => true, () => false);
-      const asked = await until(async () => q.answers >= reads + 3, 20000);
-      check(redrawn && asked, `refused, then drawn again: the box goes on asking (drawn again ${redrawn}, ${q.answers - reads} answers)`);
+      await page.locator('#qbin').click();
+      const fresh = await until(() => page.locator('#qbfinish:not([data-before])').count().then((n) => n === 1));
+      const reads = q.reads;
+      await fx.landed(page, /\/unofficial\/browser\/finish$/, paste.go);
+      const asked = await until(async () => q.reads > reads, 15000);
+      check(fresh && asked, `started again beside a paste: the new box goes on asking (new box ${fresh}, ${q.reads - reads} looks)`);
       q.set({ signed_in: true, enabled: true, user: 'qobuz-user', hires: true, browser_pending: undefined });
-      const shown = await until(() => page.locator('#qbout').count().then((n) => n === 1), 10000);
-      check(shown && await page.locator('#qbfinish').count() === 0, 'refused, then drawn again: the sign-in that ends in the other tab is shown');
-      check(!state.errors.length, `refused, then drawn again: no page error (${state.errors.join('; ')})`);
+      const shown = await until(() => page.locator('#qbout').count().then((n) => n === 1), 15000);
+      check(shown && await page.locator('#qbfinish').count() === 0, 'started again beside a paste: the sign-in that ends in the other tab is shown');
+      const later = q.reads; await sleep(3500);
+      check(q.reads - later <= 1, `signed in: the page stops asking (${q.reads - later} more)`);
+      check(!state.errors.length, `started again beside a paste: no page error (${state.errors.join('; ')})`);
       await context.close();
     }
   } finally {

@@ -370,12 +370,33 @@
   // Copy for a device where that doesn't work; the time left under it (wired in `after`)
   const tidalCodeBox = (p) => `<div class="codebox" id="tfpending"><p class="small">Open link.tidal.com, sign in to TIDAL and enter this code. The button opens it with the code filled in. This page continues by itself once TIDAL says yes.</p><div class="toolbar"><code class="tf-code big" id="tfcode">${esc(p.user_code)}</code><button class="btn ghost sm" type="button" data-copylink="${esc(p.user_code)}" aria-label="Copy the code">${icon('copy')} Copy</button></div><div class="toolbar"><a class="btn primary" id="tfopen" href="${esc(webUrl(p.uri))}" target="_blank" rel="noopener">${icon('external')} Open link.tidal.com</a><span class="muted small" id="tfcount" role="status"></span></div></div>`;
   // ---- Qobuz: browser OAuth sign-in; web-player app discovery happens on the node / phone ----
+  // While the box on screen waits for Qobuz (`data-wait`), the page asks every three seconds whether the sign-in has
+  // ended. One look for the whole page, not one per drawing of the box: nothing drawn earlier can stop it or draw.
+  let qobuzLookNo = 0;
+  const qobuzWaits = () => $('#qbactions[data-wait]');
+  const qobuzPressed = () => $('#qbin[disabled], #qbfinish button[disabled]');
+  const qobuzLookSoon = () => { clearTimeout(state.qobuzPoll); state.qobuzPoll = setTimeout(qobuzLook, 3000); };
+  const qobuzLook = async () => {
+    const no = ++qobuzLookNo; const asked = qobuzWaits();
+    clearTimeout(state.qobuzPoll);
+    if (!asked) return;
+    let u = null;
+    if (!qobuzPressed()) { try { u = await api('GET', '/sources/qobuz/unofficial'); } catch { /* asked again below */ } }
+    if (no !== qobuzLookNo) return; // (a newer look is on its way)
+    // (an answer counts only for the box it was asked for, and not while a press is on its way)
+    if (u && qobuzWaits() === asked && !qobuzPressed()) {
+      if (u.signed_in) { toast('Signed in to Qobuz'); state.sources = null; render(); return; }
+      if (!u.browser_pending) state.qobuzDraw(u);
+    }
+    if (qobuzWaits()) qobuzLookSoon();
+  };
+  window.addEventListener('pmdesktop:resumed', () => qobuzLook());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') qobuzLook(); });
   const qobuzSetup = async (el, opts = {}) => {
     el = liveBox(el, 'qobuz');
     if (!el || !el.isConnected) return;
     if ('seq' in opts && opts.seq !== state.qobuzSeq) return;
     const m = signinMem('qobuzSetup');
-    const stopListen = () => { if (m.unlisten) { m.unlisten(); m.unlisten = null; } };
     const seq = opts.seq || (state.qobuzSeq = (state.qobuzSeq || 0) + 1);
     let u = opts.u; let err = opts.err;
     if (!('u' in opts) && !('err' in opts)) {
@@ -383,17 +404,15 @@
       el = liveBox(el, 'qobuz');
       if (seq !== state.qobuzSeq || !el || !el.isConnected) return;
     }
-    // (held back: the box on screen stays and goes on asking. Signed in: the address typed there has nothing left to do)
-    if (!opts.force && boxHeld(el) && !(u && u.signed_in && $('#qbfinish', el))) {
+    if (!opts.force && boxHeld(el)) {
       holdBoxRedraw(el, m, 'qobuz', () => { if (seq === state.qobuzSeq) qobuzSetup(el, { force: true, seq, u, err }); });
       return;
     }
-    clearTimeout(state.qobuzPoll);
-    stopListen();
     m.held = null;
     if (err) { el.innerHTML = `<div class="notice warn" role="alert">${esc(err.message)}</div>`; return; }
     const broke = !!(u.health && !u.health.ok);
     const waiting = !!(!u.signed_in && u.browser_pending);
+    if (!waiting) m.browserUrl = null;
     const ended = !u.signed_in && broke;
     const quality = u.quality === 'mp3' ? 'MP3 320 kbps' : u.quality === 'cd' || !u.hires ? 'up to 16-bit/44.1 kHz' : 'up to 24-bit/192 kHz';
     const st = !u.signed_in
@@ -420,7 +439,7 @@
           : `Qobuz opens in your browser; ${here} never sees your password and keeps only the session.`,
         '')
         + (ended ? `<div class="notice warn" role="status">${esc(String(u.health.detail || '').replace(/\.$/, ''))}. Qobuz links still open on qobuz.com.</div>` : '')
-        + `<div class="toolbar" id="qbactions"><button class="btn primary" id="qbin" type="button">${icon('external')} ${waiting ? 'Sign in at Qobuz again' : 'Sign in at Qobuz'}</button>${openAgain}</div>`
+        + `<div class="toolbar" id="qbactions"${waiting ? ' data-wait' : ''}><button class="btn primary" id="qbin" type="button">${icon('external')} ${waiting ? 'Sign in at Qobuz again' : 'Sign in at Qobuz'}</button>${openAgain}</div>`
         + pasteFallback;
     const playback = u.signed_in ? sgGroup('Playback', sgRow('Quality', 'Max plays up to 24-bit/192 kHz where Qobuz has it and your plan allows.', `<select class="input" id="qbq" aria-label="Qobuz quality"><option value="max" ${u.quality === 'max' ? 'selected' : ''}>Max (up to 24-bit/192 kHz)</option><option value="cd" ${u.quality === 'cd' ? 'selected' : ''}>CD (16-bit/44.1 kHz)</option><option value="mp3" ${u.quality === 'mp3' ? 'selected' : ''}>MP3 (320 kbps)</option></select>`)
       + (u.health && u.health.ok ? sgRow('Health', `Working: ${esc(u.health.detail)}.`, '<span class="pill ok">OK</span>') : '')) : '';
@@ -429,12 +448,10 @@
     const put = async (body, ok) => { try { await api('PUT', '/sources/qobuz/unofficial', body); if (ok) toast(ok); } catch (e) { toast(e.message, 'error'); } state.sources = null; refill(); };
     const on = $('#qbon'); if (on) on.onchange = (e) => put({ enabled: e.target.checked }, e.target.checked ? 'Qobuz full tracks are on' : 'Qobuz full tracks are off');
     const retry = $('#qbretry'); if (retry) retry.onclick = () => put({ enabled: true }, 'Trying Qobuz again');
-    const signOut = async () => { clearTimeout(state.qobuzPoll); stopListen(); m.startNo = (m.startNo || 0) + 1; m.browserUrl = null; try { await api('DELETE', '/sources/qobuz/unofficial/login'); toast('Signed out of Qobuz'); } catch (e) { toast(e.message, 'error'); } state.sources = null; render(); };
+    const signOut = async () => { m.startNo = (m.startNo || 0) + 1; try { await api('DELETE', '/sources/qobuz/unofficial/login'); toast('Signed out of Qobuz'); } catch (e) { toast(e.message, 'error'); } state.sources = null; render(); };
     const so = $('#qbout'); if (so) so.onclick = signOut;
     const qi = $('#qbin'); if (qi) {
       qi.onclick = async () => {
-        clearTimeout(state.qobuzPoll);
-        stopListen();
         qi.disabled = true;
         const no = m.startNo = (m.startNo || 0) + 1; // (counted here, not by the draw: Settings may be drawn again meanwhile)
         const inApp = !!window.pmDesktop;
@@ -451,52 +468,19 @@
           if (tab) tab.close();
           if (no !== m.startNo) return;
           toast(er.message, 'error');
-          if (waiting && qi.isConnected) refill({ force: true, u }); // (drawn again meanwhile: that box asks for itself)
-          else qi.disabled = false;
+          qi.disabled = false;
         }
       };
     }
-    let armPoll = null;
     const qf = $('#qbfinish'); if (qf) {
       qf.onsubmit = async (e) => {
-        e.preventDefault(); clearTimeout(state.qobuzPoll); m.held = null;
+        e.preventDefault(); m.held = null;
         const b = qf.querySelector('button[type="submit"]'); const errEl = $('#qbfinisherr'); b.disabled = true; errEl.hidden = true;
-        try { await api('POST', '/sources/qobuz/unofficial/browser/finish', { text: String(new FormData(qf).get('text') || '').trim() }); qf.reset(); stopListen(); m.held = null; m.browserUrl = null; toast('Signed in to Qobuz'); state.sources = null; render(); } catch (er) { errEl.textContent = er.message; errEl.hidden = false; b.disabled = false; if (armPoll) armPoll(); }
+        try { await api('POST', '/sources/qobuz/unofficial/browser/finish', { text: String(new FormData(qf).get('text') || '').trim() }); qf.reset(); m.held = null; toast('Signed in to Qobuz'); state.sources = null; render(); } catch (er) { errEl.textContent = er.message; errEl.hidden = false; b.disabled = false; }
       };
     }
     const qq = $('#qbq'); if (qq) qq.onchange = () => put({ quality: qq.value }, 'Quality saved');
-    if (!u.signed_in && waiting) {
-      let pollFails = 0; let polling = false; let on = true;
-      const box = () => { const cur = liveBox(el, 'qobuz'); return on && cur && cur.isConnected ? cur : null; };
-      const finishing = (cur) => !!cur.querySelector('#qbfinish button[type="submit"][disabled]');
-      const pollNow = async () => {
-        if (polling) return;
-        let cur = box();
-        if (!cur) { if (on) stopListen(); return; }
-        if (finishing(cur)) return;
-        clearTimeout(state.qobuzPoll);
-        polling = true;
-        let nu;
-        try { nu = await api('GET', '/sources/qobuz/unofficial'); pollFails = 0; }
-        catch { polling = false; if (box() && ++pollFails < 20) armPoll(); return; }
-        polling = false;
-        // (a newer press, a sign-out or another page came first, or the pasted address is on its way: this answer is old)
-        cur = box();
-        if (!cur || finishing(cur)) return;
-        if (nu.signed_in) { stopListen(); m.browserUrl = null; toast('Signed in to Qobuz'); state.sources = null; render(); return; }
-        if (!nu.browser_pending) { stopListen(); m.browserUrl = null; qobuzSetup(cur, { u: nu }); return; }
-        armPoll();
-      };
-      armPoll = () => {
-        clearTimeout(state.qobuzPoll);
-        state.qobuzPoll = setTimeout(pollNow, 3000);
-      };
-      const onVis = () => { if (document.visibilityState === 'visible') pollNow(); };
-      window.addEventListener('pmdesktop:resumed', pollNow);
-      document.addEventListener('visibilitychange', onVis);
-      m.unlisten = () => { on = false; window.removeEventListener('pmdesktop:resumed', pollNow); document.removeEventListener('visibilitychange', onVis); };
-      armPoll();
-    }
+    if (waiting) { state.qobuzDraw = (nu) => refill({ u: nu }); qobuzLookSoon(); }
   };
   // Spotify (owner, 2026-11-08): one sign-in, your own free developer app then Connect, in two
   // numbered steps. librespot and Soloist are ways to play, not to sign in: they sit under Other
