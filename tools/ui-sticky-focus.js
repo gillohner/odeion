@@ -168,7 +168,7 @@ const where = () => {
     // and never clips vertically outside .stickyhead at 200% Android text zoom.
     const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
     try {
-      for (const [w, pct, forcePhone] of [[412, 100, false], [360, 100, false], [800, 100, true], [360, 200, false], [320, 200, false]]) {
+      for (const [w, pct, forcePhone] of [[412, 100, false], [360, 100, false], [800, 100, true], [360, 200, false], [320, 200, false], [360, 250, false]]) {
         const at = `sticky ${w}${forcePhone ? ' layout-phone' : ''} zoom ${pct}%`;
         const { context, page, state } = await fx.create(zoomed, w, { mobile: !forcePhone, touch: !forcePhone, fixtures, tracks });
         if (forcePhone) await context.addInitScript(() => { localStorage.setItem('pm.layout', 'phone'); });
@@ -179,12 +179,12 @@ const where = () => {
         await page.locator('.stickyhead:not([hidden]) [data-sticky-play]').waitFor({ state: 'visible', timeout: 5000 });
         await sleep(150);
         const s = await page.evaluate(() => {
-          const sh = document.querySelector('.stickyhead'); const bt = sh.querySelector('[data-sticky-play]');
-          const sr = sh.getBoundingClientRect(); const br = bt.getBoundingClientRect();
-          return { shH: Math.round(sr.height * 10) / 10, flow: Math.round((sh.offsetHeight + parseFloat(getComputedStyle(sh).marginTop) + parseFloat(getComputedStyle(sh).marginBottom)) * 10) / 10, btnW: Math.round(br.width * 10) / 10, btnH: Math.round(br.height * 10) / 10, topCut: Math.round((sr.top - br.top) * 10) / 10, botCut: Math.round((br.bottom - sr.bottom) * 10) / 10, ov: document.documentElement.scrollWidth - innerWidth };
+          const sh = document.querySelector('.stickyhead'); const bt = sh.querySelector('[data-sticky-play]'); const st = sh.querySelector('strong');
+          const sr = sh.getBoundingClientRect(); const br = bt.getBoundingClientRect(); const str = st.getBoundingClientRect();
+          return { shH: Math.round(sr.height * 10) / 10, flow: Math.round((sh.offsetHeight + parseFloat(getComputedStyle(sh).marginTop) + parseFloat(getComputedStyle(sh).marginBottom)) * 10) / 10, btnW: Math.round(br.width * 10) / 10, btnH: Math.round(br.height * 10) / 10, topCut: Math.round((sr.top - br.top) * 10) / 10, botCut: Math.round((br.bottom - sr.bottom) * 10) / 10, titleTopCut: Math.round((sr.top - str.top) * 10) / 10, titleBotCut: Math.round((str.bottom - sr.bottom) * 10) / 10, ov: document.documentElement.scrollWidth - innerWidth };
         });
         check(s.btnH >= 44 && s.btnW >= 44, `${at}: sticky Play is >= 44 px (${s.btnW}x${s.btnH})`);
-        check(s.topCut <= 0.5 && s.botCut <= 0.5 && s.ov <= 0, `${at}: sticky Play fits inside .stickyhead without clipping or overflow (${JSON.stringify(s)})`);
+        check(s.topCut <= 0.5 && s.botCut <= 0.5 && s.titleTopCut <= 0.5 && s.titleBotCut <= 0.5 && s.ov <= 0, `${at}: sticky Play and title fit inside .stickyhead without clipping or overflow (${JSON.stringify(s)})`);
         check(s.flow === 0, `${at}: the bar takes no room in the page, so showing it moves nothing (${s.flow} px)`);
         check(state.errors.length === 0, `${at}: no page errors`);
         await context.close();

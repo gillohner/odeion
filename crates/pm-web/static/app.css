@@ -682,7 +682,7 @@ html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .per
 html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 2; margin: 0; min-width: 0; }
 html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) > div:not(.art) > :is(.actions, .smmeta-tags, .blurb, #pfollowArea, .chips, p.muted) { grid-column: 1 / -1; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #smplay) > div:not(.art) > .actions { margin-top: var(--sp-2) !important; gap: var(--sp-2); flex-wrap: wrap; }
-html[data-shell="phone"] #main > .hero.person > div:not(.art) > :is(.blurb, p.muted) { margin-top: var(--sp-1); }
+html[data-shell="phone"] #main > .hero.person > div:not(.art) > :is(.blurb, p.muted:not(#pfollowArea + p.muted)) { margin-top: var(--sp-1); }
 html[data-shell="phone"] #main > .hero.person > div:not(.art) > #pfollowArea .actions { margin-top: var(--sp-2) !important; gap: var(--sp-2); flex-wrap: wrap; }
 html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) .sub { font-size: var(--fs-md); }
@@ -3039,7 +3039,7 @@ html:not([data-shell="desktop"]) .pagebar .crumbs { display: none; }
 .stickyhead[hidden] { display: none; }
 /* The bar takes no room in the flow (its margins cancel its height), so the page starts where it would without it */
 .main > .stickyhead + * { margin-top: 0; }
-.stickyhead strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stickyhead strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.15; }
 /* (as high at any text size: a bar higher than its margins take back pushes the page down, the header comes
    back into view and the bar goes again) */
 html[data-shell="phone"] .stickyhead [data-sticky-play] { height: 44px; padding-block: 0; line-height: 1; flex: none; }
@@ -3721,6 +3721,10 @@ html[data-shell="phone"] .player .np-art-wait .spin { width: 20px; height: 20px;
 .np2.compact .np-dock { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-1); flex: none; margin: var(--sp-1) -8px 0; }
 .np-dockbtn { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1h); min-width: 0; min-height: 48px; padding: var(--sp-1) var(--sp-1h); border: 0; border-radius: var(--r-pill); background: none; color: var(--fg-2); font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-semibold); line-height: 1.2; cursor: pointer; }
 .np-dockbtn .ic { width: 20px; height: 20px; flex: none; }
+@media (max-width: 359px) {
+  .np2.compact .np-dock:has(> :nth-child(3)) { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+  .np-dockbtn { gap: var(--sp-1); padding: var(--sp-1); }
+}
 /* (a dock button is drawn over the Mute above it: on a very short screen Mute's box comes down onto
    the dock's top edge, and a tap there opens the sheet, not mutes) */
 .np-dockbtn { position: relative; }

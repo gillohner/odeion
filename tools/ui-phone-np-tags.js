@@ -56,10 +56,11 @@ const CONFIGS = [
       let releaseSugg = null;
       let suggAsked = 0;
       let holdGet = false;
-      let releaseGet = null;
+      const releaseGets = [];
+      const nextGet = () => releaseGets.shift() || null;
       // (a snapshot draws Now playing at once and again when the zone's queue has come, so a newer read can be asked after
-      // the test took a release: it is let go here as well, its answer is the one that is drawn)
-      const openGets = () => { holdGet = false; const g = releaseGet; releaseGet = null; if (g) g(); };
+      // the test took a release: every held read is let go here, its answer is the one that is drawn)
+      const openGets = () => { holdGet = false; while (releaseGets.length) releaseGets.shift()(); };
       let wsRef = null;
 
       const zoneBase = {
@@ -133,7 +134,7 @@ const CONFIGS = [
           });
         }
         if (m === 'GET' && u.search) {
-          if (holdGet) await new Promise((res) => { releaseGet = res; });
+          if (holdGet) await new Promise((res) => { releaseGets.push(res); });
           if (getFail) return json(r, { error: 'Node read failed' }, 500);
           return json(r, { uri: fx.SONG, tags, homeserver: { connected: true, lost: false } });
         }
@@ -448,7 +449,7 @@ const CONFIGS = [
         return b && b.getAttribute('aria-busy') === 'true' ? { disabled: b.disabled, active: document.activeElement?.id } : null;
       }));
       check(retryBusy && !retryBusy.disabled && retryBusy.active === 'nptagretry', `${at}: #nptagretry keeps focus while retrying (${JSON.stringify(retryBusy)})`);
-      const go3 = await until(() => releaseGet); releaseGet = null; if (go3) go3();
+      const go3 = await until(nextGet); if (go3) go3();
       const retryDone = await until(() => page.evaluate(() => (
         !document.querySelector('#nptagretry') && document.querySelector('#nppubky [data-np-tag="ambient"]')
           ? { open: document.activeElement?.dataset?.npTag || null }
@@ -466,11 +467,11 @@ const CONFIGS = [
       await page.fill('#nptagadd', 'dusk');
       await page.focus('#nptagbtn');
       await page.keyboard.press('Enter');
-      const goGet1 = await until(() => releaseGet); releaseGet = null;
+      const goGet1 = await until(nextGet);
       // Redraw overtakes GET /tags after PUT succeeded: form is unlocked for another tag, yet #dusk is blocked until list is drawn
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 21, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Tag job redraw' } }] }));
-      const goGet2 = await until(() => releaseGet); releaseGet = null;
+      const goGet2 = await until(nextGet);
       openGets();
       if (goGet2) goGet2();
       await page.waitForFunction(() => { const b = document.querySelector('#nppubky'); return b && !b.dataset.before && !!b.querySelector('#nptagadd'); }, null, { timeout: 5000 });
@@ -507,7 +508,7 @@ const CONFIGS = [
       await page.keyboard.press('Enter');
       holdDel = true; holdGet = true;
       if (goOverPut) goOverPut();
-      const goOverGet = await until(() => releaseGet); releaseGet = null; holdGet = false;
+      const goOverGet = await until(nextGet); holdGet = false;
       const goOverDel = await until(() => releaseDel); releaseDel = null; holdDel = false;
       if (goOverDel) goOverDel();
       const overOff = await until(() => page.evaluate(() => !document.querySelector('#nppubky [data-np-tag="dusk"]') && document.querySelector('#nptagadd')?.readOnly === false));
@@ -527,10 +528,10 @@ const CONFIGS = [
       holdGet = true;
       await page.locator('#nptagsugg [data-tsugg="electronic"]').focus();
       await page.keyboard.press('Enter');
-      const goSugGet = await until(() => releaseGet); releaseGet = null;
+      const goSugGet = await until(nextGet);
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 23, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Sugg overtake 2' } }] }));
-      const goSugGet2 = await until(() => releaseGet); releaseGet = null;
+      const goSugGet2 = await until(nextGet);
       openGets();
       if (goSugGet) goSugGet();
       if (goSugGet2) goSugGet2();
@@ -548,10 +549,10 @@ const CONFIGS = [
       holdGet = true;
       await page.locator('#nppubky [data-nptagrm="electronic"]').focus();
       await page.keyboard.press('Enter');
-      const goRmGet = await until(() => releaseGet); releaseGet = null;
+      const goRmGet = await until(nextGet);
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 24, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Rm overtake 2' } }] }));
-      const goRmGet2 = await until(() => releaseGet); releaseGet = null;
+      const goRmGet2 = await until(nextGet);
       openGets();
       if (goRmGet) goRmGet();
       if (goRmGet2) goRmGet2();
@@ -574,14 +575,14 @@ const CONFIGS = [
       holdGet = true;
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 25, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Del fail redraw' } }] }));
-      const goDelRedrawGet = await until(() => releaseGet); releaseGet = null;
+      const goDelRedrawGet = await until(nextGet);
       // Fail DELETE before GET /tags draws #dusk's remove button, then overtake the retry GET /tags with another redraw
       if (goFailDel) goFailDel();
-      const goDelRetryGet = await until(() => releaseGet, 1200); releaseGet = null;
+      const goDelRetryGet = await until(nextGet, 1200);
       check(!!goDelRetryGet, `${at}: failed tag removal during redraw triggers retry GET /tags`);
       if (goDelRetryGet) {
         wsRef.send(JSON.stringify({ type: 'snapshot', seq: 125, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Del fail redraw 2' } }] }));
-        const goDelRetryGet2 = await until(() => releaseGet, 1200); releaseGet = null;
+        const goDelRetryGet2 = await until(nextGet, 1200);
         openGets();
         if (goDelRedrawGet) goDelRedrawGet();
         goDelRetryGet();
@@ -631,11 +632,11 @@ const CONFIGS = [
       holdGet = true;
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 30, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second } }] }));
-      const goInsideGet1 = await until(() => releaseGet); releaseGet = null;
+      const goInsideGet1 = await until(nextGet);
       const untrackedSel = cfg.phoneShell ? '#npsources a.icon-btn' : '#nowplaying [data-np-song]';
       await page.focus(untrackedSel);
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 31, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second } }] }));
-      const goInsideGet2 = await until(() => releaseGet); releaseGet = null;
+      const goInsideGet2 = await until(nextGet);
       openGets();
       if (goInsideGet1) goInsideGet1();
       if (goInsideGet2) goInsideGet2();
@@ -653,10 +654,10 @@ const CONFIGS = [
       await page.focus('#nptagretry');
       holdGet = true;
       await page.keyboard.press('Enter');
-      const goRetryTry = await until(() => releaseGet); releaseGet = null;
+      const goRetryTry = await until(nextGet);
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 32, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Retry 3s' } }] }));
-      const goLateGet = await until(() => releaseGet); releaseGet = null;
+      const goLateGet = await until(nextGet);
       await page.evaluate(() => { window.__npClock += 3500; });
       openGets();
       if (goRetryTry) goRetryTry();
@@ -689,7 +690,7 @@ const CONFIGS = [
       holdSugg = false;
       holdGet = true;
       await page.click('#nppubky [data-nptagrm="live"]');
-      const goHoldGet = await until(() => releaseGet); releaseGet = null;
+      const goHoldGet = await until(nextGet);
       await page.locator('#nppubky [data-nptagrm="ambient"]').scrollIntoViewIfNeeded();
       const rmBtn = await page.locator('#nppubky [data-nptagrm="ambient"]').boundingBox();
       check(!!rmBtn, `${at}: remove button visible before held /tags read finishes`);
@@ -700,7 +701,7 @@ const CONFIGS = [
         holdGet = false;
         await page.mouse.up();
         const rmDone = await until(() => {
-          if (releaseGet) { const g = releaseGet; releaseGet = null; g(); }
+          openGets();
           return !tags.some((t) => t.label === 'ambient') && page.evaluate(() => !document.querySelector('#nppubky [data-np-tag="ambient"]'));
         }, 2500);
         check(!!rmDone, `${at}: remove tap during in-flight /tags read is not lost`);
@@ -713,7 +714,7 @@ const CONFIGS = [
       if (cfg.phoneShell) {
         holdGet = true;
         await page.click('#nppubky [data-nptagrm="ambient"]');
-        const goSwipeGet = await until(() => releaseGet); releaseGet = null;
+        const goSwipeGet = await until(nextGet);
         await page.locator('#nppubky [data-nptagrm="ambient"]').scrollIntoViewIfNeeded();
         const rmBox = await page.locator('#nppubky [data-nptagrm="ambient"]').boundingBox();
         check(!!rmBox, `${at}: remove button visible before swipe-scroll`);

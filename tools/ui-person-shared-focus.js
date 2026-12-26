@@ -169,6 +169,8 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         // ---- 1. Person page: Follow busy, failure focus, success focus/scroll/no-skeleton, Retry shared ----
         await fx.go(page, `/person/${PK1}`);
         await page.waitForSelector('#pfollow');
+        const followerGap = await page.evaluate(() => getComputedStyle(document.querySelector('.hero.person #pfollowArea + p.muted')).marginTop);
+        check(followerGap === '10px', `${tag}: Person follower count keeps 10 px gap below Follow (${followerGap})`);
         await page.evaluate(() => {
           window.__sawSkeleton = false;
           new MutationObserver(() => {
