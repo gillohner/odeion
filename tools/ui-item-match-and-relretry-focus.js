@@ -391,10 +391,11 @@ const artistPayload = (mode) => {
 
     // 4c-4d. List and row "Which song is this?…" single-flight
     {
-      const looseA = { ...fx.track, id: 77, title: 'Loose Song 1', mbid: null, canonical: null, canonical_uri: null };
+      let looseA = { ...fx.track, id: 77, title: 'Loose Song 1', mbid: null, canonical: null, canonical_uri: null };
       const looseB = { ...fx.track, id: 78, title: 'Loose Song 2', mbid: null, canonical: null, canonical_uri: null };
       let candGate = null;
       let candCalls = [];
+      let track77Gets = 0;
       const albumBody = {
         kind: 'album', id: 'lib-7', title: 'Journey', source: 'Your library', source_id: 'library',
         target: { album_id: 7 }, artist: { name: 'Sefa', id: 'lib-11' }, section: 'albums',
@@ -405,13 +406,26 @@ const artistPayload = (mode) => {
         ],
         versions: [], also_on: [], open_on: [], related: [], concerts: [], albums: [], about: [],
       };
+      const song77Body = {
+        kind: 'song', id: 'lib-77', title: looseA.title, source: 'Your library', source_id: 'library',
+        target: { track_id: 77 }, artist: { name: 'Sefa', id: 'lib-11' }, album: { name: 'Journey', id: 'lib-7' }, section: 'tracks',
+        plays_from: { service: 'library', kind: 'track', id: '77', label: 'Your library', url: null, mode: 'full' },
+        songs: [{ no: 1, title: looseA.title, artist: 'Sefa', duration_ms: 240000, track_id: 77, id: 'lib-77', uri: null, page: null, versions: [] }],
+        versions: [], also_on: [], open_on: [], related: [], concerts: [], albums: [], about: [],
+      };
       const { context, page, state } = await fx.create(browser, 1280, {
         tracks: [looseA, looseB],
-        fixtures: { '/item/album/lib-7': { body: albumBody }, '/pubky': { body: { user: 'pk-owner' } } },
+        fixtures: { '/item/album/lib-7': { body: albumBody }, '/item/song/lib-77': { body: song77Body }, '/pubky': { body: { user: 'pk-owner' } } },
+      });
+      let sock4 = null;
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        sock4 = ws;
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
       });
       try {
         await context.route(/\/v1\/library\/tracks(\?|$)/, (r) => json(r, { tracks: [looseA, looseB] }));
-        await context.route(/\/v1\/library\/tracks\/77(\?|$)/, (r) => json(r, looseA));
+        await context.route(/\/v1\/library\/tracks\/77(\?|$)/, (r) => { track77Gets++; return json(r, looseA); });
         await context.route(/\/v1\/library\/tracks\/78(\?|$)/, (r) => json(r, looseB));
         await context.route(/\/v1\/tags\?.*track_id=/, (r) => json(r, { uri: null, tags: [], needs_match: false }));
         await context.route('**/v1/library/tracks/*/candidates*', async (r) => {
@@ -542,6 +556,22 @@ const artistPayload = (mode) => {
         await openRowMatch(0);
         await page.waitForSelector('dialog[open] [data-ci="0"]');
         check(candCalls.length === 2 && saves.length === 2, `a save that fails: the song can be asked for again (${JSON.stringify(candCalls)}, ${saves.length} saves)`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        // 4h. runMatchTrack re-asks a track marked in tracksOld after library_changed instead of using stale trackCache
+        await fx.go(page, '/tracks');
+        await page.waitForSelector('.track[data-tid="77"] [data-act="song"]');
+        await page.click('.track[data-tid="77"] [data-act="song"]');
+        await page.waitForSelector('[data-htag-match]');
+        looseA = { ...looseA, title: 'Renamed Loose Song 1' };
+        sock4.send(JSON.stringify({ type: 'library_changed' }));
+        await page.waitForTimeout(100);
+        const getsBefore = track77Gets;
+        await page.click('[data-htag-match]');
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        const dlgText = await page.evaluate(() => document.querySelector('dialog[open]')?.textContent || '');
+        check(track77Gets > getsBefore && /Renamed Loose Song 1/.test(dlgText), `runMatchTrack after library_changed re-fetches track 77 (gets+=${track77Gets - getsBefore}, dialog=${dlgText.slice(0, 140)})`);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 
