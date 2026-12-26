@@ -28,6 +28,10 @@ Newest first. Dates are when the change landed on `main`.
 
 - **Volume panel scrolling, sideways *Report a problem*, *Search* chips in *Layout › Phone*, and service sign-ins work more reliably.** Swiping vertically on a group member's slider now scrolls the volume panel without changing the level, dragging a slider in the volume panel keeps it from resetting when the speaker updates until you let go, a hung volume change times out instead of freezing the slider, muting a speaker with no prior volume keeps your first mute when a second press fails, and quick repeated *Mute* presses on the player bar go through. *Report a problem* keeps clear of side notches on a phone held sideways, *Search* source chips stay on one scrolling row in *Layout › Phone* on wide windows, a small landscape screen switches back to the phone layout as soon as focus leaves a text field, and pasting a token holds background redraws while saving even if focus moves elsewhere. Tests: `tools/ui-safari-remote.js`, `tools/ui-feedback.js`, `tools/ui-phone-search-head.js`, `tools/ui-phone-keyboard.js`, `tools/ui-services-redraw.js`.
 
+### 2026-12-26
+
+- **On Collections, *New › Open shared link…* keeps your pasted link in the dialog when it can’t be opened** so you can fix a typo or try again without starting over, and *Duplicate* on a shared collection refreshes your collections list even after an earlier read failed. Tests: `tools/ui-phone-page-buttons.js`, `tools/ui-phone-shared-copy.js`.
+
 ### 2026-12-25
 
 - ***Bring files here* keeps your folder path on a blank or failed submit** so you can fix it without re-opening the dialog and re-typing it, and still tracks a started job if you close the dialog while it starts. Submitting a blank API token on the Log in screen asks you to paste a token and puts focus in the box, and other node errors stay on the Log in screen instead of signing you in. Tests: `tools/ui-copy-jobs-retry.js`, `tools/ui-logout-limit.js`.
