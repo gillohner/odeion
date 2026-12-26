@@ -112,7 +112,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
       },
       '/pubky': { body: { user: 'pkuser123456789012345678901234567890123456789012345678' } },
       '/storage': { body: { homeserver: { mode: 'remote', quota_mb: 10000, used_bytes: 0 }, saving: { state: 'idle', pending: 0 } } },
-      '/home/trending-songs': {
+      '/discover/explore/trending-songs': {
         body: {
           section: 'trending-songs',
           items: [{ kind: 'track', title: 'Home Song', artist: 'Sefa', page: 'https://example.com/home-1', uri: 'https://example.com/home-1' }],
@@ -660,19 +660,19 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     const smartNext = await until(() => page.evaluate(() => document.querySelectorAll('#smsongs [data-srow]').length === 1 && /Journey Finale/.test(document.querySelector('#smsongs').textContent) && !!document.activeElement?.matches('#smsongs [data-smore="0"]')));
     check(!!smartNext, `${at}: Remove from Bookmarks in a smart collection lists its songs anew and moves the focus to the next one`);
 
-    // 7. Home (/home), Home section (/home/trending-songs), and Tag (/tag/live):
+    // 7. Discover (/search), Home section (/home/trending-songs), and Tag (/tag/live):
     // Add/Remove from Bookmarks keeps focus on the non-library song row's [data-smore]
-    await go(page, '/home');
-    await page.locator('#h-trending-songs [data-smore="0"]').waitFor({ state: 'visible' });
-    await openMenuByKey(page, '#h-trending-songs [data-smore="0"]');
+    await go(page, '/search');
+    await page.locator('#ex-trending-songs [data-smore="0"]').waitFor({ state: 'visible' });
+    await openMenuByKey(page, '#ex-trending-songs [data-smore="0"]');
     await pickMenuItemByKey(page, 'Add to Bookmarks'); await said(page, 'Added to Bookmarks');
-    const keptHomeAdd = await until(() => page.evaluate(() => document.activeElement?.dataset.smore === '0' && !!document.activeElement?.closest('#h-trending-songs')));
-    check(!!keptHomeAdd, `${at}: Home Add to Bookmarks keeps focus on #h-trending-songs [data-smore="0"]`);
+    const keptHomeAdd = await until(() => page.evaluate(() => document.activeElement?.dataset.smore === '0' && !!document.activeElement?.closest('#ex-trending-songs')));
+    check(!!keptHomeAdd, `${at}: Discover Add to Bookmarks keeps focus on #ex-trending-songs [data-smore="0"]`);
 
-    await openMenuByKey(page, '#h-trending-songs [data-smore="0"]');
+    await openMenuByKey(page, '#ex-trending-songs [data-smore="0"]');
     await pickMenuItemByKey(page, 'Remove from Bookmarks'); await said(page, 'Removed from Bookmarks');
-    const keptHomeRem = await until(() => page.evaluate(() => document.activeElement?.dataset.smore === '0' && !!document.activeElement?.closest('#h-trending-songs')));
-    check(!!keptHomeRem, `${at}: Home Remove from Bookmarks keeps focus on #h-trending-songs [data-smore="0"]`);
+    const keptHomeRem = await until(() => page.evaluate(() => document.activeElement?.dataset.smore === '0' && !!document.activeElement?.closest('#ex-trending-songs')));
+    check(!!keptHomeRem, `${at}: Discover Remove from Bookmarks keeps focus on #ex-trending-songs [data-smore="0"]`);
 
     await go(page, '/home/trending-songs');
     await page.locator('#hsfull [data-smore="0"]').waitFor({ state: 'visible' });

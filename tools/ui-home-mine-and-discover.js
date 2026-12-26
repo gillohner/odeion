@@ -1,0 +1,434 @@
+// Home = mine & Discover = new (both node and phone mode, owner and listener, desktop and mobile).
+// Verifies row ordering, zero Discover fetches from Home, dedup of owned/bookmarked music on
+// Discover (with Yours unfiltered on Home), legacy home_layout migration + non-Home ID preservation,
+// Edit Home / Edit Discover / admin default save, phone local play history metadata, new account,
+// and partial source failure tolerance.
+//   node tools/ui-home-mine-and-discover.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', {
+  paths: [process.cwd(), __dirname, '/tmp/pw/node_modules', '/scratch/cache/pw149/node_modules'],
+}));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'home-mine-discover-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let passed = 0;
+let failed = 0;
+const check = (ok, what) => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
+  if (ok) passed++; else failed++;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const IMG = (n) => `https://resources.tidal.com/images/aa11/bb2${n}/640x640.jpg`;
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+const OWNED_URI = fx.SONG; // https://musicbrainz.org/recording/... (in local library)
+const BM_URI = 'https://tidal.com/browse/track/202'; // in TIDAL saved bookmarks
+const NEW_URI_1 = 'https://tidal.com/browse/track/301';
+const NEW_URI_2 = 'https://tidal.com/browse/track/302';
+const NEW_ALBUM_URI = 'https://tidal.com/browse/album/401';
+const OWNED_ALBUM_URI = 'https://tidal.com/browse/album/101';
+
+const CAN_OWNER = ['artwork', 'session', 'library', 'zone_list', 'zone_use', 'collections', 'own', 'own_play', 'own_sign_in_state', 'own_sign_in', 'owner_music', 'zone_manage', 'zone_group', 'library_manage', 'settings', 'service_logins', 'people', 'tokens', 'vault', 'backup', 'identity'];
+const CAN_LISTENER = ['artwork', 'session', 'library', 'zone_list', 'collections', 'own', 'own_play', 'own_sign_in_state', 'own_sign_in'];
+
+function buildNodeFixtures({ role = 'owner', prefs = null } = {}) {
+  const mkTrack = (uri, title, artist = 'Artist') => ({
+    kind: 'track',
+    uri,
+    page: uri,
+    title,
+    artist,
+    playable: uri.includes('tidal.com/browse/track/') ? `tidal:track:${uri.split('/').pop()}` : undefined,
+  });
+  return {
+    '/me': { body: { role, key: role === 'listener' ? 'k-listener' : 'k-owner-pubky', can: role === 'listener' ? CAN_LISTENER : CAN_OWNER, zones: role === 'owner' ? [{ id: 'z1', name: 'Kitchen', state: 'playing' }] : [] } },
+    '/pubky': { body: { user: 'pk-owner-123' } },
+    '/presence': {
+      body: role === 'owner'
+        ? [{ key: 'pk-ana', name: 'Ana', you: false, title: 'Live Track', artist: 'Live Artist', zone: { id: 'z1', name: 'Kitchen' }, can_join: true, playing: true }]
+        : [],
+    },
+    '/zones': {
+      body: role === 'owner'
+        ? [{
+          id: 'z1',
+          name: 'Kitchen',
+          state: 'playing',
+          position_ms: 10000,
+          now_playing: { title: 'Live Track', artist: 'Live Artist', track_id: 1, album_id: 7 },
+        }]
+        : [],
+    },
+    '/sources': {
+      body: role === 'owner'
+        ? [{ id: 'tidal', name: 'TIDAL', enabled: true, status: 'signed in', healthy: true }]
+        : [],
+    },
+    '/play-order': { body: { order: ['tidal'], services: [{ id: 'tidal', name: 'TIDAL', connected: true }] } },
+    '/playlists': { body: [fx.summary] },
+    '/favourites': { body: { uris: [OWNED_URI], tracks: [fx.track], albums: [], artists: [], other: [] } },
+    '/listenbrainz': { body: { connected: role === 'owner' } },
+    '/listenbrainz/recommendations': {
+      body: [
+        { uri: OWNED_URI, title: 'Owned LB Track', artist: 'Sefa', page: OWNED_URI },
+        { uri: NEW_URI_1, title: 'Fresh LB Track', artist: 'Fresh Artist', page: NEW_URI_1, playable: 'tidal:track:301' },
+      ],
+    },
+    '/sources/tidal/library/tracks': {
+      body: {
+        source: 'tidal',
+        kind: 'tracks',
+        items: [{ id: 'track:202', title: 'Bookmarked TIDAL Song', creator: 'BM Artist', kind: 'track', image: IMG(1), uri: 'tidal:track:202', url: BM_URI }],
+        total: 1,
+      },
+    },
+    '/sources/tidal/library/playlists': {
+      body: {
+        source: 'tidal',
+        kind: 'playlists',
+        items: [{ id: 'playlist:p1', title: 'My TIDAL List', creator: 'Me', kind: 'playlist', image: IMG(2), url: 'https://tidal.com/browse/playlist/p1' }],
+        total: 1,
+      },
+    },
+    '/sources/tidal/library/albums': {
+      body: {
+        source: 'tidal',
+        kind: 'albums',
+        items: [{ id: 'album:101', title: 'Saved TIDAL Album', creator: 'Saved Band', kind: 'album', image: IMG(3), url: OWNED_ALBUM_URI }],
+        total: 1,
+      },
+    },
+    '/sources/tidal/library/new': {
+      body: {
+        source: 'tidal',
+        kind: 'new',
+        items: [
+          { id: 'album:101', title: 'Saved TIDAL Album', creator: 'Saved Band', kind: 'album', image: IMG(3), url: OWNED_ALBUM_URI },
+          { id: 'album:401', title: 'Brand New TIDAL LP', creator: 'Saved Band', kind: 'album', image: IMG(4), url: NEW_ALBUM_URI },
+        ],
+        total: 2,
+      },
+    },
+    '/sources/tidal/discover': {
+      body: {
+        source: 'tidal',
+        items: [
+          { id: 'track:202', title: 'Bookmarked TIDAL Song', creator: 'BM Artist', kind: 'track', image: IMG(1), uri: 'tidal:track:202', url: BM_URI },
+          { id: 'track:302', title: 'Suggested TIDAL Gem', creator: 'Near Artist', kind: 'track', image: IMG(5), uri: 'tidal:track:302', url: NEW_URI_2 },
+        ],
+        reasons: ['Because you saved “Bookmarked TIDAL Song”', 'Because you like Near Artist'],
+      },
+    },
+    '/library/home': {
+      body: {
+        recently_played: [fx.track.album],
+        recently_added: [{ id: 8, title: 'Local Added LP', album_artist: 'Local Artist', year: 2024 }],
+        forgotten: [{ ...fx.track, id: 2, title: 'Forgotten Local Song' }],
+      },
+    },
+    '/library/new-releases': {
+      body: {
+        items: [{ kind: 'Single', artist_id: 11, artist: 'Sefa', title: 'Node Artist Release', first_release_date: '2026-01-01', release_group_mbid: '99999999-0000-4000-8000-000000000999', url: 'https://musicbrainz.org/release-group/99999999-0000-4000-8000-000000000999' }],
+      },
+    },
+    '/home/yours': {
+      body: { section: 'yours', items: [mkTrack(OWNED_URI, 'Owned Song In Yours', 'Sefa')] },
+    },
+    '/discover/explore/following': {
+      body: {
+        section: 'following',
+        items: [
+          mkTrack(OWNED_URI, 'Owned Duplicate Track'),
+          mkTrack(NEW_URI_1, 'Friend Tagged Gem', 'Friend Artist'),
+        ],
+        collections: [],
+      },
+    },
+    '/discover/explore/new-collections': {
+      body: { section: 'new-collections', collections: [{ user: 'pk-ben', id: 'c-new', link: '/collection/pk-ben/c-new', name: 'Fresh Dub Col', items: 4 }] },
+    },
+    '/discover/explore/tags': { body: { section: 'tags', tags: [['dub', 7]] } },
+    '/discover/explore/trending-songs': {
+      body: {
+        section: 'trending-songs',
+        items: [
+          mkTrack(OWNED_URI, 'Owned Trending Song'),
+          mkTrack(BM_URI, 'Bookmarked Trending Song'),
+          mkTrack(NEW_URI_2, 'Fresh Trending Song', 'Trend Artist'),
+        ],
+      },
+    },
+    '/discover/explore/trending-albums': {
+      body: { section: 'trending-albums', items: [{ kind: 'album', uri: NEW_ALBUM_URI, page: NEW_ALBUM_URI, title: 'Trending Album X', artist: 'Trend Artist' }] },
+    },
+    '/discover/explore/trending-artists': {
+      body: { section: 'trending-artists', items: [{ kind: 'artist', uri: 'https://musicbrainz.org/artist/00000000-0000-4000-8000-000000000055', title: 'Trending Artist X' }] },
+    },
+    '/discover/explore/similar-people': {
+      body: { section: 'similar-people', people: [{ id: 'pk-ben', name: 'Ben', known: true, following: false, follow_known: role === 'owner', reason: 'Tagged #dub too' }] },
+    },
+    '/discover/explore/concerts': role === 'owner'
+      ? { body: { section: 'concerts', needs: 'location', note: 'Set your city to see concerts near you.', items: [] } }
+      : { body: { section: 'concerts', items: [] } },
+    '/discover/explore/podcasts': {
+      body: { section: 'podcasts', items: [{ kind: 'podcast', uri: 'https://example.org/pod', page: 'https://example.org/pod', title: 'Dub Radio Cast', artist: 'Host' }] },
+    },
+    '/discover/explore/new': {
+      body: {
+        section: 'new',
+        items: [
+          mkTrack(OWNED_URI, 'Owned New Song'),
+          mkTrack('https://musicbrainz.org/recording/00000000-0000-4000-8000-000000000777', 'Brand New Pubky Song', 'New Artist'),
+        ],
+      },
+    },
+    '/me/prefs': { body: prefs || { home_layout: { applies: 'default', value: null }, discover_layout: { applies: 'default', value: null }, quality: {} } },
+  };
+}
+
+async function stubArt(context) {
+  await context.route((u) => u.hostname === 'resources.tidal.com', (r) => r.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    // 1. Node owner at 1280px & 412px: Home = mine, Discover = new, dedup, Edit Home preserves non-Home IDs
+    for (const [w, mobile] of [[1280, false], [412, true]]) {
+      const at = `${w}px node owner`;
+      const fixtures = buildNodeFixtures({ role: 'owner' });
+      const { context, page, state } = await fx.create(browser, w, { mobile, tracks: [fx.track], albums: [fx.track.album], fixtures });
+      await stubArt(context);
+      try {
+        await fx.go(page, '/');
+        await page.waitForSelector('#h-listening .list-row', { timeout: 6000 });
+        await page.waitForSelector('#h-svc-new .tile', { timeout: 6000 });
+        await page.waitForSelector('#h-yours .srow', { timeout: 6000 });
+        await page.waitForSelector('#h-discover-link', { timeout: 6000 });
+        await sleep(200);
+
+        const homeIds = await page.evaluate(() => [...document.querySelectorAll('#main section.section:not([hidden]), #h-discover-link')].map((s) => s.id));
+        const wantHome = ['h-listening', 'h-played', 'h-collections', 'h-added', 'h-svc-lists', 'h-svc-albums', 'h-forgotten', 'h-yours', 'h-svc-new', 'h-discover-link'];
+        check(JSON.stringify(homeIds) === JSON.stringify(wantHome), `${at}: Home exact section order (${homeIds.join(' > ')})`);
+
+        const addedText = await page.locator('#h-added').innerText();
+        check(addedText.includes('Local Added LP') && addedText.includes('Bookmarked TIDAL Song'), `${at}: #h-added mixes local additions + service bookmarks`);
+        check((await page.locator('#h-yours').innerText()).includes('Owned Song In Yours'), `${at}: #h-yours on Home keeps owned songs unfiltered`);
+
+        const leakedDiscoverReqs = state.hits.filter((h) => h.v.startsWith('/discover/explore') || h.v.startsWith('/listenbrainz') || /\/sources\/[^/]+\/discover/.test(h.v));
+        check(leakedDiscoverReqs.length === 0, `${at}: Home sends zero Discover/LB requests (${leakedDiscoverReqs.map((x) => x.v).join(', ')})`);
+
+        // Click #h-discover-link -> opens Discover
+        await page.locator('#h-discover-link').click();
+        await page.waitForSelector('#ex-svc-new .tile', { timeout: 6000 });
+        await page.waitForSelector('#ex-new .srow', { timeout: 6000 });
+        await sleep(200);
+
+        const discIds = await page.evaluate(() => [...document.querySelectorAll('#sexplore section.section:not([hidden])')].map((s) => s.id));
+        const wantDisc = ['ex-svc-new', 'ex-svc-discover', 'ex-lb', 'ex-following', 'ex-new-collections', 'ex-tags', 'ex-trending-songs', 'ex-trending-albums', 'ex-trending-artists', 'ex-similar-people', 'ex-concerts', 'ex-podcasts', 'ex-new'];
+        check(JSON.stringify(discIds) === JSON.stringify(wantDisc), `${at}: Discover exact section order (${discIds.join(' > ')})`);
+
+        const discText = await page.locator('#sexplore').innerText();
+        check(!discText.includes('Owned Duplicate Track') && !discText.includes('Owned Trending Song') && !discText.includes('Bookmarked Trending Song') && !discText.includes('Owned New Song') && !discText.includes('Owned LB Track') && !discText.includes('Bookmarked TIDAL Song'), `${at}: Discover dedups owned & bookmarked tracks across all new-music rows`);
+        check(discText.includes('Fresh Trending Song') && discText.includes('Brand New Pubky Song') && discText.includes('Fresh LB Track') && discText.includes('Suggested TIDAL Gem'), `${at}: Discover keeps non-owned new music`);
+        check(discText.includes('Node Artist Release') && discText.includes('Brand New TIDAL LP'), `${at}: Discover #ex-svc-new merges TIDAL & library new releases`);
+        check(!(await page.locator('#ex-svc-new').innerText()).includes('Saved TIDAL Album'), `${at}: Discover #ex-svc-new filters already saved album`);
+        check(await page.locator('#ex-concerts [data-city]').isVisible(), `${at}: node owner sees Concerts city prompt on Discover`);
+        await fx.cleanCopy(page);
+        if (w === 1280) {
+          await page.locator('#ex-svc-new [data-tile]', { hasText: 'Node Artist Release' }).click();
+          await sleep(150);
+          const itemPath = await page.evaluate(() => location.pathname);
+          check(itemPath === '/album/mb-99999999-0000-4000-8000-000000000999', `${at}: /library/new-releases Single opens as /album/mb-... (${itemPath})`);
+          check(!state.hits.some((h) => h.v.startsWith('/item/Single/')), `${at}: no invalid /item/Single request`);
+        }
+        check(state.errors.length === 0, `${at}: zero page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    // 2. Node listener: Discover shows public rows without services, lb, or Concerts city prompt, and Edit Discover hides unavailable rows
+    {
+      const fixtures = buildNodeFixtures({ role: 'listener' });
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track], fixtures });
+      await fx.go(page, '/discover');
+      await page.waitForSelector('#ex-trending-songs .srow', { timeout: 6000 });
+      await sleep(200);
+      const discIds = await page.evaluate(() => [...document.querySelectorAll('#sexplore section.section:not([hidden])')].map((s) => s.id));
+      check(!discIds.includes('ex-svc-new') && !discIds.includes('ex-svc-discover') && !discIds.includes('ex-lb') && !discIds.includes('ex-concerts'), `listener Discover omits svc/lb/empty concerts (${discIds.join(', ')})`);
+      check((await page.locator('#ex-concerts [data-city]').count()) === 0, `listener Discover omits city prompt`);
+      await page.click('#dedit');
+      await page.waitForSelector('#ex-edit');
+      check((await page.locator('#ex-edit [data-dshow="svc-new"]').count()) === 0 && (await page.locator('#ex-edit [data-dshow="lb"]').count()) === 0, 'listener Edit Discover hides owner-only svc/lb rows');
+      check(state.errors.length === 0, `listener Discover: zero page errors`);
+      await context.close();
+    }
+
+    // 3. Phone mode (412px): Home = mine + POST /library/history metadata + albumless local song navigation; Discover = new without concerts/lb
+    {
+      const playHistoryPosts = [];
+      const fixtures = {
+        ...buildNodeFixtures({ role: 'owner' }),
+        '/info': { body: { name: 'This phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'listens', 'songs', 'add-songs', 'homeserver-files', 'service-library', 'home', 'suggested-tags'] } },
+        '/library/home': {
+          body: {
+            recently_played_items: [{ id: null, uri: 'https://tidal.com/browse/track/77', page: 'https://tidal.com/browse/track/77', playable: 'tidal:track:77', title: 'Recent Phone Song', artist: 'Phone Artist', album: 'Phone Album', kind: 'track', image: IMG(9) }],
+            added_items: [{ id: 'lib-1', title: 'Phone Local Track', artist: 'Sefa', album: 'Journey', kind: 'track' }],
+            forgotten: [fx.track],
+          },
+        },
+        '/item/song/lib-1': { body: { title: 'Phone Local Track', artist: { name: 'Sefa' }, album: 'Journey', songs: [fx.track], plays_from: null } },
+      };
+      const { context, page, state } = await fx.create(browser, 412, { mobile: true, tracks: [fx.track], fixtures });
+      await stubArt(context);
+      await page.route('**/v1/library/history', async (r) => {
+        if (r.request().method() === 'POST') playHistoryPosts.push(JSON.parse(r.request().postData() || '{}'));
+        return r.fulfill({ status: 204, body: '' });
+      });
+      await page.route('**/v1/sources/tidal/stream/*', (r) => r.fulfill({ status: 200, contentType: 'audio/flac', body: Buffer.alloc(8) }));
+      await context.addInitScript(() => {
+        HTMLMediaElement.prototype.play = function () { return Promise.resolve(); };
+      });
+      await fx.go(page, '/');
+      await page.waitForSelector('#h-played .tile', { timeout: 6000 });
+      await page.waitForSelector('#h-svc-new .tile', { timeout: 6000 });
+      const phoneHomeIds = await page.evaluate(() => [...document.querySelectorAll('#main section.section:not([hidden]), #h-discover-link')].map((s) => s.id));
+      check(phoneHomeIds.includes('h-played') && phoneHomeIds.includes('h-added') && phoneHomeIds.includes('h-svc-lists') && phoneHomeIds.includes('h-svc-albums') && phoneHomeIds.includes('h-svc-new') && phoneHomeIds.includes('h-discover-link'), `phone Home shows mine + svc-new + discover link (${phoneHomeIds.join(', ')})`);
+      check(state.hits.filter((h) => h.v.startsWith('/discover/explore')).length === 0, 'phone Home sends zero /discover/explore requests');
+
+      // Clicking an albumless local track in phone #h-added opens /item/song/... (never /item/track/... or /item/album/...)
+      await page.locator('#h-added [data-tile]', { hasText: 'Phone Local Track' }).click();
+      await sleep(150);
+      const localSongPath = await page.evaluate(() => location.pathname);
+      check(localSongPath === '/song/lib-1' && state.hits.some((h) => h.v === '/item/song/lib-1'), `phone albumless local track opens /song/lib-1 & requests /item/song/lib-1 (${localSongPath})`);
+      check(!state.hits.some((h) => h.v.startsWith('/item/track/') || h.v.startsWith('/item/album/lib-1')), 'no bad /item/track or /item/album call for albumless song');
+
+      // Go to Discover -> verify no concerts / lb rows on phone mode (or in Edit Discover), and tap song sends metadata in /library/history
+      await fx.go(page, '/search');
+      await page.waitForSelector('#ex-trending-songs .srow', { timeout: 6000 });
+      check(await page.locator('#ex-concerts').count() === 0 && await page.locator('#ex-lb').count() === 0, 'phone Discover omits concerts and lb rows');
+      await page.click('#dedit');
+      await page.waitForSelector('#ex-edit');
+      check((await page.locator('#ex-edit [data-dshow="concerts"]').count()) === 0 && (await page.locator('#ex-edit [data-dshow="lb"]').count()) === 0, 'phone Edit Discover hides node-only concerts and lb rows');
+      await page.click('#ddone');
+      await page.locator('#ex-trending-songs [data-srow]').first().tap();
+      await sleep(300);
+      check(playHistoryPosts.some((p) => p.title === 'Fresh Trending Song' && p.artist === 'Trend Artist'), `phone play sends metadata in POST /v1/library/history (${JSON.stringify(playHistoryPosts)})`);
+      check(state.errors.length === 0, `phone mode: zero page errors (${state.errors.join(' | ')})`);
+      await context.close();
+    }
+
+    // 4. Legacy home_layout inheritance + Edit Home preserves non-Home IDs + Edit Discover saves discover_layout + admin Settings default
+    {
+      const putHomeLayouts = [];
+      const putDiscLayouts = [];
+      const legacyPrefs = {
+        home_layout: { applies: 'yours', value: { order: ['concerts', 'following', 'played', 'added', 'podcasts'], hidden: ['podcasts', 'forgotten'] } },
+        discover_layout: { applies: 'default', value: null },
+        quality: {},
+      };
+      const fixtures = buildNodeFixtures({ role: 'admin', prefs: legacyPrefs });
+      fixtures['/discover/explore/concerts'] = { body: { section: 'concerts', items: [{ kind: 'concert', uri: 'https://example.org/gig', title: 'Zurich Live', artist: 'Band' }] } };
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track], albums: [fx.track.album], fixtures });
+      await stubArt(context);
+      await fx.go(page, '/search');
+      await page.waitForSelector('#ex-following .srow', { timeout: 6000 });
+      await page.waitForSelector('#ex-concerts .list-row, #ex-concerts .hbody > *', { timeout: 6000 });
+      const inheritedOrder = await page.evaluate(() => [...document.querySelectorAll('#sexplore section.section:not([hidden])')].map((s) => s.id));
+      check(inheritedOrder.indexOf('ex-concerts') < inheritedOrder.indexOf('ex-following') && inheritedOrder.indexOf('ex-following') < inheritedOrder.indexOf('ex-new-collections') && !inheritedOrder.includes('ex-podcasts'), `Discover inherits legacy home_layout order and hidden podcasts (${inheritedOrder.join(' > ')})`);
+      await context.close();
+    }
+
+    {
+      const putPrefsBodies = [];
+      const putAdminHome = [];
+      const putAdminDisc = [];
+      const legacyPrefs = {
+        home_layout: { applies: 'yours', value: { order: ['concerts', 'following', 'played', 'added', 'podcasts'], hidden: ['podcasts', 'forgotten'] } },
+        discover_layout: { applies: 'default', value: null },
+        quality: {},
+      };
+      const fixtures = buildNodeFixtures({ role: 'admin', prefs: legacyPrefs });
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track], albums: [fx.track.album], fixtures });
+      await stubArt(context);
+      await page.route('**/v1/me/prefs', async (r) => {
+        if (r.request().method() === 'PUT') {
+          const b = JSON.parse(r.request().postData() || '{}');
+          putPrefsBodies.push(b);
+          if (b.home_layout !== undefined) fixtures['/me/prefs'].body.home_layout = b.home_layout ? { applies: 'yours', value: b.home_layout } : { applies: 'default', value: null };
+          if (b.discover_layout !== undefined) fixtures['/me/prefs'].body.discover_layout = b.discover_layout ? { applies: 'yours', value: b.discover_layout } : { applies: 'default', value: null };
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fixtures['/me/prefs'].body) });
+        }
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fixtures['/me/prefs'].body) });
+      });
+      await page.route('**/v1/home/layout', async (r) => {
+        if (r.request().method() === 'PUT') {
+          const b = JSON.parse(r.request().postData() || '{}');
+          putAdminHome.push(b);
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(b) });
+        }
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ order: [], hidden: [] }) });
+      });
+      await page.route('**/v1/discover/layout', async (r) => {
+        if (r.request().method() === 'PUT') {
+          const b = JSON.parse(r.request().postData() || '{}');
+          putAdminDisc.push(b);
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(b) });
+        }
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ order: [], hidden: [] }) });
+      });
+
+      await fx.go(page, '/');
+      await page.waitForSelector('#hedit');
+      await page.click('#hedit');
+      await page.waitForSelector('#h-edit [data-hup="1"]');
+      await page.click('#h-edit [data-hup="1"]');
+      await sleep(200);
+      const lastHomePut = putPrefsBodies.findLast((b) => b.home_layout);
+      check(lastHomePut && lastHomePut.home_layout.order.includes('concerts') && lastHomePut.home_layout.hidden.includes('podcasts'), `Edit Home preserves non-Home Discover IDs (${JSON.stringify(lastHomePut && lastHomePut.home_layout)})`);
+
+      await fx.go(page, '/search');
+      await page.waitForSelector('#dedit');
+      await page.click('#dedit');
+      await page.waitForSelector('#ex-edit [data-dshow="podcasts"]');
+      await page.click('#ex-edit [data-dshow="podcasts"]');
+      await sleep(200);
+      const lastDiscPut = putPrefsBodies.findLast((b) => b.discover_layout);
+      check(lastDiscPut && !lastDiscPut.discover_layout.hidden.includes('podcasts'), `Edit Discover saves discover_layout cleanly (${JSON.stringify(lastDiscPut && lastDiscPut.discover_layout)})`);
+
+      await fx.go(page, '/settings/nodehome');
+      await page.waitForSelector('#sethomedefault:not([disabled])', { timeout: 6000 });
+      await page.click('#sethomedefault');
+      await sleep(250);
+      check(putAdminHome.length === 1 && putAdminDisc.length === 1, `admin Make my Home the default saves both /home/layout and /discover/layout (${putAdminHome.length}, ${putAdminDisc.length})`);
+      check(state.errors.length === 0, `layouts & admin default: zero page errors`);
+      await context.close();
+    }
+
+    // 5. New account (no plays, services off vs service bookmarks, partial failure tolerance)
+    {
+      const fixtures = {
+        ...buildNodeFixtures({ role: 'owner' }),
+        '/zones': { body: [] },
+        '/library/home': { body: { recently_played: [], recently_added: [], forgotten: [] } },
+        '/playlists': { body: [] },
+        '/favourites': { body: { uris: [], tracks: [], albums: [], artists: [], other: [] } },
+        '/home/yours': { body: { section: 'yours', items: [] } },
+        '/sources/tidal/library/new': { status: 500, body: { error: 'TIDAL new releases failed' } },
+      };
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [], albums: [], fixtures });
+      await stubArt(context);
+      await fx.go(page, '/');
+      await page.waitForSelector('#h-added .tile', { timeout: 6000 });
+      await page.waitForSelector('#h-svc-albums .tile', { timeout: 6000 });
+      check(await page.locator('#h-none').isHidden() && await page.locator('#h-added').isVisible() && await page.locator('#h-svc-lists').isVisible(), 'new account with service bookmarks shows them at once even when svc-new 500s');
+      check(state.errors.length === 0, 'new account partial failure: zero page errors');
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+  console.log(`${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();

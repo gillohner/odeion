@@ -586,6 +586,8 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/discover/tag/{label}", get(tags::discover_tag))
         .route("/v1/discover/co-tags", get(tags::co_tags))
         .route("/v1/pubky/sync", post(pubky_sync))
+        .route("/v1/me/prefs", get(data::get_prefs).put(data::put_prefs))
+        .route("/v1/library/home", get(home::library_home))
         .route("/v1/library/history", post(data::played))
         .route("/v1/offline", get(songs::listing))
         .route("/v1/phone/storage", get(files::status).put(files::choose))
@@ -609,6 +611,7 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/sources/{source}/library/{kind}", get(library::page))
         .route("/v1/sources/{source}/discover", get(library::discover))
         .route("/v1/home/{section}", get(home::section))
+        .route("/v1/discover/explore/{section}", get(home::explore_section))
         .route(
             "/v1/sources/{source}/downloads",
             axum::routing::post(svc_downloads::start),

@@ -165,54 +165,323 @@
       cs.onclick = async () => { const city = ci ? ci.value.trim() : ''; if (!city) return; try { const l = await api('PUT', '/home/location', { city }); cityDraft = null; homeCache.clear(); toast(`Concerts near ${l.label}`); render(); } catch (e) { toast(e.message, 'error'); } };
     }
   };
-  const renderExplore = async (box, api) => {
+  const HOME_ROW_DEFS = [
+    ['listening', 'Listening now'],
+    ['played', 'Recently played'],
+    ['collections', 'Your collections'],
+    ['added', 'Recently added'],
+    ['svc-lists', 'Your collections on your services'],
+    ['svc-albums', 'Your albums on your services'],
+    ['forgotten', 'Forgotten bookmarks'],
+    ['yours', 'Yours on Pubky'],
+    ['svc-new', 'New from artists you like'],
+  ];
+  const HOME_ROW_IDS = HOME_ROW_DEFS.map(([k]) => k);
+  const DISCOVER_ROW_DEFS = [
+    ['svc-new', 'New from artists you like'],
+    ['svc-discover', 'Suggested on TIDAL'],
+    ['lb', 'Recommended for you'],
+    ['following', 'From people you follow'],
+    ['new-collections', 'New collections'],
+    ['tags', 'Tags to explore'],
+    ['trending-songs', 'Trending songs', { windows: true, h: 300 }],
+    ['trending-albums', 'Trending albums', { windows: true }],
+    ['trending-artists', 'Trending artists', { windows: true }],
+    ['similar-people', 'People with similar taste', { h: 120 }],
+    ['concerts', 'Concerts near you', { h: 80 }],
+    ['podcasts', 'Podcasts'],
+    ['new', 'New on Pubky', { h: 120 }],
+  ];
+  const DISCOVER_ROW_IDS = DISCOVER_ROW_DEFS.map(([k]) => k);
+  const discoverDefs = () => {
+    const svcOk = (phoneMode() || can('owner_music')) && offers('service-library');
+    const ownerNode = !phoneMode() && can('owner_music');
+    return DISCOVER_ROW_DEFS.filter(([k]) => (!phoneMode() || k !== 'concerts') && (!k.startsWith('svc-') || svcOk) && (k !== 'lb' || ownerNode));
+  };
+  // Keep saved row order and insert newly added rows near their natural default neighbours
+  const orderLayoutRows = (defs, savedOrder) => {
+    const known = defs.map(([k]) => k);
+    const base = (savedOrder || []).filter((k) => known.includes(k));
+    if (!base.length) return known;
+    const out = [...base];
+    for (let i = 0; i < known.length; i++) {
+      const k = known[i];
+      if (out.includes(k)) continue;
+      let at = 0;
+      for (let j = i - 1; j >= 0; j--) {
+        const p = out.indexOf(known[j]);
+        if (p >= 0) { at = p + 1; break; }
+      }
+      out.splice(at, 0, k);
+    }
+    return out;
+  };
+  const mergeForeignLayoutIds = (defs, oldLay, next) => {
+    const known = new Set(defs.map(([k]) => k));
+    const keepOrder = ((oldLay && oldLay.order) || []).filter((k) => !known.has(k));
+    const keepHidden = ((oldLay && oldLay.hidden) || []).filter((k) => !known.has(k));
+    return { order: [...(next.order || []), ...keepOrder], hidden: [...new Set([...(next.hidden || []), ...keepHidden])] };
+  };
+  const effectiveDiscoverLayout = (prefs) => {
+    const dl = prefs && prefs.discover_layout;
+    const dv = dl && dl.value;
+    if (dl && (dl.applies === 'yours' || (dv && ((dv.order && dv.order.length) || (dv.hidden && dv.hidden.length))))) {
+      return { order: dv.order || [], hidden: dv.hidden || [] };
+    }
+    const hv = (prefs && prefs.home_layout && prefs.home_layout.value) || {};
+    const dSet = new Set(DISCOVER_ROW_IDS);
+    return {
+      order: (hv.order || []).filter((k) => dSet.has(k)),
+      hidden: (hv.hidden || []).filter((k) => dSet.has(k)),
+    };
+  };
+  const loadLayoutPrefs = async () => {
+    if (state.prefsLayouts) return state.prefsLayouts;
+    const p = await api('GET', '/me/prefs').catch(() => null);
+    if (p) {
+      state.prefsCache = { at: Date.now(), v: p };
+      const home = (p.home_layout && p.home_layout.value) || { order: [], hidden: [] };
+      const discover = effectiveDiscoverLayout(p);
+      state.prefsLayouts = { home, discover, raw: p };
+      return state.prefsLayouts;
+    }
+    const [home, disc] = await Promise.all([
+      api('GET', '/home/layout').catch(() => ({ order: [], hidden: [] })),
+      api('GET', '/discover/layout').catch(() => ({ order: [], hidden: [] })),
+    ]);
+    const discover = ((disc.order && disc.order.length) || (disc.hidden && disc.hidden.length)) ? disc : {
+      order: (home.order || []).filter((k) => DISCOVER_ROW_IDS.includes(k)),
+      hidden: (home.hidden || []).filter((k) => DISCOVER_ROW_IDS.includes(k)),
+    };
+    state.prefsLayouts = { home, discover, raw: null };
+    return state.prefsLayouts;
+  };
+  const normMediaIds = (u) => {
+    const out = [];
+    if (!u) return out;
+    const s = String(u).trim();
+    out.push(s, s.toLowerCase());
+    const tm = s.match(/(?:^|tidal\.com\/(?:browse\/)?)(track|album)[:/](\d+)/i);
+    if (tm) out.push(`tidal:${tm[1].toLowerCase()}:${tm[2]}`);
+    const qm = s.match(/(?:^|qobuz(?::|\.com\/))(track|album)[:/]([A-Za-z0-9]+)/i);
+    if (qm) out.push(`qobuz:${qm[1].toLowerCase()}:${qm[2]}`);
+    return out;
+  };
+  const itemAllIds = (it) => [it.uri, it.page, it.url, it.playable, it.id && it._svc ? `${it._svc}:${it.id}` : it.id, ...(it.also_on || []).map((a) => a && a.uri)].flatMap(normMediaIds);
+  const savedSetFor = (svcKey) => {
+    const set = new Set();
+    for (const u of (state.favUris || [])) for (const x of normMediaIds(u)) set.add(x);
+    for (const t of (svcHomeKept(svcKey) || [])) for (const x of itemAllIds(t)) set.add(x);
+    return set;
+  };
+  const isKnownOrBookmarkedTrack = (it) => {
+    if (!it) return false;
+    const k = (it.kind || '').toLowerCase();
+    if (k && k !== 'track' && k !== 'song') return false;
+    if (it.in_library != null || it.library_track_id != null) return true;
+    const set = savedSetFor('svc-tracks');
+    if (!set.size) return false;
+    return itemAllIds(it).some((x) => set.has(x));
+  };
+  const isKnownOrSavedAlbum = (it) => {
+    if (!it) return false;
+    if (it.in_library != null || it.library_album_id != null) return true;
+    const set = savedSetFor('svc-albums');
+    if (!set.size) return false;
+    return itemAllIds(it).some((x) => set.has(x));
+  };
+  const renderLayoutEditor = (id, title, ordered, defs, lay, btnPrefix) => {
+    const rowOf = (k) => defs.find(([x]) => x === k);
+    const showRow = (k) => !(lay.hidden || []).includes(k);
+    return `<section class="section homeedit" id="${id}"><div class="section-head"><h3>${esc(title)}</h3><button class="btn sm primary" id="${btnPrefix}done">Done</button></div><div class="list compact">${ordered.map((k, i) => `<div class="list-row"><label class="grow"><input type="checkbox" data-${btnPrefix}show="${k}" ${showRow(k) ? 'checked' : ''}> ${esc(rowOf(k)[1])}</label><button class="icon-btn" data-${btnPrefix}up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move ${esc(rowOf(k)[1])} up">${icon('chevron', 'ic up')}</button><button class="icon-btn" data-${btnPrefix}down="${i}" ${i === ordered.length - 1 ? 'disabled' : ''} aria-label="Move ${esc(rowOf(k)[1])} down">${icon('chevron')}</button></div>`).join('')}</div></section>`;
+  };
+  const wireLayoutEditor = (main, { view, defs, ordered, lay, btnPrefix, stateKey, savedKey, editKey, prefKey, preserveForeign = false }) => {
+    const saveLayout = (next) => {
+      if (!state[savedKey]) state[savedKey] = state[stateKey];
+      state[stateKey] = next;
+      state.prefsLayouts = null;
+      render();
+      const send = preserveForeign ? mergeForeignLayoutIds(defs, state[savedKey] || lay, next) : next;
+      const pendKey = `${prefKey}Pending`;
+      const savKey = `${prefKey}Saving`;
+      state[pendKey] = send;
+      if (state[savKey]) return;
+      state[savKey] = (async () => {
+        while (state[pendKey]) {
+          const body = state[pendKey]; state[pendKey] = null;
+          try {
+            const p = await api('PUT', '/me/prefs', { [prefKey]: body });
+            state.prefsCache = { at: Date.now(), v: p };
+            state.prefsLayouts = null;
+            state[savedKey] = (p[prefKey] && p[prefKey].value) || body;
+          } catch (e) {
+            toast(e.message, 'error');
+            if (!state[pendKey]) { state[stateKey] = state[savedKey]; if (state.view === view) render(); }
+          }
+        }
+        state[savKey] = null;
+      })();
+    };
+    const dn = $(`#${btnPrefix}done`, main); if (dn) dn.onclick = () => { state[editKey] = false; render(); };
+    $$(`[data-${btnPrefix}show]`, main).forEach((c) => c.onchange = () => {
+      const hidden = new Set(lay.hidden || []);
+      if (c.checked) hidden.delete(c.dataset[`${btnPrefix}show`]); else hidden.add(c.dataset[`${btnPrefix}show`]);
+      saveLayout({ order: ordered, hidden: [...hidden] });
+    });
+    const move = (i, d) => { const o = [...ordered]; const [x] = o.splice(i, 1); o.splice(i + d, 0, x); saveLayout({ order: o, hidden: lay.hidden || [] }); };
+    $$(`[data-${btnPrefix}up]`, main).forEach((b) => b.onclick = () => move(Number(b.dataset[`${btnPrefix}up`]), -1));
+    $$(`[data-${btnPrefix}down]`, main).forEach((b) => b.onclick = () => move(Number(b.dataset[`${btnPrefix}down`]), 1));
+  };
+  const renderDiscover = async (box, api, ordered, lay, editOpen) => {
     if (!box) return;
     const gen = navGen;
-    const rows = [
-      ['tags', 'Tags to explore'],
-      ['new-collections', 'New collections'],
-      ['following', 'From people you follow'],
-      ['similar-people', 'People with similar taste'],
-    ];
-    const normalizeSec = (key, raw) => {
-      const s = raw || { section: key };
-      s.section = s.section || key;
-      s.items = s.items || [];
-      s.tags = s.tags || [];
-      s.collections = s.collections || [];
-      s.people = s.people || [];
-      return s;
+    const win = state.discoverWindow || state.homeWindow || '7d';
+    const here = () => gen === navGen && state.view === 'search' && !(state.viewArg && state.viewArg.q) && box.isConnected;
+    const defs = discoverDefs();
+    const rowOf = (k) => defs.find(([x]) => x === k);
+    const svcAllowed = () => (phoneMode() || can('owner_music')) && offers('service-library');
+    const showRow = (k) => !(lay.hidden || []).includes(k) && !!rowOf(k);
+    const visible = ordered.filter(showRow);
+    const PUBKY_DISC = ['following', 'new-collections', 'tags', 'similar-people', 'trending-songs', 'trending-albums', 'trending-artists', 'concerts', 'podcasts', 'new'];
+    const secHtml = (k) => {
+      const [, title, opts = {}] = rowOf(k);
+      if (k.startsWith('svc-')) return svcHomeSec(k, filterNewSvcItems(k, svcHomeKept(k, 'ex-') || []), 'ex-');
+      if (k === 'lb') return '<div id="ex-lbwrap"></div>';
+      return `<section class="section" id="ex-${k}" ${homeCount('f:ex:' + k, undefined, 0) ? 'hidden' : ''}><div class="section-head"><h3>${esc(title)}</h3>${opts.windows ? `<span class="chips win" ${win !== '7d' || homeCount('w:ex:' + k, undefined, 1) ? '' : 'hidden'}>${WINDOWS.map(([w, l]) => `<button class="chip ${w === win ? 'on' : ''}" data-win="${w}">${l}</button>`).join('')}</span>` : ''}<button class="link" data-seeall="${k}" ${homeCount('s:ex:' + k, undefined, 1) ? '' : 'hidden'}>See all</button></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:ex:' + k, undefined, opts.h || 140)}px"></div></div></section>`;
     };
-    box.innerHTML = rows.map(([key, title]) => `<section class="section" id="ex-${key}"><div class="section-head"><h3>${esc(title)}</h3></div><div class="hbody"><div class="skeleton" style="height:96px"></div></div></section>`).join('');
-    const results = new Map();
-    const loadOne = async (key, kept = false) => {
-      const el = $(`#ex-${key} .hbody`, box);
-      if (!el) return;
-      const sc = await api('GET', `/discover/explore/${key}`)
-        .then((d) => normalizeSec(key, d))
-        .catch((e) => normalizeSec(key, { error: e.message }));
-      if (gen !== navGen || state.view !== 'search' || (state.viewArg && state.viewArg.q) || !box.isConnected || !el.isConnected) return;
-      results.set(key, sc);
-      if (results.size === rows.length && rows.every(([k]) => results.get(k)?.needs === 'contact')) {
-        const note = results.get('tags')?.note || 'Set the upstream contact in Settings to explore tags, collections and people on Pubky.';
-        box.innerHTML = `<section class="section"><div class="section-head"><h3>Discover on Pubky</h3></div><p class="muted small">${esc(note)}</p></section>`;
+    const editHtml = editOpen ? renderLayoutEditor('ex-edit', 'Rows on Discover', ordered, defs, lay, 'd') : '';
+    box.innerHTML = editHtml + visible.map(secHtml).join('');
+    if (editOpen) wireLayoutEditor(box, { view: 'search', defs, ordered, lay, btnPrefix: 'd', stateKey: 'discoverLayout', savedKey: 'discoverSaved', editKey: 'discoverEdit', prefKey: 'discover_layout', preserveForeign: true });
+    $$('[data-win]', box).forEach((b) => b.onclick = () => { state.discoverWindow = b.dataset.win; state.homeWindow = b.dataset.win; render(); });
+    $$('[data-seeall]', box).forEach((b) => b.onclick = () => setView('home-section', { section: b.dataset.seeall, window: win, from: 'search' }));
+
+    const warmDedup = () => {
+      const ps = [];
+      if (offers('bookmarks') && can('collections') && (!state.favUris || !state.favUris.size)) ps.push(loadFavourites().catch(() => {}));
+      if (svcAllowed() && !isOffline()) {
+        if (!(svcHomeKept('svc-tracks') || []).length) ps.push(loadSvcRecentBookmarks().catch(() => {}));
+        if (!(svcHomeKept('svc-albums') || []).length) {
+          const albKey = svcHomeKey('svc-albums');
+          ps.push(Promise.all(SVC_LIB.map(([svc]) => svcHomeAsk(svc, 'albums').catch(() => null))).then((lists) => {
+            if (albKey !== svcHomeKey('svc-albums')) return;
+            const items = interleave(lists.filter(Boolean)).slice(0, 12);
+            try { if (items.length) localStorage.setItem(albKey, JSON.stringify(items)); } catch { /* blocked store */ }
+          }).catch(() => {}));
+        }
+      }
+      return ps.length ? Promise.all(ps) : Promise.resolve();
+    };
+    const dedupReady = warmDedup();
+
+    loadSvcHome(box, 'search', visible.filter((k) => k.startsWith('svc-')), undefined, 'ex-', dedupReady);
+
+    if (visible.includes('lb') && !phoneMode() && can('owner_music')) {
+      Promise.all([api('GET', '/listenbrainz'), dedupReady]).then(async ([lb]) => {
+        if (!lb || !lb.connected || !here()) return;
+        const recs = await api('GET', '/listenbrainz/recommendations?limit=25');
+        const wrap = $('#ex-lbwrap', box);
+        const filtered = (recs || []).filter((x) => !isKnownOrBookmarkedTrack(x)).slice(0, 10);
+        if (!wrap || !here() || !filtered.length) return;
+        const songs = filtered.map((x, k) => ({ no: k + 1, title: itemName(x), artist: x.artist, image: x.image, page: x.page || x.uri, uri: x.playable || null, id: idOf(x.uri) }));
+        wrap.innerHTML = `<section class="section fadein" id="ex-lb"><div class="section-head"><h3>Recommended for you</h3><span class="muted small">from your ListenBrainz listens</span></div>${songRows(songs, { numbers: 'index' })}</section>`;
+        bindSongRows($('#ex-lb', box), songs, {});
+      }).catch(() => {});
+    }
+
+    const pubkyFail = new Map();
+    let pubkyAsking = 0;
+    const failLine = () => {
+      if (!here()) return null;
+      const names = visible.filter((k) => pubkyFail.has(k) && $(`#ex-${k} .hbody`, box));
+      if (!names.length) return null;
+      const tr = win === '7d' ? -1 : names.findIndex((k) => k.startsWith('trending'));
+      if (tr > 0) names.unshift(names.splice(tr, 1)[0]);
+      const asking = (k) => PUBKY_DISC.includes(k) && !pubkyFail.has(k) && $(`#ex-${k}:not([hidden]) .hbody > .skeleton`, box);
+      const inTrend = names[0].startsWith('trending');
+      const waits = visible.slice(0, visible.indexOf(names[0])).some((k) => (win === '7d' || !inTrend || k.startsWith('trending')) && asking(k))
+        || (win !== '7d' && !inTrend && visible.some((k) => k.startsWith('trending') && asking(k)));
+      if (waits) return null;
+      const at = document.activeElement;
+      let moved = false; let lead = null;
+      names.forEach((name, i) => {
+        const el = $(`#ex-${name} .hbody`, box); const sect = el.parentElement;
+        const wins = $(`#ex-${name} .section-head .chips.win`, box);
+        if (wins && wins.contains(at) && (i || win === '7d')) moved = true;
+        homeCount('w:ex:' + name, 0); homeCount('f:ex:' + name, i ? 1 : 0);
+        const see = $(`#ex-${name} [data-seeall]`, box); if (see) see.hidden = true;
+        if (i) { if (el.contains(at)) moved = true; el.innerHTML = ''; sect.hidden = true; return; }
+        lead = el;
+        const why = [...new Set(names.map((k) => pubkyFail.get(k)))].join('\n');
+        const b = $('[data-hretry]', el); const had = !!b && b.parentElement.querySelector('[title]') && b.parentElement.querySelector('[title]').title === why;
+        if (!had) { if (b && b === at) moved = true; el.innerHTML = homeBody({ error: why }, name, false); el.parentElement.classList.add('fadein'); }
+        sect.hidden = false;
+        if (wins) wins.hidden = win === '7d';
+        retryOn(el, askAgain);
+        homeCount('h:ex:' + name, Math.round(el.offsetHeight)); if (see) homeCount('s:ex:' + name, 0);
+      });
+      if (moved && lead) { const rb = $('[data-hretry]', lead); if (rb) rb.focus(); }
+      return lead;
+    };
+    const noContact = (s) => {
+      if (!here()) return;
+      if (!$('#ex-needcontact', box)) {
+        const first = visible.filter((k) => PUBKY_DISC.includes(k)).map((k) => document.getElementById('ex-' + k)).find(Boolean) || s;
+        const act = can('settings') ? ' <button class="btn sm lineact" type="button">Add it</button>' : '';
+        const text = can('settings')
+          ? 'Trending music, tags and picks from people on Pubky show up here once an email or website is set.'
+          : 'Trending music, tags and picks from people on Pubky aren\u2019t set up yet.';
+        first.insertAdjacentHTML('beforebegin', `<section class="section fadein" id="ex-needcontact"><div class="card small">${esc(text)}${act}</div></section>`);
+        const btn = $('#ex-needcontact button', box);
+        if (btn) btn.onclick = openContact;
+      }
+      s.remove();
+    };
+    const loadOne = (name) => Promise.all([loadHomeSection(name, name.startsWith('trending') ? win : null, undefined, '/discover/explore'), dedupReady]).then(([sc]) => {
+      const el = $(`#ex-${name} .hbody`, box); if (!el || !here()) return;
+      if (sc.needs === 'contact') { noContact(el.parentElement); if (pubkyFail.size && !pubkyAsking) failLine(); return; }
+      if (sc.error) { pubkyFail.set(name, sc.error); if (!pubkyAsking) failLine(); return; }
+      pubkyFail.delete(name);
+      if (['trending-songs', 'new', 'following'].includes(name)) {
+        sc = { ...sc, items: (sc.items || []).filter((it) => !isKnownOrBookmarkedTrack(it)) };
+      }
+      const empty = !sc.needs && !sc.partial && !(sc.items || []).length && !(sc.tags || []).length && !(sc.collections || []).length && !(sc.people || []).length;
+      if (empty && !(name.startsWith('trending') && win !== '7d')) {
+        homeCount('f:ex:' + name, 1);
+        el.parentElement.remove();
+        if (pubkyFail.size && !pubkyAsking) failLine();
         return;
       }
-      el.innerHTML = homeBody(sc, key, false);
-      bindHome(el, sc);
-      retryOn(el, (had) => { holdRow(el); loadOne(key, had); });
-      focusRetry(el, kept);
+      homeCount('f:ex:' + name, 0);
+      saveCityDraft(el);
+      el.innerHTML = homeBody(sc, name, false); el.parentElement.hidden = false; el.parentElement.classList.add('fadein'); bindHome(el, sc);
+      if (sc.partial) retryOn(el, (kept) => { holdRow(el); loadOne(name).then(() => { const b2 = $(`#ex-${name} .hbody`, box); if (b2) focusRetry(b2, kept); }); });
+      const wins = $(`#ex-${name} .section-head .chips.win`, box);
+      if (wins) { wins.hidden = false; homeCount('w:ex:' + name, 1); }
+      const see = $(`#ex-${name} [data-seeall]`, box);
+      if (see) see.hidden = !(sc.items.length > 6 || sc.tags.length > 20 || (sc.collections && sc.collections.length > 8) || (sc.people && sc.people.length > 8));
+      homeCount('h:ex:' + name, Math.round(el.offsetHeight)); if (see) homeCount('s:ex:' + name, see.hidden ? 0 : 1);
+      if (pubkyFail.size && !pubkyAsking) failLine();
+    });
+    const askAgain = (kept) => {
+      const names = [...pubkyFail.keys()]; const lead = failLine(); pubkyFail.clear();
+      if (lead) holdRow(lead);
+      pubkyAsking++;
+      Promise.all(names.map((n) => loadOne(n).catch((e) => console.error(e)))).then(() => {
+        pubkyAsking--; if (pubkyAsking) return;
+        const line = failLine();
+        if (kept) focusRetry(line || (lead && lead.isConnected ? lead : null), kept);
+      });
     };
-    await Promise.all(rows.map(([key]) => loadOne(key, false)));
+    await Promise.all(visible.filter((k) => PUBKY_DISC.includes(k)).map((k) => loadOne(k)));
   };
-  const homeCache = new Map(); // section|window → { at, sec }
+  const homeCache = new Map(); // base|section|window → { at, sec }
   let homeCacheGen = 0;
   { const clear = homeCache.clear.bind(homeCache); homeCache.clear = () => { homeCacheGen++; clear(); }; }
-  const loadHomeSection = async (name, window, limit) => {
-    const key = `${name}|${window || ''}|${limit || ''}`; const c = homeCache.get(key);
+  const loadHomeSection = async (name, window, limit, base = '/home') => {
+    const key = `${base}|${name}|${window || ''}|${limit || ''}`; const c = homeCache.get(key);
     if (c && Date.now() - c.at < 60000) return c.sec;
     const gen = homeCacheGen;
-    const sec = await api('GET', `/home/${name}?${new URLSearchParams({ ...(window ? { window } : {}), ...(limit ? { limit } : {}) })}`).catch((e) => ({ section: name, items: [], tags: [], error: e.message }));
+    const sec = await api('GET', `${base}/${name}?${new URLSearchParams({ ...(window ? { window } : {}), ...(limit ? { limit } : {}) })}`).catch((e) => ({ section: name, items: [], tags: [], error: e.message }));
     sec.items = sec.items || []; sec.tags = sec.tags || [];
     // "Needs a contact / a sign-in" answers are not kept: they change as soon as the owner acts
     if (gen === homeCacheGen && !sec.error && !sec.needs && !sec.partial) homeCache.set(key, { at: Date.now(), sec });

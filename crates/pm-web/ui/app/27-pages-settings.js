@@ -235,11 +235,12 @@
           const hsHere = !!(bundled && bundled.configured && bundled.reachable);
           let pk = null; try { pk = await api('GET', '/pubky'); state.pubkyStatus = pk; state.pubkyUser = pk.user || null; pubkyHeard(); } catch { /* no pubky config */ }
           const fresh = (c) => c && Date.now() - c.at < 30000;
-          const [nodeMap, prefs, apps, nodeHome] = await Promise.all([
+          const [nodeMap, prefs, apps, nodeHome, nodeDisc] = await Promise.all([
             api('GET', '/node').catch(() => null),
             fresh(state.prefsCache) ? state.prefsCache.v : (() => { const gen = state.prefsGen || 0; return api('GET', '/me/prefs').then((v) => { if (gen === (state.prefsGen || 0)) state.prefsCache = { at: Date.now(), v }; return v; }).catch(() => null); })(), // an answer older than a change isn't kept
             api('GET', '/node/apps').catch(() => null),
             api('GET', '/home/layout').catch(() => null),
+            api('GET', '/discover/layout').catch(() => null),
           ]);
           if (state.view !== 'settings') return;
           if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; } // (this draw ends when the newer one is drawn)
@@ -258,7 +259,10 @@
           const zoneRows = zoneList().map((z) => row(esc(z.name), esc(z.id === BROWSER ? deviceWords(z) : z.output || ''), `${zoneStatePill(z)}${z.id !== BROWSER ? `<button class="btn sm ${state.dspOpen === z.id ? 'primary' : 'ghost'}" data-dsp="${esc(z.id)}">DSP</button>` : ''}${String(z.id).startsWith('group:') ? `<button class="btn sm ghost" data-zone-del="${esc(z.id)}">Remove</button>` : ''}`)).join('');
           const applies = (a) => (a === 'yours' ? 'Yours' : 'The node’s default');
           const homeL = prefs && prefs.home_layout;
-          const homeTab = group('Your Home', row('Rows on Home', `${homeL ? `${applies(homeL.applies)}. ` : ''}Which rows show and in what order; change them with Edit Home on Home.`, `<button class="btn ghost" id="sethomeedit">${icon('settings')} Edit Home</button>${homeL && homeL.applies === 'yours' ? ' <button class="btn ghost" id="sethomereset">Use the node’s default</button>' : ''}`)
+          const discL = prefs && prefs.discover_layout;
+          const homeTab = group('Your Home and Discover',
+            row('Rows on Home', `${homeL ? `${applies(homeL.applies)}. ` : ''}Which rows show and in what order; change them with Edit Home on Home.`, `<button class="btn ghost" id="sethomeedit">${icon('settings')} Edit Home</button>${homeL && homeL.applies === 'yours' ? ' <button class="btn ghost" id="sethomereset">Use the node’s default</button>' : ''}`)
+            + row('Rows on Discover', `${discL ? `${applies(discL.applies)}. ` : ''}Which rows show and in what order; change them with Edit Discover on Discover.`, `<button class="btn ghost" id="setdiscedit">${icon('settings')} Edit Discover</button>${discL && discL.applies === 'yours' ? ' <button class="btn ghost" id="setdiscreset">Use the node’s default</button>' : ''}`)
             + row('Saved on', prefs ? (prefs.saved_on === 'homeserver' ? 'Your homeserver, so it follows you to every node and device.' : 'This node for now; it goes to your homeserver once it can be reached.') : '', ''));
           const qEntries = Object.entries((prefs && prefs.quality) || {});
           const qualityGroup = qEntries.length
@@ -306,17 +310,20 @@
           )) : '';
           const discover = group('Contact', block('Your email or website', 'The music index (Pinakes), MusicBrainz and Wikipedia ask each app for a way to reach whoever runs it. It goes only to them, and turns on what people on Pubky play.', `<div class="toolbar"><input class="input" id="contact" placeholder="you@example.org or https://your.site" value="${esc(ns.contact)}" aria-label="Your email or website"><button class="btn primary" id="contactsave">Save</button><span class="pill ${ns.discovery ? 'ok' : 'warn'}">${ns.unread ? 'Couldn’t read this' : ns.discovery ? 'Music from Pubky is on' : (ns.contact || '').trim() ? 'Music from Pubky is off: Save tries again' : 'Music from Pubky is off'}</span>${ns.unread ? `<span class="muted small" id="contactwhy">${esc(unreadWhy)}</span><button class="btn sm again" type="button" id="contactreload">Try again</button>` : ''}</div>`), 'set-discover')
             + nodeSug
-            + group('Concerts', block('Your city', 'For concerts near you on Home. Looked up once on OpenStreetMap; it stays on this node.', '<div class="toolbar"><input class="input" id="loccity" placeholder="City" aria-label="Your city"><button class="btn" id="locsave">Save</button><button class="btn ghost" id="locclear">Clear</button><span class="muted small" id="loccur"></span></div>'));
+            + group('Concerts', block('Your city', 'For concerts near you on Discover. Looked up once on OpenStreetMap; it stays on this node.', '<div class="toolbar"><input class="input" id="loccity" placeholder="City" aria-label="Your city"><button class="btn" id="locsave">Save</button><button class="btn ghost" id="locclear">Clear</button><span class="muted small" id="loccur"></span></div>'));
           const backup = `<div id="backupcard">${group('Download a backup', block('', 'One file with everything needed to rebuild this node: matches and corrections, collections, bookmarks, tags, play history, queues and settings. Never your music files.', `<form id="bkform" class="stack"><label class="small" for="bkpass">Passphrase for your sign-ins (TIDAL, Spotify, ListenBrainz, Pubky…)</label><input class="input" id="bkpass" type="password" autocomplete="new-password" placeholder="Leave empty to leave sign-ins out"><input class="input" id="bkpass2" type="password" autocomplete="new-password" placeholder="The same passphrase again" aria-label="Repeat the passphrase" hidden><p class="muted small">Without it you can restore everything else and sign in to those services again. Nothing opens the sign-ins without it.</p><div class="actions"><button class="btn primary" id="bkdown" type="submit">${icon('download')} Download a backup</button></div></form>`))
             + group('Every day or week, to a folder', block('', '', '<div id="bksched"><div class="skeleton" style="height:60px"></div></div>'))
             + group('Restore', block('', 'Replaces this node’s library and settings with the backup’s. Your music files are not touched.', `<label class="btn file-btn">${icon('upload')} Choose a backup file<input type="file" id="rsfile" accept=".pmbackup,.zip"></label><div id="rsout"></div>`))}</div>`;
           const about = group('Overview', row('Name', '', esc(info.name)) + row('Version', '', esc(info.version)) + row('Library', '', `${countOf(info.library.tracks, 'songs')} · ${countOf(info.library.albums, 'albums')} · ${countOf(info.library.artists, 'artists')}`) + row('Files', '', `${info.library.files}${info.library.missing_files ? ` · <span class="warn-text">${info.library.missing_files} missing</span>` : ''}`));
-          const mine = state.homeLayout || (homeL && homeL.value) || null;
+          const mine = (homeL && homeL.value) || state.homeSaved || state.homeLayout || null;
+          const mineDisc = (discL && discL.value) || state.discoverSaved || (prefs && effectiveDiscoverLayout(prefs)) || null;
           const shape = (l) => JSON.stringify([l.order || [], [...(l.hidden || [])].sort()]);
           const same = (x, y) => !!x && !!y && shape(x) === shape(y);
           const rowsOf = (l) => { if (!l) return 'Couldn’t read the node’s default'; const o = (l.order || []).length; const h = (l.hidden || []).length; if (!o && !h) return 'The built-in rows, in the built-in order'; return `${o ? `${countOf(o, 'rows')} arranged` : 'The built-in order'}${h ? `, ${countOf(h, 'rows')} hidden` : ''}`; };
-          const canSetDefault = !!mine && (!homeL || homeL.applies === 'yours') && !same(mine, nodeHome);
-          const whyDefault = !mine ? 'Your Home couldn’t be read.' : canSetDefault ? 'Copies your Home’s rows and order to the node; your own stays yours.' : homeL && homeL.applies !== 'yours' ? 'You haven’t arranged your own Home yet; use Edit Home on Home first.' : 'Your Home already is the default.';
+          const hasOwnHome = !!(homeL && homeL.applies === 'yours');
+          const hasOwnDisc = !!(discL && discL.applies === 'yours');
+          const canSetDefault = (!!mine && hasOwnHome && !same(mine, nodeHome)) || (!!mineDisc && hasOwnDisc && !same(mineDisc, nodeDisc));
+          const whyDefault = (!mine && !mineDisc) ? 'Your layout couldn’t be read.' : canSetDefault ? 'Copies your Home and Discover rows and order to the node; your own stay yours.' : (!hasOwnHome && !hasOwnDisc) ? 'You haven’t arranged your own Home or Discover yet; use Edit Home or Edit Discover first.' : 'Your Home and Discover already are the default.';
           const defaultHomeGroup = group('The default Home', row('Rows on Home for everyone', `${rowsOf(nodeHome)}. What Home shows to everyone who hasn’t arranged their own.`, '')
             + row('Make yours the default', `<span id="sethomedefault-why">${whyDefault}</span>`, `<button class="btn ghost" id="sethomedefault" aria-describedby="sethomedefault-why" ${canSetDefault ? '' : 'disabled'}>${icon('home')} Make my Home the default for everyone</button>`));
           const getStartedGroup = group('Get started', row('First steps on Home', ns.first_steps_hidden ? 'Hidden for everyone on this node.' : 'Shown on Home until its steps are done or you hide them.', `<input type="checkbox" class="switch" role="switch" id="firststeps" ${ns.first_steps_hidden ? '' : 'checked'} aria-label="First steps on Home">`));
@@ -388,8 +395,10 @@
           wireAppDiag(main);
           $$('[data-view-go]', main).forEach((b) => b.onclick = () => setView(b.dataset.viewGo, b.dataset.viewArg || null));
           const he = $('#sethomeedit'); if (he) he.onclick = () => { state.homeEdit = true; setView('home'); };
-          const hd = $('#sethomedefault'); if (hd) hd.onclick = async () => { hd.disabled = true; try { await api('PUT', '/home/layout', { order: mine.order || [], hidden: mine.hidden || [] }); toast('Your Home is the default for everyone now'); render(); } catch (e) { hd.disabled = false; toast(e.message, 'error'); } };
-          const hr = $('#sethomereset'); if (hr) hr.onclick = async () => { try { await api('PUT', '/me/prefs', { home_layout: null }); state.homeLayout = null; state.homeSaved = null; toast('Home follows the node’s default'); render(); } catch (e) { toast(e.message, 'error'); } };
+          const de = $('#setdiscedit'); if (de) de.onclick = () => { state.discoverEdit = true; setView('search'); };
+          const hd = $('#sethomedefault'); if (hd) hd.onclick = async () => { hd.disabled = true; try { await Promise.all([api('PUT', '/home/layout', { order: (mine && mine.order) || [], hidden: (mine && mine.hidden) || [] }), api('PUT', '/discover/layout', { order: (mineDisc && mineDisc.order) || [], hidden: (mineDisc && mineDisc.hidden) || [] })]); state.prefsLayouts = null; state.prefsCache = null; toast('Your Home and Discover are the default for everyone now'); render(); } catch (e) { hd.disabled = false; toast(e.message, 'error'); } };
+          const hr = $('#sethomereset'); if (hr) hr.onclick = async () => { try { await api('PUT', '/me/prefs', { home_layout: null }); state.homeLayout = null; state.homeSaved = null; state.prefsLayouts = null; state.prefsCache = null; toast('Home follows the node’s default'); render(); } catch (e) { toast(e.message, 'error'); } };
+          const dr = $('#setdiscreset'); if (dr) dr.onclick = async () => { try { await api('PUT', '/me/prefs', { discover_layout: null }); state.discoverLayout = null; state.discoverSaved = null; state.prefsLayouts = null; state.prefsCache = null; toast('Discover follows the node’s default'); render(); } catch (e) { toast(e.message, 'error'); } };
           $$('[data-qreset]', main).forEach((b) => b.onclick = async () => { try { await api('PUT', '/me/prefs', { quality: { [b.dataset.qreset]: null } }); toast('Back to the node’s quality'); render(); } catch (e) { toast(e.message, 'error'); } });
           const pff = $('#preferfull'); if (pff) pff.onchange = async () => { try { await api('PUT', '/node/settings', { prefer_full: pff.checked }); toast(pff.checked ? 'Previews give way to full tracks from your Play from order' : 'A song page plays its own service, previews included'); } catch (e) { toast(e.message, 'error'); pff.checked = !pff.checked; } };
           const fst = $('#firststeps'); if (fst) fst.onchange = async () => { try { await api('PUT', '/node/settings', { first_steps_hidden: !fst.checked }); toast(fst.checked ? 'First steps show on Home again' : 'First steps are hidden for everyone'); render(); } catch (e) { toast(e.message, 'error'); fst.checked = !fst.checked; } };
@@ -457,8 +466,8 @@
           const lc = $('#loccity'); const ls = $('#locsave');
           needsText(lc, ls);
           if (lc) lc.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.repeat && lc.value.trim()) ls.click(); };
-          // (Home opened while the city is looked up: drawn again with its concerts)
-          const homeAgain = () => { homeCache.clear(); if (state.view === 'home' || state.view === 'home-section') render(); };
+          // (Discover/Home opened while the city is looked up: drawn again with its concerts)
+          const homeAgain = () => { homeCache.clear(); if (state.view === 'home' || state.view === 'home-section' || (state.view === 'search' && !(state.viewArg && state.viewArg.q))) render(); };
           ls.onclick = async (ev) => { const city = lc.value.trim(); if (!city) return; try { const l = await api('PUT', '/home/location', { city }); locDirty = true; homeAgain(); toast(`Concerts near ${l.label}`); const wasBtn = document.activeElement === ls && ev.pointerType !== 'touch'; /* (a tap: no keyboard comes up) */ if (lc.value.trim() === city) { lc.value = ''; lc.dispatchEvent(new Event('input')); } if (wasBtn) lc.focus({ preventScroll: true }); const cur = $('#loccur'); if (cur) cur.textContent = locLine(l); } catch (e) { toast(e.message, 'error'); } };
           $('#locclear').onclick = async () => { try { await api('PUT', '/home/location', {}); locDirty = true; homeAgain(); toast('City cleared'); const cur = $('#loccur'); if (cur) cur.textContent = locLine(null); } catch (e) { toast(e.message, 'error'); } };
           $('#rescan').onclick = async () => { try { await api('POST', '/outputs/rescan'); toast('Outputs rescanned'); render(); } catch (e) { toast(e.message, 'error'); } };

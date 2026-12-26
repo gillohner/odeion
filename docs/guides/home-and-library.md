@@ -22,25 +22,47 @@ at once; nothing is imported.
 
 ## Home
 
-Home starts with your services' rows, then what people on Pubky play:
+Home is yours: everything you already listen to, collected or follow, in the browser and in the
+app without a node:
 
-- **New from artists you like**: albums and singles from the last six months by the artists you
-  saved (the 15 you saved most recently), newest first.
-- **Suggested on TIDAL**: songs in the vein of the songs you saved on TIDAL that you haven't saved, each with
-  why it is there on the line under it ("Because you saved “Says”"); none of your latest 1000 saved
-songs comes up. It is the same all week and changes the next.
-- **Your collections on TIDAL** (or Qobuz).
-- On a node: Listening now, Recently played and the rest of Home as before, then the Pinakes rows
-  (trending songs, albums and artists, people you follow, tags, concerts, podcasts).
-- In the app without a node: Pinakes' trending songs, albums and artists and New on Pubky, asked by
-  the phone itself, each item one that plays from your TIDAL or Qobuz.
+- **Listening now** (on a node): other people listening on the node's speakers.
+- **Recently played**: albums and songs you played lately (on a node, your library; on a phone
+  without a node, your local play history including TIDAL and Qobuz plays — kept only on that
+  phone and cleared if you reset the app).
+- **Your collections**: your own and followed collections.
+- **Recently added**: new albums in your library together with your latest saved songs (bookmarks
+  and your saved songs on TIDAL and Qobuz).
+- **Your collections on TIDAL** (or Qobuz) and **Your albums on TIDAL** (or Qobuz).
+- **Forgotten bookmarks**: saved songs you haven't heard in a while.
+- **Yours on Pubky**: when signed in with Pubky, recent picks you tagged yourself.
+- **New from artists you like**: recent albums and singles from artists you saved on your services.
 
-A row with nothing in it is not shown. A service's own mixes and "recently played" are not offered
-by the services' interfaces Odeion uses, so there are no such rows. With no service signed in, the
-app's Home says where to sign in.
+Change the rows and their order with **Edit Home** (`home_layout` in Settings › Account), and use
+**Discover more music** at the bottom to open **Discover**. A row with nothing in it is not shown.
+With no service or library music yet, Home says where to connect or add music.
 
 **Shuffle my music** (top of Home, beside Edit Home; on a phone the shuffle icon) plays your own
 songs and the songs you saved on TIDAL and Qobuz, shuffled.
+
+## Discover
+
+**Discover** (both `/discover` and **Search** before you type) is for finding music you don't
+already own or bookmark, on a node and in the app without a node:
+
+- **New from artists you like**: recent releases from your saved service artists and (on a node)
+  your library artists, with releases already in your library or saved on your services left out.
+- **Suggested on TIDAL**: songs in the vein of the songs you saved on TIDAL (with *Because you
+  saved …*), updated weekly and excluding songs already in your library or saved.
+- **Recommended for you** (on a node with ListenBrainz connected).
+- **From people you follow**, **New collections**, **Tags to explore**, **Trending songs / albums /
+  artists** (*Today / This week / This month*), **People with similar taste**, **Concerts near you**
+  (on a node), **Podcasts**, and **New on Pubky**.
+
+Songs already in your library or bookmarks (including your saved songs on TIDAL and Qobuz) are left
+out of the new-music rows on Discover, while **Yours on Pubky** on Home keeps them. Change what
+shows on Discover with **Edit Discover** (`discover_layout`, starting from your existing Home row
+order and hidden rows when Discover hasn't been arranged separately). Setting **Make my Home the
+default for everyone** in Settings › This node copies both your Home and Discover layouts.
 
 ## Shuffle and radio
 

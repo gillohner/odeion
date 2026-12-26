@@ -1,108 +1,118 @@
         case 'home': {
-          // Phone mode: your services' rows and the Pinakes rows the phone serves
-          if (phoneMode()) { drawPhoneHome(main); break; }
-          // (a failed read leaves them unread, not "no services": the next page that needs them asks again)
-          if (!state.sources) { try { state.sources = await api('GET', '/sources'); } catch { /* still unread */ } }
-          const win = state.homeWindow || '7d';
-          // (a Pubky row that waited hidden behind another's "did not answer" last time is drawn hidden
-          // again, so Home doesn't move when it fails again; it shows as soon as it answers)
-          const sec = (name, title, opts = {}) => `<section class="section" id="h-${name}" ${homeCount('f:' + name, undefined, 0) ? 'hidden' : ''}><div class="section-head"><h3>${title}</h3>${opts.windows ? `<span class="chips win" ${win !== '7d' || homeCount('w:' + name, undefined, 1) ? '' : 'hidden'}>${WINDOWS.map(([w, l]) => `<button class="chip ${w === win ? 'on' : ''}" data-win="${w}">${l}</button>`).join('')}</span>` : ''}<button class="link" data-seeall="${name}" ${homeCount('s:' + name, undefined, 1) ? '' : 'hidden'}>See all</button></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:' + name, undefined, opts.h || 160)}px"></div></div></section>`;
+          // Home = mine, unified across node and phone mode (only rows whose source offers it)
+          if ((phoneMode() || can('owner_music')) && !state.sources) { try { state.sources = await api('GET', '/sources'); applySourcesOff(); } catch { /* still unread */ } }
           await pubkyUser();
-          // Rows you can hide and reorder (UX review #10): your own layout (Settings › You › Home), over the node's
-          const HOME_ROWS = [...SVC_HOME_ROWS.map(([k, t]) => [k, t]), ['listening', 'Listening now'], ['played', 'Recently played'], ['added', 'Recently added'], ['forgotten', 'Forgotten bookmarks'], ['following', 'From people you follow', { h: 120 }], ['new-collections', 'New collections', { h: 140 }], ['tags', 'Tags to explore', { h: 60 }], ['similar-people', 'People with similar taste', { h: 120 }], ['lb', 'Recommended for you'], ['trending-songs', 'Trending songs', { windows: true, h: 300 }], ['trending-albums', 'Trending albums', { windows: true }], ['trending-artists', 'Trending artists', { windows: true }], ['concerts', 'Concerts near you', { h: 80 }], ['podcasts', 'Podcasts'], ['yours', 'Yours on Pubky', { h: 120 }], ['new', 'New on Pubky', { h: 120 }]];
-          // Your Home (Settings › You): your own layout where you set one, else the node's default
           if (!state.homeLayout) {
-            const lay = await api('GET', '/me/prefs').then((p) => (p.home_layout && p.home_layout.value) || { order: [], hidden: [] }).catch(() => api('GET', '/home/layout').catch(() => ({ order: [], hidden: [] })));
-            if (state.view !== 'home') return; // they went elsewhere while the homeserver answered
-            state.homeLayout = lay; state.homeSaved = lay;
+            const lays = await loadLayoutPrefs();
+            if (state.view !== 'home') return;
+            state.homeLayout = lays.home; state.homeSaved = lays.home;
           }
-          const lay = state.homeLayout; const known = HOME_ROWS.map(([k]) => k);
-          // (your services' rows, new since a layout was saved, come on top, as for a new layout)
-          const ordered = [...known.filter((k) => k.startsWith('svc-') && !(lay.order || []).includes(k)), ...(lay.order || []).filter((k) => known.includes(k)), ...known.filter((k) => !k.startsWith('svc-') && !(lay.order || []).includes(k))];
-          const showRow = (k) => !(lay.hidden || []).includes(k);
-          const rowOf = (k) => HOME_ROWS.find(([x]) => x === k);
-          // While the library answers, a row shows the tiles it had last time (4 the first time), each
-          // the size of a real tile, so the rows below don't move when the covers come (owner's recording)
-          const localSec = (k, title) => `<section class="section" id="h-${k}" ${homeCount(k, undefined, k === 'forgotten' ? 3 : 4) === 0 && (k === 'forgotten' || state.setupShown) ? 'hidden' : ''}><div class="section-head"><h3>${title}</h3></div><div class="hbody">${k === 'forgotten' ? rowSkeleton(homeCount(k, undefined, 3)) : tileSkeleton(homeCount(k))}</div></section>`;
-          const rowHtml = (k) => { const [, title, opts] = rowOf(k); if (k.startsWith('svc-')) return svcHomeSec(k); if (k === 'lb') return '<div id="h-lbwrap"></div>'; if (k === 'listening') return '<div id="h-listenwrap"></div>'; if (['played', 'added', 'forgotten'].includes(k)) return localSec(k, title); return sec(k, title, opts || {}); };
-          const editPanel = state.homeEdit ? `<section class="section homeedit" id="h-edit"><div class="section-head"><h3>Rows on Home</h3><button class="btn sm primary" id="hdone">Done</button></div><div class="list compact">${ordered.map((k, i) => `<div class="list-row"><label class="grow"><input type="checkbox" data-hshow="${k}" ${showRow(k) ? 'checked' : ''}> ${esc(rowOf(k)[1])}</label><button class="icon-btn" data-hup="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move ${esc(rowOf(k)[1])} up">${icon('chevron', 'ic up')}</button><button class="icon-btn" data-hdown="${i}" ${i === ordered.length - 1 ? 'disabled' : ''} aria-label="Move ${esc(rowOf(k)[1])} down">${icon('chevron')}</button></div>`).join('')}</div></section>` : '';
-          if (redrawing('home')) saveCityDraft(main);
-          main.innerHTML = pageHead('Home', null, `<button class="btn ghost sm" id="hedit" aria-pressed="${!!state.homeEdit}">${icon('settings')} Edit Home</button>` + shuffleMineBtn()) + editPanel + '<div id="h-setup"></div>'
-            + ordered.filter(showRow).map(rowHtml).join('');
+          const lay = state.homeLayout;
+          const svcAllowed = (phoneMode() || can('owner_music')) && offers('service-library');
+          const homeDefs = HOME_ROW_DEFS.filter(([k]) => (k !== 'listening' || !phoneMode())
+            && (k !== 'collections' || offers('collections'))
+            && (!['svc-lists', 'svc-albums', 'svc-new'].includes(k) || svcAllowed));
+          const ordered = orderLayoutRows(homeDefs, lay.order || []);
+          const rowOf = (k) => homeDefs.find(([x]) => x === k);
+          const showRow = (k) => !(lay.hidden || []).includes(k) && !!rowOf(k);
+          const localSec = (k, title) => `<section class="section" id="h-${k}" ${homeCount(k, undefined, k === 'forgotten' ? 3 : 4) === 0 ? 'hidden' : ''}><div class="section-head"><h3>${title}</h3></div><div class="hbody">${k === 'forgotten' ? rowSkeleton(homeCount(k, undefined, 3)) : tileSkeleton(homeCount(k))}</div></section>`;
+          const colSec = `<section class="section" id="h-collections" ${homeCount('collections', undefined, 0) === 0 ? 'hidden' : ''}><div class="section-head"><h3>Your collections</h3></div><div class="hbody">${tileSkeleton(homeCount('collections', undefined, 4))}</div></section>`;
+          const yoursSec = `<section class="section" id="h-yours" ${homeCount('f:yours', undefined, 1) ? 'hidden' : ''}><div class="section-head"><h3>Yours on Pubky</h3><button class="link" data-seeall="yours" ${homeCount('s:yours', undefined, 1) ? '' : 'hidden'}>See all</button></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:yours', undefined, 120)}px"></div></div></section>`;
+          const rowHtml = (k) => {
+            const [, title] = rowOf(k);
+            if (k.startsWith('svc-')) return svcHomeSec(k, svcHomeKept(k, 'h-'), 'h-');
+            if (k === 'listening') return '<div id="h-listenwrap"></div>';
+            if (k === 'collections') return colSec;
+            if (k === 'yours') return yoursSec;
+            return localSec(k, title);
+          };
+          const editPanel = state.homeEdit ? renderLayoutEditor('h-edit', 'Rows on Home', ordered, homeDefs, lay, 'h') : '';
+          const visible = ordered.filter(showRow);
+          main.innerHTML = pageHead('Home', null, `<button class="btn ghost sm" id="hedit" aria-pressed="${!!state.homeEdit}">${icon('settings')} Edit Home</button>` + shuffleMineBtn())
+            + editPanel + '<div id="h-setup"></div><section class="section" id="h-none" hidden></section>'
+            + visible.map(rowHtml).join('')
+            + `<div class="h-discover-foot"><button class="btn ghost sm" type="button" id="h-discover-link">${icon('search')} Discover more music</button></div>`;
           state.drawnPage = 'home';
-          loadSvcHome(main, 'home', ordered.filter(showRow));
-          bindShuffleMine(main);
-          // Saves go one at a time and the newest layout is the one that ends up saved: while one is
-          // on its way, a later change waits and is sent when it lands (each save takes seconds)
-          const saveLayout = (next) => {
-            if (!state.homeSaved) state.homeSaved = state.homeLayout;
-            state.homeLayout = next; render();
-            state.homePending = next;
-            if (state.homeSaving) return;
-            state.homeSaving = (async () => {
-              while (state.homePending) {
-                const send = state.homePending; state.homePending = null;
-                try {
-                  const p = await api('PUT', '/me/prefs', { home_layout: send });
-                  state.homeSaved = (p.home_layout && p.home_layout.value) || send;
-                } catch (e) {
-                  toast(e.message, 'error');
-                  if (!state.homePending) { state.homeLayout = state.homeSaved; if (state.view === 'home') render(); }
-                }
-              }
-              state.homeSaving = null;
-            })();
-          };
+          if (state.homeEdit) wireLayoutEditor(main, { view: 'home', defs: homeDefs, ordered, lay, btnPrefix: 'h', stateKey: 'homeLayout', savedKey: 'homeSaved', editKey: 'homeEdit', prefKey: 'home_layout', preserveForeign: true });
           $('#hedit').onclick = () => { state.homeEdit = !state.homeEdit; render(); };
-          // Listening now: what is known at once, then the node's latest
-          renderListening(); refreshAlong();
-          const hd = $('#hdone'); if (hd) hd.onclick = () => { state.homeEdit = false; render(); };
-          $$('[data-hshow]', main).forEach((c) => c.onchange = () => { const hidden = new Set(lay.hidden || []); if (c.checked) hidden.delete(c.dataset.hshow); else hidden.add(c.dataset.hshow); saveLayout({ order: ordered, hidden: [...hidden] }); });
-          const move = (i, d) => { const o = [...ordered]; const [x] = o.splice(i, 1); o.splice(i + d, 0, x); saveLayout({ order: o, hidden: lay.hidden || [] }); };
-          $$('[data-hup]', main).forEach((b) => b.onclick = () => move(Number(b.dataset.hup), -1));
-          $$('[data-hdown]', main).forEach((b) => b.onclick = () => move(Number(b.dataset.hdown), 1));
-          $$('[data-win]', main).forEach((b) => b.onclick = () => { state.homeWindow = b.dataset.win; render(); });
-          $$('[data-seeall]', main).forEach((b) => b.onclick = () => setView('home-section', { section: b.dataset.seeall, window: state.homeWindow || '7d' }));
-          const setupBox = $('#h-setup');
-          // This drawing's answers fill this drawing's rows only: Home draws itself again (a Trending
-          // window, Edit Home), and an earlier drawing's late answer (last window's songs) would find
-          // the new drawing's row by its id
-          const here = () => setupBox.isConnected && state.view === 'home';
-          const setupDrawn = renderSetup().catch((e) => console.error(e));
-          // Without a contact Pubky has nothing to show: its rows go at once, and one line in their
-          // place (once, where the first was) says why, with Add it (Settings › Discover). With Get
-          // started hidden or done, Home said nothing about the missing rows (Home is the owner's
-          // only). While Get started shows its contact step that step says how: the line waits for
-          // it, hidden, and shows when there is no such step or when Get started is hidden
-          const pubkyRows = ordered.filter(showRow).filter((k) => HOME_TITLES[k]);
-          const noContact = (s) => {
-            // (an earlier Home's answer: this Home's own handler takes care of its rows)
-            if (!here()) return;
-            if (!$('#h-needcontact')) {
-              const first = pubkyRows.map((k) => document.getElementById('h-' + k)).find(Boolean) || s;
-              first.insertAdjacentHTML('beforebegin', `<section class="section fadein" id="h-needcontact" hidden><div class="card small">Trending music, tags and picks from people on Pubky show up here once the node has your email or website. <button class="btn sm lineact" type="button">Add it</button></div></section>`);
-              const nc = $('#h-needcontact'); $('button', nc).onclick = openContact;
-              setupDrawn.then(() => { if (nc.isConnected && !$('[data-step="contact"]:not(.done)', setupBox)) nc.hidden = false; });
-            }
-            s.remove();
-          };
-          // Local rows first: recently played, recently added, forgotten favourites
-          // A row that didn't answer says so with Try again (retryOn); the library's three rows come in one answer
-          const LOCAL = ['played', 'added', 'forgotten'];
-          const loadLocal = (kept, hold = null) => api('GET', '/library/home?limit=12').then((h) => {
-            if (!here()) return;
-            const albumRow = (k, list, emptyText) => {
-              const el = $(`#h-${k} .hbody`); if (!el) return;
-              const albums = (list || []).filter((a) => a.id != null).slice(0, 12);
-              homeCount(k, albums.length);
-              if (!albums.length && state.setupShown) { el.parentElement.remove(); return; }
-              el.innerHTML = albums.length ? itemTileGrid(albums.map((a) => ({ id: 'lib-' + a.id, title: a.title, image: `/v1/library/albums/${a.id}/cover`, year: [a.album_artist, a.year].filter(Boolean).join(' · ') })), 'album') : `<p class="muted small">${emptyText}</p>`;
+          $('#h-discover-link').onclick = () => setView('search');
+          bindShuffleMine(main);
+
+          const here = () => main.querySelector('#hedit')?.isConnected && state.view === 'home';
+          const setupDrawn = phoneMode() ? Promise.resolve() : renderSetup().catch((e) => console.error(e));
+          if (!phoneMode()) { renderListening(); refreshAlong(); }
+          $$('[data-seeall]', main).forEach((b) => b.onclick = () => setView('home-section', { section: b.dataset.seeall, from: 'home' }));
+
+          const rowChecks = [];
+          const svcWait = new Promise((res) => loadSvcHome(main, 'home', visible.filter((k) => k.startsWith('svc-')), res, 'h-'));
+          rowChecks.push(svcWait);
+
+          // Collections row
+          if (visible.includes('collections')) {
+            rowChecks.push(api('GET', '/playlists').then((pls) => {
+              state.playlists = pls || [];
+              const el = $('#h-collections .hbody', main);
+              if (!el || !here()) return;
+              const list = (pls || []).slice(0, 12);
+              homeCount('collections', list.length);
+              if (!list.length) { el.parentElement.remove(); return; }
+              const plCard = (p) => {
+                const art = mosaic(p.covers || [], p.name).replace(' aria-hidden="true"', '').replace(/<\/div>$/, () => `<span class="tile-play" data-plplay="${esc(p.id)}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(p.name || 'this collection')}">${icon('play')}</span></div>`);
+                return `<div class="tile" data-pl="${esc(p.id)}" tabindex="0" role="button" aria-label="${esc(p.name || 'Collection')}">${art}<div class="t">${esc(p.name)}</div><div class="a">${esc(countOf(p.items || 0, p.tracks_only ? 'songs' : 'items'))}</div></div>`;
+              };
+              el.innerHTML = `<div class="grid">${list.map(plCard).join('')}</div>`;
               el.parentElement.hidden = false; el.parentElement.classList.add('fadein');
-              if (albums.length) bindItemTiles(el, albums.map((a) => ({ id: 'lib-' + a.id, title: a.title })), 'album');
-            };
-            albumRow('played', h.recently_played, 'Albums you play show up here.');
-            albumRow('added', h.recently_added, 'New music in your folders shows up here.');
-            const fe = $('#h-forgotten .hbody');
+              $$('[data-pl]', el).forEach((t) => { t.onclick = (e) => { if (!e.target.closest('[data-plplay]')) setView('playlist', t.dataset.pl); }; keyAct(t, () => setView('playlist', t.dataset.pl)); });
+              $$('[data-plplay]', el).forEach((b) => { b.onclick = (e) => { e.stopPropagation(); return playPlaylist(b.dataset.plplay); }; keyAct(b); });
+            }).catch(() => { const s = $('#h-collections', main); if (s) s.remove(); }));
+          }
+
+          // Local + phone library/history rows (played, added, forgotten) + service bookmarks in added
+          const svcBookmarkItems = () => (svcHomeKept('svc-tracks') || []).slice(0, 12).map((t) => ({ ...t, _svc: t._svc || t.source, kind: 'track', year: [t.creator || t.artist, t._svc ? srcName(t._svc) : ''].filter(Boolean).join(' · ') }));
+          const drawMixedRow = (k, items) => {
+            const el = $(`#h-${k} .hbody`, main); if (!el || !here()) return;
+            const list = items.slice(0, 12);
+            homeCount(k, list.length);
+            if (!list.length) { el.parentElement.hidden = true; return; }
+            const tiles = list.map((x) => ({ id: x.id || '', title: x.title || x.name || '', image: x.image || (x.album_id != null ? `/v1/library/albums/${x.album_id}/cover` : null), year: x.year || [x.artist || x.creator || x.album_artist, x._svc ? srcName(x._svc) : ''].filter(Boolean).join(' · ') }));
+            el.innerHTML = itemTileGrid(tiles, 'album');
+            el.parentElement.hidden = false; el.parentElement.classList.add('fadein');
+            bindMixedHomeTiles(el, list, 'album');
+          };
+          // Show cached service bookmarks in Recently added right away
+          if (visible.includes('added')) {
+            const cachedSvcBms = svcBookmarkItems();
+            if (cachedSvcBms.length) drawMixedRow('added', cachedSvcBms);
+          }
+
+          const localWant = ['played', 'added', 'forgotten'].some((k) => visible.includes(k));
+          let libHomeCache = null; let libHomeDone = !localWant; let svcBmsLive = svcBookmarkItems();
+          const refreshAdded = () => {
+            if (!visible.includes('added') || !here()) return;
+            const libAdded = (libHomeCache && (libHomeCache.added_items || (libHomeCache.recently_added || []).filter((a) => a.id != null).map((a) => ({ kind: 'album', id: 'lib-' + a.id, album_id: a.id, title: a.title, artist: a.album_artist, year: [a.album_artist, a.year].filter(Boolean).join(' · '), image: `/v1/library/albums/${a.id}/cover` })))) || [];
+            const mixed = interleave([libAdded, svcBmsLive]);
+            if (mixed.length) { drawMixedRow('added', mixed); return; }
+            if (libHomeDone && libHomeCache !== null) {
+              const el = $('#h-added .hbody', main); if (el) el.parentElement.remove();
+              homeCount('added', 0);
+            }
+          };
+          if (visible.includes('added')) {
+            rowChecks.push(loadSvcRecentBookmarks((live) => {
+              svcBmsLive = (live || []).map((t) => ({ ...t, _svc: t._svc || t.source, kind: 'track', year: [t.creator || t.artist, t._svc ? srcName(t._svc) : ''].filter(Boolean).join(' · ') }));
+              refreshAdded();
+            }));
+          }
+          const loadLocal = (kept) => api('GET', '/library/home?limit=12').then((h) => {
+            if (!here()) return;
+            libHomeCache = h || {}; libHomeDone = true;
+            if (visible.includes('played')) {
+              const pList = h.recently_played_items || (h.recently_played || []).filter((a) => a.id != null).map((a) => ({ kind: 'album', id: 'lib-' + a.id, album_id: a.id, title: a.title, artist: a.album_artist, year: [a.album_artist, a.year].filter(Boolean).join(' · '), image: `/v1/library/albums/${a.id}/cover` }));
+              if (!pList.length) { const s = $('#h-played', main); if (s) s.remove(); homeCount('played', 0); }
+              else drawMixedRow('played', pList);
+            }
+            if (visible.includes('added')) refreshAdded();
+            const fe = $('#h-forgotten .hbody', main);
             if (fe) {
               const ts = h.forgotten || [];
               homeCount('forgotten', ts.length);
@@ -113,126 +123,73 @@
             }
           }).catch(() => {
             if (!here()) return;
-            // One answer, so one line: the first of its rows on the page (Edit Home can move them) says
-            // the library did not answer, with the one Try again; the others wait, hidden, for the
-            // next answer (before, each row said the same with its own Try again for the same read).
-            // A hidden row is emptied, so it is not left looking as if it still loads
+            if (phoneMode()) { for (const k of ['played', 'added', 'forgotten']) { const s = $('#h-' + k, main); if (s) s.remove(); } return; }
             let said = false;
-            for (const sect of $$(LOCAL.map((k) => `#h-${k}`).join(', '), main)) {
+            for (const sect of $$('#h-played, #h-added, #h-forgotten', main)) {
               const el = $('.hbody', sect);
               if (!el || !el.querySelector('[aria-hidden="true"], .skeleton')) continue;
               if (said) { el.innerHTML = ''; sect.hidden = true; continue; }
               said = true; const k = sect.id.slice(2);
               el.innerHTML = '<p class="muted small hfail">The library did not answer. <button class="btn sm again" type="button" data-hretry>Try again</button></p>'; sect.hidden = false;
-              retryOn(el, (kept) => { holdRow(el); loadLocal(kept ? { ...kept, k } : null); });
+              retryOn(el, (k2) => { holdRow(el); loadLocal(k2 ? { ...k2, k } : null); });
             }
-          }).then(() => { if (kept && here()) focusRetry($(`#h-${kept.k || kept} .hbody`) || $('#h-played .hbody'), kept); });
-          loadLocal(null);
-          // ListenBrainz's picks for the user, when connected (Settings › ListenBrainz).
-          api('GET', '/listenbrainz').then(async (lb) => {
-            if (!lb.connected || !here()) return;
-            const recs = await api('GET', '/listenbrainz/recommendations?limit=10');
-            const wrap = $('#h-lbwrap'); if (!wrap || !here() || !recs.length) return;
-            const songs = recs.map((x, k) => ({ no: k + 1, title: itemName(x), artist: x.artist, image: x.image, page: x.page || x.uri, uri: x.playable || null, id: idOf(x.uri) }));
-            wrap.innerHTML = `<section class="section fadein" id="h-lb"><div class="section-head"><h3>Recommended for you</h3><span class="muted small">from your ListenBrainz listens</span></div>${songRows(songs, { numbers: 'index' })}</section>`;
-            bindSongRows($('#h-lb'), songs, {});
-          }).catch(() => { /* not connected or not answering: no section */ });
-          // Every Pubky section in parallel, each rendered as it arrives.
-          // Pubky rows that didn't answer: when Pubky is down they all fail, and each said "Pubky did
-          // not answer." with its own Try again. Now the first of them on the page (Edit Home can move
-          // them) says it once, with one Try again that asks every failed row again; the others wait,
-          // hidden and emptied, as the library's rows do. Failures that come while that Try again still
-          // asks are drawn once all its rows answered (the line doesn't hop between rows meanwhile)
-          const PUBKY_ROWS = ['following', 'new-collections', 'tags', 'similar-people', 'trending-songs', 'trending-albums', 'trending-artists', 'concerts', 'podcasts', 'yours', 'new'];
-          const pubkyFail = new Map(); // (row → the node's reason)
-          let pubkyAsking = 0;
-          const failLine = () => {
-            if (!here()) return null;
-            const names = ordered.filter((k) => pubkyFail.has(k) && $(`#h-${k} .hbody`));
-            if (!names.length) return null; // (a Try again whose rows all answered: no line to draw)
-            // (on another window than This week the line goes in the first failed Trending row: its
-            // window chips stay, the way back, also when Edit Home put another Pubky row above it)
-            const tr = win === '7d' ? -1 : names.findIndex((k) => k.startsWith('trending'));
-            if (tr > 0) names.unshift(names.splice(tr, 1)[0]);
-            // (a row above that shows its placeholder and hasn't answered yet would take the line when
-            // it fails too: until it answers the failed rows stay as they are, so the line doesn't
-            // show in one row and then hop up, moving Home twice; its answer draws it)
-            // On another window than This week a shown Trending row still asking waits for too, wherever
-            // it is: when it fails the line goes to it, so the line doesn't show first in a row above
-            // it that Edit Home put there (From people you follow) and then hop down to it
-            const asking = (k) => PUBKY_ROWS.includes(k) && !pubkyFail.has(k) && $(`#h-${k}:not([hidden]) .hbody > .skeleton`);
-            const inTrend = names[0].startsWith('trending');
-            const waits = ordered.slice(0, ordered.indexOf(names[0])).some((k) => (win === '7d' || !inTrend || k.startsWith('trending')) && asking(k))
-              || (win !== '7d' && !inTrend && ordered.some((k) => k.startsWith('trending') && asking(k)));
-            if (waits) return null;
-            const at = document.activeElement;
-            let moved = false; let lead = null;
-            names.forEach((name, i) => {
-              const el = $(`#h-${name} .hbody`); const sect = el.parentElement;
-              const wins = $(`#h-${name} .section-head .chips.win`);
-              if (wins && wins.contains(at) && (i || win === '7d')) moved = true; // (only chips that go)
-              homeCount('w:' + name, 0); homeCount('f:' + name, i ? 1 : 0);
-              const see = $(`#h-${name} [data-seeall]`); if (see) see.hidden = true;
-              if (i) {
-                if (el.contains(at)) moved = true;
-                el.innerHTML = ''; sect.hidden = true; return;
-              }
-              lead = el;
-              // (a rate limit on any of them: wait a minute; the reasons are the line's tooltip)
-              const why = [...new Set(names.map((k) => pubkyFail.get(k)))].join('\n');
-              const b = $('[data-hretry]', el); const had = !!b && b.parentElement.querySelector('[title]').title === why;
-              if (!had) { if (b && b === at) moved = true; el.innerHTML = homeBody({ error: why }, name, false); el.parentElement.classList.add('fadein'); }
-              sect.hidden = false;
-              if (wins) wins.hidden = win === '7d';
-              retryOn(el, askAgain);
-              homeCount('h:' + name, Math.round(el.offsetHeight)); if (see) homeCount('s:' + name, 0);
-            });
-            if (moved && lead) $('[data-hretry]', lead).focus();
-            return lead;
-          };
-          const askAgain = (kept) => {
-            const names = [...pubkyFail.keys()]; const lead = failLine(); pubkyFail.clear();
-            if (lead) holdRow(lead);
-            pubkyAsking++;
-            Promise.all(names.map((n) => loadPubky(n).catch((e) => console.error(e)))).then(() => {
-              pubkyAsking--; if (pubkyAsking) return;
-              const line = failLine();
-              if (kept) focusRetry(line || (lead && lead.isConnected ? lead : null), kept);
-            });
-          };
-          const loadPubky = (name) => loadHomeSection(name, name.startsWith('trending') ? win : null).then((sc) => {
-              const el = $(`#h-${name} .hbody`); if (!el || !here()) return;
-              // (an answer, of any kind, can let the failed rows below draw their line: failLine)
-              if (sc.needs === 'contact') { noContact(el.parentElement); if (pubkyFail.size && !pubkyAsking) failLine(); return; }
-              if (sc.error) { pubkyFail.set(name, sc.error); if (!pubkyAsking) failLine(); return; }
-              pubkyFail.delete(name); homeCount('f:' + name, 0);
-              saveCityDraft(el);
-              el.innerHTML = homeBody(sc, name, false); el.parentElement.hidden = false; el.parentElement.classList.add('fadein'); bindHome(el, sc);
-              if (sc.partial) retryOn(el, (kept) => { holdRow(el); loadPubky(name).then(() => { const box = $(`#h-${name} .hbody`); if (box) focusRetry(box, kept); }); });
-              // A Trending row that didn't answer on This week shows its error and Try again only
-              // (failLine): its window chips (they ask the whole Home again) come back once it
-              // answers. On another window they stay, the way back to This week. The next visit's
-              // placeholder draws them as they were last (a row failing again doesn't move the rows below)
-              const wins = $(`#h-${name} .section-head .chips.win`);
-              if (wins) { wins.hidden = false; homeCount('w:' + name, 1); }
-              const see = $(`#h-${name} [data-seeall]`); if (see) see.hidden = !(sc.items.length > 6 || sc.tags.length > 20 || (sc.collections && sc.collections.length > 8) || (sc.people && sc.people.length > 8));
-              // Its height and its See all for the next visit's placeholder (these rows mix songs,
-              // covers and events; See all can take the header a second line)
-              homeCount('h:' + name, Math.round(el.offsetHeight)); if (see) homeCount('s:' + name, see.hidden ? 0 : 1);
-              if (pubkyFail.size && !pubkyAsking) failLine();
-            });
-          for (const name of PUBKY_ROWS.filter(showRow)) loadPubky(name);
+          }).then(() => { if (kept && here()) focusRetry($(`#h-${kept.k || kept} .hbody`, main) || $('#h-played .hbody', main), kept); });
+          if (localWant) rowChecks.push(loadLocal(null));
+
+          // Yours on Pubky (only when signed in with Pubky AND non-empty, or failed)
+          if (visible.includes('yours')) {
+            if (state.pubkyUser || (state.me && state.me.pubky)) {
+              const loadYours = (kept) => loadHomeSection('yours').then((sc) => {
+                const el = $('#h-yours .hbody', main); if (!el || !here()) return;
+                if (sc.error) {
+                  el.innerHTML = homeBody(sc, 'yours', false); el.parentElement.hidden = false; el.parentElement.classList.add('fadein');
+                  retryOn(el, (k2) => { holdRow(el); loadYours(k2); });
+                  focusRetry(el, kept);
+                  homeCount('f:yours', 0); return;
+                }
+                if (!sc.items || !sc.items.length) { el.parentElement.remove(); homeCount('f:yours', 1); return; }
+                homeCount('f:yours', 0);
+                el.innerHTML = homeBody(sc, 'yours', false); el.parentElement.hidden = false; el.parentElement.classList.add('fadein'); bindHome(el, sc);
+                const see = $('#h-yours [data-seeall]', main); if (see) see.hidden = !(sc.items.length > 6);
+                homeCount('h:yours', Math.round(el.offsetHeight)); if (see) homeCount('s:yours', see.hidden ? 0 : 1);
+              });
+              rowChecks.push(loadYours(null));
+            } else {
+              const ys = $('#h-yours', main); if (ys) ys.remove();
+            }
+          }
+
+          // When nothing personal has appeared on Home yet, show Connect your music (unless setup card is shown)
+          Promise.allSettled([setupDrawn, ...rowChecks]).then(() => {
+            if (!here()) return;
+            const n = $('#h-none', main); if (!n) return;
+            const anyMine = ['listening', 'played', 'collections', 'added', 'svc-lists', 'svc-albums', 'forgotten', 'yours']
+              .some((k) => { const el = document.getElementById('h-' + k); return el && !el.hidden && (el.innerHTML || '').trim().length > 0 && !(k === 'yours' && el.querySelector('.hfail')); });
+            const hasSetup = !!$('#h-setup .card', main);
+            if (anyMine || hasSetup) { n.innerHTML = ''; n.hidden = true; return; }
+            n.className = 'section fadein';
+            n.innerHTML = `<div class="card setup-card connect-music-card"><div class="section-head"><h3>Connect your music</h3></div><p class="muted small">${phoneMode() ? 'Sign in to a streaming service or add songs to start listening here.' : 'Sign in to a streaming service or add a folder to start listening here.'}</p><div class="connect-music-btns"><button class="btn primary" type="button" data-connect-svc="tidal">TIDAL</button><button class="btn" type="button" data-connect-svc="qobuz">Qobuz</button>${!phoneMode() && can('library_manage') ? '<button class="btn" type="button" id="setupadd">Add a folder</button>' : ''}</div></div>`;
+            n.hidden = false;
+            $$('[data-connect-svc]', n).forEach((b) => b.onclick = () => setView('settings', { tab: 'services', source: b.dataset.connectSvc }));
+            const sa = $('#setupadd', n); if (sa) sa.onclick = () => settingsAt('library', 'folders');
+          });
           break;
         }
         case 'home-section': {
-          const { section, window } = state.viewArg || {};
-          main.innerHTML = backBtn('home', 'Home') + pageHead(HOME_TITLES[section] || 'Home') + (section && section.startsWith('trending') ? `<div class="chips win">${WINDOWS.map(([w, l]) => `<button class="chip ${w === (window || '7d') ? 'on' : ''}" data-win="${w}">${l}</button>`).join('')}</div>` : '') + '<div id="hsfull"><div class="skeleton" style="height:400px"></div></div>';
-          $('[data-back]', main).onclick = () => goBack('home');
-          $$('[data-win]', main).forEach((b) => b.onclick = () => setView('home-section', { section, window: b.dataset.win }, 'replace'));
+          const { section, window, from } = state.viewArg || {};
+          const backTo = from || (section === 'yours' ? 'home' : 'search');
+          const backLabel = backTo === 'search' ? 'Discover' : 'Home';
+          const apiBase = (backTo === 'search' || section !== 'yours') ? '/discover/explore' : '/home';
+          main.innerHTML = backBtn(backTo, backLabel) + pageHead(HOME_TITLES[section] || 'Discover') + (section && section.startsWith('trending') ? `<div class="chips win">${WINDOWS.map(([w, l]) => `<button class="chip ${w === (window || '7d') ? 'on' : ''}" data-win="${w}">${l}</button>`).join('')}</div>` : '') + '<div id="hsfull"><div class="skeleton" style="height:400px"></div></div>';
+          $('[data-back]', main).onclick = () => goBack(backTo);
+          $$('[data-win]', main).forEach((b) => b.onclick = () => setView('home-section', { section, window: b.dataset.win, from: backTo }, 'replace'));
           // (an answer for a window since left, or a page since left, draws nothing)
           const shown = state.viewArg;
           const fill = async (place) => {
-            const sc = await loadHomeSection(section, section.startsWith('trending') ? window || '7d' : null, 60);
+            let sc = await loadHomeSection(section, section && section.startsWith('trending') ? window || '7d' : null, 60, apiBase);
+            if (['trending-songs', 'new', 'following'].includes(section)) {
+              sc = { ...sc, items: (sc.items || []).filter((it) => !isKnownOrBookmarkedTrack(it)) };
+            }
             const el = $('#hsfull'); if (state.view !== 'home-section' || state.viewArg !== shown || !el) return;
             saveCityDraft(el);
             el.innerHTML = homeBody(sc, section, true); el.classList.add('fadein'); bindHome(el, sc);
@@ -1255,12 +1212,19 @@
             const hint = phoneMode()
               ? 'Type in the box above: your music services at once. Paste a link to open it.'
               : 'Type in the box above: your library, your services and Pubky at once. Paste a link to open it.';
-            if (phoneMode()) {
-              main.innerHTML = emptyState('compass', 'Discover', hint);
-            } else {
-              main.innerHTML = pageHead('Discover') + `<p class="muted small">${hint}</p><div id="sexplore"><div class="skeleton" style="height:180px"></div></div>`;
-              await renderExplore($('#sexplore', main), api);
+            if ((phoneMode() || can('owner_music')) && !state.sources) { try { state.sources = await api('GET', '/sources'); applySourcesOff(); } catch { /* still unread */ } }
+            if (!state.discoverLayout) {
+              const lays = await loadLayoutPrefs();
+              if (state.view !== 'search' || (state.viewArg && state.viewArg.q)) return;
+              state.discoverLayout = lays.discover; state.discoverSaved = lays.discover;
             }
+            const lay = state.discoverLayout;
+            const ordered = orderLayoutRows(discoverDefs(), lay.order || []);
+            if (redrawing('search')) saveCityDraft(main);
+            main.innerHTML = pageHead('Discover', null, `<button class="btn ghost sm" id="dedit" aria-pressed="${!!state.discoverEdit}">${icon('settings')} Edit Discover</button>`) + `<p class="muted small">${hint}</p><div id="sexplore"><div class="skeleton" style="height:180px"></div></div>`;
+            state.drawnPage = 'search';
+            $('#dedit', main).onclick = () => { state.discoverEdit = !state.discoverEdit; render(); };
+            await renderDiscover($('#sexplore', main), api, ordered, lay, !!state.discoverEdit);
             break;
           }
           const scope = a.in || 'everywhere'; state.searchScope = scope;

@@ -215,12 +215,11 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
           body: JSON.stringify({ source: 'library', status: 'ok', ms: 1, hits, counts: [['song', hits.length]] }) + '\n',
         });
       });
+      await page.route('**/v1/discover/explore/tags*', async (route) => {
+        homeTagsFetches++;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ section: 'tags', items: [], tags: [['hardcore', 3]] }) });
+      });
       await page.route('**/v1/home/tag*', async (route) => {
-        const u = new URL(route.request().url());
-        if (u.pathname === '/v1/home/tags') {
-          homeTagsFetches++;
-          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ section: 'tags', items: [], tags: [['hardcore', 3]] }) });
-        }
         homeTagUrls.push(route.request().url());
         const items = [
           { uri: fx.SONG, title: 'Journey Through Time', artist: 'Sefa, Dr. Peacock', kind: 'track', in_library: fx.track, plays_from: { service: 'library', kind: 'track', id: '1' } },
@@ -443,8 +442,8 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       check(!smTitleText.includes('tagged by Suggested'), `${at}: Smart collection page avoids "tagged by Suggested"`);
 
       // 7. Settings -> This node: Suggested tags switch, count line, and Pinakes server under Advanced fold
-      await fx.go(page, '/');
-      await page.waitForSelector('#h-tags [data-tag-open="hardcore"]');
+      await fx.go(page, '/search');
+      await page.waitForSelector('#ex-tags [data-tag-open="hardcore"]');
       const homeBeforeOff = homeTagsFetches;
       await searchBox.fill('#hardcore');
       await searchBox.press('Enter');
@@ -466,16 +465,16 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       await fx.cleanCopy(page);
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `after-settings-${width}.png`), fullPage: true });
 
-      // P4: Switching suggested_tags off clears kept Home + Search answers; refilling them and then
+      // P4: Switching suggested_tags off clears kept Discover + Search answers; refilling them and then
       // changing pinakes_base clears them again independently.
       await page.click('#sugtags');
       await page.waitForTimeout(100);
       check(settingsPuts.some((b) => b.suggested_tags === false), `${at}: toggling switch sends suggested_tags=false`);
 
-      if (mobile) await page.click('[data-bnav="home"]');
-      else await page.click('.sidebar [data-view="home"]');
-      await page.waitForSelector('#h-tags [data-tag-open="hardcore"]');
-      check(homeTagsFetches > homeBeforeOff, `${at}: switching suggested_tags off invalidates Home kept answer (${homeBeforeOff} -> ${homeTagsFetches})`);
+      if (mobile) await page.click('[data-bnav="search"]');
+      else await page.click('.sidebar [data-view="search"]');
+      await page.waitForSelector('#ex-tags [data-tag-open="hardcore"]');
+      check(homeTagsFetches > homeBeforeOff, `${at}: switching suggested_tags off invalidates Discover kept answer (${homeBeforeOff} -> ${homeTagsFetches})`);
       await searchBox.fill('#hardcore');
       await searchBox.press('Enter');
       await page.waitForSelector('[data-skind="song"] .srow');
@@ -496,10 +495,10 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       await page.waitForTimeout(100);
       check(settingsPuts.some((b) => b.pinakes_base === 'https://pinakes.staging.pubky.app'), `${at}: saving Pinakes URL inside Advanced updates node settings`);
 
-      if (mobile) await page.click('[data-bnav="home"]');
-      else await page.click('.sidebar [data-view="home"]');
-      await page.waitForSelector('#h-tags [data-tag-open="hardcore"]');
-      check(homeTagsFetches > homeAfterOff, `${at}: changing pinakes_base invalidates refilled Home answer (${homeAfterOff} -> ${homeTagsFetches})`);
+      if (mobile) await page.click('[data-bnav="search"]');
+      else await page.click('.sidebar [data-view="search"]');
+      await page.waitForSelector('#ex-tags [data-tag-open="hardcore"]');
+      check(homeTagsFetches > homeAfterOff, `${at}: changing pinakes_base invalidates refilled Discover answer (${homeAfterOff} -> ${homeTagsFetches})`);
       await searchBox.fill('#hardcore');
       await searchBox.press('Enter');
       await page.waitForSelector('[data-skind="song"] .srow');
@@ -620,9 +619,9 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
           '/smart/sm-sugg/tracks': { body: { playlist: { id: 'sm-sugg', name: 'Suggested Dub', reach: 'suggested', tags: ['dub-techno'], match: 'any', rules: [] }, matched: 1, tracks: [fx.track], items: [] } },
         },
       });
-      await page.route('**/v1/home/trending-songs*', (r) => {
+      await page.route('**/v1/discover/explore/trending-songs*', (r) => {
         phoneHomeTagsFetches++;
-        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ section: 'trending-songs', items: [{ uri: fx.SONG, title: fx.track.title, artist: 'Sefa', kind: 'track', in_library: fx.track }], tags: [] }) });
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ section: 'trending-songs', items: [{ uri: 'https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111177', title: 'Fresh Dub Cut', artist: 'Sefa', kind: 'track' }], tags: [] }) });
       });
       await page.route('**/v1/search*', (r) => {
         phoneSearchFetches++;
@@ -672,8 +671,8 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
         }
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(phoneState) });
       });
-      await fx.go(page, '/');
-      await page.waitForFunction(() => document.querySelector('#h-trending-songs')?.dataset?.pubkyReady === '1');
+      await fx.go(page, '/search');
+      await page.waitForSelector('#ex-trending-songs .srow');
       const phoneSearchBox = page.locator('#search');
       await phoneSearchBox.fill('#dub-techno');
       await phoneSearchBox.press('Enter');
@@ -707,15 +706,15 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       check(phonePuts.some((b) => b.enabled === false), 'phone 412px: Suggested tags switch calls PUT /tags/suggested/settings');
 
       // Phone P4 (1): switching #phonesugtags off alone invalidates Home & Search caches (in-app nav, no reload)
-      await page.click('[data-bnav="home"]');
-      await page.waitForFunction(() => document.querySelector('#h-trending-songs')?.dataset?.pubkyReady === '1');
-      check(phoneHomeTagsFetches > phoneHomeBefore, `P4 phone 412px: switching #phonesugtags off invalidates Home kept cache (${phoneHomeBefore} -> ${phoneHomeTagsFetches})`);
+      await page.click('[data-bnav="search"]');
+      await page.waitForSelector('#ex-trending-songs .srow');
+      check(phoneHomeTagsFetches > phoneHomeBefore, `P4 phone 412px: switching #phonesugtags off invalidates Discover kept cache (${phoneHomeBefore} -> ${phoneHomeTagsFetches})`);
       await phoneSearchBox.fill('#dub-techno');
       await phoneSearchBox.press('Enter');
       await page.waitForSelector('[data-skind="song"] .srow');
       check(phoneSearchFetches > phoneSearchBefore, `P4 phone 412px: switching #phonesugtags off invalidates kept Search answers (${phoneSearchBefore} -> ${phoneSearchFetches})`);
 
-      // Phone P4 (2): changing #phonepinakesbase alone invalidates refilled Home & Search caches
+      // Phone P4 (2): changing #phonepinakesbase alone invalidates refilled Discover & Search caches
       const phoneHomeMid = phoneHomeTagsFetches;
       const phoneSearchMid = phoneSearchFetches;
       await page.click('#me');
@@ -727,9 +726,9 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       await page.click('#phonepinakessave');
       await page.waitForTimeout(100);
       check(phonePuts.some((b) => b.pinakes_base === 'https://pinakes.staging.pubky.app'), 'phone 412px: saving Pinakes URL inside Advanced updates phone settings');
-      await page.click('[data-bnav="home"]');
-      await page.waitForFunction(() => document.querySelector('#h-trending-songs')?.dataset?.pubkyReady === '1');
-      check(phoneHomeTagsFetches > phoneHomeMid, `P4 phone 412px: changing phone pinakes_base alone invalidates refilled Home cache (${phoneHomeMid} -> ${phoneHomeTagsFetches})`);
+      await page.click('[data-bnav="search"]');
+      await page.waitForSelector('#ex-trending-songs .srow');
+      check(phoneHomeTagsFetches > phoneHomeMid, `P4 phone 412px: changing phone pinakes_base alone invalidates refilled Discover cache (${phoneHomeMid} -> ${phoneHomeTagsFetches})`);
       await phoneSearchBox.fill('#dub-techno');
       await phoneSearchBox.press('Enter');
       await page.waitForSelector('[data-skind="song"] .srow');

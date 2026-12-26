@@ -142,10 +142,10 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 
           // Home section Try again: cleans up tabindex="-1" on #hsfull after blur
           let hsCalls = 0;
-          await page.route('**/v1/home/trending-songs**', async (r) => {
+          await page.route('**/v1/discover/explore/trending-songs**', async (r) => {
             hsCalls++;
             if (hsCalls === 1) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Pubky down' }) });
-            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ section: 'trending-songs', items: [{ kind: 'track', title: 'Song One', artist: 'Sefa', uri: fx.SONG, id: 'lib-1', in_library: { id: 1 } }], tags: [] }) });
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ section: 'trending-songs', items: [{ kind: 'track', title: 'Song One', artist: 'Sefa', uri: 'https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111188' }], tags: [] }) });
           });
           await fx.go(page, '/home/trending-songs');
           await page.waitForSelector('#hsfull [data-hretry]');

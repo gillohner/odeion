@@ -124,13 +124,14 @@ async fn preferences_override_the_nodes_defaults_and_say_which_applies() {
     assert_eq!(st, StatusCode::OK, "{p}");
     assert_eq!(p["saved_on"], "node", "not signed in with Pubky");
     assert_eq!(p["home_layout"]["applies"], "node default");
+    assert_eq!(p["discover_layout"]["applies"], "node default");
     assert_eq!(
         p["appearance"]["colour_from"],
         json!({"value": "source", "applies": "node default"})
     );
     assert_eq!(p["quality"], json!({}));
 
-    // The node's Home layout is everyone's default
+    // The node's Home and Discover layouts are everyone's defaults
     call(
         &app,
         OWNER,
@@ -139,8 +140,19 @@ async fn preferences_override_the_nodes_defaults_and_say_which_applies() {
         Some(json!({"order": ["recent"], "hidden": []})),
     )
     .await;
+    let (st, dl) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/discover/layout",
+        Some(json!({"order": ["svc-new", "tags"], "hidden": ["podcasts"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{dl}");
     let (_, p) = call(&app, OWNER, "GET", "/v1/me/prefs", None).await;
     assert_eq!(p["home_layout"]["value"]["order"], json!(["recent"]));
+    assert_eq!(p["discover_layout"]["value"]["order"], json!(["svc-new", "tags"]));
+    assert_eq!(p["discover_layout"]["value"]["hidden"], json!(["podcasts"]));
 
     // The owner's own choices win, and say so
     let (st, p) = call(
@@ -150,32 +162,42 @@ async fn preferences_override_the_nodes_defaults_and_say_which_applies() {
         "/v1/me/prefs",
         Some(
             json!({"home_layout": {"order": ["favourites"], "hidden": ["radio"]},
+                    "discover_layout": {"order": ["tags", "svc-new"], "hidden": ["concerts"]},
                     "quality": {"tidal": "max"}, "appearance": {"colour_from": "art"}}),
         ),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{p}");
     assert_eq!(p["home_layout"]["applies"], "yours");
+    assert_eq!(p["discover_layout"]["applies"], "yours");
     assert_eq!(p["quality"]["tidal"], json!({"value": "max", "applies": "yours"}));
     assert_eq!(
         p["appearance"]["colour_from"],
         json!({"value": "art", "applies": "yours"})
     );
-    // /v1/home/layout stays the node's (it round-trips with its PUT); prefs say what applies
+    // /v1/home/layout and /v1/discover/layout stay the node's; prefs say what applies
     let (_, l) = call(&app, OWNER, "GET", "/v1/home/layout", None).await;
     assert_eq!(l["order"], json!(["recent"]));
+    let (_, dl) = call(&app, OWNER, "GET", "/v1/discover/layout", None).await;
+    assert_eq!(dl["order"], json!(["svc-new", "tags"]));
     let (_, p2) = call(&app, OWNER, "GET", "/v1/me/prefs", None).await;
     assert_eq!(p2["home_layout"]["value"]["order"], json!(["favourites"]));
+    assert_eq!(
+        p2["discover_layout"]["value"]["order"],
+        json!(["tags", "svc-new"])
+    );
     // A member left out stays; null drops the override
     let (_, p) = call(
         &app,
         OWNER,
         "PUT",
         "/v1/me/prefs",
-        Some(json!({"home_layout": null, "quality": {"tidal": null}})),
+        Some(json!({"home_layout": null, "discover_layout": null, "quality": {"tidal": null}})),
     )
     .await;
     assert_eq!(p["home_layout"]["applies"], "node default");
+    assert_eq!(p["discover_layout"]["applies"], "node default");
+    assert_eq!(p["discover_layout"]["value"]["hidden"], json!(["podcasts"]));
     assert_eq!(p["quality"], json!({}));
     assert_eq!(p["appearance"]["colour_from"]["value"], "art");
     let (_, l) = call(&app, OWNER, "GET", "/v1/home/layout", None).await;
@@ -187,6 +209,7 @@ async fn preferences_override_the_nodes_defaults_and_say_which_applies() {
         json!({"quality": {"tidal": "MAX!"}}),
         json!({"quality": {"Not a source": "max"}}),
         json!({"home_layout": {"order": ["Bad Row"], "hidden": []}}),
+        json!({"discover_layout": {"order": ["Bad Row"], "hidden": []}}),
         json!({"apperance": {"colour_from": "art"}}),
     ] {
         let (st, v) = call(&app, OWNER, "PUT", "/v1/me/prefs", Some(bad.clone())).await;
@@ -196,7 +219,7 @@ async fn preferences_override_the_nodes_defaults_and_say_which_applies() {
         );
     }
 
-    // A listener has their own, kept on the node; the owner's don't change
+    // A listener cannot change the node's Discover default
     let roster = json!({"people": [{"key": KEY, "access": "music", "music_enabled": true, "added_at": 0}]});
     s.library
         .lock()
@@ -204,6 +227,18 @@ async fn preferences_override_the_nodes_defaults_and_say_which_applies() {
         .set_setting("people", &roster.to_string())
         .unwrap();
     let listener = pm_api::accounts::mint(&s, KEY).unwrap();
+    assert_eq!(
+        call(
+            &app,
+            &listener,
+            "PUT",
+            "/v1/discover/layout",
+            Some(json!({"order": ["tags"], "hidden": []})),
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
     let (st, p) = call(
         &app,
         &listener,

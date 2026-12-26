@@ -4,8 +4,8 @@
   const recordBrowserListen = (it) => {
     // A song moved in from a zone was counted there already
     if (it.track_id != null && !it.moved && offers('listens')) api('POST', '/library/history', { track_id: it.track_id, zone: 'browser' }).catch(() => {});
-    // Phone mode: a streaming song is a listen too (the phone writes it to the person's homeserver)
-    else if (phoneMode() && it.uri && !it.moved && offers('listens')) api('POST', '/library/history', { uri: it.uri, duration_ms: it.duration_ms || undefined, zone: 'browser' }).catch(() => {});
+    // Phone mode: a streaming song is recorded locally (and queued as a listen if Pubky listen history is on)
+    else if (phoneMode() && it.uri && !it.moved && offers('listens')) api('POST', '/library/history', { uri: it.uri, title: it.title || undefined, artist: it.artist || undefined, album: it.album || undefined, image: it.image || undefined, duration_ms: it.duration_ms || undefined, zone: 'browser' }).catch(() => {});
     it.moved = false;
   };
   const browserPlay = (i, startAt = 0, press = false, preloaded = null) => {

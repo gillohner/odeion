@@ -141,55 +141,55 @@ const SWITCHES = [
       const tapped = await p.evaluate(() => ({ cur: document.querySelector('#loccur')?.textContent, on: document.activeElement?.id }));
       check(tapped.cur === 'Now: Zürich' && tapped.on !== 'loccity', `${tag} Settings › Discover: a tap on Save doesn't open the keyboard (${JSON.stringify(tapped)})`);
       await p.unroute('**/v1/home/location');
-      // Home's Concerts near you card: Save disables while empty, IME Enter (keyCode 229) is ignored, half-typed city survives Home redraw, and Enter saves
+      // Discover's Concerts near you card: Save disables while empty, IME Enter (keyCode 229) is ignored, half-typed city survives Discover redraw, and Enter saves
       let savedCity = null;
-      await p.route('**/v1/home/concerts*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(savedCity ? { section: 'concerts', items: [], tags: [], note: `No concerts near ${savedCity}.` } : { section: 'concerts', needs: 'location', note: 'Set your city to see concerts near you.', items: [], tags: [] }) }));
+      await p.route('**/v1/discover/explore/concerts*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(savedCity ? { section: 'concerts', items: [{ kind: 'concert', title: `Concerts near ${savedCity}`, uri: 'https://example.org/gig' }], tags: [] } : { section: 'concerts', needs: 'location', note: 'Set your city to see concerts near you.', items: [], tags: [] }) }));
       await p.route('**/v1/home/location', (r) => {
         if (r.request().method() === 'PUT') savedCity = JSON.parse(r.request().postData() || '{}').city || 'Zürich';
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ label: 'Zürich', lat: 47.37, lon: 8.54 }) });
       });
-      await fx.go(p, '/');
+      await fx.go(p, '/search');
       await p.waitForSelector('[data-city-save]', { timeout: 5000 });
-      check(await p.locator('[data-city-save]').isDisabled(), `${tag} Home Concerts card: city Save is disabled while empty`);
+      check(await p.locator('[data-city-save]').isDisabled(), `${tag} Discover Concerts card: city Save is disabled while empty`);
       await p.fill('[data-city]', 'Zur');
-      check(!(await p.locator('[data-city-save]').isDisabled()), `${tag} Home Concerts card: typing enables city Save`);
+      check(!(await p.locator('[data-city-save]').isDisabled()), `${tag} Discover Concerts card: typing enables city Save`);
       await p.focus('[data-city]');
       await p.evaluate(() => document.querySelector('[data-city]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true })));
       await sleep(80);
-      check(!savedCity, `${tag} Home Concerts card: IME Enter (keyCode 229) in [data-city] does not save`);
-      // Redraw Home (Edit Home) while city is half typed: typed text and enabled Save carry over
+      check(!savedCity, `${tag} Discover Concerts card: IME Enter (keyCode 229) in [data-city] does not save`);
+      // Redraw Discover (Edit Discover) while city is half typed: typed text and enabled Save carry over
       await p.evaluate(() => { document.querySelector('[data-city]').dataset.before = '1'; });
-      await p.click('#hedit');
+      await p.click('#dedit');
       await p.waitForSelector('[data-city]:not([data-before])', { timeout: 5000 });
       const keptCity = await p.evaluate(() => ({ val: document.querySelector('[data-city]')?.value, dis: document.querySelector('[data-city-save]')?.disabled }));
-      check(keptCity.val === 'Zur' && keptCity.dis === false, `${tag} Home Concerts card: half-typed city survives Home redraw (${JSON.stringify(keptCity)})`);
-      await p.click('#hdone');
+      check(keptCity.val === 'Zur' && keptCity.dis === false, `${tag} Discover Concerts card: half-typed city survives Discover redraw (${JSON.stringify(keptCity)})`);
+      await p.click('#ddone');
       await p.waitForSelector('[data-city]', { timeout: 5000 });
       // Drawn again while the box has the focus: the focus and the caret come back too
-      await p.evaluate(() => { const c = document.querySelector('[data-city]'); c.dataset.before = '1'; c.focus(); c.setSelectionRange(1, 2); document.querySelector('#hedit').click(); });
+      await p.evaluate(() => { const c = document.querySelector('[data-city]'); c.dataset.before = '1'; c.focus(); c.setSelectionRange(1, 2); document.querySelector('#dedit').click(); });
       await p.waitForSelector('[data-city]:not([data-before])', { timeout: 5000 });
       const caret = await p.evaluate(() => { const c = document.querySelector('[data-city]'); return [document.activeElement === c, c.selectionStart, c.selectionEnd]; });
-      check(caret.join() === 'true,1,2', `${tag} Home Concerts card: focus and caret survive Home redraw (${caret.join()})`);
-      await p.click('#hdone');
+      check(caret.join() === 'true,1,2', `${tag} Discover Concerts card: focus and caret survive Discover redraw (${caret.join()})`);
+      await p.click('#ddone');
       await p.waitForSelector('[data-city]', { timeout: 5000 });
       await p.fill('[data-city]', 'Zurich');
       await p.focus('[data-city]');
       await p.keyboard.press('Enter');
-      await p.waitForFunction(() => /No concerts near Zurich\./.test(document.querySelector('#h-concerts .hbody')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
-      const homeAfter = await p.evaluate(() => ({ note: document.querySelector('#h-concerts .hbody')?.textContent.trim() || '', cityInput: document.querySelectorAll('[data-city]').length }));
-      check(savedCity === 'Zurich' && homeAfter.note === 'No concerts near Zurich.' && homeAfter.cityInput === 0, `${tag} Home Concerts card: Enter saves city and refreshes Home (${savedCity}, ${JSON.stringify(homeAfter)})`);
-      // Home opened while Settings still looks the city up: its card has the new city once that is done;
-      // and a pre-clear Home section read arriving after homeCache.clear() is NOT cached for 60 s
+      await p.waitForFunction(() => /Concerts near Zurich/.test(document.querySelector('#ex-concerts .hbody')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
+      const homeAfter = await p.evaluate(() => ({ note: document.querySelector('#ex-concerts .hbody')?.textContent.trim() || '', cityInput: document.querySelectorAll('[data-city]').length }));
+      check(savedCity === 'Zurich' && /Concerts near Zurich/.test(homeAfter.note) && homeAfter.cityInput === 0, `${tag} Discover Concerts card: Enter saves city and refreshes Discover (${savedCity}, ${JSON.stringify(homeAfter)})`);
+      // Discover opened while Settings still looks the city up: its card has the new city once that is done;
+      // and a pre-clear Discover section read arriving after homeCache.clear() is NOT cached for 60 s
       savedCity = null; let letCity; let cityAsked = false; let releasePreClearConcerts; let concertsReads = 0; let holdFirstConcerts = false;
-      await p.unroute('**/v1/home/concerts*');
-      await p.route('**/v1/home/concerts*', async (r) => {
+      await p.unroute('**/v1/discover/explore/concerts*');
+      await p.route('**/v1/discover/explore/concerts*', async (r) => {
         concertsReads++;
         if (holdFirstConcerts) {
           holdFirstConcerts = false;
           await new Promise((res) => { releasePreClearConcerts = res; });
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ section: 'concerts', items: [{ kind: 'concert', title: 'Stale Old City Gig', uri: 'https://example.org/stale' }], tags: [] }) });
         }
-        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(savedCity ? { section: 'concerts', items: [], tags: [], note: `No concerts near ${savedCity}.` } : { section: 'concerts', needs: 'location', note: 'Set your city to see concerts near you.', items: [], tags: [] }) });
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(savedCity ? { section: 'concerts', items: [{ kind: 'concert', title: `Concerts near ${savedCity}`, uri: 'https://example.org/gig' }], tags: [] } : { section: 'concerts', needs: 'location', note: 'Set your city to see concerts near you.', items: [], tags: [] }) });
       });
       await p.unroute('**/v1/home/location');
       await p.route('**/v1/home/location', async (r) => {
@@ -197,29 +197,29 @@ const SWITCHES = [
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ label: 'Bern', lat: 46.9, lon: 7.4 }) });
       });
       holdFirstConcerts = true;
-      await fx.go(p, '/');
-      await p.waitForSelector('#hedit', { timeout: 5000 });
+      await fx.go(p, '/search');
+      await p.waitForSelector('#dedit', { timeout: 5000 });
       for (let i = 0; i < 80 && !releasePreClearConcerts; i++) await sleep(25);
       // (in the same page: its answer still comes to it)
       await p.evaluate(() => { history.pushState(null, '', '/settings/discover'); dispatchEvent(new PopStateEvent('popstate')); }); await p.waitForSelector('#loccity');
       await p.fill('#loccity', 'Bern'); await p.press('#loccity', 'Enter');
       for (let i = 0; i < 80 && !cityAsked; i++) await sleep(25);
-      await p.evaluate(() => { history.pushState(null, '', '/'); dispatchEvent(new PopStateEvent('popstate')); });
+      await p.evaluate(() => { history.pushState(null, '', '/search'); dispatchEvent(new PopStateEvent('popstate')); });
       await p.waitForSelector('[data-city-save]', { timeout: 5000 });
       letCity();
-      await p.waitForFunction(() => /No concerts near Bern/.test(document.querySelector('#h-concerts .hbody')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
-      const homeNote = await p.evaluate(() => document.querySelector('#h-concerts .hbody')?.textContent.trim() || '');
-      check(homeNote === 'No concerts near Bern.', `${tag} Home shows the city Settings was still looking up (${homeNote.slice(0, 60)})`);
+      await p.waitForFunction(() => /Concerts near Bern/.test(document.querySelector('#ex-concerts .hbody')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
+      const homeNote = await p.evaluate(() => document.querySelector('#ex-concerts .hbody')?.textContent.trim() || '');
+      check(/Concerts near Bern/.test(homeNote), `${tag} Discover shows the city Settings was still looking up (${homeNote.slice(0, 60)})`);
       const heldRead = !!releasePreClearConcerts;
       if (heldRead) releasePreClearConcerts();
       await sleep(300);
       await p.evaluate(() => { history.pushState(null, '', '/albums'); dispatchEvent(new PopStateEvent('popstate')); });
       await p.waitForSelector('#main', { timeout: 4000 });
-      await p.evaluate(() => { history.pushState(null, '', '/'); dispatchEvent(new PopStateEvent('popstate')); });
-      await p.waitForFunction(() => /No concerts near Bern\./.test(document.querySelector('#h-concerts .hbody')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
-      const afterCacheCheck = await p.evaluate(() => document.querySelector('#h-concerts .hbody')?.textContent.trim() || '');
-      check(heldRead && afterCacheCheck === 'No concerts near Bern.' && !/Stale Old City Gig/.test(afterCacheCheck), `${tag} pre-clear Home read arriving after homeCache.clear() is not cached (${concertsReads}, "${afterCacheCheck.slice(0, 60)}")`);
-      await p.unroute('**/v1/home/concerts*'); await p.unroute('**/v1/home/location');
+      await p.evaluate(() => { history.pushState(null, '', '/search'); dispatchEvent(new PopStateEvent('popstate')); });
+      await p.waitForFunction(() => /Concerts near Bern/.test(document.querySelector('#ex-concerts .hbody')?.textContent || ''), null, { timeout: 4000 }).catch(() => {});
+      const afterCacheCheck = await p.evaluate(() => document.querySelector('#ex-concerts .hbody')?.textContent.trim() || '');
+      check(heldRead && /Concerts near Bern/.test(afterCacheCheck) && !/Stale Old City Gig/.test(afterCacheCheck), `${tag} pre-clear Discover read arriving after homeCache.clear() is not cached (${concertsReads}, "${afterCacheCheck.slice(0, 60)}")`);
+      await p.unroute('**/v1/discover/explore/concerts*'); await p.unroute('**/v1/home/location');
     }
     // No plain checkbox at a Settings row's end on any tab (every panel is in the page)
     await fx.go(p, '/settings/playback'); await p.waitForSelector('#preferfull');

@@ -189,9 +189,10 @@ pub(crate) fn owner(s: &NodeState) -> Option<String> {
         .or_else(|| s.test_owner_z32())
 }
 
-/// Which Home rows show, in which order (UX review #10). Kept on the node and copied to the
-/// homeserver with the owner's other settings, so a new node gets the same Home.
+/// Which Home/Discover rows show, in which order (UX review #10). Kept on the node and copied to
+/// the homeserver with the owner's other settings, so a new node gets the same layout.
 pub const LAYOUT_KEY: &str = "home.layout";
+pub const DISCOVER_LAYOUT_KEY: &str = "discover.layout";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct HomeLayout {
@@ -203,19 +204,30 @@ pub struct HomeLayout {
     pub hidden: Vec<String>,
 }
 
-/// `GET /v1/home/layout`: the node's layout, the default for everyone ("This node"). The layout
-/// that applies to a person, theirs where they set one, is `home_layout` in `GET /v1/me/prefs`.
+pub(crate) fn read_layout(s: &NodeState, key: &str) -> HomeLayout {
+    s.library
+        .lock()
+        .expect("library poisoned")
+        .get_setting(key)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
+}
+
+fn write_layout(s: &NodeState, key: &str, l: HomeLayout) -> ApiResult<HomeLayout> {
+    check_layout(&l)?;
+    s.library
+        .lock()
+        .expect("library poisoned")
+        .set_setting(key, &serde_json::to_string(&l).expect("layout serializes"))?;
+    Ok(Json(l))
+}
+
+/// `GET /v1/home/layout`: the node's Home layout, the default for everyone ("This node"). The
+/// layout that applies to a person, theirs where they set one, is `home_layout` in `GET /v1/me/prefs`.
 pub(crate) async fn get_layout(State(s): State<Arc<NodeState>>) -> ApiResult<HomeLayout> {
-    Ok(Json(
-        s.library
-            .lock()
-            .expect("library poisoned")
-            .get_setting(LAYOUT_KEY)
-            .ok()
-            .flatten()
-            .and_then(|v| serde_json::from_str(&v).ok())
-            .unwrap_or_default(),
-    ))
+    Ok(Json(read_layout(&s, LAYOUT_KEY)))
 }
 
 /// A Home layout is at most 40 row ids, each up to 40 of `a-z` and `-`.
@@ -231,18 +243,26 @@ pub(crate) fn check_layout(l: &HomeLayout) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// `PUT /v1/home/layout {order, hidden}`: the node's layout ("This node": the default for everyone
-/// who hasn't set their own in `/v1/me/prefs`).
+/// `PUT /v1/home/layout {order, hidden}`: the node's Home layout ("This node": the default for
+/// everyone who hasn't set their own in `/v1/me/prefs`).
 pub(crate) async fn set_layout(
     State(s): State<Arc<NodeState>>,
     Json(l): Json<HomeLayout>,
 ) -> ApiResult<HomeLayout> {
-    check_layout(&l)?;
-    s.library
-        .lock()
-        .expect("library poisoned")
-        .set_setting(LAYOUT_KEY, &serde_json::to_string(&l).expect("layout serializes"))?;
-    Ok(Json(l))
+    write_layout(&s, LAYOUT_KEY, l)
+}
+
+/// `GET /v1/discover/layout`: the node's Discover layout, the default for everyone ("This node").
+pub(crate) async fn get_discover_layout(State(s): State<Arc<NodeState>>) -> ApiResult<HomeLayout> {
+    Ok(Json(read_layout(&s, DISCOVER_LAYOUT_KEY)))
+}
+
+/// `PUT /v1/discover/layout {order, hidden}`: the node's Discover layout ("This node").
+pub(crate) async fn set_discover_layout(
+    State(s): State<Arc<NodeState>>,
+    Json(l): Json<HomeLayout>,
+) -> ApiResult<HomeLayout> {
+    write_layout(&s, DISCOVER_LAYOUT_KEY, l)
 }
 
 pub(crate) fn location(s: &NodeState) -> Option<HomeLocation> {
@@ -503,6 +523,57 @@ async fn seeds_for(
     }
 }
 
+fn owner_bookmarked_uris(s: &NodeState) -> HashSet<String> {
+    let Ok(rows) = s.library.lock().expect("library poisoned").list_bookmarks() else {
+        return HashSet::new();
+    };
+    let mut out = HashSet::new();
+    for r in rows {
+        out.insert(r.uri.to_ascii_lowercase());
+        if let Ok(u) = pm_model::MusicUri::parse(&r.uri) {
+            out.insert(u.to_url().to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+fn is_item_bookmarked(it: &DiscoverItem, bookmarked: &HashSet<String>) -> bool {
+    if bookmarked.is_empty() {
+        return false;
+    }
+    let has = |u: &str| {
+        let low = u.to_ascii_lowercase();
+        bookmarked.contains(&low)
+            || pm_model::MusicUri::parse(u)
+                .ok()
+                .is_some_and(|p| bookmarked.contains(&p.to_url().to_ascii_lowercase()))
+    };
+    has(&it.uri)
+        || it.page.as_deref().is_some_and(has)
+        || it.playable.as_deref().is_some_and(has)
+        || it.also_on.iter().any(|a| a.uri.as_deref().is_some_and(has))
+}
+
+/// Remove songs already in the caller's known library or bookmarks (synchronously, without extra
+/// requests) from new-music/discovery rows.
+pub(crate) fn filter_owned_or_bookmarked_songs(
+    s: &NodeState,
+    caller: &crate::accounts::Caller,
+    items: &mut Vec<DiscoverItem>,
+) {
+    let bookmarked = if caller.role == crate::accounts::Role::Listener {
+        HashSet::new()
+    } else {
+        owner_bookmarked_uris(s)
+    };
+    items.retain(|it| {
+        if it.kind != "track" {
+            return true;
+        }
+        it.in_library.is_none() && !is_item_bookmarked(it, &bookmarked)
+    });
+}
+
 async fn build_for(
     s: &Arc<NodeState>,
     caller: &crate::accounts::Caller,
@@ -562,6 +633,8 @@ async fn build_for(
     if name == "following" {
         let (posts, posts_err, posts_partial) = bookmarked_posts_for(s, caller).await;
         let mut sec = build_following_with_err(s, &d, me, posts, posts_err, limit).await;
+        filter_owned_or_bookmarked_songs(s, caller, &mut sec.items);
+        sec.items.truncate(limit);
         sec.partial |= posts_partial;
         return sec;
     }
@@ -575,28 +648,33 @@ async fn build_for(
         return sec;
     }
     let window = q.window.clone().unwrap_or_else(|| "7d".into());
-    let trending = |t: &str| SearchQuery {
-        limit: Some(limit),
+    let fetch_limit = if matches!(name, "trending-songs" | "new") {
+        (limit * 3).min(60)
+    } else {
+        limit
+    };
+    let trending = |t: &str, l: usize| SearchQuery {
+        limit: Some(l),
         ..SearchQuery::trending(t, &window)
     };
     let (query, empty_line, music_only) = match name {
         "trending-songs" => (
-            trending("MusicRecording"),
+            trending("MusicRecording", fetch_limit),
             "No songs were tagged in this window.",
             false,
         ),
         "trending-albums" => (
-            trending("MusicAlbum"),
+            trending("MusicAlbum", limit),
             "No albums were tagged in this window.",
             false,
         ),
         "trending-artists" => (
-            trending("MusicGroup"),
+            trending("MusicGroup", limit),
             "No artists were tagged in this window.",
             false,
         ),
         "podcasts" => (
-            trending("PodcastSeries"),
+            trending("PodcastSeries", limit),
             "No podcasts were tagged in this window.",
             false,
         ),
@@ -640,6 +718,9 @@ async fn build_for(
         ),
         "concerts" => {
             let Some(loc) = location(s) else {
+                if caller.role == crate::accounts::Role::Listener {
+                    return note("No concerts near you.");
+                }
                 return HomeSection {
                     needs: Some("location".into()),
                     note: Some("Set your city to see concerts near you.".into()),
@@ -709,7 +790,11 @@ async fn build_for(
             .iter()
             .filter(|c| c.is_ok())
             .filter(|c| !music_only || is_music(&kind_of_card(c)))
-            .take(limit)
+            .take(if matches!(name, "trending-songs" | "new") {
+                fetch_limit
+            } else {
+                limit
+            })
             .map(|c| {
                 let id = c
                     .mbid
@@ -721,6 +806,10 @@ async fn build_for(
     };
     let mut items = merge_same(listed);
     name_placeholders(s, &mut items).await;
+    if matches!(name, "trending-songs" | "new") {
+        filter_owned_or_bookmarked_songs(s, caller, &mut items);
+        items.truncate(limit);
+    }
     if name == "tag" && q.suggested != Some(false) {
         let labels: Vec<String> = q
             .labels
@@ -1658,7 +1747,7 @@ async fn build_following_with_err(
                     let kind = kind_of_card(c);
                     is_music(&kind) && crate::shared::parse_social_post(&c.uri).is_none()
                 })
-                .take(limit)
+                .take((limit * 3).min(60))
                 .map(|c| {
                     let id = c
                         .mbid
@@ -2181,8 +2270,9 @@ async fn build_similar_people_with_err(
     }
 }
 
-/// `GET /v1/discover/explore/{section}`: one Explore section (`tags`, `new-collections`,
-/// `following`, `similar-people`), cached per caller.
+/// `GET /v1/discover/explore/{section}`: one Explore/Discover section (`tags`,
+/// `new-collections`, `following`, `similar-people`, `trending-songs`, `trending-albums`,
+/// `trending-artists`, `concerts`, `podcasts`, `new`), cached per caller.
 pub(crate) async fn explore_section(
     State(s): State<Arc<NodeState>>,
     Extension(caller): Extension<crate::accounts::Caller>,
@@ -2191,14 +2281,24 @@ pub(crate) async fn explore_section(
 ) -> Result<Json<HomeSection>, ApiError> {
     if !matches!(
         section.as_str(),
-        "tags" | "new-collections" | "following" | "similar-people"
+        "tags"
+            | "new-collections"
+            | "following"
+            | "similar-people"
+            | "trending-songs"
+            | "trending-albums"
+            | "trending-artists"
+            | "concerts"
+            | "podcasts"
+            | "new"
     ) {
         return Err(ApiError::not_found(format!("no Explore section {section}")));
     }
     let default_limit = if section == "tags" { 24 } else { 8 };
-    let limit = q.limit.unwrap_or(default_limit).clamp(1, 30);
+    let limit = q.limit.unwrap_or(default_limit).clamp(1, 60);
     let q = HomeQuery {
         limit: Some(limit),
+        window: q.window.filter(|w| !w.is_empty()),
         ..HomeQuery::default()
     };
     Ok(Json(cached_section_for(&s, &caller, &section, &q).await))

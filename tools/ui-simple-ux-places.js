@@ -350,7 +350,7 @@ const visibleNav = (page, width) => page.evaluate((w) => {
           for (const url of ['/', '/search', '/library', '/downloads', '/settings/accounts', '/settings/services', '/settings/services?source=tidal', '/settings/services?source=qobuz', '/settings/playback']) {
             await fx.go(page, url);
             // (the page itself, not its skeleton; every way to sign in is read too)
-            const want = { '/': '#h-none:not([hidden])', '/search': '#main .empty', '/library': '#main h2', '/downloads': '#main h2', '/settings/accounts': '#set-accounts .set-row', '/settings/services': '#servicesbox details[data-svc]', '/settings/services?source=tidal': '#servicesbox [data-sg="other"]', '/settings/services?source=qobuz': '#qbin', '/settings/playback': '#gorder .porder-row' }[url];
+            const want = { '/': '#h-none:not([hidden])', '/search': '#sexplore', '/library': '#main h2', '/downloads': '#main h2', '/settings/accounts': '#set-accounts .set-row', '/settings/services': '#servicesbox details[data-svc]', '/settings/services?source=tidal': '#servicesbox [data-sg="other"]', '/settings/services?source=qobuz': '#qbin', '/settings/playback': '#gorder .porder-row' }[url];
             await page.waitForSelector(want, { timeout: 6000 });
             await sleep(100);
             await page.evaluate(() => document.querySelectorAll('#main details:not([data-svc])').forEach((d) => { d.open = true; }));
@@ -401,18 +401,18 @@ const visibleNav = (page, width) => page.evaluate((w) => {
       {
         const signed = PHONE_SOURCES.map((x) => ({ ...x, status: 'signed in', healthy: true }));
         const { context, page, state } = await fx.create(browser, width, { mobile, tracks: [], albums: [], fixtures: { ...PHONE_FIXTURES, '/sources': { body: signed },
-          '/home/trending-songs': { body: { section: 'trending-songs', items: [{ uri: 'https://tidal.com/track/42', page: 'https://tidal.com/track/42', title: 'Says', artist: 'Nils', kind: 'track', playable: 'tidal:track:42', also_on: [] }], tags: [] } } } });
+          '/discover/explore/trending-songs': { body: { section: 'trending-songs', items: [{ uri: 'https://tidal.com/track/42', page: 'https://tidal.com/track/42', title: 'Says', artist: 'Nils', kind: 'track', playable: 'tidal:track:42', also_on: [] }], tags: [] } } } });
         let free; const slow = new Promise((r) => { free = r; });
-        await page.route('**/v1/home/new?**', async (r) => { await slow; await r.fulfill({ contentType: 'application/json', body: '{"section":"new","items":[],"tags":[]}' }).catch(() => {}); });
+        await page.route('**/v1/discover/explore/new?**', async (r) => { await slow; await r.fulfill({ contentType: 'application/json', body: '{"section":"new","items":[],"tags":[]}' }).catch(() => {}); });
         let order = ['qobuz', 'tidal'];
         await page.route('**/v1/play-order', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ order, services: order.map((id) => ({ id, name: id, connected: true })) }) }));
         const hit = (id, uri) => ({ source: id, status: 'ok', ms: 1, hits: [{ kind: 'song', title: 'Says', subtitle: 'Nils', id: uri, page: uri, uri, keys: ['isrc:DEH742201234'] }], counts: [] });
         await page.route('**/v1/search?**', (r) => r.fulfill({ contentType: 'application/x-ndjson', body: `${JSON.stringify(hit('tidal', 'https://tidal.com/track/42'))}\n${JSON.stringify(hit('qobuz', 'https://open.qobuz.com/track/7'))}\n` }));
         try {
-          await fx.go(page, '/');
-          const shown = await page.waitForFunction(() => { const e = document.querySelector('#h-trending-songs'); return e && !e.hidden && /Says/.test(e.textContent); }, null, { timeout: 5000 }).then(() => true, () => false);
+          await fx.go(page, '/search');
+          const shown = await page.waitForFunction(() => { const e = document.querySelector('#ex-trending-songs'); return e && !e.hidden && /Says/.test(e.textContent); }, null, { timeout: 5000 }).then(() => true, () => false);
           free();
-          check(shown, `${at} phone Home shows a row that answered while another is still read`);
+          check(shown, `${at} phone Discover shows a row that answered while another is still read`);
           for (const [first, id] of [['qobuz', '7'], ['tidal', '42']]) {
             order = first === 'qobuz' ? ['qobuz', 'tidal'] : ['tidal', 'qobuz'];
             await fx.go(page, '/search?q=says');
