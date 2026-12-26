@@ -55,10 +55,13 @@ const keyOf = (uri) => Object.keys(SONGS).find((k) => SONGS[k].canonical_uri ===
       await page.route('**/v1/pubky', (r) => (pubkyHang ? new Promise((res) => pubkyWaits.push(res)).then(() => json(r, { user: null }).catch(() => {})) : json(r, { user: pubkyAs, sync: { running: false } })));
       await page.route('**/v1/storage', (r) => json(r, { homeserver: { mode: 'none' }, saving: { state: 'saved' } }));
       await page.route('**/v1/pubky/sync', (r) => json(r, { pushed: 0, pulled: 0, pending: 0, errors: ['This node needs your approval for new folders on your homeserver. Log out and log in again with Pubky Ring to give it.'] }));
-      // The node's event socket: a library change on demand
-      let socket = null;
-      await page.routeWebSocket(/\/v1\/events/, (ws) => { socket = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
-      const libraryChanged = () => socket && socket.send(JSON.stringify({ type: 'library_changed' }));
+      // The node's event socket: a library change on demand. The node counts its changes (library_rev)
+      // and a snapshot says the number: with the clock jumping, pongs that come late on a busy machine
+      // look like missed ones, the page connects again, and an old number there would rightly make it
+      // read the list once more, past the one read a step holds
+      let socket = null; let rev = 0;
+      await page.routeWebSocket(/\/v1\/events/, (ws) => { socket = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: rev, zones: [] })); });
+      const libraryChanged = () => { rev++; if (socket) socket.send(JSON.stringify({ type: 'library_changed' })); };
       // (`as`: the list that read answers with, as the server had it before)
       const gate = (key, fail, as) => { let open; const p = new Promise((res) => { open = res; }); hold[key] = { p, fail, as }; return open; };
       await page.route(/\/v1\/playlists\/(c\d+)(\/.*)?$/, async (r) => {
@@ -95,7 +98,8 @@ const keyOf = (uri) => Object.keys(SONGS).find((k) => SONGS[k].canonical_uri ===
       };
       const open = async (id, want) => {
         await page.evaluate((x) => { const st = { v: 'playlist', arg: x }; history.pushState(st, '', `/playlist/${x}`); dispatchEvent(new PopStateEvent('popstate', { state: st })); }, id);
-        await until(async () => (await order()) === want && !!(await page.$('#plsongs .srcchip:not(.wait), #plsongs [data-psrc]')), 4000);
+        // (until its chips are there: a chips' answer that comes later draws the list again, with a read of its own)
+        await until(async () => (await order()) === want && !!(await page.$('#plsongs .srcchip:not(.wait), #plsongs [data-psrc]')), 12000);
       };
       try {
         await fx.go(page, '/playlist/c1');
