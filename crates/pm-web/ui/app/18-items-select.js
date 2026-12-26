@@ -350,17 +350,31 @@
   const liveMore = (b) => {
     if (!b || b.isConnected) return b;
     if (b.id) return $(`#${CSS.escape(b.id)}`, main) || b;
-    const row = b.closest('.srow'); if (!row) return b;
-    const ids = (r) => [r.dataset.tid, r.dataset.suri, $('[data-ssong]', r)?.getAttribute('href')]; const was = ids(row);
-    const same = $$('.srow [data-smore]', main).filter((x) => x.getClientRects().length && ids(x.closest('.srow')).some((id, k) => id && !id.endsWith('undefined') && id === was[k]));
-    return same.find((x) => x.dataset.smore === b.dataset.smore) || same[0] || b;
+    const sec = b.closest('.section[id], [id][data-list], #plsongs, #pllocal, #shsongs, #isongs, #smsongs, #sresults, #favsongs, #favother, [data-skind]');
+    const scope = !sec ? main : sec.id ? ($(`#${CSS.escape(sec.id)}`, main) || main) : sec.dataset.skind ? ($(`[data-skind="${CSS.escape(sec.dataset.skind)}"]`, main) || main) : sec.dataset.list ? ($(`[data-list="${CSS.escape(sec.dataset.list)}"]`, main) || main) : main;
+    const row = b.closest('.srow, .track'); if (!row) return b;
+    const findIn = (root) => {
+      if (row.classList.contains('srow')) {
+        const ids = (r) => [r.dataset.tid, r.dataset.suri, r.dataset.card, $('[data-ssong]', r)?.getAttribute('href')]; const was = ids(row);
+        const sel = b.hasAttribute('data-cmore') ? '.srow [data-cmore]' : '.srow [data-smore]';
+        const same = $$(sel, root).filter((x) => x.getClientRects().length && ids(x.closest('.srow')).some((id, k) => id && !id.endsWith('undefined') && id === was[k]));
+        const key = b.hasAttribute('data-cmore') ? 'cmore' : 'smore';
+        return same.find((x) => x.dataset[key] === b.dataset[key]) || same[0] || null;
+      }
+      const ids = (r) => [r.dataset.tid, r.dataset.np, $('[data-act="song"]', r)?.getAttribute('href')]; const was = ids(row);
+      const same = $$('.track [data-act="more"]', root).filter((x) => x.getClientRects().length && ids(x.closest('.track')).some((id, k) => id && !id.endsWith('undefined') && id === was[k]));
+      return same.find((x) => x.dataset.i === b.dataset.i) || same[0] || null;
+    };
+    return findIn(scope) || (scope !== main ? findIn(main) : null) || b;
   };
+  liveMenuAnchor = liveMore;
   const itemMenu = async (anchorEl, o) => {
     const gen = navGen;
     await pubkyUser();
     if (offers('collections')) await readPlaylists();
     if (gen !== navGen || signedOut() || accountForgotten) return;
     anchorEl = liveMore(anchorEl);
+    if (anchorEl && anchorEl._itemMenuOpts) o = anchorEl._itemMenuOpts();
     const col = collectionItems(o.songs, o.uri);
     const trackIds = (o.songs || []).filter((t) => t && t.track_id != null).map((t) => t.track_id); // (every library song of the list)
     const single = (o.songs || []).length === 1 ? o.songs[0] : null;
@@ -378,10 +392,11 @@
     const tagTarget = rawTarget || (song && song.track_id != null ? { track_id: song.track_id } : song ? (songUri ? { uri: songUri } : null) : /^\/album\/lib-\d+$/.test(o.path || '') ? { album_id: Number(o.path.split('-').pop()) } : /^\/artist\/lib-\d+$/.test(o.path || '') ? { artist_id: Number(o.path.split('-').pop()) } : o.uri && ['song', 'album', 'artist', 'track'].includes(o.kind || '') ? { uri: o.uri } : null);
     const unmatchedSong = !!((!o.kind || o.kind === 'song') && !o.uri && song && song.track_id != null && (!song.id || /^lib-\d+$/.test(String(song.id))));
     const identifyRun = o.identify || (unmatchedSong ? () => identifySongTrack(song.track_id, song) : null);
-    const keepItemFocus = (fn) => keepMenuRowFocus(anchorEl, { tid: song && song.track_id != null ? song.track_id : null }, fn);
+    const liveBtn = () => liveMore(anchorEl);
+    const keepItemFocus = (fn) => keepMenuRowFocus(liveBtn(), { tid: song && song.track_id != null ? song.track_id : null }, fn);
     showMenu(anchorEl, [{ title: songTitle(o) },
-      { label: 'Play next', icon: 'playnext', run: () => playSongs(o.songs || [], 0, 'next', o.plays_from, anchorEl, o.fallback) },
-      { label: 'Add to queue', icon: 'plus', run: () => playSongs(o.songs || [], 0, 'end', o.plays_from, anchorEl, o.fallback) },
+      { label: 'Play next', icon: 'playnext', run: () => playSongs(o.songs || [], 0, 'next', o.plays_from, liveBtn(), o.fallback) },
+      { label: 'Add to queue', icon: 'plus', run: () => playSongs(o.songs || [], 0, 'end', o.plays_from, liveBtn(), o.fallback) },
       ...(offers('collections') && col.added > 0 ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepItemFocus(() => playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } })) }] : []),
       ...(canTag() && (tagTarget || (o.kind === 'playlist' && canBeTagged(o.songs).length)) ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || canBeTagged(o.songs), o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
@@ -393,7 +408,7 @@
       // The song itself plays in that zone, as from a Songs row: radio follows a zone's queue, so a
       // page that plays on a Spotify Connect device does not send it there (before: Spotify played
       // the song and the zone's radio went on beside it, saying similar music follows)
-      ...(song && trackIds.length === 1 && !isBrowser() ? [{ label: 'Start radio', icon: 'radio', run: () => keepItemFocus(async () => { const zid = state.zone; try { if (await playSongs([song], 0, 'replace', null, anchorEl, o.fallback) === false) return; await api('PUT', `/zones/${encodeURIComponent(zid)}/radio`, { on: true }); const zs = await api('GET', `/zones/${encodeURIComponent(zid)}`); state.zones[zs.id] = zs; const away = state.zone !== zid; toast(`Radio from “${single.title}”${away ? ` on ${zs.name || 'the other device'}` : ''}: similar music follows`); if (state.view === 'queue' && !away) render(); } catch (e) { toast(e.message, 'error'); } }) }] : []),
+      ...(song && trackIds.length === 1 && !isBrowser() ? [{ label: 'Start radio', icon: 'radio', run: () => keepItemFocus(async () => { const zid = state.zone; try { if (await playSongs([song], 0, 'replace', null, liveBtn(), o.fallback) === false) return; await api('PUT', `/zones/${encodeURIComponent(zid)}/radio`, { on: true }); const zs = await api('GET', `/zones/${encodeURIComponent(zid)}`); state.zones[zs.id] = zs; const away = state.zone !== zid; toast(`Radio from “${single.title}”${away ? ` on ${zs.name || 'the other device'}` : ''}: similar music follows`); if (state.view === 'queue' && !away) render(); } catch (e) { toast(e.message, 'error'); } }) }] : []),
       ...(song && song.id && !songSite(song) && !onThis('song', song.id) ? [{ label: 'Go to song page', icon: 'compass', run: () => setView('item', { kind: 'song', id: song.id }) }] : []),
       ...(goArtists(o.credits) || (o.artistId ? [{ label: 'Go to artist', icon: 'artist', run: () => setView('item', { kind: 'artist', id: o.artistId }) }] : o.artistName ? [{ label: `Search “${o.artistName}”`, icon: 'artist', run: () => { search.value = o.artistName; runSearch(); } }] : [])),
       ...(o.albumId && !onThis('album', o.albumId) ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: o.albumId }) }] : []),
@@ -404,9 +419,9 @@
         if (!outs.length) return [];
         if (outs.length === 1) return [{ label: `Open in ${name(outs[0])}`, icon: 'external', run: () => openWeb(outs[0].url) }];
         // (the second menu opens once this one's history entry is popped, so it gets its own Back step)
-        return [{ label: 'Open in…', icon: 'external', run: () => { setTimeout(async () => { if (popPending) await popPending; showMenu(anchorEl.isConnected ? anchorEl : ($('#imore') || anchorEl), [{ title: 'Open in' }, ...outs.map((v) => ({ label: name(v), svc: srcSvc(v.source), run: () => openWeb(v.url) }))]); }, 0); } }];
+        return [{ label: 'Open in…', icon: 'external', run: () => { setTimeout(async () => { if (popPending) await popPending; const a = liveBtn(); showMenu(a.isConnected ? a : ($('#imore') || a), [{ title: 'Open in' }, ...outs.map((v) => ({ label: name(v), svc: srcSvc(v.source), run: () => openWeb(v.url) }))]); }, 0); } }];
       })(),
-      ...(o.alsoHere && o.alsoHere.length ? [{ label: 'Also on…', icon: 'compass', run: () => { setTimeout(async () => { if (popPending) await popPending; showMenu(anchorEl.isConnected ? anchorEl : ($('#imore') || anchorEl), [{ title: 'Also on' }, ...o.alsoHere.map((x) => ({ label: x.label, svc: x.svc, run: () => o.switchTo(x.k) }))]); }, 0); } }] : []),
+      ...(o.alsoHere && o.alsoHere.length ? [{ label: 'Also on…', icon: 'compass', run: () => { setTimeout(async () => { if (popPending) await popPending; const a = liveBtn(); showMenu(a.isConnected ? a : ($('#imore') || a), [{ title: 'Also on' }, ...o.alsoHere.map((x) => ({ label: x.label, svc: x.svc, run: () => o.switchTo(x.k) }))]); }, 0); } }] : []),
       ...(o.extra || []).filter((it) => !it.out).map((it) => (it.run ? { ...it, run: () => keepItemFocus(it.run) } : it)),
       // The owner's library: edit tags on the node (Your library › Node library); taking a song out is last
       ...(isOwner() && offers('library-admin') && song && song.track_id != null ? [{ label: 'Edit tags…', icon: 'notes', run: () => keepItemFocus(() => editTrackTags(song.track_id)) }] : []),
@@ -880,7 +895,11 @@
     $$('[data-ssong]', box).forEach((a) => a.onclick = (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); const t = all[Number(a.dataset.ssong)]; if (songSite(t)) return openWebOrTell(songSite(t)); setView('item', { kind: 'song', id: t.id }); });
     hydrateArtistCredits(box);
     $$('[data-salbum]', box).forEach((a) => a.onclick = (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); setView('item', { kind: 'album', id: all[Number(a.dataset.salbum)].album_id }); });
-    $$('[data-smore]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const t = all[Number(b.dataset.smore)]; itemMenu(b, { title: t.title, songs: [t], identify: ctx.identify ? () => ctx.identify(Number(b.dataset.smore)) : null, plays_from: ctx.plays_from, fallback: ctx.fallback, artistId: t.artist_id, artistName: t.artist, credits: artistCredits(t), albumId: t.album_id, openOn: t.page ? [{ source: serviceOfUrl(t.page) || (t.uri || '').split(':')[0], url: t.page, label: '' }] : [], path: t.id ? pathFor('item', { kind: 'song', id: t.id }) : null, extra: ctx.rowExtra ? ctx.rowExtra(Number(b.dataset.smore), b.closest('.srow')) : [] }); });
+    const itemOpts = (b) => {
+      const k = Number(b.dataset.smore); const t = all[k];
+      return { title: t.title, songs: [t], identify: ctx.identify ? () => ctx.identify(k) : null, plays_from: ctx.plays_from, fallback: ctx.fallback, artistId: t.artist_id, artistName: t.artist, credits: artistCredits(t), albumId: t.album_id, openOn: t.page ? [{ source: serviceOfUrl(t.page) || (t.uri || '').split(':')[0], url: t.page, label: '' }] : [], path: t.id ? pathFor('item', { kind: 'song', id: t.id }) : null, extra: ctx.rowExtra ? ctx.rowExtra(k, b.closest('.srow')) : [] };
+    };
+    $$('[data-smore]', box).forEach((b) => { b._itemMenuOpts = () => itemOpts(b); b.onclick = (e) => { e.stopPropagation(); itemMenu(b, itemOpts(b)); }; });
   };
   // One tile for albums and artists: click opens the item page, the hover Play plays it.
   // Tiles while a grid loads: the same grid, square covers and the two text lines a tile has

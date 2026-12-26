@@ -72,8 +72,18 @@
   // Before, the focus stayed on the ⋯ and no item could be reached without a mouse; after one it
   // fell to the page. A mouse or a finger leaves the focus as it was.
   let menuAnchor = null;
+  let liveMenuAnchor = (b) => b;
+  const syncMenuAnchor = () => {
+    if (menuEl.hidden || !menuAnchor || menuAnchor.isConnected) return;
+    const next = liveMenuAnchor(menuAnchor);
+    if (!next || next === menuAnchor || !next.isConnected) return;
+    menuSaid(false);
+    menuAnchor = next;
+    menuSaid(true);
+  };
+  if (typeof main !== 'undefined' && main) new MutationObserver(syncMenuAnchor).observe(main, { childList: true, subtree: true });
   // (only after a key: a clicked item keeps the focus where the mouse left it)
-  const menuBack = () => { const a = menuAnchor; if (keyedLast && a && a.isConnected && menuEl.contains(document.activeElement)) a.focus({ preventScroll: true }); };
+  const menuBack = () => { syncMenuAnchor(); const a = menuAnchor; if (keyedLast && a && a.isConnected && menuEl.contains(document.activeElement)) a.focus({ preventScroll: true }); };
   menuEl.addEventListener('keydown', (e) => {
     // (a held Enter or Space that opened the menu presses none of its items: the menu focuses its first)
     if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('.pop-item')) { e.preventDefault(); return; }
@@ -161,7 +171,7 @@
     // The item runs first: a page or dialog it opens, also later, takes the menu's entry; otherwise that is
     // popped once the item is done. (Popped at once, a later one would push an entry of its own with no tap
     // since, which Android's WebView skips: its Back would leave the page.) Back meanwhile goes past it (menuLeft)
-    $$('[data-mi]', menuEl).forEach((b) => b.onclick = () => { menuBack(); menuEl.hidden = true; menuSaid(false); const gen = navGen; if (menuBusyGen !== gen) { menuBusyGen = gen; menuBusyCount = 0; } menuBusyCount += 1; const p = busy(anchor, () => items[Number(b.dataset.mi)].run()); menuLeft = menuEntryLeft(); Promise.resolve(p).catch(() => {}).finally(() => { if (gen !== navGen || gen !== menuBusyGen) return; menuBusyCount = Math.max(0, menuBusyCount - 1); if (menuBusyCount === 0) popTransient(); }); });
+    $$('[data-mi]', menuEl).forEach((b) => b.onclick = () => { syncMenuAnchor(); const target = menuAnchor && menuAnchor.isConnected ? menuAnchor : anchor; menuBack(); menuEl.hidden = true; menuSaid(false); const gen = navGen; if (menuBusyGen !== gen) { menuBusyGen = gen; menuBusyCount = 0; } menuBusyCount += 1; const p = busy(target, () => items[Number(b.dataset.mi)].run()); menuLeft = menuEntryLeft(); Promise.resolve(p).catch(() => {}).finally(() => { if (gen !== navGen || gen !== menuBusyGen) return; menuBusyCount = Math.max(0, menuBusyCount - 1); if (menuBusyCount === 0) popTransient(); }); });
     menuEl.hidden = false; menuSaid(true); pushTransient();
     const r = anchor.getBoundingClientRect(); const mw = 280;
     // Phones: a sheet from the bottom, not a dropdown that runs off the screen (UX review #3)
@@ -227,7 +237,7 @@
   // The action's own promise is returned: the ⋯ is busy, and its menu in the history, until the request is done,
   // not until a slow page is drawn again (so an action calls render() without waiting for it)
   const keepMenuRowFocus = (anchor, opts, fn) => {
-    const target = anchor;
+    const target = liveMenuAnchor(anchor);
     const gen = navGen; const view = state.view;
     const tid = opts && opts.tid != null ? String(opts.tid) : null;
     const qkey = opts && opts.qkey != null ? opts.qkey : null;
