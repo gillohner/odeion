@@ -149,7 +149,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-transport');
     await waitNpSettled(page);
     const seeks = []; page.on('request', (r) => { if (r.method() === 'POST' && /"seek"/.test(r.postData() || '')) seeks.push(r.postData()); });
-    const on = await page.evaluate(() => { window.addEventListener('pointerdown', (e) => { window.__down = e.target.id || String(e.target.className); }, { capture: true, once: true }); const r = (s) => document.querySelector(`#nowplaying ${s}`).getBoundingClientRect(); return { seek: Math.round(r('#npseek').top), vol: Math.round(r('.np-vol').height), steps: document.querySelectorAll('#nowplaying .np-vol .vol-step').length }; });
+    const on = await page.evaluate(() => { window.addEventListener('pointerdown', (e) => { window.__down = e.target.id || String(e.target.className); }, { capture: true, once: true }); const r = (s) => document.querySelector(`#nowplaying ${s}`).getBoundingClientRect(); return { seek: Math.round(r('#npseek').top), vol: Math.round(r('.np-vol').height), steps: document.querySelectorAll('#nowplaying .np-vol .vol-step, #nowplaying [data-volstep]').length }; });
     const cdp = await context.newCDPSession(page); const finger = (y) => [{ x: 160, y, radiusX: 12, radiusY: 12, force: 1 }];
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: finger(352) });
     for (let i = 1; i <= 12; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: finger(352 - i * 18) }); await sleep(16); }
@@ -160,7 +160,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       const tabs = document.querySelector('#nowplaying .np-sheet-tabs');
       return !!sh && !sh.hidden && sh.dataset.tab === 'queue' && (tabs?.getBoundingClientRect().height || 0) > 0;
     }, null, { timeout: 5000 }).then(() => true, () => false);
-    check(on.steps === 2 && on.vol <= 20 && on.seek > 358 && on.seek < 370 && opened && !seeks.length, `320x640: the volume row with − and + is as low as its slider, and a swipe up from just above the seek bar opens Up next and doesn't seek (${JSON.stringify({ ...on, down: await page.evaluate(() => window.__down), opened, seeks })})`);
+    check(on.steps === 0 && on.vol <= 20 && on.seek > 358 && on.seek < 370 && opened && !seeks.length, `320x640: the volume row has no −/+ buttons and is as low as its slider, and a swipe up from just above the seek bar opens Up next and doesn't seek (${JSON.stringify({ ...on, down: await page.evaluate(() => window.__down), opened, seeks })})`);
     await context.close();
   }
   // Landscape with a notch: .overlay adds env(safe-area-inset-left/right), so .np2.compact must not double it
@@ -239,7 +239,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     await context.close();
   }
   // 360x640 & 360x800: vertical swipes starting on #npseek open Up next / close Now playing without seeking,
-  // horizontal drags and taps on #npseek still seek, and .np-vol .vol-step keeps 44 px clear of .np-dock
+  // horizontal drags and taps on #npseek still seek, and #npmute/#npvol keep 44 px clear of .np-dock with no -/+ buttons
   for (const [w, h] of [[360, 640], [360, 800]]) {
     const { page, context, state } = await fx.create(browser, w, { mobile: true, touch: true, fixtures });
     await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
@@ -252,23 +252,35 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     await waitNpSettled(page);
     const volReach = await page.evaluate(() => {
       const dock = document.querySelector('#nowplaying .np-dock').getBoundingClientRect();
-      const trBot = Math.max(...[...document.querySelectorAll('#nowplaying .np-transport [data-npt="next"], #nowplaying .np-transport [data-npt="repeat"]')].map((b) => {
+      const trBot = Math.max(...[...document.querySelectorAll('#nowplaying .np-transport [data-npt="shuffle"], #nowplaying .np-transport [data-npt="next"], #nowplaying .np-transport [data-npt="repeat"]')].map((b) => {
         const br = b.getBoundingClientRect();
         const bb = getComputedStyle(b, '::before');
         return br.bottom - (parseFloat(bb.bottom) || 0);
       }));
-      return [...document.querySelectorAll('#nowplaying .np-vol .vol-step')].map((b) => {
-        const r = b.getBoundingClientRect();
-        const bef = getComputedStyle(b, '::before');
-        const top = Math.max(trBot, r.top + (parseFloat(bef.top) || 0));
-        const bot = Math.min(dock.top, r.bottom - (parseFloat(bef.bottom) || 0));
-        const cx = r.left + r.width / 2;
-        const topHit = document.elementFromPoint(cx, top + 1)?.closest('button') === b;
-        const botHit = document.elementFromPoint(cx, bot - 1)?.closest('button') === b;
-        return { text: b.textContent.trim(), freeH: Math.round(bot - top), topHit, botHit, inset: bef.inset };
-      });
+      const mute = document.querySelector('#nowplaying #npmute');
+      const sl = document.querySelector('#nowplaying #npvol');
+      const lvl = document.querySelector('#nowplaying .np-vol .vol-level');
+      const mb = mute.getBoundingClientRect();
+      const sb = sl.getBoundingClientRect();
+      const lb = lvl.getBoundingClientRect();
+      const bef = getComputedStyle(mute, '::before');
+      const mTop = Math.max(trBot, mb.top + (parseFloat(bef.top) || 0));
+      const mBot = Math.min(dock.top, mb.bottom - (parseFloat(bef.bottom) || 0));
+      const cx = mb.left + mb.width / 2;
+      const mid = (r) => r.top + r.height / 2;
+      return {
+        steps: document.querySelectorAll('#nowplaying .np-vol .vol-step, #nowplaying [data-volstep]').length,
+        muteH: Math.round(mBot - mTop),
+        muteTopHit: document.elementFromPoint(cx, mTop + 1)?.closest('button') === mute,
+        muteBotHit: document.elementFromPoint(cx, mBot - 1)?.closest('button') === mute,
+        sliderH: Math.round(sb.height),
+        sliderW: Math.round(sb.width),
+        gapLeft: Math.round(sb.left - mb.right),
+        gapRight: Math.round(lb.left - sb.right),
+        inline: Math.max(mid(mb), mid(sb), mid(lb)) - Math.min(mid(mb), mid(sb), mid(lb)) <= 4,
+      };
     });
-    check(volReach.length === 2 && volReach.every((v) => v.freeH >= 44 && v.topHit && v.botHit), `${w}x${h}: volume -/+ keeps 44 px touch area clear of transport above and Up next/Lyrics/More below (${JSON.stringify(volReach)})`);
+    check(volReach.steps === 0 && volReach.muteH >= 44 && volReach.muteTopHit && volReach.muteBotHit && volReach.sliderH >= 44 && volReach.sliderW >= 150 && volReach.inline && volReach.gapLeft <= 12 && volReach.gapRight <= 12, `${w}x${h}: no -/+ buttons, Mute and slider keep 44 px touch clear of transport and dock, and slider fills row (${JSON.stringify(volReach)})`);
     if (h === 640) {
       const seeks = [];
       page.on('request', (r) => { if (r.method() === 'POST' && /"seek"/.test(r.postData() || '')) seeks.push(JSON.parse(r.postData())); });
@@ -507,12 +519,15 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
           const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
           return !!h && (h === b || b.contains(h));
         });
-        const steps = [...document.querySelectorAll('#nowplaying .np-vol .vol-step')].map((el) => {
-          const b = el.getBoundingClientRect(); const cx = b.left + b.width / 2; const cy = b.top + b.height / 2;
-          const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === el || el.contains(h)); };
-          const out = (sx, sy) => { let d = 0; while (d < 40 && on(cx + sx * (d + 0.5), cy + sy * (d + 0.5))) d += 0.5; return d; };
-          return { id: el.textContent.trim(), w: out(-1, 0) + out(1, 0), h: out(0, -1) + out(0, 1) };
-        });
+        const steps = document.querySelectorAll('#nowplaying .np-vol .vol-step, #nowplaying [data-volstep]').length;
+        const mute = document.querySelector('#nowplaying #npmute');
+        const sl = document.querySelector('#nowplaying #npvol');
+        const mb = mute.getBoundingClientRect();
+        const onM = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === mute || mute.contains(h)); };
+        const mcx = mb.left + mb.width / 2; const mcy = mb.top + mb.height / 2;
+        const outM = (sx, sy) => { let d = 0; while (d < 40 && onM(mcx + sx * (d + 0.5), mcy + sy * (d + 0.5))) d += 0.5; return d; };
+        const muteReach = { w: outM(-1, 0) + outM(1, 0), h: outM(0, -1) + outM(0, 1) };
+        const slH = Math.round(sl.getBoundingClientRect().height);
         const transportBelow = ['next', 'repeat'].map((k) => {
           const t = document.querySelector(`#nowplaying .np-transport [data-npt="${k}"]`);
           const q = t.getBoundingClientRect();
@@ -531,11 +546,13 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
             return !sp || (sp.textContent.trim().includes(' ') || Math.round(sp.getBoundingClientRect().height / parseFloat(getComputedStyle(sp).lineHeight)) <= 1);
           }),
           steps,
+          muteReach,
+          slH,
           transportBelow,
         };
       });
       check(npCheck.bodyAboveDock && npCheck.volClearOfDock && npCheck.dockHit && npCheck.dockFits && npCheck.dockNoMidBreak, `${at}: Now playing .np-body/.np-vol clear .np-dock and .np-dock fits without mid-word breaks (${JSON.stringify(npCheck)})`);
-      check(npCheck.steps.length === 2 && npCheck.steps.every((s) => s.w >= 44 && s.h >= 44), `${at}: volume −/+ reach >= 44x44 px (${JSON.stringify(npCheck.steps)})`);
+      check(npCheck.steps === 0 && npCheck.muteReach.w >= 44 && npCheck.muteReach.h >= 44 && npCheck.slH >= 44, `${at}: no -/+ volume buttons, Mute >= 44x44 px and slider >= 44 px tall (${JSON.stringify({ steps: npCheck.steps, muteReach: npCheck.muteReach, slH: npCheck.slH })})`);
       check(npCheck.transportBelow.every((t) => t.own), `${at}: 5-6 px below Next and Repeat still hits those buttons (${JSON.stringify(npCheck.transportBelow)})`);
       await page.click('#nowplaying .np-dock [data-npsheet="more"]');
       await page.waitForSelector('.np-bsheet[data-tab="more"] #nppart-details'); await sleep(300);

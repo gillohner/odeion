@@ -440,20 +440,27 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       check(volPosts.length === beforeTouchCount && Number(await page.evaluate(() => document.querySelector('#npvol')?.value)) === 20,
         `A3 [${ENGINE}]: second finger on #npvol is ignored (${volPosts.length - beforeTouchCount} posts)`);
 
-      // Step + button increments cleanly by 1 step and satisfies 44px hit target
-      const stepSize = await page.evaluate(() => {
-        const b = document.querySelector('.np-vol [data-volstep="1"]');
-        const r = b.getBoundingClientRect();
-        const bef = getComputedStyle(b, '::before');
-        const bw = parseFloat(bef.width) ? r.width - (parseFloat(bef.left) || 0) - (parseFloat(bef.right) || 0) : r.width;
-        const bh = parseFloat(bef.height) ? r.height - (parseFloat(bef.top) || 0) - (parseFloat(bef.bottom) || 0) : r.height;
+      // No -/+ step buttons in Now playing; Mute keeps >= 44px hit target, slider takes free width, and keyboard arrow adjusts by 1 step
+      const volLayout = await page.evaluate(() => {
+        const steps = document.querySelectorAll('.np-vol .vol-step, .np-vol [data-volstep]').length;
+        const m = document.querySelector('.np-vol #npmute');
+        const s = document.querySelector('.np-vol #npvol');
+        const l = document.querySelector('.np-vol .vol-level');
+        const mb = m.getBoundingClientRect();
+        const sb = s.getBoundingClientRect();
+        const lb = l.getBoundingClientRect();
+        const bef = getComputedStyle(m, '::before');
+        const mw = parseFloat(bef.width) ? mb.width - (parseFloat(bef.left) || 0) - (parseFloat(bef.right) || 0) : mb.width;
+        const mh = parseFloat(bef.height) ? mb.height - (parseFloat(bef.top) || 0) - (parseFloat(bef.bottom) || 0) : mb.height;
         const rowH = Math.round(document.querySelector('.np-vol').getBoundingClientRect().height);
-        return { w: Math.round(Math.max(r.width, bw)), h: Math.round(Math.max(r.height, bh)), rowH };
+        return { steps, mw: Math.round(Math.max(mb.width, mw)), mh: Math.round(Math.max(mb.height, mh)), sh: Math.round(sb.height), sw: Math.round(sb.width), gapL: Math.round(sb.left - mb.right), gapR: Math.round(lb.left - sb.right), rowH };
       });
-      check(stepSize.w >= 44 && stepSize.h >= 44 && stepSize.rowH <= 24, `A4 [${ENGINE}]: volume step buttons have >= 44px hit target (${stepSize.w}x${stepSize.h}) within compact row (${stepSize.rowH}px)`);
-      await page.click('.np-vol [data-volstep="1"]');
+      check(volLayout.steps === 0 && volLayout.mw >= 44 && volLayout.mh >= 44 && volLayout.sh >= 44 && volLayout.sw >= 180 && volLayout.gapL <= 12 && volLayout.gapR <= 12 && volLayout.rowH <= 24,
+        `A4 [${ENGINE}]: Now playing volume has no -/+ buttons, Mute & slider >= 44px targets, slider fills free width (${JSON.stringify(volLayout)})`);
+      await page.focus('#npvol');
+      await page.keyboard.press('ArrowRight');
       await until(() => volPosts.length > beforeTouchCount, 1000);
-      check(volPosts[volPosts.length - 1]?.volume?.percent === 21, `A3 [${ENGINE}]: volume + step adjusts by 1% (${volPosts[volPosts.length - 1]?.volume?.percent})`);
+      check(volPosts[volPosts.length - 1]?.volume?.percent === 21, `A3 [${ENGINE}]: keyboard arrow on #npvol adjusts by 1% (${volPosts[volPosts.length - 1]?.volume?.percent})`);
 
       // Coalesce burst of horizontal drags on #npvol (no flood of requests!)
       const beforeBurst = volPosts.length;
@@ -495,29 +502,39 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await until(() => npMuteReqs >= 2, 1500);
       await context.unroute('**/v1/zones/group%3Az1%2Bz2/volume');
       check(grpMuted1 === 'true' && grpMuted2 === 'false' && npMuteReqs === 2, `A3 [${ENGINE}]: group Mute shows at once and second tap unmutes while in flight (${grpMuted1} -> ${grpMuted2}, reqs=${npMuteReqs})`);
-      // Verify #volpop step button size & member sliders
+      // Verify #volpop has no -/+ step buttons, keeps member sliders, and member Mute has 44px touch target
       await page.keyboard.press('Escape'); // close NP to inspect desktop/popover volpop
       await page.waitForSelector('#nowplaying', { state: 'hidden' });
       await page.setViewportSize({ width: 900, height: 700 });
       await page.click('#volbtn');
       await page.waitForSelector('#volpop:not([hidden]) #volpopvol');
       const popInfo = await page.evaluate(() => {
-        const b = document.querySelector('#volpop .volpop-members .vol-step');
-        const r = b ? b.getBoundingClientRect() : { width: 0, height: 0 };
+        const m = document.querySelector('#volpop .volpop-members [data-volmute]');
+        const r = m ? m.getBoundingClientRect() : { width: 0, height: 0 };
+        const bef = m ? getComputedStyle(m, '::before') : null;
+        const mw = bef && parseFloat(bef.width) ? r.width - (parseFloat(bef.left) || 0) - (parseFloat(bef.right) || 0) : r.width;
+        const mh = bef && parseFloat(bef.height) ? r.height - (parseFloat(bef.top) || 0) - (parseFloat(bef.bottom) || 0) : r.height;
+        const sl = document.querySelector('#volpop .volpop-members [data-zvol]');
         return {
-          grpSteps: document.querySelectorAll('#volpop > .volpop-row [data-volstep]').length,
+          steps: document.querySelectorAll('#volpop [data-volstep], #volpop .vol-step').length,
           members: document.querySelectorAll('#volpop .volpop-members [data-zvol]').length,
-          stepW: Math.round(r.width),
-          stepH: Math.round(r.height),
+          muteW: Math.round(Math.max(r.width, mw)),
+          muteH: Math.round(Math.max(r.height, mh)),
+          sliderW: sl ? Math.round(sl.getBoundingClientRect().width) : 0,
         };
       });
-      check(popInfo.grpSteps === 0 && popInfo.members === 2 && popInfo.stepW >= 44 && popInfo.stepH >= 44,
-        `A3 [${ENGINE}]: group volume popover keeps member sliders (${popInfo.members}) with 44px step targets (${popInfo.stepW}x${popInfo.stepH}) and no group -/+ (${popInfo.grpSteps})`);
+      check(popInfo.steps === 0 && popInfo.members === 2 && popInfo.muteW >= 44 && popInfo.muteH >= 44 && popInfo.sliderW >= 120,
+        `A3 [${ENGINE}]: group volume popover has no -/+ buttons, keeps member sliders (${popInfo.members}, w=${popInfo.sliderW}) with >= 44px Mute (${popInfo.muteW}x${popInfo.muteH})`);
 
-      // Group drag sends single group request without touching individual members; member step updates that member only
+      // Group drag sends single group request without touching individual members; member slider updates that member only
       const z1BeforeStep = z1.volume.percent;
       const beforeM2 = volPosts.length;
-      await page.click('#volpop .volpop-members [data-volzone="z1"][data-volstep="1"]');
+      await page.evaluate((nextVal) => {
+        const s = document.querySelector('#volpop .volpop-members [data-zvol="z1"]');
+        s.value = String(nextVal);
+        s.dispatchEvent(new Event('input', { bubbles: true }));
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+      }, z1BeforeStep + 1);
       await until(() => volPosts.length > beforeM2, 1500);
       const stepPost = volPosts[volPosts.length - 1];
       const beforeGrpDrag = volPosts.length;
@@ -530,7 +547,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await until(() => volPosts.length > beforeGrpDrag, 1500);
       const grpDragPosts = volPosts.slice(beforeGrpDrag);
       check(stepPost?.z === 'z1' && stepPost?.volume?.percent === z1BeforeStep + 1 && grpDragPosts.length === 1 && grpDragPosts[0]?.z === 'group:z1+z2' && grpDragPosts[0]?.volume?.percent === 35,
-        `A3 [${ENGINE}]: member step targets z1 (${JSON.stringify(stepPost)}) and group slider sends single group POST (${JSON.stringify(grpDragPosts)})`);
+        `A3 [${ENGINE}]: member slider targets z1 (${JSON.stringify(stepPost)}) and group slider sends single group POST (${JSON.stringify(grpDragPosts)})`);
 
       // Far-from-thumb tap on #volpop .volpop-members [data-zvol] does not jump volume (guardFarTouch)
       wsSock.send(JSON.stringify({ type: 'zone', seq: 29, state: { ...z1, volume: { percent: 10, muted: false } } }));
@@ -703,7 +720,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       const pmBarGets = await page.evaluate(() => { const n = window.__pmBarGets; window.__restoreStorageGet(); return n; });
       check(!!drawn && pmBarGets === 0, `A3 [${ENGINE}]: renderBar skips localStorage pm.bar reads once zones are seen (${pmBarGets}, drawn ${!!drawn})`);
 
-      // Unknown-level zone step + sends "up", not jumping from 0%
+      // Unknown-level zone: far touch does not jump to a loud level, and slider still sets first level
       const zUnknown = makeZone('z1', 'Dining', 'upnp:z1', 'playing', makeSong(1, 'Dinner Jazz'), null);
       wsSock.send(JSON.stringify({ type: 'snapshot', seq: 31, boot: 'b3', library_rev: 0, zones: [zUnknown, z2, grp] }));
       await page.waitForTimeout(100);
@@ -715,10 +732,29 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await page.waitForSelector('#zonepop [data-zone="z1"]');
       await page.click('#zonepop [data-zone="z1"]');
       await until(() => page.evaluate(() => document.querySelector('#npzone .np-zone-name')?.textContent === 'Dining'), 1500);
-      const beforeUp = volPosts.length;
-      await page.click('.np-vol [data-volstep="1"]');
-      await until(() => volPosts.length > beforeUp, 1500);
-      check(volPosts[volPosts.length - 1]?.volume === 'up', `A3 [${ENGINE}]: unknown-level zone step + sends "up" instead of 1% (${JSON.stringify(volPosts[volPosts.length - 1]?.volume)})`);
+      const beforeUnk = volPosts.length;
+      const unkFar = await page.evaluate(() => {
+        const s = document.querySelector('#npvol');
+        const r = s.getBoundingClientRect();
+        const x = r.left + r.width * 0.85;
+        const y = r.top + r.height / 2;
+        s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 31, isPrimary: true, clientX: x, clientY: y }));
+        s.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 31, isPrimary: true, clientX: x, clientY: y }));
+        s.value = '85';
+        s.dispatchEvent(new Event('input', { bubbles: true }));
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+        return { steps: document.querySelectorAll('.np-vol [data-volstep], .np-vol .vol-step').length, val: s.value, txt: document.querySelector('#nowplaying [data-vollevel]')?.textContent };
+      });
+      await sleep(300);
+      check(unkFar.steps === 0 && unkFar.val === '0' && volPosts.length === beforeUnk, `A3 [${ENGINE}]: unknown-level zone has no -/+ buttons and first far touch does not jump loud (${JSON.stringify(unkFar)}, posts=${volPosts.length - beforeUnk})`);
+      await page.evaluate(() => {
+        const s = document.querySelector('#npvol');
+        s.value = '12';
+        s.dispatchEvent(new Event('input', { bubbles: true }));
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await until(() => volPosts.length > beforeUnk, 1500);
+      check(volPosts[volPosts.length - 1]?.volume?.percent === 12, `A3 [${ENGINE}]: unknown-level zone can be set via slider (${JSON.stringify(volPosts[volPosts.length - 1]?.volume)})`);
       await page.keyboard.press('Escape');
       await page.waitForSelector('#nowplaying', { state: 'hidden' });
 
@@ -1290,7 +1326,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await fx.go(page, '/');
       await page.waitForFunction(() => document.querySelector('#np .np-title')?.textContent === 'Track One');
 
-      // N5: percent speaker with dB level shows -20 dB (not NaN dB) and + sends {"db":-19}
+      // N5: percent speaker with dB level shows -20 dB (not NaN dB) and slider sends {"db":-19}
       await page.click('#np');
       await page.waitForSelector('#nowplaying:not([hidden]) #npvol');
       const n5Text = await page.evaluate(() => ({
@@ -1298,10 +1334,15 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         aria: document.querySelector('#npvol')?.getAttribute('aria-valuetext'),
         lbl: document.querySelector('#nowplaying [data-vollevel]')?.textContent,
       }));
-      await page.click('.np-vol [data-volstep="1"]');
+      await page.evaluate(() => {
+        const s = document.querySelector('#npvol');
+        s.value = '-19';
+        s.dispatchEvent(new Event('input', { bubbles: true }));
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+      });
       await until(() => volPosts.length >= 1, 1500);
       check(n5Text.val === '-20' && n5Text.lbl === '-20 dB' && !/NaN/.test(n5Text.aria || '') && volPosts[0]?.volume?.db === -19,
-        `N5 [${ENGINE}]: percent speaker with dB level shows -20 dB without NaN and + sends db:-19 (${JSON.stringify({ n5Text, post: volPosts[0] })})`);
+        `N5 [${ENGINE}]: percent speaker with dB level shows -20 dB without NaN and slider sends db:-19 (${JSON.stringify({ n5Text, post: volPosts[0] })})`);
 
       // N6: right-click on #npvol ignored; song change during #npvol drag preserves change POST and redraws on release
       await page.evaluate(() => {
@@ -1786,7 +1827,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
     }
 
     {
-      // 8c) R3: slimproto/cast/airplay with unknown level hide -/+ in Now playing & member rows; fake node refuses "up"/"down"
+      // 8c) R3: slimproto/cast/airplay with unknown level have no -/+ in Now playing & member rows, block far-touch jump, and set first level via slider
       const slim1 = makeZone('slim1', 'Squeeze Dining', 'slim:00:11:22', 'playing', makeSong(31, 'Slim Song'), null);
       const slim2 = makeZone('slim2', 'Squeeze Study', 'slim:00:11:33', 'paused', makeSong(32, 'Slim 2'), null);
       const slimGrp = makeZone('group:slim1+slim2', 'Squeeze Group', 'group:slim:00:11:22+slim:00:11:33', 'playing', makeSong(31, 'Slim Song'), null);
@@ -1835,27 +1876,33 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await page.waitForFunction(() => document.querySelector('#np .np-title')?.textContent === 'Slim Song');
       await page.click('#np');
       await page.waitForSelector('#nowplaying:not([hidden]) #npvol');
-      const hiddenWhileUnknown = await page.evaluate(() => {
-        const steps = [...document.querySelectorAll('#nowplaying [data-volstep]')];
-        return steps.length === 0 || steps.every((b) => b.hidden && b.disabled);
+      const noSteps = await page.evaluate(() => document.querySelectorAll('#nowplaying [data-volstep], #nowplaying .vol-step').length === 0);
+      const slimFar = await page.evaluate(() => {
+        const s = document.querySelector('#npvol');
+        const r = s.getBoundingClientRect();
+        const x = r.left + r.width * 0.9;
+        const y = r.top + r.height / 2;
+        s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 33, isPrimary: true, clientX: x, clientY: y }));
+        s.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 33, isPrimary: true, clientX: x, clientY: y }));
+        s.value = '-5';
+        s.dispatchEvent(new Event('input', { bubbles: true }));
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+        return { val: s.value, txt: document.querySelector('#nowplaying [data-vollevel]')?.textContent };
       });
-      // Set absolute level via slider -> steps become visible and work
+      await sleep(300);
+      // Set absolute level via slider -> sends db:-25 and updates label
       await page.evaluate(() => {
         const s = document.querySelector('#npvol');
         s.value = '-25';
+        s.dispatchEvent(new Event('input', { bubbles: true }));
         s.dispatchEvent(new Event('change', { bubbles: true }));
       });
       await until(() => volPosts.some((p) => p.zid === 'slim1' && p.volume?.db === -25), 1500);
-      const shownAfterSet = await until(() => page.evaluate(() => {
-        const steps = [...document.querySelectorAll('#nowplaying [data-volstep]')];
-        return steps.length === 2 && steps.every((b) => !b.hidden && !b.disabled);
-      }), 1500);
-      await page.click('#nowplaying [data-volstep="1"]');
-      await until(() => volPosts.some((p) => p.zid === 'slim1' && p.volume?.db === -24), 1500);
-      check(hiddenWhileUnknown && !!shownAfterSet && refusedUpDown === 0,
-        `R3 [${ENGINE}]: slimproto unknown level hides -/+ until slider sets first level (hidden=${hiddenWhileUnknown}, shownAfter=${!!shownAfterSet}, refused=${refusedUpDown})`);
+      const slimLbl = await page.evaluate(() => document.querySelector('#nowplaying [data-vollevel]')?.textContent);
+      check(noSteps && slimFar.val === '-60' && volPosts.length === 1 && slimLbl === '-25 dB' && refusedUpDown === 0,
+        `R3 [${ENGINE}]: slimproto unknown level has no -/+, blocks far-touch jump, and slider sets -25 dB (noSteps=${noSteps}, far=${JSON.stringify(slimFar)}, lbl=${slimLbl}, refused=${refusedUpDown})`);
 
-      // Member rows in #volpop on Squeezelite group also hide -/+ while member level is unknown
+      // Member rows in #volpop on Squeezelite group also have no -/+ and set member unknown level via slider
       await page.keyboard.press('Escape');
       await page.waitForSelector('#nowplaying', { state: 'hidden' });
       await page.setViewportSize({ width: 900, height: 700 });
@@ -1866,22 +1913,31 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Squeeze Group'), 1500);
       await page.click('#volbtn');
       await page.waitForSelector('#volpop:not([hidden]) [data-zvol="slim2"]');
-      const memberStepHidden = await page.evaluate(() => {
-        const steps = [...document.querySelectorAll('#volpop [data-volstep][data-volzone="slim2"]')];
-        return steps.length === 0 || steps.every((b) => b.hidden && b.disabled);
+      const memberNoSteps = await page.evaluate(() => document.querySelectorAll('#volpop [data-volstep], #volpop .vol-step').length === 0);
+      const beforeMemberFar2 = volPosts.length;
+      const memberUnkFar = await page.evaluate(() => {
+        const s = document.querySelector('#volpop [data-zvol="slim2"]');
+        const r = s.getBoundingClientRect();
+        const x = r.left + r.width * 0.9;
+        const y = r.top + r.height / 2;
+        s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 34, isPrimary: true, clientX: x, clientY: y }));
+        s.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 34, isPrimary: true, clientX: x, clientY: y }));
+        s.value = '-5';
+        s.dispatchEvent(new Event('input', { bubbles: true }));
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+        return { val: s.value };
       });
+      await sleep(300);
       await page.evaluate(() => {
         const s = document.querySelector('#volpop [data-zvol="slim2"]');
         s.value = '-30';
+        s.dispatchEvent(new Event('input', { bubbles: true }));
         s.dispatchEvent(new Event('change', { bubbles: true }));
       });
       await until(() => volPosts.some((p) => p.zid === 'slim2' && p.volume?.db === -30), 1500);
-      const memberStepShown = await until(() => page.evaluate(() => {
-        const steps = [...document.querySelectorAll('#volpop [data-volstep][data-volzone="slim2"]')];
-        return steps.length === 2 && steps.every((b) => !b.hidden && !b.disabled);
-      }), 1500);
-      check(memberStepHidden && !!memberStepShown,
-        `R3 [${ENGINE}]: group member row hides -/+ while member level is unknown and reveals after slider set`);
+      const memberLbl = await page.evaluate(() => document.querySelector('#volpop [data-vollevel="slim2"]')?.textContent);
+      check(memberNoSteps && memberUnkFar.val === '-60' && volPosts.length === beforeMemberFar2 + 1 && memberLbl === '-30 dB',
+        `R3 [${ENGINE}]: group member row has no -/+, blocks far-touch jump, and slider sets -30 dB`);
       await context.close();
     }
 
@@ -4346,10 +4402,15 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         await until(() => pVol.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Vol Song'), 8000);
         await until(() => wsCloses >= 2, 6000);
         await pVol.click('#np');
-        await until(() => pVol.evaluate(() => document.querySelector('#nowplaying [data-vollevel="kitchen"]')?.textContent === '30 %' && !document.querySelector('#nowplaying [data-volstep="1"][data-volzone="kitchen"]')?.disabled), 6000);
+        await until(() => pVol.evaluate(() => document.querySelector('#nowplaying [data-vollevel="kitchen"]')?.textContent === '30 %' && document.querySelector('#nowplaying #npvol')?.value === '30'), 6000);
         holdZonesPoll = true;
         await until(() => pollArrived, 6000);
-        await pVol.click('#nowplaying [data-volstep="1"][data-volzone="kitchen"]');
+        await pVol.evaluate(() => {
+          const s = document.querySelector('#nowplaying #npvol');
+          s.value = '31';
+          s.dispatchEvent(new Event('input', { bubbles: true }));
+          s.dispatchEvent(new Event('change', { bubbles: true }));
+        });
         await until(() => pVol.evaluate(() => window.__volPostDone >= 1), 4000);
         const levelAfterPost = await pVol.evaluate(() => document.querySelector('#nowplaying [data-vollevel="kitchen"]')?.textContent || '');
         if (releaseHeldPoll) releaseHeldPoll();

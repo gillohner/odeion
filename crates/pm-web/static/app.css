@@ -2641,7 +2641,8 @@ html .player.novol-slider .volume { display: none !important; }
 html[data-shell="desktop"] .player.novol-slider .volbtn { display: inline-flex; }
 #volpop { width: min(300px, calc(100vw - 32px)); }
 .volpop-row { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-0h) var(--sp-2h) var(--sp-2); color: var(--muted); }
-.volpop-row input[type="range"] { flex: 1; }
+.volpop-row [data-volmute] { flex: none; }
+.volpop-row input[type="range"] { min-width: 64px; flex: 1; }
 .vol-level { min-width: 56px; text-align: right; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; color: var(--muted); }
 /* A level the node hasn't read yet: the track shows, the thumb doesn't (nothing made up) */
 input[type="range"].unknown::-webkit-slider-thumb { opacity: 0; }
@@ -4236,12 +4237,9 @@ html[data-shell="phone"] #plshared { flex-basis: max(160px, 18ch); }
   .shell:not(.expanded) .nav-item.on .ic { box-sizing: content-box; padding-bottom: var(--sp-0h); border-bottom: 2px solid currentColor; margin-bottom: -4px; }
 }
 
-/* ---- iPhone / iPad Safari PWA polish, safe areas, volume steps & stale indicator ---- */
+/* ---- iPhone / iPad Safari PWA polish, safe areas & stale indicator ---- */
 .np-stale { color: var(--muted); font-size: var(--fs-xs); }
 .player[data-stale="1"] .np-art.placeholder { border: 1px dashed var(--line-strong); }
-.vol-step { width: 28px; height: 28px; font-size: var(--fs-md); font-weight: var(--fw-semibold); touch-action: manipulation; flex: none; }
-.np-vol { gap: var(--sp-1); }
-.np-vol .vol-step { margin-block: -8px; }
 .np-vol #npvol, .volpop-row #volpopvol { min-width: 64px; flex: 1; }
 .volpop-members { margin-top: var(--sp-2); border-top: 1px solid var(--line); padding-top: var(--sp-1h); }
 .volpop-subrow { padding: var(--sp-1) 0; }
@@ -4296,10 +4294,6 @@ html[data-shell="phone"] body.kb-open .player { display: none; }
 @media (hover: none) and (pointer: coarse) {
   button, .chip, .nav-item, .bnav, .icon-btn, .pop-item, .menu-item { touch-action: manipulation; }
   [data-zvol] { touch-action: pan-y; }
-  /* (the row stays as low as its slider, 20px: a taller one lifts the seek bar under a swipe up on a small phone) */
-  .np-vol .vol-step { width: 42px; height: 32px; margin-block: -6px; position: relative; isolation: isolate; }
-  .np-vol .vol-step::before { content: ''; position: absolute; inset: -5px -2px -8px; z-index: var(--z-below); }
-  #volpop .vol-step { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 }
 .plsmart-note { margin-bottom: var(--sp-3); }
 .tile-unfollow { margin-top: var(--sp-1h); align-self: flex-start; }

@@ -564,11 +564,7 @@
     const r = hk === 'db' && hv && typeof hv === 'object' ? hv : { min: -60, max: 0, step: 1 };
     return { kind, min: r.min, max: r.max, step: r.step || 1, value: v && v.db != null ? Math.min(r.max, Math.max(r.min, v.db)) : null, muted: !!(v && v.muted) };
   };
-  // Outputs that refuse relative "up"/"down" until an absolute level has been set (slimproto, cast, airplay, bluos, snapcast, mpd).
-  const ABSOLUTE_VOL_ONLY = /^(?:slim|cast|airplay|bluos|snapcast|mpd):/;
-  const canVolStep = (z, r) => !!z && !!r && !groupMemberIds(z).length && (r.value != null || !ABSOLUTE_VOL_ONLY.test(String(z.output || '')));
   const volAttrsHtml = (r) => (r ? `min="${r.min}" max="${r.max}" step="${r.step}" value="${r.value == null ? r.min : r.value}"` : 'min="-60" max="0" step="1" value="-60"');
-  const volStepHtml = (z, dir, r = zoneVolume(z)) => (groupMemberIds(z).length ? '' : `<button type="button" class="icon-btn vol-step" data-volstep="${dir > 0 ? '1' : '-1'}" data-volzone="${esc(z.id)}" data-repeat="" title="${dir > 0 ? 'Louder' : 'Quieter'}" aria-label="${esc(dir > 0 ? `Volume up for ${z.name}` : `Volume down for ${z.name}`)}"${canVolStep(z, r) ? '' : ' hidden disabled'}><span aria-hidden="true">${dir > 0 ? '+' : '−'}</span></button>`);
   // A zone id inside an attribute selector (no CSS.escape: ui-smoke's jsdom has none)
   const cssStr = (v) => String(v).replace(/["\\]/g, '\\$&').replace(/[\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `);
   const levelText = (r) => (!r ? '' : r.muted ? 'Muted' : r.value == null ? 'Level unknown' : r.kind === 'percent' ? `${Math.round(r.value)} %` : `${Math.round(r.value)} dB`);
@@ -617,11 +613,6 @@
     {
       const muted = r ? !!r.muted : (z.id === BROWSER ? !!audio.muted : !!(z.volume && z.volume.muted));
       for (const b of $$(`[data-volmute="${cssStr(z.id)}"]`)) { const m = String(muted); if (b.getAttribute('aria-pressed') !== m) { b.setAttribute('aria-pressed', m); b.title = muted ? 'Unmute' : 'Mute'; } }
-    }
-    const stepOk = canVolStep(z, r);
-    for (const b of $$(`[data-volstep][data-volzone="${cssStr(z.id)}"]`)) {
-      if (b.hidden !== !stepOk) b.hidden = !stepOk;
-      if (b.disabled !== !stepOk) b.disabled = !stepOk;
     }
     if (r) {
       for (const el of volSliders(z)) if (el !== except) applyVol(el, r);
@@ -719,24 +710,6 @@
       q.timer = setTimeout(() => flushZoneVol(z.id), wait);
     }
   };
-  const stepZoneVol = (z, dir) => {
-    const r = zoneVolume(z); if (!canVolStep(z, r)) return;
-    if (r.value == null && z.id !== BROWSER) {
-      api('POST', `/zones/${encodeURIComponent(z.id)}/volume`, { volume: dir > 0 ? 'up' : 'down' }, { repeat: true }).catch((e) => toast(e.message, 'error'));
-      return;
-    }
-    const delta = (r.step || 1) * (dir > 0 ? 1 : -1);
-    const next = Math.min(r.max, Math.max(r.min, (r.value != null ? r.value : r.min) + delta));
-    setZoneVol(z, next, null, true);
-  };
-  const bindVolSteps = (root, zoneLookup) => {
-    $$('[data-volstep]', root).forEach((b) => {
-      b.onclick = () => {
-        const z = typeof zoneLookup === 'function' ? zoneLookup(b.dataset.volzone) : (b.dataset.volzone === BROWSER ? browserState() : state.zones[b.dataset.volzone]);
-        if (z) stepZoneVol(z, Number(b.dataset.volstep));
-      };
-    });
-  };
   const setZoneMute = async (z, m) => {
     if (!z) return;
     // (the app's player: shown at once, as a node zone's, so a second quick tap unmutes. The app's
@@ -813,6 +786,7 @@
       touchDrag = { kind: 'far', startX: clientX, startY: clientY, pointerId, zoneId: z.id, ...g, axis: null };
       return true;
     };
+    el.addEventListener('keydown', () => { touchHandledUntil = 0; touchRestoreVal = null; });
     el.addEventListener('touchstart', (e) => {
       if (!guardFarTouch() || guardScrollTouch()) return;
       if (e.touches.length !== 1) { if (touchDrag) { el.value = String(touchDrag.startVal); setFill(el); done(); } return; }
@@ -953,12 +927,12 @@
   const drawVolPop = () => {
     const vp = volPop(); const z = currentZone(); const r = zoneVolume(z); vp.dataset.drawn = volPopKey();
     const members = groupMemberZones(z).map((mz) => ({ mz, mr: zoneVolume(mz) })).filter((x) => x.mr);
-    const memberHtml = members.length ? `<div class="volpop-members"><div class="pop-title">Group members</div>${members.map(({ mz, mr }) => `<div class="volpop-subrow"><span class="volpop-subname">${esc(mz.name)}</span><div class="volpop-row"><button class="icon-btn" data-volmute="${esc(mz.id)}" aria-pressed="${!!mr.muted}" title="${mr.muted ? 'Unmute' : 'Mute'}" aria-label="Mute ${esc(mz.name)}">${icon('volume')}</button>${volStepHtml(mz, -1, mr)}<input type="range" data-zvol="${esc(mz.id)}" ${volAttrsHtml(mr)} aria-label="Volume of ${esc(mz.name)}">${volStepHtml(mz, 1, mr)}<span class="vol-level" data-vollevel="${esc(mz.id)}">${esc(levelText(mr))}</span></div></div>`).join('')}</div>` : '';
+    const memberHtml = members.length ? `<div class="volpop-members"><div class="pop-title">Group members</div>${members.map(({ mz, mr }) => `<div class="volpop-subrow"><span class="volpop-subname">${esc(mz.name)}</span><div class="volpop-row"><button class="icon-btn" data-volmute="${esc(mz.id)}" aria-pressed="${!!mr.muted}" title="${mr.muted ? 'Unmute' : 'Mute'}" aria-label="Mute ${esc(mz.name)}">${icon('volume')}</button><input type="range" data-zvol="${esc(mz.id)}" ${volAttrsHtml(mr)} aria-label="Volume of ${esc(mz.name)}"><span class="vol-level" data-vollevel="${esc(mz.id)}">${esc(levelText(mr))}</span></div></div>`).join('')}</div>` : '';
     const iosNote = !z
       ? (!state.zonesSeen ? 'Still connecting to the node. Try again in a moment.' : !state.zone ? 'Pick a zone to play.' : 'That zone isn’t available right now.')
       : z.id === BROWSER && !appVolume() && !browserVolumeWritable() ? 'Use the volume buttons on your device.' : 'This zone sets its volume on the device.';
     vp.innerHTML = `<div class="pop-title">Volume · ${esc(volPopZoneName(z))}</div>` + (r && z
-      ? `<div class="volpop-row"><button class="icon-btn" data-volmute="${esc(z.id)}" aria-pressed="${!!r.muted}" title="${r.muted ? 'Unmute' : 'Mute'}" aria-label="Mute">${icon('volume')}</button>${volStepHtml(z, -1, r)}<input type="range" id="volpopvol" ${volAttrsHtml(r)} aria-label="Volume of ${esc(z.name)}">${volStepHtml(z, 1, r)}<span class="vol-level" data-vollevel="${esc(z.id)}">${esc(levelText(r))}</span></div>${memberHtml}`
+      ? `<div class="volpop-row"><button class="icon-btn" data-volmute="${esc(z.id)}" aria-pressed="${!!r.muted}" title="${r.muted ? 'Unmute' : 'Mute'}" aria-label="Mute">${icon('volume')}</button><input type="range" id="volpopvol" ${volAttrsHtml(r)} aria-label="Volume of ${esc(z.name)}"><span class="vol-level" data-vollevel="${esc(z.id)}">${esc(levelText(r))}</span></div>${memberHtml}`
       : (members.length ? memberHtml : `<p class="qp-note">${iosNote}</p>`));
     const el = $('#volpopvol', vp); if (el) { applyVol(el, r); bindVolSlider(el, currentZone); }
     members.forEach(({ mz, mr }) => {
@@ -966,7 +940,6 @@
       if (sel) { applyVol(sel, mr); bindVolSlider(sel, () => state.zones[mz.id]); }
     });
     $$('[data-volmute]', vp).forEach((m) => { m.onclick = () => { const tz = m.dataset.volmute === BROWSER ? browserState() : state.zones[m.dataset.volmute]; if (tz) setZoneMute(tz, m.getAttribute('aria-pressed') !== 'true'); }; });
-    bindVolSteps(vp);
   };
   const openVolPop = () => {
     closePop(); closeJobPop(); closeQPanel(); drawVolPop();
