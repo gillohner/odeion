@@ -47,6 +47,9 @@ async function runCase(browser, label, width, { mobile = false, android = false 
     itemReads: 0,
     review: { kind: 'song', target: 1, rating: 8, text: 'Saved liner note' },
     puts: [],
+    tagsPending: 0,
+    tagsErr: false,
+    tagsGate: null,
   };
   const { context, page, state } = await fx.create(browser, width, {
     mobile,
@@ -82,7 +85,11 @@ async function runCase(browser, label, width, { mobile = false, android = false 
       stateSim.review = { kind: 'song', target: 1, rating: b.rating, text: b.text };
       return json({});
     }
-    if (v === '/tags' && u.searchParams.get('include_pending')) return json({ homeserver: { connected: true, lost: false, stale: false, pending: 0 }, tags: EXTRA_TAGS });
+    if (v === '/tags' && u.searchParams.get('include_pending')) {
+      if (stateSim.tagsGate) await stateSim.tagsGate;
+      if (stateSim.tagsErr) return json({ error: 'Pubky down' }, 502);
+      return json({ homeserver: { connected: true, lost: false, stale: false, pending: stateSim.tagsPending }, tags: EXTRA_TAGS });
+    }
     if (v === '/tags') return json({ uri: fx.SONG, tags: [] });
     if (v === '/playlists' && req.method() === 'GET') return json(EXTRA_COLLECTIONS);
     if (v === '/discover/uri') return json({ tags: [], faces: {} });
@@ -325,6 +332,74 @@ async function runCase(browser, label, width, { mobile = false, android = false 
         check(await page.evaluate(() => !document.querySelector('.selbar')), `${label} /favourites: second normal Escape exits Select mode`);
       }
       if (width === 360 && route === '/favourites') await page.screenshot({ path: path.join(SHOTS, `after-bookmarks-filter-${label}.png`) });
+      if (route === '/tags') {
+        await page.fill('#filter', '#ra');
+        const hashMatch = await page.evaluate(() => ({
+          rows: document.querySelectorAll('#yourtags [data-ytrow]').length,
+          count: document.querySelector('.page-head .count')?.dataset.filtered || '',
+        }));
+        check(hashMatch.rows === 1 && hashMatch.count === '1 shown', `${label} /tags: #filter strips leading # (${JSON.stringify(hashMatch)})`);
+        await page.fill('#filter', '#');
+        const allHash = await page.evaluate(() => document.querySelectorAll('#yourtags [data-ytrow]').length);
+        check(allHash === 13, `${label} /tags: # alone in #filter shows all tags (${allHash})`);
+        await page.fill('#filter', '');
+
+        // Submitting # only in Rename or Merge warns and keeps the dialog open & focused
+        await page.click('[data-ytrename="rare"]');
+        await page.waitForSelector('dialog[open] [data-field]');
+        await page.fill('dialog[open] [data-field]', '###');
+        await page.click('dialog[open] .choice.primary');
+        const renInvalid = await page.evaluate(() => ({
+          open: !!document.querySelector('dialog[open]'),
+          toast: document.querySelector('#toast')?.textContent || '',
+          onField: document.activeElement === document.querySelector('dialog[open] [data-field]'),
+        }));
+        check(renInvalid.open && /Enter a tag/.test(renInvalid.toast) && renInvalid.onField,
+          `${label} /tags: Rename rejects #-only tag without closing (${JSON.stringify(renInvalid)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        await page.check('[data-ytpick="rare"]');
+        await page.check('[data-ytpick="usual-1"]');
+        await page.click('#ytmerge');
+        await page.waitForSelector('dialog[open] [data-field]');
+        await page.fill('dialog[open] [data-field]', '  #  ');
+        await page.click('dialog[open] .choice.primary');
+        const mergeInvalid = await page.evaluate(() => ({
+          open: !!document.querySelector('dialog[open]'),
+          toast: document.querySelector('#toast')?.textContent || '',
+          onField: document.activeElement === document.querySelector('dialog[open] [data-field]'),
+        }));
+        check(mergeInvalid.open && /Enter a tag/.test(mergeInvalid.toast) && mergeInvalid.onField,
+          `${label} /tags: Merge rejects #-only tag without closing (${JSON.stringify(mergeInvalid)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        // Keyboard Look again (#ytagain) failure moves focus to Try again unless user acted elsewhere
+        stateSim.tagsPending = 1;
+        await fx.go(page, '/tags');
+        await page.waitForSelector('#ytagain');
+        stateSim.tagsErr = true;
+        await page.focus('#ytagain');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('[data-failed] [data-retry]');
+        const retryFocus = await page.evaluate(() => document.activeElement?.matches('[data-failed] [data-retry]'));
+        check(retryFocus, `${label} /tags: keyboard Look again failure focuses Try again (${retryFocus})`);
+
+        stateSim.tagsErr = false;
+        await page.click('[data-failed] [data-retry]');
+        await page.waitForSelector('#ytagain');
+        let relTags; stateSim.tagsGate = new Promise((r) => { relTags = r; });
+        stateSim.tagsErr = true;
+        await page.focus('#ytagain');
+        await page.keyboard.press('Enter');
+        await page.click('#main .page-head h2');
+        stateSim.tagsGate = null; relTags();
+        await page.waitForSelector('[data-failed] [data-retry]');
+        const noSteal = await page.evaluate(() => !document.activeElement?.matches('[data-failed] [data-retry]'));
+        check(noSteal, `${label} /tags: Look again failure does not steal focus when user acted elsewhere`);
+        stateSim.tagsErr = false; stateSim.tagsPending = 0;
+      }
     }
     check(state.errors.length === 0, `${label}: no page errors (${state.errors.join('; ')})`);
   } finally {
