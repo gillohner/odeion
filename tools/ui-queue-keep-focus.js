@@ -247,11 +247,29 @@ const pushQueue = (z, items, v, qv = v) => { z.set(items); z.sock.send(JSON.stri
         await fx.go(page, '/queue'); // (loaded anew: no queue of this speaker is known yet)
         await until(async () => (await queueIds(page)) === '1,2,3,4', 'the queue is drawn', 6000);
         await sleep(1200); // (a read asked for before the queue was drawn has landed)
-        const drawn = gets; const from = seq; await until(() => seq >= from + 10, 'ten more events');
+        const drawn = gets; const from = seq;
+        const pos0 = await page.$eval('#pos', (e) => e.textContent);
+        await until(async () => seq >= from + 10 && (await page.$eval('#pos', (e) => e.textContent)) !== pos0, 'ten more events reach the player bar');
         console.log(`     (${drawn} reads until the queue was drawn)`);
         assert.ok(drawn >= 1 && gets === drawn, `ten events of a playing speaker ask for the queue ${gets - drawn} more times`);
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { clearInterval(tick); await context.close(); }
+    });
+    // 3f. Queue redrawn while dragging a row stops the scroll loop and clears body.qdrag-active
+    await check('1280: Queue redrawn mid-drag clears body.qdrag-active', async () => {
+      const { page, context, state, z } = await zoneQueue(browser, 1280);
+      try {
+        const box = await page.locator('[data-qgrip="0"]').boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 24);
+        assert.equal(await page.evaluate(() => document.body.classList.contains('qdrag-active')), true, 'qdrag-active is set during drag');
+        pushQueue(z, [...z.items].reverse(), 2);
+        await until(async () => (await queueIds(page)) === '4,3,2,1', 'the queue redraws mid-drag');
+        await until(async () => page.evaluate(() => !document.body.classList.contains('qdrag-active')), 'body.qdrag-active clears after Queue redraw', 2000);
+        await page.mouse.up();
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
     });
     // 3e. Clear (and removing the last song) on a node zone: when the zone's "stopped, empty" event
     // arrives after the queue's own redraw, focus that landed on Radio as fallback moves to Shuffle

@@ -226,7 +226,7 @@
   // (`pick`: a better place than the heading, when the page could be read)
   const retryPage = (draw, pick = null) => {
     const had = main.contains(document.activeElement); const gen = navGen;
-    const act = watchAct(had);
+    const act = watchAct(had, '[data-failed] [data-retry], #irelretry, #albumsfavretry');
     const out = draw();
     const place = () => {
       act.stop();

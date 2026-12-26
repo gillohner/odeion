@@ -28,6 +28,10 @@ Newest first. Dates are when the change landed on `main`.
 - **Pressing *Play* on an unplayable song in an album says it doesn’t play on your services instead of starting the next song,** a *Play* stopped because its only library song beside a Spotify song was removed uses the plural message, an overtaken song read no longer flashes its error over a newer *Play*, and a *Play* or *Shuffle* refused when no speaker is ready no longer cancels a Spotify Connect play that was already starting. Test: `tools/ui-item-radio-zone.js`.
 - **Volume sliders keep a fractional level untouched between polls and update both the slider and its track when a device’s volume step changes** (fixing decibel sliders whose top is `0 dB`). Test: `tools/ui-sound-pill-idle.js`.
 
+### 2026-12-26
+
+- **Pressing *Try again* again while a page is still reloading no longer drops keyboard focus, dragging a volume slider on *Zones* stays smooth across live speaker updates, and reordering the queue stops cleanly if another device changes the queue mid-drag.** Tests: `tools/ui-retry-focus.js`, `tools/ui-zones-focus.js`, `tools/ui-queue-keep-focus.js`.
+
 ### 2026-12-25
 
 - ***Bring files here* keeps your folder path on a blank or failed submit** so you can fix it without re-opening the dialog and re-typing it, and still tracks a started job if you close the dialog while it starts. Submitting a blank API token on the Log in screen asks you to paste a token and puts focus in the box, and other node errors stay on the Log in screen instead of signing you in. Tests: `tools/ui-copy-jobs-retry.js`, `tools/ui-logout-limit.js`.

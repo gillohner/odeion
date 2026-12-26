@@ -419,7 +419,10 @@
       if ($('#npseek[data-dragging], #npvol[data-dragging]', overlay)) state.npNeedsRedraw = true;
       else renderNowPlaying();
     }
-    if (state.view === 'zones' && (zoneChanged || reason === 'zone_removed' || reason === 'snapshot') && !$('#main [data-zvol][data-dragging]')) render();
+    if (state.view === 'zones' && (zoneChanged || reason === 'zone_removed' || reason === 'snapshot')) {
+      if ($('#main [data-zvol][data-dragging]')) state.zonesNeedsRedraw = true;
+      else render();
+    }
   };
   const syncZonesAfterChange = ({ prevZoneId = state.zone, oldZones = null, reason = 'event' } = {}) => {
     ++zoneSyncSeq;

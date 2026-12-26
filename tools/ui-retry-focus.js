@@ -58,9 +58,9 @@ const waitNewRetry = (page, state, read, asked) => until(async () => state.hits.
       await markRetry(page);
       await page.focus('#main [data-failed] [data-retry]');
       await page.keyboard.press('Enter');
-      await waitNewRetry(page, state, read, asked);
+      const newRetry = !!await waitNewRetry(page, state, read, asked);
       const f1 = await until(async () => ((await focusNow(page)) === 'retry' ? 'retry' : null), 2000) || await focusNow(page);
-      check(f1 === 'retry', `${at} ${name}: failing again, the focus is on the new Try again (${f1})`);
+      check(newRetry && f1 === 'retry', `${at} ${name}: failing again, the focus is on the new Try again (${f1}, new=${newRetry})`);
       if (width === 1280 && name === 'an album') await page.screenshot({ path: path.join(SHOTS, `album-failed-again-${width}.png`) });
       // Enter again works from there (the keyboard never left the page)
       const asked2 = state.hits.filter((h) => h.v === read).length;
@@ -155,6 +155,41 @@ const waitNewRetry = (page, state, read, asked) => until(async () => state.hits.
     const again = await waitNewRetry(page, state, '/zones/kitchen/queue', asked2);
     check(!!again, `1024px delayed queue retry: Enter again asks again (${state.hits.filter((h) => h.v === '/zones/kitchen/queue').length - asked2} more)`);
     check(!state.errors.length, `1024px delayed queue retry: no page error (${state.errors.join(' | ') || 'none'})`);
+    await context.close();
+  }
+  // ---- delayed queue Try again with repeat Enter while busy: focus still lands on new Try again and heading ----
+  {
+    let qHits = 0;
+    const { context, page, state } = await fx.create(browser, 1024, {
+      zone: 'kitchen',
+      fixtures: { '/zones/kitchen/queue': { ...DOWN }, '/zones': { body: [zone] }, '/outputs': { body: outputs } },
+    });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] }));
+    });
+    await fx.go(page, '/queue');
+    await until(() => notice(page));
+    state.delay = (v) => (v === '/zones/kitchen/queue' && ++qHits > 0 ? 350 : 0);
+    const old1 = await page.$('#main [data-failed] [data-retry]');
+    await page.focus('#main [data-failed] [data-retry]');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#main [data-failed] [data-retry]')?.getAttribute('aria-busy') === 'true', null, { timeout: 3000 });
+    await page.keyboard.press('Enter'); // repeat Enter while still busy must not steal focus away
+    const newRetry = await page.waitForFunction((el) => {
+      const b = document.querySelector('#main [data-failed] [data-retry]');
+      return !!b && b !== el;
+    }, old1, { timeout: 5000 }).then(() => true, () => false);
+    const rf1 = await until(async () => ((await focusNow(page)) === 'retry' ? 'retry' : null), 2000) || await focusNow(page);
+    check(newRetry && rf1 === 'retry', `1024px slow queue Try again: repeat Enter while busy still focuses new Try again (${rf1})`);
+    state.fixtures['/zones/kitchen/queue'] = { body: zone.queue };
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#main [data-failed] [data-retry]')?.getAttribute('aria-busy') === 'true', null, { timeout: 3000 });
+    await page.keyboard.press('Enter');
+    const drawn = await until(() => page.evaluate(() => !document.querySelector('#main [data-failed]') && !!document.querySelector('#main [data-qrow]')));
+    const rf2 = await until(async () => { const f = await focusNow(page); return f.startsWith('heading') ? f : null; }, 2000) || await focusNow(page);
+    check(!!drawn && rf2.startsWith('heading'), `1024px slow queue Try again: repeat Enter while busy still focuses heading once healed (${rf2})`);
+    check(!state.errors.length, `1024px slow queue Try again: no page error (${state.errors.join(' | ') || 'none'})`);
     await context.close();
   }
   await browser.close();

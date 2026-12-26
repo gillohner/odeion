@@ -212,7 +212,10 @@
       const oz = oldZones[nz.id];
       return !oz || oz.transport !== nextZones[nz.id].transport || oz.error !== nz.error || (oz.now_playing && oz.now_playing.item.id) !== (nz.now_playing && nz.now_playing.item.id);
     });
-    if (state.view === 'zones' && zonesUiChanged && !$('#main [data-zvol][data-dragging]')) render();
+    if (state.view === 'zones' && zonesUiChanged) {
+      if ($('#main [data-zvol][data-dragging]')) state.zonesNeedsRedraw = true;
+      else render();
+    }
   };
   const noteZonesOk = () => {
     if (link.zonesFailures > 0 && ++link.zonesOkStreak >= 2) {
