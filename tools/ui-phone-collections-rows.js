@@ -190,6 +190,8 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
   let syncGate = null;
   let syncHits = 0;
   let infoFail = false;
+  let infoGate = null;
+  let infoAsked = 0;
   let cSyncGets = 0;
 
   const { page, context, state } = await fx.create(browser, width, {
@@ -201,15 +203,18 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     },
   });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
-  await page.route('**/v1/info', (r) => (infoFail
-    ? r.fulfill({ status: 503, json: { error: 'busy' } })
-    : r.fulfill({
+  await page.route('**/v1/info', async (r) => {
+    infoAsked++;
+    if (infoGate) await infoGate;
+    if (infoFail) return r.fulfill({ status: 503, json: { error: 'busy' } });
+    return r.fulfill({
       json: {
         mode: 'phone',
         capabilities: ['search', 'items', 'sources', 'songs', 'bookmarks', 'collections', 'tags', 'home'],
         sync_error: syncError,
       },
-    })));
+    });
+  });
   await page.route('**/v1/playlists/c_tidal', (r) => r.fulfill({
     json: {
       summary: { id: 'c_tidal', name: 'Phone Tidal Mix', items: 1, covers: [], visibility: 'private', synced: true, layout: 'list' },
@@ -249,6 +254,16 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     return r.fulfill({ json: { ok: true } });
   });
 
+  // Opens the TIDAL collection with its play-from answer held, then waits for the row drawn with that answer
+  const openWithAnswer = async () => {
+    let free; pfGate = new Promise((res) => { free = res; });
+    await fx.go(page, '/playlist/c_tidal');
+    await page.locator('#plsongs [data-ssong="0"]').waitFor({ timeout: 5000 });
+    await page.evaluate(() => { window.pendingRow = document.querySelector('#plsongs [data-srow="0"]'); });
+    pfGate = null; free();
+    await page.waitForFunction(() => { const r = document.querySelector('#plsongs [data-srow="0"]'); return !!r && r !== window.pendingRow && !document.querySelector('.plsummary[aria-hidden]'); }, null, { timeout: 15000 });
+  };
+
   try {
     // 1. Cached TIDAL song without t.id keeps /song/tidal-12345 href while play-from is pending and when play-from has no item
     let freePf;
@@ -271,9 +286,7 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     pfReturnEmpty = true;
     pfGate = null;
     freePf();
-    await fx.go(page, '/playlist/c_tidal');
-    await page.locator('#plsongs [data-ssong="0"]').waitFor({ timeout: 5000 });
-    await page.waitForTimeout(150);
+    await openWithAnswer();
     const emptyPfRow = await page.evaluate(() => ({
       href: document.querySelector('#plsongs [data-ssong="0"]')?.getAttribute('href'),
       text: document.querySelector('#plsongs [data-srow="0"]')?.innerText || '',
@@ -283,9 +296,7 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
 
     pfReturnEmpty = false;
     pfReturnBlank = true;
-    await fx.go(page, '/playlist/c_tidal');
-    await page.locator('#plsongs [data-ssong="0"]').waitFor({ timeout: 5000 });
-    await page.waitForTimeout(150);
+    await openWithAnswer();
     const blankPfRow = await page.evaluate(() => ({
       href: document.querySelector('#plsongs [data-ssong="0"]')?.getAttribute('href'),
       text: document.querySelector('#plsongs [data-srow="0"]')?.innerText || '',
@@ -334,10 +345,12 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     syncGate = null;
     freeSync();
     await page.waitForFunction(() => !document.querySelector('#plsyncretry'), null, { timeout: 5000 });
+    // (the focus moves once the redraw has ended, a moment after the note is gone)
+    await page.waitForFunction(() => document.activeElement?.id === 'plshare', null, { timeout: 15000 }).catch(() => {});
     const afterRetryId = await page.evaluate(() => document.activeElement?.id || null);
     check(afterRetryId === 'plshare', `${at}: clearing #plsyncretry moves focus to #plshare (${afterRetryId})`);
 
-    // 3. pollSync ignores failed GET /info while paused, and defers redraw while #plmore menu is open or while a button has keyboard focus
+    // 3. pollSync ignores failed GET /info while paused, and defers redraw while #plmore menu is open, not for a button that has the keyboard's focus
     syncError = '507 storage full';
     synced = false;
     await fx.go(page, '/playlist/c_sync');
@@ -345,7 +358,9 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     await page.evaluate(() => { window.__syncNoteNode = document.querySelector('#plsyncnote'); });
     const getsBeforeFail = cSyncGets;
     infoFail = true;
-    await page.waitForTimeout(2300);
+    // (the poll's two reads have gone out, then a moment for what it would draw; the next poll is 2 s away)
+    for (let i = 0; i < 100 && cSyncGets === getsBeforeFail; i++) await page.waitForTimeout(100);
+    await page.waitForTimeout(300);
     const sameAfterFail = await page.evaluate(() => document.querySelector('#plsyncnote') === window.__syncNoteNode && /507 storage full/.test(document.querySelector('#plsyncnote')?.textContent || ''));
     check(sameAfterFail && cSyncGets === getsBeforeFail + 1, `${at}: pollSync skips redraw when GET /info fails (sameNode=${sameAfterFail}, gets=${cSyncGets - getsBeforeFail})`);
     infoFail = false;
@@ -353,19 +368,52 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     await page.locator('.popover.menu:not([hidden])').waitFor({ timeout: 3000 });
     syncError = null;
     synced = true;
-    await page.waitForTimeout(2500);
+    const getsAtMenu = cSyncGets;
+    // (the page's own timer, set after the poll's 2 s one and longer: the poll has come round when it fires. Under the menu it asks nothing)
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 2700)));
     const menuKept = await page.evaluate(() => !document.querySelector('.popover.menu')?.hidden && /Sync paused/.test(document.querySelector('#plsyncnote')?.textContent || ''));
-    check(menuKept, `${at}: pollSync defers redraw while #plmore menu is open`);
+    check(menuKept && cSyncGets === getsAtMenu, `${at}: pollSync defers redraw while #plmore menu is open (${menuKept}, gets=${cSyncGets - getsAtMenu})`);
+    await page.evaluate(() => { window.oldMore = document.querySelector('#plmore'); });
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => document.querySelector('.popover.menu')?.hidden === true, null, { timeout: 3000 });
     await page.locator('#plmore').focus();
-    await page.waitForTimeout(800);
-    const focusKept = await page.evaluate(() => document.activeElement?.id === 'plmore' && /Sync paused/.test(document.querySelector('#plsyncnote')?.textContent || ''));
-    check(focusKept, `${at}: pollSync defers redraw while #plmore holds keyboard focus`);
-    // Click neutral empty space in #main to clear keyboard focus hold
-    await page.locator('#main .hero .art').click();
-    await page.waitForFunction(() => !/Sync paused/.test(document.querySelector('#plsyncnote')?.textContent || ''), null, { timeout: 5000 });
-    check(/Public on Pubky/.test(await page.locator('#plsyncnote').innerText()), `${at}: pollSync applies pending redraw once menu closes and focus leaves (${await page.locator('#plsyncnote').innerText()})`);
+    await page.waitForFunction(() => !/Sync paused/.test(document.querySelector('#plsyncnote')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
+    const landed = await page.waitForFunction(() => document.activeElement?.id === 'plmore' && document.activeElement !== window.oldMore, null, { timeout: 15000 }).then(() => true, () => false);
+    const noteNow = await page.locator('#plsyncnote').innerText();
+    check(landed && /Public on Pubky/.test(noteNow), `${at}: once the menu is closed the note is up to date, though a button has the keyboard's focus, and the focus is on that button again (${landed}, ${noteNow})`);
+
+    // 4. A menu opened while the poll's answer is on its way: the page is not drawn again under it
+    syncError = '507 storage full';
+    synced = false;
+    await fx.go(page, '/playlist/c_sync');
+    await page.locator('#plsyncretry').waitFor({ timeout: 5000 });
+    let freeInfo;
+    infoGate = new Promise((res) => { freeInfo = res; });
+    const askedBefore = infoAsked;
+    for (let i = 0; i < 100 && infoAsked === askedBefore; i++) await page.waitForTimeout(100);
+    await page.locator('#plmore').click();
+    await page.locator('.popover.menu:not([hidden])').waitFor({ timeout: 3000 });
+    await page.evaluate(() => { window.oldNote = document.querySelector('#plsyncnote'); });
+    syncError = null;
+    synced = true;
+    infoGate = null;
+    await fx.landed(page, /\/v1\/info$/, freeInfo);
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
+    const under = await page.evaluate(() => ({ same: document.querySelector('#plsyncnote') === window.oldNote, menu: !document.querySelector('.popover.menu').hidden }));
+    check(infoAsked > askedBefore && under.same && under.menu, `${at}: an answer that comes under an open menu draws nothing yet (${JSON.stringify(under)})`);
+    await page.keyboard.press('Escape');
+    const caughtUp = await page.waitForFunction(() => /Public on Pubky/.test(document.querySelector('#plsyncnote')?.textContent || ''), null, { timeout: 15000 }).then(() => true, () => false);
+    check(caughtUp, `${at}: and the note is up to date once the menu is closed (${caughtUp})`);
+
+    // 5. The poll's own redraw takes Try again away while it has the focus: Share has it then
+    syncError = '507 storage full';
+    synced = false;
+    await fx.go(page, '/playlist/c_sync');
+    await page.locator('#plsyncretry').focus({ timeout: 5000 });
+    syncError = null;
+    synced = true;
+    const onShare = await page.waitForFunction(() => !document.querySelector('#plsyncretry') && document.activeElement?.id === 'plshare', null, { timeout: 15000 }).then(() => true, () => false);
+    check(onShare, `${at}: a sync that gets through by itself moves the focus from Try again to Share (${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)})`);
     check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
   } finally {
     await context.close();

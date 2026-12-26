@@ -1338,10 +1338,10 @@
               };
             };
             bindSyncRetry();
-            let pendingSync = null;
+            // (not under an open menu or dialog, nor while a box or field is in use. A button's focus is no reason
+            // to wait: it could stay there for good, and the redraw gives it back)
             const syncHeld = () => !menuEl.hidden || !!$('dialog[open]') || !zonePop.hidden || !qPanel.hidden || !volPop().hidden || !jobPop().hidden
-              || (main.contains(document.activeElement) && document.activeElement !== main && !document.activeElement.hasAttribute('data-navfocus')
-                && (keyedLast || document.activeElement.matches('input, textarea, select')));
+              || (main.contains(document.activeElement) && document.activeElement.matches('input, textarea, select'));
             const applySyncRedraw = async (inf) => {
               const retryBtn = $('#plsyncretry', main);
               const hadRetry = !!retryBtn && document.activeElement === retryBtn;
@@ -1363,12 +1363,6 @@
                 state.plSyncTimer = null;
                 if (drawStale()) return;
                 if (syncHeld()) { pollSync(500); return; }
-                if (pendingSync) {
-                  const inf0 = pendingSync.inf;
-                  pendingSync = null;
-                  await applySyncRedraw(inf0);
-                  return;
-                }
                 const [inf, cur] = await Promise.all([
                   api('GET', '/info').catch(() => null),
                   api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),
@@ -1376,7 +1370,7 @@
                 if (drawStale()) return;
                 const prevErr = state.info && state.info.sync_error;
                 if ((cur && cur.summary && cur.summary.synced) || (inf && ((inf.sync_error || '') !== (prevErr || '')))) {
-                  if (syncHeld()) { pendingSync = { inf }; pollSync(500); return; }
+                  if (syncHeld()) { pollSync(500); return; } // (asked again then: this answer is old by that time)
                   await applySyncRedraw(inf);
                   return;
                 }

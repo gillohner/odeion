@@ -1210,6 +1210,68 @@ const ZONES = [{
       await context.close();
     }
 
+    // The same page drawn again (a late play-from answer) while a song's ⋯ reads /playlists: its menu still opens, on a desktop beside the song's new ⋯
+    for (const w of [1280, 390]) {
+      const plHold = fx.held(); const pfHold = fx.held();
+      // (two songs of one name, the other way round on the new page: the menu goes to the song, not to its name or place)
+      const two = (order) => { const t = [fx.track, { ...fx.track2, title: fx.track.title }]; return { body: { ...fx.detail2, playlist: { ...fx.detail2.playlist, items: order.map((k) => fx.detail2.playlist.items[k]) }, tracks: order.map((k) => t[k]), entries: order.map((k) => fx.detail2.entries[k]) } }; };
+      const { page, context, state: rState } = await fx.create(browser, w, {
+        role: 'owner', mobile: w < 600, tracks: [fx.track], collections: [], // (with none kept the list is read at each press)
+        fixtures: { '/playlists/c1': two([0, 1]) },
+        delay: (v, m) => (v === '/playlists/c1/play-from' ? pfHold.wait : v === '/playlists' && m === 'GET' && rState.holdList ? plHold.wait : 0),
+      });
+      await fx.go(page, '/playlist/c1');
+      await page.locator('#plsongs [data-smore="0"]').waitFor();
+      rState.holdList = true;
+      const reads = () => rState.hits.filter((h) => h.v === '/playlists' && h.m === 'GET').length; const before = reads();
+      await page.evaluate(() => { window.oldMore = document.querySelector('#plsongs [data-smore="0"]'); });
+      await page.locator('#plsongs [data-smore="0"]').click();
+      for (let i = 0; i < 100 && reads() === before; i++) await page.waitForTimeout(50);
+      rState.fixtures['/playlists/c1'] = two([1, 0]);
+      pfHold.go();
+      const redrawn = await page.waitForFunction(() => !window.oldMore.isConnected && !!document.querySelector('#plsongs [data-smore="0"]'), null, { timeout: 15000 }).then(() => true, () => false);
+      const early = await page.evaluate(() => !document.querySelector('.popover.menu')?.hidden);
+      plHold.go();
+      const opened = await page.locator('.popover.menu:not([hidden]) .pop-item').first().waitFor({ timeout: 15000 }).then(() => true, () => false);
+      const at = await page.evaluate(() => {
+        const m = document.querySelector('.popover.menu').getBoundingClientRect(); const more = document.querySelector('#plsongs .srow[data-tid="1"] [data-smore]'); const b = more.getBoundingClientRect();
+        return { place: more.dataset.smore, right: Math.round(m.right - b.right), below: Math.round(m.top - b.bottom), sheet: document.querySelector('.popover.menu').classList.contains('sheet') };
+      });
+      check(reads() > before && redrawn && !early && opened && at.place === '1' && (w < 600 ? at.sheet : Math.abs(at.right) <= 8 && at.below >= 0 && at.below <= 12), `${w}px: a song's ⋯ opens its menu${w < 600 ? ' (a sheet, it has no place)' : ' beside that song'} although the page was drawn again meanwhile (${JSON.stringify({ asked: reads() - before, redrawn, early, opened, ...at })})`);
+      check(rState.errors.length === 0, `${w}px ⋯ over a redraw: no page errors (${JSON.stringify(rState.errors)})`);
+      await context.close();
+    }
+
+    // A node that never answers for the song: after 15 s the collections open all the same
+    {
+      const { page, context, state: sState } = await fx.create(browser, 1280, {
+        role: 'owner',
+        zone: 'kitchen',
+        fixtures: { '/zones': { body: ZONES }, '/zones/kitchen/queue': { body: ZONES[0].queue }, '/shared/following': { body: [] } },
+        collections: [{ ...fx.summary, id: 'own1', name: 'Own One' }],
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch { /* not for us */ } });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: ZONES }));
+      });
+      let songReads = 0;
+      await context.route('**/v1/library/tracks/1', () => { songReads++; }); // (never answered)
+      await fx.go(page, '/queue');
+      await page.locator('#main [data-qmore="0"]').click();
+      const add = page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' });
+      await add.waitFor({ timeout: 10000 });
+      await page.clock.install();
+      const asked = songReads;
+      await add.click();
+      for (let i = 0; i < 100 && songReads === asked; i++) await page.clock.runFor(50);
+      const waits = await page.evaluate(() => document.querySelectorAll('dialog[open]').length === 0);
+      await page.clock.fastForward(15500);
+      const picker = await page.locator('dialog[open]', { hasText: 'Own One' }).waitFor({ timeout: 15000 }).then(() => true, () => false);
+      check(songReads > asked && waits && picker, `Queue Add to collection… opens the collections after 15 s without the song's answer (asked ${songReads - asked}, waits ${waits}, picker ${picker})`);
+      check(sState.errors.length === 0, `Add to collection… without an answer: no page errors (${JSON.stringify(sState.errors)})`);
+      await context.close();
+    }
+
     // Long tag chips in .pl-tags wrap cleanly at 600 px and 720 px desktop widths with sidebar open
     for (const w of [600, 720]) {
       const longTag = 'W'.repeat(20);
@@ -1245,7 +1307,9 @@ const ZONES = [{
       ]) {
         await fx.go(page, pathUrl);
         await page.locator(tagChipSel).first().waitFor();
-        const box = await page.evaluate((sel) => {
+        // (measured in the step that finds the chip: a late play-from answer draws the page again, first without its tags)
+        const box = await page.waitForFunction((sel) => {
+          if (!(document.querySelector(sel)?.textContent || '').includes('W'.repeat(20))) return null;
           const doc = document.documentElement;
           const main = document.getElementById('main');
           const mr = main.getBoundingClientRect();
@@ -1259,7 +1323,7 @@ const ZONES = [{
             mainOver: main.scrollWidth - main.clientWidth,
             chips,
           };
-        }, boxSel);
+        }, boxSel, { timeout: 10000 }).then((h) => h.jsonValue());
         check(
           box.sideW >= 200 && box.chips.some((c) => c.text.includes('W'.repeat(20)))
           && box.docOver <= 0 && box.mainOver <= 0 && box.chips.every((c) => c.right <= c.mrRight),
@@ -1303,7 +1367,7 @@ const ZONES = [{
       await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
       await page.waitForFunction(() => location.pathname === '/playlist/qskip');
       const skipToast = await page.locator('#toast').innerText();
-      check(/Saved “Queue skip”; 2 songs left out: not matched to a song yet/.test(skipToast), `From the queue… uses unified left-out unmatched wording (${skipToast})`);
+      check(/Saved “Queue skip”; 2 songs left out: not matched to a song yet$/.test(skipToast.trim()), `From the queue… uses unified left-out unmatched wording (${skipToast})`);
 
       // Start a slow Queue › Save as collection, navigate in-app to Collections, and try New › From the queue…
       holdSave = fx.held();

@@ -305,10 +305,12 @@
     toast(`Created “${fromAnswer && d && d.summary && d.summary.name ? d.summary.name : name}”${col.note}`);
   };
   // Check whether a library track lacks a canonical identity, asking the node so a track removed
-  // since it was cached (404) is reported as gone; other read failures stay silent.
+  // since it was cached (404) is reported as gone; other read failures stay silent, no answer in 15 s too:
+  // then what is kept of the song counts.
   const trackCheck = async (tid) => {
+    const cut = new AbortController(); const limit = setTimeout(() => cut.abort(), PL_READ_MS);
     try {
-      const t = await api('GET', `/library/tracks/${encodeURIComponent(tid)}`);
+      const t = await api('GET', `/library/tracks/${encodeURIComponent(tid)}`, undefined, { signal: cut.signal });
       if (t) state.trackCache.set('track:' + tid, t);
       return { local: !!(t && !trackHasId(t)), gone: false };
     } catch (e) {
@@ -318,7 +320,7 @@
       }
       const cached = state.trackCache.get('track:' + tid);
       return { local: !!(cached && !trackHasId(cached)), gone: false };
-    }
+    } finally { clearTimeout(limit); }
   };
   // Open the collection picker for one library song, using createCollectionWith so New collection
   // shares the kept list (collectionMade) and the track identity check.
@@ -341,11 +343,23 @@
   };
   // (a collection's links and posts can't be tagged; an album among them, a listener's, can)
   const canBeTagged = (rows) => (rows || []).filter((t) => !t.card || t.canTag);
+  // The ⋯ a menu opens at. When the page was drawn again since the press (a late answer), the new one: the page's
+  // own by its id, a song's on that same song's row (its number, address or page: the address can change when it is
+  // known where the song plays), never by its name or place alone: another song may be there. None on screen: the old one
+  const liveMore = (b) => {
+    if (!b || b.isConnected) return b;
+    if (b.id) return $(`#${CSS.escape(b.id)}`, main) || b;
+    const row = b.closest('.srow'); if (!row) return b;
+    const ids = (r) => [r.dataset.tid, r.dataset.suri, $('[data-ssong]', r)?.getAttribute('href')]; const was = ids(row);
+    const same = $$('.srow [data-smore]', main).filter((x) => x.getClientRects().length && ids(x.closest('.srow')).some((id, k) => id && !id.endsWith('undefined') && id === was[k]));
+    return same.find((x) => x.dataset.smore === b.dataset.smore) || same[0] || b;
+  };
   const itemMenu = async (anchorEl, o) => {
     const gen = navGen;
     await pubkyUser();
     if (offers('collections')) await readPlaylists();
-    if (gen !== navGen || !anchorEl || !anchorEl.isConnected || signedOut() || accountForgotten) return;
+    if (gen !== navGen || signedOut() || accountForgotten) return;
+    anchorEl = liveMore(anchorEl);
     const col = collectionItems(o.songs, o.uri);
     const trackIds = (o.songs || []).filter((t) => t && t.track_id != null).map((t) => t.track_id); // (every library song of the list)
     const single = (o.songs || []).length === 1 ? o.songs[0] : null;

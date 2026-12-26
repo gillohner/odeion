@@ -216,7 +216,7 @@
       const skipped = (r.skipped && r.skipped.length) || 0;
       const savedName = (summary && summary.name) || name || 'Queue';
       toast(skipped
-        ? `Saved “${savedName}”; ${countOf(skipped, 'songs')} left out: not matched to a song yet (press the ? next to a song in the queue to pick which one it is)`
+        ? `Saved “${savedName}”; ${countOf(skipped, 'songs')} left out: not matched to a song yet`
         : `${verb} “${savedName}”`);
       return summary || null;
     } catch (e) { toast(e.message, 'error'); return null; } finally { queueSaving = false; }

@@ -352,7 +352,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       { name: 'Linn Klimax DS3:UPnP AV', in_format: hiFmt, out_format: fmt, quality: 'lossless', note: 'Shared mixer converted 96000Hz_24bit_stereo_unbroken_pipeline_tag_for_narrow_phone' },
     ] } };
     const longZone = { ...zone, now_playing: longNp };
-    for (const [w, zoom] of [[320, 1], [360, 1], [360, 2]]) {
+    for (const [w, zoom] of [[320, 1], [360, 1], [360, 2], [344, 2]]) { // (344 at 200 %: three equal columns only when a button may be narrower than its words; at 320 a wide font fills them to the pixel)
       const at = `${w}x640${zoom > 1 ? ' zoom200' : ''}`; let sock = null;
       const { page, context, state } = await fx.create(browser, w, { mobile: true, touch: true, fixtures: { ...fixtures, '/zones': { body: [longZone] } } });
       await context.routeWebSocket(/\/v1\/events/, (ws) => { sock = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [longZone] })); });
@@ -381,6 +381,27 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
         const anew = await page.waitForFunction(() => /Flowing River/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || '') && !document.querySelector('#nowplaying .np-body').dataset.before, null, { timeout: 5000 }).then(() => true, () => false);
         const top2 = await page.$eval('#nowplaying .np-body', (b) => b.scrollTop);
         check(anew && sc1.top > 0 && Math.abs(top2 - sc1.top) <= 1, `${at}: the next song leaves Now playing where it was scrolled (${anew}, ${sc1.top} -> ${top2})`);
+        // The seek bar takes its own touches, so a swipe from it doesn't scroll. Where the page scrolls it opens and closes nothing either
+        for (const [dir, dy] of [['up', -160], ['down', 160]]) {
+          const from = await page.evaluate(() => {
+            const ov = document.querySelector('#nowplaying'); const sk = ov.querySelector('#npseek');
+            sk.scrollIntoView({ block: 'center', behavior: 'instant' }); delete ov.dataset.swiped;
+            const r = sk.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2;
+            return { x, y, on: document.elementFromPoint(x, y) === sk, scrolls: !!sk.closest('.np-scroll') };
+          });
+          const at2 = (y) => [{ x: from.x, y, radiusX: 12, radiusY: 12, force: 1 }];
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at2(from.y) });
+          for (let i = 1; i <= 10; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at2(from.y + (dy * i) / 10) }); await sleep(16); }
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          // (`swiped`: the app has taken the swipe's end; what it opens or closes, it does in the same step)
+          const taken = await page.waitForFunction(() => !!document.querySelector('#nowplaying').dataset.swiped, null, { timeout: 5000 }).then(() => true, () => false);
+          const st = await page.evaluate(() => ({ open: !document.querySelector('#nowplaying').hidden, sheet: !document.querySelector('#nowplaying .np-bsheet').hidden }));
+          check(from.on && from.scrolls && taken && st.open && !st.sheet, `${at}: a swipe ${dir} from the seek bar neither opens Up next nor closes Now playing (${JSON.stringify({ ...from, taken, ...st })})`);
+          // (a tap right after a swipe is the swipe's own: the app leaves it out for 400 ms)
+          await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying').dataset.swiped || 0) >= 420, null, { timeout: 5000 });
+          if (st.sheet) { await page.evaluate(() => document.querySelector('#npgrab').click()); await page.waitForFunction(() => document.querySelector('#nowplaying .np-bsheet').hidden, null, { timeout: 5000 }); }
+          if (!st.open) { await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-body'); }
+        }
       }
       const npCheck = await page.evaluate(() => {
         const body = document.querySelector('#nowplaying .np-body');
@@ -431,11 +452,14 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
         const strip = sh.querySelector('.np-strip');
         const play = sh.querySelector('.np-strip .icon-btn.play');
         const tabs = sh.querySelector('.np-stabs');
+        // (the handle, the song and the tabs one right under the other: no empty strips between them)
+        const parts = [...head.children].map((e) => e.getBoundingClientRect()).filter((r) => r.height > 0);
+        const gaps = parts.slice(1).map((r, i) => Math.round((r.top - parts[i].bottom) * 10) / 10);
         const tabRects = [...sh.querySelectorAll('.np-stab')].map((t) => ({ txt: t.textContent.trim(), r: t.getBoundingClientRect().right, sw: t.scrollWidth, cw: t.clientWidth }));
         const pathRows = [...sh.querySelectorAll('.path-row')].map((pr) => ({ sw: pr.scrollWidth, cw: pr.clientWidth, right: pr.getBoundingClientRect().right }));
         return {
           shSw: sh.scrollWidth, shCw: sh.clientWidth,
-          headSw: head.scrollWidth, headCw: head.clientWidth,
+          headSw: head.scrollWidth, headCw: head.clientWidth, gaps,
           stripRight: strip.getBoundingClientRect().right,
           playRight: play.getBoundingClientRect().right,
           tabsRight: tabs.getBoundingClientRect().right,
@@ -447,6 +471,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       });
       check(shCheck.shSw <= shCheck.shCw + 1 && shCheck.headSw <= shCheck.headCw + 1 && shCheck.playRight <= w + 0.5 && shCheck.tabsRight <= w + 0.5 && shCheck.tabOk && shCheck.pathOk,
         `${at}: Now playing sheet head, Play, tabs, and signal path fit within ${w} px (${JSON.stringify(shCheck)})`);
+      check(shCheck.gaps.length === 2 && shCheck.gaps.every((g) => Math.abs(g) <= 0.5), `${at}: the sheet's handle, song and tabs stand right under one another (${JSON.stringify(shCheck.gaps)} px between)`);
       if (zoom > 1) {
         const left = await page.evaluate(() => { const t = document.querySelector('#nowplaying .np-body').scrollTop; document.querySelector('#npclose').click(); return { t, shut: document.querySelector('#nowplaying').hidden }; });
         await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-body');

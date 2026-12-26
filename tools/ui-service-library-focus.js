@@ -729,14 +729,32 @@ const armGate = (sim, kind) => {
           const errToast = await until(() => im.page.evaluate(() => { const t = document.querySelector('#toast'); return !!t && t.classList.contains('show') && t.classList.contains('error') ? t.textContent.trim() : ''; }));
           const retrySel = svc.id === 'tidal' ? '#tidalpls [data-tretry]' : `#${svc.id === 'spotify' ? 'spretry' : 'scmineretry'}`;
           const retryFocused = await im.page.evaluate((s) => document.activeElement?.matches?.(s), retrySel);
-          let retryAgainFocused = true;
-          if (svc.id === 'soundcloud') {
-            await im.page.evaluate((s) => { document.querySelector(s).dataset.before = '1'; }, retrySel);
-            await im.page.keyboard.press('Enter');
-            const drawnAnew = await until(() => im.page.evaluate((s) => !document.querySelector('#srcmine [data-loading]') && !!document.querySelector(`${s}:not([data-before])`), retrySel));
-            retryAgainFocused = !!drawnAnew && await until(() => im.page.evaluate((s) => document.activeElement?.matches?.(s), retrySel));
+          // Try again whose answer takes longer than the page itself holds a focus for the redraw (6 s, keepPlace): it fails
+          // again: the new Try again has the focus; it comes in: the list's box has it
+          let again = null; let loadedOn = null;
+          if (svc.id !== 'tidal') {
+            const box = svc.id === 'spotify' ? '#spotmine' : '#scmine';
+            const press = async () => {
+              relPlaylists = null; holdPlaylists = true;
+              await im.page.keyboard.press('Enter');
+              const asked = !!(await until(() => relPlaylists)) && !!(await until(() => im.page.evaluate((b) => !!document.querySelector(`${b} [data-loading]`), box)));
+              holdPlaylists = false;
+              return asked;
+            };
+            const answered = async () => { if (relPlaylists) relPlaylists(); return !!(await until(() => im.page.evaluate((b) => !!document.querySelector(b) && !document.querySelector(`${b} [data-loading]`), box))); };
+            const slow = await press();
+            // (the page's own timer, set after the hold's: the hold has ended when it fires)
+            await im.page.evaluate(() => new Promise((r) => setTimeout(r, 6100)));
+            const nowhere = await im.page.evaluate(() => document.activeElement === document.body);
+            const drawn = await answered();
+            again = { slow, nowhere, drawn, on: await until(() => im.page.evaluate((s) => !!document.activeElement?.matches(s), retrySel), 1500) };
+            failPlaylists = false;
+            const asked = await press();
+            loadedOn = { asked, drawn: await answered(), on: await until(() => im.page.evaluate((b) => !!document.activeElement?.matches(b), box), 1500), list: !!(await im.page.$(sel)) };
           }
-          check(!!gap && cameFail && !(await im.page.$('dialog[open]')) && /Couldn’t load|Service down|try again|SoundCloud likes:|Spotify library:/i.test(errToast) && retryFocused && retryAgainFocused, `${at} importPlaylist (${svc.id}): failed list reload before question opens says why (${JSON.stringify(errToast)}, retryFocused=${retryFocused}, retryAgainFocused=${retryAgainFocused})`);
+          check(!!gap && cameFail && !(await im.page.$('dialog[open]')) && /Couldn’t load|Service down|try again|SoundCloud likes:|Spotify library:/i.test(errToast) && retryFocused, `${at} importPlaylist (${svc.id}): failed list reload before question opens says why (${JSON.stringify(errToast)}, retryFocused=${retryFocused})`);
+          if (again) check(Object.values(again).every(Boolean), `${at} importPlaylist (${svc.id}): Try again that fails again after 6 s leaves the focus on the new Try again (${JSON.stringify(again)})`);
+          if (loadedOn) check(Object.values(loadedOn).every(Boolean), `${at} importPlaylist (${svc.id}): Try again that brings the list leaves the focus on its box (${JSON.stringify(loadedOn)})`);
           await im.context.close(); continue;
         }
         if (svc.then === 'goneWithDeviceFail') {

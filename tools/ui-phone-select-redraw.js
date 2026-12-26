@@ -490,7 +490,10 @@ async function selectZoneAndDiscover(browser) {
       await page.evaluate(() => { for (const c of document.querySelectorAll('#isongs .selbox input')) c.click(); });
       await page.click('.selbar [data-sel="play"]');
       const closed = await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 3000 }).then(() => true, () => false);
-      const spHit = state.hits.some((h) => h.v === '/sources/spotify/play');
+      // (Select closes at the press; the device list is read first and the play is asked for after it, so wait for that)
+      const isPlay = (h) => h.v === '/sources/spotify/play';
+      for (let i = 0; i < 100 && !state.hits.some(isPlay); i++) await new Promise((r) => setTimeout(r, 100));
+      const spHit = state.hits.some(isPlay);
       check(closed && spHit, `${at}: Spotify Connect closes Select after starting (${closed}, hit=${spHit})`);
       check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
     } finally { await context.close(); }
@@ -545,10 +548,11 @@ async function selectZoneAndDiscover(browser) {
       await tick(page, 0);
       await tick(page, 1);
       await page.click('.selbar [data-sel="play"]');
+      // (Play's own words: the toast of Add to queue, which also says "left out", can still be up)
       const pToast = await page.waitForFunction(() => {
         const t = document.querySelector('#toast');
-        return t && t.classList.contains('show') && /left out/.test(t.textContent || '') ? t.textContent.trim() : '';
-      }, null, { timeout: 3000 }).then((h) => h.jsonValue(), () => '');
+        return t && t.classList.contains('show') && /can’t join this queue left out/.test(t.textContent || '') ? t.textContent.trim() : '';
+      }, null, { timeout: 10000 }).then((h) => h.jsonValue(), async () => `not said; now: ${await page.evaluate(() => document.querySelector('#toast')?.textContent || '')}`);
       check(/1 song that can’t join this queue left out/.test(pToast), `${at}: Play reports left-out song ("${pToast}")`);
       check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
     } finally { await context.close(); }

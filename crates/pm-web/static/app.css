@@ -4142,7 +4142,7 @@ html[data-shell="phone"] .list-row:is([data-pl], [data-smart], [data-pshared], [
 html[data-shell="phone"] .list-row:is([data-pl], [data-smart], [data-pshared], [data-shpl]) :is(.name, .sub) { overflow-wrap: anywhere; }
 /* At 100% zoom 18ch < 160px so Create/Open keep their row at 320-412 px; with larger Android text
    zoom the fields grow and wrap Create/Open below so hints and typed text stay readable. */
-html[data-shell="phone"] :is(#plname, #plshared) { flex-basis: max(160px, 18ch); }
+html[data-shell="phone"] #plshared { flex-basis: max(160px, 18ch); }
 /* Tag page "Also tagged:" label centers against its chips; Person page external link chips drop underlines
    and wrap long unspaced URLs within the viewport. */
 #tagcotags .chips { align-items: center; }
