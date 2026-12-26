@@ -1233,11 +1233,12 @@ const ZONES = [{
       const early = await page.evaluate(() => !document.querySelector('.popover.menu')?.hidden);
       plHold.go();
       const opened = await page.locator('.popover.menu:not([hidden]) .pop-item').first().waitFor({ timeout: 15000 }).then(() => true, () => false);
+      // (gap: below its ⋯, or above it where the window has no room below)
       const at = await page.evaluate(() => {
         const m = document.querySelector('.popover.menu').getBoundingClientRect(); const more = document.querySelector('#plsongs .srow[data-tid="1"] [data-smore]'); const b = more.getBoundingClientRect();
-        return { place: more.dataset.smore, right: Math.round(m.right - b.right), below: Math.round(m.top - b.bottom), sheet: document.querySelector('.popover.menu').classList.contains('sheet') };
+        return { place: more.dataset.smore, right: Math.round(m.right - b.right), gap: Math.round(Math.max(m.top - b.bottom, b.top - m.bottom)), sheet: document.querySelector('.popover.menu').classList.contains('sheet') };
       });
-      check(reads() > before && redrawn && !early && opened && at.place === '1' && (w < 600 ? at.sheet : Math.abs(at.right) <= 8 && at.below >= 0 && at.below <= 12), `${w}px: a song's ⋯ opens its menu${w < 600 ? ' (a sheet, it has no place)' : ' beside that song'} although the page was drawn again meanwhile (${JSON.stringify({ asked: reads() - before, redrawn, early, opened, ...at })})`);
+      check(reads() > before && redrawn && !early && opened && at.place === '1' && (w < 600 ? at.sheet : Math.abs(at.right) <= 8 && at.gap >= 0 && at.gap <= 12), `${w}px: a song's ⋯ opens its menu${w < 600 ? ' (a sheet, it has no place)' : ' beside that song'} although the page was drawn again meanwhile (${JSON.stringify({ asked: reads() - before, redrawn, early, opened, ...at })})`);
       check(rState.errors.length === 0, `${w}px ⋯ over a redraw: no page errors (${JSON.stringify(rState.errors)})`);
       await context.close();
     }
