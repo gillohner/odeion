@@ -167,6 +167,7 @@
     if (!ok) return;
     try {
       await api('DELETE', `/library/tracks/${id}`); toast('Removed from the library');
+      state.trackCache.delete('track:' + id);
       // (the kept searches' answers lose the song now: the search on screen is drawn again from its
       // kept answer, not asked again, so it would list the song until started again; withoutTrack)
       const mark = { id: Number(id), path: null, back: false, since: restoredPaths.length }; removedTracks.push(mark);

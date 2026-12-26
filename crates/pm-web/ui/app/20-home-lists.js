@@ -237,9 +237,10 @@
       if (!isBrowser()) return withTurn(state.zone, o, (o2) => playSharedCollection(shared, it, anchor, o2));
       o = { ...o, turn: hereTurn() };
     }
-    const rw = o.how === 'next' || o.how === 'end' ? null : readWait(zoneOf(o), it.title || '', o.turn.signal);
+    const rw = o.how === 'next' || o.how === 'end' || (zoneOf(o) === BROWSER && !isBrowser()) ? null : readWait(zoneOf(o), it.title || '', o.turn.signal);
+    const rs = timedReadSig(rw, o);
     try {
-      const sp = await api('GET', `/shared/${shared.user}/playlists/${shared.id}`, undefined, { signal: (rw && rw.signal) || o.turn.signal });
+      const sp = await api('GET', `/shared/${shared.user}/playlists/${shared.id}`, undefined, { signal: rs.signal });
       if (late()) return false;
       const songs = sharedSongs(sp).filter((t) => !t.card); const plays = (t) => t.track_id != null || !!t.uri;
       const here = songs.filter(plays); const left = elsewhereWords(songs.filter((t) => !plays(t)).map((t) => t.plays)); const name = sp.summary.name;
@@ -252,6 +253,7 @@
       if (e.name !== 'AbortError' && !late()) toast(e.status === 404 ? SHARED_GONE : e.status === 422 ? SHARED_NONE : e.message, 'error');
       return false;
     } finally {
+      rs.done();
       if (rw) rw.drop();
     }
   };
@@ -269,9 +271,10 @@
     const shared = sharedOf(it);
     if (shared) return playSharedCollection(shared, it, anchor, o);
     const stale = () => (replace || at === 'now') && onBrowser(o) && !lastAsked(BROWSER, o.ask);
-    const rw = (replace || at === 'now') ? readWait(zoneOf(o), o.shuffle ? '' : (it.title ? itemName(it) : ''), o.turn && o.turn.signal) : null;
+    const rw = (replace || at === 'now') && !(zoneOf(o) === BROWSER && !isBrowser()) ? readWait(zoneOf(o), o.shuffle ? '' : (it.title ? itemName(it) : ''), o.turn && o.turn.signal) : null;
+    const rs = timedReadSig(rw, o);
     try {
-      const sig = (rw && rw.signal) || (o.turn && o.turn.signal);
+      const sig = rs.signal;
       let plan;
       try { plan = await api('GET', `/discover/play?uri=${encodeURIComponent(it.page || it.uri)}`, undefined, sig ? { signal: sig } : {}); } catch (e) { if ((!e || e.name !== 'AbortError') && !stale()) toast(e.message, 'error'); return false; }
       const pf = plan.plays_from;
@@ -317,6 +320,7 @@
       if (anchor) showMenu(anchor, options); else toast('Not on your services: connect one in Settings › Music services', 'error');
       return false;
     } finally {
+      rs.done();
       if (rw) rw.drop();
     }
   };

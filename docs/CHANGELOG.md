@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-26
+
+- **Collections and selections that mix streaming songs with songs from your library now skip songs you removed from your library instead of queueing dead entries,** and tapping a removed song's own row says it isn't in the library any more without starting another song. Switching to a speaker while a lookup loads no longer overwrites the speaker's *Starting…* line. Tests: `tools/ui-playlist-said-once.js`, `tools/ui-late-start.js`.
+
 ### 2026-12-25
 
 - **Collections is a page of covers.** Your own collections, those you follow and your smart collections are there with a *Play* on each cover, and one *New* button makes one: empty, from tags, from the queue or from a file. It opens a shared link too. *Add to collection…* is in the menu of a song wherever it shows, in the queue and in *Now playing* too. *Share* is one button that says *Share* or *Public*. A public collection can have tags. *Follow* keeps someone else's collection theirs and up to date, *Duplicate* makes a copy that is yours. Test: `tools/ui-collections-main.js`.

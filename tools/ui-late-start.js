@@ -349,6 +349,56 @@ const toBookmarks = async (page) => { await toLibView(page, 'favourites'); await
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
       } finally { await context.close(); }
     }
+    // ---- This browser readAndPlay album whose item falls through to discoverPlay after switching
+    // to Kitchen must not overwrite Kitchen's "Starting on Kitchen…" spinner with readWait(BROWSER).
+    {
+      const at = `${width} This browser readAndPlay -> switch to Kitchen before discoverPlay`;
+      const album8Songs = [song(36, 'Later song 36')];
+      const hit = { kind: 'album', id: 'lib-7', title: 'Discover Album', subtitle: 'Sefa', keys: ['album:7'], exact: true, sources: ['library'] };
+      const album7Fallback = {
+        kind: 'album', id: 'lib-7', title: 'Discover Album', artist: { name: 'Sefa', id: 'lib-11' },
+        uri: 'https://tidal.com/album/7', open_on: [{ url: 'https://tidal.com/album/7' }],
+        songs: [{ no: 1, title: 'Lookup song', artist: 'Sefa', id: 'tidal-7', page: 'https://tidal.com/track/7', uri: null }],
+        albums: [], versions: [], also_on: [], about: [], connect: [],
+      };
+      const albums = [{ ...fx.track.album, id: 8, title: 'Album Eight', album_artist: 'Sefa', year: 2021, tracks: 1 }];
+      let rel7; const held7 = new Promise((r) => { rel7 = r; });
+      let rel8; const held8 = new Promise((r) => { rel8 = r; });
+      let relDisc; const heldDisc = new Promise((r) => { relDisc = r; });
+      let discAsked = false;
+      const { page, context, state } = await fx.create(browser, width, {
+        tracks: album8Songs, zone: 'browser', searchHits: [hit],
+        fixtures: { ...kitchenFixtures, '/library/albums': { body: albums } },
+      });
+      try {
+        await kitchenEvents(context);
+        await page.route('**/v1/item/album/lib-7', async (r) => { await held7; return r.fulfill({ contentType: 'application/json', body: JSON.stringify(album7Fallback) }); });
+        await page.route('**/v1/library/albums/8/tracks', async (r) => { await held8; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: album8Songs }) }); });
+        await page.route('**/v1/discover/play*', async (r) => {
+          discAsked = true; await heldDisc;
+          return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ plays_from: { service: 'tidal', label: 'TIDAL' }, items: [{ uri: 'tidal:track:7', title: 'Tidal 7', artist: 'Sefa' }] }) });
+        });
+        await fx.go(page, '/search?q=Discover');
+        await page.waitForSelector('#stop [data-splaytop]');
+        await page.click('#stop [data-splaytop]');
+        await page.click('#zonebtn');
+        await page.click('#zonepop [data-zone="kitchen"]');
+        await page.waitForFunction(() => /Kitchen/.test((document.querySelector('#zonename, #zonebtn') || {}).textContent || ''), null, { timeout: 5000 });
+        await toLibView(page, 'albums');
+        await page.waitForSelector('.tile[data-album="8"] [data-tileplay]');
+        await page.click('.tile[data-album="8"] [data-tileplay]');
+        await page.waitForFunction(() => /Starting on Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 });
+        const zoneBeforeDisc = await page.evaluate(() => document.querySelector('.player')?.textContent?.trim() || '');
+        rel7();
+        for (let k = 0; k < 100 && !discAsked; k++) await page.waitForTimeout(40);
+        await page.waitForTimeout(80);
+        const zoneAfterDisc = await page.evaluate(() => document.querySelector('.player')?.textContent?.trim() || '');
+        check(discAsked && /Starting on Kitchen/.test(zoneBeforeDisc) && /Starting on Kitchen/.test(zoneAfterDisc), `${at}: discoverPlay does not overwrite Kitchen spinner (${zoneBeforeDisc} -> ${zoneAfterDisc})`);
+        relDisc(); rel8();
+        await page.waitForTimeout(200);
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(failed ? `${passed} ok, ${failed} FAIL` : `${passed} ok, all ok`);
   process.exit(failed ? 1 : 0);
