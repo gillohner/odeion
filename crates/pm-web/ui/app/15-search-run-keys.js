@@ -101,7 +101,7 @@
     const since = removedTracks.length; // (an answer landing after a removal may be older than it)
     searchRuns.set(key, run);
     // Tag labels as you type (yours first), beside the results: STEWARD-FIX-search-tags.md
-    const word = ((/(?:#|\btag:)(\S+)$/.exec(q.trim()) || [])[1] || (/#|\btag:/.test(q) ? '' : q.trim().replace(/\s+/g, '-'))).toLowerCase();
+    const word = ((/(?:#|\btag:)(\S+)$/i.exec(q.trim()) || [])[1] || (/#|\btag:/i.test(q) ? '' : q.trim().replace(/\s+/g, '-'))).toLowerCase();
     if (word && word.length <= 20 && offers('tags')) api('GET', `/search/tags?prefix=${encodeURIComponent(word)}`).then((t) => { run.tags = t; searchChanged(run); }).catch(() => {});
     (async () => {
       try {

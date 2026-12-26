@@ -2684,3 +2684,42 @@ async fn phone_mode_bookmark_names_tidal_403_5xx_short_uri_and_hint_site() {
     assert_eq!(local_rows[0]["kind"], "track");
     assert_eq!(local_rows[0]["plays_from"]["service"], "library");
 }
+
+#[tokio::test]
+async fn shared_resolve_accepts_all_pubky_link_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let phone = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "test".into(),
+        pubky: None,
+        tidal: Default::default(),
+    })
+    .unwrap();
+    let (addr, srv) = phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+    let key = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+    for (raw, want_id) in [
+        (format!("https://pubky.app/profile/{key}"), None),
+        (format!("https://www.pubky.app/profile/{key}/"), None),
+        (format!("pk:{key}"), None),
+        (
+            format!("PUBKY://{key}/pub/social/v1/posts/0035WKVKQDHSM"),
+            Some("0035WKVKQDHSM"),
+        ),
+    ] {
+        let r = http
+            .get(format!("{base}/v1/shared/resolve"))
+            .bearer_auth(phone.key())
+            .query(&[("link", raw.as_str())])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "failed for {raw}");
+        let body: Value = r.json().await.unwrap();
+        assert_eq!(body["user"], key);
+        assert_eq!(body["id"].as_str(), want_id);
+    }
+    srv.abort();
+}

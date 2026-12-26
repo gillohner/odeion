@@ -103,19 +103,38 @@ pub fn remove_item_at(p: &mut Playlist, index: usize, now: i64) -> Result<Playli
     Ok(removed)
 }
 
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &s[prefix.len()..])
+}
+
 /// A person (and maybe one post) from what someone pasted: `pubky://<key>/pub/social/v1/posts/<id>`,
-/// `pubky<key>` or the bare key.
+/// `pubky<key>`, `pk:<key>`, `https://pubky.app/profile/<key>`, or the bare key.
 pub fn parse_link(input: &str) -> Option<(String, Option<String>)> {
     let t = input.trim();
-    let rest = t.strip_prefix("pubky://").unwrap_or(t);
-    let (key, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let key = key.strip_prefix("pubky").filter(|k| k.len() == 52).unwrap_or(key);
-    if key.len() != 52 || !key.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    let is_key = |k: &str| k.len() == 52 && k.bytes().all(|b| b.is_ascii_alphanumeric());
+    if let Some(after_scheme) = strip_prefix_ci(t, "https://").or_else(|| strip_prefix_ci(t, "http://")) {
+        let rest = strip_prefix_ci(after_scheme, "www.").unwrap_or(after_scheme);
+        let profile_rest = strip_prefix_ci(rest, "pubky.app/profile/")?;
+        let key = profile_rest.split(['/', '?', '#']).next().unwrap_or("");
+        return is_key(key).then(|| (key.to_ascii_lowercase(), None));
+    }
+    if let Some(after_pk) = strip_prefix_ci(t, "pk:") {
+        let key = after_pk.strip_suffix('/').unwrap_or(after_pk);
+        return is_key(key).then(|| (key.to_ascii_lowercase(), None));
+    }
+    let rest = strip_prefix_ci(t, "pubky://").unwrap_or(t);
+    let (raw_key, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let key = strip_prefix_ci(raw_key, "pubky")
+        .filter(|k| k.len() == 52)
+        .unwrap_or(raw_key);
+    if !is_key(key) {
         return None;
     }
     let id = path
         .strip_prefix("pub/social/v1/posts/")
-        .map(|p| p.split('/').next().unwrap_or("").to_string())
+        .map(|p| p.split(['/', '?', '#']).next().unwrap_or("").to_string())
         .filter(|id| v1::micros_of(id).is_some());
     Some((key.to_ascii_lowercase(), id))
 }

@@ -1037,6 +1037,28 @@ mod tests {
         );
         assert_eq!(parse_link("https://example.com"), None);
         assert_eq!(parse_link("short"), None);
+        assert_eq!(
+            parse_link(&format!("https://pubky.app/profile/{KEY}")),
+            Some((KEY.into(), None))
+        );
+        assert_eq!(
+            parse_link(&format!("https://www.pubky.app/profile/{KEY}/")),
+            Some((KEY.into(), None))
+        );
+        assert_eq!(
+            parse_link(&format!("https://PUBKY.APP/profile/{KEY}?tab=posts#top")),
+            Some((KEY.into(), None))
+        );
+        assert_eq!(parse_link(&format!("pk:{KEY}")), Some((KEY.into(), None)));
+        assert_eq!(parse_link(&format!("PK:{KEY}/")), Some((KEY.into(), None)));
+        assert_eq!(parse_link(&format!("Pubky{KEY}")), Some((KEY.into(), None)));
+        assert_eq!(
+            parse_link(&format!("PUBKY://{KEY}/pub/social/v1/posts/0035WKVKQDHSM")),
+            Some((KEY.into(), Some("0035WKVKQDHSM".into())))
+        );
+        assert_eq!(parse_link(&format!("https://evilpubky.app/profile/{KEY}")), None);
+        assert_eq!(parse_link(&format!("https://pubky.app/profile/{KEY}extra")), None);
+        assert_eq!(parse_link(&format!("pk:{KEY}/extra")), None);
     }
 
     /// Posts read: a collection, something else, or one that couldn't be read.

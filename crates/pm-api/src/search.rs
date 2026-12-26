@@ -564,14 +564,21 @@ pub(crate) fn tag_labels(term: &str) -> Vec<String> {
     out
 }
 
-/// `#chill #90s` (or `tag:chill tag:90s`) → `["chill", "90s"]`; none when the term has no tag word.
+fn strip_tag_prefix(w: &str) -> Option<&str> {
+    w.get(..4)
+        .filter(|head| head.eq_ignore_ascii_case("tag:"))
+        .map(|_| &w[4..])
+}
+
+/// `#chill #90s` (or `tag:chill tag:90s`, case-insensitive `tag:`) → `["chill", "90s"]`; none when
+/// the term has no tag word.
 pub(crate) fn hash_tags(q: &str) -> Vec<String> {
     q.split_whitespace()
         .filter_map(|w| {
             if w.starts_with('#') && w.len() > 1 {
                 Some(w)
             } else {
-                w.strip_prefix("tag:").filter(|r| !r.is_empty())
+                strip_tag_prefix(w).filter(|r| !r.is_empty())
             }
         })
         .flat_map(tag_labels)
@@ -581,7 +588,7 @@ pub(crate) fn hash_tags(q: &str) -> Vec<String> {
 /// The words of `q` that are not tags (`#x` or `tag:x`): what text search gets.
 pub(crate) fn text_words(q: &str) -> String {
     q.split_whitespace()
-        .filter(|w| !(w.starts_with('#') && w.len() > 1) && !w.starts_with("tag:"))
+        .filter(|w| !(w.starts_with('#') && w.len() > 1) && strip_tag_prefix(w).is_none())
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -1451,5 +1458,13 @@ mod ident_tests {
             assert!(cache.len() <= CACHE_MAX);
         }
         assert!(cache.contains_key(&4999));
+    }
+
+    #[test]
+    fn tag_prefix_is_case_insensitive() {
+        assert_eq!(hash_tags("Tag:chill TAG:90s"), vec!["chill", "90s"]);
+        assert_eq!(text_words("rock Tag:Chill TAG:90s"), "rock");
+        assert!(hash_tags("Tag:").is_empty());
+        assert_eq!(text_words("rock Tag:"), "rock");
     }
 }
