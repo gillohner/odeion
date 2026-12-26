@@ -621,7 +621,7 @@
           const playable0 = songs0.filter((t) => !t.unavailable && !t.card);
           const songCount0 = songs0.filter((t) => !t.card).length; const linkCount0 = songs0.length - songCount0;
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic((shCurSp.play_from.items || []).map((r) => r.image), sp.summary.name)}<div><div class="eyebrow">Shared collection · by ${byAuthor}</div><h1>${esc(sp.summary.name)}</h1><p class="sub" id="shsub">${countOf(songCount0, 'songs')}${linkCount0 ? ` · ${countOf(linkCount0, 'links')}` : ''} · ${playable0.length} play here</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${shPlayTitle(songs0, songCount0, !shPfDone)}>${icon('play')} Play</button>${canFollow ? `<button class="btn" id="shfollow" disabled style="visibility:hidden">${icon('plus')} Follow</button>` : ''}${can('owner_music') ? `<button class="btn" id="shcopy">${icon('copy')} Duplicate</button>` : ''}<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button></div>${canTag() ? '<div class="pl-tags" id="shtags"></div>' : ''}</div></div>`
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${shPlayTitle(songs0, songCount0, !shPfDone)}>${icon('play')} Play</button>${canFollow ? `<button class="btn" id="shfollow" disabled style="visibility:hidden">${icon('plus')} Follow</button>` : ''}${can('owner_music') ? `<button class="btn" id="shcopy">${icon('copy')} Duplicate</button>` : ''}<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button></div>${canTag() && sp.summary.link ? '<div class="pl-tags" id="shtags"></div>' : ''}</div></div>`
             + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on ${phoneMode() ? 'this phone' : 'your node'}</span></div>${songs0.length ? songRows(songs0, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
             + (sp.summary.description ? `<section class="section"><div class="section-head"><h3>About</h3></div><p>${esc(sp.summary.description)}</p></section>` : '');
           bindSongRows($('#shsongs'), songs0, { play: playSharedRow });
@@ -890,8 +890,7 @@
             };
             return d.playlist.items.map((it, k) => {
               const kind = d.entries && d.entries[k] && d.entries[k].kind;
-              if (kind === 'link' && mbSearchWords(it.uri)) return { no: k + 1, card: true, search: true, title: mbSearchWords(it.uri), page: it.uri };
-              if (kind === 'link' || kind === 'post') return { no: k + 1, card: true, title: (() => { try { return new URL(it.uri).hostname.replace(/^www\./, ''); } catch { return it.uri; } })(), page: it.uri };
+              if (kind === 'link' || kind === 'post') return linkCardRow(k + 1, it.uri, kind);
               const ea = mine && kind === 'album' && d.entries[k].album;
               if (ea) return { no: k + 1, card: true, canTag: true, title: ea.album_artist ? `${ea.title} · ${ea.album_artist}` : ea.title, page: it.uri };
               const t = d.tracks[k]; const r = pfAt(k);

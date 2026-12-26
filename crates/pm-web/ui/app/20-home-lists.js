@@ -234,10 +234,13 @@
   };
   const mins = (ms) => { if (ms && ms < 60000) return `${Math.round(ms / 1000)} s`; const m = Math.round((ms || 0) / 60000); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
   // Someone's shared collection as song rows, each where it plays from here. A web page or a post plays
-  // nowhere: its card, in its place (review of #155, M4)
+  // nowhere: its card, in its place (review of #155, M4); an unmatched MusicBrainz search keeps its words
+  const linkCardRow = (no, uri, kind = 'link') => (kind === 'link' && mbSearchWords(uri)
+    ? { no, card: true, search: true, title: mbSearchWords(uri), page: uri }
+    : { no, card: true, title: (() => { try { return new URL(uri).hostname.replace(/^www\./, ''); } catch { return uri; } })(), page: uri });
   const sharedSongs = (sp) => ((sp.play_from && sp.play_from.items) || []).map((r, k) => {
     const e = sp.entries && sp.entries[k];
-    if (e && (e.kind === 'link' || e.kind === 'post')) return { no: k + 1, card: true, title: (() => { try { return new URL(e.uri).hostname.replace(/^www\./, ''); } catch { return e.uri; } })(), page: e.uri };
+    if (e && (e.kind === 'link' || e.kind === 'post')) return linkCardRow(k + 1, e.uri, e.kind);
     const lib = r.plays_from && r.plays_from.service === 'library';
     return { no: k + 1, title: itemName({ title: r.title, site: r.site, uri: r.uri, plays: r.plays_from }), artist: r.artist, image: r.image, duration_ms: r.duration_ms, track_id: lib ? r.track_id : null, uri: r.stream_uri || null, page: r.page || r.uri, id: idOf(r.uri), plays: r.plays_from, pinned: !!(r.pin && !r.pin_unavailable), unavailable: r.plays_from ? null : (r.reason || 'Not on your connected services') };
   });
@@ -245,13 +248,16 @@
   // Play on a shared collection's tile or row: the songs its page shows that play here; the others are left
   // out and said, as Play on a collection of your own does
   const playSharedCollection = async (shared, it, anchor, o = {}) => {
-    const late = () => o.how !== 'next' && o.how !== 'end' && passedOver(o); // (an add always goes)
-    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, o.how === 'next' || o.how === 'end') }; }
+    const gen = o.gen ?? navGen;
+    const add = o.how === 'next' || o.how === 'end';
+    const late = () => !add && overtaken(o.ask); // (an add always goes)
+    if (!onBrowser(o) && !needZone(zoneOf(o), { play: !add, gen, ref: o.ref })) return false;
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, add) }; }
     if (!o.turn) {
-      if (!isBrowser()) return withTurn(state.zone, o, (o2) => playSharedCollection(shared, it, anchor, o2));
-      o = { ...o, turn: hereTurn() };
+      if (!isBrowser()) return withTurn(state.zone, { ...o, gen }, (o2) => playSharedCollection(shared, it, anchor, o2));
+      o = { ...o, turn: hereTurn(), gen };
     }
-    const rw = o.how === 'next' || o.how === 'end' ? null : readWait(zoneOf(o), it.title || '', o.turn.signal);
+    const rw = add ? null : readWait(zoneOf(o), it.title || '', o.turn.signal);
     try {
       const sp = await api('GET', `/shared/${shared.user}/playlists/${shared.id}`, undefined, { signal: (rw && rw.signal) || o.turn.signal });
       if (late()) return false;

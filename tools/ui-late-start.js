@@ -349,6 +349,63 @@ const toBookmarks = async (page) => { await toLibView(page, 'favourites'); await
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
       } finally { await context.close(); }
     }
+    // ---- Kitchen: overtaken playSharedCollection from Following suppresses stale error/left-out toast ----
+    {
+      const at = `${width} Kitchen, overtaken Following Play drops stale shared-collection error`;
+      const saved = [51, 52].map((id) => song(id, `Saved ${id}`));
+      let relShared; const sharedHeld = new Promise((r) => { relShared = r; });
+      const { page, context, state } = await fx.create(browser, width, {
+        tracks: saved, zone: 'kitchen',
+        fixtures: {
+          ...kitchenFixtures,
+          ...favs(saved),
+          '/shared/following': { body: [{ link: `pubky://${KEY}/pub/social/v1/posts/${ID}`, user: KEY, id: ID, name: 'Night drives', by: 'Rhea', items: 1, covers: [] }] },
+        },
+      });
+      try {
+        await kitchenEvents(context);
+        let sharedAsked = false; let sharedDone = false;
+        await page.route(new RegExp(`/v1/shared/${KEY}/playlists/${ID}$`), async (r) => {
+          sharedAsked = true;
+          await sharedHeld;
+          sharedDone = true;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+            summary: { id: ID, name: 'Night drives', items: 0, link: `pubky://${KEY}/pub/social/v1/posts/${ID}`, description: '' },
+            entries: [],
+            play_from: { items: [] },
+          }) });
+        });
+        await fx.go(page, '/playlists');
+        const fp = page.locator('#plfollowed [data-fplay="0"]');
+        const there = await fp.waitFor({ timeout: 5000 }).then(() => true, () => false);
+        check(there, `${at}: Following Play button is there`);
+        if (there) {
+          await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+          await page.evaluate(() => {
+            window.__toasts = [];
+            const t = document.querySelector('#toast');
+            if (t) new MutationObserver(() => { const s = t.textContent.trim(); if (s && t.classList.contains('show')) window.__toasts.push(s); }).observe(t, { childList: true, subtree: true, characterData: true, attributes: true });
+          });
+          await fp.click();
+          for (let k = 0; k < 100 && !sharedAsked; k++) await page.waitForTimeout(50);
+          await toBookmarks(page);
+          await page.click('#favplay');
+          await page.waitForTimeout(100);
+          relShared();
+          for (let k = 0; k < 100 && !sharedDone; k++) await page.waitForTimeout(50);
+          const loaded5152 = () => state.hits.some((h) => {
+            if (h.m !== 'POST' || h.v !== '/zones/kitchen/load') return false;
+            try { return JSON.stringify((JSON.parse(h.body).items || []).map((x) => x.uri)) === '["track:51","track:52"]'; } catch { return false; }
+          });
+          for (let k = 0; k < 100 && !loaded5152(); k++) await page.waitForTimeout(50);
+          check(loaded5152(), `${at}: Bookmarks' Play loads [track:51, track:52] onto Kitchen`);
+          await page.waitForTimeout(200);
+          const seenToasts = await page.evaluate(() => window.__toasts);
+          check(!seenToasts.some((s) => /Night drives|Nothing in/.test(s)), `${at}: overtaken shared play stays quiet (${JSON.stringify(seenToasts)})`);
+        }
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+      } finally { relShared(); await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(failed ? `${passed} ok, ${failed} FAIL` : `${passed} ok, all ok`);
   process.exit(failed ? 1 : 0);
