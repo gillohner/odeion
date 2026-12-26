@@ -502,7 +502,7 @@
     const gone = !z && state.zonesSeen && !state.zone && !!state.zoneChoice.gone;
     const name = (!state.zonesSeen && !state.zonePicked && barKept().zone) || (z ? z.name : gone ? 'Pick a zone' : unavail ? (state.zoneChoice.name ? `${state.zoneChoice.name} (unavailable)` : 'Zone (unavailable)') : 'Zone');
     wordsIn($('#zonename'), name); $('#zonebtn').setAttribute('aria-label', gone ? 'No zone selected: choose where to play' : `Playing on ${name}: choose where to play`); $('#zonebtn').title = gone ? 'Choose where to play' : `Playing on ${name}`;
-    syncVolumeSliders(z); if (!volPop().hidden && volPop().dataset.drawn !== volPopKey()) drawVolPop();
+    syncVolumeSliders(z); maybeRedrawVolPop();
     updateSetupPlayWhere();
   };
   // ---- One volume, one source (TASK-volume-one-source) ----
@@ -564,11 +564,7 @@
     const r = hk === 'db' && hv && typeof hv === 'object' ? hv : { min: -60, max: 0, step: 1 };
     return { kind, min: r.min, max: r.max, step: r.step || 1, value: v && v.db != null ? Math.min(r.max, Math.max(r.min, v.db)) : null, muted: !!(v && v.muted) };
   };
-  // Outputs that refuse relative "up"/"down" until an absolute level has been set (slimproto, cast, airplay, bluos, snapcast, mpd).
-  const ABSOLUTE_VOL_ONLY = /^(?:slim|cast|airplay|bluos|snapcast|mpd):/;
-  const canVolStep = (z, r) => !!z && !!r && !groupMemberIds(z).length && (r.value != null || !ABSOLUTE_VOL_ONLY.test(String(z.output || '')));
   const volAttrsHtml = (r) => (r ? `min="${r.min}" max="${r.max}" step="${r.step}" value="${r.value == null ? r.min : r.value}"` : 'min="-60" max="0" step="1" value="-60"');
-  const volStepHtml = (z, dir, r = zoneVolume(z)) => (groupMemberIds(z).length ? '' : `<button type="button" class="icon-btn vol-step" data-volstep="${dir > 0 ? '1' : '-1'}" data-volzone="${esc(z.id)}" data-repeat="" title="${dir > 0 ? 'Louder' : 'Quieter'}" aria-label="${esc(dir > 0 ? `Volume up for ${z.name}` : `Volume down for ${z.name}`)}"${canVolStep(z, r) ? '' : ' hidden disabled'}><span aria-hidden="true">${dir > 0 ? '+' : '−'}</span></button>`);
   // A zone id inside an attribute selector (no CSS.escape: ui-smoke's jsdom has none)
   const cssStr = (v) => String(v).replace(/["\\]/g, '\\$&').replace(/[\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `);
   const levelText = (r) => (!r ? '' : r.muted ? 'Muted' : r.value == null ? 'Level unknown' : r.kind === 'percent' ? `${Math.round(r.value)} %` : `${Math.round(r.value)} dB`);
@@ -606,7 +602,7 @@
     // The bar's Mute (beside its slider, from 1280 px) is the playing zone's
     if (z.id === state.zone) { const bm = $('#barmute'); if (bm && bm.getAttribute('data-volmute') !== z.id) bm.setAttribute('data-volmute', z.id); }
     // The owner's output list says the scale (and whether there is a volume at all); asked once
-    if (z.id !== BROWSER && isOwner() && !state.outputs && !state.outputsP) state.outputsP = api('GET', '/outputs').then((o) => { state.outputs = o; for (const cur of Object.values(state.zones || {})) syncVolumeSliders(cur); if (!volPop().hidden && volPop().dataset.drawn !== volPopKey()) drawVolPop(); }).catch(() => {}).finally(() => { state.outputsP = null; });
+    if (z.id !== BROWSER && isOwner() && !state.outputs && !state.outputsP) state.outputsP = api('GET', '/outputs').then((o) => { state.outputs = o; for (const cur of Object.values(state.zones || {})) syncVolumeSliders(cur); maybeRedrawVolPop(); }).catch(() => {}).finally(() => { state.outputsP = null; });
     const r = zoneVolume(z);
     const hasPopVol = !!(r || (typeof groupMemberZones === 'function' && groupMemberZones(z).some((mz) => zoneVolume(mz))));
     if (z.id === state.zone) {
@@ -618,11 +614,6 @@
       const muted = r ? !!r.muted : (z.id === BROWSER ? !!audio.muted : !!(z.volume && z.volume.muted));
       for (const b of $$(`[data-volmute="${cssStr(z.id)}"]`)) { const m = String(muted); if (b.getAttribute('aria-pressed') !== m) { b.setAttribute('aria-pressed', m); b.title = muted ? 'Unmute' : 'Mute'; } }
     }
-    const stepOk = canVolStep(z, r);
-    for (const b of $$(`[data-volstep][data-volzone="${cssStr(z.id)}"]`)) {
-      if (b.hidden !== !stepOk) b.hidden = !stepOk;
-      if (b.disabled !== !stepOk) b.disabled = !stepOk;
-    }
     if (r) {
       for (const el of volSliders(z)) if (el !== except) applyVol(el, r);
       // (asked on every event of the zone: the same level and mute as shown write nothing)
@@ -631,7 +622,7 @@
   };
   const VOL_THROTTLE_MS = 150;
   const volQueue = new Map();
-  const mutePending = new Map(); let muteSeq = 0; const MUTE_MS = 15000;
+  const mutePending = new Map(); let muteSeq = 0; const MUTE_MS = 15000; const VOL_MS = 15000;
   // The volume to show when the node sends a zone's state. While a level set here is on its way the volume stays as it is
   // (the node's comes once that is done); while only a mute is on its way just the mute stays, the level is the node's
   const volShown = (zid, prev, next) => {
@@ -650,9 +641,11 @@
     q.busy = true;
     q.lastSentAt = Date.now();
     q.lastSuppressedVol = undefined;
+    const cut = new AbortController(); const why = cut.signal.why = new Error('The node didn’t answer in time.');
+    const limit = setTimeout(() => cut.abort(why), VOL_MS);
     try {
       if (state.bumpZonesSeq) state.bumpZonesSeq();
-      await api('POST', `/zones/${encodeURIComponent(zid)}/volume`, { volume: body });
+      await api('POST', `/zones/${encodeURIComponent(zid)}/volume`, { volume: body }, { signal: cut.signal });
       if (state.bumpZonesSeq) state.bumpZonesSeq();
       q.rollbackVol = sentObj;
       if (!q.pending) {
@@ -676,6 +669,7 @@
       }
       toast(e.message, 'error');
     } finally {
+      clearTimeout(limit);
       q.busy = false;
       if (q.pending) {
         const wait = Math.max(0, VOL_THROTTLE_MS - (Date.now() - q.lastSentAt));
@@ -716,24 +710,6 @@
       q.timer = setTimeout(() => flushZoneVol(z.id), wait);
     }
   };
-  const stepZoneVol = (z, dir) => {
-    const r = zoneVolume(z); if (!canVolStep(z, r)) return;
-    if (r.value == null && z.id !== BROWSER) {
-      api('POST', `/zones/${encodeURIComponent(z.id)}/volume`, { volume: dir > 0 ? 'up' : 'down' }, { repeat: true }).catch((e) => toast(e.message, 'error'));
-      return;
-    }
-    const delta = (r.step || 1) * (dir > 0 ? 1 : -1);
-    const next = Math.min(r.max, Math.max(r.min, (r.value != null ? r.value : r.min) + delta));
-    setZoneVol(z, next, null, true);
-  };
-  const bindVolSteps = (root, zoneLookup) => {
-    $$('[data-volstep]', root).forEach((b) => {
-      b.onclick = () => {
-        const z = typeof zoneLookup === 'function' ? zoneLookup(b.dataset.volzone) : (b.dataset.volzone === BROWSER ? browserState() : state.zones[b.dataset.volzone]);
-        if (z) stepZoneVol(z, Number(b.dataset.volstep));
-      };
-    });
-  };
   const setZoneMute = async (z, m) => {
     if (!z) return;
     // (the app's player: shown at once, as a node zone's, so a second quick tap unmutes. The app's
@@ -762,7 +738,7 @@
       if (state.bumpZonesSeq) state.bumpZonesSeq();
       await api('POST', `/zones/${encodeURIComponent(z.id)}/volume`, { volume: { mute: m } }, { signal: cut.signal });
       const mp = mutePending.get(z.id);
-      if (mp && mp.tok !== tok) mp.was = m; else { mutePending.delete(z.id); show(m); }
+      if (mp && mp.tok !== tok) { mp.was = m; mp.none = false; } else { mutePending.delete(z.id); show(m); }
       if (state.bumpZonesSeq) state.bumpZonesSeq();
     } catch (e) {
       const mp = mutePending.get(z.id);
@@ -792,7 +768,7 @@
     };
     const done = () => { delete el.dataset.dragging; touchDrag = null; };
     const guardFarTouch = () => el.id === 'npvol' || el.id === 'volpopvol' || !!el.closest('#volpop');
-    const guardScrollTouch = () => !guardFarTouch() && el.hasAttribute('data-zvol');
+    const guardScrollTouch = () => el.hasAttribute('data-zvol');
     const farFromThumb = (clientX) => {
       const min = Number(el.min); const max = Number(el.max); const step = Number(el.step) || 1;
       const rect = el.getBoundingClientRect();
@@ -810,8 +786,9 @@
       touchDrag = { kind: 'far', startX: clientX, startY: clientY, pointerId, zoneId: z.id, ...g, axis: null };
       return true;
     };
+    el.addEventListener('keydown', () => { touchHandledUntil = 0; touchRestoreVal = null; });
     el.addEventListener('touchstart', (e) => {
-      if (!guardFarTouch()) return;
+      if (!guardFarTouch() || guardScrollTouch()) return;
       if (e.touches.length !== 1) { if (touchDrag) { el.value = String(touchDrag.startVal); setFill(el); done(); } return; }
       if (beginGuardDrag(e.touches[0].clientX, e.touches[0].clientY, null)) e.preventDefault();
     }, { passive: false });
@@ -823,18 +800,16 @@
       dragZoneId = z ? z.id : null;
       el.dataset.dragging = dragZoneId || '1';
       if (e.pointerType !== 'touch' || !e.isPrimary) return;
+      if (guardFarTouch() && (touchDrag || beginGuardDrag(e.clientX, e.clientY, e.pointerId))) {
+        if (touchDrag.pointerId == null) touchDrag.pointerId = e.pointerId;
+        if (!guardScrollTouch()) {
+          e.preventDefault();
+          try { el.setPointerCapture(e.pointerId); } catch {}
+        }
+        return;
+      }
       if (guardScrollTouch() && z) {
         touchDrag = { kind: 'scroll', startX: e.clientX, startY: e.clientY, startVal: Number(el.value), pointerId: e.pointerId, zoneId: z.id, axis: null };
-        return;
-      }
-      if (!guardFarTouch()) return;
-      if (touchDrag) {
-        if (touchDrag.pointerId == null) { touchDrag.pointerId = e.pointerId; try { el.setPointerCapture(e.pointerId); } catch {} }
-        return;
-      }
-      if (beginGuardDrag(e.clientX, e.clientY, e.pointerId)) {
-        e.preventDefault();
-        try { el.setPointerCapture(e.pointerId); } catch {}
       }
     });
     el.addEventListener('pointermove', (e) => {
@@ -849,6 +824,8 @@
         touchDrag.axis = Math.abs(dy) > Math.abs(dx) ? 'y' : 'x';
         if (touchDrag.kind === 'scroll' && touchDrag.axis === 'y') {
           el.value = String(touchDrag.startVal); setFill(el);
+        } else if (touchDrag.kind === 'far' && touchDrag.axis === 'x' && guardScrollTouch()) {
+          try { el.setPointerCapture(e.pointerId); } catch {}
         }
       }
       if (touchDrag.kind !== 'far' || touchDrag.axis !== 'x') return;
@@ -864,6 +841,7 @@
     });
     const maybeRedrawNp = () => {
       if (el.id === 'npvol' && !$('#nowplaying').hidden && (state.npNeedsRedraw || (typeof npOnSong === 'function' && !npOnSong()))) renderNowPlaying();
+      if (el.closest('#volpop')) maybeRedrawVolPop();
     };
     // Let go: the slider catches up with the zone (after `change`, which follows the pointer)
     const letGo = (e) => {
@@ -883,7 +861,9 @@
       if (touchDrag) {
         if (e && touchDrag.pointerId != null && e.pointerId !== touchDrag.pointerId) return;
         const moved = touchDrag.axis === 'x';
-        const val = moved ? String(touchDrag.relVal) : String(touchDrag.startVal);
+        // (the panel took the finger to scroll after its first few px sideways: the level goes back to where it was)
+        const scrolled = !!e && e.type === 'pointercancel' && guardScrollTouch();
+        const val = moved && !scrolled ? String(touchDrag.relVal) : String(touchDrag.startVal);
         const dz = touchDrag.zoneId;
         touchRestoreVal = val;
         touchHandledUntil = Date.now() + 250;
@@ -943,15 +923,16 @@
   // What the open popover shows: its zone and scale (a redraw would drop the slider being moved)
   const volPopZoneName = (z) => (z ? z.name : (!state.zonesSeen && barKept().zone) || (state.zone && state.zoneChoice.name) || 'Zone');
   const volPopKey = () => { const z = currentZone(); const r = zoneVolume(z); const gm = groupMemberZones(z).map((m) => m.id).join(','); return `${z ? `${z.id}|${z.name}` : `:${state.zonesSeen ? 1 : 0}:${state.zone || ''}|${volPopZoneName(z)}`}|${r ? r.kind : ''}|${gm}`; };
+  const maybeRedrawVolPop = () => { const vp = volPop(); if (vp && !vp.hidden && vp.dataset.drawn !== volPopKey() && !$('[data-dragging]', vp)) drawVolPop(); };
   const drawVolPop = () => {
     const vp = volPop(); const z = currentZone(); const r = zoneVolume(z); vp.dataset.drawn = volPopKey();
     const members = groupMemberZones(z).map((mz) => ({ mz, mr: zoneVolume(mz) })).filter((x) => x.mr);
-    const memberHtml = members.length ? `<div class="volpop-members"><div class="pop-title">Group members</div>${members.map(({ mz, mr }) => `<div class="volpop-subrow"><span class="volpop-subname">${esc(mz.name)}</span><div class="volpop-row"><button class="icon-btn" data-volmute="${esc(mz.id)}" aria-pressed="${!!mr.muted}" title="${mr.muted ? 'Unmute' : 'Mute'}" aria-label="Mute ${esc(mz.name)}">${icon('volume')}</button>${volStepHtml(mz, -1, mr)}<input type="range" data-zvol="${esc(mz.id)}" ${volAttrsHtml(mr)} aria-label="Volume of ${esc(mz.name)}">${volStepHtml(mz, 1, mr)}<span class="vol-level" data-vollevel="${esc(mz.id)}">${esc(levelText(mr))}</span></div></div>`).join('')}</div>` : '';
+    const memberHtml = members.length ? `<div class="volpop-members"><div class="pop-title">Group members</div>${members.map(({ mz, mr }) => `<div class="volpop-subrow"><span class="volpop-subname">${esc(mz.name)}</span><div class="volpop-row"><button class="icon-btn" data-volmute="${esc(mz.id)}" aria-pressed="${!!mr.muted}" title="${mr.muted ? 'Unmute' : 'Mute'}" aria-label="Mute ${esc(mz.name)}">${icon('volume')}</button><input type="range" data-zvol="${esc(mz.id)}" ${volAttrsHtml(mr)} aria-label="Volume of ${esc(mz.name)}"><span class="vol-level" data-vollevel="${esc(mz.id)}">${esc(levelText(mr))}</span></div></div>`).join('')}</div>` : '';
     const iosNote = !z
       ? (!state.zonesSeen ? 'Still connecting to the node. Try again in a moment.' : !state.zone ? 'Pick a zone to play.' : 'That zone isn’t available right now.')
       : z.id === BROWSER && !appVolume() && !browserVolumeWritable() ? 'Use the volume buttons on your device.' : 'This zone sets its volume on the device.';
     vp.innerHTML = `<div class="pop-title">Volume · ${esc(volPopZoneName(z))}</div>` + (r && z
-      ? `<div class="volpop-row"><button class="icon-btn" data-volmute="${esc(z.id)}" aria-pressed="${!!r.muted}" title="${r.muted ? 'Unmute' : 'Mute'}" aria-label="Mute">${icon('volume')}</button>${volStepHtml(z, -1, r)}<input type="range" id="volpopvol" ${volAttrsHtml(r)} aria-label="Volume of ${esc(z.name)}">${volStepHtml(z, 1, r)}<span class="vol-level" data-vollevel="${esc(z.id)}">${esc(levelText(r))}</span></div>${memberHtml}`
+      ? `<div class="volpop-row"><button class="icon-btn" data-volmute="${esc(z.id)}" aria-pressed="${!!r.muted}" title="${r.muted ? 'Unmute' : 'Mute'}" aria-label="Mute">${icon('volume')}</button><input type="range" id="volpopvol" ${volAttrsHtml(r)} aria-label="Volume of ${esc(z.name)}"><span class="vol-level" data-vollevel="${esc(z.id)}">${esc(levelText(r))}</span></div>${memberHtml}`
       : (members.length ? memberHtml : `<p class="qp-note">${iosNote}</p>`));
     const el = $('#volpopvol', vp); if (el) { applyVol(el, r); bindVolSlider(el, currentZone); }
     members.forEach(({ mz, mr }) => {
@@ -959,7 +940,6 @@
       if (sel) { applyVol(sel, mr); bindVolSlider(sel, () => state.zones[mz.id]); }
     });
     $$('[data-volmute]', vp).forEach((m) => { m.onclick = () => { const tz = m.dataset.volmute === BROWSER ? browserState() : state.zones[m.dataset.volmute]; if (tz) setZoneMute(tz, m.getAttribute('aria-pressed') !== 'true'); }; });
-    bindVolSteps(vp);
   };
   const openVolPop = () => {
     closePop(); closeJobPop(); closeQPanel(); drawVolPop();

@@ -31,6 +31,7 @@ pub mod posts;
 pub mod roon;
 pub mod same_song;
 pub mod scan;
+pub mod suggested_tags;
 pub mod tags;
 pub mod tagwrite;
 

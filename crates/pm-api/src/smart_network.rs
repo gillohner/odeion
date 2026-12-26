@@ -133,7 +133,7 @@ impl From<&str> for NoAnswer {
 /// why there is none now (no Pubky sign-in for a personal reach, Pinakes unreachable), with the
 /// last answer when Pinakes didn't answer.
 pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnswer, NoAnswer> {
-    if r.reach == "me" || r.tags.is_empty() {
+    if r.reach == "me" || r.reach == "suggested" || r.tags.is_empty() {
         return Ok(NetworkAnswer::default());
     }
     let tags = pubky_music_specs::feed_tags(&r.tags)?.unwrap_or_default();

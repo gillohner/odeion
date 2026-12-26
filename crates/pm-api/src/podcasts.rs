@@ -509,7 +509,7 @@ async fn get_json(s: &NodeState, url: &str, q: &[(&str, String)]) -> Result<serd
 
 /// Shows matching `term`: Pinakes first (it keeps the Podcast Index key), then iTunes Search.
 pub async fn search_shows(s: &NodeState, term: &str, limit: u32) -> Result<Vec<Show>, ApiError> {
-    let pinakes = format!("{}/v1/search", s.pubky.pinakes_base.trim_end_matches('/'));
+    let pinakes = format!("{}/v1/search", s.pinakes_base().trim_end_matches('/'));
     let mut shows = match get_json(
         s,
         &pinakes,

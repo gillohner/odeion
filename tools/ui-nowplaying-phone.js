@@ -149,7 +149,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-transport');
     await waitNpSettled(page);
     const seeks = []; page.on('request', (r) => { if (r.method() === 'POST' && /"seek"/.test(r.postData() || '')) seeks.push(r.postData()); });
-    const on = await page.evaluate(() => { window.addEventListener('pointerdown', (e) => { window.__down = e.target.id || String(e.target.className); }, { capture: true, once: true }); const r = (s) => document.querySelector(`#nowplaying ${s}`).getBoundingClientRect(); return { seek: Math.round(r('#npseek').top), vol: Math.round(r('.np-vol').height), steps: document.querySelectorAll('#nowplaying .np-vol .vol-step').length }; });
+    const on = await page.evaluate(() => { window.addEventListener('pointerdown', (e) => { window.__down = e.target.id || String(e.target.className); }, { capture: true, once: true }); const r = (s) => document.querySelector(`#nowplaying ${s}`).getBoundingClientRect(); return { seek: Math.round(r('#npseek').top), vol: Math.round(r('.np-vol').height), steps: document.querySelectorAll('#nowplaying .np-vol .vol-step, #nowplaying [data-volstep]').length }; });
     const cdp = await context.newCDPSession(page); const finger = (y) => [{ x: 160, y, radiusX: 12, radiusY: 12, force: 1 }];
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: finger(352) });
     for (let i = 1; i <= 12; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: finger(352 - i * 18) }); await sleep(16); }
@@ -160,7 +160,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       const tabs = document.querySelector('#nowplaying .np-sheet-tabs');
       return !!sh && !sh.hidden && sh.dataset.tab === 'queue' && (tabs?.getBoundingClientRect().height || 0) > 0;
     }, null, { timeout: 5000 }).then(() => true, () => false);
-    check(on.steps === 2 && on.vol <= 20 && on.seek > 358 && on.seek < 370 && opened && !seeks.length, `320x640: the volume row with − and + is as low as its slider, and a swipe up from just above the seek bar opens Up next and doesn't seek (${JSON.stringify({ ...on, down: await page.evaluate(() => window.__down), opened, seeks })})`);
+    check(on.steps === 0 && on.vol <= 20 && on.seek > 358 && on.seek < 370 && opened && !seeks.length, `320x640: the volume row has no −/+ buttons and is as low as its slider, and a swipe up from just above the seek bar opens Up next and doesn't seek (${JSON.stringify({ ...on, down: await page.evaluate(() => window.__down), opened, seeks })})`);
     await context.close();
   }
   // Landscape with a notch: .overlay adds env(safe-area-inset-left/right), so .np2.compact must not double it
@@ -178,10 +178,68 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       return { ovL: parseFloat(ov.paddingLeft), ovR: parseFloat(ov.paddingRight), npL: parseFloat(np.paddingLeft), npR: parseFloat(np.paddingRight) };
     });
     check(pad.ovL === 48 && pad.ovR === 48 && pad.npL <= 20 && pad.npR <= 20, `740x360 landscape notch: .overlay applies 48 px safe area once without .np2.compact doubling it (${JSON.stringify(pad)})`);
+    const seeks = [];
+    page.on('request', (r) => { if (r.method() === 'POST' && /"seek"/.test(r.postData() || '')) seeks.push(r.postData()); });
+    const cdp = await context.newCDPSession(page);
+    const touch = (x, y) => [{ x, y, radiusX: 12, radiusY: 12, force: 1 }];
+    const sb1 = await page.$eval('#npseek', (el) => { el.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, top: document.querySelector('#nowplaying .np2.compact').scrollTop }; });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touch(sb1.x, sb1.y) });
+    for (let i = 1; i <= 10; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touch(sb1.x, sb1.y - i * 16) }); await sleep(16); }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(250);
+    const landUp = await page.evaluate(() => ({ open: !document.querySelector('#nowplaying').hidden, sheet: !document.querySelector('#nowplaying .np-bsheet').hidden, top: document.querySelector('#nowplaying .np2.compact').scrollTop }));
+    check(landUp.open && !landUp.sheet && !seeks.length && landUp.top > sb1.top, `740x360 landscape: swipe up on #npseek scrolls .np2.compact without opening Up next or seeking (${JSON.stringify({ sb1, landUp, seeks })})`);
+    await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying')?.dataset.swiped || 0) >= 420, null, { timeout: 2000 });
+    const sb2 = await page.$eval('#npseek', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, top: document.querySelector('#nowplaying .np2.compact').scrollTop }; });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touch(sb2.x, sb2.y) });
+    for (let i = 1; i <= 10; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touch(sb2.x, sb2.y + i * 16) }); await sleep(16); }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(250);
+    const landDown = await page.evaluate(() => ({ open: !document.querySelector('#nowplaying').hidden, sheet: !document.querySelector('#nowplaying .np-bsheet').hidden, top: document.querySelector('#nowplaying .np2.compact').scrollTop }));
+    check(landDown.open && !landDown.sheet && !seeks.length && landDown.top < sb2.top, `740x360 landscape: swipe down on #npseek scrolls .np2.compact back without closing Now playing or seeking (${JSON.stringify({ sb2, landDown, seeks })})`);
+    await context.close();
+  }
+  // 412x915 tall phone: tapping #npseek while #npmore menu is open closes the menu without seeking,
+  // and a second finger touching #npseek while another finger rests on .np-big is prevented from seeking
+  {
+    const { page, context, state } = await fx.create(browser, 412, { mobile: true, touch: true, fixtures });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+    await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+    await page.setViewportSize({ width: 412, height: 1100 });
+    await fx.go(page, '/albums'); await page.waitForSelector('#np');
+    await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) #npseek');
+    await waitNpSettled(page);
+    const seeks = [];
+    page.on('request', (r) => { if (r.method() === 'POST' && /"seek"/.test(r.postData() || '')) seeks.push(r.postData()); });
+    await page.click('#npmore');
+    await page.waitForSelector('.menu:not([hidden])');
+    const cdp = await context.newCDPSession(page);
+    const sb = await page.$eval('#npseek', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width * 0.75, y: r.top + r.height / 2, val: el.value }; });
+    const touchPt = (x, y) => [{ x, y, radiusX: 12, radiusY: 12, force: 1 }];
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touchPt(sb.x, sb.y) });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(250);
+    const afterMenuTap = await page.evaluate(() => ({ menuHidden: document.querySelector('.menu').hidden, val: document.querySelector('#npseek').value }));
+    check(afterMenuTap.menuHidden && !seeks.length && afterMenuTap.val === sb.val, `412x1100: tapping #npseek with #npmore menu open closes menu without seeking (${JSON.stringify({ afterMenuTap, seeks, before: sb.val })})`);
+    const big = await page.$eval('.np-big', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    await page.evaluate(() => {
+      window.__secondSeekPrevented = null;
+      document.addEventListener('touchstart', (e) => {
+        if (e.touches.length === 2 && e.target.closest('#npseek')) window.__secondSeekPrevented = e.defaultPrevented;
+      }, false);
+    });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 1, x: big.x, y: big.y, radiusX: 12, radiusY: 12, force: 1 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 1, x: big.x, y: big.y, radiusX: 12, radiusY: 12, force: 1 }, { id: 2, x: sb.x, y: sb.y, radiusX: 12, radiusY: 12, force: 1 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ id: 1, x: big.x, y: big.y, radiusX: 12, radiusY: 12, force: 1 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await sleep(150);
+    const secPrevented = await page.evaluate(() => window.__secondSeekPrevented);
+    check(secPrevented === true && !seeks.length, `412x1100: second finger on #npseek while first rests on .np-big is prevented from seeking (${JSON.stringify({ secPrevented, seeks })})`);
+    check(!state.errors.length, `412x1100: no page errors${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
     await context.close();
   }
   // 360x640 & 360x800: vertical swipes starting on #npseek open Up next / close Now playing without seeking,
-  // horizontal drags and taps on #npseek still seek, and .np-vol .vol-step keeps 44 px clear of .np-dock
+  // horizontal drags and taps on #npseek still seek, and #npmute/#npvol keep 44 px clear of .np-dock with no -/+ buttons
   for (const [w, h] of [[360, 640], [360, 800]]) {
     const { page, context, state } = await fx.create(browser, w, { mobile: true, touch: true, fixtures });
     await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
@@ -194,23 +252,35 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     await waitNpSettled(page);
     const volReach = await page.evaluate(() => {
       const dock = document.querySelector('#nowplaying .np-dock').getBoundingClientRect();
-      const trBot = Math.max(...[...document.querySelectorAll('#nowplaying .np-transport [data-npt="next"], #nowplaying .np-transport [data-npt="repeat"]')].map((b) => {
+      const trBot = Math.max(...[...document.querySelectorAll('#nowplaying .np-transport [data-npt="shuffle"], #nowplaying .np-transport [data-npt="next"], #nowplaying .np-transport [data-npt="repeat"]')].map((b) => {
         const br = b.getBoundingClientRect();
         const bb = getComputedStyle(b, '::before');
         return br.bottom - (parseFloat(bb.bottom) || 0);
       }));
-      return [...document.querySelectorAll('#nowplaying .np-vol .vol-step')].map((b) => {
-        const r = b.getBoundingClientRect();
-        const bef = getComputedStyle(b, '::before');
-        const top = Math.max(trBot, r.top + (parseFloat(bef.top) || 0));
-        const bot = Math.min(dock.top, r.bottom - (parseFloat(bef.bottom) || 0));
-        const cx = r.left + r.width / 2;
-        const topHit = document.elementFromPoint(cx, top + 1)?.closest('button') === b;
-        const botHit = document.elementFromPoint(cx, bot - 1)?.closest('button') === b;
-        return { text: b.textContent.trim(), freeH: Math.round(bot - top), topHit, botHit, inset: bef.inset };
-      });
+      const mute = document.querySelector('#nowplaying #npmute');
+      const sl = document.querySelector('#nowplaying #npvol');
+      const lvl = document.querySelector('#nowplaying .np-vol .vol-level');
+      const mb = mute.getBoundingClientRect();
+      const sb = sl.getBoundingClientRect();
+      const lb = lvl.getBoundingClientRect();
+      const bef = getComputedStyle(mute, '::before');
+      const mTop = Math.max(trBot, mb.top + (parseFloat(bef.top) || 0));
+      const mBot = Math.min(dock.top, mb.bottom - (parseFloat(bef.bottom) || 0));
+      const cx = mb.left + mb.width / 2;
+      const mid = (r) => r.top + r.height / 2;
+      return {
+        steps: document.querySelectorAll('#nowplaying .np-vol .vol-step, #nowplaying [data-volstep]').length,
+        muteH: Math.round(mBot - mTop),
+        muteTopHit: document.elementFromPoint(cx, mTop + 1)?.closest('button') === mute,
+        muteBotHit: document.elementFromPoint(cx, mBot - 1)?.closest('button') === mute,
+        sliderH: Math.round(sb.height),
+        sliderW: Math.round(sb.width),
+        gapLeft: Math.round(sb.left - mb.right),
+        gapRight: Math.round(lb.left - sb.right),
+        inline: Math.max(mid(mb), mid(sb), mid(lb)) - Math.min(mid(mb), mid(sb), mid(lb)) <= 4,
+      };
     });
-    check(volReach.length === 2 && volReach.every((v) => v.freeH >= 44 && v.topHit && v.botHit), `${w}x${h}: volume -/+ keeps 44 px touch area clear of transport above and Up next/Lyrics/More below (${JSON.stringify(volReach)})`);
+    check(volReach.steps === 0 && volReach.muteH >= 44 && volReach.muteTopHit && volReach.muteBotHit && volReach.sliderH >= 44 && volReach.sliderW >= 150 && volReach.inline && volReach.gapLeft <= 12 && volReach.gapRight <= 12, `${w}x${h}: no -/+ buttons, Mute and slider keep 44 px touch clear of transport and dock, and slider fills row (${JSON.stringify(volReach)})`);
     if (h === 640) {
       const seeks = [];
       page.on('request', (r) => { if (r.method() === 'POST' && /"seek"/.test(r.postData() || '')) seeks.push(JSON.parse(r.postData())); });
@@ -223,6 +293,8 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       const upOpened = await page.waitForFunction(() => document.querySelector('#nowplaying .np-bsheet:not([hidden])')?.dataset.tab === 'queue', null, { timeout: 5000 }).then(() => true, () => false);
       const valAfterUp = await page.$eval('#npseek', (el) => el.value);
       check(upOpened && !seeks.length && valAfterUp === sb.val, `360x640: swipe up starting on #npseek opens Up next without seeking (${JSON.stringify({ upOpened, seeks, before: sb.val, after: valAfterUp })})`);
+      const upFocus = await page.evaluate(() => { const a = document.activeElement; return a?.closest('.np-sheet-tabs') ? a.dataset.npsheet : a?.id || a?.tagName; });
+      check(upFocus === 'queue', `360x640: Up next opened by a swipe has the focus on its tab (${upFocus})`);
       if (upOpened) {
         await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying')?.dataset.swiped || 0) >= 420, null, { timeout: 2000 });
         await page.click('#npgrab');
@@ -352,10 +424,12 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       { name: 'Linn Klimax DS3:UPnP AV', in_format: hiFmt, out_format: fmt, quality: 'lossless', note: 'Shared mixer converted 96000Hz_24bit_stereo_unbroken_pipeline_tag_for_narrow_phone' },
     ] } };
     const longZone = { ...zone, now_playing: longNp };
+    const zone2 = { ...zone, id: 'study', name: 'Study', output: 'upnp:study', now_playing: { ...longNp, item: { ...longItem, id: 2, uri: 'track:2', title: 'Flowing River (Extended Festival Mix)' } } };
+    const twoZoneFixtures = { ...fixtures, '/zones': { body: [longZone, zone2] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }, { id: 'upnp:study', name: 'Study', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/study/queue': { body: queue } };
     for (const [w, zoom] of [[320, 1], [360, 1], [360, 2], [344, 2]]) { // (344 at 200 %: three equal columns only when a button may be narrower than its words; at 320 a wide font fills them to the pixel)
       const at = `${w}x640${zoom > 1 ? ' zoom200' : ''}`; let sock = null;
-      const { page, context, state } = await fx.create(browser, w, { mobile: true, touch: true, fixtures: { ...fixtures, '/zones': { body: [longZone] } } });
-      await context.routeWebSocket(/\/v1\/events/, (ws) => { sock = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [longZone] })); });
+      const { page, context, state } = await fx.create(browser, w, { mobile: true, touch: true, fixtures: twoZoneFixtures });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => { sock = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [longZone, zone2] })); });
       await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
       await page.setViewportSize({ width: w, height: 640 });
       await fx.go(page, '/albums'); await page.waitForSelector('#main .grid .tile');
@@ -375,19 +449,49 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
         await sleep(200);
         const sc1 = await page.evaluate(() => ({ top: document.querySelector('#nowplaying .np-body').scrollTop, sheetHidden: document.querySelector('#nowplaying .np-bsheet').hidden }));
         check(sc0.hasClass && sc0.ovY === 'auto' && sc0.ta === 'pan-y' && sc1.top > sc0.top && sc1.sheetHidden, `${at}: touch drag inside overflowing .np-body scrolls without opening Up next (${JSON.stringify({ sc0, sc1 })})`);
-        // The next song starts: Now playing is drawn again and stays where it was scrolled
+        // The next song starts while a finger is down scrolling: Now playing waits until the finger lifts, then keeps where it was scrolled
         await page.evaluate(() => { document.querySelector('#nowplaying .np-body').dataset.before = '1'; });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: finger(380) });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: finger(330) });
         sock.send(JSON.stringify({ type: 'zone', seq: 1, state: { ...longZone, queue_index: 1, now_playing: { ...longNp, index: 1, position_ms: 0, item: { ...longItem, id: 2, uri: 'track:2', title: 'Flowing River (Extended Festival Mix)' } } } }));
+        // (the mini player shows it: Now playing has been asked to, too)
+        await page.waitForFunction(() => /Flowing River/.test(document.querySelector('#np .np-title')?.textContent || ''), null, { timeout: 5000 });
+        await sleep(200);
+        const heldDuringScroll = await page.$eval('#nowplaying .np-body', (b) => ({ before: b.dataset.before === '1', top: b.scrollTop }));
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
         const anew = await page.waitForFunction(() => /Flowing River/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || '') && !document.querySelector('#nowplaying .np-body').dataset.before, null, { timeout: 5000 }).then(() => true, () => false);
         const top2 = await page.$eval('#nowplaying .np-body', (b) => b.scrollTop);
-        check(anew && sc1.top > 0 && Math.abs(top2 - sc1.top) <= 1, `${at}: the next song leaves Now playing where it was scrolled (${anew}, ${sc1.top} -> ${top2})`);
-        // The seek bar takes its own touches, so a swipe from it doesn't scroll. Where the page scrolls it opens and closes nothing either
-        for (const [dir, dy] of [['up', -160], ['down', 160]]) {
+        check(heldDuringScroll.before && anew && heldDuringScroll.top > 0 && Math.abs(top2 - heldDuringScroll.top) <= 1, `${at}: mid-scroll song change waits for finger lift and keeps scroll (${JSON.stringify({ heldDuringScroll, anew, top2 })})`);
+        // The cover redrawn under the finger, then the next song: drawn once the finger is up, not seconds later
+        const big = await page.$eval('#nowplaying .np-big', (h) => { h.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = h.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...big, radiusX: 12, radiusY: 12, force: 1 }] });
+        const swapped = await page.evaluate(({ x, y }) => { const h = document.querySelector('#nowplaying .np-big'); const on = h.contains(document.elementFromPoint(x, y)); h.replaceWith(h.cloneNode(true)); return on; }, big);
+        sock.send(JSON.stringify({ type: 'zone', seq: 2, state: { ...longZone, queue_index: 1, now_playing: { ...longNp, index: 1, position_ms: 0, item: { ...longItem, id: 3, uri: 'track:3', title: 'Flowing Again (Extended Festival Mix)' } } } }));
+        await page.waitForFunction(() => /Flowing Again/.test(document.querySelector('#np .np-title')?.textContent || ''), null, { timeout: 5000 });
+        const oldTitle = await page.$eval('#nowplaying .np-titles h1', (h) => h.textContent);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        const soon = await page.waitForFunction(() => /Flowing Again/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || ''), null, { timeout: 2500 }).then(() => true, () => false);
+        check(swapped && /Flowing River/.test(oldTitle) && soon, `${at}: what the finger pressed is gone from the page: the next song shows once the finger is up (${swapped}, "${oldTitle}", ${soon})`);
+        await page.$eval('#nowplaying .np-body', (b, top) => { b.scrollTop = top; }, heldDuringScroll.top);
+        // Switching speakers resets Now playing's scroll to the top
+        await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying')?.dataset.swiped || 0) >= 420, null, { timeout: 2000 });
+        await page.click('#npzone');
+        await page.waitForSelector('#zonepop:not([hidden]) [data-zone="study"]');
+        await page.click('#zonepop [data-zone="study"]');
+        const switchedTop = await page.waitForFunction(() => document.querySelector('#nowplaying .np-zone-name')?.textContent?.trim() === 'Study', null, { timeout: 5000 }).then(() => page.$eval('#nowplaying .np-body', (b) => b.scrollTop), () => -1);
+        check(switchedTop === 0, `${at}: switching speakers resets Now playing scroll to 0 (${switchedTop})`);
+        await page.click('#npzone');
+        await page.waitForSelector('#zonepop:not([hidden]) [data-zone="linn"]');
+        await page.click('#zonepop [data-zone="linn"]');
+        await page.waitForFunction(() => document.querySelector('#nowplaying .np-zone-name')?.textContent?.trim() === 'Linn Klimax DS3:UPnP AV', null, { timeout: 5000 });
+        await page.$eval('#nowplaying .np-body', (b) => { const sk = document.querySelector('#nowplaying #npseek'); sk.scrollIntoView({ block: 'center', behavior: 'instant' }); });
+        // Vertical swipes starting on #npseek scroll .np-body by the finger's movement without opening/closing sheets or seeking
+        for (const [dir, dy] of [['down', 160], ['up', -160]]) {
           const from = await page.evaluate(() => {
-            const ov = document.querySelector('#nowplaying'); const sk = ov.querySelector('#npseek');
-            sk.scrollIntoView({ block: 'center', behavior: 'instant' }); delete ov.dataset.swiped;
+            const ov = document.querySelector('#nowplaying'); const sk = ov.querySelector('#npseek'); const b = ov.querySelector('.np-body');
+            delete ov.dataset.swiped;
             const r = sk.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2;
-            return { x, y, on: document.elementFromPoint(x, y) === sk, scrolls: !!sk.closest('.np-scroll') };
+            return { x, y, on: document.elementFromPoint(x, y) === sk, scrolls: !!sk.closest('.np-scroll'), topBefore: b.scrollTop };
           });
           const at2 = (y) => [{ x: from.x, y, radiusX: 12, radiusY: 12, force: 1 }];
           await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at2(from.y) });
@@ -395,8 +499,9 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
           await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
           // (`swiped`: the app has taken the swipe's end; what it opens or closes, it does in the same step)
           const taken = await page.waitForFunction(() => !!document.querySelector('#nowplaying').dataset.swiped, null, { timeout: 5000 }).then(() => true, () => false);
-          const st = await page.evaluate(() => ({ open: !document.querySelector('#nowplaying').hidden, sheet: !document.querySelector('#nowplaying .np-bsheet').hidden }));
-          check(from.on && from.scrolls && taken && st.open && !st.sheet, `${at}: a swipe ${dir} from the seek bar neither opens Up next nor closes Now playing (${JSON.stringify({ ...from, taken, ...st })})`);
+          const st = await page.evaluate(() => ({ open: !document.querySelector('#nowplaying').hidden, sheet: !document.querySelector('#nowplaying .np-bsheet').hidden, topAfter: document.querySelector('#nowplaying .np-body').scrollTop }));
+          const movedRightWay = dir === 'up' ? st.topAfter > from.topBefore : st.topAfter < from.topBefore;
+          check(from.on && from.scrolls && taken && st.open && !st.sheet && movedRightWay, `${at}: a swipe ${dir} from the seek bar scrolls .np-body without opening Up next or closing Now playing (${JSON.stringify({ ...from, taken, ...st })})`);
           // (a tap right after a swipe is the swipe's own: the app leaves it out for 400 ms)
           await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying').dataset.swiped || 0) >= 420, null, { timeout: 5000 });
           if (st.sheet) { await page.evaluate(() => document.querySelector('#npgrab').click()); await page.waitForFunction(() => document.querySelector('#nowplaying .np-bsheet').hidden, null, { timeout: 5000 }); }
@@ -414,12 +519,15 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
           const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
           return !!h && (h === b || b.contains(h));
         });
-        const steps = [...document.querySelectorAll('#nowplaying .np-vol .vol-step')].map((el) => {
-          const b = el.getBoundingClientRect(); const cx = b.left + b.width / 2; const cy = b.top + b.height / 2;
-          const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === el || el.contains(h)); };
-          const out = (sx, sy) => { let d = 0; while (d < 40 && on(cx + sx * (d + 0.5), cy + sy * (d + 0.5))) d += 0.5; return d; };
-          return { id: el.textContent.trim(), w: out(-1, 0) + out(1, 0), h: out(0, -1) + out(0, 1) };
-        });
+        const steps = document.querySelectorAll('#nowplaying .np-vol .vol-step, #nowplaying [data-volstep]').length;
+        const mute = document.querySelector('#nowplaying #npmute');
+        const sl = document.querySelector('#nowplaying #npvol');
+        const mb = mute.getBoundingClientRect();
+        const onM = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === mute || mute.contains(h)); };
+        const mcx = mb.left + mb.width / 2; const mcy = mb.top + mb.height / 2;
+        const outM = (sx, sy) => { let d = 0; while (d < 40 && onM(mcx + sx * (d + 0.5), mcy + sy * (d + 0.5))) d += 0.5; return d; };
+        const muteReach = { w: outM(-1, 0) + outM(1, 0), h: outM(0, -1) + outM(0, 1) };
+        const slH = Math.round(sl.getBoundingClientRect().height);
         const transportBelow = ['next', 'repeat'].map((k) => {
           const t = document.querySelector(`#nowplaying .np-transport [data-npt="${k}"]`);
           const q = t.getBoundingClientRect();
@@ -438,11 +546,13 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
             return !sp || (sp.textContent.trim().includes(' ') || Math.round(sp.getBoundingClientRect().height / parseFloat(getComputedStyle(sp).lineHeight)) <= 1);
           }),
           steps,
+          muteReach,
+          slH,
           transportBelow,
         };
       });
       check(npCheck.bodyAboveDock && npCheck.volClearOfDock && npCheck.dockHit && npCheck.dockFits && npCheck.dockNoMidBreak, `${at}: Now playing .np-body/.np-vol clear .np-dock and .np-dock fits without mid-word breaks (${JSON.stringify(npCheck)})`);
-      check(npCheck.steps.length === 2 && npCheck.steps.every((s) => s.w >= 44 && s.h >= 44), `${at}: volume −/+ reach >= 44x44 px (${JSON.stringify(npCheck.steps)})`);
+      check(npCheck.steps === 0 && npCheck.muteReach.w >= 44 && npCheck.muteReach.h >= 44 && npCheck.slH >= 44, `${at}: no -/+ volume buttons, Mute >= 44x44 px and slider >= 44 px tall (${JSON.stringify({ steps: npCheck.steps, muteReach: npCheck.muteReach, slH: npCheck.slH })})`);
       check(npCheck.transportBelow.every((t) => t.own), `${at}: 5-6 px below Next and Repeat still hits those buttons (${JSON.stringify(npCheck.transportBelow)})`);
       await page.click('#nowplaying .np-dock [data-npsheet="more"]');
       await page.waitForSelector('.np-bsheet[data-tab="more"] #nppart-details'); await sleep(300);
@@ -478,7 +588,39 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
         const top3 = await page.$eval('#nowplaying .np-body', (b) => b.scrollTop);
         check(left.t > 0 && left.shut && top3 === 0, `${at}: opened again it starts at its top (${JSON.stringify(left)} -> ${top3})`);
       }
+      if (zoom > 1) {
+        // A swipe down from the top row, which doesn't scroll, closes Now playing at large text too
+        await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying').dataset.swiped || 0) >= 420, null, { timeout: 5000 });
+        const row = await page.evaluate(() => { const r = document.querySelector('#nowplaying .np-top').getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2; return { x, y, open: !document.querySelector('#nowplaying').hidden, sheet: !document.querySelector('#nowplaying .np-bsheet').hidden, on: !!document.elementFromPoint(x, y)?.closest('.np-top') }; });
+        const cdp2 = await context.newCDPSession(page); const on = (y) => [{ x: row.x, y, radiusX: 12, radiusY: 12, force: 1 }];
+        await cdp2.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: on(row.y) });
+        for (let i = 1; i <= 10; i++) { await cdp2.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: on(row.y + i * 16) }); await sleep(16); }
+        await cdp2.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        const closed = await page.waitForFunction(() => document.querySelector('#nowplaying').hidden, null, { timeout: 5000 }).then(() => true, () => false);
+        check(row.open && !row.sheet && row.on && closed, `${at}: a swipe down from the top row closes Now playing (${JSON.stringify({ ...row, closed })})`);
+      }
       check(!state.errors.length, `${at}: no page errors${state.errors.length ? ': ' + state.errors.join(' | ') : ''}`);
+      await context.close();
+    }
+    // 320x640 zoom200 with letters as wide as DejaVu Sans (GitHub's runner has it, not every machine): .np-dockbtn icons and labels stay inside their buttons
+    {
+      const { page, context, state } = await fx.create(browser, 320, { mobile: true, touch: true, fixtures: twoZoneFixtures });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [longZone] })); });
+      await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+      await page.setViewportSize({ width: 320, height: 640 });
+      await fx.go(page, '/albums'); await page.waitForSelector('#np');
+      await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; } * { font-size-adjust: ch-width 0.64 !important; }' });
+      await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-dock'); await sleep(300);
+      const em = await page.evaluate(() => { const s = document.createElement('span'); s.style.cssText = 'position:absolute;font-size:20px'; s.textContent = '0'.repeat(20); document.body.append(s); const w = s.getBoundingClientRect().width / 20 / parseFloat(getComputedStyle(s).fontSize); s.remove(); return Math.round(w * 100) / 100; });
+      check(em >= 0.6, `320x640 zoom200 dock: the wide letters are drawn (0 is ${em} em)`);
+      const dockBtns = await page.evaluate(() => [...document.querySelectorAll('#nowplaying .np-dockbtn')].map((b) => {
+        const br = b.getBoundingClientRect();
+        const ir = b.querySelector('.ic').getBoundingClientRect();
+        const sr = b.querySelector('span').getBoundingClientRect();
+        return { txt: b.textContent.trim(), icOut: Math.round((br.left - ir.left) * 10) / 10, spOut: Math.round((sr.right - br.right) * 10) / 10 };
+      }));
+      check(dockBtns.length === 3 && dockBtns.every((b) => b.icOut <= 0.5 && b.spOut <= 0.5), `320x640 zoom200 wide letters: .np-dockbtn icons and labels stay inside their buttons (${JSON.stringify(dockBtns)})`);
+      check(!state.errors.length, `320x640 zoom200 dock: no page errors`);
       await context.close();
     }
   }

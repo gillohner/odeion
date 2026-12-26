@@ -15,6 +15,9 @@ const fx = require('./ui-fixture');
 const shots = path.resolve(process.argv[3] || '/tmp/hero-cover-fallback-shots');
 fs.mkdirSync(shots, { recursive: true });
 
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
+
 let ok = 0; let fail = 0;
 const check = (cond, msg) => { if (cond) { ok++; console.log(`ok   ${msg}`); } else { fail++; console.log(`FAIL ${msg}`); } };
 // A 4 × 4 opaque PNG: a cover that loads
@@ -163,9 +166,80 @@ async function run(browser, width) {
   } finally { await context.close(); }
 }
 
+async function runPhone(browser) {
+  for (const cfg of [
+    { label: '360-phone', width: 360, zoom: 1 },
+    { label: '360-phone-z200', width: 360, zoom: 2 },
+  ]) {
+    const { context, page, state } = await fx.create(browser, cfg.width, { mobile: true, tracks, fixtures: base() });
+    try {
+      for (const [slug, route, want] of [
+        ['song', '/song/lib-1', 'JT'],
+        ['album', '/album/lib-7', 'J'],
+        ['artist', '/artist/lib-11', 'S'],
+      ]) {
+        await fx.go(page, route);
+        if (cfg.zoom > 1) await textZoom(page, cfg.zoom);
+        await settle(page, 500);
+        const h = await hero(page);
+        const fit = await page.evaluate(() => {
+          const art = document.querySelector('#main .hero .art');
+          const span = art && art.querySelector(':scope > span:not([class])');
+          if (!art || !span) return null;
+          const ab = art.getBoundingClientRect();
+          const r = document.createRange();
+          r.selectNodeContents(span);
+          const tb = r.getBoundingClientRect();
+          return {
+            ab: { w: Math.round(ab.width), h: Math.round(ab.height) },
+            tb: { w: Math.round(tb.width), h: Math.round(tb.height) },
+            fits: tb.width <= ab.width + 1 && tb.height <= ab.height + 1 && tb.left >= ab.left - 1 && tb.right <= ab.right + 1 && tb.top >= ab.top - 1 && tb.bottom <= ab.bottom + 1,
+          };
+        });
+        check(h && !h.img && h.initials === want && h.initialsShown && h.gradient, `${cfg.label} ${slug}: monogram ${want} shown (${JSON.stringify(h)})`);
+        check(fit && fit.fits, `${cfg.label} ${slug}: monogram fits inside hero cover (${JSON.stringify(fit)})`);
+        await page.screenshot({ path: path.join(shots, `${slug}-broken-${cfg.label}.png`) });
+      }
+      // Service album and artist portraits (.artist-hero .portrait)
+      const checkPortraitFit = async (slug, want) => {
+        if (cfg.zoom > 1) await textZoom(page, cfg.zoom);
+        await page.locator('#main .artist-hero .portrait').waitFor({ timeout: 5000 }).catch(() => {});
+        await page.waitForTimeout(500);
+        const p = await portrait(page);
+        const fit = await page.evaluate(() => {
+          const box = document.querySelector('#main .artist-hero .portrait');
+          const span = box && box.querySelector(':scope > span:not([class])');
+          if (!box || !span) return null;
+          const ab = box.getBoundingClientRect();
+          const r = document.createRange();
+          r.selectNodeContents(span);
+          const tb = r.getBoundingClientRect();
+          return {
+            ab: { w: Math.round(ab.width), h: Math.round(ab.height) },
+            tb: { w: Math.round(tb.width), h: Math.round(tb.height) },
+            fits: tb.width <= ab.width + 1 && tb.height <= ab.height + 1 && tb.left >= ab.left - 1 && tb.right <= ab.right + 1 && tb.top >= ab.top - 1 && tb.bottom <= ab.bottom + 1,
+          };
+        });
+        check(p && !p.img && p.initials === want && p.initialsShown && p.coloured, `${cfg.label} ${slug}: monogram ${want} shown (${JSON.stringify(p)})`);
+        check(fit && fit.fits, `${cfg.label} ${slug}: monogram fits inside portrait (${JSON.stringify(fit)})`);
+        await page.screenshot({ path: path.join(shots, `${slug}-broken-${cfg.label}.png`) });
+      };
+      await fx.go(page, '/sources/soundcloud');
+      await page.click('[data-sitem="bad"]');
+      await checkPortraitFit('service-album', 'ND');
+      await page.evaluate(() => { history.pushState({ transient: false, v: 'source-artist', arg: { source: 'soundcloud', id: 'sefa' }, depth: 1 }, '', '/sources/soundcloud'); history.pushState({ transient: false, v: 'home', depth: 2 }, '', '/'); history.back(); });
+      await checkPortraitFit('service-artist', 'S');
+      check(!state.errors.length, `${cfg.label} no page error (${state.errors.join(' | ') || 'none'})`);
+    } finally { await context.close(); }
+  }
+}
+
 (async () => {
-  const browser = await chromium.launch();
-  try { for (const w of [1280, 1024, 768]) await run(browser, w); } finally { await browser.close(); }
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
+  try {
+    for (const w of [1280, 1024, 768]) await run(browser, w);
+    await runPhone(browser);
+  } finally { await browser.close(); }
   console.log(`${ok} ok, ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

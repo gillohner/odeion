@@ -323,7 +323,7 @@
           // The count names only the kinds there are, in the order of the sections below (none on an
           // empty page: its empty state says so), with the other services' ones too
           const favCount = [[f.albums, 'albums'], [f.artists, 'artists'], [f.tracks, 'songs']].filter(([l]) => l.length).map(([l, w]) => countOf(l.length, w))
-            .concat(f.other.length ? [`${f.other.length} from other services`] : []).join(' · ') || null;
+            .concat(f.other.length ? [`${fmtCount(f.other.length)} from other services`] : []).join(' · ') || null;
           const favTotal = f.albums.length + f.artists.length + f.tracks.length + f.other.length;
           const oldFilter = again ? $('#filter', main) : null;
           const oldNone = again ? ($('.filter-none', main)?.textContent || '') : '';

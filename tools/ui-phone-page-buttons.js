@@ -149,6 +149,105 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+    // Open shared link keeps typed text and focus on resolve failure, shows busy while resolving,
+    // ignores late answers after Cancel, and resolves pubky.app, pk:, and PUBKY:// links end-to-end.
+    for (const android of [false, true]) {
+      const at = `${android ? 'android' : 'browser'}-360`;
+      const KEY = '8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo';
+      const SHID = '0035WKVKQDHSM';
+      const { page, context, state } = await fx.create(browser, 360, {
+        mobile: true,
+        fixtures: {
+          [`/profiles/${KEY}`]: { body: { key: KEY, name: 'Test Listener', bio: '', image: null, tags: [], tagged: [] } },
+          [`/shared/${KEY}/playlists`]: { body: [{ id: SHID, name: 'Shared Dub Mix', items: 1, covers: [] }] },
+          [`/shared/${KEY}/playlists/${SHID}`]: { body: { summary: { id: SHID, name: 'Shared Dub Mix', items: 1, covers: [], link: `pubky://${KEY}/pub/social/v1/posts/${SHID}` }, playlist: { id: SHID, name: 'Shared Dub Mix', items: [{ uri: fx.SONG }] }, entries: [{ kind: 'track', uri: fx.SONG }], tracks: [fx.track], play_from: { order: { order: ['library'], services: [] }, items: [{ index: 0, uri: fx.SONG, title: fx.track.title, artist: 'Sefa', track_id: 1, plays_from: { service: 'library', label: 'Your library' } }] } } },
+        },
+      });
+      state.collections = [fx.summary];
+      let resolveMode = 'fail';
+      let relHeld = null;
+      await page.route(/\/v1\/shared\/resolve(\?|$)/, async (r) => {
+        const link = new URL(r.request().url()).searchParams.get('link') || '';
+        if (resolveMode === 'fail') return r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'No collection at that link' }) });
+        if (resolveMode === 'hold') await new Promise((res) => { relHeld = res; });
+        if (/\/posts\//i.test(link)) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: KEY, id: SHID }) });
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: KEY }) });
+      });
+      try {
+        if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+        await fx.go(page, '/playlists');
+        await page.waitForSelector('#plnew');
+        await page.locator('#plnew').tap();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Open shared link' }).click();
+        const inp = page.locator('dialog.dialog input');
+        const openBtn = page.locator('dialog.dialog button.primary');
+        await inp.fill(`https://pubky.app/profile/${KEY}`);
+        await inp.press('Enter');
+        await page.waitForFunction(() => /No collection at that link/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
+        const keptOnErr = await page.evaluate((k) => {
+          const d = document.querySelector('dialog.dialog[open]');
+          const i = d && d.querySelector('input');
+          return { open: !!d, val: i ? i.value : '', ro: i ? i.readOnly : null, focused: i === document.activeElement };
+        }, KEY);
+        check(keptOnErr.open && keptOnErr.val === `https://pubky.app/profile/${KEY}` && keptOnErr.ro === false && keptOnErr.focused, `${at} /playlists: Open shared link keeps dialog, text, and focus on resolve failure (${JSON.stringify(keptOnErr)})`);
+
+        // Retry with same preserved link succeeds -> opens /shared/<key>
+        resolveMode = 'ok';
+        if (keptOnErr.open) {
+          await openBtn.click();
+        } else {
+          await page.locator('#plnew').tap();
+          await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Open shared link' }).click();
+          await inp.fill(`https://pubky.app/profile/${KEY}`);
+          await openBtn.click();
+        }
+        await page.waitForFunction((k) => location.pathname === `/shared/${k}`, KEY, { timeout: 5000 });
+        await page.locator('[data-shpl]').first().waitFor({ timeout: 5000 });
+        check(await page.locator('[data-shpl]').first().isVisible(), `${at}: https://pubky.app/profile/<key> opens /shared/<key>`);
+
+        // pk:<key> -> opens /shared/<key>
+        await fx.go(page, '/playlists');
+        await page.waitForSelector('#plnew');
+        await page.locator('#plnew').tap();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Open shared link' }).click();
+        await inp.fill(`pk:${KEY}`);
+        await openBtn.click();
+        await page.waitForFunction((k) => location.pathname === `/shared/${k}`, KEY, { timeout: 5000 });
+        await page.locator('[data-shpl]').first().waitFor({ timeout: 5000 });
+        check(await page.locator('[data-shpl]').first().isVisible(), `${at}: pk:<key> opens /shared/<key>`);
+
+        // PUBKY://<key>/pub/social/v1/posts/<id> -> opens /shared/<key>/<id>
+        await fx.go(page, '/playlists');
+        await page.waitForSelector('#plnew');
+        await page.locator('#plnew').tap();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Open shared link' }).click();
+        await inp.fill(`PUBKY://${KEY}/pub/social/v1/posts/${SHID}`);
+        await openBtn.click();
+        await page.waitForFunction(([k, id]) => location.pathname === `/shared/${k}/${id}`, [KEY, SHID], { timeout: 5000 });
+        await page.locator('#shplay').waitFor({ timeout: 5000 });
+        check(await page.locator('#shplay').isVisible(), `${at}: PUBKY://.../posts/<id> opens Shared collection`);
+        await page.screenshot({ path: path.join(SHOTS, `${at}-open-shared-link.png`) });
+
+        // Cancel while resolving ignores late response
+        await fx.go(page, '/playlists');
+        await page.waitForSelector('#plnew');
+        resolveMode = 'hold';
+        await page.locator('#plnew').tap();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Open shared link' }).click();
+        await inp.fill(`PUBKY://${KEY}/pub/social/v1/posts/${SHID}`);
+        await openBtn.click();
+        await page.waitForFunction(() => document.querySelector('dialog.dialog button.primary')?.getAttribute('aria-busy') === 'true', null, { timeout: 5000 });
+        for (let i = 0; i < 100 && !relHeld; i++) await page.waitForTimeout(20);
+        check(!!relHeld, `${at}: held /shared/resolve request reached route`);
+        await page.locator('dialog.dialog [data-ci="-1"]').click();
+        await fx.landed(page, /\/v1\/shared\/resolve$/, relHeld);
+        relHeld = null;
+        await page.waitForTimeout(50);
+        const pathAfterCancel = await page.evaluate(() => location.pathname);
+        check(pathAfterCancel === '/playlists', `${at}: cancelling Open shared link mid-flight stays on /playlists (${pathAfterCancel})`);
+        check(!state.errors.length, `${at} openSharedLink: no page errors (${state.errors.join('; ')})`);
+      } finally { if (relHeld) relHeld(); await context.close(); }
+    }
     // Radio's search box has a name too, an empty one's Search says what to type by that name,
     // and on phones the search row stays on one line, search results appear above saved stations,
     // and station names wrap up to two lines instead of clipping to a dozen characters.
