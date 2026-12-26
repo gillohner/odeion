@@ -88,7 +88,7 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
     // Steady ticks/events do not re-read pm.bar or mutate unchanged #connbar / volume slider / step attributes;
     // and with no zone selected (after group zone_removed in phone mode), idle Sound pill says "No zone selected"
     {
-      let zonePolls = 0;
+      let zonePolls = 0; let zonePollsIn = 0;
       const singleSpeaker = { ...PLAYING, id: 'z1', name: 'Kitchen', output: 'upnp:k', volume: { percent: 40, muted: false } };
       const { page, context, state } = await fx.create(browser, 1024, {
         zone: 'z1',
@@ -98,6 +98,12 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
         },
       });
       await context.route('**/v1/zones', (r) => { zonePolls++; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([singleSpeaker]) }); });
+      page.on('response', (res) => { if (new URL(res.url()).pathname === '/v1/zones') res.finished().then(() => { zonePollsIn++; }, () => {}); });
+      const waitPoll = async (after) => {
+        const ok = await until(() => zonePolls > after && zonePollsIn >= zonePolls, 6000);
+        if (ok) await page.evaluate(() => new Promise((res) => requestAnimationFrame(() => setTimeout(res, 20))));
+        return ok;
+      };
       await context.routeWebSocket(/\/v1\/events/, (ws) => {
         ws.close();
       });
@@ -126,8 +132,7 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
           }
           window.__mo = mo;
         });
-        await until(() => zonePolls > beforePolls, 6000);
-        await sleep(100);
+        await waitPoll(beforePolls);
         const steady = await page.evaluate(() => { window.__mo.disconnect(); return { barReads: window.__barReads, muts: window.__muts }; });
         check(zonePolls > beforePolls && steady.barReads === 0, `1024 steady state: renderBar does not read pm.bar after zonesSeen (polls ${beforePolls}->${zonePolls}, reads ${steady.barReads})`);
         check(zonePolls > beforePolls && steady.muts.length === 0, `1024 steady state: unchanged HTTP poll causes 0 #connbar/slider/volstep attribute mutations (${JSON.stringify(steady.muts)})`);
@@ -135,8 +140,7 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
         // Fractional volume between steps (40.4 with step 1) is not rewritten on every poll
         singleSpeaker.volume = { percent: 40.4, muted: false };
         const fracFirst = zonePolls;
-        await until(() => zonePolls > fracFirst, 6000);
-        await sleep(100);
+        await waitPoll(fracFirst);
         await page.evaluate(() => {
           window.__valWrites = 0;
           const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
@@ -148,8 +152,7 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
           });
         });
         const fracPolls = zonePolls;
-        await until(() => zonePolls > fracPolls, 6000);
-        await sleep(100);
+        await waitPoll(fracPolls);
         const fracWrites = await page.evaluate(() => window.__valWrites);
         check(zonePolls > fracPolls && fracWrites === 0, `1024 fractional volume (40.4 with step 1): steady poll does not rewrite slider value (${fracWrites} writes)`);
         check(!state.errors.length, `1024 steady: no page errors (${state.errors.join('; ')})`);

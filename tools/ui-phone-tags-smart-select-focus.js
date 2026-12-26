@@ -106,6 +106,7 @@ const makeTracks = () => [
       await page.route('**/v1/tags/suggestions**', async (r) => {
         suggAsked++;
         if (sg) await sg;
+        if (failInitTags) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'suggestions unreachable' }) });
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ mine: [{ label: 'night', count: 2 }], following: [{ label: 'synth', by: [PK1] }], genres: [] }) });
       });
 
@@ -190,7 +191,11 @@ const makeTracks = () => [
         await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
       }
       await page.waitForSelector('.tagdialog [data-tdrm="ambient"]');
-      if (retryRect) check(await page.evaluate(() => document.activeElement?.dataset?.tdrm === 'ambient'), `${cfg.tag}: successful #tdretry moves focus into loaded tags`);
+      if (retryRect) {
+        check(await page.evaluate(() => document.activeElement?.dataset?.tdrm === 'ambient'), `${cfg.tag}: successful #tdretry moves focus into loaded tags`);
+        const gotSugg = await page.waitForSelector('.tagdialog [data-tsugg="night"]', { timeout: 2500 }).then(() => true, () => false);
+        check(gotSugg, `${cfg.tag}: successful #tdretry also reloads failed tag suggestions`);
+      }
 
       const tdAttr = await page.evaluate(() => ({
         hint: document.querySelector('#tdinput')?.getAttribute('enterkeyhint'),
@@ -202,10 +207,12 @@ const makeTracks = () => [
       await page.keyboard.press('Enter');
       const emptySaid = await page.evaluate(() => ({
         msg: document.querySelector('#tdmsg')?.textContent?.trim(),
+        role: document.querySelector('#tdmsg')?.getAttribute('role'),
+        warn: document.querySelector('#tdmsg')?.classList.contains('warn-text'),
         focus: document.activeElement?.id,
         puts: 0,
       }));
-      check(/Enter a tag/i.test(emptySaid.msg || '') && emptySaid.focus === 'tdinput', `${cfg.tag}: empty tag submit warns and keeps focus on #tdinput (${JSON.stringify(emptySaid)})`);
+      check(/Enter a tag/i.test(emptySaid.msg || '') && emptySaid.role === 'alert' && emptySaid.warn && emptySaid.focus === 'tdinput', `${cfg.tag}: empty tag submit warns as alert and keeps focus on #tdinput (${JSON.stringify(emptySaid)})`);
       await page.fill('#tdinput', '#');
       await page.keyboard.press('Enter');
       const hashSaid = await page.evaluate(() => document.querySelector('#tdmsg')?.textContent?.trim() || '');
@@ -244,6 +251,8 @@ const makeTracks = () => [
       check(midDelFocus.rm === 'ambient' && midDelFocus.dis === false && midDelFocus.ad === 'true', `${cfg.tag}: in-flight DELETE keeps focus on [data-tdrm="ambient"] with aria-disabled (${JSON.stringify(midDelFocus)})`);
       relDel(); delGate = null;
       await page.waitForFunction(() => /delete refused/.test(document.querySelector('#tdmsg')?.textContent || ''));
+      const failDelMsg = await page.evaluate(() => ({ role: document.querySelector('#tdmsg')?.getAttribute('role'), warn: document.querySelector('#tdmsg')?.classList.contains('warn-text') }));
+      check(failDelMsg.role === 'alert' && failDelMsg.warn, `${cfg.tag}: failed DELETE marks #tdmsg as alert + warn-text (${JSON.stringify(failDelMsg)})`);
       const failDelFocus = await page.evaluate(() => ({ rm: document.activeElement?.dataset?.tdrm, ad: document.activeElement?.getAttribute('aria-disabled') }));
       check(failDelFocus.rm === 'ambient' && failDelFocus.ad === null, `${cfg.tag}: failed DELETE keeps focus on [data-tdrm="ambient"] with aria-disabled cleared (${JSON.stringify(failDelFocus)})`);
 
@@ -251,7 +260,8 @@ const makeTracks = () => [
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => !document.querySelector('[data-tdrm="ambient"]'));
       const nextDelFocus = await page.evaluate(() => document.activeElement?.dataset?.tdrm);
-      check(await page.evaluate(() => document.querySelector('#tdmsg').textContent === ''), `${cfg.tag}: the refusal's words go once the tag is removed`);
+      const clearedMsg = await page.evaluate(() => ({ text: document.querySelector('#tdmsg')?.textContent, role: document.querySelector('#tdmsg')?.getAttribute('role'), warn: document.querySelector('#tdmsg')?.classList.contains('warn-text') }));
+      check(clearedMsg.text === '' && clearedMsg.role === 'status' && !clearedMsg.warn, `${cfg.tag}: the refusal's words and alert styling go once the tag is removed (${JSON.stringify(clearedMsg)})`);
       check(nextDelFocus === 'acid', `${cfg.tag}: successful DELETE moves focus to next [data-tdrm="acid"] (${nextDelFocus})`);
 
       // Moving focus to a suggestion chip inside the dialog during slow delete -> not stolen by nextFocus

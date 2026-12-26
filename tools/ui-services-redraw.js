@@ -629,7 +629,7 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       const { context, page, state } = await open();
       let freeRend; const slowRend = new Promise((res) => { freeRend = res; });
       let freeRest; const slowRest = new Promise((res) => { freeRest = res; });
-      let freeBk; const slowBk = new Promise((res) => { freeBk = res; });
+      let freeBk; let slowBk = new Promise((res) => { freeBk = res; });
       await context.route('**/v1/outputs/upnp', async (r) => { await slowRend; return r.fulfill({ contentType: 'application/json', body: JSON.stringify([{ id: 'u1', name: 'Speaker' }]) }); });
       await context.route('**/v1/restore*', async (r) => {
         const u = new URL(r.request().url());
@@ -671,6 +671,17 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       await page.waitForFunction(() => /Backup saved/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 6000 });
       const keptPass = await page.locator('#bkpass').inputValue();
       check(keptPass === 'second', `${at}: passphrase typed during backup is kept (${keptPass})`);
+      // (d) Editing only #bkpass2 while backup is in flight clears #bkpass2 when hidden so re-entering a passphrase starts clean
+      slowBk = new Promise((r) => { freeBk = r; });
+      await page.locator('#bkpass').fill('first');
+      await page.locator('#bkpass2').fill('first');
+      await page.locator('#bkdown').click();
+      await page.locator('#bkpass2').fill('changed');
+      freeBk();
+      await page.waitForFunction(() => document.querySelector('#bkpass2')?.hidden === true, null, { timeout: 6000 });
+      await page.locator('#bkpass').fill('fresh');
+      const clearedPass2 = await page.locator('#bkpass2').inputValue();
+      check(clearedPass2 === '', `${at}: #bkpass2 edited during backup is cleared when hidden (${JSON.stringify(clearedPass2)})`);
       check(!state.errors.length, `${at}: async settings forms: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
