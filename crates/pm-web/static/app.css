@@ -1825,6 +1825,7 @@ html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn:acti
 /* Choice dialog (playlist import) */
 .choices { display: flex; flex-direction: column; gap: var(--sp-2); }
 .btn.choice { flex-direction: column; align-items: flex-start; gap: var(--sp-0h); text-align: left; padding: var(--sp-3) var(--sp-3h); height: auto; white-space: normal; border-radius: var(--r-md); }
+.btn.choice:not(:has(.choice-note)) { flex-direction: row; align-items: center; gap: var(--sp-2); }
 .choice-label { font-weight: var(--fw-semibold); }
 .choice-note { font-size: var(--fs-xs); font-weight: var(--fw-regular); }
 /* Item pages: the back button and the breadcrumb on one line, their text centred together; the
