@@ -1389,6 +1389,201 @@ const ZONES = [{
       check(uState.errors.length === 0, `From the queue… unified save: no page errors (${JSON.stringify(uState.errors)})`);
       await context.close();
     }
+
+    // New › Empty collection… and New › From the queue… spin inline while saving and keep typed name on error for 1-click retry
+    {
+      const { page, context, state: cState } = await fx.create(browser, 1280, {
+        role: 'owner',
+        zone: 'kitchen',
+        fixtures: {
+          '/zones': { body: ZONES },
+          '/zones/kitchen/queue': { body: ZONES[0].queue },
+          '/shared/following': { body: [] },
+        },
+        collections: [],
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch { /* not for us */ } });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: ZONES }));
+      });
+      const madeEmpty = { ...fx.summary, id: 'c-empty-retry', name: 'Rainy afternoon', items: 0 };
+      const madeQueue = { ...fx.summary, id: 'c-queue-retry', name: 'Late queue', items: 1 };
+      await context.route('**/v1/playlists/c-empty-retry', (r) => r.fulfill({ json: { summary: madeEmpty, playlist: { ...madeEmpty, items: [] }, tracks: [], entries: [], local_tracks: [] } }));
+      await context.route('**/v1/playlists/c-queue-retry', (r) => r.fulfill({ json: { summary: madeQueue, playlist: { ...madeQueue, items: [] }, tracks: [], entries: [], local_tracks: [] } }));
+
+      let emptyPosts = 0; let holdEmpty = null; let notifyEmpty = null;
+      await context.route('**/v1/playlists', async (r) => {
+        if (r.request().method() !== 'POST') return r.fallback();
+        emptyPosts++;
+        if (notifyEmpty) { notifyEmpty(); notifyEmpty = null; }
+        if (holdEmpty) await holdEmpty.wait;
+        if (emptyPosts === 1) return r.fulfill({ status: 503, json: { error: 'Node busy' } });
+        return r.fulfill({ json: { summary: madeEmpty, playlist: { ...madeEmpty, items: [] }, tracks: [], entries: [], local_tracks: [] } });
+      });
+
+      let fqPosts = 0; let holdFq = null; let notifyFq = null;
+      await context.route('**/v1/playlists/from-queue', async (r) => {
+        fqPosts++;
+        if (notifyFq) { notifyFq(); notifyFq = null; }
+        if (holdFq) await holdFq.wait;
+        if (fqPosts === 1) return r.fulfill({ status: 503, json: { error: 'Queue save failed' } });
+        return r.fulfill({ json: { skipped: [], playlist: { summary: madeQueue } } });
+      });
+
+      await fx.go(page, '/playlists');
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
+      await page.locator('dialog.dialog input').fill('Rainy afternoon');
+      holdEmpty = fx.held();
+      const emptyHit = new Promise((res) => { notifyEmpty = res; });
+      await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
+      await Promise.race([emptyHit, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /playlists did not start')), 10000))]);
+      await page.waitForTimeout(200);
+      const emptyBusy = await page.evaluate(() => {
+        const d = document.querySelector('dialog[open]');
+        const b = d && [...d.querySelectorAll('button')].find((x) => /Create/.test(x.textContent || ''));
+        return { open: !!d, busy: !!b && b.getAttribute('aria-busy') === 'true', spin: !!b && b.classList.contains('is-spinning') };
+      });
+      check(emptyBusy.open && emptyBusy.busy && emptyBusy.spin, `Empty collection… stays open and spins Create while saving (${JSON.stringify(emptyBusy)})`);
+      holdEmpty.go();
+      holdEmpty = null;
+      await page.waitForFunction(() => /Node busy/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
+      const emptyAfterFail = await page.evaluate(() => ({
+        open: !!document.querySelector('dialog[open]'),
+        val: document.querySelector('dialog[open] input')?.value || '',
+      }));
+      check(emptyAfterFail.open && emptyAfterFail.val === 'Rainy afternoon', `Empty collection… keeps dialog and typed name on error (${JSON.stringify(emptyAfterFail)})`);
+      await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
+      await page.waitForFunction(() => location.pathname === '/playlist/c-empty-retry', null, { timeout: 10000 });
+      check(emptyPosts === 2, `Empty collection… retries in 1 click (posts=${emptyPosts})`);
+
+      await fx.go(page, '/playlists');
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From the queue' }).click();
+      await page.locator('dialog.dialog input').fill('Late queue');
+      holdFq = fx.held();
+      const fqHit = new Promise((res) => { notifyFq = res; });
+      await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
+      await Promise.race([fqHit, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /playlists/from-queue did not start')), 10000))]);
+      await page.waitForTimeout(200);
+      const fqBusy = await page.evaluate(() => {
+        const d = document.querySelector('dialog[open]');
+        const b = d && [...d.querySelectorAll('button')].find((x) => /Create/.test(x.textContent || ''));
+        return { open: !!d, busy: !!b && b.getAttribute('aria-busy') === 'true', spin: !!b && b.classList.contains('is-spinning') };
+      });
+      check(fqBusy.open && fqBusy.busy && fqBusy.spin, `From the queue… stays open and spins Create while saving (${JSON.stringify(fqBusy)})`);
+      holdFq.go();
+      holdFq = null;
+      await page.waitForFunction(() => /Queue save failed/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
+      const fqAfterFail = await page.evaluate(() => ({
+        open: !!document.querySelector('dialog[open]'),
+        val: document.querySelector('dialog[open] input')?.value || '',
+      }));
+      check(fqAfterFail.open && fqAfterFail.val === 'Late queue', `From the queue… keeps dialog and typed name on error (${JSON.stringify(fqAfterFail)})`);
+      await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
+      await page.waitForFunction(() => location.pathname === '/playlist/c-queue-retry', null, { timeout: 10000 });
+      check(fqPosts === 2, `From the queue… retries in 1 click (posts=${fqPosts})`);
+
+      // Cancelling Empty collection… while POST /playlists is in flight still shows the created collection on Collections
+      const madeCancel = { ...fx.summary, id: 'c-cancel-mid', name: 'Midnight drive', items: 0 };
+      await context.route('**/v1/playlists', async (r) => {
+        if (r.request().method() !== 'POST') return r.fallback();
+        if (notifyEmpty) { notifyEmpty(); notifyEmpty = null; }
+        if (holdEmpty) await holdEmpty.wait;
+        cState.collections = [madeCancel, ...cState.collections];
+        return r.fulfill({ json: { summary: madeCancel, playlist: { ...madeCancel, items: [] }, tracks: [], entries: [], local_tracks: [] } });
+      });
+      await fx.go(page, '/playlists');
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
+      await page.locator('dialog.dialog input').fill('Midnight drive');
+      holdEmpty = fx.held();
+      const cancelHit = new Promise((res) => { notifyEmpty = res; });
+      await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
+      await Promise.race([cancelHit, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /playlists did not start for cancel check')), 10000))]);
+      await page.locator('dialog.dialog button', { hasText: 'Cancel' }).click();
+      await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
+      holdEmpty.go();
+      holdEmpty = null;
+      await page.waitForFunction(() => [...document.querySelectorAll('#main [data-pl] .t')].some((el) => /Midnight drive/.test(el.textContent || '')), null, { timeout: 10000 }).catch(() => {});
+      const cancelShown = await page.evaluate(() => ({
+        path: location.pathname,
+        titles: [...document.querySelectorAll('#main [data-pl] .t')].map((el) => el.textContent.trim()),
+      }));
+      check(cancelShown.path === '/playlists' && cancelShown.titles.includes('Midnight drive'), `Empty collection… cancelled mid-save renders new collection on Collections (${JSON.stringify(cancelShown)})`);
+      check(cState.errors.length === 0, `New collection error retention: no page errors (${JSON.stringify(cState.errors)})`);
+      await context.close();
+    }
+
+    // Songs row ⋯ (trackMenu): navigating away while playlists load opens no menu, and 404 song warns before picker
+    {
+      let holdPl = null;
+      let notifyPl = null;
+      let holdAlbums = null;
+      let versionsAsked = 0;
+      let track404 = false;
+      const trackWithIsrc = { ...fx.track, isrc: 'USRC17607839' };
+      const { page, context, state: mState } = await fx.create(browser, 1280, {
+        role: 'owner',
+        tracks: [trackWithIsrc],
+        collections: [fx.summary],
+      });
+      await context.route('**/v1/playlists', async (r) => {
+        if (r.request().method() !== 'GET') return r.fallback();
+        if (notifyPl) { notifyPl(); notifyPl = null; }
+        if (holdPl) await holdPl.wait;
+        return r.fulfill({ json: [fx.summary] });
+      });
+      await context.route('**/v1/library/albums', async (r) => {
+        if (holdAlbums) await holdAlbums.wait;
+        return r.fulfill({ json: [] });
+      });
+      await context.route('**/v1/library/tracks/1/versions', (r) => {
+        versionsAsked++;
+        return r.fulfill({ json: [] });
+      });
+      await context.route('**/v1/library/tracks/1', (r) => (track404
+        ? r.fulfill({ status: 404, json: { error: 'no track 1' } })
+        : r.fulfill({ json: trackWithIsrc })));
+      await fx.go(page, '/tracks');
+      await page.locator('#tracklist .track [data-act="more"]').first().waitFor();
+      holdPl = fx.held();
+      holdAlbums = fx.held();
+      const plHit = new Promise((res) => { notifyPl = res; });
+      await page.locator('#tracklist .track [data-act="more"]').first().click({ force: true });
+      await Promise.race([plHit, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /playlists did not start')), 10000))]);
+      // Navigate to async /albums while #tracklist stays connected (< 120 ms skeleton), then release /playlists
+      await page.evaluate(() => {
+        history.pushState({ v: 'albums', depth: 2 }, '', '/albums');
+        dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+      });
+      await page.waitForFunction(() => location.pathname === '/albums');
+      holdPl.go();
+      holdPl = null;
+      await page.waitForTimeout(250);
+      const staleMenu = await page.evaluate(() => ({
+        path: location.pathname,
+        menus: document.querySelectorAll('.popover.menu:not([hidden])').length,
+      }));
+      holdAlbums.go();
+      holdAlbums = null;
+      check(staleMenu.path === '/albums' && staleMenu.menus === 0 && versionsAsked === 0, `Songs ⋯ aborted after navigating away while playlists load (${JSON.stringify(staleMenu)}, versionsAsked=${versionsAsked})`);
+
+      await fx.go(page, '/tracks');
+      await page.locator('#tracklist .track [data-act="more"]').first().waitFor();
+      await page.locator('#tracklist .track [data-act="more"]').first().click({ force: true });
+      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).waitFor();
+      track404 = true;
+      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).click();
+      await page.waitForFunction(() => /isn’t in the library any more/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
+      const goneState = await page.evaluate(() => ({
+        toast: document.querySelector('#toast.show')?.textContent || '',
+        dialogs: document.querySelectorAll('dialog[open]').length,
+      }));
+      check(/isn’t in the library any more/.test(goneState.toast) && goneState.dialogs === 0, `Songs ⋯ Add to collection… catches 404 deleted song (${JSON.stringify(goneState)})`);
+      check(mState.errors.length === 0, `trackMenu nav/404 guards: no page errors (${JSON.stringify(mState.errors)})`);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

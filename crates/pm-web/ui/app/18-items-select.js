@@ -325,12 +325,12 @@
   };
   // Open the collection picker for one library song, using createCollectionWith so New collection
   // shares the kept list (collectionMade) and the track identity check.
-  const pickTrackCollection = async (tid, title) => {
+  const pickTrackCollection = async (tid, title, { skipRead = false } = {}) => {
     const gen = navGen;
     const npEl = $('#nowplaying');
     const npWasOpen = !!(npEl && !npEl.hidden);
     const stale = () => gen !== navGen || signedOut() || accountForgotten || (npWasOpen && npEl.hidden);
-    const playlistsP = readPlaylists();
+    const playlistsP = skipRead ? Promise.resolve() : readPlaylists();
     const info = await trackCheck(tid);
     if (stale()) return;
     if (info.gone) { toast('This song isn’t in the library any more', 'error'); return; }

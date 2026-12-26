@@ -72,17 +72,24 @@
           const hc = $('[data-hsconnect]', main); if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) render(); };
           const sn = $('#smartnew'); if (sn) sn.onclick = () => setView('smart-edit', 'new');
           const createEmpty = async () => {
-            const r = await choiceDialog({ title: 'New collection', field: { label: 'Name', placeholder: 'e.g. Sunday morning', required: true }, choices: [{ label: 'Create', value: 'create', primary: true }] });
-            if (!r || !r.text) return;
             const gen = navGen;
-            try {
-              const made = await api('POST', '/playlists', { name: r.text });
-              keepMade(made && made.summary);
-              toast(`Created “${r.text}”`);
-              if (gen !== navGen || state.view !== 'playlists') return;
-              if (made && made.summary && made.summary.id) setView('playlist', made.summary.id);
-              else render();
-            } catch (e) { toast(e.message, 'error'); }
+            let made = null; let closed = false;
+            const r = await choiceDialog({
+              title: 'New collection',
+              field: { label: 'Name', placeholder: 'e.g. Sunday morning', required: true },
+              choices: [{ label: 'Create', value: 'create', primary: true }],
+              onPick: async ({ text, focusField }) => {
+                if (!text) { focusField(); return false; }
+                made = await api('POST', '/playlists', { name: text });
+                keepMade(made && made.summary);
+                toast(`Created “${text}”`);
+                if (closed && gen === navGen && state.view === 'playlists') render();
+              },
+            });
+            closed = true;
+            if (!r || !made || gen !== navGen || state.view !== 'playlists') return;
+            if (made.summary && made.summary.id) setView('playlist', made.summary.id);
+            else render();
           };
           const createFromQueue = async () => {
             if (queueSaving) { toast('Still saving the queue as a collection…', 'wait'); return; }
@@ -91,11 +98,23 @@
             if (zId !== BROWSER && !needZone(zId)) return;
             if (zId === BROWSER && !state.browserQueue.length) { toast('Nothing in the queue yet', 'error'); return; }
             const def = zId === BROWSER ? `Queue · ${hereName().toLowerCase()}` : `Queue · ${(z && z.name) || 'zone'}`;
-            const r = await choiceDialog({ title: 'New collection from the queue', field: { label: 'Name', value: def, required: true }, choices: [{ label: 'Create', value: 'create', primary: true }] });
-            if (!r || !r.text) return;
             const gen = navGen;
-            const summary = await saveQueueCollection(zId, { name: r.text, verb: 'Created', refresh: false });
-            if (summary && gen === navGen && state.view === 'playlists') setView('playlist', summary.id);
+            let summary = null; let closed = false;
+            const r = await choiceDialog({
+              title: 'New collection from the queue',
+              field: { label: 'Name', value: def, required: true },
+              choices: [{ label: 'Create', value: 'create', primary: true }],
+              onPick: async ({ text, focusField }) => {
+                if (!text) { focusField(); return false; }
+                summary = await saveQueueCollection(zId, { name: text, verb: 'Created', refresh: false, rethrow: true });
+                if (!summary) return false;
+                if (closed && gen === navGen && state.view === 'playlists') render();
+              },
+            });
+            closed = true;
+            if (!r || !summary || gen !== navGen || state.view !== 'playlists') return;
+            if (summary.id) setView('playlist', summary.id);
+            else render();
           };
           const openSharedLink = async () => {
             const r = await choiceDialog({ title: 'Open shared collection', field: { label: 'Pubky link or key', placeholder: 'pubky://… or o3ftkuxj…', required: true }, choices: [{ label: 'Open', value: 'open', primary: true }] });
