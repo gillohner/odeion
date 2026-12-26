@@ -777,7 +777,7 @@
           // the node answers, however late, pubkyKnown; Share asks for itself. A first draw whose
           // question gave up after its 15 s draws again on the late answer the same way)
           const plCut = plHolds.has(plId) ? new AbortController() : null; let plCutAt = null;
-          if (plCut) { plCut.signal.why = new Error('Couldn’t load this collection: the node didn’t answer in time.'); plCutAt = setTimeout(() => plCut.abort(plCut.signal.why), PL_READ_MS); }
+          if (plCut) { plCut.signal.why = new Error(`Couldn’t load this collection: ${phoneMode() ? 'this phone' : 'the node'} didn’t answer in time.`); plCutAt = setTimeout(() => plCut.abort(plCut.signal.why), PL_READ_MS); }
           // (the 15 s timer ends with the read, whichever way it ends)
           const plCutDone = () => clearTimeout(plCutAt);
           const drawOnPubky = () => { const stale = drawStale; pubkyKnown(stale).then(() => { if (!stale()) render(); }); };
@@ -911,9 +911,10 @@
               const t = d.tracks[k]; const r = pfAt(k);
               const base = r ? { plays: r.plays_from, pinned: !!(r.pin && !r.pin_unavailable), pinLost: !!r.pin_unavailable, unavailable: r.plays_from ? null : (r.reason || 'Not on your connected services'), sources: r.sources, connect: r.connect } : {};
               const lib = r && r.plays_from && r.plays_from.service === 'library';
-              if (t && pendingVal) return { pending: true, no: k + 1, title: t.title, artist: artists(t), artists: t.artists, duration_ms: t.duration_ms, track_id: t.id, id: trackPageId(t) };
-              if (t && (!r || lib)) return { ...base, no: k + 1, title: t.title, artist: artists(t), artists: t.artists, artist_id: t.artists && t.artists[0] && t.artists[0].id != null ? 'lib-' + t.artists[0].id : null, album: t.album && t.album.title, album_id: t.album && t.album.id != null ? 'lib-' + t.album.id : null, duration_ms: t.duration_ms, track_id: t.id, id: trackPageId(t) };
-              if (r) return { ...base, no: k + 1, title: itemName({ title: r.title, site: r.site, uri: r.uri || it.uri, plays: r.plays_from }), artist: r.artist, image: r.image, duration_ms: r.duration_ms, track_id: lib ? r.track_id : null, uri: r.stream_uri || null, page: r.page || it.uri, id: idOf(it.uri) };
+              const rowId = (tr, uri) => (tr.id != null || canonicalUrl(Array.isArray(tr.canonical) ? tr.canonical[0] : tr.canonical) ? trackPageId(tr) : idOf(uri));
+              if (t && pendingVal) return { pending: true, no: k + 1, title: t.title, artist: artists(t) || t.artist || '', artists: t.artists, ...(t.image ? { image: t.image } : {}), duration_ms: t.duration_ms, track_id: t.id ?? null, id: rowId(t, it.uri), ...(t.id == null ? { page: it.uri } : {}) };
+              if (t && (!r || lib)) return { ...base, no: k + 1, title: t.title, artist: artists(t) || t.artist || '', artists: t.artists, ...(t.image ? { image: t.image } : {}), artist_id: t.artists && t.artists[0] && t.artists[0].id != null ? 'lib-' + t.artists[0].id : null, album: t.album && t.album.title, album_id: t.album && t.album.id != null ? 'lib-' + t.album.id : null, duration_ms: t.duration_ms, track_id: t.id ?? null, id: rowId(t, it.uri), ...(t.id == null ? { page: it.uri } : {}) };
+              if (r) return { ...base, no: k + 1, title: itemName({ title: r.title || (t && t.title), site: r.site, uri: r.uri || it.uri, plays: r.plays_from }), artist: r.artist || (t && (artists(t) || t.artist)) || '', image: r.image || (t && t.image) || null, duration_ms: r.duration_ms ?? (t && t.duration_ms), track_id: lib ? r.track_id : null, uri: r.stream_uri || null, page: r.page || it.uri, id: idOf(it.uri) };
               const was = pendingVal && lastPf && (lastByUri.get(it.uri) || [])[copyNo[k]];
               if (was) return { no: k + 1, title: itemName({ title: was.title, site: was.site, uri: was.uri || it.uri, plays: was.plays_from }), artist: was.artist, image: was.image, duration_ms: was.duration_ms, uri: was.stream_uri || null, pending: true, page: was.page || it.uri, id: idOf(it.uri) };
               return { no: k + 1, title: pendingVal ? 'Loading…' : itemName({ title: null, site: null, uri: it.uri }), pending: pendingVal, page: it.uri, id: idOf(it.uri) };
@@ -1233,7 +1234,7 @@
             const who = mine ? sharer : await pubkyUser();
             if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return null;
             // (no answer in 15 s: whether you're signed in isn't known, so it doesn't say you aren't)
-            if (!mine && state.pubkyUser === undefined) { toast('Couldn’t check your Pubky sign-in: the node didn’t answer. Try again in a moment.', 'error'); return null; }
+            if (!mine && state.pubkyUser === undefined) { toast(`Couldn’t check your Pubky sign-in: ${phoneMode() ? 'this phone' : 'the node'} didn’t answer. Try again in a moment.`, 'error'); return null; }
             const go = await choiceDialog({
               title: forTag ? `Share “${d.summary.name}” to tag it?` : `Share “${d.summary.name}”?`,
               text: who
@@ -1323,35 +1324,67 @@
               const btn = $('#plsyncretry', main);
               if (!btn) return;
               btn.onclick = async () => {
-                btn.disabled = true;
-                await api('POST', '/pubky/sync').catch(() => null);
-                const [inf, cur] = await Promise.all([
-                  api('GET', '/info').catch(() => null),
-                  api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),
-                ]);
-                if (syncGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
-                if (inf) state.info = inf;
-                if (cur) render();
-                else if (btn.isConnected) btn.disabled = false;
+                const had = document.activeElement === btn;
+                const act = watchAct(had, btn);
+                try {
+                  await api('POST', '/pubky/sync').catch(() => null);
+                  const [inf, cur] = await Promise.all([
+                    api('GET', '/info').catch(() => null),
+                    api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),
+                  ]);
+                  if (drawStale()) return;
+                  if (cur) {
+                    if (inf) state.info = inf;
+                    await render();
+                    if (had && !act.acted() && syncGen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
+                      const to = $('#plsyncretry', main) || $('#plshare', main) || $('#plmore', main);
+                      if (to) to.focus({ preventScroll: true });
+                    }
+                  }
+                } finally { act.stop(); }
               };
             };
             bindSyncRetry();
-            const pollSync = () => {
-              if (syncGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+            let pendingSync = null;
+            const syncHeld = () => !menuEl.hidden || !!$('dialog[open]') || !zonePop.hidden || !qPanel.hidden || !volPop().hidden || !jobPop().hidden
+              || (main.contains(document.activeElement) && document.activeElement !== main && !document.activeElement.hasAttribute('data-navfocus')
+                && (keyedLast || document.activeElement.matches('input, textarea, select')));
+            const applySyncRedraw = async (inf) => {
+              const retryBtn = $('#plsyncretry', main);
+              const hadRetry = !!retryBtn && document.activeElement === retryBtn;
+              const act = watchAct(hadRetry, retryBtn);
+              try {
+                if (inf) state.info = inf;
+                await render();
+                if (hadRetry && !act.acted() && syncGen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
+                  const to = $('#plsyncretry', main) || $('#plshare', main) || $('#plmore', main);
+                  if (to) to.focus({ preventScroll: true });
+                }
+              } finally { act.stop(); }
+            };
+            const pollSync = (waitMs) => {
+              if (drawStale()) return;
               if (state.plSyncTimer) clearTimeout(state.plSyncTimer);
-              const delay = tries < 15 ? 2000 : 15000;
+              const delay = waitMs != null ? waitMs : (tries < 15 ? 2000 : 15000);
               state.plSyncTimer = setTimeout(async () => {
                 state.plSyncTimer = null;
-                if (syncGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                if (drawStale()) return;
+                if (syncHeld()) { pollSync(500); return; }
+                if (pendingSync) {
+                  const inf0 = pendingSync.inf;
+                  pendingSync = null;
+                  await applySyncRedraw(inf0);
+                  return;
+                }
                 const [inf, cur] = await Promise.all([
                   api('GET', '/info').catch(() => null),
                   api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),
                 ]);
-                if (syncGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                if (drawStale()) return;
                 const prevErr = state.info && state.info.sync_error;
-                if (inf) state.info = inf;
-                if ((cur && cur.summary && cur.summary.synced) || ((inf ? (inf.sync_error || '') : '') !== (prevErr || ''))) {
-                  render();
+                if ((cur && cur.summary && cur.summary.synced) || (inf && ((inf.sync_error || '') !== (prevErr || '')))) {
+                  if (syncHeld()) { pendingSync = { inf }; pollSync(500); return; }
+                  await applySyncRedraw(inf);
                   return;
                 }
                 if (!cur || !cur.summary || !cur.summary.synced) { tries += 1; pollSync(); }

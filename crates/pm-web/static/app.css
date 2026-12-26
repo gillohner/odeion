@@ -2254,6 +2254,9 @@ html[data-shell="phone"] #rendsaved .rendrow code { min-width: 0; overflow-wrap:
 html[data-shell="phone"] #rendsaved .rendrow .link { flex: none; }
 html[data-shell="phone"] #rendsaved .rendsep { display: none; }
 html[data-shell="phone"] .switch::before, html[data-shell="phone"] :is(.section-head, .pfnote, #rendsaved, .artist-hero .muted) .link::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%); }
+html[data-shell="phone"] #plsyncnote:has(#plsyncretry) { margin-block: var(--sp-3h); }
+html[data-shell="phone"] #plsyncnote .link { position: relative; isolation: isolate; }
+html[data-shell="phone"] #plsyncnote .link::before { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%); z-index: var(--z-below); }
 .tf-code { font-size: var(--fs-xl); font-weight: var(--fw-bold); letter-spacing: 0.12em; padding: var(--sp-1) var(--sp-2h); border-radius: var(--radius-sm); background: var(--surface-2); }
 /* Guided setup (Sources › Qobuz, TIDAL full tracks): numbered step cards, secret fields with
    Show, a Check's answer in place, and the device code big enough to read across a room */
