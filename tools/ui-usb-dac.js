@@ -71,12 +71,12 @@ async function open(browser, w, inApp) {
   run.sockets = [];
   await run.context.routeWebSocket(/\/v1\/events/, (ws) => { const sock = { ws, seq: 0 }; run.sockets.push(sock); ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
   // GET /v1/outputs answers what the fixture held when asked, after a delay the test may queue
-  run.outQueue = [];
+  run.outQueue = []; run.outIn = 0;
   await run.context.route('**/v1/outputs', async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
     const body = JSON.stringify(run.state.fixtures['/outputs'].body); run.state.hits.push({ v: '/outputs', m: 'GET', at: Date.now() });
     const d = run.outQueue.shift() || 0; if (d) await sleep(d);
-    return route.fulfill({ status: 200, contentType: 'application/json', body });
+    try { await route.fulfill({ status: 200, contentType: 'application/json', body }); } finally { run.outIn++; }
   });
   // PUT /v1/outputs/{id}/device: the node answers the output, as listed
   await run.context.route('**/v1/outputs/*/device', async (route) => {
@@ -96,8 +96,11 @@ const pickerLine = async (page) => { await page.$eval('#zonebtn', (b) => b.click
 const closePicker = (page) => page.keyboard.press('Escape');
 const fetches = (st) => st.hits.filter((h) => h.v === '/outputs' && h.m === 'GET').length;
 // The app's own event (this phone), or the node's (every controller)
-const plug = async (run, device, ids = [OUT]) => { run.state.fixtures['/outputs'] = { body: [phoneOut(device)] }; await run.page.evaluate(appScript(ids)); await sleep(400); };
-const nodePlug = async (run, device) => { run.state.fixtures['/outputs'] = { body: [phoneOut(device)] }; run.nodeEvent({ type: 'outputs_changed', output: OUT }); await sleep(500); };
+// (the outputs asked for after it are answered before the page has its moment to draw them: on a busy machine
+// a fixed wait alone can end before the answer)
+const outsIn = async (run, n) => { for (let i = 0; i < 300 && !(fetches(run.state) > n && run.outIn >= fetches(run.state)); i++) await sleep(50); };
+const plug = async (run, device, ids = [OUT]) => { const n = fetches(run.state); run.state.fixtures['/outputs'] = { body: [phoneOut(device)] }; await run.page.evaluate(appScript(ids)); await outsIn(run, n); await sleep(400); };
+const nodePlug = async (run, device) => { const n = fetches(run.state); run.state.fixtures['/outputs'] = { body: [phoneOut(device)] }; run.nodeEvent({ type: 'outputs_changed', output: OUT }); await outsIn(run, n); await sleep(500); };
 const panelLine = (page) => page.evaluate(() => { const p = document.querySelector('#qpanel'); const s = p && !p.hidden && p.querySelector('.qp-zone .sub'); return s ? s.textContent : null; });
 const dacTab = (page) => page.evaluate(() => { const p = document.querySelector('#set-dac'); return p ? p.innerText : null; });
 

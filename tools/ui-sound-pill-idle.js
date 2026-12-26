@@ -198,6 +198,29 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
         check(!state.errors.length, `412 no-zone: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+    // The open volume popover follows a speaker that no longer lets its volume be set (outputs_changed)
+    {
+      let wsSend = null; let hw = 'percent';
+      const quiet = { ...PLAYING, transport: 'stopped', now_playing: null, volume: null };
+      const { page, context, state } = await fx.create(browser, 1024, { zone: 'z1' });
+      await context.route('**/v1/outputs', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'upnp:k', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: hw } }]) }));
+      await context.route('**/v1/zones', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([quiet]) }));
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        wsSend = (m) => ws.send(JSON.stringify(m));
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [quiet] }));
+      });
+      try {
+        await fx.go(page, '/');
+        await page.waitForSelector('#volbtn');
+        await page.click('#volbtn');
+        const had = await page.waitForSelector('#volpop:not([hidden]) #volpopvol', { timeout: 5000 }).then(() => true, () => false);
+        hw = null; wsSend({ type: 'outputs_changed', seq: 1 });
+        const told = await until(() => page.evaluate(() => { const p = document.querySelector('#volpop'); return !p.hidden && !p.querySelector('#volpopvol') && /sets its volume on the device/.test(p.textContent); }), 5000);
+        check(had && !!told, `1024 open volume popover: a speaker whose volume can no longer be set says so (had a slider ${had}, says so ${!!told})`);
+        check(!state.errors.length, `1024 volume popover: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
     // Outputs_changed step change snapping el.value redraws --fill (at 1280 desktop bar slider)
     {
       let wsSend = null;

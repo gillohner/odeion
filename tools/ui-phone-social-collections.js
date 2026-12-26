@@ -166,10 +166,11 @@ async function checkPerson(browser, width, opts, label) {
       check(uf.hitW >= 43.5 && uf.hitH >= 43.5, `${label}: Collections Following Unfollow reach >= 44x44 px (${uf.hitW.toFixed(1)}x${uf.hitH.toFixed(1)})`);
       if (opts.phoneShell) await page.screenshot({ path: path.join(SHOTS, `following-unfollow-${label}.png`) });
       if (width === 360) {
-        let bmGate = null;
+        let bmGate = null; let bmFail = false;
         await context.route('**/v1/bookmarks*', async (route) => {
           if (route.request().method() === 'DELETE') {
-            if (bmGate) await bmGate;
+            const fail = bmFail; if (bmGate) await bmGate;
+            if (fail) return route.fulfill({ status: 500, json: { error: 'Not removed' } });
             return route.fulfill({ json: { ok: true } });
           }
           return route.continue();
@@ -185,6 +186,21 @@ async function checkPerson(browser, width, opts, label) {
         await page.waitForFunction(() => !document.querySelector('[data-funfollow]'), null, { timeout: 3000 });
         const actId = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
         check(actId === 'BODY', `${label}: tapping empty bar while Unfollow runs does not pull focus to #plnew (active=${actId})`);
+
+        // The same when Unfollow fails: the button stays, the focus isn't put back on it
+        await fx.go(page, '/playlists');
+        await page.waitForSelector('[data-funfollow="0"]');
+        bmFail = true; bmGate = new Promise((res) => { releaseBm = res; });
+        await page.locator('[data-funfollow="0"]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
+        await page.mouse.click(230, 5);
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        releaseBm();
+        bmGate = null; bmFail = false;
+        await page.waitForFunction(() => /Not removed/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 });
+        const failId = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
+        check(failId === 'BODY' && (await page.locator('[data-funfollow="0"]').count()) === 1, `${label}: tapping empty bar while an Unfollow fails does not pull focus back onto it (active=${failId})`);
 
         // Pressing the same busy Unfollow button again still moves focus to #plnew once removed (watchAct(had, b))
         await fx.go(page, '/playlists');

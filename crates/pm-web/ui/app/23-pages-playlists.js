@@ -326,7 +326,7 @@
           };
           const followAreaHtml = (page) => {
             const noContact = /contact|settings/i.test(page.tagged_error || '');
-            const hideFollowNote = state.pubkyUser === null && noContact;
+            const hideFollowNote = !state.pubkyUser && noContact; // (not known yet: drawn again once it is)
             const pUrl = webUrl(page.profile_url || curPg.profile_url);
             return `<div class="actions" style="margin-top:12px">${page.you || !can('owner_music') ? '' : `<button class="btn ${page.follow_known !== false && page.following ? '' : 'primary'}" id="pfollow" aria-pressed="${page.follow_known !== false && !!page.following}">${page.follow_known !== false && page.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`}${pUrl ? `<a class="btn ghost" href="${esc(pUrl)}" target="_blank" rel="noopener">${icon('external')} Profile on pubky.app</a>` : ''}</div>${!page.you && can('owner_music') && page.follow_known === false && !hideFollowNote ? '<p class="muted small" id="pfollowNote" role="status">Could not check whether you follow them. <button type="button" class="btn sm again" id="pfollowRetry">Try again</button></p>' : ''}`;
           };

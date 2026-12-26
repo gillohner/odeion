@@ -37,6 +37,7 @@ async function runCase(browser, cfg) {
   let holdQueue = null;
   let holdDiscover = null;
   let holdDel = null;
+  let holdSugg = null;
   let dels = 0;
   let discoverCount = 0;
   let discoverTags = [['ambient', 2], ['melodic', 1]];
@@ -114,6 +115,7 @@ async function runCase(browser, cfg) {
     }
     return r.fallback();
   });
+  await context.route(/\/v1\/tags\/suggestions(\?.*)?$/, async (r) => { if (holdSugg) await holdSugg; return r.fallback(); });
   await context.route(/\/v1\/zones\/[^/]+\/(queue|play|load|shuffle)/, async (r) => {
     zoneCalls.push(`${r.request().method()} ${new URL(r.request().url()).pathname}`);
     if (holdQueue && r.request().url().includes('/z-study/load')) await holdQueue;
@@ -156,6 +158,8 @@ async function runCase(browser, cfg) {
   };
   await page.fill('input[data-htag-add="song"]', '');
   await page.focus('input[data-htag-add="song"]');
+  // (a page timer set after the box's own 220 ms one, so that one has run when this ends)
+  const blurTimerOver = () => page.evaluate(() => new Promise((res) => { setTimeout(res, 260); }));
   let releasePut3;
   holdPut = new Promise((res) => { releasePut3 = res; });
   const putsBefore3 = puts.length;
@@ -192,10 +196,33 @@ async function runCase(browser, cfg) {
   await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
   await page.click('[data-htag-sugg="song"] [data-tsugg="chill"]');
   await refused();
+  // (the timer the text box started as the chip took the focus is over: only leaving the chip closes the box now)
+  await blurTimerOver();
+  const openOnChip = await page.evaluate(() => !!document.querySelector('input[data-htag-add="song"]') && !!document.activeElement?.closest('[data-htag-sugg="song"]'));
   await page.click('.item-hero h1');
   await until(() => page.evaluate(() => !document.querySelector('input[data-htag-add="song"]')), 2000);
-  check(!(await page.$('input[data-htag-add="song"]')), `${cfg.label}: clicking outside after suggestion refusal closes empty input`);
+  check(openOnChip && !(await page.$('input[data-htag-add="song"]')), `${cfg.label}: clicking outside after suggestion refusal closes empty input (open on the chip before: ${openOnChip})`);
   await page.click('[data-htag-plus="song"]');
+  await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
+
+  // Clicking outside while the suggestion is still being saved: the empty box stays until the answer
+  let releaseLeft;
+  holdPut = new Promise((res) => { releaseLeft = res; });
+  const putsBeforeLeft = puts.length;
+  await page.click('[data-htag-sugg="song"] [data-tsugg="chill"]');
+  await until(() => puts.length > putsBeforeLeft, 4000);
+  await page.click('.item-hero h1');
+  await blurTimerOver();
+  const leftSaving = await page.evaluate(() => ({
+    open: !!document.querySelector('input[data-htag-add="song"]'),
+    busy: document.querySelector('[data-htag-sugg="song"] [data-tsugg="chill"]')?.getAttribute('aria-busy') || null,
+    away: !document.activeElement?.closest('#htags'),
+  }));
+  check(leftSaving.open && leftSaving.busy === 'true' && leftSaving.away, `${cfg.label}: clicking outside while a suggestion is saved keeps the box open and the chip busy (${JSON.stringify(leftSaving)})`);
+  releaseLeft();
+  holdPut = null;
+  await refused();
+  if (!(await page.$('input[data-htag-add="song"]'))) await page.click('[data-htag-plus="song"]');
   await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
 
   // Typing an in-flight suggestion label says it is being saved
@@ -352,37 +379,51 @@ async function runCase(browser, cfg) {
   check(focusEmptyRenderFail.plus === 'song' && !focusEmptyRenderFail.open, `${cfg.label}: suggestion refused after render() redraw returns focus to + without opening input (${JSON.stringify(focusEmptyRenderFail)})`);
 
   // With a typed draft ("amb"), background render() mid-flight then refusal keeps "amb" and returns focus to [data-tsugg]
-  ownTags = [{ label: 'ambient', uri: SONG }, { label: 'melodic', uri: SONG }];
-  failPut = true;
-  await redraw();
-  const delBtn2 = await page.waitForSelector('#htags [data-htag-del="song"][data-label="melodic"]', { state: 'attached' });
-  await delBtn2.evaluate((b) => b.closest('.tagitem')?.removeAttribute('hidden'));
-  let releaseDelDraft;
-  let releasePutDraftRenderFail;
-  holdDel = new Promise((res) => { releaseDelDraft = res; });
-  const delsBefore2 = dels;
-  await page.click('#htags [data-htag-del="song"][data-label="melodic"]');
-  await until(() => dels > delsBefore2, 4000);
-  await page.click('[data-htag-plus="song"]');
-  await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
-  await page.fill('input[data-htag-add="song"]', 'amb');
-  holdPut = new Promise((res) => { releasePutDraftRenderFail = res; });
-  const putsBeforeR2b = puts.length;
-  await page.click('[data-htag-sugg="song"] [data-tsugg="chill"]');
-  await until(() => puts.length > putsBeforeR2b, 4000);
-  releaseDelDraft();
-  holdDel = null;
-  await page.waitForFunction(() => !document.querySelector('#htags [data-htag-del="song"][data-label="melodic"]'));
-  releasePutDraftRenderFail();
-  holdPut = null;
-  await refused();
-  const focusDraftRenderFail = await until(() => page.evaluate(() => {
-    const a = document.activeElement;
-    const inp = document.querySelector('input[data-htag-add="song"]');
-    if (!a || !a.dataset || !a.dataset.tsugg) return null;
-    return { tsugg: a.dataset.tsugg, val: inp ? inp.value : null };
-  }), 4000);
-  check(!!focusDraftRenderFail && focusDraftRenderFail.tsugg.toLowerCase() === 'chill' && focusDraftRenderFail.val === 'amb', `${cfg.label}: suggestion with typed draft refused after render() keeps draft and restores chip focus (${JSON.stringify(focusDraftRenderFail)})`);
+  // (again with the suggestions slower than the 6 s in which the page itself, keepPlace, puts a lost focus back)
+  for (const slow of cfg.android ? [false, true] : [false]) {
+    ownTags = [{ label: 'ambient', uri: SONG }, { label: 'melodic', uri: SONG }];
+    failPut = true;
+    if (slow) { await page.fill('input[data-htag-add="song"]', ''); await page.press('input[data-htag-add="song"]', 'Escape'); }
+    await redraw();
+    const delBtn2 = await page.waitForSelector('#htags [data-htag-del="song"][data-label="melodic"]', { state: 'attached' });
+    await delBtn2.evaluate((b) => b.closest('.tagitem')?.removeAttribute('hidden'));
+    let releaseDelDraft;
+    let releasePutDraftRenderFail;
+    holdDel = new Promise((res) => { releaseDelDraft = res; });
+    const delsBefore2 = dels;
+    await page.click('#htags [data-htag-del="song"][data-label="melodic"]');
+    await until(() => dels > delsBefore2, 4000);
+    await page.click('[data-htag-plus="song"]');
+    await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
+    await page.fill('input[data-htag-add="song"]', 'amb');
+    holdPut = new Promise((res) => { releasePutDraftRenderFail = res; });
+    const putsBeforeR2b = puts.length;
+    await page.click('[data-htag-sugg="song"] [data-tsugg="chill"]');
+    await until(() => puts.length > putsBeforeR2b, 4000);
+    let releaseSugg = () => {};
+    if (slow) holdSugg = new Promise((res) => { releaseSugg = res; });
+    releaseDelDraft();
+    holdDel = null;
+    await page.waitForFunction(() => !document.querySelector('#htags [data-htag-del="song"][data-label="melodic"]'));
+    let lost = true;
+    if (slow) {
+      await page.waitForSelector('input[data-htag-add="song"]');
+      await page.evaluate(() => new Promise((res) => { setTimeout(res, 6200); }));
+      lost = await page.evaluate(() => document.activeElement === document.body && !document.querySelector('[data-tsugg]'));
+    }
+    releasePutDraftRenderFail();
+    holdPut = null;
+    await refused();
+    holdSugg = null;
+    releaseSugg();
+    const focusDraftRenderFail = await until(() => page.evaluate(() => {
+      const a = document.activeElement;
+      const inp = document.querySelector('input[data-htag-add="song"]');
+      if (!a || !a.dataset || !a.dataset.tsugg) return null;
+      return { tsugg: a.dataset.tsugg, val: inp ? inp.value : null };
+    }), 4000);
+    check(lost && !!focusDraftRenderFail && focusDraftRenderFail.tsugg.toLowerCase() === 'chill' && focusDraftRenderFail.val === 'amb', `${cfg.label}: suggestion with typed draft refused after render() keeps draft and restores chip focus${slow ? ', its suggestions in after 6 s' : ''} (${JSON.stringify(focusDraftRenderFail)}${lost ? '' : ', focus not lost before'})`);
+  }
 
   // Restore melodic cleanly for subsequent tests, then test refocusing input mid-flight during a successful suggestion tap
   ownTags = [{ label: 'ambient', uri: SONG }, { label: 'melodic', uri: SONG }];
@@ -416,6 +457,43 @@ async function runCase(browser, cfg) {
   await page.fill('input[data-htag-add="song"]', '');
   await page.press('input[data-htag-add="song"]', 'Escape');
   await redraw();
+
+  // The person goes into the box while the suggestion is saved. The page drawn again keeps the focus there and the caret
+  // its place in the word; an empty box goes, and its + has the focus (read before Pubky's answer, which draws the tags again)
+  for (const word of ['ambi', '']) {
+    if (!(await page.$('input[data-htag-add="song"]'))) await page.click('[data-htag-plus="song"]');
+    await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
+    let releaseInBox; let releasePub;
+    holdPut = new Promise((res) => { releaseInBox = res; });
+    const putsBeforeInBox = puts.length;
+    await page.click('[data-htag-sugg="song"] [data-tsugg="chill"]');
+    await until(() => puts.length > putsBeforeInBox, 4000);
+    await page.click('input[data-htag-add="song"]');
+    if (word) { await page.keyboard.type(word); await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft'); }
+    const focusNow = () => page.evaluate(() => {
+      const a = document.activeElement; const inBox = !!a?.dataset?.htagAdd;
+      return { on: inBox ? 'box' : a?.dataset?.htagPlus ? '+' : a?.tagName, val: inBox ? a.value : null, caret: inBox ? [a.selectionStart, a.selectionEnd] : null };
+    });
+    const inBox = await focusNow();
+    holdDiscover = new Promise((res) => { releasePub = res; });
+    await page.evaluate(() => { document.querySelector('#htags').dataset.before = '1'; });
+    releaseInBox();
+    holdPut = null;
+    await page.waitForFunction(() => { const h = document.querySelector('#htags'); return !!h && !h.dataset.before && !!h.querySelector('[data-htag-open="chill"]'); });
+    await page.evaluate(() => new Promise((res) => { setTimeout(res, 250); }));
+    const redrawn = await focusNow();
+    const wantIn = JSON.stringify({ on: 'box', val: word, caret: word ? [2, 2] : [0, 0] });
+    const wantNow = word ? wantIn : JSON.stringify({ on: '+', val: null, caret: null });
+    check(JSON.stringify(inBox) === wantIn && JSON.stringify(redrawn) === wantNow, `${cfg.label}: a suggestion saved while ${word ? 'the caret is inside a word being typed keeps both' : 'the person is in the empty box leaves the focus on +'} (${JSON.stringify(inBox)} -> ${JSON.stringify(redrawn)})`);
+    releasePub();
+    holdDiscover = null;
+    ownTags = ownTags.filter((t) => t.label !== 'chill');
+    if (await page.$('input[data-htag-add="song"]')) {
+      await page.fill('input[data-htag-add="song"]', '');
+      await page.press('input[data-htag-add="song"]', 'Escape');
+    }
+    await redraw();
+  }
 
   // 3. Typing "#" alone sends nothing; typing "#Late-Night" normalizes to "late-night"
   if (!(await page.$('input[data-htag-add="song"]'))) {

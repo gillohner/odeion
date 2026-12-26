@@ -138,7 +138,7 @@ async function runWidth(browser, w) {
           return json({ error: 'no track 2' }, 404);
         }
         if (track2Mode === 'fail') return json({ error: 'Track 2 disappeared' }, 500);
-        if (track2Mode === 'slow-fail-stale') {
+        if (track2Mode === 'slow-fail-stale' || track2Mode === 'slow-fail-zone') {
           await new Promise((res) => { releaseTrack2 = res; });
           return json({ error: 'Late track 2 failure' }, 500);
         }
@@ -266,6 +266,20 @@ async function runWidth(browser, w) {
       await sleep(200);
       const overtakenGoneToast = await page.evaluate(() => document.querySelector('#toast.show')?.textContent.trim() || '');
       check(newerIn && !overtakenGoneToast, `${w}: overtaken 404 version fetch on speaker stays quiet and the newer Play goes in (${overtakenGoneToast || 'quiet'}, ${zoneQueueTrackIds.slice(zMid + 2)})`);
+
+      // The same with a read that fails (500): its words don't come over the newer #iplay either
+      track2Mode = 'slow-fail-zone';
+      releaseTrack2 = null;
+      const zFail = zoneQueueTrackIds.length;
+      await page.evaluate(() => { const t = document.getElementById('toast'); if (t) { t.classList.remove('show'); t.textContent = ''; } });
+      await page.click('[data-vplay="0"]');
+      const failAsked = await until(() => Promise.resolve(!!releaseTrack2));
+      await page.click('#iplay');
+      if (releaseTrack2) releaseTrack2();
+      const newerAfterFail = await until(() => Promise.resolve(zoneQueueTrackIds.length > zFail));
+      await sleep(200);
+      const overtakenFailToast = await page.evaluate(() => document.querySelector('#toast.show')?.textContent.trim() || '');
+      check(failAsked && newerAfterFail && !overtakenFailToast, `${w}: overtaken failed version fetch on speaker stays quiet and the newer Play goes in (${overtakenFailToast || 'quiet'}, ${zoneQueueTrackIds.slice(zFail)})`);
 
       check(state.errors.length === 0, `${w}: no page errors during version play checks (${state.errors.join('; ')})`);
     } finally {

@@ -16,21 +16,13 @@ Newest first. Dates are when the change landed on `main`.
 - **On a phone without a node, a link of any other site, or of an album or artist on MusicBrainz, pasted into *Search* opens there** when you press *Enter*. The box is empty again after that, or has the words of the search on screen. Test: `tools/ui-phone-shared-discovery.js`.
 - **While a suggested tag is being saved on a song, album or artist page, you can go on typing and press other suggestions.** The pressed tag shows that it is busy wherever it stands and is sent once. A tag that is refused keeps the focus, so a phone's keyboard stays closed. Tests: `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-hero-tags-picker-focus.js`.
 - ***Try again* on a tag page or a Home section leaves nothing behind that listens to your next presses.** Test: `tools/ui-tag-retry-focus.js`.
-
-### 2026-12-26
-
 - **In *Layout › Phone* on a wide screen, *Unfollow* on an unavailable followed collection has a full 44 px tap target,** and tapping elsewhere on *Collections* while *Unfollow* is at work no longer pulls focus back. Test: `tools/ui-phone-social-collections.js`.
-
-### 2026-12-26
-
 - **Typing and submitting a tag while that suggested tag is still saving says it is being saved** instead of sending it a second time and keeps what you typed, while tapping a suggested tag while you are saving that tag waits without sending it twice. Test: `tools/ui-tagging-one-tap.js`.
 - **A station search on *Radio* that fails after you left *Radio* and opened it again still says what went wrong,** while a search replaced by a newer search or another view stays quiet. Test: `tools/ui-source-album-actions.js`.
 - **Pressing *Play* on an unplayable song in an album says it doesn’t play on your services instead of starting the next song,** a *Play* stopped because its only library song beside a Spotify song was removed uses the plural message, an overtaken song read no longer flashes its error over a newer *Play*, and a *Play* or *Shuffle* refused when no speaker is ready no longer cancels a Spotify Connect play that was already starting. Test: `tools/ui-item-radio-zone.js`.
 - **Volume sliders keep a fractional level untouched between polls and update both the slider and its track when a device’s volume step changes** (fixing decibel sliders whose top is `0 dB`). Test: `tools/ui-sound-pill-idle.js`.
-
-### 2026-12-26
-
 - **Pressing *Try again* again while a page is still reloading no longer drops keyboard focus, dragging a volume slider on *Zones* stays smooth across live speaker updates, and reordering the queue stops cleanly if another device changes the queue mid-drag.** Tests: `tools/ui-retry-focus.js`, `tools/ui-zones-focus.js`, `tools/ui-queue-keep-focus.js`.
+- **A person's page no longer shows *Could not check whether you follow them* for a moment** when nobody is signed in to Pubky on the node. Test: `tools/ui-phase4-discover-home.js`.
 
 ### 2026-12-25
 

@@ -644,6 +644,26 @@ async function connectEdges(browser, width) {
   const list21 = await page.evaluate(() => window.__told);
   check(reads21 === 1 && loads().join('|') === '1' && !list21.some((s) => /library any more/.test(s)), `${tag}: a Play whose songs are all gone says nothing once a newer Play is asked (${JSON.stringify(list21)}; ${loads().join('|')})`);
   await page.unroute(read22, hold21);
+  // (nor does the older one, whose read fails)
+  await page.route('**/v1/item/album/lib-24', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...edgeFixtures['/item/album/lib-20'].body, id: 'lib-24', songs: [{ ...song, no: 1, title: 'Not read 24', track_id: 24, id: 'lib-24', page: 'lib-24', uri: null }] }) }));
+  await page.route('**/v1/item/album/lib-24/extras', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ collections: [], related: [], concerts: [], similar: [] }) }));
+  await fx.go(page, '/album/lib-24');
+  await page.waitForSelector('#iplay');
+  let go24; const held24 = new Promise((r) => { go24 = r; }); let reads24 = 0; const read24 = /\/v1\/library\/tracks\/24(\?|$)/;
+  const hold24 = async (r) => { reads24++; await held24; return r.fallback(); };
+  await page.route(read24, hold24);
+  await page.click('#iplay');
+  for (let i = 0; i < 100 && !reads24; i++) await page.waitForTimeout(50);
+  await page.click('#iartist'); // (by a link of the page: a page load would end the older Play)
+  await page.waitForFunction(() => location.pathname === '/artist/lib-78' && !!document.querySelector('#iplay'));
+  m = state.hits.length; await watchToasts();
+  await page.click('#iplay');
+  await page.waitForTimeout(100);
+  await fx.landed(page, read24, go24);
+  for (let i = 0; i < 100 && !loads().length; i++) await page.waitForTimeout(50);
+  const list24 = await page.evaluate(() => window.__told);
+  check(reads24 === 1 && loads().join('|') === '1' && !list24.some((s) => /library is busy/.test(s)), `${tag}: a Play whose read fails says nothing once a newer Play is asked (${JSON.stringify(list24)}; ${loads().join('|')})`);
+  await page.unroute(read24, hold24);
   // (on This browser an add calls the Play off as well: its songs gone aren't said over the add)
   await fx.go(page, '/album/lib-20');
   await page.waitForSelector('#iplay');
@@ -666,7 +686,7 @@ async function connectEdges(browser, width) {
   check(reads23 === 1 && list23.join('|') === 'Added to queue', `${tag}: on This browser a Play called off by an add says nothing more (${JSON.stringify(list23)})`);
   await menuGone(page); await page.unroute(read22, hold23);
 
-  // 21. Gone library song beside Spotify-only song on page Play says None of these songs; overtaken readTracks 500 stays quiet;
+  // 21. Gone library song beside Spotify-only song on page Play says None of these songs;
   // and needZone refusal does not cancel an in-flight Spotify Connect play
   await page.route('**/v1/item/album/lib-23', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...connectFixtures['/item/album/lib-7'].body, id: 'lib-23', artist: { name: 'Sefa', id: 'lib-78' }, songs: [{ ...song, no: 1, title: 'Gone 22', track_id: 22, id: 'lib-22', page: 'lib-22', uri: null }, { ...song, no: 2, title: 'Spotify 2', track_id: null, id: 'sp-2', page: null, uri: 'spotify:track:sp2' }] }) }));
   await page.route('**/v1/item/album/lib-23/extras', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ collections: [], related: [], concerts: [], similar: [] }) }));
@@ -677,28 +697,11 @@ async function connectEdges(browser, width) {
   const toldMixGone = await page.waitForFunction(() => /in the library any more/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
   check(toldMixGone === 'None of these songs is in the library any more', `${tag}: page Play with 1 gone library song beside Spotify-only song uses plural (${toldMixGone})`);
 
-  await fx.go(page, '/album/lib-22');
-  await page.waitForSelector('#iplay');
-  let go24; const held24 = new Promise((r) => { go24 = r; }); let reads24 = 0; const read24 = /\/v1\/library\/tracks\/24(\?|$)/;
-  const hold24 = async (r) => { reads24++; await held24; return r.fallback(); };
-  await page.route(read24, hold24);
-  await page.click('#iplay');
-  for (let i = 0; i < 100 && !reads24; i++) await page.waitForTimeout(50);
-  await fx.go(page, '/album/lib-7');
-  await page.waitForSelector('#iplay');
-  await watchToasts();
-  await page.click('#iplay');
-  await page.waitForFunction(() => /Playing on Spotify/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).catch(() => {});
-  await page.evaluate(() => { window.__told = []; });
-  go24();
-  await page.waitForTimeout(200);
-  const list24 = await page.evaluate(() => window.__told);
-  check(reads24 === 1 && !list24.some((s) => /library is busy/.test(s)), `${tag}: overtaken readTracks 500 error does not toast over newer Play (${JSON.stringify(list24)})`);
-  await page.unroute(read24, hold24);
-
   {
     const lib7Artist = { ...edgeFixtures['/item/album/lib-7'].body, artist: { name: 'Sefa', id: 'lib-78' } };
-    const { context: c2, page: p2, state: s2 } = await fx.create(browser, width, { fixtures: { ...edgeFixtures, '/item/album/lib-7': { body: lib7Artist }, '/zones': { body: [] }, '/zones/z1': { status: 404, body: { error: 'gone' } } }, zone: 'z1', tracks: [fx.track, fx.track2] });
+    const mixed = edgeFixtures['/item/artist/lib-78'].body; // (one song of the library, one of TIDAL)
+    const mixedArtist = { ...mixed, songs: [mixed.songs[0], { ...song, no: 2, title: 'Tidal 5', track_id: null, id: 'tidal-5', page: null, uri: 'tidal:track:5' }] };
+    const { context: c2, page: p2, state: s2 } = await fx.create(browser, width, { fixtures: { ...edgeFixtures, '/item/album/lib-7': { body: lib7Artist }, '/item/artist/lib-78': { body: mixedArtist }, '/zones': { body: [] }, '/zones/z1': { status: 404, body: { error: 'gone' } } }, zone: 'z1', tracks: [fx.track, fx.track2] });
     await c2.addInitScript(() => localStorage.setItem('pm.layout', 'phone'));
     await c2.routeWebSocket(/\/v1\/events/, (w) => { w.onMessage((m0) => { let j; try { j = JSON.parse(m0); } catch { return; } if (j.type === 'ping') w.send(JSON.stringify({ type: 'pong', id: j.id })); }); w.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
     let relSp; const holdSp = new Promise((r) => { relSp = r; }); let spAsked = 0;
@@ -717,11 +720,23 @@ async function connectEdges(browser, width) {
     await p2.waitForSelector('#hshufmine');
     await p2.click('#hshufmine');
     const popHome = await p2.waitForSelector('#zonepop:not([hidden])', { timeout: 3000 }).then(() => true, () => false);
+    // Songs' Play all (every song is on the page: playTracks at once) and songs of a service (playSourceItems)
+    await p2.keyboard.press('Escape');
+    await p2.waitForSelector('#zonepop[hidden]', { state: 'attached' });
+    await p2.click('[data-bnav="library"]');
+    await p2.click('[data-libnav="tracks"]');
+    await p2.waitForFunction(() => location.pathname === '/tracks' && !!document.querySelector('#shuffle'));
+    await p2.click('#shuffle');
+    const popSongs = await p2.waitForSelector('#zonepop:not([hidden])', { timeout: 3000 }).then(() => true, () => false);
+    await p2.keyboard.press('Escape');
+    await p2.waitForSelector('#zonepop[hidden]', { state: 'attached' });
+    const svcPlay = await p2.evaluate(() => window.pmPlayer.play([{ uri: 'tidal:track:9', title: 'Tidal 9' }]));
+    const popSvc = await p2.waitForSelector('#zonepop:not([hidden])', { timeout: 3000 }).then(() => true, () => false);
     const m2 = s2.hits.length;
     relSp();
     await p2.waitForFunction(() => /Playing on Spotify/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
     const spSent = s2.hits.slice(m2).some((h) => h.m === 'POST' && h.v === '/sources/spotify/play');
-    check(popShown && popHome && spSent, `${tag}: refused Play and Shuffle my music when no speaker is ready do not cancel an in-flight Spotify Connect play (pop=${popShown}, popHome=${popHome}, spSent=${spSent})`);
+    check(popShown && popHome && popSongs && popSvc && svcPlay === false && spSent, `${tag}: refused Play, Shuffle my music, Songs' Play all and a service's songs when no speaker is ready do not cancel an in-flight Spotify Connect play (pop=${popShown}, popHome=${popHome}, popSongs=${popSongs}, popSvc=${popSvc}, spSent=${spSent})`);
     await c2.close();
   }
 

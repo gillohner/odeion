@@ -815,6 +815,7 @@ const K_CAROL = 'c'.repeat(52);
       await page.mouse.move(box.x + box.width * 0.65, box.y + box.height / 2);
       assert.ok(await page.evaluate(() => !!window.__dragSlider?.dataset.dragging), 'slider has dataset.dragging during pointer drag');
       wsSend({ type: 'zone', seq: 1, state: { ...Z1, transport: 'playing' } });
+      assert.ok(await until(() => page.evaluate(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Pause')), 'the zone event is in the page');
       await sleep(150);
       assert.equal(await page.evaluate(() => window.__dragSlider.isConnected && !!window.__dragSlider.dataset.dragging), true, 'slider stays connected while dragging during WS zone update');
       wsSend({ type: 'snapshot', seq: 2, boot: 'fixture-boot', library_rev: 0, zones: [{ ...Z1, transport: 'playing' }, Z2, Z3] });
@@ -822,6 +823,24 @@ const K_CAROL = 'c'.repeat(52);
       assert.equal(await page.evaluate(() => window.__dragSlider.isConnected && !!window.__dragSlider.dataset.dragging), true, 'slider stays connected while dragging during WS snapshot');
       await page.mouse.up();
       assert.ok(await until(() => page.evaluate(() => document.querySelector('[data-zcard="z1"] [data-zt="toggle"]')?.title === 'Pause' && !!document.querySelector('[data-zcard="z3"]'))), 'deferred zone and snapshot redraws apply after slider release');
+      // Let go with a redraw waiting, `change` 30 ms after pointerup (as a finger's can come): the level still goes to the speaker
+      const vols = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/z1/volume').map((h) => h.body);
+      const sent = vols().length;
+      await page.evaluate((sel) => {
+        const el = document.querySelector(sel); window.__dragSlider = el;
+        el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 7, pointerType: 'mouse', isPrimary: true }));
+        el.value = '71'; el.dispatchEvent(new Event('input', { bubbles: true }));
+      }, sliderSel);
+      // (nothing but the snapshot asks for the redraw; the outputs it asks for are in, they set the sliders too)
+      await fx.landed(page, /\/v1\/outputs$/, () => wsSend({ type: 'snapshot', seq: 3, boot: 'fixture-boot', library_rev: 0, zones: [{ ...Z1, transport: 'paused', error: 'waiting' }, Z2] }));
+      assert.ok(await until(() => page.evaluate(() => /waiting/.test(document.querySelector('#np .np-sub')?.textContent || ''))), 'the event is in the page while the slider is held');
+      await page.evaluate((sel) => new Promise((res) => {
+        const at = () => document.querySelector(sel);
+        at().dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 7, pointerType: 'mouse', isPrimary: true }));
+        setTimeout(() => { at().dispatchEvent(new Event('change', { bubbles: true })); res(); }, 30);
+      }), sliderSel);
+      assert.ok(await until(() => vols().slice(sent).some((b) => /71/.test(b))), `the level let go is the one sent (${vols().slice(sent).join()})`);
+      assert.ok(await until(() => page.evaluate(() => !window.__dragSlider.isConnected && document.querySelector('[data-zcard="z1"] [data-zt="toggle"]')?.title === 'Play' && !document.querySelector('[data-zcard="z3"]'))), 'the waiting redraw comes after it');
       assert.deepEqual(state.errors, [], `no page errors: ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   });

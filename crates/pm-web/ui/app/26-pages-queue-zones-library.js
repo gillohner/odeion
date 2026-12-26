@@ -485,16 +485,17 @@
               bindVolSlider(v, zoneOf);
               syncVolumeSliders(zoneOf());
               let flushT = null;
-              const flushZonesRedraw = () => {
+              const flushZonesRedraw = (ms) => {
                 clearTimeout(flushT);
                 flushT = setTimeout(() => {
                   if (state.zonesNeedsRedraw && state.view === 'zones' && !$('#main [data-zvol][data-dragging]')) {
                     state.zonesNeedsRedraw = false;
                     render();
                   }
-                }, 0);
+                }, ms);
               };
-              for (const ev of ['change', 'pointerup', 'pointercancel']) v.addEventListener(ev, flushZonesRedraw);
+              // (a finger's `change`, which sends the level, can come a moment after its pointerup: letGo waits as long)
+              for (const [ev, ms] of [['change', 0], ['pointerup', 100], ['pointercancel', 100]]) v.addEventListener(ev, () => flushZonesRedraw(ms));
               const mb = $('[data-volmute]', card); if (mb) mb.onclick = () => setZoneMute(zoneOf(), mb.getAttribute('aria-pressed') !== 'true');
             }
           });

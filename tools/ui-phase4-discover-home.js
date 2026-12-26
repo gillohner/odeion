@@ -343,7 +343,8 @@ const shotFull = async (page, filePath) => {
       await page.locator('#ptaggedSec').getByText('King Tubby Meets Rockers Uptown').waitFor();
       check((await page.locator('#pfollow').getAttribute('aria-pressed')) === 'true' && (await page.locator('#pfollowNote').count()) === 0, `${tag}: tag retry with follow_known=false keeps existing Following button`);
 
-      // Signed-out owner without a contact sees NO #pfollowNote (`g L4`)
+      // Signed-out owner without a contact sees NO #pfollowNote (`g L4`), also while the node hasn't said yet who is signed in
+      let whoIs = fx.held(); state.delay = (v) => (v === '/pubky' ? whoIs.wait : 0);
       state.fixtures[`/profiles/${ANA}`] = {
         body: {
           id: ANA, name: 'bgjx…xexo', known: false, following: false, follow_known: false, followers: 0, following_count: 0,
@@ -353,7 +354,16 @@ const shotFull = async (page, filePath) => {
       };
       await fx.go(page, `/person/${ANA}`);
       await page.locator('#ptaggedSec').getByText('Set the upstream contact in Settings').waitFor();
+      check((await page.locator('#pfollowNote').count()) === 0, `${tag}: signed-out owner without contact omits #pfollowNote before it is known who is signed in`);
+      await fx.landed(page, /\/v1\/pubky$/, whoIs.go);
       check((await page.locator('#pfollowNote').count()) === 0, `${tag}: signed-out owner without contact omits #pfollowNote`);
+      // Signed in, the same page has the note once that is known
+      whoIs = fx.held(); state.fixtures['/pubky'] = { body: { user: BEN } };
+      await fx.go(page, `/person/${ANA}`);
+      await page.locator('#ptaggedSec').getByText('Set the upstream contact in Settings').waitFor();
+      await fx.landed(page, /\/v1\/pubky$/, whoIs.go);
+      check(await page.locator('#pfollowNote').waitFor({ timeout: 5000 }).then(() => true, () => false), `${tag}: signed-in owner without contact gets #pfollowNote`);
+      delete state.fixtures['/pubky']; state.delay = 0;
       state.fixtures[`/profiles/${ANA}`] = homeAndExploreFixtures()[`/profiles/${ANA}`];
 
       // Change 6: Try again on the person page brings counts and picture when follow_known was already true or known changed

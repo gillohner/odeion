@@ -353,7 +353,6 @@
   };
   // In the zone's turn, as every Play (a second press while it gathers is taken once)
   const shuffleAllMine = async (o = {}) => {
-    if (!onBrowser(o) && !o.turn && !needZone(zoneOf(o), { play: true })) return false;
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z) }; } // (the press's number, before the songs are gathered: a late answer never replaces a newer queue)
     if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => shuffleAllMine(o2)); o = { ...o, turn: hereTurn() }; }
     const rw = readWait(zoneOf(o), '', o.turn && o.turn.signal);
