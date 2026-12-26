@@ -442,6 +442,29 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
           check(badHrefs.length === 1 && badHrefs[0] === 'https://example.org/ok', `${tag}: Person profile omits invalid/empty profile_url and links (${JSON.stringify(badHrefs)})`);
         }
 
+        // Signed-out Person: Try again on "Recently tagged" updates tagged_error BEFORE drawing Follow area
+        // so #pfollowNote hides when the retry reveals missing Pubky contact settings
+        if (w === 360) {
+          let signedOutTaggedErr = 'Pubky did not answer.';
+          await page.route('**/v1/pubky', (r) => json(r, { user: null, sync: { running: false } }));
+          await page.route(`**/v1/profiles/${PK2}`, (r) => json(r, {
+            ...makePerson(PK2, 'Grace Hopper', false),
+            follow_known: false,
+            tagged: [],
+            tagged_error: signedOutTaggedErr,
+          }));
+          await fx.go(page, `/person/${PK2}`);
+          await page.waitForSelector('#ptagretry');
+          const noteBefore = await page.locator('#pfollowNote').count();
+          signedOutTaggedErr = 'Set a Pubky contact in Settings';
+          await page.click('#ptagretry');
+          await until(() => page.evaluate(() => /Settings/.test(document.querySelector('#ptaggedSec')?.textContent || '')));
+          const noteAfter = await page.locator('#pfollowNote').count();
+          check(noteBefore === 1 && noteAfter === 0, `${tag}: signed-out Recently tagged retry updates Follow note after tagged_error (before=${noteBefore}, after=${noteAfter})`);
+          await page.unroute(`**/v1/profiles/${PK2}`);
+          await page.unroute('**/v1/pubky');
+        }
+
         // ---- 4. Smart collection: stickyHead Play appears on scroll ----
         await fx.go(page, '/smart/s1');
         await page.waitForSelector('#smplay');

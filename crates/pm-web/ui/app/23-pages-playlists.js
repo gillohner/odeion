@@ -178,33 +178,43 @@
               };
               keyAct(b);
             });
+            const unfollowJobs = state.unfollowJobs || (state.unfollowJobs = new Map());
             $$('[data-funfollow]', box).forEach((b) => {
-              b.onclick = async (e) => {
+              b.onclick = (e) => {
                 e.stopPropagation();
                 const idx = Number(b.dataset.funfollow); const f = list[idx];
                 const link = f && f.link;
                 if (!link) return;
+                const sel = `[data-funfollow][data-link="${CSS.escape(link)}"]`;
+                const cur = unfollowJobs.get(link);
+                if (cur && cur.p) return cur.p;
                 const had = document.activeElement === b;
-                const act = watchAct(had, b);
-                try {
-                  await api('DELETE', `/bookmarks?uri=${encodeURIComponent(link)}`);
-                  state.followedGen = (state.followedGen || 0) + 1;
-                  state.followedReq = null;
-                  const cur = Array.isArray(state.followedCache) ? state.followedCache : list;
-                  const next = cur.filter((x) => x.link !== link);
-                  state.followedCache = next;
-                  homeCache.clear();
-                  toast(`Unfollowed “${f.name || 'collection'}”`);
-                  const nextItem = next[Math.min(idx, Math.max(0, next.length - 1))];
-                  renderFollowed(next, null, had && !act.acted() ? { link: (nextItem && nextItem.link) || null, kind: 'tile' } : null);
-                } catch (er) {
-                  toast(er.message, 'error');
-                  if (b.isConnected && had && !act.acted() && lostFocus()) b.focus({ preventScroll: true });
-                } finally {
-                  act.stop();
-                }
+                const act = watchAct(had, sel);
+                return trackBusyJob(unfollowJobs, link, sel, { type: 'redrawn' }, async () => {
+                  try {
+                    await api('DELETE', `/bookmarks?uri=${encodeURIComponent(link)}`);
+                    state.followedGen = (state.followedGen || 0) + 1;
+                    state.followedReq = null;
+                    const curList = Array.isArray(state.followedCache) ? state.followedCache : list;
+                    const next = curList.filter((x) => x.link !== link);
+                    state.followedCache = next;
+                    homeCache.clear();
+                    toast(`Unfollowed “${f.name || 'collection'}”`);
+                    const nextItem = next[Math.min(idx, Math.max(0, next.length - 1))];
+                    if (navGen === plNavGen && state.view === 'playlists') renderFollowed(next, null, had && !act.acted() ? { link: (nextItem && nextItem.link) || null, kind: 'tile' } : null);
+                  } catch (er) {
+                    toast(er.message, 'error');
+                    if (had && !act.acted() && lostFocus()) {
+                      const nb = b.isConnected ? b : $(sel, main);
+                      if (nb) nb.focus({ preventScroll: true });
+                    }
+                  } finally {
+                    act.stop();
+                  }
+                });
               };
             });
+            reapplyBusyJobs(box, unfollowJobs);
           };
           const loadFollowed = async (fresh, hadFocus = null) => {
             const box = $('#plfollowedBox', main);
@@ -352,12 +362,15 @@
               await render();
               return true;
             }
+            const tagUpdated = !next.tagged_error || !!curPg.tagged_error;
+            if (tagUpdated) {
+              curPg = { ...curPg, tags: next.tags || [], tagged: next.tagged || [], tagged_error: next.tagged_error };
+            }
             if (next.follow_known !== false || curPg.follow_known === false) {
               curPg = { ...curPg, following: next.following, follow_known: next.follow_known, profile_url: next.profile_url || curPg.profile_url, name: next.name || curPg.name, you: next.you };
               drawFollowArea(curPg);
             }
-            if (!next.tagged_error || !!curPg.tagged_error) {
-              curPg = { ...curPg, tags: next.tags || [], tagged: next.tagged || [], tagged_error: next.tagged_error };
+            if (tagUpdated) {
               drawTagsSec(curPg);
             }
             return false;
