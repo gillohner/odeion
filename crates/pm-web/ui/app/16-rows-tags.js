@@ -612,7 +612,8 @@
   const tagLabels = { mine: null };
   // Half-typed tags, per page and group: they outlive the page being drawn again (a tag added in the other group,
   // Pubky's answer). One being sent is kept apart until it lands, so it is never offered twice
-  const heroDrafts = new Map(); const heroDraftFocus = new Set(); const heroSending = new Set(); let heroNow = null;
+  const heroDrafts = new Map(); const heroDraftFocus = new Set(); const heroSuggFocus = new Map(); const heroSending = new Set(); const heroTagJobs = new Map(); let heroNow = null;
+  const hasHeroJob = (dk) => { for (const j of heroTagJobs.values()) if (j.dk === dk) return true; return false; };
   // A tags Try again whose page read is still on its way, per page (both groups: one read): { gen, p }
   const heroRetrying = new Map();
   // An in-flight hero song Match ("Which song is this?"), per page: { gen, p }
@@ -659,7 +660,7 @@
     };
     look();
   });
-  const openHeroAdd = async (box, ht, b, focus = true) => {
+  const openHeroAdd = async (box, ht, b, focus = true, suggFocus = null) => {
     const g = ht.groups.find((x) => x.scope === b.dataset.htagPlus); if (!g) return;
     b.hidden = true;
     b.insertAdjacentHTML('afterend', `<input class="taginput" data-htag-add="${g.scope}" list="htagsugg-${g.scope}" maxlength="20" autocomplete="off" enterkeyhint="done" placeholder="Add a tag…" aria-label="Add a tag ${esc(lower1(g.name))}"><span class="muted small tag-hint">${hasSeenTagNotice() ? 'Public on your homeserver' : 'Tags are public on Pubky'}</span><div class="htag-sugg" data-htag-sugg="${g.scope}"></div>`);
@@ -671,47 +672,103 @@
     const close = () => { pickingSugg = false; heroDrafts.delete(dk); heroDraftFocus.delete(dk); inp.remove(); hint.remove(); suggEl.remove(); b.hidden = false; };
     if (focus) inp.focus();
     inp.oninput = () => { if (inp.value.trim()) heroDrafts.set(dk, inp.value); else heroDrafts.delete(dk); };
-    const submitLabel = async (raw, fromSugg = false) => {
+    const submitLabel = (raw, fromSugg = false, from = null, ev = null) => {
       pickingSugg = false;
       const label = cleanTag(raw); if (!label) { toast('Enter a tag', 'error'); return; }
-      const at = document.activeElement; const tr = trackHeroFocus(suggEl.contains(at) ? at : inp, ht.page);
-      inp.disabled = true; if (!fromSugg && inp.value.trim()) heroDrafts.set(dk, label); heroSending.add(dk);
-      try {
-        await api('PUT', '/tags', { ...g.ref, label });
-        markTagNoticeSeen(); invalidateTagCaches();
-        heroSending.delete(dk); heroDrafts.delete(dk); heroDraftFocus.delete(dk); toast(`Tagged #${label}`);
-        render().then(() => heldDrawn(ht), () => heldDrawn(ht));
-        await latestDraw(tr.gen);
-        tr.done((nb) => heroAddFocus(nb, g.scope));
-      } catch (er) {
-        heroSending.delete(dk); toast(er.message, 'error');
-        if (inp.isConnected) { inp.disabled = false; if (tr.active() && lostFocus()) inp.focus(); tr.clear(); if (ht.later) { ht.later = false; drawHeroTags(ht); } }
-        // The page was drawn again meanwhile (the other group's tag landed): what was typed comes back there
-        // (a redraw this page held won't come now)
-        else { if (tr.active() && lostFocus()) heroDraftFocus.add(dk); tr.clear(); if (heroNow && heroNow.page === ht.page) drawHeroTags(heroNow); if (!$('#htags')) heroDraftFocus.delete(dk); heldDrawn(ht); }
+      const jobKey = `${dk}|${label}`;
+      const cur = heroTagJobs.get(jobKey);
+      if (cur && cur.p) {
+        if (!fromSugg) toast(`#${label} is being saved`);
+        return cur.p;
       }
+      const at = document.activeElement;
+      const tr = trackHeroFocus(from && suggEl.contains(from) ? from : (suggEl.contains(at) ? at : inp), ht.page);
+      if (!fromSugg) { inp.disabled = true; if (inp.value.trim()) heroDrafts.set(dk, label); heroSending.add(dk); }
+      const sel = `[data-tsugg="${CSS.escape(label)}" i]`;
+      const tok = {};
+      const out = trackBusyJob(heroTagJobs, jobKey, sel, ev, async () => {
+        try {
+          await api('PUT', '/tags', { ...g.ref, label });
+          markTagNoticeSeen(); invalidateTagCaches();
+          if (!fromSugg) { heroSending.delete(dk); heroDrafts.delete(dk); heroDraftFocus.delete(dk); }
+          else if (cleanTag(heroDrafts.get(dk)) === label) heroDrafts.delete(dk);
+          toast(`Tagged #${label}`);
+          render().then(() => heldDrawn(ht), () => heldDrawn(ht));
+          await latestDraw(tr.gen);
+          tr.done((nb) => heroAddFocus(nb, g.scope));
+        } catch (er) {
+          const curJob = heroTagJobs.get(jobKey);
+          if (curJob && curJob.tok === tok) heroTagJobs.delete(jobKey);
+          if (!fromSugg) heroSending.delete(dk);
+          toast(er.message, 'error');
+          if (suggEl.isConnected) {
+            if (!fromSugg) inp.disabled = false;
+            if (tr.active() && lostFocus()) {
+              const to = fromSugg ? ($(sel, suggEl) || $('[data-tsugg]', suggEl) || inp) : inp;
+              if (to) to.focus({ preventScroll: true });
+            }
+            tr.clear();
+            if (ht.later && !hasHeroJob(dk)) { ht.later = false; drawHeroTags(ht); }
+          } else {
+            // The page was drawn again meanwhile (the other group's tag landed): what was typed comes back there
+            // (a redraw this page held won't come now)
+            if (tr.active() && lostFocus()) {
+              if (!fromSugg || !heroDrafts.has(dk)) heroDraftFocus.add(dk);
+              else heroSuggFocus.set(dk, label);
+            }
+            tr.clear();
+            if (heroNow && heroNow.page === ht.page) drawHeroTags(heroNow);
+            if (!$('#htags')) { heroDraftFocus.delete(dk); heroSuggFocus.delete(dk); }
+            heldDrawn(ht);
+          }
+        }
+      }, { dk, label, tok });
+      reapplyBusyJobs(suggEl, heroTagJobs, (j) => j.dk === dk);
+      return out;
     };
     inp.onkeydown = async (e) => {
       if (escKey(e)) { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
       if (e.key !== 'Enter' || e.repeat || e.isComposing || e.keyCode === 229 || inp.disabled) return; // (held down, it would send a refused tag again and again)
       await submitLabel(inp.value.trim());
     };
-    inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement) && !suggEl.matches(':hover')) close(); pickingSugg = false; }, 220);
+    inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && !hasHeroJob(dk) && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement) && !suggEl.matches(':hover')) close(); pickingSugg = false; }, 220);
+    suggEl.onkeydown = (e) => { if (!escKey(e)) return; e.preventDefault(); e.stopPropagation(); close(); b.focus(); };
+    suggEl.addEventListener('focusout', inp.onblur);
     const own = (g.own || []).map((t) => t.label);
     const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...(x.own || []).map((t) => t.label)]);
     const fill = () => { const dl = $(`#htagsugg-${g.scope}`, box); if (dl) dl.innerHTML = newTagsOnly({ mine: [...new Set([...here, ...(tagLabels.mine || [])])].map((label) => ({ label })) }, own).mine.slice(0, 200).map(({ label: l }) => `<option value="${esc(l)}"></option>`).join(''); };
     fill();
     if (!tagLabels.mine) { try { tagLabels.mine = [...new Set(((await api('GET', '/tags')).tags || []).map((t) => t.label))]; if (suggEl.isConnected) fill(); } catch { /* this page's labels will do */ } }
     if (suggEl.isConnected && canTag()) {
+      let acted = false;
+      const mark = (e) => { if (!e.repeat) acted = true; };
+      if (suggFocus !== null) {
+        suggEl.dataset.pendingSugg = suggFocus;
+        for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: navCtl.signal });
+      }
       const sug = await api('GET', `/tags/suggestions?${qsOf(g.ref)}`).catch(() => null);
-      if (suggEl.isConnected && sug) {
-        suggEl.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, own));
-        bindTagSuggestions(suggEl, (lbl) => submitLabel(lbl, true));
+      if (suggFocus !== null) for (const ev of ['pointerdown', 'keydown']) document.removeEventListener(ev, mark, { capture: true });
+      delete suggEl.dataset.pendingSugg;
+      if (suggEl.isConnected) {
+        let focused = false;
+        if (sug) {
+          suggEl.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, own));
+          bindTagSuggestions(suggEl, (lbl, btn, ev) => submitLabel(lbl, true, btn, ev));
+          reapplyBusyJobs(suggEl, heroTagJobs, (j) => j.dk === dk);
+          if (suggFocus !== null && !acted && lostFocus()) {
+            const sf = (suggFocus && $(`[data-tsugg="${CSS.escape(suggFocus)}" i]`, suggEl)) || $('[data-tsugg]', suggEl);
+            if (sf) { sf.focus({ preventScroll: true }); focused = true; }
+          }
+        }
+        if (suggFocus !== null && !focused && !acted && lostFocus()) {
+          if (inp.value.trim()) inp.focus({ preventScroll: true });
+          else { close(); b.focus({ preventScroll: true }); }
+        }
       }
     }
   };
-  // (after a tag was added, or the song matched: the group's +, else its Try again, else what it shows)
-  const heroAddFocus = (nb, scope) => [`[data-htag-plus="${scope}"]`, `[data-htag-retry="${scope}"]`, `[data-htag-pubretry="${scope}"]`, `[data-htag-more="${scope}"]`, `.tgroup[data-tag-scope="${scope}"] button`].map((s) => firstShown(s, nb)).find(Boolean) || null;
+  // (after a tag was added, or the song matched: the group's +, else its open box, its Try again, or what it shows)
+  const heroAddFocus = (nb, scope) => [`[data-htag-plus="${scope}"]`, `input[data-htag-add="${scope}"]`, `[data-htag-retry="${scope}"]`, `[data-htag-pubretry="${scope}"]`, `[data-htag-more="${scope}"]`, `.tgroup[data-tag-scope="${scope}"] button`].map((s) => firstShown(s, nb)).find(Boolean) || null;
   // Where the focus goes in a group of tags drawn again: its Try again, its +, else (a tag being typed hides
   // the +) the box it is typed in or the group's first tag; for Pubky's part (`pub`) its own Try again
   // first, and a tag before the box
@@ -905,8 +962,15 @@
     // redraw waits for its answer
     heroNow = ht;
     const typing = $$('input[data-htag-add]', box);
-    if (typing.some((t) => t.disabled)) { ht.later = true; return ht.held || (ht.held = new Promise((res) => { ht.release = res; })); }
-    const open = new Map(typing.map((t) => [t.dataset.htagAdd, { value: t.value, focus: document.activeElement === t || !!document.activeElement?.closest?.(`[data-htag-sugg="${t.dataset.htagAdd}"]`) }]));
+    if (typing.some((t) => t.disabled || hasHeroJob(`${ht.page}|${t.dataset.htagAdd}`))) { ht.later = true; return ht.held || (ht.held = new Promise((res) => { ht.release = res; })); }
+    const ae = document.activeElement;
+    const open = new Map(typing.map((t) => {
+      const sc = t.dataset.htagAdd;
+      const sg = $(`[data-htag-sugg="${sc}"]`, box);
+      const inSugg = ae && sg && sg.contains(ae);
+      const pendSugg = sg && sg.dataset.pendingSugg != null ? sg.dataset.pendingSugg : null;
+      return [sc, { value: t.value, focus: ae === t, suggFocus: inSugg ? (ae.dataset?.tsugg || '') : pendSugg }];
+    }));
     // A group's + or Try again with the focus keeps it across the redraw (Pubky's answer coming in);
     // a Try again gone meanwhile (your tags read, Pubky's answer in) hands it to the group's +, or, with
     // no + (a listener), to its first tag
@@ -923,9 +987,17 @@
     ) : null;
     // What was typed on this page before it was drawn again, except one being sent
     let plusWant = null; // (a suggestion refused after a redraw: no box to open again, the + gets the focus)
-    ht.groups.forEach((g) => { const dk = `${ht.page}|${g.scope}`; const wantFocus = heroDraftFocus.has(dk); heroDraftFocus.delete(dk); if (wantFocus && !open.has(g.scope) && !heroDrafts.has(dk)) plusWant = g.scope; if (!open.has(g.scope) && heroDrafts.has(dk) && !heroSending.has(dk)) open.set(g.scope, { value: heroDrafts.get(dk), focus: wantFocus && lostFocus() }); });
+    ht.groups.forEach((g) => {
+      const dk = `${ht.page}|${g.scope}`;
+      const wantFocus = heroDraftFocus.has(dk); heroDraftFocus.delete(dk);
+      const wantSugg = heroSuggFocus.get(dk) ?? null; heroSuggFocus.delete(dk);
+      if (wantFocus && !open.has(g.scope) && !heroDrafts.has(dk)) plusWant = g.scope;
+      const cur = open.get(g.scope);
+      if (cur && cur.suggFocus === null && !cur.focus && wantSugg !== null && lostFocus()) cur.suggFocus = wantSugg;
+      if (!cur && heroDrafts.has(dk) && !heroSending.has(dk)) open.set(g.scope, { value: heroDrafts.get(dk), focus: !wantSugg && wantFocus && lostFocus(), suggFocus: wantSugg && lostFocus() ? wantSugg : null });
+    });
     // An empty input nobody is in isn't kept (it would never close)
-    const drafts = [...open].filter(([, d]) => d.value.trim() || d.focus).map(([scope, d]) => ({ scope, ...d }));
+    const drafts = [...open].filter(([, d]) => d.value.trim() || d.focus || d.suggFocus !== null).map(([scope, d]) => ({ scope, ...d }));
     // Not matched yet: one small row under Play and the others (owner, 2026-11-08: the full-width
     // button above Play was "placed weirdly and very large"); other notes stay with the tags
     const slot = $('#hmatch');
@@ -936,7 +1008,7 @@
       const mb = $('[data-htag-match]', slot); if (mb) bindHeroMatch(mb, ht);
     }
     bindHeroTags(box, ht);
-    drafts.forEach((d) => { const b = $(`[data-htag-plus="${d.scope}"]`, box); if (b) { openHeroAdd(box, ht, b, d.focus); const inp = $(`input[data-htag-add="${d.scope}"]`, box); if (inp) inp.value = d.value; } });
+    drafts.forEach((d) => { const b = $(`[data-htag-plus="${d.scope}"]`, box); if (b) { openHeroAdd(box, ht, b, d.focus, d.suggFocus); const inp = $(`input[data-htag-add="${d.scope}"]`, box); if (inp) inp.value = d.value; } });
     foldHeroTags(box);
     if (plusWant && lostFocus()) { const p = firstShown(`[data-htag-plus="${plusWant}"]`, box); if (p) p.focus({ preventScroll: true }); }
     if (fbScope && lostFocus()) {

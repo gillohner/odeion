@@ -205,6 +205,10 @@
           const wasBlurbOpen = again ? !!($('#iblurbmore', main) && $('#iblurb', main) && !$('#iblurb', main).classList.contains('clamp')) : false;
           const wasNotesOpen = again ? !!($('#notesmore', main) && $('#notes', main) && !$('#notes', main).classList.contains('clamp')) : false;
           const place = again ? keepPlace() : null;
+          const ha = again ? document.activeElement : null;
+          const haScope = ha && ha.matches('#htags input[data-htag-add]') ? ha.dataset.htagAdd : null;
+          const haSel = haScope ? [ha.selectionStart, ha.selectionEnd] : null;
+          if (haScope) heroDraftFocus.add(`${kind}:${id}|${haScope}`);
           main.innerHTML = `<div class="pagebar">${backBtn(parent ? `item:${parent.kind}:${parent.id}` : pg.section, parent ? parent.name : sectionName)}${crumbBar}</div>`
             + (pg.reading ? `<p class="muted small reading">Reading this link on Pinakes… versions and tags appear in a moment.</p>` : '')
             + (pg.pending ? `<p class="muted small reading" role="status"><span class="spin"></span> Getting the songs and albums${pg.plays_from && pg.plays_from.service ? ` from ${esc(SERVICE_NAMES[pg.plays_from.service] || pg.plays_from.service)}` : ''}…</p>` : '')
@@ -340,7 +344,13 @@
               });
             }
           }).catch(() => { /* extras are a bonus */ });
-          if (offers('tags')) drawHeroTags(ht);
+          if (offers('tags')) {
+            drawHeroTags(ht);
+            if (haScope && haSel) {
+              const ni = $(`#htags input[data-htag-add="${haScope}"]`);
+              if (ni && document.activeElement === ni && haSel[0] != null) try { ni.setSelectionRange(haSel[0], haSel[1]); } catch { /* unsupported input */ }
+            }
+          }
           // One group's ask of Pubky; the group's Try again (Pubky tags didn't load) asks again with it
           // and spins until the answer is drawn. The ask on its way is the group's (g.pubAsking): a Try
           // again drawn meanwhile (the other group's answer) spins with it and asks nothing more. An answer
