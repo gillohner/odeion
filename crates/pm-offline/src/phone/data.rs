@@ -1354,17 +1354,9 @@ fn merge_smart_map(l: &mut Local, prefs: &Value) -> bool {
         }
         match serde_json::from_value::<StoredSmart>(val.clone()) {
             Ok(rem) => {
-                if rem.rules.reach == "suggested" {
-                    continue;
-                }
-                if l.smart.get(id).is_some_and(|loc| loc.rules.reach == "suggested") {
-                    if let Some(&del_at) = l.smart_deleted.get(id) {
-                        if del_at >= rem.updated_at {
-                            to_queue.push((id.clone(), del_at));
-                        } else {
-                            l.smart_deleted.remove(id);
-                        }
-                    }
+                if rem.rules.reach == "suggested"
+                    || l.smart.get(id).is_some_and(|loc| loc.rules.reach == "suggested")
+                {
                     continue;
                 }
                 if let Some(&del_at) = l.smart_deleted.get(id) {

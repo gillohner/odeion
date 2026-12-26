@@ -1,8 +1,11 @@
-//! Shared social v1 tag normalization, validation, and counting helpers
+//! Shared social v1 tag normalization, validation, counting, and Pinakes cache policy helpers
 //! used by both `pm-api` (node) and `pm-offline` (phone mode).
 
 use crate::{ids, pinakes::Credit, v1};
-pub use pm_model::text::{hyphenate_tag_label, is_artist_name_label};
+pub use pm_model::text::{
+    decide_cache_update, hyphenate_tag_label, is_artist_name_label, CacheDecision, CacheStatus,
+    ERROR_RETRY_SECS, NONE_RETRY_SECS, OK_REFRESH_SECS, PENDING_RETRY_SECS,
+};
 use pubky_social_specs::traits::HasIdPath;
 use pubky_social_specs::PubkySocialTag;
 use serde::{Deserialize, Serialize};
@@ -285,5 +288,108 @@ mod tests {
         assert_eq!(clean_suggested_label("supercalifragilisticgenre", &[]), None);
         // Invalid social tag chars like ':' or ',' are dropped
         assert_eq!(clean_suggested_label("bad:tag", &[]), None);
+    }
+
+    #[test]
+    fn decide_cache_update_covers_all_status_and_outcome_pairs() {
+        let now = 1_000_000;
+        let currents = [
+            None,
+            Some((CacheStatus::Ok, now + OK_REFRESH_SECS)),
+            Some((CacheStatus::None, now + 100)),
+            Some((CacheStatus::LookupEmpty, now + 100)),
+            Some((CacheStatus::Pending, now + 60)),
+            Some((CacheStatus::Error, now + 600)),
+        ];
+        let incomings = [
+            (CacheStatus::Ok, true, now + OK_REFRESH_SECS),
+            (CacheStatus::LookupEmpty, false, now + NONE_RETRY_SECS),
+            (CacheStatus::Pending, false, now + PENDING_RETRY_SECS),
+            (CacheStatus::None, false, now + NONE_RETRY_SECS),
+            (CacheStatus::Error, false, now + ERROR_RETRY_SECS),
+        ];
+
+        for cur in currents {
+            let cur_arg = cur.map(|(st, r)| (st.as_str(), r));
+            for &(inc_st, has_tags, req_retry) in &incomings {
+                let dec = decide_cache_update(cur_arg, inc_st, has_tags, now, req_retry);
+                if has_tags {
+                    assert_eq!(
+                        dec,
+                        CacheDecision::Write {
+                            status: CacheStatus::Ok,
+                            next_retry_at: req_retry,
+                        },
+                        "tags found must always write ok (cur={cur:?})"
+                    );
+                    continue;
+                }
+                match (cur.map(|(s, _)| s), inc_st) {
+                    (Some(CacheStatus::Ok), CacheStatus::Error) => assert_eq!(
+                        dec,
+                        CacheDecision::KeepExisting {
+                            next_retry_at: now + OK_REFRESH_SECS,
+                        }
+                    ),
+                    (Some(CacheStatus::Ok), CacheStatus::Pending) => assert_eq!(
+                        dec,
+                        CacheDecision::KeepExisting {
+                            next_retry_at: now + OK_REFRESH_SECS,
+                        }
+                    ),
+                    (Some(CacheStatus::Ok), CacheStatus::LookupEmpty | CacheStatus::None) => assert_eq!(
+                        dec,
+                        CacheDecision::KeepExisting {
+                            next_retry_at: now + OK_REFRESH_SECS,
+                        }
+                    ),
+                    (Some(CacheStatus::None), CacheStatus::LookupEmpty) => assert_eq!(
+                        dec,
+                        CacheDecision::KeepExisting {
+                            next_retry_at: now + NONE_RETRY_SECS,
+                        }
+                    ),
+                    (Some(CacheStatus::Pending | CacheStatus::Error), CacheStatus::LookupEmpty) => {
+                        assert_eq!(
+                            dec,
+                            CacheDecision::Write {
+                                status: CacheStatus::LookupEmpty,
+                                next_retry_at: now + NONE_RETRY_SECS,
+                            },
+                            "lookup_empty over pending/error must write lookup_empty with 21d wait (cur={cur:?})"
+                        )
+                    }
+                    (_, CacheStatus::Pending) => assert_eq!(
+                        dec,
+                        CacheDecision::Write {
+                            status: CacheStatus::Pending,
+                            next_retry_at: now + PENDING_RETRY_SECS,
+                        }
+                    ),
+                    (_, CacheStatus::Error) => assert_eq!(
+                        dec,
+                        CacheDecision::Write {
+                            status: CacheStatus::Error,
+                            next_retry_at: now + ERROR_RETRY_SECS,
+                        }
+                    ),
+                    (_, CacheStatus::None) => assert_eq!(
+                        dec,
+                        CacheDecision::Write {
+                            status: CacheStatus::None,
+                            next_retry_at: now + NONE_RETRY_SECS,
+                        }
+                    ),
+                    (None | Some(CacheStatus::LookupEmpty), CacheStatus::LookupEmpty) => assert_eq!(
+                        dec,
+                        CacheDecision::Write {
+                            status: CacheStatus::LookupEmpty,
+                            next_retry_at: now + NONE_RETRY_SECS,
+                        }
+                    ),
+                    _ => unreachable!("handled above: cur={cur:?} inc={inc_st:?}"),
+                }
+            }
+        }
     }
 }

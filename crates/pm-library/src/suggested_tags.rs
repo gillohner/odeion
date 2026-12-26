@@ -11,19 +11,12 @@ use crate::error::Result;
 use crate::matching::plain_name;
 use pm_model::ids::{parse_pinakes_uri, MusicUri};
 use pm_model::text::is_artist_name_label;
+use pm_model::text::{decide_cache_update, CacheDecision, CacheStatus};
+pub use pm_model::text::{ERROR_RETRY_SECS, NONE_RETRY_SECS, OK_REFRESH_SECS, PENDING_RETRY_SECS};
 use pm_model::TrackId;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-
-/// Refresh `ok` entries after 90 days.
-pub const OK_REFRESH_SECS: i64 = 90 * 86_400;
-/// Re-check `none` entries after 21 days.
-pub const NONE_RETRY_SECS: i64 = 21 * 86_400;
-/// Re-check `202` pending resolve entries after 2 minutes.
-pub const PENDING_RETRY_SECS: i64 = 120;
-/// Re-check failed resolve entries after 1 hour.
-pub const ERROR_RETRY_SECS: i64 = 3_600;
 
 /// Attribution line for a Pinakes suggested tag or genre fact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,74 +317,41 @@ impl Library {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
 
-        let existing: Option<(String, String, String)> = tx
+        let existing: Option<(String, i64)> = tx
             .query_row(
-                "SELECT status, labels_json, genres_json FROM pinakes_tag_cache WHERE uri = ?1",
+                "SELECT status, next_retry_at FROM pinakes_tag_cache WHERE uri = ?1",
                 params![canonical_uri],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let existing_status = existing.as_ref().map(|x| x.0.as_str());
 
         let labels = dedupe_keep_order(&write.labels);
         let genres = dedupe_keep_order(&write.genres);
         let has_incoming_tags = !labels.is_empty() || !genres.is_empty();
+        let incoming_status = CacheStatus::parse(&write.status).unwrap_or(CacheStatus::Error);
 
-        // Never downgrade/clobber an 'ok' row on lookup_empty, empty 202 Pending, or transient error,
-        // and advance `next_retry_at` on existing non-empty/retryable rows on `lookup_empty` so
-        // missing items do not spin in `plan_bulk_lookup` or `next_resolve_candidates`.
-        if !has_incoming_tags {
-            if write.status == "error" && existing_status == Some("ok") {
-                let retry_at = write.next_retry_at.max(write.fetched_at + ERROR_RETRY_SECS);
+        let (status, next_retry_at) = match decide_cache_update(
+            existing.as_ref().map(|(s, r)| (s.as_str(), *r)),
+            incoming_status,
+            has_incoming_tags,
+            write.fetched_at,
+            write.next_retry_at,
+        ) {
+            CacheDecision::KeepExisting { next_retry_at } => {
                 tx.execute(
-                    "UPDATE pinakes_tag_cache SET fetched_at = ?2, next_retry_at = MAX(next_retry_at, ?3) WHERE uri = ?1",
-                    params![canonical_uri, write.fetched_at, retry_at],
+                    "UPDATE pinakes_tag_cache SET fetched_at = ?2, next_retry_at = ?3 WHERE uri = ?1",
+                    params![canonical_uri, write.fetched_at, next_retry_at],
                 )?;
                 tx.commit()?;
                 return Ok(());
             }
-            if write.status == "pending" && existing_status == Some("ok") {
-                let retry_at = write.next_retry_at.max(write.fetched_at + PENDING_RETRY_SECS);
-                tx.execute(
-                    "UPDATE pinakes_tag_cache SET fetched_at = ?2, next_retry_at = MAX(next_retry_at, ?3) WHERE uri = ?1",
-                    params![canonical_uri, write.fetched_at, retry_at],
-                )?;
-                tx.commit()?;
-                return Ok(());
-            }
-            if write.status == "lookup_empty"
-                && matches!(
-                    existing_status,
-                    Some("ok") | Some("none") | Some("pending") | Some("error")
-                )
-            {
-                let floor = match existing_status {
-                    Some("pending") => write.fetched_at + PENDING_RETRY_SECS,
-                    Some("error") => write.fetched_at + ERROR_RETRY_SECS,
-                    _ => write.fetched_at + NONE_RETRY_SECS,
-                };
-                tx.execute(
-                    "UPDATE pinakes_tag_cache SET fetched_at = ?2, next_retry_at = MAX(next_retry_at, ?3) WHERE uri = ?1",
-                    params![canonical_uri, write.fetched_at, floor],
-                )?;
-                tx.commit()?;
-                return Ok(());
-            }
-        }
+            CacheDecision::Write {
+                status,
+                next_retry_at,
+            } => (status.as_str(), next_retry_at),
+        };
 
         let isrcs = dedupe_keep_order(&write.isrcs);
-        let status = if has_incoming_tags {
-            "ok"
-        } else {
-            write.status.as_str()
-        };
-        let next_retry_at = match status {
-            "ok" => write.next_retry_at,
-            "pending" => write.next_retry_at.max(write.fetched_at + PENDING_RETRY_SECS),
-            "error" => write.next_retry_at.max(write.fetched_at + ERROR_RETRY_SECS),
-            "lookup_empty" | "none" => write.next_retry_at.max(write.fetched_at + NONE_RETRY_SECS),
-            _ => write.next_retry_at,
-        };
 
         // When fresh catalogue `labels` arrive non-empty without new `genres` (e.g. upgrade from
         // stopgap resolve -> catalogue lookup), replace old stopgap genres so stale fallback goes.
@@ -405,10 +365,7 @@ impl Library {
                kind = excluded.kind,
                mbid = COALESCE(excluded.mbid, pinakes_tag_cache.mbid),
                isrcs_json = CASE WHEN excluded.isrcs_json != '[]' THEN excluded.isrcs_json ELSE pinakes_tag_cache.isrcs_json END,
-               labels_json = CASE
-                 WHEN excluded.status = 'lookup_empty' AND pinakes_tag_cache.status = 'ok' THEN pinakes_tag_cache.labels_json
-                 ELSE excluded.labels_json
-               END,
+               labels_json = excluded.labels_json,
                genres_json = CASE
                  WHEN excluded.genres_json != '[]' THEN excluded.genres_json
                  WHEN excluded.labels_json != '[]' THEN '[]'

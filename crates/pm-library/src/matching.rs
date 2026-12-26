@@ -1105,7 +1105,7 @@ impl Library {
 
     /// Backfill `mb_matches` for albums and artists from what `identify` already cached
     /// (`identify_mb_cache`, `identify_state.release_mbid`, and `fingerprints.lookup_json`),
-    /// reading under the outer [`LibraryLock`], parsing JSON without holding it, and writing in
+    /// reading under the outer [`LibraryLock`](crate::LibraryLock), parsing JSON without holding it, and writing in
     /// short batches under it.
     pub fn backfill_matches_from_identify_with_lock(
         lib_lock: &crate::LibraryLock,

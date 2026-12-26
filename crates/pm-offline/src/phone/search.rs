@@ -10,7 +10,6 @@ use axum::response::{IntoResponse, Response};
 use pm_sources::search::{hit_of, SearchHit, SourceAnswer};
 use pm_sources::types::SourceHit;
 use serde::Deserialize;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -95,27 +94,43 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
     let Ok(l) = super::data::load(p) else {
         return Vec::new();
     };
+    let want: Vec<String> = labels
+        .iter()
+        .map(|lb| pm_pubky::smart_rules::norm_tag(lb))
+        .collect();
     let shown = labels
         .iter()
         .map(|lb| format!("#{lb}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let mut by_uri: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-    for t in l.tags.values().filter(|t| labels.contains(&t.label)) {
-        by_uri.entry(t.uri.clone()).or_default().push(t.label.clone());
-    }
-    let songs = p.songs.list();
+    let sugg_on = include_suggested && super::suggested::enabled(&l);
     let mut out = Vec::new();
-    let mut seen_uris = std::collections::HashSet::new();
-    for (uri, got) in by_uri {
-        if !labels.iter().all(|lb| got.contains(lb)) {
+    // `merged_songs` puts local files first, then deduplicated external links, preserving duplicate
+    // local files as distinct playable `lib-` hits while joining matching URI/MBID/ISRC copies.
+    for m in super::suggested::merged_songs(p, &l) {
+        if out.len() >= limit as usize {
+            break;
+        }
+        let user_matched = want.iter().all(|w| m.user_tags.contains(w));
+        let sugg_matched = sugg_on
+            && !user_matched
+            && want
+                .iter()
+                .all(|w| m.user_tags.contains(w) || m.suggested_tags.iter().any(|st| st == w));
+        if !user_matched && !sugg_matched {
             continue;
         }
-        seen_uris.insert(uri.clone());
-        if let Some(s) = songs
-            .iter()
-            .find(|s| s.canonical.as_deref() == Some(uri.as_str()))
-        {
+        let keys: Vec<String> = m
+            .keys
+            .into_iter()
+            .filter(|k| k.starts_with("mb:") || k.starts_with("isrc:"))
+            .collect();
+        let (tagged, suggested) = if user_matched {
+            (Some(shown.clone()), None)
+        } else {
+            (None, Some(shown.clone()))
+        };
+        if let Some(s) = m.song {
             out.push(SearchHit {
                 kind: "song".into(),
                 title: s.title.clone(),
@@ -129,116 +144,20 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
                 album: s.album.clone(),
                 duration_ms: s.duration_ms,
                 year: s.year,
-                tagged: Some(shown.clone()),
+                keys,
+                tagged,
+                suggested,
                 ..Default::default()
             });
         } else {
             out.push(SearchHit {
                 kind: "song".into(),
-                title: uri.clone(),
-                id: pm_sources::pages::page_id(&uri),
-                page: Some(uri),
-                tagged: Some(shown.clone()),
-                ..Default::default()
-            });
-        }
-        if out.len() >= limit as usize {
-            return out;
-        }
-    }
-
-    if include_suggested && super::suggested::enabled(&l) {
-        let mut seen_keys: HashSet<String> = HashSet::new();
-        for hit in &out {
-            seen_keys.extend(hit.keys.iter().cloned());
-        }
-        for u in &seen_uris {
-            seen_keys.extend(super::suggested::song_keys(&l, u));
-        }
-        // Match local phone songs FIRST so untagged local tracks keep their playable `lib-` hit
-        // ahead of cached service/ISRC URIs that share the same MBID, ISRC, or address.
-        for s in &songs {
-            if out.len() >= limit as usize {
-                break;
-            }
-            let Some(u) = s.canonical.as_deref() else {
-                continue;
-            };
-            if seen_uris.contains(u) {
-                continue;
-            }
-            let song_k = super::suggested::song_keys(&l, u);
-            if song_k.iter().any(|k| seen_keys.contains(k)) {
-                continue;
-            }
-            let artist_refs: Vec<&str> = s.artists.iter().map(String::as_str).collect();
-            let stags = super::suggested::tags_for_sources_excluding(&l, &[("song", u)], &artist_refs);
-            if !labels.iter().all(|lb| stags.iter().any(|t| t.label == *lb)) {
-                continue;
-            }
-            seen_uris.insert(u.to_string());
-            let keys: Vec<String> = song_k
-                .iter()
-                .filter(|k| k.starts_with("mb:") || k.starts_with("isrc:"))
-                .cloned()
-                .collect();
-            seen_keys.extend(song_k);
-            out.push(SearchHit {
-                kind: "song".into(),
-                title: s.title.clone(),
-                subtitle: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
-                image: s
-                    .album_id()
-                    .filter(|_| s.cover.is_some())
-                    .map(|a| format!("/v1/library/albums/{a}/cover")),
-                id: format!("lib-{}", s.id),
-                track_id: Some(s.id),
-                album: s.album.clone(),
-                duration_ms: s.duration_ms,
-                year: s.year,
+                title: m.primary_uri.clone(),
+                id: pm_sources::pages::page_id(&m.primary_uri),
+                page: Some(m.primary_uri),
                 keys,
-                suggested: Some(shown.clone()),
-                ..Default::default()
-            });
-        }
-
-        let mut entries: Vec<(&String, &super::data::StoredSuggested)> = l
-            .suggested_cache
-            .iter()
-            .filter(|(_, row)| row.status == "ok" && row.kind == "track")
-            .collect();
-        entries.sort_by(|a, b| a.0.cmp(b.0));
-
-        for (uri, row) in entries {
-            if out.len() >= limit as usize {
-                break;
-            }
-            if !seen_uris.insert(uri.clone()) {
-                continue;
-            }
-            let song_k = super::suggested::song_keys(&l, uri);
-            if song_k.iter().any(|k| seen_keys.contains(k)) {
-                continue;
-            }
-            let artist_refs: Vec<&str> = row.artist_names.iter().map(String::as_str).collect();
-            let stags =
-                super::suggested::tags_for_sources_excluding(&l, &[("song", uri.as_str())], &artist_refs);
-            if !labels.iter().all(|lb| stags.iter().any(|t| t.label == *lb)) {
-                continue;
-            }
-            let keys: Vec<String> = song_k
-                .iter()
-                .filter(|k| k.starts_with("mb:") || k.starts_with("isrc:"))
-                .cloned()
-                .collect();
-            seen_keys.extend(song_k);
-            out.push(SearchHit {
-                kind: "song".into(),
-                title: uri.clone(),
-                id: pm_sources::pages::page_id(uri),
-                page: Some(uri.clone()),
-                keys,
-                suggested: Some(shown.clone()),
+                tagged,
+                suggested,
                 ..Default::default()
             });
         }

@@ -6,20 +6,21 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use pm_model::ids::{parse_pinakes_uri, MusicUri};
+use pm_model::ids::{parse_pinakes_uri, Isrc, Mbid, MusicUri};
+use pm_model::{ServiceLink, ServiceLinkKind};
 use pm_pubky::pinakes::{Card, PinakesClient, PinakesError, ResourceDetail, CATALOGUE_LOOKUP_CHUNK};
-use pm_pubky::tags_util::{clean_suggested_label, extract_pinakes_tags, kind_of_music_uri};
+use pm_pubky::smart_rules::norm_tag;
+use pm_pubky::tags_util::{
+    clean_suggested_label, decide_cache_update, extract_pinakes_tags, kind_of_music_uri, CacheDecision,
+    CacheStatus, ERROR_RETRY_SECS, NONE_RETRY_SECS, OK_REFRESH_SECS, PENDING_RETRY_SECS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const OK_REFRESH_SECS: i64 = 90 * 86_400;
-const NONE_RETRY_SECS: i64 = 21 * 86_400;
-const PENDING_RETRY_SECS: i64 = 120;
-const ERROR_RETRY_SECS: i64 = 3_600;
 const WANTED_TOUCH_SECS: i64 = 3_600;
 const MAX_WANTED: usize = 500;
 const MAX_CACHE: usize = 2_000;
@@ -53,40 +54,279 @@ pub(crate) fn effective_pinakes_base(p: &Phone, l: &data::Local) -> String {
     effective_pinakes_base_from(&mem_base, l)
 }
 
-/// Canonical identity keys (`mb:<uuid>`, `isrc:<ISRC>`, `uri:<url>`) for a phone song or service
+/// Whether `uri` (and its optional stored `kind`) identifies a single song (`track`), never an
+/// album, artist, or social post.
+pub(crate) fn is_track_uri(uri: &str, explicit_kind: Option<&str>) -> bool {
+    if pm_pubky::schemas::post_uri(uri).is_some() {
+        return false;
+    }
+    if explicit_kind.is_some_and(|k| k != "track") {
+        return false;
+    }
+    if let Some((_, k, _)) = item::service_item_of_url(uri) {
+        return k == "track";
+    }
+    if let Ok(mu) = MusicUri::parse(uri) {
+        return matches!(
+            mu,
+            MusicUri::Recording { .. }
+                | MusicUri::Isrc { .. }
+                | MusicUri::Service(ServiceLink {
+                    kind: ServiceLinkKind::Track,
+                    ..
+                })
+        );
+    }
+    kind_of_music_uri(uri, explicit_kind.unwrap_or("track")) == "track"
+}
+
+/// Canonical identity keys (`mb:<uuid>`, `isrc:<ISRC>`, `uri:<url>`) for a phone song or track
 /// link so status counts, `#tag` search, and `Suggested` collections deduplicate uniformly.
+/// Non-track URIs and invalid IDs (`"NONE"`, `"N/A"`, malformed UUIDs/ISRCs) are rejected.
 pub(crate) fn song_keys(l: &data::Local, uri: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let canon = parse_pinakes_uri(uri).unwrap_or_else(|| uri.trim().trim_end_matches('/').to_string());
-    if canon.is_empty() {
+    if canon.is_empty() || !is_track_uri(&canon, None) {
         return keys;
     }
+    let mut push_key = |k: String| {
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    };
     if let Ok(mu) = MusicUri::parse(&canon) {
         match mu {
-            MusicUri::Recording { mbid } => keys.push(format!("mb:{mbid}")),
-            MusicUri::Isrc { isrc } => keys.push(format!("isrc:{}", isrc.as_str().to_ascii_uppercase())),
+            MusicUri::Recording { mbid } => push_key(format!("mb:{mbid}")),
+            MusicUri::Isrc { isrc } => push_key(format!("isrc:{isrc}")),
             _ => {}
         }
     }
-    if let Some(r) = l.suggested_cache.get(&canon) {
-        if let Some(m) = r.mbid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let k = format!("mb:{m}");
-            if !keys.contains(&k) {
-                keys.push(k);
+    if let Some(r) = l.suggested_cache.get(&canon).filter(|r| r.kind == "track") {
+        if let Some(m) = r.mbid.as_deref().and_then(|s| Mbid::parse(s).ok()) {
+            push_key(format!("mb:{m}"));
+        }
+        for raw in &r.isrcs {
+            if let Ok(isrc) = Isrc::parse(raw) {
+                push_key(format!("isrc:{isrc}"));
             }
         }
-        for i in &r.isrcs {
-            let up = i.trim().to_ascii_uppercase();
-            if !up.is_empty() {
-                let k = format!("isrc:{up}");
-                if !keys.contains(&k) {
-                    keys.push(k);
+    }
+    push_key(format!("uri:{}", canon.trim_end_matches('/')));
+    keys
+}
+
+/// Canonical merged song view used by `/v1/tags/suggested/status`, `#tag` search, and `Suggested`
+/// smart collections. Every local file stays its own song; external links (from `tags`,
+/// `bookmarks`, `suggested_wanted`, and `ok` `suggested_cache` `"track"` entries) merge onto any
+/// matching local file or into one canonical non-local entry by validated `mb:`, `isrc:`, or `uri:`.
+pub(crate) struct MergedPhoneSong {
+    pub primary_uri: String,
+    pub song: Option<super::songs::Song>,
+    pub keys: Vec<String>,
+    pub artist_names: Vec<String>,
+    pub user_tags: HashSet<String>,
+    pub bookmarked: bool,
+    pub suggested_tags: Vec<String>,
+    pub has_ok_suggested: bool,
+}
+
+pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
+    #[derive(Default)]
+    struct UriFacts {
+        user_tags: HashSet<String>,
+        bookmarked: bool,
+        artist_names: Vec<String>,
+        has_ok: bool,
+    }
+
+    let tidal_on = super::tidal::streams(p);
+    let qobuz_on = super::qobuz::streams(p);
+    let mut out: Vec<MergedPhoneSong> = Vec::new();
+    let mut out_uris: Vec<Vec<String>> = Vec::new();
+    let mut local_by_key: HashMap<String, Vec<usize>> = HashMap::new();
+
+    for s in p.songs.list() {
+        let idx = out.len();
+        let (primary_uri, keys, is_external) = match s.canonical.as_deref().and_then(parse_pinakes_uri) {
+            Some(canon) if is_track_uri(&canon, Some("track")) => {
+                let k = song_keys(l, &canon);
+                let keys = if k.is_empty() {
+                    vec![format!("uri:{canon}")]
+                } else {
+                    k
+                };
+                (canon, keys, true)
+            }
+            _ => {
+                let u = format!("track:{}", s.id);
+                let keys = vec![format!("uri:{u}")];
+                (u, keys, false)
+            }
+        };
+        for k in &keys {
+            local_by_key.entry(k.clone()).or_default().push(idx);
+        }
+        let mut uris = Vec::new();
+        if is_external {
+            uris.push(primary_uri.clone());
+        }
+        out_uris.push(uris);
+        out.push(MergedPhoneSong {
+            primary_uri,
+            song: Some(s.clone()),
+            keys,
+            artist_names: s.artists.clone(),
+            user_tags: HashSet::new(),
+            bookmarked: false,
+            suggested_tags: Vec::new(),
+            has_ok_suggested: false,
+        });
+    }
+
+    let mut uri_info: BTreeMap<String, UriFacts> = BTreeMap::new();
+    let canon_track = |raw: &str, kind: Option<&str>| -> Option<String> {
+        let c = parse_pinakes_uri(raw)?;
+        is_track_uri(&c, kind).then_some(c)
+    };
+    for t in l.tags.values() {
+        if let Some(canon) = canon_track(&t.uri, None) {
+            uri_info
+                .entry(canon)
+                .or_default()
+                .user_tags
+                .insert(norm_tag(&t.label));
+        }
+    }
+    for u in l.bookmarks.keys() {
+        if let Some(canon) = canon_track(u, None) {
+            uri_info.entry(canon).or_default().bookmarked = true;
+        }
+    }
+    for (u, (k, _)) in &l.suggested_wanted {
+        if let Some(canon) = canon_track(u, Some(k.as_str())) {
+            uri_info.entry(canon).or_default();
+        }
+    }
+    for (u, r) in &l.suggested_cache {
+        if r.status == "ok" {
+            if let Some(canon) = canon_track(u, Some(r.kind.as_str())) {
+                let ent = uri_info.entry(canon).or_default();
+                ent.has_ok = true;
+                for a in &r.artist_names {
+                    if !a.trim().is_empty() && !ent.artist_names.contains(a) {
+                        ent.artist_names.push(a.clone());
+                    }
                 }
             }
         }
     }
-    keys.push(format!("uri:{}", canon.trim_end_matches('/')));
-    keys
+    for (canon, ent) in &mut uri_info {
+        if let Some(r) = l.suggested_cache.get(canon).filter(|r| r.kind == "track") {
+            if r.status == "ok" {
+                ent.has_ok = true;
+            }
+            for a in &r.artist_names {
+                if !a.trim().is_empty() && !ent.artist_names.contains(a) {
+                    ent.artist_names.push(a.clone());
+                }
+            }
+        }
+    }
+
+    let uri_tier = |u: &str| -> u8 {
+        match item::service_item_of_url(u) {
+            Some((svc, "track", _)) if (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on) => 0,
+            Some((_, "track", _)) => 1,
+            _ => 2,
+        }
+    };
+    let mut sorted_uris: Vec<(String, UriFacts)> = uri_info.into_iter().collect();
+    sorted_uris.sort_by(|(a, _), (b, _)| uri_tier(a).cmp(&uri_tier(b)).then_with(|| a.cmp(b)));
+
+    let mut link_by_key: HashMap<String, usize> = HashMap::new();
+    let fold_into = |target: &mut MergedPhoneSong,
+                     uris: &mut Vec<String>,
+                     canon: &str,
+                     keys: &[String],
+                     info: &UriFacts| {
+        if !uris.iter().any(|u| u == canon) {
+            uris.push(canon.to_string());
+        }
+        for k in keys {
+            if !target.keys.contains(k) {
+                target.keys.push(k.clone());
+            }
+        }
+        target.user_tags.extend(info.user_tags.iter().cloned());
+        target.bookmarked |= info.bookmarked;
+        target.has_ok_suggested |= info.has_ok;
+        for a in &info.artist_names {
+            if !a.trim().is_empty() && !target.artist_names.contains(a) {
+                target.artist_names.push(a.clone());
+            }
+        }
+    };
+
+    for (canon, info) in sorted_uris {
+        let keys = song_keys(l, &canon);
+        if keys.is_empty() {
+            continue;
+        }
+        let mut local_hits: Vec<usize> = Vec::new();
+        for k in &keys {
+            if let Some(idxs) = local_by_key.get(k) {
+                for &idx in idxs {
+                    if !local_hits.contains(&idx) {
+                        local_hits.push(idx);
+                    }
+                }
+            }
+        }
+        if !local_hits.is_empty() {
+            for idx in local_hits {
+                fold_into(&mut out[idx], &mut out_uris[idx], &canon, &keys, &info);
+            }
+            continue;
+        }
+        if let Some(idx) = keys.iter().find_map(|k| link_by_key.get(k).copied()) {
+            fold_into(&mut out[idx], &mut out_uris[idx], &canon, &keys, &info);
+            for k in out[idx].keys.clone() {
+                link_by_key.entry(k).or_insert(idx);
+            }
+        } else {
+            let idx = out.len();
+            for k in &keys {
+                link_by_key.insert(k.clone(), idx);
+            }
+            out_uris.push(vec![canon.clone()]);
+            out.push(MergedPhoneSong {
+                primary_uri: canon,
+                song: None,
+                keys,
+                artist_names: info.artist_names,
+                user_tags: info.user_tags,
+                bookmarked: info.bookmarked,
+                suggested_tags: Vec::new(),
+                has_ok_suggested: info.has_ok,
+            });
+        }
+    }
+
+    if enabled(l) {
+        for (entry, uris) in out.iter_mut().zip(out_uris.iter()) {
+            if uris.is_empty() {
+                continue;
+            }
+            let sources: Vec<(&str, &str)> = uris.iter().map(|u| ("song", u.as_str())).collect();
+            let artist_refs: Vec<&str> = entry.artist_names.iter().map(String::as_str).collect();
+            entry.suggested_tags = tags_for_sources_excluding(l, &sources, &artist_refs)
+                .into_iter()
+                .map(|t| t.label)
+                .collect();
+        }
+    }
+
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,53 +423,64 @@ fn evict_cache_if_needed(l: &mut data::Local) {
     }
 }
 
-/// Insert/update one cached suggestion entry while preserving existing `'ok'` tags on empty,
-/// pending, lookup_empty, or error responses, and keeping stopgap/catalogue upgrades clean.
+/// Insert/update one cached suggestion entry via the shared [`decide_cache_update`] table so
+/// node and phone preserve existing `'ok'`, `'pending'`, and `'error'` entries identically.
 fn upsert_local_entry(l: &mut data::Local, mut incoming: data::StoredSuggested) {
     let Some(canon) = parse_pinakes_uri(&incoming.uri) else {
         return;
     };
     incoming.uri = canon;
     let existing = l.suggested_cache.get(&incoming.uri).cloned();
-    if let Some(prev) = existing {
-        let incoming_empty = incoming.labels.is_empty() && incoming.genres.is_empty();
-        if incoming_empty
-            && (matches!(incoming.status.as_str(), "error" | "pending") && prev.status == "ok"
-                || incoming.status == "lookup_empty"
-                    && matches!(prev.status.as_str(), "ok" | "none" | "pending" | "error"))
-        {
-            let mut merged = prev;
-            merged.fetched_at = incoming.fetched_at;
-            let floor = match (incoming.status.as_str(), merged.status.as_str()) {
-                ("error", _) | (_, "error") => incoming.fetched_at + ERROR_RETRY_SECS,
-                ("pending", _) | (_, "pending") => incoming
-                    .next_retry_at
-                    .max(incoming.fetched_at + PENDING_RETRY_SECS),
-                _ => incoming.fetched_at + NONE_RETRY_SECS,
-            };
-            merged.next_retry_at = merged.next_retry_at.max(floor);
-            l.suggested_cache.insert(merged.uri.clone(), merged);
-            return;
+    let has_incoming_tags = !incoming.labels.is_empty() || !incoming.genres.is_empty();
+    let incoming_status = CacheStatus::parse(&incoming.status).unwrap_or(CacheStatus::Error);
+    match decide_cache_update(
+        existing.as_ref().map(|p| (p.status.as_str(), p.next_retry_at)),
+        incoming_status,
+        has_incoming_tags,
+        incoming.fetched_at,
+        incoming.next_retry_at,
+    ) {
+        CacheDecision::KeepExisting { next_retry_at } => {
+            if let Some(mut merged) = existing {
+                merged.fetched_at = incoming.fetched_at;
+                merged.next_retry_at = next_retry_at;
+                l.suggested_cache.insert(merged.uri.clone(), merged);
+            }
         }
-        if incoming.mbid.is_none() {
-            incoming.mbid = prev.mbid;
-        }
-        if incoming.isrcs.is_empty() {
-            incoming.isrcs = prev.isrcs;
-        }
-        if incoming.artist_names.is_empty() {
-            incoming.artist_names = prev.artist_names;
-        }
-        if incoming.labels.is_empty() && !prev.labels.is_empty() && incoming.genres.is_empty() {
-            incoming.labels = prev.labels;
-        }
-        // When catalogue labels arrive cleanly without genres, drop stopgap genres so catalogue wins.
-        if !incoming.labels.is_empty() && incoming.genres.is_empty() {
-            incoming.status = "ok".into();
+        CacheDecision::Write {
+            status,
+            next_retry_at,
+        } => {
+            incoming.status = status.as_str().into();
+            incoming.next_retry_at = next_retry_at;
+            if let Some(prev) = existing {
+                if incoming.mbid.is_none() {
+                    incoming.mbid = prev.mbid;
+                }
+                if incoming.isrcs.is_empty() {
+                    incoming.isrcs = prev.isrcs;
+                }
+                if incoming.artist_names.is_empty() {
+                    incoming.artist_names = prev.artist_names;
+                }
+                if !has_incoming_tags {
+                    incoming.labels.clear();
+                    incoming.genres.clear();
+                    if !matches!(status, CacheStatus::None | CacheStatus::Error) {
+                        if incoming.credits.is_empty() {
+                            incoming.credits = prev.credits;
+                        }
+                    } else {
+                        incoming.credits.clear();
+                    }
+                } else if incoming.credits.is_empty() {
+                    incoming.credits = prev.credits;
+                }
+            }
+            l.suggested_cache.insert(incoming.uri.clone(), incoming);
+            evict_cache_if_needed(l);
         }
     }
-    l.suggested_cache.insert(incoming.uri.clone(), incoming);
-    evict_cache_if_needed(l);
 }
 
 fn pinakes_client_for_base(base: &str) -> Option<PinakesClient> {
@@ -1026,52 +1277,9 @@ pub(crate) async fn status(State(p): State<Arc<Phone>>) -> Response {
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
     let cat_on = l.suggested_catalogue_on.unwrap_or(false);
-    let songs = p.songs.list();
-    let mut ok_keys: HashSet<String> = HashSet::new();
-    for (uri, c) in &l.suggested_cache {
-        if c.status == "ok" {
-            ok_keys.extend(song_keys(&l, uri));
-        }
-    }
-    let mut local_keys: HashSet<String> = HashSet::new();
-    let mut local_ok = 0u64;
-    for s in &songs {
-        if let Some(u) = s.canonical.as_deref() {
-            let keys = song_keys(&l, u);
-            if keys.iter().any(|k| ok_keys.contains(k)) {
-                local_ok += 1;
-            }
-            local_keys.extend(keys);
-        }
-    }
-    let mut svc_key_to_idx: HashMap<String, usize> = HashMap::new();
-    let mut svc_ok: Vec<bool> = Vec::new();
-    for (u, (k, _)) in &l.suggested_wanted {
-        if k != "track" {
-            continue;
-        }
-        let keys = song_keys(&l, u);
-        if keys.iter().any(|key| local_keys.contains(key)) {
-            continue;
-        }
-        let is_ok = keys.iter().any(|key| ok_keys.contains(key));
-        if let Some(idx) = keys.iter().find_map(|key| svc_key_to_idx.get(key).copied()) {
-            svc_ok[idx] |= is_ok;
-            for key in keys {
-                svc_key_to_idx.insert(key, idx);
-            }
-        } else {
-            let idx = svc_ok.len();
-            svc_ok.push(is_ok);
-            for key in keys {
-                svc_key_to_idx.insert(key, idx);
-            }
-        }
-    }
-    let service_total = svc_ok.len() as u64;
-    let service_ok = svc_ok.into_iter().filter(|v| *v).count() as u64;
-    let total_songs = songs.len() as u64 + service_total;
-    let with_tags = local_ok + service_ok;
+    let songs = merged_songs(&p, &l);
+    let total_songs = songs.len() as u64;
+    let with_tags = songs.iter().filter(|m| m.has_ok_suggested).count() as u64;
     let cached_ok = l.suggested_cache.values().filter(|c| c.status == "ok").count() as u64;
     let wanted_waiting = l
         .suggested_wanted
@@ -1820,7 +2028,7 @@ mod tests {
         .await
         .unwrap();
         let sc_edit_id = sc_edit["id"].as_str().unwrap().to_string();
-        assert!(req(
+        let reject_to_sugg = req(
             reqwest::Method::PUT,
             &format!("/v1/smart/{sc_edit_id}"),
             Some(json!({
@@ -1833,9 +2041,8 @@ mod tests {
             })),
         )
         .await
-        .unwrap()
-        .status()
-        .is_success());
+        .unwrap();
+        assert_eq!(reject_to_sugg.status(), reqwest::StatusCode::BAD_REQUEST);
 
         let _ = data::change(&phone, |l| {
             upsert_local_entry(
@@ -1913,34 +2120,20 @@ mod tests {
         let prefs_txt = String::from_utf8_lossy(&prefs_bytes);
         let sc = prefs_json["smart_collections"].as_object().unwrap();
         assert!(sc.contains_key("sync-me"));
+        assert!(sc.contains_key(&sc_edit_id));
         assert!(
             !sc.contains_key("local-sug")
                 && !sc.contains_key(sc_del["id"].as_str().unwrap())
-                && !prefs_txt.contains("\"suggested\"")
-                && sc.get(&sc_edit_id).is_some_and(|v| {
-                    v.get("deleted_at").is_some()
-                        && v.get("rules").is_none()
-                        && v.get("reach").is_none()
-                        && v.get("name").is_none()
-                }),
+                && !prefs_txt.contains("\"suggested\""),
             "suggested smart collection leaked into prefs.json: {prefs_json}"
         );
-        assert!(
-            data::load(&phone)
-                .unwrap()
-                .smart
-                .get(&sc_edit_id)
-                .is_some_and(|s| s.rules.reach == "suggested"),
-            "edited local suggested collection should stay on this phone after tombstone merge"
-        );
 
-        // Switching the collection back `suggested -> me` after tombstone sync must promote it to a
-        // fresh synced id so `prefs.json` tombstone merge never deletes the user's collection.
-        let reverted: serde_json::Value = req(
+        // Switching `"local-sug"` `suggested -> me` is also rejected with 400 and stays local-only.
+        let reject_to_me = req(
             reqwest::Method::PUT,
-            &format!("/v1/smart/{sc_edit_id}"),
+            "/v1/smart/local-sug",
             Some(json!({
-                "name": "Edited To Suggested",
+                "name": "Local Suggested",
                 "reach": "me",
                 "tags": ["dub"],
                 "matches": "all",
@@ -1949,28 +2142,17 @@ mod tests {
             })),
         )
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-        let reverted_id = reverted["id"].as_str().unwrap().to_string();
-        assert_ne!(
-            reverted_id, sc_edit_id,
-            "tombstoned id must not be reused: {reverted}"
-        );
+        assert_eq!(reject_to_me.status(), reqwest::StatusCode::BAD_REQUEST);
 
         let _ = data::sync(&phone, &acct).await;
-        let phone_after_revert = data::load(&phone).unwrap();
+        let phone_after = data::load(&phone).unwrap();
         assert!(
-            phone_after_revert
+            phone_after
                 .smart
-                .get(&reverted_id)
-                .is_some_and(|s| s.rules.reach == "me"),
-            "reverted collection must survive prefs sync under new id"
-        );
-        assert!(
-            !phone_after_revert.smart.contains_key(&sc_edit_id),
-            "old tombstoned id must not remain in local smart map"
+                .get("local-sug")
+                .is_some_and(|s| s.rules.reach == "suggested"),
+            "suggested collection must remain untouched after rejected reach switch"
         );
         let prefs_bytes2 = hs
             .files
@@ -1981,15 +2163,14 @@ mod tests {
             .expect("prefs.json should be updated");
         let prefs_json2: serde_json::Value = serde_json::from_slice(&prefs_bytes2).unwrap();
         let sc2 = prefs_json2["smart_collections"].as_object().unwrap();
+        assert!(!sc2.contains_key("local-sug"));
         assert!(
-            sc2.get(&sc_edit_id)
-                .is_some_and(|v| v.get("deleted_at").is_some()),
-            "old id tombstone must remain in prefs.json: {prefs_json2}"
-        );
-        assert!(
-            sc2.get(&reverted_id)
-                .is_some_and(|v| v.get("deleted_at").is_none() && v["name"] == "Edited To Suggested"),
-            "promoted collection must sync to prefs.json: {prefs_json2}"
+            sc2.get(&sc_edit_id).is_some_and(|v| {
+                v["name"] == "Edited To Suggested"
+                    && v.get("deleted_at").is_none()
+                    && v.get("reach").is_none_or(|r| r == "me")
+            }),
+            "collection must stay synced as `me` in prefs.json: {prefs_json2}"
         );
 
         // Tap ONE suggestion (`"dub"`) -> sync -> ONLY `"dub"` hits HS (`"techno"` never does!)
@@ -2560,7 +2741,7 @@ mod tests {
         let _ = data::sync(&phone_b, &acct).await;
         assert!(data::load(&phone_b).unwrap().smart.contains_key(id1));
 
-        // Step 2: Phone A edits ID1 `me -> suggested` (offline)
+        // Step 2: Phone A tries to switch ID1 `me -> suggested`; rejected with 400 and keeps ID1 untouched.
         let r_a1 = super::super::smart::update(
             State(phone_a.clone()),
             axum::extract::Path(id1.into()),
@@ -2577,9 +2758,56 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(r_a1.status(), StatusCode::OK);
+        assert_eq!(r_a1.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(data::load(&phone_a).unwrap().smart[id1].rules.reach, "me");
 
-        // Step 3: Phone B renames ID1 later (newer timestamp) and syncs to homeserver
+        // Step 3: Phone A creates a local `"suggested"` collection and tries to switch it to `"me"`;
+        // also rejected with 400, leaving `"suggested"` on Phone A only and never syncing to HS.
+        let r_create = super::super::smart::create(
+            State(phone_a.clone()),
+            Json(
+                serde_json::from_value(json!({
+                    "name": "Device Picks",
+                    "reach": "suggested",
+                    "tags": ["dub"],
+                    "matches": "all",
+                    "sort": "title",
+                    "limit": 10
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(r_create.status(), StatusCode::CREATED);
+        let c_bytes = axum::body::to_bytes(r_create.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let c_json: serde_json::Value = serde_json::from_slice(&c_bytes).unwrap();
+        let sugg_id = c_json["id"].as_str().unwrap().to_string();
+        let r_a2 = super::super::smart::update(
+            State(phone_a.clone()),
+            axum::extract::Path(sugg_id.clone()),
+            Json(
+                serde_json::from_value(json!({
+                    "name": "Device Picks",
+                    "reach": "me",
+                    "tags": ["dub"],
+                    "matches": "all",
+                    "sort": "title",
+                    "limit": 10
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(r_a2.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            data::load(&phone_a).unwrap().smart[&sugg_id].rules.reach,
+            "suggested"
+        );
+
+        // Step 4: Phone B renames ID1 and syncs; Phone A syncs -> both agree on ID1, and
+        // Phone A's `"suggested"` collection stays local-only and off the homeserver.
         tokio::time::sleep(Duration::from_millis(2)).await;
         let r_b = super::super::smart::update(
             State(phone_b.clone()),
@@ -2599,45 +2827,19 @@ mod tests {
         .await;
         assert_eq!(r_b.status(), StatusCode::OK);
         let _ = data::sync(&phone_b, &acct).await;
-
-        // Step 4: Phone A syncs, then edits ID1 back `suggested -> me`, then both sync
         let _ = data::sync(&phone_a, &acct).await;
-        tokio::time::sleep(Duration::from_millis(2)).await;
-        let r_a2 = super::super::smart::update(
-            State(phone_a.clone()),
-            axum::extract::Path(id1.into()),
-            Json(
-                serde_json::from_value(json!({
-                    "name": "Back To Me",
-                    "reach": "me",
-                    "tags": ["dub"],
-                    "matches": "all",
-                    "sort": "title",
-                    "limit": 10
-                }))
-                .unwrap(),
-            ),
-        )
-        .await;
-        assert_eq!(r_a2.status(), StatusCode::OK);
-        let _ = data::sync(&phone_a, &acct).await;
-        let _ = data::sync(&phone_b, &acct).await;
 
         let la = data::load(&phone_a).unwrap();
         let lb = data::load(&phone_b).unwrap();
         assert_eq!(
             la.smart.len(),
-            1,
-            "Phone A must have 1 collection: {:?}",
+            2,
+            "Phone A must keep ID1 + local suggested: {:?}",
             la.smart
         );
-        assert_eq!(
-            lb.smart.len(),
-            1,
-            "Phone B must have 1 collection: {:?}",
-            lb.smart
-        );
-        assert!(la.smart.contains_key(id1) && lb.smart.contains_key(id1));
+        assert_eq!(lb.smart.len(), 1, "Phone B must only see ID1: {:?}", lb.smart);
+        assert_eq!(la.smart[id1].name, "Renamed On B");
+        assert!(la.smart.contains_key(&sugg_id));
         let prefs: serde_json::Value =
             serde_json::from_slice(hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
         let live_remote: Vec<_> = prefs["smart_collections"]
@@ -2649,7 +2851,7 @@ mod tests {
         assert_eq!(
             live_remote.len(),
             1,
-            "homeserver must have 1 live collection: {prefs}"
+            "homeserver must only hold synced ID1: {prefs}"
         );
         server.shutdown();
     }
@@ -2824,5 +3026,367 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sm_json2["matched"], 1, "{sm_json2}");
+    }
+
+    #[tokio::test]
+    async fn phone_s2_s3_preserves_duplicate_files_validates_ids_and_keeps_me_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec_mbid = "88881111-1111-4111-8111-111111111111";
+        let local_canon = format!("https://musicbrainz.org/recording/{rec_mbid}");
+        let service_uri = "https://tidal.com/track/42";
+        std::fs::create_dir_all(dir.path().join("music")).unwrap();
+        std::fs::write(
+            dir.path().join("music/songs.json"),
+            serde_json::to_vec(&vec![
+                super::super::songs::Song {
+                    id: 1,
+                    file: "0001-copy-a.flac".into(),
+                    title: "Dup File A".into(),
+                    artists: vec!["Act".into()],
+                    album: Some("LP".into()),
+                    album_artist: None,
+                    year: Some(2024),
+                    track_no: Some(1),
+                    disc_no: Some(1),
+                    duration_ms: Some(180_000),
+                    container: "flac".into(),
+                    format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                    bytes: 1000,
+                    cover: None,
+                    canonical: Some(local_canon.clone()),
+                },
+                super::super::songs::Song {
+                    id: 2,
+                    file: "0002-copy-b.mp3".into(),
+                    title: "Dup File B".into(),
+                    artists: vec!["Act".into()],
+                    album: Some("LP".into()),
+                    album_artist: None,
+                    year: Some(2024),
+                    track_no: Some(1),
+                    disc_no: Some(1),
+                    duration_ms: Some(180_000),
+                    container: "mp3".into(),
+                    format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                    bytes: 500,
+                    cover: None,
+                    canonical: Some(local_canon.clone()),
+                },
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let phone = open_test_phone(&dir);
+        let _ = data::change(&phone, |l| {
+            // Suggested labels on local MBID + same-MBID TIDAL track
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: local_canon.clone(),
+                    kind: "track".into(),
+                    mbid: Some(rec_mbid.into()),
+                    labels: vec!["dub".into()],
+                    status: "ok".into(),
+                    fetched_at: 100,
+                    next_retry_at: 9_999_999_999,
+                    ..Default::default()
+                },
+            );
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: service_uri.into(),
+                    kind: "track".into(),
+                    mbid: Some(rec_mbid.into()),
+                    labels: vec!["dub".into()],
+                    status: "ok".into(),
+                    fetched_at: 100,
+                    next_retry_at: 9_999_999_999,
+                    ..Default::default()
+                },
+            );
+            // Human tag `#dub` on both local canonical URL and service URL
+            l.tags.insert(
+                "ht-loc".into(),
+                data::StoredTag {
+                    uri: local_canon.clone(),
+                    label: "dub".into(),
+                    created_at: 100,
+                    synced: false,
+                    path: None,
+                },
+            );
+            l.tags.insert(
+                "ht-svc".into(),
+                data::StoredTag {
+                    uri: service_uri.into(),
+                    label: "dub".into(),
+                    created_at: 100,
+                    synced: false,
+                    path: None,
+                },
+            );
+            // Invalid IDs (`"NONE"`, `"N/A"`) must NEVER collapse unrelated tracks!
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://tidal.com/track/801".into(),
+                    kind: "track".into(),
+                    mbid: Some("NONE".into()),
+                    isrcs: vec!["N/A".into()],
+                    labels: vec!["jazz".into()],
+                    status: "ok".into(),
+                    fetched_at: 100,
+                    next_retry_at: 9_999_999_999,
+                    ..Default::default()
+                },
+            );
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://open.spotify.com/track/802".into(),
+                    kind: "track".into(),
+                    mbid: Some("NONE".into()),
+                    isrcs: vec!["N/A".into()],
+                    labels: vec!["jazz".into()],
+                    status: "ok".into(),
+                    fetched_at: 100,
+                    next_retry_at: 9_999_999_999,
+                    ..Default::default()
+                },
+            );
+            // Hyphenated lowercase ISRC must join uppercase canonical ISRC link into 1 song
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://tidal.com/track/803".into(),
+                    kind: "track".into(),
+                    isrcs: vec!["us-abc-12-34567".into()],
+                    labels: vec!["ambient".into()],
+                    status: "ok".into(),
+                    fetched_at: 100,
+                    next_retry_at: 9_999_999_999,
+                    ..Default::default()
+                },
+            );
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://musicbrainz.org/isrc/USABC1234567".into(),
+                    kind: "track".into(),
+                    labels: vec!["ambient".into()],
+                    status: "ok".into(),
+                    fetched_at: 100,
+                    next_retry_at: 9_999_999_999,
+                    ..Default::default()
+                },
+            );
+            // Album & artist wanted/bookmarked/cached items must NOT count as songs
+            l.bookmarks.insert("https://tidal.com/album/777".into(), 100);
+            l.suggested_wanted.insert(
+                "https://musicbrainz.org/artist/99991111-1111-4111-8111-111111111111".into(),
+                ("artist".into(), 100),
+            );
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://musicbrainz.org/artist/99991111-1111-4111-8111-111111111111".into(),
+                    kind: "artist".into(),
+                    labels: vec!["jazz".into()],
+                    status: "ok".into(),
+                    fetched_at: 100,
+                    next_retry_at: 9_999_999_999,
+                    ..Default::default()
+                },
+            );
+        });
+
+        let app = super::super::router(phone.clone());
+        let app_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app_port = app_listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(app_listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let base_url = format!("http://127.0.0.1:{app_port}");
+
+        // Status: 2 local files + 2 unrelated invalid-ID tracks + 1 ISRC-joined pair = 5 songs, all 5 with tags!
+        let st_json: serde_json::Value = client
+            .get(format!("{base_url}/v1/tags/suggested/status"))
+            .bearer_auth(phone.key())
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(st_json["total_songs"], 5, "{st_json}");
+        assert_eq!(st_json["with_tags"], 5, "{st_json}");
+
+        // Two local files stay 2 hits in `#dub` search and 2 items in Suggested collection
+        let search_txt = client
+            .get(format!("{base_url}/v1/search?q=%23dub"))
+            .bearer_auth(phone.key())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let hits: Vec<serde_json::Value> = search_txt
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .flat_map(|v| v["hits"].as_array().cloned().unwrap_or_default())
+            .collect();
+        assert_eq!(hits.len(), 2, "two local files must stay two hits: {search_txt}");
+
+        let sugg_dub: serde_json::Value = client
+            .post(format!("{base_url}/v1/smart/preview"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "reach": "suggested", "tags": ["dub"] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sugg_dub["matched"], 2, "{sugg_dub}");
+
+        // `"me"` collection keeps local song and service link apart (`main` behavior)
+        let me_dub: serde_json::Value = client
+            .post(format!("{base_url}/v1/smart/preview"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "reach": "me", "tags": ["dub"] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            me_dub["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|it| it["uri"] == service_uri)
+                .count(),
+            1,
+            "`me` collection must keep service link separate from local song: {me_dub}"
+        );
+
+        // `#jazz` -> 2 distinct tracks (invalid NONE/N/A must NOT merge; artist must NOT leak)
+        let jazz_sugg: serde_json::Value = client
+            .post(format!("{base_url}/v1/smart/preview"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "reach": "suggested", "tags": ["jazz"] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(jazz_sugg["matched"], 2, "{jazz_sugg}");
+
+        // `#ambient` -> hyphenated & uppercase ISRC join into 1 song
+        let amb_sugg: serde_json::Value = client
+            .post(format!("{base_url}/v1/smart/preview"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "reach": "suggested", "tags": ["ambient"] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(amb_sugg["matched"], 1, "{amb_sugg}");
+    }
+
+    #[test]
+    fn phone_s4_lookup_empty_transitions_pending_and_error_and_ok_keeps_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = open_test_phone(&dir);
+        let now = 1_000_000i64;
+        let _ = data::change(&phone, |l| {
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://tidal.com/track/101".into(),
+                    kind: "track".into(),
+                    status: "pending".into(),
+                    fetched_at: now - 10,
+                    next_retry_at: now + PENDING_RETRY_SECS - 10,
+                    ..Default::default()
+                },
+            );
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://tidal.com/track/101".into(),
+                    kind: "track".into(),
+                    status: "lookup_empty".into(),
+                    fetched_at: now,
+                    next_retry_at: now + NONE_RETRY_SECS,
+                    ..Default::default()
+                },
+            );
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://tidal.com/track/102".into(),
+                    kind: "track".into(),
+                    status: "error".into(),
+                    fetched_at: now - 10,
+                    next_retry_at: now + ERROR_RETRY_SECS - 10,
+                    ..Default::default()
+                },
+            );
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://tidal.com/track/102".into(),
+                    kind: "track".into(),
+                    status: "lookup_empty".into(),
+                    fetched_at: now,
+                    next_retry_at: now + NONE_RETRY_SECS,
+                    ..Default::default()
+                },
+            );
+        });
+        let l = data::load(&phone).unwrap();
+        let p_row = &l.suggested_cache["https://tidal.com/track/101"];
+        assert_eq!(p_row.status, "lookup_empty");
+        assert_eq!(p_row.next_retry_at, now + NONE_RETRY_SECS);
+        let e_row = &l.suggested_cache["https://tidal.com/track/102"];
+        assert_eq!(e_row.status, "lookup_empty");
+        assert_eq!(e_row.next_retry_at, now + NONE_RETRY_SECS);
+
+        // An `ok` row keeps its tags on anything that isn't a new answer with tags (even `none` / `error` / `pending` / `lookup_empty`)
+        let _ = data::change(&phone, |l| {
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://tidal.com/track/103".into(),
+                    kind: "track".into(),
+                    labels: vec!["dub".into()],
+                    status: "ok".into(),
+                    fetched_at: now - 10,
+                    next_retry_at: now - 1,
+                    ..Default::default()
+                },
+            );
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://tidal.com/track/103".into(),
+                    kind: "track".into(),
+                    status: "none".into(),
+                    fetched_at: now,
+                    next_retry_at: now + NONE_RETRY_SECS,
+                    ..Default::default()
+                },
+            );
+        });
+        let ok_row = &data::load(&phone).unwrap().suggested_cache["https://tidal.com/track/103"];
+        assert_eq!(ok_row.status, "ok");
+        assert_eq!(ok_row.labels, vec!["dub".to_string()]);
+        assert_eq!(ok_row.next_retry_at, now + NONE_RETRY_SECS);
     }
 }

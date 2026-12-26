@@ -1975,50 +1975,107 @@ async fn phase1_bad_batch_first_due_lookup_empty_double_has_more_and_no_network(
         "one duplicate in plan must not clear has_more into a 15m sleep: {r_dup:?}"
     );
 
-    // No network at all -> stops pass and marks nothing (neither pinakes_tag_cache nor pinakes_isrc_mb)
-    let closed_l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed_port = closed_l.local_addr().unwrap().port();
-    drop(closed_l);
-    s.set_pinakes_base(&format!("http://127.0.0.1:{closed_port}"))
-        .unwrap();
-    *s.mb_base.write().unwrap() = format!("http://127.0.0.1:{closed_port}");
-    let offline_uri = "https://tidal.com/track/919191";
-    {
-        let lib = s.library.lock().unwrap();
-        lib.mark_wanted_uri(
-            offline_uri,
-            "",
-            "track",
-            "open",
-            None,
-            Some("USOFF2500001"),
-            &[],
-            pm_library::db::now_unix(),
-        )
-        .unwrap();
-    }
-    let r_off = crate::suggested_tags::pass(&s, Duration::ZERO).await;
-    assert!(!r_off.has_more);
-    assert_eq!(r_off.resolved, 0);
-    {
-        let lib = s.library.lock().unwrap();
-        let now = pm_library::db::now_unix();
-        assert!(
-            lib.plan_bulk_lookup(now + 10, 10, true)
-                .unwrap()
-                .0
-                .iter()
-                .any(|(u, _)| u == offline_uri),
-            "offline outage must mark nothing in cache (URI stays uncached)"
-        );
-        assert!(
-            lib.next_resolve_candidates(now + 10, 10, true)
-                .unwrap()
-                .iter()
-                .any(|(u, _)| u == offline_uri),
-            "offline outage must leave wanted URI uncached"
-        );
-        assert_eq!(lib.get_isrc_mb("USOFF2500001").unwrap(), None);
+    // No network in Phase 0, Phase 1, and Phase 2: `/v1/info` answers once, then closes the
+    // listener before Phase 0 (MB closed), Phase 1 (`lookup`), and Phase 2 (`resolve`) run,
+    // proving transport failure stops the pass cleanly and caches nothing.
+    for cat_enabled in [true, false] {
+        let info_dir = tempfile::tempdir().unwrap();
+        let closed_mb = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_mb_port = closed_mb.local_addr().unwrap().port();
+        drop(closed_mb);
+
+        let one_shot = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let one_shot_port = one_shot.local_addr().unwrap().port();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let done_tx = Arc::new(Mutex::new(Some(done_tx)));
+        let one_shot_srv = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            if let Ok((mut sock, _)) = one_shot.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+                let body = serde_json::json!({
+                    "catalogues": [{ "name": "musicbrainz", "enabled": cat_enabled }]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+            drop(one_shot);
+            if let Some(tx) = done_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        });
+
+        let pubky2 = pm_pubky::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{one_shot_port}"),
+            user_agent_contact: "test@example.com".into(),
+            ..Default::default()
+        };
+        let s2 = state_with(info_dir.path(), Some("s3cret"), pubky2).await;
+        s2.set_contact("test@example.org").unwrap();
+        *s2.mb_base.write().unwrap() = format!("http://127.0.0.1:{closed_mb_port}");
+        let offline_rec = "60000000-0000-0000-0000-000000000001";
+        let offline_rec_uri = pm_library::suggested_tags::recording_uri(offline_rec);
+        let offline_uri = "https://tidal.com/track/919191";
+        {
+            let lib = s2.library.lock().unwrap();
+            let now = pm_library::db::now_unix();
+            if cat_enabled {
+                lib.mark_wanted_uri(&offline_rec_uri, "", "track", "open", None, None, &[], now + 10)
+                    .unwrap();
+            }
+            lib.mark_wanted_uri(
+                offline_uri,
+                "",
+                "track",
+                "open",
+                None,
+                Some("USOFF2500001"),
+                &[],
+                now,
+            )
+            .unwrap();
+        }
+        let r_off = crate::suggested_tags::pass(&s2, Duration::ZERO).await;
+        let _ = done_rx.await;
+        let _ = one_shot_srv.await;
+        assert_eq!(r_off.catalogue_on, cat_enabled);
+        assert!(!r_off.has_more);
+        assert_eq!(r_off.isrc_resolved, 0);
+        assert_eq!(r_off.bulk_found, 0);
+        assert_eq!(r_off.resolved, 0);
+        if cat_enabled {
+            assert!(
+                r_off.bulk_asked > 0,
+                "Phase 1 must actually attempt lookup after /v1/info before hitting closed port: {r_off:?}"
+            );
+        }
+        {
+            let lib = s2.library.lock().unwrap();
+            let now = pm_library::db::now_unix();
+            if cat_enabled {
+                assert!(
+                    lib.plan_bulk_lookup(now + 10, 10, true)
+                        .unwrap()
+                        .0
+                        .iter()
+                        .any(|(u, _)| u == &offline_rec_uri),
+                    "Phase 0/1 outage must mark nothing in pinakes_tag_cache"
+                );
+            }
+            assert!(
+                lib.next_resolve_candidates(now + 10, 10, cat_enabled)
+                    .unwrap()
+                    .iter()
+                    .any(|(u, _)| u == offline_uri),
+                "Phase 2 outage must leave wanted URI uncached (cat={cat_enabled})"
+            );
+            assert_eq!(lib.get_isrc_mb("USOFF2500001").unwrap(), None);
+        }
     }
 }
 
