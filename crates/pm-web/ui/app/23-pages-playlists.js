@@ -105,10 +105,18 @@
             } catch (e) { toast(e.message, 'error'); }
           };
           const openSharedLink = async () => {
-            const r = await choiceDialog({ title: 'Open shared collection', field: { label: 'Pubky link or key', placeholder: 'pubky://… or o3ftkuxj…', required: true }, choices: [{ label: 'Open', value: 'open', primary: true }] });
-            if (!r || !r.text) return;
             const gen = navGen;
-            try { await busy($('#plnew'), async () => { const t = await api('GET', `/shared/resolve?link=${encodeURIComponent(r.text)}`); if (gen === navGen && state.view === 'playlists') setView('shared', t.id ? { user: t.user, id: t.id } : { user: t.user }); }); } catch (e) { toast(e.message, 'error'); }
+            let target = null;
+            const r = await choiceDialog({
+              title: 'Open shared collection',
+              field: { label: 'Pubky link or key', placeholder: 'pubky://… or o3ftkuxj…', required: true },
+              choices: [{ label: 'Open', value: 'open', primary: true }],
+              onPick: async ({ text, focusField }) => {
+                if (!text) { focusField(); return false; }
+                target = await api('GET', `/shared/resolve?link=${encodeURIComponent(text)}`);
+              },
+            });
+            if (r && target && gen === navGen && state.view === 'playlists') setView('shared', target.id ? { user: target.user, id: target.id } : { user: target.user });
           };
           const plNew = $('#plnew');
           if (plNew) plNew.onclick = (e) => showMenu(e.currentTarget, [
@@ -678,7 +686,7 @@
             });
           }
           // (no list kept yet: read now, for Add to collection…)
-          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/collections/${a.id}/duplicate`); clearPlPf(); editPlaylists((l) => [d.summary, ...l.filter((p) => p.id !== d.summary.id)]); if (!state.playlists.length) readPlaylists(true); toast(`Duplicated “${d.summary.name}” to your collections`); const v = state.viewArg || {}; if (state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
+          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/collections/${a.id}/duplicate`); clearPlPf(); keepMade(d && d.summary); if (!state.playlists.length || state.playlistsFailed) readPlaylists(true); toast(`Duplicated “${(d && d.summary && d.summary.name) || 'collection'}” to your collections`); const v = state.viewArg || {}; if (d && d.summary && d.summary.id && state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
           $('#shlink').onclick = async () => { toast(await copyText(sp.summary.link) ? 'Link copied' : sp.summary.link); };
           const drawFollowSlot = (bm) => {
             if (!live()) return;
