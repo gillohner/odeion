@@ -11,8 +11,10 @@
 
 use crate::nexus::{NexusClient, NexusError};
 use crate::pinakes::{self, Card, PinakesClient, PinakesError, SearchQuery, TagFacet};
+use crate::tags_util::normal_label;
 use pm_model::MusicUri;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// The label the staging seed data and the clients agree on.
 pub const MUSIC_TAG: &str = "music";
@@ -201,6 +203,155 @@ impl Discovery {
             }
             Err(NexusError::NotFound) => Ok(None),
             Err(e) => Err(e.into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachTag {
+    pub label: String,
+    pub origin: &'static str,
+    pub count: usize,
+    pub by: Vec<String>,
+}
+
+/// Tags on `url` from people `viewer` follows (`following`) and their 2-hop Web of Trust (`network`).
+/// Only people confirmed in `/v1/user/{viewer}/reach-set?depth=2` are included in `network`; when the
+/// reach-set route returns 404 or fails, `network` is empty while `following` still comes through.
+pub async fn suggest_reach_tags(
+    nexus: &NexusClient,
+    url: &str,
+    viewer: &str,
+) -> (Vec<ReachTag>, Vec<ReachTag>) {
+    let viewer = viewer.trim_start_matches("pubky");
+    let tags = match nexus.resources_by_uris(&[url.to_string()], Some(viewer)).await {
+        Ok(views) => views.into_iter().next().map(|v| v.tags).unwrap_or_default(),
+        Err(NexusError::RouteUnavailable) => nexus
+            .resource_by_uri(url)
+            .await
+            .map(|v| v.tags)
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    let mut people: Vec<String> = tags.iter().flat_map(|t| t.taggers.iter().cloned()).collect();
+    people.sort();
+    people.dedup();
+    people.retain(|p| p != viewer);
+    people.truncate(500);
+    if people.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let (users_res, reach_res) = tokio::join!(
+        nexus.users_by_ids(&people, Some(viewer)),
+        nexus.cached_reach_set(viewer, 2)
+    );
+    let followed: HashSet<String> = users_res
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|u| u.relationship.as_ref().is_some_and(|r| r.following))
+        .map(|u| u.details.id)
+        .collect();
+    let reach_set: HashSet<String> = reach_res
+        .map(|rs| rs.authors.into_iter().collect())
+        .unwrap_or_default();
+
+    let mut following = Vec::new();
+    let mut network = Vec::new();
+    for t in tags {
+        let Ok(label) = normal_label(&t.label) else {
+            continue;
+        };
+        let fol_by: Vec<String> = t
+            .taggers
+            .iter()
+            .filter(|k| followed.contains(*k))
+            .cloned()
+            .collect();
+        if !fol_by.is_empty() {
+            following.push(ReachTag {
+                label,
+                origin: "following",
+                count: fol_by.len(),
+                by: fol_by.into_iter().take(3).collect(),
+            });
+            continue;
+        }
+        let net_by: Vec<String> = t
+            .taggers
+            .iter()
+            .filter(|k| *k != viewer && reach_set.contains(*k))
+            .cloned()
+            .collect();
+        if !net_by.is_empty() {
+            network.push(ReachTag {
+                label,
+                origin: "network",
+                count: net_by.len(),
+                by: net_by.into_iter().take(3).collect(),
+            });
+        }
+    }
+    let cmp = |a: &ReachTag, b: &ReachTag| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label));
+    following.sort_by(cmp);
+    network.sort_by(cmp);
+    (following, network)
+}
+
+/// Whether a Pubky viewer follows anyone, follows nobody, or has no Nexus profile yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewerFollowState {
+    FollowsSomeone,
+    FollowsNobody,
+    UserNotFound,
+}
+
+/// Plain user-facing message for a Nexus failure, logging `ctx` at warn level.
+pub fn clean_nexus_error(ctx: &str, err: &NexusError) -> String {
+    tracing::warn!("{ctx}: {err}");
+    if matches!(
+        err,
+        NexusError::RateLimited(_) | NexusError::Status { status: 429, .. }
+    ) {
+        "Pubky is busy (429). Wait a minute.".into()
+    } else if matches!(err, NexusError::Transport(e) if e.is_timeout()) {
+        "Pubky did not answer in time.".into()
+    } else {
+        "Pubky did not answer.".into()
+    }
+}
+
+/// Check whether `me` follows anyone on Pubky, treating a local follow as positive without hitting Nexus.
+pub async fn viewer_follow_state(
+    nexus: &NexusClient,
+    me: &str,
+    has_local_follow: bool,
+    wait: std::time::Duration,
+) -> Result<ViewerFollowState, String> {
+    if has_local_follow {
+        return Ok(ViewerFollowState::FollowsSomeone);
+    }
+    match tokio::time::timeout(wait, nexus.user(me, None)).await {
+        Ok(Ok(u)) if u.counts.following > 0 => Ok(ViewerFollowState::FollowsSomeone),
+        Ok(Ok(_)) => Ok(ViewerFollowState::FollowsNobody),
+        Ok(Err(NexusError::NotFound)) => Ok(ViewerFollowState::UserNotFound),
+        Ok(Err(e)) => Err(clean_nexus_error("nexus viewer follow count", &e)),
+        Err(_) => Err("Pubky did not answer in time.".into()),
+    }
+}
+
+/// Honest empty-collection note for `reach = "wot"`, returning `Err` on transient Nexus failures
+/// so callers do not cache an unverified empty answer.
+pub async fn empty_wot_note(
+    nexus: &NexusClient,
+    me: &str,
+    has_local_follow: bool,
+    wait: std::time::Duration,
+) -> Result<String, String> {
+    match viewer_follow_state(nexus, me, has_local_follow, wait).await? {
+        ViewerFollowState::FollowsSomeone => Ok("Your network has no music with these tags yet.".to_string()),
+        ViewerFollowState::FollowsNobody => Ok("This account follows nobody on Pubky yet.".to_string()),
+        ViewerFollowState::UserNotFound => {
+            Ok("This account isn\u{2019}t on pubky.app yet (Nexus: user not found).".to_string())
         }
     }
 }

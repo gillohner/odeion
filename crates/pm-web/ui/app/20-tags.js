@@ -57,13 +57,13 @@
   const newTagsOnly = (sug, own) => {
     if (!sug) return sug;
     const has = new Set(own.map(cleanTag)); const keep = (l) => (l || []).filter((s) => !has.has(cleanTag(s.label)));
-    return { ...sug, mine: keep(sug.mine), following: keep(sug.following), suggested: keep(sug.suggested), genres: keep(sug.genres) };
+    return { ...sug, mine: keep(sug.mine), following: keep(sug.following), network: keep(sug.network), suggested: keep(sug.suggested), genres: keep(sug.genres) };
   };
 
-  // Renders tag picker chips strictly ordered: mine -> following -> pinakes -> genre.
+  // Renders tag picker chips strictly ordered: mine -> following -> network -> pinakes -> genre.
   const tagSuggestionsHtml = (sug) => {
     if (!sug) return '';
-    const usedByPeople = new Set([...(sug.mine || []), ...(sug.following || [])].map((x) => x && x.label ? cleanTag(x.label) : '').filter(Boolean));
+    const usedByPeople = new Set([...(sug.mine || []), ...(sug.following || []), ...(sug.network || [])].map((x) => x && x.label ? cleanTag(x.label) : '').filter(Boolean));
     const pinakes = [];
     const seen = new Set(usedByPeople);
     for (const s of (sug.suggested || [])) {
@@ -73,12 +73,13 @@
     const groups = [
       ['mine', 'Your tags', sug.mine || []],
       ['following', 'From people you follow', sug.following || []],
+      ['network', null, sug.network || []],
       ['plain', null, pinakes],
       ['genre', 'From file', sug.genres || []],
     ].filter(([, , list]) => list.length);
     if (!groups.length) return '';
     return `<div class="tag-sugg-groups">${groups.map(([origin, heading, list]) => {
-      if (origin === 'plain') {
+      if (origin === 'plain' || origin === 'network') {
         return `<div class="chips">${list.slice(0, 12).map((s) => `<button type="button" class="chip" data-tsugg="${esc(s.label)}" title="#${esc(s.label)}"><span class="tag-plus" aria-hidden="true">+</span>#${esc(s.label)}</button>`).join('')}</div>`;
       }
       return `<div class="tag-sugg-group" data-torigin="${origin}"><span class="muted small tag-sugg-lbl">${heading}</span><div class="chips">${list.slice(0, 12).map((s) => {

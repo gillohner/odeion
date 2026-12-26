@@ -15,7 +15,9 @@ use crate::config::PmPubkyConfig;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NexusError {
@@ -204,6 +206,24 @@ pub struct PostRelationships {
     pub replied: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReachSet {
+    #[serde(default)]
+    pub authors: Vec<String>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+type ReachSetCache = Mutex<HashMap<(String, String, u8), (Instant, ReachSet)>>;
+
+const REACH_SET_TTL: Duration = Duration::from_secs(300);
+const MAX_REACH_SET_CACHE: usize = 200;
+
+fn reach_set_cache() -> &'static ReachSetCache {
+    static C: OnceLock<ReachSetCache> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
 #[derive(Clone)]
 pub struct NexusClient {
     http: reqwest::Client,
@@ -222,8 +242,45 @@ impl NexusClient {
         })
     }
 
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}/v0{path}", self.base)
+    }
+
+    /// Two-hop (or 1..=3) Web of Trust reach set from Nexus `/v1/user/{id}/reach-set?depth=...`.
+    pub async fn reach_set(&self, viewer: &str, depth: u8) -> Result<ReachSet, NexusError> {
+        let clean = viewer.trim_start_matches("pubky").trim();
+        let encoded: String = url::form_urlencoded::byte_serialize(clean.as_bytes()).collect();
+        let url = with_query(
+            &format!("{}/v1/user/{encoded}/reach-set", self.base),
+            &[("depth", &depth.clamp(1, 3).to_string())],
+        );
+        Self::json(self.http.get(url).send().await?).await
+    }
+
+    /// Cached [`Self::reach_set`] (5 min TTL per `(nexus_base, viewer, depth)`); never caches errors.
+    pub async fn cached_reach_set(&self, viewer: &str, depth: u8) -> Result<ReachSet, NexusError> {
+        let clean = viewer.trim_start_matches("pubky").trim();
+        let d = depth.clamp(1, 3);
+        let key = (self.base.clone(), clean.to_string(), d);
+        if let Some((at, rs)) = reach_set_cache().lock().expect("reach-set cache").get(&key) {
+            if at.elapsed() < REACH_SET_TTL {
+                return Ok(rs.clone());
+            }
+        }
+        let rs = self.reach_set(clean, d).await?;
+        let mut cache = reach_set_cache().lock().expect("reach-set cache");
+        if cache.len() >= MAX_REACH_SET_CACHE {
+            cache.retain(|_, (at, _)| at.elapsed() < REACH_SET_TTL);
+            if cache.len() >= MAX_REACH_SET_CACHE {
+                cache.clear();
+            }
+        }
+        cache.insert(key, (Instant::now(), rs.clone()));
+        Ok(rs)
     }
 
     async fn json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> Result<T, NexusError> {
@@ -547,5 +604,79 @@ mod tests {
         for id in ["sized", "streamed"] {
             assert!(matches!(c.avatar(id).await, Err(NexusError::TooLarge(_))), "{id}");
         }
+    }
+
+    #[tokio::test]
+    async fn reach_set_reads_v1_route_and_caches_per_base_viewer() {
+        use axum::{
+            extract::{Path, Query},
+            http::StatusCode,
+            response::IntoResponse,
+            routing::get,
+            Json, Router,
+        };
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let app = Router::new().route(
+            "/v1/user/{id}/reach-set",
+            get({
+                let hits = hits_c;
+                move |Path(id): Path<String>, Query(q): Query<HashMap<String, String>>| {
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(q.get("depth").map(String::as_str), Some("2"));
+                        if id == "missing_user" {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                Json(serde_json::json!({"error": "not found"})),
+                            )
+                                .into_response();
+                        }
+                        if id == "old_nexus" {
+                            return (StatusCode::NOT_FOUND, "not found").into_response();
+                        }
+                        Json(serde_json::json!({
+                            "authors": ["ana_key", "ben_key"],
+                            "truncated": true
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let c = NexusClient::new(&PmPubkyConfig {
+            nexus_base: format!("http://127.0.0.1:{port}"),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let rs = c.cached_reach_set("pubkyviewer1", 2).await.unwrap();
+        assert_eq!(rs.authors, vec!["ana_key", "ben_key"]);
+        assert!(rs.truncated);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Second cached call avoids a repeat HTTP request.
+        let rs2 = c.cached_reach_set("viewer1", 2).await.unwrap();
+        assert_eq!(rs2, rs);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 404 JSON = NotFound; 404 non-JSON = RouteUnavailable; neither is cached as empty Ok.
+        assert!(matches!(
+            c.cached_reach_set("missing_user", 2).await,
+            Err(NexusError::NotFound)
+        ));
+        assert!(matches!(
+            c.cached_reach_set("old_nexus", 2).await,
+            Err(NexusError::RouteUnavailable)
+        ));
     }
 }

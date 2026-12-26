@@ -73,7 +73,7 @@ pub(crate) fn check(r: &Rules) -> Result<(), ApiError> {
     pm_pubky::smart_rules::check_rules(r).map_err(ApiError::bad_request)
 }
 
-type CacheKey = (Vec<String>, String, String, Option<String>);
+type CacheKey = (String, Vec<String>, String, String, Option<String>);
 type Cache = Mutex<HashMap<CacheKey, (Instant, Vec<NetworkItem>, Option<String>)>>;
 
 /// Answers older than this are dropped when a new one is kept.
@@ -139,14 +139,25 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
     let tags = pubky_music_specs::feed_tags(&r.tags)?.unwrap_or_default();
     let viewer = match r.reach.as_str() {
         "all" => None,
+        "wot" => Some(
+            s.sync_handle()
+                .map(|h| raw_key(h.z32()).to_string())
+                .or_else(|| s.test_owner_z32().map(|k| raw_key(&k).to_string()))
+                .ok_or("Sign in with Pubky to use tags from your network")?,
+        ),
         _ => Some(
             s.sync_handle()
                 .map(|h| raw_key(h.z32()).to_string())
+                .or_else(|| s.test_owner_z32().map(|k| raw_key(&k).to_string()))
                 .ok_or("Sign in with Pubky to use tags from people you follow")?,
         ),
     };
+    let d = s
+        .discovery()
+        .ok_or("Pinakes isn't set up on this node (Settings › This node)")?;
     let limit = r.network_limit.unwrap_or(100);
     let key: CacheKey = (
+        d.pinakes().base().to_string(),
         tags.clone(),
         r.tags_match.clone(),
         r.reach.clone(),
@@ -169,13 +180,27 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
             return Ok(NetworkAnswer { items: sliced, note });
         }
     }
-    let d = s
-        .discovery()
-        .ok_or("Pinakes isn't set up on this node (Settings › This node)")?;
+    if r.reach == "wot" && pm_pubky::pinakes::is_wot_reach_refused(d.pinakes().base()) {
+        let last_known = cache()
+            .lock()
+            .expect("network cache")
+            .get(&key)
+            .map(|(_, items, _)| items.iter().take(limit).cloned().collect())
+            .unwrap_or_default();
+        return Err(NoAnswer {
+            note: "This Pinakes server doesn’t support My network yet.".into(),
+            last_known,
+        });
+    }
+    let pinakes_reach = match r.reach.as_str() {
+        "all" => None,
+        "wot" => Some("wot_2".to_string()),
+        other => Some(other.to_string()),
+    };
     let query = pm_pubky::pinakes::SearchQuery {
         tags: Some(tags.join(",")),
         match_: (r.tags_match == "all").then(|| "all".to_string()),
-        reach: (r.reach != "all").then(|| r.reach.clone()),
+        reach: pinakes_reach,
         viewer: viewer.clone(),
         limit: Some(100),
         ..Default::default()
@@ -183,6 +208,19 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
     let found = match d.pinakes().search(&query).await {
         Ok(f) => f,
         Err(e) => {
+            if r.reach == "wot" && pm_pubky::pinakes::wot_reach_refused(&e) {
+                pm_pubky::pinakes::remember_wot_reach_refused(d.pinakes().base());
+                let last_known = cache()
+                    .lock()
+                    .expect("network cache")
+                    .get(&key)
+                    .map(|(_, items, _)| items.iter().take(limit).cloned().collect())
+                    .unwrap_or_default();
+                return Err(NoAnswer {
+                    note: "This Pinakes server doesn’t support My network yet.".into(),
+                    last_known,
+                });
+            }
             // What it said last time (however old) beats nothing: the playlist doesn't empty
             let last = cache().lock().expect("network cache").get(&key).cloned();
             return Err(match last {
@@ -271,6 +309,17 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
                     .collect(),
             )
         }
+        ("wot", Some(me)) => {
+            // Only authors confirmed by /v1/user/{me}/reach-set?depth=2; on 404 or failure, nobody
+            // is named while the songs themselves still come through.
+            let set = tokio::time::timeout(std::time::Duration::from_secs(4), nexus.cached_reach_set(me, 2))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|rs| rs.authors.into_iter().collect())
+                .unwrap_or_default();
+            Some(set)
+        }
         _ => None,
     };
     let mut out: Vec<NetworkItem> = Vec::new();
@@ -330,7 +379,33 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
     }
     // Playable here first, then the rest (cards)
     out.sort_by_key(|it| it.plays_from.is_none());
-    let truncated = has_more.then(|| format!("Showing the first {raw_count} network songs"));
+    let empty_wot_note = if r.reach == "wot" && out.is_empty() && !has_more {
+        if let Some(me) = viewer.as_deref() {
+            match pm_pubky::discovery::empty_wot_note(
+                &nexus,
+                me,
+                crate::profiles::has_fresh_local_follow(s, me),
+                std::time::Duration::from_millis(if cfg!(test) { 500 } else { 3000 }),
+            )
+            .await
+            {
+                Ok(note) => Some(note),
+                Err(err_note) => {
+                    return Err(NoAnswer {
+                        note: err_note,
+                        last_known: Vec::new(),
+                    });
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let truncated = has_more
+        .then(|| format!("Showing the first {raw_count} network songs"))
+        .or(empty_wot_note);
     {
         let mut kept = cache().lock().expect("network cache");
         kept.retain(|_, (at, _, _)| at.elapsed() < CACHE_KEEP);
@@ -518,7 +593,7 @@ pub(crate) async fn delete_feed(s: &NodeState, f: &FeedRef) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
-    use super::{feed_id, feed_rule};
+    use super::*;
     use crate::smart::Rule;
     use serde_json::json;
 
@@ -615,6 +690,323 @@ mod tests {
             feed_id(&p, later),
             (id, first),
             "a rewrite keeps the id and its time"
+        );
+    }
+
+    #[tokio::test]
+    async fn wot_network_caches_filters_reach_set_keeps_songs_on_404_and_remembers_refusal() {
+        use axum::{
+            body::Body,
+            extract::{Path, Query},
+            http::{Request, StatusCode},
+            response::IntoResponse,
+            routing::{get, post},
+            Json, Router,
+        };
+        use http_body_util::BodyExt;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use tower::ServiceExt;
+
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const ANA: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+        const STRANGER: &str = "agjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const SONG_URI: &str = "https://tidal.com/track/777111";
+
+        let search_hits = Arc::new(AtomicUsize::new(0));
+        let reach_404 = Arc::new(AtomicBool::new(false));
+        let refuse_wot = Arc::new(AtomicBool::new(false));
+        let user_mode = Arc::new(Mutex::new(String::from("follows")));
+        let seen_reaches = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let mock = Router::new()
+            .route(
+                "/v1/search",
+                get({
+                    let search_hits = search_hits.clone();
+                    let refuse_wot = refuse_wot.clone();
+                    let seen_reaches = seen_reaches.clone();
+                    move |Query(q): Query<HashMap<String, String>>| {
+                        let search_hits = search_hits.clone();
+                        let refuse_wot = refuse_wot.clone();
+                        let seen_reaches = seen_reaches.clone();
+                        async move {
+                            search_hits.fetch_add(1, Ordering::SeqCst);
+                            seen_reaches.lock().unwrap().push(q.get("reach").cloned());
+                            if refuse_wot.load(Ordering::SeqCst) {
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(serde_json::json!({"error": "wot_2 is not supported"})),
+                                )
+                                    .into_response();
+                            }
+                            if q.get("tags")
+                                .map(String::as_str)
+                                .is_some_and(|t| t.starts_with("emptytag"))
+                            {
+                                return Json(serde_json::json!({"items": []})).into_response();
+                            }
+                            Json(serde_json::json!({
+                                "items": [{
+                                    "id": "w1",
+                                    "uri": SONG_URI,
+                                    "status": "ok",
+                                    "type": "MusicRecording",
+                                    "name": "Wot Dub",
+                                    "artist": "King"
+                                }]
+                            }))
+                            .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/resource/by-uri",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "resource": {"id": "r1", "uri": SONG_URI},
+                        "tags": [
+                            {"label": "dub", "taggers": [ANA, STRANGER], "taggers_count": 2},
+                            {"label": "house", "taggers": [ANA, STRANGER], "taggers_count": 2}
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/nexus/v1/user/{id}/reach-set",
+                get({
+                    let reach_404 = reach_404.clone();
+                    move |Path(_id): Path<String>| {
+                        let reach_404 = reach_404.clone();
+                        async move {
+                            if reach_404.load(Ordering::SeqCst) {
+                                return (StatusCode::NOT_FOUND, "not found").into_response();
+                            }
+                            Json(serde_json::json!({"authors": [ANA], "truncated": false})).into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/user/{id}",
+                get({
+                    let user_mode = user_mode.clone();
+                    move || {
+                        let user_mode = user_mode.clone();
+                        async move {
+                            let mode = user_mode.lock().unwrap().clone();
+                            match mode.as_str() {
+                                "error" => (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    Json(serde_json::json!({"error": "nexus down"})),
+                                )
+                                    .into_response(),
+                                "timeout" => {
+                                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                                    Json(serde_json::json!({
+                                        "details": {"id": ME, "name": "Me", "links": []},
+                                        "counts": {"followers": 0, "following": 2}
+                                    }))
+                                    .into_response()
+                                }
+                                "nobody" => Json(serde_json::json!({
+                                    "details": {"id": ME, "name": "Me", "links": []},
+                                    "counts": {"followers": 0, "following": 0}
+                                }))
+                                .into_response(),
+                                "not_found" => (
+                                    StatusCode::NOT_FOUND,
+                                    Json(serde_json::json!({"error": "not found"})),
+                                )
+                                    .into_response(),
+                                _ => Json(serde_json::json!({
+                                    "details": {"id": ME, "name": "Me", "links": []},
+                                    "counts": {"followers": 0, "following": 2}
+                                }))
+                                .into_response(),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|Json(b): Json<serde_json::Value>| async move {
+                    let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap();
+                    let list: Vec<_> = ids
+                        .into_iter()
+                        .filter_map(|id| match id.as_str() {
+                            ANA => Some(serde_json::json!({
+                                "details": {"id": ANA, "name": "Ana", "links": []},
+                                "relationship": {"following": false, "followed_by": false}
+                            })),
+                            STRANGER => Some(serde_json::json!({
+                                "details": {"id": STRANGER, "name": "Stranger", "links": []},
+                                "relationship": {"following": false, "followed_by": false}
+                            })),
+                            _ => None,
+                        })
+                        .collect();
+                    Json(list)
+                }),
+            );
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, cfg).await;
+        s.set_contact("test@example.org").unwrap();
+        s.set_test_owner(Some(ME));
+
+        // 1. Feed serialization validates `"reach": "wot"`
+        let p = SmartPlaylist {
+            id: "s-wot".into(),
+            name: "Net Dub".into(),
+            rules: serde_json::from_value(json!({"reach": "wot", "tags": ["dub"]})).unwrap(),
+            feed: None,
+        };
+        let feed = as_feed(&s, &p, 1).unwrap();
+        feed.validate(None, true).unwrap();
+        assert_eq!(serde_json::to_value(&feed.feed.reach).unwrap(), "wot");
+
+        // 2. Queries `reach=wot_2`, filters `tagged_by` strictly to reach-set (`Ana`, not `Stranger`), and caches repeat calls
+        let ans = network(&s, &p.rules).await.unwrap();
+        assert_eq!(ans.items.len(), 1);
+        assert_eq!(ans.items[0].tagged_by.len(), 1);
+        assert_eq!(ans.items[0].tagged_by[0].key, ANA);
+        assert_eq!(ans.items[0].tagged_by[0].name.as_deref(), Some("Ana"));
+        assert_eq!(ans.items[0].taggers_count, 1);
+        assert_eq!(search_hits.load(Ordering::SeqCst), 1);
+
+        let ans_cached = network(&s, &p.rules).await.unwrap();
+        assert_eq!(ans_cached.items.len(), 1);
+        assert_eq!(
+            search_hits.load(Ordering::SeqCst),
+            1,
+            "second preview must reuse cached wot answer without hitting Pinakes"
+        );
+
+        // 2b. Empty `wot`: Nexus error & timeout report "Pubky did not answer..." and are NOT cached;
+        // once Nexus recovers, the immediate repeat returns "follows nobody" / "Your network has no music..."
+        *user_mode.lock().unwrap() = "error".into();
+        let rules_err: Rules = serde_json::from_value(json!({"reach": "wot", "tags": ["emptytag"]})).unwrap();
+        let err_nex = network(&s, &rules_err).await.unwrap_err();
+        assert!(
+            err_nex.note.contains("Pubky did not answer"),
+            "Nexus error must not say network has no music: {err_nex:?}"
+        );
+        *user_mode.lock().unwrap() = "nobody".into();
+        let ans_nobody = network(&s, &rules_err).await.unwrap();
+        assert!(
+            ans_nobody
+                .note
+                .as_deref()
+                .unwrap_or("")
+                .contains("follows nobody"),
+            "after Nexus recovery, immediate retry must report follows nobody (not cached error): {ans_nobody:?}"
+        );
+
+        *user_mode.lock().unwrap() = "timeout".into();
+        let rules_to: Rules =
+            serde_json::from_value(json!({"reach": "wot", "tags": ["emptytagto"]})).unwrap();
+        let err_to = network(&s, &rules_to).await.unwrap_err();
+        assert!(
+            err_to.note.contains("Pubky did not answer in time"),
+            "Nexus timeout must say Pubky did not answer in time: {err_to:?}"
+        );
+        *user_mode.lock().unwrap() = "follows".into();
+        let ans_follows = network(&s, &rules_to).await.unwrap();
+        assert_eq!(
+            ans_follows.note.as_deref(),
+            Some("Your network has no music with these tags yet."),
+            "after Nexus timeout recovery, immediate retry must report empty network: {ans_follows:?}"
+        );
+
+        // 3. When `/v1/user/{id}/reach-set` is 404 (uncached viewer `OTHER`), songs STILL come with nobody named wrongly
+        const OTHER: &str = "ogjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        s.set_test_owner(Some(OTHER));
+        reach_404.store(true, Ordering::SeqCst);
+        let rules_b: Rules = serde_json::from_value(json!({"reach": "wot", "tags": ["house"]})).unwrap();
+        let ans_404 = network(&s, &rules_b).await.unwrap();
+        assert_eq!(ans_404.items.len(), 1);
+        assert!(
+            ans_404.items[0].tagged_by.is_empty() && ans_404.items[0].taggers_count == 0,
+            "404 reach-set must keep songs while naming nobody wrongly: {:?}",
+            ans_404.items[0].tagged_by
+        );
+        s.set_test_owner(Some(ME));
+
+        // 4. Refused `wot_2` (400) is remembered per Pinakes address and NEVER falls back to everyone
+        refuse_wot.store(true, Ordering::SeqCst);
+        let rules_c: Rules = serde_json::from_value(json!({"reach": "wot", "tags": ["techno"]})).unwrap();
+        let before = search_hits.load(Ordering::SeqCst);
+        let err1 = network(&s, &rules_c).await.unwrap_err();
+        assert!(err1.note.contains("My network"), "{err1:?}");
+        assert_eq!(search_hits.load(Ordering::SeqCst), before + 1);
+        assert!(
+            seen_reaches
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|r| r.as_deref() == Some("wot_2")),
+            "must never fall back to reach=None (everyone): {:?}",
+            *seen_reaches.lock().unwrap()
+        );
+        // Second call uses per-address memo without issuing another Pinakes request
+        let rules_d: Rules = serde_json::from_value(json!({"reach": "wot", "tags": ["jazz"]})).unwrap();
+        let err2 = network(&s, &rules_d).await.unwrap_err();
+        assert!(err2.note.contains("My network"), "{err2:?}");
+        assert_eq!(
+            search_hits.load(Ordering::SeqCst),
+            before + 1,
+            "remembered wot_2 refusal avoids repeat Pinakes request"
+        );
+
+        // 5. Unknown reach saved in storage (older version simulation) stays unchanged in GET /smart and returns note in /tracks
+        {
+            let lib = s.library.lock().unwrap();
+            lib.set_setting(
+                "smart.legacy-fut",
+                &serde_json::json!({
+                    "id": "legacy-fut",
+                    "name": "Future Mix",
+                    "reach": "wot_3",
+                    "tags": ["dub"]
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let app = crate::router(s.clone());
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/smart/legacy-fut/tracks")
+                    .header("authorization", "Bearer s3cret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["playlist"]["reach"], "wot_3");
+        assert_eq!(body["matched"], 0);
+        assert!(
+            body["network_note"]
+                .as_str()
+                .unwrap_or("")
+                .contains("can\u{2019}t fill"),
+            "{body}"
         );
     }
 }

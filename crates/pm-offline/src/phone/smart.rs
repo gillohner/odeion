@@ -192,7 +192,18 @@ pub(crate) async fn tracks(State(p): State<Arc<Phone>>, Path(id): Path<String>) 
     let Some(s) = l.smart.get(&id).cloned() else {
         return err(StatusCode::NOT_FOUND, "Smart collection not found");
     };
-    let eval = evaluate(&p, &l, &s.rules).await;
+    let eval = if !pm_pubky::smart_rules::is_known_reach(&s.rules.reach) {
+        json!({
+            "matched": 0,
+            "tracks": [],
+            "items": [],
+            "unchecked": 0,
+            "network": [],
+            "network_note": "This version of Odeion can\u{2019}t fill collections with that choice yet.",
+        })
+    } else {
+        evaluate(&p, &l, &s.rules).await
+    };
     Json(json!({
         "playlist": smart_json(&s),
         "matched": eval["matched"],
@@ -329,6 +340,16 @@ async fn hydrate_cands(
 }
 
 async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
+    if !pm_pubky::smart_rules::is_known_reach(&rules.reach) {
+        return json!({
+            "matched": 0,
+            "tracks": [],
+            "items": [],
+            "unchecked": 0,
+            "network": [],
+            "network_note": "This version of Odeion can\u{2019}t fill collections with that choice yet.",
+        });
+    }
     if !rules.seeds.is_empty() {
         return json!({
             "matched": 0,
@@ -550,15 +571,36 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         }
     }
 
+    type PhoneNetCacheKey = (String, Vec<String>, String, String, Option<String>);
+    type PhoneNetCacheEntry = (
+        std::time::Instant,
+        Vec<pm_pubky::pinakes::Card>,
+        bool,
+        Option<String>,
+    );
+    type PhoneNetCache = std::sync::Mutex<HashMap<PhoneNetCacheKey, PhoneNetCacheEntry>>;
+
+    const PHONE_NET_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+    const PHONE_NET_CACHE_KEEP: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+    fn phone_net_cache() -> &'static PhoneNetCache {
+        static C: std::sync::OnceLock<PhoneNetCache> = std::sync::OnceLock::new();
+        C.get_or_init(Default::default)
+    }
+
     // 3. Network Pinakes tags when reach != "me" and != "suggested" (`smart_network.rs` alignment, `c3`)
     let mut network_note: Option<String> = None;
     if !matches!(rules.reach.as_str(), "me" | "suggested") && !rules.tags.is_empty() {
         let viewer = match rules.reach.as_str() {
             "all" => None,
             _ => match p.pubky.clone() {
-                Some(k) => Some(k),
+                Some(k) => Some(k.trim_start_matches("pubky").to_string()),
                 None => {
-                    network_note = Some("Sign in with Pubky to use tags from people you follow".into());
+                    network_note = Some(if rules.reach == "wot" {
+                        "Sign in with Pubky to use tags from your network".into()
+                    } else {
+                        "Sign in with Pubky to use tags from people you follow".into()
+                    });
                     None
                 }
             },
@@ -571,114 +613,217 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     .unwrap_or_default();
                 if !feed_tags.is_empty() {
                     let net_limit = rules.network_limit.unwrap_or(100).clamp(1, 100);
-                    let q = SearchQuery {
-                        tags: Some(feed_tags.join(",")),
-                        match_: (rules.tags_match == "all").then(|| "all".into()),
-                        reach: (rules.reach != "all").then(|| rules.reach.clone()),
-                        viewer,
-                        limit: Some(100),
-                        ..Default::default()
-                    };
-                    match tokio::time::timeout(std::time::Duration::from_secs(4), d.pinakes().search(&q))
-                        .await
+                    let cache_key: PhoneNetCacheKey = (
+                        d.pinakes().base().to_string(),
+                        feed_tags.clone(),
+                        rules.tags_match.clone(),
+                        rules.reach.clone(),
+                        viewer.clone(),
+                    );
+                    let cached_fresh = phone_net_cache()
+                        .lock()
+                        .expect("phone net cache")
+                        .get(&cache_key)
+                        .filter(|(at, _, _, _)| at.elapsed() < PHONE_NET_CACHE_TTL)
+                        .cloned();
+                    let fetched = if let Some((_, cards, has_more, empty_note)) = cached_fresh {
+                        Ok((cards, has_more, empty_note))
+                    } else if rules.reach == "wot"
+                        && pm_pubky::pinakes::is_wot_reach_refused(d.pinakes().base())
                     {
-                        Ok(Ok(page)) => {
-                            let has_more = page.cursor.is_some() || page.reach_truncated;
-                            let mut song_cards: Vec<_> = page
-                                .items
-                                .into_iter()
-                                .filter(|c| {
-                                    matches!(c.type_.as_deref(), Some("MusicRecording" | "MusicComposition"))
-                                })
-                                .collect();
-                            let total_songs = song_cards.len();
-                            if total_songs > net_limit {
-                                network_note = Some(format!(
-                                    "Showing the first {net_limit} network songs of {total_songs}"
-                                ));
-                                song_cards.truncate(net_limit);
-                            } else if has_more {
-                                network_note = Some(format!("Showing the first {total_songs} network songs"));
-                            }
-                            for card in song_cards {
-                                let k = norm_url(&card.uri);
-                                let svc_hit = std::iter::once(card.uri.as_str())
-                                    .chain(card.also_on.iter().map(|a| a.uri.as_str()))
-                                    .find_map(|u| {
-                                        let (svc, kind, sid) = item::service_item_of_url(u)?;
-                                        (kind == "track"
-                                            && ((svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on)))
-                                            .then_some((svc, sid))
-                                    });
-                                let local_s = by_url.get(&k).copied().cloned();
-                                let (plays_from, stream_uri, reason) = if local_s.is_some() {
-                                    (
-                                        Some(json!({ "service": "library", "label": "This phone" })),
-                                        None,
-                                        None,
-                                    )
-                                } else if let Some((svc, ref sid)) = svc_hit {
-                                    (
-                                        Some(json!({ "service": svc, "label": service_label(svc) })),
-                                        Some(format!("{svc}:track:{sid}")),
-                                        None,
-                                    )
+                        Err("This Pinakes server doesn\u{2019}t support My network yet.".to_string())
+                    } else {
+                        let pinakes_reach = match rules.reach.as_str() {
+                            "all" => None,
+                            "wot" => Some("wot_2".to_string()),
+                            other => Some(other.to_string()),
+                        };
+                        let q = SearchQuery {
+                            tags: Some(feed_tags.join(",")),
+                            match_: (rules.tags_match == "all").then(|| "all".into()),
+                            reach: pinakes_reach,
+                            viewer: viewer.clone(),
+                            limit: Some(100),
+                            ..Default::default()
+                        };
+                        match tokio::time::timeout(std::time::Duration::from_secs(4), d.pinakes().search(&q))
+                            .await
+                        {
+                            Ok(Ok(page)) => {
+                                let has_more = page.cursor.is_some() || page.reach_truncated;
+                                let cards: Vec<_> = page
+                                    .items
+                                    .into_iter()
+                                    .filter(|c| {
+                                        matches!(
+                                            c.type_.as_deref(),
+                                            Some("MusicRecording" | "MusicComposition")
+                                        )
+                                    })
+                                    .collect();
+                                let mut cache_empty_wot = true;
+                                let empty_note = if rules.reach == "wot" && cards.is_empty() && !has_more {
+                                    if let Some(me) = viewer.as_deref() {
+                                        match pm_pubky::discovery::empty_wot_note(
+                                            d.nexus(),
+                                            me,
+                                            l.following.values().any(|f| f.on),
+                                            std::time::Duration::from_millis(if cfg!(test) {
+                                                500
+                                            } else {
+                                                3000
+                                            }),
+                                        )
+                                        .await
+                                        {
+                                            Ok(note) => Some(note),
+                                            Err(err_note) => {
+                                                cache_empty_wot = false;
+                                                Some(err_note)
+                                            }
+                                        }
+                                    } else {
+                                        None
+                                    }
                                 } else {
-                                    (None, None, Some("Not on your connected services".into()))
+                                    None
                                 };
-                                let mut sites = Vec::new();
-                                if local_s.is_some() {
-                                    sites.push("This phone".into());
-                                }
-                                if let Some((svc, _)) = &svc_hit {
-                                    sites.push(service_label(svc));
-                                }
-                                let ut = user_tags.get(&k).map(|(_, set)| set.clone()).unwrap_or_default();
-                                let net_tags: HashSet<String> = if rules.tags_match == "all" {
-                                    rules.tags.iter().map(|t| norm_tag(t)).collect()
-                                } else {
-                                    HashSet::new()
-                                };
-                                if let Some(existing) = by_key.get_mut(&k) {
-                                    existing.from_network = true;
-                                    existing.network_tags.extend(net_tags);
-                                    if existing.title.is_none() {
-                                        existing.title = card.name.clone();
-                                    }
-                                    if existing.artist.is_none() {
-                                        existing.artist = card.artist_hint();
-                                    }
-                                    if existing.image.is_none() {
-                                        existing.image = card.image.filter(|i| i.starts_with("https://"));
-                                    }
-                                } else {
-                                    by_key.insert(
-                                        k.clone(),
-                                        Cand {
-                                            uri: card.uri.clone(),
-                                            title: card.name.clone(),
-                                            artist: card.artist_hint(),
-                                            year: None,
-                                            image: card.image.filter(|i| i.starts_with("https://")),
-                                            duration_ms: None,
-                                            song: local_s,
-                                            stream_uri,
-                                            plays_from,
-                                            reason,
-                                            sites,
-                                            tags: ut,
-                                            suggested_tags: Vec::new(),
-                                            network_tags: net_tags,
-                                            from_network: true,
-                                            bookmarked: bm_urls.contains_key(&k),
-                                            service_lookup: svc_hit.clone(),
-                                        },
+                                if cache_empty_wot {
+                                    let mut g = phone_net_cache().lock().expect("phone net cache");
+                                    g.retain(|_, (at, _, _, _)| at.elapsed() < PHONE_NET_CACHE_KEEP);
+                                    g.insert(
+                                        cache_key.clone(),
+                                        (
+                                            std::time::Instant::now(),
+                                            cards.clone(),
+                                            has_more,
+                                            empty_note.clone(),
+                                        ),
                                     );
+                                }
+                                Ok((cards, has_more, empty_note))
+                            }
+                            Ok(Err(e))
+                                if rules.reach == "wot" && pm_pubky::pinakes::wot_reach_refused(&e) =>
+                            {
+                                pm_pubky::pinakes::remember_wot_reach_refused(d.pinakes().base());
+                                Err("This Pinakes server doesn\u{2019}t support My network yet.".to_string())
+                            }
+                            Ok(Err(e)) => Err(format!("Pubky did not answer: {e}")),
+                            Err(_) => Err("Pubky timed out".to_string()),
+                        }
+                    };
+                    let stale_fallback = match fetched {
+                        Ok(ok) => Some(ok),
+                        Err(err_msg) => {
+                            let stale = phone_net_cache()
+                                .lock()
+                                .expect("phone net cache")
+                                .get(&cache_key)
+                                .cloned();
+                            match stale {
+                                Some((at, cards, has_more, _)) => {
+                                    network_note = Some(format!(
+                                        "Pubky did not answer ({err_msg}): showing what it found {} minutes ago",
+                                        at.elapsed().as_secs() / 60
+                                    ));
+                                    Some((cards, has_more, network_note.clone()))
+                                }
+                                None => {
+                                    network_note = Some(err_msg);
+                                    None
                                 }
                             }
                         }
-                        Ok(Err(e)) => network_note = Some(format!("Pubky did not answer: {e}")),
-                        Err(_) => network_note = Some("Pubky timed out".into()),
+                    };
+                    if let Some((mut song_cards, has_more, empty_note)) = stale_fallback {
+                        let total_songs = song_cards.len();
+                        if total_songs > net_limit {
+                            network_note = Some(format!(
+                                "Showing the first {net_limit} network songs of {total_songs}"
+                            ));
+                            song_cards.truncate(net_limit);
+                        } else if has_more {
+                            network_note = Some(format!("Showing the first {total_songs} network songs"));
+                        } else if network_note.is_none() {
+                            network_note = empty_note;
+                        }
+                        for card in song_cards {
+                            let k = norm_url(&card.uri);
+                            let svc_hit = std::iter::once(card.uri.as_str())
+                                .chain(card.also_on.iter().map(|a| a.uri.as_str()))
+                                .find_map(|u| {
+                                    let (svc, kind, sid) = item::service_item_of_url(u)?;
+                                    (kind == "track"
+                                        && ((svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on)))
+                                        .then_some((svc, sid))
+                                });
+                            let local_s = by_url.get(&k).copied().cloned();
+                            let (plays_from, stream_uri, reason) = if local_s.is_some() {
+                                (
+                                    Some(json!({ "service": "library", "label": "This phone" })),
+                                    None,
+                                    None,
+                                )
+                            } else if let Some((svc, ref sid)) = svc_hit {
+                                (
+                                    Some(json!({ "service": svc, "label": service_label(svc) })),
+                                    Some(format!("{svc}:track:{sid}")),
+                                    None,
+                                )
+                            } else {
+                                (None, None, Some("Not on your connected services".into()))
+                            };
+                            let mut sites = Vec::new();
+                            if local_s.is_some() {
+                                sites.push("This phone".into());
+                            }
+                            if let Some((svc, _)) = &svc_hit {
+                                sites.push(service_label(svc));
+                            }
+                            let ut = user_tags.get(&k).map(|(_, set)| set.clone()).unwrap_or_default();
+                            let net_tags: HashSet<String> = if rules.tags_match == "all" {
+                                rules.tags.iter().map(|t| norm_tag(t)).collect()
+                            } else {
+                                HashSet::new()
+                            };
+                            if let Some(existing) = by_key.get_mut(&k) {
+                                existing.from_network = true;
+                                existing.network_tags.extend(net_tags);
+                                if existing.title.is_none() {
+                                    existing.title = card.name.clone();
+                                }
+                                if existing.artist.is_none() {
+                                    existing.artist = card.artist_hint();
+                                }
+                                if existing.image.is_none() {
+                                    existing.image = card.image.filter(|i| i.starts_with("https://"));
+                                }
+                            } else {
+                                by_key.insert(
+                                    k.clone(),
+                                    Cand {
+                                        uri: card.uri.clone(),
+                                        title: card.name.clone(),
+                                        artist: card.artist_hint(),
+                                        year: None,
+                                        image: card.image.filter(|i| i.starts_with("https://")),
+                                        duration_ms: None,
+                                        song: local_s,
+                                        stream_uri,
+                                        plays_from,
+                                        reason,
+                                        sites,
+                                        tags: ut,
+                                        suggested_tags: Vec::new(),
+                                        network_tags: net_tags,
+                                        from_network: true,
+                                        bookmarked: bm_urls.contains_key(&k),
+                                        service_lookup: svc_hit.clone(),
+                                    },
+                                );
+                            }
+                        }
                     }
                 }
             } else {
@@ -914,4 +1059,361 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         "network": [],
         "network_note": network_note,
     })
+}
+
+#[cfg(test)]
+mod my_network_phone_tests {
+    use super::super::{data, tags, Config, Phone, TidalConf};
+    use super::{preview, tracks};
+    use axum::{
+        body::to_bytes,
+        extract::{Path, Query, State},
+        http::StatusCode,
+        response::{IntoResponse, Response},
+        routing::{get, post},
+        Json, Router,
+    };
+    use pm_pubky::smart_rules::Rules;
+    use serde_json::{json, Value};
+    use std::collections::HashMap;
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+
+    async fn read_json(resp: Response) -> (StatusCode, Value) {
+        let st = resp.status();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        (st, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn phone_wot_caches_remembers_refusal_keeps_unknown_and_populates_picker_network() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const ANA: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+        const BEN: &str = "bgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const STRANGER: &str = "agjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const SONG_URI: &str = "https://tidal.com/track/42";
+
+        let search_hits = Arc::new(AtomicUsize::new(0));
+        let refuse_wot = Arc::new(AtomicBool::new(false));
+        let reach_404 = Arc::new(AtomicBool::new(false));
+        let user_mode = Arc::new(Mutex::new(String::from("not_found")));
+        let seen_reaches = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let mock = Router::new()
+            .route(
+                "/v1/search",
+                get({
+                    let search_hits = search_hits.clone();
+                    let refuse_wot = refuse_wot.clone();
+                    let seen_reaches = seen_reaches.clone();
+                    move |Query(q): Query<HashMap<String, String>>| {
+                        let search_hits = search_hits.clone();
+                        let refuse_wot = refuse_wot.clone();
+                        let seen_reaches = seen_reaches.clone();
+                        async move {
+                            search_hits.fetch_add(1, Ordering::SeqCst);
+                            seen_reaches.lock().unwrap().push(q.get("reach").cloned());
+                            if refuse_wot.load(Ordering::SeqCst) {
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({"error": "wot_2 is not supported"})),
+                                )
+                                    .into_response();
+                            }
+                            if q.get("tags").map(String::as_str).is_some_and(|t| t.starts_with("emptytag")) {
+                                return Json(json!({"items": []})).into_response();
+                            }
+                            Json(json!({
+                                "items": [{
+                                    "id": "pw1",
+                                    "uri": SONG_URI,
+                                    "status": "ok",
+                                    "type": "MusicRecording",
+                                    "name": "Phone Network Dub",
+                                    "artist": "Net"
+                                }]
+                            }))
+                            .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/resources/by_ids",
+                post(|| async {
+                    Json(json!([{
+                        "resource": {"id": "r1", "uri": SONG_URI},
+                        "tags": [
+                            {"label": "dub", "taggers": [ANA], "taggers_count": 1},
+                            {"label": "idm", "taggers": [BEN], "taggers_count": 1},
+                            {"label": "pop", "taggers": [STRANGER], "taggers_count": 1}
+                        ]
+                    }]))
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|| async {
+                    Json(json!([
+                        {"details": {"id": ANA, "name": "Ana", "links": []}, "relationship": {"following": true, "followed_by": false}},
+                        {"details": {"id": BEN, "name": "Ben", "links": []}, "relationship": {"following": false, "followed_by": false}},
+                        {"details": {"id": STRANGER, "name": "Str", "links": []}, "relationship": {"following": false, "followed_by": false}}
+                    ]))
+                }),
+            )
+            .route(
+                "/nexus/v1/user/{id}/reach-set",
+                get({
+                    let reach_404 = reach_404.clone();
+                    move || {
+                        let reach_404 = reach_404.clone();
+                        async move {
+                            if reach_404.load(Ordering::SeqCst) {
+                                return (StatusCode::NOT_FOUND, "not found").into_response();
+                            }
+                            Json(json!({"authors": [ANA, BEN], "truncated": false})).into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/user/{id}",
+                get({
+                    let user_mode = user_mode.clone();
+                    move || {
+                        let user_mode = user_mode.clone();
+                        async move {
+                            let mode = user_mode.lock().unwrap().clone();
+                            match mode.as_str() {
+                                "error" => (
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    Json(json!({"error": "nexus down"})),
+                                )
+                                    .into_response(),
+                                "timeout" => {
+                                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                                    Json(json!({
+                                        "details": {"id": ME, "name": "Me", "links": []},
+                                        "counts": {"followers": 0, "following": 2}
+                                    }))
+                                    .into_response()
+                                }
+                                "nobody" => Json(json!({
+                                    "details": {"id": ME, "name": "Me", "links": []},
+                                    "counts": {"followers": 0, "following": 0}
+                                }))
+                                .into_response(),
+                                "follows" => Json(json!({
+                                    "details": {"id": ME, "name": "Me", "links": []},
+                                    "counts": {"followers": 0, "following": 2}
+                                }))
+                                .into_response(),
+                                _ => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"})))
+                                    .into_response(),
+                            }
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: format!("http://127.0.0.1:{port}"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        let p_cloned = p.clone();
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let run_preview = |rules_val: Value| {
+                    let p = p_cloned.clone();
+                    async move {
+                        let r: Rules = serde_json::from_value(rules_val).unwrap();
+                        read_json(preview(State(p), Json(r)).await).await
+                    }
+                };
+
+                // 1. Phone `reach=wot` queries `wot_2` and caches second preview
+                let (st, p1) = run_preview(json!({"reach": "wot", "tags": ["dub"]})).await;
+                assert_eq!(st, StatusCode::OK, "{p1}");
+                assert_eq!(p1["matched"], 1);
+                assert_eq!(search_hits.load(Ordering::SeqCst), 1);
+                let (st2, p2) = run_preview(json!({"reach": "wot", "tags": ["dub"]})).await;
+                assert_eq!(st2, StatusCode::OK, "{p2}");
+                assert_eq!(
+                    search_hits.load(Ordering::SeqCst),
+                    1,
+                    "repeat phone preview hits cache"
+                );
+
+                // 2. Empty `wot`: user not found, Nexus error/timeout (uncached -> immediate recovery), and follows nobody
+                let (st_e, pe) = run_preview(json!({"reach": "wot", "tags": ["emptytag"]})).await;
+                assert_eq!(st_e, StatusCode::OK, "{pe}");
+                assert!(
+                    pe["network_note"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("user not found"),
+                    "{pe}"
+                );
+
+                *user_mode.lock().unwrap() = "error".into();
+                let (st_err, pe_err) = run_preview(json!({"reach": "wot", "tags": ["emptytagerr"]})).await;
+                assert_eq!(st_err, StatusCode::OK, "{pe_err}");
+                assert!(
+                    pe_err["network_note"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("Pubky did not answer"),
+                    "phone Nexus error must report Pubky did not answer: {pe_err}"
+                );
+                *user_mode.lock().unwrap() = "nobody".into();
+                let (st_nb, pe_nb) = run_preview(json!({"reach": "wot", "tags": ["emptytagerr"]})).await;
+                assert_eq!(st_nb, StatusCode::OK, "{pe_nb}");
+                assert!(
+                    pe_nb["network_note"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("follows nobody"),
+                    "phone immediate retry after Nexus recovery must report follows nobody: {pe_nb}"
+                );
+
+                *user_mode.lock().unwrap() = "timeout".into();
+                let (st_to, pe_to) = run_preview(json!({"reach": "wot", "tags": ["emptytagto"]})).await;
+                assert_eq!(st_to, StatusCode::OK, "{pe_to}");
+                assert!(
+                    pe_to["network_note"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("Pubky did not answer in time"),
+                    "phone Nexus timeout must report Pubky did not answer in time: {pe_to}"
+                );
+                *user_mode.lock().unwrap() = "follows".into();
+                let (st_fl, pe_fl) = run_preview(json!({"reach": "wot", "tags": ["emptytagto"]})).await;
+                assert_eq!(st_fl, StatusCode::OK, "{pe_fl}");
+                assert_eq!(
+                    pe_fl["network_note"].as_str(),
+                    Some("Your network has no music with these tags yet."),
+                    "phone immediate retry after Nexus timeout must report empty network: {pe_fl}"
+                );
+
+                // 3. Phone picker `/v1/tags/suggestions` lists `following` then `network` (`ReachSet`), ignores out-of-reach,
+                // and keeps `following` with empty `network` when `reach-set` returns 404 for an uncached viewer
+                let tq: tags::TagQuery = serde_json::from_value(json!({ "uri": SONG_URI })).unwrap();
+                let (sts, sug) = read_json(tags::suggestions(State(p_cloned.clone()), Query(tq)).await).await;
+                assert_eq!(sts, StatusCode::OK, "{sug}");
+                assert_eq!(sug["following"][0]["label"], "dub", "{sug}");
+                assert_eq!(sug["network"][0]["label"], "idm", "{sug}");
+                assert_eq!(sug["network"].as_array().unwrap().len(), 1, "{sug}");
+
+                reach_404.store(true, Ordering::SeqCst);
+                let dir404 = tempfile::tempdir().unwrap();
+                let p_404 = Phone::new(Config {
+                    dir: dir404.path().join("data"),
+                    cache: dir404.path().join("cache"),
+                    version: "0".into(),
+                    pubky: Some(ANA.into()),
+                    tidal: TidalConf {
+                        auth_base: "http://127.0.0.1:9".into(),
+                        login_base: "http://127.0.0.1:9".into(),
+                        v1_base: "http://127.0.0.1:9".into(),
+                        browser: None,
+                        device: None,
+                    },
+                })
+                .unwrap();
+                let tq_404: tags::TagQuery = serde_json::from_value(json!({ "uri": SONG_URI })).unwrap();
+                let (sts_404, sug_404) =
+                    read_json(tags::suggestions(State(p_404), Query(tq_404)).await).await;
+                assert_eq!(sts_404, StatusCode::OK, "{sug_404}");
+                assert_eq!(sug_404["following"][0]["label"], "dub", "{sug_404}");
+                assert!(
+                    sug_404["network"].as_array().unwrap().is_empty(),
+                    "404 reach-set must keep following and return empty network: {sug_404}"
+                );
+                reach_404.store(false, Ordering::SeqCst);
+
+                // 4. Refused `wot_2` is remembered per Pinakes address without falling back to `everyone`
+                refuse_wot.store(true, Ordering::SeqCst);
+                let before = search_hits.load(Ordering::SeqCst);
+                let (_, pr1) = run_preview(json!({"reach": "wot", "tags": ["techno"]})).await;
+                assert!(
+                    pr1["network_note"].as_str().unwrap_or("").contains("My network"),
+                    "{pr1}"
+                );
+                assert_eq!(search_hits.load(Ordering::SeqCst), before + 1);
+                let (_, pr2) = run_preview(json!({"reach": "wot", "tags": ["jungle"]})).await;
+                assert!(
+                    pr2["network_note"].as_str().unwrap_or("").contains("My network"),
+                    "{pr2}"
+                );
+                assert_eq!(search_hits.load(Ordering::SeqCst), before + 1);
+                assert!(
+                    seen_reaches
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .all(|r| r.as_deref() == Some("wot_2")),
+                    "phone must never fall back to reach=None: {:?}",
+                    *seen_reaches.lock().unwrap()
+                );
+
+                // 5. Unknown reach saved in `data::Local` stays unchanged and says it can't fill it
+                data::change(&p_cloned, |l| {
+                    l.smart.insert(
+                        "legacy-fut".into(),
+                        data::StoredSmart {
+                            id: "legacy-fut".into(),
+                            name: "Future".into(),
+                            rules: serde_json::from_value(json!({"reach": "future_reach", "tags": ["dub"]}))
+                                .unwrap(),
+                            updated_at: 1,
+                        },
+                    );
+                })
+                .unwrap();
+                let (st_tr, tr) =
+                    read_json(tracks(State(p_cloned.clone()), Path("legacy-fut".into())).await).await;
+                assert_eq!(st_tr, StatusCode::OK, "{tr}");
+                assert_eq!(tr["playlist"]["reach"], "future_reach");
+                assert_eq!(tr["matched"], 0);
+                assert!(
+                    tr["network_note"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("can\u{2019}t fill"),
+                    "{tr}"
+                );
+            })
+            .await;
+    }
 }

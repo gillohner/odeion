@@ -73,7 +73,7 @@ pub struct Rules {
     /// At most this many songs (default 100, up to 1000).
     #[serde(default = "hundred")]
     pub limit: usize,
-    /// Whose tags count: `me`, `following`, `friends`, or `all`.
+    /// Whose tags count: `me`, `following`, `friends`, `wot`, `all`, or `suggested`.
     #[serde(default = "me", skip_serializing_if = "is_me")]
     pub reach: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -156,13 +156,18 @@ pub fn service_label(src: &str) -> String {
     }
 }
 
+/// Whether `reach` is supported by this version (`me`, `following`, `friends`, `wot`, `all`, `suggested`).
+pub fn is_known_reach(reach: &str) -> bool {
+    matches!(
+        reach,
+        "me" | "following" | "friends" | "wot" | "all" | "suggested"
+    )
+}
+
 /// Validates structural limits, tag limits, reach, and allowed fields on [`Rules`].
 pub fn check_rules(r: &Rules) -> Result<(), String> {
-    if !matches!(
-        r.reach.as_str(),
-        "me" | "following" | "friends" | "all" | "suggested"
-    ) {
-        return Err("Tags from: me, following, friends, all or suggested".into());
+    if !is_known_reach(&r.reach) {
+        return Err("Tags from: me, following, friends, wot, all or suggested".into());
     }
     if r.reach != "me" && r.tags.is_empty() {
         return Err(if r.reach == "suggested" {
@@ -534,5 +539,23 @@ mod tests {
         }))
         .unwrap();
         assert!(normalize_rules(seven).is_ok());
+
+        let wot_ok: Rules = serde_json::from_value(serde_json::json!({
+            "reach": "wot",
+            "tags": ["Ambient", "Dub"],
+            "match": "any",
+        }))
+        .unwrap();
+        assert!(is_known_reach(&wot_ok.reach));
+        let wot_norm = normalize_rules(wot_ok).unwrap();
+        assert_eq!(wot_norm.tags, vec!["ambient", "dub"]);
+
+        assert!(!is_known_reach("future_reach"));
+        let bad: Rules = serde_json::from_value(serde_json::json!({
+            "reach": "future_reach",
+            "tags": ["dub"],
+        }))
+        .unwrap();
+        assert!(check_rules(&bad).is_err());
     }
 }

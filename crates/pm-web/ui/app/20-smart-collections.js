@@ -3,6 +3,7 @@
     ['me', 'me', 'Your own tags, library, bookmarks, and TIDAL and Qobuz favourites'],
     ['following', 'people I follow', 'Songs they tagged on Pubky'],
     ['friends', 'friends', 'Mutual follows on Pubky'],
+    ['wot', 'My network', 'People your follows follow on Pubky'],
     ['all', 'everyone', 'Public tags across Pubky'],
     ['suggested', 'Suggested', ''],
   ];
@@ -88,7 +89,8 @@
     const bits = [];
     const tags = (p.tags || []).filter(Boolean);
     if (tags.length) {
-      const rLabel = (SMART_REACHES.find(([k]) => k === (p.reach || 'me')) || SMART_REACHES[0])[1];
+      const knownReach = SMART_REACHES.find(([k]) => k === (p.reach || 'me'));
+      const rLabel = knownReach ? knownReach[1] : p.reach;
       bits.push(`<div class="chips smmeta-tags">${tags.map((l) => tagChip(l, { attrs: `data-smtaggo="${esc(l)}"`, title: `Open #${l}` })).join('')}<span class="muted small">${tags.length > 1 && p.match === 'all' ? 'all tags · ' : ''}${p.reach === 'suggested' ? 'Suggested' : `tagged by ${esc(rLabel)}`}</span></div>`);
     }
     if (d.unchecked) bits.push(`<p class="muted small" id="smunchecked">${countOf(d.unchecked, 'songs')} left out because a rule cannot be checked on them.</p>`);
@@ -395,7 +397,7 @@
           }
         }, 350);
       };
-      main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit') && e.target.id !== 'smtagq') preview(); };
+      main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit') && e.target.id !== 'smtagq' && e.target.id !== 'smname') preview(); };
       main.onchange = (e) => {
         if (state.view !== 'smart-edit') { main.onchange = null; return; }
         if (e.target.id === 'smtagmatch') { sync(); overTags(); }

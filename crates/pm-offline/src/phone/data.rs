@@ -438,6 +438,11 @@ pub(crate) fn promote_follow_aside(p: &Phone) {
 
 static DISCOVERY_OVERRIDE: OnceLock<Arc<pm_pubky::Discovery>> = OnceLock::new();
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_DISCOVERY: Arc<pm_pubky::Discovery>;
+}
+
 #[doc(hidden)]
 pub fn set_discovery_urls_for_test(nexus_base: &str, pinakes_base: &str) {
     let cfg = pm_pubky::PmPubkyConfig {
@@ -455,20 +460,31 @@ pub fn set_discovery_urls_for_test(nexus_base: &str, pinakes_base: &str) {
 }
 
 pub(crate) fn discovery() -> Option<Arc<pm_pubky::Discovery>> {
+    #[cfg(test)]
+    if let Ok(d) = TEST_DISCOVERY.try_with(|d| d.clone()) {
+        return Some(d);
+    }
     if let Some(d) = DISCOVERY_OVERRIDE.get() {
         return Some(d.clone());
     }
-    static D: OnceLock<Option<Arc<pm_pubky::Discovery>>> = OnceLock::new();
-    D.get_or_init(|| {
-        let cfg = pm_pubky::PmPubkyConfig {
-            user_agent_contact: "Odeion app".into(),
-            ..Default::default()
-        };
-        let pinakes = pm_pubky::PinakesClient::new(&cfg).ok()?;
-        let nexus = pm_pubky::NexusClient::new(&cfg).ok()?;
-        Some(Arc::new(pm_pubky::Discovery::new(pinakes, nexus)))
-    })
-    .clone()
+    #[cfg(test)]
+    {
+        None
+    }
+    #[cfg(not(test))]
+    {
+        static D: OnceLock<Option<Arc<pm_pubky::Discovery>>> = OnceLock::new();
+        D.get_or_init(|| {
+            let cfg = pm_pubky::PmPubkyConfig {
+                user_agent_contact: "Odeion app".into(),
+                ..Default::default()
+            };
+            let pinakes = pm_pubky::PinakesClient::new(&cfg).ok()?;
+            let nexus = pm_pubky::NexusClient::new(&cfg).ok()?;
+            Some(Arc::new(pm_pubky::Discovery::new(pinakes, nexus)))
+        })
+        .clone()
+    }
 }
 
 pub(crate) fn homeserver() -> Option<&'static NodeHomeserver> {

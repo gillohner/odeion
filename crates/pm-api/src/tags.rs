@@ -817,53 +817,34 @@ pub(crate) async fn merge(
     Ok(owner_rename_or_merge(&s, &body.sources, &body.to)?.into_response())
 }
 
-/// How long the suggestions wait for what followed people tagged.
+/// How long the suggestions wait for what followed and network people tagged.
 const NEXUS_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 500 } else { 3000 });
 
-/// The labels people `viewer` follows put on `url`, the most used first. (Nexus's own
-/// `relationship` on a tag says whether the viewer used it, not whether they follow someone who did.)
-async fn followed_tags(s: &NodeState, url: &str, viewer: &str) -> Vec<TagSuggestion> {
+/// The labels people `viewer` follows and their 2-hop Web of Trust put on `url`.
+async fn followed_and_network_tags(
+    s: &NodeState,
+    url: &str,
+    viewer: &str,
+) -> (Vec<TagSuggestion>, Vec<TagSuggestion>) {
     let Some(d) = s.discovery() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
-    let nexus = d.nexus();
-    let views = nexus
-        .resources_by_uris(&[url.to_string()], Some(viewer))
-        .await
-        .unwrap_or_default();
-    let tags = views.into_iter().next().map(|v| v.tags).unwrap_or_default();
-    let mut people: Vec<String> = tags.iter().flat_map(|t| t.taggers.iter().cloned()).collect();
-    people.sort();
-    people.dedup();
-    people.retain(|p| p != viewer);
-    people.truncate(500);
-    let followed: HashSet<String> = nexus
-        .users_by_ids(&people, Some(viewer))
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|u| u.relationship.as_ref().is_some_and(|r| r.following))
-        .map(|u| u.details.id)
-        .collect();
-    let mut out: Vec<TagSuggestion> = Vec::new();
-    for t in tags {
-        let by: Vec<String> = t.taggers.into_iter().filter(|k| followed.contains(k)).collect();
-        let Some(label) = normal_label(&t.label).ok().filter(|_| !by.is_empty()) else {
-            continue;
-        };
-        out.push(TagSuggestion {
-            label,
-            origin: "following".into(),
-            count: by.len(),
-            by: by.into_iter().take(3).collect(),
-        });
-    }
-    out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label)));
-    out
+    let (fol, net) = pm_pubky::discovery::suggest_reach_tags(d.nexus(), url, viewer).await;
+    let map_list = |list: Vec<pm_pubky::discovery::ReachTag>| -> Vec<TagSuggestion> {
+        list.into_iter()
+            .map(|t| TagSuggestion {
+                label: t.label,
+                origin: t.origin.into(),
+                count: t.count,
+                by: t.by,
+            })
+            .collect()
+    };
+    (map_list(fol), map_list(net))
 }
 
 /// `GET /v1/tags/suggestions?uri=|track_id=|album_id=|artist_id=`:
-/// Suggests in order: your own tags -> tags people you follow put on it -> the file's genres.
+/// Suggests in order: your own tags -> tags people you follow put on it -> your network -> suggested -> the file's genres.
 pub(crate) async fn suggestions(
     State(s): State<Arc<NodeState>>,
     Extension(c): Extension<Caller>,
@@ -963,14 +944,22 @@ pub(crate) async fn suggestions(
         .or_else(|| {
             s.sync_handle()
                 .map(|h| h.z32().trim_start_matches("pubky").to_string())
+        })
+        .or_else(|| {
+            s.test_owner_z32()
+                .map(|k| k.trim_start_matches("pubky").to_string())
         });
     let mut following: Vec<TagSuggestion> = Vec::new();
+    let mut network: Vec<TagSuggestion> = Vec::new();
     if let (Some(url), Some(viewer)) = (canonical_url.as_deref(), viewer.as_deref()) {
-        // (Nexus slow or away: the other two groups don't wait for it)
-        following = tokio::time::timeout(NEXUS_WAIT, followed_tags(&s, url, viewer))
+        // (Nexus slow or away: the other groups don't wait for it)
+        let (mut fol, mut net) = tokio::time::timeout(NEXUS_WAIT, followed_and_network_tags(&s, url, viewer))
             .await
             .unwrap_or_default();
-        following.retain(|t| seen_labels.insert(t.label.clone()));
+        fol.retain(|t| seen_labels.insert(t.label.clone()));
+        net.retain(|t| seen_labels.insert(t.label.clone()));
+        following = fol;
+        network = net;
     }
 
     let raw_suggested = {
@@ -1012,6 +1001,7 @@ pub(crate) async fn suggestions(
     Ok(Json(TagSuggestions {
         mine,
         following,
+        network,
         suggested,
         genres,
     }))

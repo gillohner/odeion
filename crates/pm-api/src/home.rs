@@ -1199,15 +1199,17 @@ async fn nexus_views_for_uris(
     (out, first_err)
 }
 
-async fn hydrate_following_reasons(
+async fn hydrate_reasons_inner(
     s: &NodeState,
     d: &pm_pubky::Discovery,
     viewer: &str,
     items: &mut [DiscoverItem],
+    reach_set: Option<&HashSet<String>>,
 ) -> Option<String> {
+    let take_n = items.len().min(12);
     let target_uris: Vec<String> = items
         .iter()
-        .take(12)
+        .take(take_n)
         .map(|it| it.page.clone().unwrap_or_else(|| it.uri.clone()))
         .collect();
     if target_uris.is_empty() {
@@ -1219,7 +1221,11 @@ async fn hydrate_following_reasons(
     for rv in views.values() {
         for tag in &rv.tags {
             for who in &tag.taggers {
-                if who != viewer && crate::profiles::valid_id(who) && seen_ids.insert(who.clone()) {
+                if who != viewer
+                    && reach_set.is_none_or(|rs| rs.contains(who))
+                    && crate::profiles::valid_id(who)
+                    && seen_ids.insert(who.clone())
+                {
                     candidate_ids.push(who.clone());
                 }
             }
@@ -1234,28 +1240,35 @@ async fn hydrate_following_reasons(
         err = lookup.error;
     }
     let cards = lookup.cards;
-    let followed: HashSet<String> = cards
-        .iter()
-        .filter(|(_, c)| c.following)
-        .map(|(id, _)| id.clone())
-        .collect();
-    if followed.is_empty() {
+    let allowed: HashSet<String> = match reach_set {
+        Some(rs) => cards
+            .iter()
+            .filter(|(id, c)| rs.contains(*id) && c.known && c.name != crate::profiles::short(&c.id))
+            .map(|(id, _)| id.clone())
+            .collect(),
+        None => cards
+            .iter()
+            .filter(|(_, c)| c.following)
+            .map(|(id, _)| id.clone())
+            .collect(),
+    };
+    if allowed.is_empty() {
         return err;
     }
-    for it in items.iter_mut().take(12) {
+    for it in items.iter_mut().take(take_n) {
         let key = it.page.as_deref().unwrap_or(&it.uri);
         let Some(rv) = views.get(key) else {
             continue;
         };
         let mut chosen: Option<(String, PersonCard)> = None;
         for tag in &rv.tags {
-            if let Some(who) = tag.taggers.iter().find(|k| followed.contains(*k)) {
+            if let Some(who) = tag.taggers.iter().find(|k| allowed.contains(*k)) {
                 let card = cards.get(who).cloned().unwrap_or_else(|| PersonCard {
                     id: who.clone(),
                     name: crate::profiles::short(who),
                     avatar: None,
                     you: false,
-                    following: true,
+                    following: reach_set.is_none(),
                     known: false,
                     follow_known: true,
                 });
@@ -1269,6 +1282,36 @@ async fn hydrate_following_reasons(
         }
     }
     err
+}
+
+async fn hydrate_following_reasons(
+    s: &NodeState,
+    d: &pm_pubky::Discovery,
+    viewer: &str,
+    items: &mut [DiscoverItem],
+) -> Option<String> {
+    hydrate_reasons_inner(s, d, viewer, items, None).await
+}
+
+async fn hydrate_network_reasons(
+    s: &NodeState,
+    d: &pm_pubky::Discovery,
+    viewer: &str,
+    items: &mut [DiscoverItem],
+) {
+    if items.is_empty() {
+        return;
+    }
+    let Ok(Ok(rs)) =
+        tokio::time::timeout(Duration::from_secs(3), d.nexus().cached_reach_set(viewer, 2)).await
+    else {
+        return;
+    };
+    let set: HashSet<String> = rs.authors.into_iter().collect();
+    if set.is_empty() {
+        return;
+    }
+    let _ = hydrate_reasons_inner(s, d, viewer, items, Some(&set)).await;
 }
 
 pub(crate) fn clean_pinakes_err(ctx: &str, err: &pm_pubky::pinakes::PinakesError) -> String {
@@ -1286,20 +1329,7 @@ pub(crate) fn clean_pinakes_err(ctx: &str, err: &pm_pubky::pinakes::PinakesError
 }
 
 pub(crate) fn clean_nexus_err(ctx: &str, err: &pm_pubky::nexus::NexusError) -> String {
-    tracing::warn!("{ctx}: {err}");
-    if matches!(
-        err,
-        pm_pubky::nexus::NexusError::RateLimited(_) | pm_pubky::nexus::NexusError::Status { status: 429, .. }
-    ) {
-        "Pubky is busy (429). Wait a minute.".into()
-    } else if matches!(
-        err,
-        pm_pubky::nexus::NexusError::Transport(e) if e.is_timeout()
-    ) {
-        "Pubky did not answer in time.".into()
-    } else {
-        "Pubky did not answer.".into()
-    }
+    pm_pubky::discovery::clean_nexus_error(ctx, err)
 }
 
 const DEAD_HS_TTL: Duration = Duration::from_secs(60);
@@ -1552,16 +1582,20 @@ async fn playlist_pairs_from_pinakes(
     Ok((pairs, cards, first_err))
 }
 
-async fn viewer_follows_anyone(s: &NodeState, d: &pm_pubky::Discovery, me: &str) -> Result<bool, String> {
-    if crate::profiles::has_fresh_local_follow(s, me) {
-        return Ok(true);
-    }
-    match tokio::time::timeout(Duration::from_secs(3), d.nexus().user(me, None)).await {
-        Ok(Ok(u)) => Ok(u.counts.following > 0),
-        Ok(Err(pm_pubky::nexus::NexusError::NotFound)) => Ok(false),
-        Ok(Err(e)) => Err(clean_nexus_err("nexus viewer follow count", &e)),
-        Err(_) => Err("Pubky did not answer in time.".into()),
-    }
+use pm_pubky::discovery::ViewerFollowState;
+
+async fn viewer_follow_state(
+    s: &NodeState,
+    d: &pm_pubky::Discovery,
+    me: &str,
+) -> Result<ViewerFollowState, String> {
+    pm_pubky::discovery::viewer_follow_state(
+        d.nexus(),
+        me,
+        crate::profiles::has_fresh_local_follow(s, me),
+        Duration::from_secs(3),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1612,6 +1646,7 @@ async fn build_following_with_err(
         playlist_pairs_from_pinakes(d, q_cols, limit, Some(&me), Some((s.as_ref(), &me)))
     );
     let mut first_err: Option<String> = posts_err;
+    let items_ok = res_items.is_ok();
     let listed: Vec<(Option<String>, DiscoverItem)> = match res_items {
         Ok(page) => {
             let acc = service_access(s);
@@ -1645,6 +1680,114 @@ async fn build_following_with_err(
     if let Some(err) = hydrate_following_reasons(s, d, &me, &mut items).await {
         if first_err.is_none() {
             first_err = Some(err);
+        }
+    }
+
+    // When people you follow are short, go on with your 2-hop Web of Trust (`wot_2`), naming
+    // taggers only when verified in `/v1/user/{me}/reach-set?depth=2` and with a profile name.
+    let mut wot_refused = false;
+    let mut wot_err: Option<String> = None;
+    if items.len() < limit && items_ok {
+        if pm_pubky::pinakes::is_wot_reach_refused(d.pinakes().base()) {
+            wot_refused = true;
+        } else {
+            let q_wot = SearchQuery {
+                reach: Some("wot_2".into()),
+                viewer: Some(me.clone()),
+                sort: Some("recent".into()),
+                limit: Some(limit * 3),
+                ..Default::default()
+            };
+            match d.pinakes().search(&q_wot).await {
+                Ok(page) => {
+                    let existing_uris: HashSet<String> = items
+                        .iter()
+                        .flat_map(|it| {
+                            [
+                                it.uri.to_lowercase(),
+                                it.page.clone().unwrap_or_default().to_lowercase(),
+                            ]
+                        })
+                        .collect();
+                    let existing_ids: HashSet<String> =
+                        items.iter().filter_map(|it| it.pinakes_id.clone()).collect();
+                    let existing_titles: HashSet<(String, Option<String>)> = items
+                        .iter()
+                        .filter_map(|it| {
+                            let t = it.title.as_deref().map(clean_title).filter(|t| !t.is_empty())?;
+                            let a = it
+                                .artist
+                                .as_deref()
+                                .map(|a| a.to_lowercase().trim().to_string())
+                                .filter(|a| !a.is_empty());
+                            Some((t, a))
+                        })
+                        .collect();
+                    let net_listed: Vec<(Option<String>, DiscoverItem)> = {
+                        let acc = service_access(s);
+                        let lib = s.library.lock().expect("library poisoned");
+                        page.items
+                            .iter()
+                            .filter(|c| c.is_ok())
+                            .filter(|c| {
+                                let kind = kind_of_card(c);
+                                is_music(&kind) && crate::shared::parse_social_post(&c.uri).is_none()
+                            })
+                            .map(|c| {
+                                let id = c
+                                    .mbid
+                                    .clone()
+                                    .or_else(|| c.isrc.as_ref().map(|i| i.to_ascii_uppercase()));
+                                (id, card_item(&acc, &lib, c))
+                            })
+                            .collect()
+                    };
+                    let mut net_items: Vec<DiscoverItem> = merge_same(net_listed)
+                        .into_iter()
+                        .filter(|it| {
+                            let u_lo = it.uri.to_lowercase();
+                            let p_lo = it.page.as_deref().unwrap_or("").to_lowercase();
+                            if existing_uris.contains(&u_lo)
+                                || (!p_lo.is_empty() && existing_uris.contains(&p_lo))
+                                || it
+                                    .pinakes_id
+                                    .as_deref()
+                                    .is_some_and(|pid| existing_ids.contains(pid))
+                            {
+                                return false;
+                            }
+                            if let Some(t) = it.title.as_deref().map(clean_title).filter(|t| !t.is_empty()) {
+                                let a = it
+                                    .artist
+                                    .as_deref()
+                                    .map(|a| a.to_lowercase().trim().to_string())
+                                    .filter(|a| !a.is_empty());
+                                if existing_titles.iter().any(|(et, ea)| {
+                                    et == &t
+                                        && match (&a, ea) {
+                                            (Some(x), Some(y)) => x == y,
+                                            _ => true,
+                                        }
+                                }) {
+                                    return false;
+                                }
+                            }
+                            true
+                        })
+                        .take(limit - items.len())
+                        .collect();
+                    name_placeholders(s, &mut net_items).await;
+                    hydrate_network_reasons(s, d, &me, &mut net_items).await;
+                    items.extend(net_items);
+                }
+                Err(e) if pm_pubky::pinakes::wot_reach_refused(&e) => {
+                    pm_pubky::pinakes::remember_wot_reach_refused(d.pinakes().base());
+                    wot_refused = true;
+                }
+                Err(e) => {
+                    wot_err = Some(clean_pinakes_err("pinakes network items", &e));
+                }
+            }
         }
     }
 
@@ -1722,11 +1865,11 @@ async fn build_following_with_err(
                 ..Default::default()
             };
         }
-        let follows = if followed_any {
-            true
+        let follow_state = if followed_any {
+            ViewerFollowState::FollowsSomeone
         } else {
-            match viewer_follows_anyone(s, d, &me).await {
-                Ok(yes) => yes,
+            match viewer_follow_state(s, d, &me).await {
+                Ok(st) => st,
                 Err(err) => {
                     return HomeSection {
                         section: "following".into(),
@@ -1736,15 +1879,35 @@ async fn build_following_with_err(
                 }
             }
         };
-        return HomeSection {
-            section: "following".into(),
-            note: Some(if follows {
-                "Nobody you follow has tagged music lately.".to_string()
-            } else {
-                "Follow people on Pubky or tag something so their picks and collections appear here."
-                    .to_string()
-            }),
-            ..Default::default()
+        return match follow_state {
+            ViewerFollowState::UserNotFound => HomeSection {
+                section: "following".into(),
+                note: Some("This account isn\u{2019}t on pubky.app yet (Nexus: user not found).".into()),
+                ..Default::default()
+            },
+            ViewerFollowState::FollowsNobody => HomeSection {
+                section: "following".into(),
+                note: Some("This account follows nobody on Pubky yet.".into()),
+                ..Default::default()
+            },
+            ViewerFollowState::FollowsSomeone => {
+                if let Some(err) = wot_err {
+                    return HomeSection {
+                        section: "following".into(),
+                        error: Some(err),
+                        ..Default::default()
+                    };
+                }
+                HomeSection {
+                    section: "following".into(),
+                    note: Some(if wot_refused {
+                        "Nobody you follow has tagged music lately (this Pinakes server doesn\u{2019}t support My network yet).".into()
+                    } else {
+                        "Nobody you follow or in your network has tagged music lately.".into()
+                    }),
+                    ..Default::default()
+                }
+            }
         };
     }
     HomeSection {
@@ -4189,5 +4352,488 @@ mod social_tests {
             still_waiting,
             "push deferred waiting tag so it is still pending afterwards: {after}"
         );
+    }
+}
+
+#[cfg(test)]
+mod my_network_tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        extract::Query,
+        http::{Request, StatusCode},
+        response::IntoResponse,
+        routing::{get, post},
+        Json, Router,
+    };
+    use http_body_util::BodyExt;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn home_and_discover_extend_following_with_wot2_and_honest_empty_reasons() {
+        let _home_lock = crate::tests::HOME_TEST_LOCK.lock().await;
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const ANA: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+        const STRANGER: &str = "agjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const STUB: &str = "bgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const FOL_URI: &str = "https://tidal.com/track/1001";
+        const NET_URI: &str = "https://tidal.com/track/1002";
+        const STUB_URI: &str = "https://tidal.com/track/1003";
+
+        let mode = Arc::new(std::sync::Mutex::new(String::from("mixed")));
+        let reach_404 = Arc::new(AtomicBool::new(false));
+        let refuse_wot = Arc::new(AtomicBool::new(false));
+        let wot_hits = Arc::new(AtomicUsize::new(0));
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let mock = Router::new()
+            .route(
+                "/v1/search",
+                get({
+                    let mode = mode.clone();
+                    let refuse_wot = refuse_wot.clone();
+                    let wot_hits = wot_hits.clone();
+                    move |Query(q): Query<HashMap<String, String>>| {
+                        let mode = mode.clone();
+                        let refuse_wot = refuse_wot.clone();
+                        let wot_hits = wot_hits.clone();
+                        async move {
+                            if q.get("type").map(String::as_str) == Some("MusicPlaylist") {
+                                return Json(serde_json::json!({"items": []})).into_response();
+                            }
+                            let reach = q.get("reach").map(String::as_str);
+                            if reach == Some("wot_2") {
+                                wot_hits.fetch_add(1, Ordering::SeqCst);
+                                if refuse_wot.load(Ordering::SeqCst) {
+                                    return (
+                                        StatusCode::BAD_REQUEST,
+                                        Json(serde_json::json!({"error": "wot_2 is not supported"})),
+                                    )
+                                        .into_response();
+                                }
+                            }
+                            let m = mode.lock().unwrap().clone();
+                            if m == "empty" {
+                                return Json(serde_json::json!({"items": []})).into_response();
+                            }
+                            if reach == Some("following") {
+                                return Json(serde_json::json!({
+                                    "items": [{
+                                        "id": "f1",
+                                        "uri": FOL_URI,
+                                        "status": "ok",
+                                        "type": "MusicRecording",
+                                        "name": "Direct Follow",
+                                        "artist": "Fol"
+                                    }]
+                                }))
+                                .into_response();
+                            }
+                            if reach == Some("wot_2") {
+                                return Json(serde_json::json!({
+                                    "items": [
+                                        {
+                                            "id": "f1",
+                                            "uri": FOL_URI,
+                                            "status": "ok",
+                                            "type": "MusicRecording",
+                                            "name": "Direct Follow",
+                                            "artist": "Fol"
+                                        },
+                                        {
+                                            "id": "n1",
+                                            "uri": NET_URI,
+                                            "status": "ok",
+                                            "type": "MusicRecording",
+                                            "name": "Two Hop",
+                                            "artist": "Net"
+                                        },
+                                        {
+                                            "id": "n2",
+                                            "uri": STUB_URI,
+                                            "status": "ok",
+                                            "type": "MusicRecording",
+                                            "name": "Stub Track",
+                                            "artist": "Sub"
+                                        }
+                                    ]
+                                }))
+                                .into_response();
+                            }
+                            Json(serde_json::json!({"items": []})).into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/resource/by-uri",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let u = q.get("uri").cloned().unwrap_or_default();
+                    let tags = if u == FOL_URI {
+                        serde_json::json!([{"label": "dub", "taggers": [ANA], "taggers_count": 1}])
+                    } else if u == STUB_URI {
+                        serde_json::json!([{"label": "idm", "taggers": [STUB], "taggers_count": 1}])
+                    } else {
+                        serde_json::json!([{"label": "dub", "taggers": [STRANGER, ANA], "taggers_count": 2}])
+                    };
+                    Json(serde_json::json!({"resource": {"id": "r", "uri": u}, "tags": tags}))
+                }),
+            )
+            .route(
+                "/nexus/v1/user/{id}/reach-set",
+                get({
+                    let reach_404 = reach_404.clone();
+                    move || {
+                        let reach_404 = reach_404.clone();
+                        async move {
+                            if reach_404.load(Ordering::SeqCst) {
+                                return (StatusCode::NOT_FOUND, "not found").into_response();
+                            }
+                            Json(serde_json::json!({"authors": [ANA, STUB], "truncated": false}))
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|Json(b): Json<serde_json::Value>| async move {
+                    let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap();
+                    let list: Vec<_> = ids
+                        .into_iter()
+                        .filter_map(|id| match id.as_str() {
+                            ANA => Some(serde_json::json!({
+                                "details": {"id": ANA, "name": "Ana", "links": []},
+                                "relationship": {"following": false, "followed_by": false}
+                            })),
+                            STRANGER => Some(serde_json::json!({
+                                "details": {"id": STRANGER, "name": "Stranger", "links": []},
+                                "relationship": {"following": false, "followed_by": false}
+                            })),
+                            STUB => Some(serde_json::json!({
+                                "details": {"id": STUB, "name": "", "links": []},
+                                "relationship": {"following": false, "followed_by": false}
+                            })),
+                            _ => None,
+                        })
+                        .collect();
+                    Json(list)
+                }),
+            )
+            .route(
+                "/nexus/v0/user/{id}",
+                get({
+                    let mode = mode.clone();
+                    move || {
+                        let mode = mode.clone();
+                        async move {
+                            let m = mode.lock().unwrap().clone();
+                            if m == "not_found" {
+                                return (
+                                    StatusCode::NOT_FOUND,
+                                    Json(serde_json::json!({"error": "user not found"})),
+                                )
+                                    .into_response();
+                            }
+                            if m == "nobody" {
+                                return Json(serde_json::json!({
+                                    "details": {"id": ME, "name": "Me", "links": []},
+                                    "counts": {"followers": 0, "following": 0}
+                                }))
+                                .into_response();
+                            }
+                            Json(serde_json::json!({
+                                "details": {"id": ME, "name": "Me", "links": []},
+                                "counts": {"followers": 0, "following": 2}
+                            }))
+                            .into_response()
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, cfg).await;
+        s.set_contact("test@example.org").unwrap();
+        s.set_test_owner(Some(ME));
+        let d = s.discovery().unwrap();
+
+        // 1. Short `following` extends with `wot_2`, deduplicated, naming `Ana` (in reach-set + real name),
+        // skipping `Stranger` (not in reach-set) and nameless `STUB` (`reason: None`).
+        let sec = build_following(&s, &d, Some(ME.into()), Vec::new(), 12).await;
+        assert_eq!(sec.items.len(), 3, "{sec:?}");
+        let two_hop = sec.items.iter().find(|it| it.uri == NET_URI).unwrap();
+        assert_eq!(two_hop.reason.as_deref(), Some("tagged #dub by Ana"));
+        let stub_it = sec.items.iter().find(|it| it.uri == STUB_URI).unwrap();
+        assert!(
+            stub_it.reason.is_none(),
+            "nameless stub must never render tagged by key: {:?}",
+            stub_it.reason
+        );
+
+        // 2. Same via Discover (`/v1/discover/explore/following`) with uncached viewer `ANA` when reach-set 404s: songs still come, no fake names
+        invalidate_all();
+        reach_404.store(true, Ordering::SeqCst);
+        s.set_test_owner(Some(ANA));
+        let app = crate::router(s.clone());
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/discover/explore/following")
+                    .header("authorization", "Bearer s3cret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        s.set_test_owner(Some(ME));
+        assert_eq!(resp.status(), StatusCode::OK);
+        let ex: HomeSection =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(ex.items.len(), 3);
+        let net_404 = ex.items.iter().find(|it| it.uri == NET_URI).unwrap();
+        assert!(
+            net_404.reason.is_none(),
+            "404 reach-set must keep song and name nobody wrongly: {:?}",
+            net_404.reason
+        );
+
+        // 2b. Refused `wot_2` (400) is remembered per Pinakes base without issuing another `wot_2` search
+        *mode.lock().unwrap() = "empty".into();
+        refuse_wot.store(true, Ordering::SeqCst);
+        let hits_before_refuse = wot_hits.load(Ordering::SeqCst);
+        let refused_1 = build_following(&s, &d, Some(ME.into()), Vec::new(), 12).await;
+        assert_eq!(
+            wot_hits.load(Ordering::SeqCst),
+            hits_before_refuse + 1,
+            "first refused wot_2 hits Pinakes once: {refused_1:?}"
+        );
+        assert!(
+            refused_1
+                .note
+                .as_deref()
+                .unwrap_or("")
+                .contains("doesn\u{2019}t support My network yet"),
+            "refused wot_2 must explain Pinakes refusal: {refused_1:?}"
+        );
+        let refused_2 = build_following(&s, &d, Some(ANA.into()), Vec::new(), 12).await;
+        assert_eq!(
+            wot_hits.load(Ordering::SeqCst),
+            hits_before_refuse + 1,
+            "remembered wot_2 refusal avoids repeat Pinakes call: {refused_2:?}"
+        );
+        assert!(
+            refused_2
+                .note
+                .as_deref()
+                .unwrap_or("")
+                .contains("doesn\u{2019}t support My network yet"),
+            "remembered refusal keeps explanation: {refused_2:?}"
+        );
+        refuse_wot.store(false, Ordering::SeqCst);
+        *mode.lock().unwrap() = "mixed".into();
+
+        // 3. Nothing there: honest single-line messages for UserNotFound, FollowsNobody, FollowsSomeone
+        *mode.lock().unwrap() = "not_found".into();
+        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p2 = l2.local_addr().unwrap().port();
+        let empty_mock = Router::new()
+            .route(
+                "/v1/search",
+                get(|| async { Json(serde_json::json!({"items": []})) }),
+            )
+            .route(
+                "/nexus/v0/user/{id}",
+                get({
+                    let mode = mode.clone();
+                    move || {
+                        let mode = mode.clone();
+                        async move {
+                            match mode.lock().unwrap().as_str() {
+                                "not_found" => (
+                                    StatusCode::NOT_FOUND,
+                                    Json(serde_json::json!({"error": "user not found"})),
+                                )
+                                    .into_response(),
+                                "nobody" => Json(serde_json::json!({
+                                    "details": {"id": ME, "name": "Me", "links": []},
+                                    "counts": {"followers": 0, "following": 0}
+                                }))
+                                .into_response(),
+                                _ => Json(serde_json::json!({
+                                    "details": {"id": ME, "name": "Me", "links": []},
+                                    "counts": {"followers": 0, "following": 3}
+                                }))
+                                .into_response(),
+                            }
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(l2, empty_mock).await.unwrap() });
+        let dir2 = tempfile::tempdir().unwrap();
+        let s2 = crate::tests::state_with(
+            dir2.path(),
+            None,
+            pm_pubky::config::PmPubkyConfig {
+                pinakes_base: format!("http://127.0.0.1:{p2}"),
+                nexus_base: format!("http://127.0.0.1:{p2}/nexus"),
+                user_agent_contact: "test@example.org".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+        s2.set_contact("test@example.org").unwrap();
+        let d2 = s2.discovery().unwrap();
+        let nf = build_following(&s2, &d2, Some(ME.into()), Vec::new(), 12).await;
+        assert!(
+            nf.note.as_deref().unwrap_or("").contains("user not found"),
+            "UserNotFound note: {nf:?}"
+        );
+        *mode.lock().unwrap() = "nobody".into();
+        let nb = build_following(&s2, &d2, Some(ME.into()), Vec::new(), 12).await;
+        assert!(
+            nb.note.as_deref().unwrap_or("").contains("follows nobody"),
+            "FollowsNobody note: {nb:?}"
+        );
+        *mode.lock().unwrap() = "empty".into();
+        let no_tags = build_following(&s2, &d2, Some(ME.into()), Vec::new(), 12).await;
+        assert!(
+            no_tags.note.as_deref().unwrap_or("").contains("network"),
+            "FollowsSomeone empty note: {no_tags:?}"
+        );
+
+        // 4. Node `/v1/tags/suggestions` returns `mine`, `following`, and `network` in strict order, dropping `network` on 404
+        reach_404.store(false, Ordering::SeqCst);
+        let dir3 = tempfile::tempdir().unwrap();
+        let l3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p3 = l3.local_addr().unwrap().port();
+        let r404 = Arc::new(AtomicBool::new(false));
+        let picker_mock = Router::new()
+            .route(
+                "/nexus/v0/stream/resources/by_ids",
+                post(|| async {
+                    Json(serde_json::json!([{
+                        "resource": {"id": "r1", "uri": NET_URI},
+                        "tags": [
+                            {"label": "dub", "taggers": [ANA], "taggers_count": 1},
+                            {"label": "idm", "taggers": [STUB], "taggers_count": 1},
+                            {"label": "pop", "taggers": [STRANGER], "taggers_count": 1}
+                        ]
+                    }]))
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|Json(_): Json<serde_json::Value>| async {
+                    Json(serde_json::json!([
+                        {"details": {"id": ANA, "name": "Ana", "links": []}, "relationship": {"following": true, "followed_by": false}},
+                        {"details": {"id": STUB, "name": "Ben", "links": []}, "relationship": {"following": false, "followed_by": false}},
+                        {"details": {"id": STRANGER, "name": "Str", "links": []}, "relationship": {"following": false, "followed_by": false}}
+                    ]))
+                }),
+            )
+            .route(
+                "/nexus/v1/user/{id}/reach-set",
+                get({
+                    let r404 = r404.clone();
+                    move || {
+                        let r404 = r404.clone();
+                        async move {
+                            if r404.load(Ordering::SeqCst) {
+                                return (StatusCode::NOT_FOUND, "not found").into_response();
+                            }
+                            Json(serde_json::json!({"authors": [ANA, STUB], "truncated": false}))
+                                .into_response()
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(l3, picker_mock).await.unwrap() });
+        let s3 = crate::tests::state_with(
+            dir3.path(),
+            None,
+            pm_pubky::config::PmPubkyConfig {
+                pinakes_base: format!("http://127.0.0.1:{p3}"),
+                nexus_base: format!("http://127.0.0.1:{p3}/nexus"),
+                user_agent_contact: "test@example.org".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+        s3.set_contact("test@example.org").unwrap();
+        s3.set_test_owner(Some(ME));
+        let app3 = crate::router(s3);
+        let sug_resp = app3
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/v1/tags/suggestions?uri={}",
+                        NET_URI.replace(':', "%3A").replace('/', "%2F")
+                    ))
+                    .header("authorization", "Bearer s3cret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sug: serde_json::Value =
+            serde_json::from_slice(&sug_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(sug["following"][0]["label"], "dub", "{sug}");
+        assert_eq!(
+            sug["network"][0]["label"], "idm",
+            "only reach-set 2-hop tag in network: {sug}"
+        );
+        assert_eq!(
+            sug["network"].as_array().unwrap().len(),
+            1,
+            "stranger outside reach-set excluded: {sug}"
+        );
+
+        // With 404 reach-set (`OTHER` uncached viewer), `following` stays and `network` is empty
+        r404.store(true, Ordering::SeqCst);
+        let dir4 = tempfile::tempdir().unwrap();
+        let s4 = crate::tests::state_with(
+            dir4.path(),
+            None,
+            pm_pubky::config::PmPubkyConfig {
+                pinakes_base: format!("http://127.0.0.1:{p3}"),
+                nexus_base: format!("http://127.0.0.1:{p3}/nexus"),
+                user_agent_contact: "test@example.org".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+        s4.set_contact("test@example.org").unwrap();
+        s4.set_test_owner(Some(ANA));
+        let app4 = crate::router(s4);
+        let sug_404_resp = app4
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/v1/tags/suggestions?uri={}",
+                        NET_URI.replace(':', "%3A").replace('/', "%2F")
+                    ))
+                    .header("authorization", "Bearer s3cret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sug_404: serde_json::Value =
+            serde_json::from_slice(&sug_404_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(sug_404["following"][0]["label"], "dub", "{sug_404}");
+        assert!(sug_404["network"].as_array().unwrap().is_empty(), "{sug_404}");
     }
 }
