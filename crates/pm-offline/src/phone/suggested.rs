@@ -130,6 +130,25 @@ pub(crate) struct MergedPhoneSong {
     pub has_ok_suggested: bool,
 }
 
+impl MergedPhoneSong {
+    /// Title, artist and cover this phone keeps for a song that isn't on it, under any of its
+    /// addresses: from Bookmarks, or from a page of its service opened since the app started. Asks
+    /// nobody. `None`: its name is not known here (its address is no title).
+    pub(crate) fn kept_name(&self, p: &Phone) -> Option<(String, Option<String>, Option<String>)> {
+        let mut addresses = self.keys.iter().filter_map(|k| k.strip_prefix("uri:"));
+        addresses.find_map(|u| {
+            if let Some(c) = p.names.get(&super::describe::cache_key(u)) {
+                return Some((c.title, c.artist, c.image));
+            }
+            let (svc, kind, id) = item::service_item_of_url(u)?;
+            let (title, artist, image, _) = (kind == "track")
+                .then(|| item::cached_service_track_now(svc, &id))
+                .flatten()?;
+            Some((title, artist, image))
+        })
+    }
+}
+
 pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
     #[derive(Default)]
     struct UriFacts {
@@ -3204,6 +3223,22 @@ mod tests {
             );
         });
 
+        // Named, so that a collection lists them
+        for n in [801, 803] {
+            let meta = (format!("Song {n}"), None, None, None);
+            item::keep_service_track("tidal", &n.to_string(), meta);
+        }
+        phone
+            .names
+            .remember_hint(
+                "https://open.spotify.com/track/802",
+                Some("Song 802"),
+                None,
+                None,
+                None,
+            )
+            .await;
+
         let app = super::super::router(phone.clone());
         let app_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let app_port = app_listener.local_addr().unwrap().port();
@@ -3487,5 +3522,124 @@ mod tests {
             "user-tagged link must come first instead of being pushed out by 20 suggested files: {hits:?}"
         );
         assert_eq!(hits[0]["tagged"].as_str(), Some("#dub"));
+    }
+
+    /// A tag search and a suggested collection show a service's song by the name this phone keeps
+    /// for it, never by its address.
+    #[tokio::test]
+    async fn phone_service_songs_found_by_a_tag_have_their_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = open_test_phone(&dir);
+        // (kept by Bookmarks; not known; tagged by the person; opened on its service's page)
+        let (known, unknown, mine, opened) = (
+            "https://tidal.com/track/888101",
+            "https://tidal.com/track/888102",
+            "https://tidal.com/track/888103",
+            "https://tidal.com/track/888104",
+        );
+        let meta = ("Opened Song".into(), Some("The Act".into()), None, None);
+        item::keep_service_track("tidal", "888104", meta);
+        data::change(&phone, |l| {
+            for uri in [known, unknown, opened] {
+                upsert_local_entry(
+                    l,
+                    data::StoredSuggested {
+                        uri: uri.into(),
+                        kind: "track".into(),
+                        labels: vec!["dub".into()],
+                        status: "ok".into(),
+                        fetched_at: 100,
+                        next_retry_at: 9_999_999_999,
+                        ..Default::default()
+                    },
+                );
+            }
+            l.tags.insert(
+                "t-mine".into(),
+                data::StoredTag {
+                    uri: mine.into(),
+                    label: "dub".into(),
+                    created_at: 100,
+                    synced: false,
+                    path: None,
+                },
+            );
+        })
+        .unwrap();
+        let cover = "https://img.example/c.jpg";
+        phone
+            .names
+            .remember_hint(
+                known,
+                Some("Known Song"),
+                Some("The Act".into()),
+                Some(cover.into()),
+                None,
+            )
+            .await;
+
+        let app = super::super::router(phone.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let text = reqwest::Client::new()
+            .get(format!("{base}/v1/search?q=%23dub"))
+            .bearer_auth(phone.key())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let hits: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .flat_map(|v| v["hits"].as_array().cloned().unwrap_or_default())
+            .collect();
+        let shown: Vec<_> = hits
+            .iter()
+            .map(|h| {
+                (
+                    h["page"].as_str().unwrap(),
+                    h["title"].as_str().unwrap(),
+                    h["subtitle"].as_str(),
+                    h["image"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (mine, "Untitled on TIDAL", None, None),
+                (known, "Known Song", Some("The Act"), Some(cover)),
+                (opened, "Opened Song", Some("The Act"), None),
+            ],
+            "{unknown} waits for its name"
+        );
+
+        let collection: serde_json::Value = reqwest::Client::new()
+            .post(format!("{base}/v1/smart/preview"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "reach": "suggested", "tags": ["dub"], "sort": "title" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let rows: Vec<_> = collection["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (&r["title"], &r["artist"], &r["image"]))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (&json!("Known Song"), &json!("The Act"), &json!(cover)),
+                (&json!("Opened Song"), &json!("The Act"), &json!(null)),
+            ],
+            "{collection}"
+        );
     }
 }

@@ -363,6 +363,10 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     if rules.reach == "suggested" {
         if super::suggested::enabled(l) {
             for m in super::suggested::merged_songs(p, l) {
+                let (title, artist, image) = match m.song.is_none().then(|| m.kept_name(p)).flatten() {
+                    Some((title, artist, image)) => (Some(title), artist, image),
+                    None => (None, None, None),
+                };
                 let (stream_uri, plays_from, reason, sites, service_lookup) = if m.song.is_some() {
                     (
                         None,
@@ -392,21 +396,30 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         ),
                     }
                 };
+                // Nothing names it here and no signed-in service will: only the person's own stay
+                let own = m.bookmarked || !m.user_tags.is_empty();
+                if m.song.is_none() && title.is_none() && service_lookup.is_none() && !own {
+                    continue;
+                }
                 extra_cands.push(Cand {
                     uri: m.primary_uri,
-                    title: m.song.as_ref().map(|s| s.title.clone()),
+                    title: m.song.as_ref().map(|s| s.title.clone()).or(title),
                     artist: if let Some(s) = &m.song {
                         (!s.artists.is_empty()).then(|| s.artists.join(", "))
                     } else {
-                        (!m.artist_names.is_empty()).then(|| m.artist_names.join(", "))
+                        artist.or_else(|| (!m.artist_names.is_empty()).then(|| m.artist_names.join(", ")))
                     },
                     year: m.song.as_ref().and_then(|s| s.year),
-                    image: m.song.as_ref().and_then(|s| {
-                        s.cover
-                            .is_some()
-                            .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
-                            .flatten()
-                    }),
+                    image: m
+                        .song
+                        .as_ref()
+                        .and_then(|s| {
+                            s.cover
+                                .is_some()
+                                .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
+                                .flatten()
+                        })
+                        .or(image),
                     duration_ms: m.song.as_ref().and_then(|s| s.duration_ms).filter(|&d| d > 0),
                     song: m.song,
                     stream_uri,

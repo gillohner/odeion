@@ -223,7 +223,7 @@ fn page_url(uri: &str, key: &str) -> String {
     }
 }
 
-fn cache_key(raw: &str) -> String {
+pub(crate) fn cache_key(raw: &str) -> String {
     let trimmed = raw.trim();
     let page = super::item::song_page(trimmed);
     let cand = page.as_deref().unwrap_or(trimmed);

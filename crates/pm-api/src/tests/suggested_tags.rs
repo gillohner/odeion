@@ -1457,6 +1457,17 @@ async fn pinakes_base_switch_and_listener_isolation_and_http_error_backoff() {
         "{sug_picker}"
     );
 
+    // Their names, as History has them (a song without one is left out)
+    for n in [123, 124] {
+        let uri = format!("https://open.spotify.com/track/{n}");
+        let it = serde_json::json!([1, {"uri": uri, "title": format!("Song {n}"), "kind": "track", "also_on": []}]);
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(&format!("describe2.{uri}"), &it.to_string())
+            .unwrap();
+    }
+
     // Owner smart `"suggested"` includes both owner wanted service tracks (`track/123` and `track/124`),
     // proving `clear_pinakes_cache` replaced pk1's `"garage"` with pk2's `"electro"`,
     // while excluding guest's (`tidal.com/track/555`) and separating `suggested` from `tags`/`tagged_by`.
@@ -2429,4 +2440,289 @@ async fn real_zone_track_started_records_wanted_and_filters_artist_name() {
         vec!["synthpop"],
         "artist name label must be filtered: {tags:?}"
     );
+}
+
+/// A song whose file has no MusicBrainz ID, named by identification: it is asked about, shows its
+/// own tags, is found by them, and goes first once it was opened.
+#[tokio::test]
+async fn a_song_only_identification_knows_gets_its_own_tags_from_pinakes() {
+    let rec = "50000000-0000-4000-8000-000000000001";
+    let dir = tempfile::tempdir().unwrap();
+    let s = node_with_pinakes(dir.path(), move |u| u.ends_with(rec).then_some("dub techno")).await;
+    let mut t = mk_track(
+        "/m/heard.flac",
+        "Heard",
+        ("The Band", "bbbb1111-1111-1111-1111-111111111111"),
+        ("Album", "aaaa1111-1111-1111-1111-111111111111"),
+        None,
+        None,
+    );
+    t.canonical = Some((
+        pm_model::MusicUri::Recording {
+            mbid: Mbid::parse(rec).unwrap(),
+        },
+        pm_model::Confidence::AlbumFit { score: 0.87 },
+    ));
+    let tid = s.library.lock().unwrap().upsert_track(&t).unwrap().0;
+    let app = router(s.clone());
+
+    // Opened: noted, so the filler takes it before the rest of the library
+    let (st, page) = call_auth(&app, "GET", &format!("/v1/item/song/lib-{tid}"), "s3cret").await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    let first = s.library.lock().unwrap().plan_bulk_lookup(0, 1, true).unwrap().0;
+    assert_eq!(
+        first,
+        [(crate::suggested_tags::recording_uri(rec), "track".to_string())]
+    );
+
+    let report = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert_eq!(report.bulk_found, 1, "{report:?}");
+    let (st, page) = call_auth(&app, "GET", &format!("/v1/item/song/lib-{tid}"), "s3cret").await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    assert_eq!(page["suggested_tags"][0]["label"], "dub-techno", "{page}");
+    assert_eq!(page["suggested_tags"][0]["from"], "song", "{page}");
+    let hits = tag_hits(&app, "dub-techno").await;
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["track_id"], tid, "{hits:?}");
+    // The page joins this row with the same song from another source by this key
+    assert_eq!(
+        hits[0]["keys"],
+        serde_json::json!([format!("mb:{rec}")]),
+        "{hits:?}"
+    );
+}
+
+/// The library's rows of a search for `#label`.
+async fn tag_hits(app: &axum::Router, label: &str) -> Vec<serde_json::Value> {
+    let req = Request::builder()
+        .uri(format!("/v1/search?q=%23{label}&in=library"))
+        .header("authorization", "Bearer s3cret")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    String::from_utf8(body.to_vec())
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["source"] == "library")
+        .flat_map(|v| v["hits"].as_array().cloned().unwrap_or_default())
+        .collect()
+}
+
+/// Serves `app` for this test; its address.
+async fn serve(app: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// A node beside a Pinakes that has the MusicBrainz catalogue and gives an address the one tag
+/// `label_of` names for it.
+async fn node_with_pinakes(
+    dir: &std::path::Path,
+    label_of: impl Fn(&str) -> Option<&'static str> + Clone + Send + Sync + 'static,
+) -> Arc<NodeState> {
+    let lookup = move |Json(body): Json<serde_json::Value>| async move {
+        let uris = body["uris"].as_array().cloned().unwrap_or_default();
+        let card = |u: &serde_json::Value| {
+            let label = label_of(u.as_str()?)?;
+            Some(serde_json::json!({
+                "id": "r", "uri": u, "status": "ok", "type": "MusicRecording", "labels": [label]
+            }))
+        };
+        Json(uris.iter().filter_map(card).collect::<Vec<_>>())
+    };
+    let info = serde_json::json!({ "catalogues": [{ "name": "musicbrainz", "enabled": true }] });
+    let mock = Router::new()
+        .route("/v1/info", axum::routing::get(|| async { Json(info) }))
+        .route("/v1/resources/lookup", post(lookup));
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: serve(mock).await,
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir, Some("s3cret"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    s
+}
+
+/// MusicBrainz refuses what comes sooner than its limit for the whole address allows. The filler
+/// then leaves longer gaps, so not every question is refused once and sent twice.
+#[tokio::test]
+async fn the_filler_leaves_longer_gaps_once_musicbrainz_is_busy() {
+    const PACE: Duration = Duration::from_millis(200);
+    #[derive(Default)]
+    struct Busy {
+        answered: Option<std::time::Instant>,
+        refused: usize,
+    }
+    let busy: Arc<Mutex<Busy>> = Default::default();
+    let mb = Router::new().route(
+        "/isrc/{code}",
+        axum::routing::get(|AxumState(b): AxumState<Arc<Mutex<Busy>>>| async move {
+            let mut b = b.lock().unwrap();
+            // Too soon at the filler's usual interval, not at twice that
+            if b.answered.is_some_and(|at| at.elapsed() < PACE * 3 / 2) {
+                b.refused += 1;
+                return (StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "0")]).into_response();
+            }
+            b.answered = Some(std::time::Instant::now());
+            Json(serde_json::json!({ "recordings": [] })).into_response()
+        }),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let s = node_with_pinakes(dir.path(), |_| None).await;
+    *s.mb_base.write().unwrap() = serve(mb.with_state(busy.clone())).await;
+    for n in 1..=4 {
+        let isrc = format!("GBXYZ220000{n}");
+        let link = format!("https://tidal.com/track/{n}");
+        let lib = s.library.lock().unwrap();
+        lib.mark_wanted_uri(&link, "", "track", "play", None, Some(&isrc), &[], n)
+            .unwrap();
+    }
+
+    crate::suggested_tags::pass(&s, PACE).await;
+    let left = s
+        .library
+        .lock()
+        .unwrap()
+        .plan_wanted_isrcs(pm_library::db::now_unix(), 10)
+        .unwrap()
+        .0;
+    assert!(left.is_empty(), "all four were answered: {left:?}");
+    let refused = busy.lock().unwrap().refused;
+    assert!(refused <= 1, "{refused} of 4 questions were refused");
+}
+
+/// A service song found by its suggested tag has the name, artist and cover the node wrote down
+/// for it (what Bookmarks shows). Without a name it is left out: its address is no title.
+#[tokio::test]
+async fn a_service_song_found_by_its_suggested_tag_has_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = node_with_pinakes(dir.path(), |u| {
+        (u.contains("/isrc/") || u.contains("tidal.com")).then_some("dub")
+    })
+    .await;
+    // A song played from TIDAL and one bookmarked by its ISRC
+    let (played, saved) = (
+        "https://tidal.com/track/58990486",
+        "https://musicbrainz.org/isrc/DEH820000126",
+    );
+    {
+        let lib = s.library.lock().unwrap();
+        lib.mark_wanted_uri(played, "", "track", "play", None, None, &[], 100)
+            .unwrap();
+        lib.add_bookmark("b1", saved, 100).unwrap();
+        for (uri, label) in [(played, "dub"), (saved, "dub")] {
+            lib.upsert_pinakes_card(&pm_library::suggested_tags::PinakesCardWrite {
+                uri: uri.into(),
+                kind: "track".into(),
+                mbid: None,
+                isrcs: Vec::new(),
+                labels: vec![label.into()],
+                genres: Vec::new(),
+                credits: Vec::new(),
+                status: "ok".into(),
+                fetched_at: 100,
+                next_retry_at: 9_999_999_999,
+            })
+            .unwrap();
+        }
+    }
+    let app = router(s.clone());
+    let rules = serde_json::json!({"reach": "suggested", "tags": ["dub"], "sort": "title"});
+    let collection = || async {
+        let (st, v) = as_who(
+            &app,
+            "POST",
+            "/v1/smart/preview".into(),
+            "s3cret",
+            Some(rules.clone()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        v["items"].as_array().unwrap().clone()
+    };
+    let nameless = tag_hits(&app, "dub").await;
+    assert!(nameless.is_empty(), "nothing has a name yet: {nameless:?}");
+    // (a bookmark's own row says that its name is not known; what was only played has no row)
+    let rows = collection().await;
+    assert!(
+        rows.iter().all(|r| r["uri"] == saved && r["title"].is_null()),
+        "{rows:?}"
+    );
+
+    // Bookmarks, History and the like had them described since
+    let name = |uri: &str, title: &str| {
+        let it = serde_json::json!([1, {
+            "uri": uri, "title": title, "artist": "The Band", "image": "https://img.example/c.jpg",
+            "kind": "track", "also_on": []
+        }]);
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(&format!("describe2.{uri}"), &it.to_string())
+            .unwrap();
+    };
+    name(played, "Played Song");
+    name(saved, "Saved Song");
+    // (an answer is kept for five minutes)
+    crate::search::forget_answers(&s);
+    let mut hits = tag_hits(&app, "dub").await;
+    hits.sort_by_key(|h| h["title"].to_string());
+    let shown: Vec<_> = hits
+        .iter()
+        .map(|h| (h["title"].as_str().unwrap(), h["page"].as_str().unwrap()))
+        .collect();
+    assert_eq!(shown, [("Played Song", played), ("Saved Song", saved)]);
+    for h in &hits {
+        assert_eq!(h["subtitle"], "The Band", "{h}");
+        assert_eq!(h["image"], "https://img.example/c.jpg", "{h}");
+        assert_eq!(h["suggested"], "#dub", "{h}");
+    }
+    let rows = collection().await;
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|r| (r["title"].as_str(), r["artist"].as_str(), r["image"].as_str()))
+        .collect();
+    let row = |title| (Some(title), Some("The Band"), Some("https://img.example/c.jpg"));
+    assert_eq!(shown, [row("Played Song"), row("Saved Song")]);
+}
+
+/// The name may be kept under another address of the same song: another service's, the queue's, or
+/// its ISRC's or recording's.
+#[tokio::test]
+async fn a_kept_name_is_found_under_any_address_of_the_song() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("s3cret")).await;
+    let lib = s.library.lock().unwrap();
+    let rec = "50000000-0000-4000-8000-000000000001";
+    let song = pm_library::suggested_tags::WantedTagMatch {
+        uri: "https://tidal.com/track/601".into(),
+        uris: vec![
+            "https://tidal.com/track/601".into(),
+            "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC".into(),
+        ],
+        labels: vec!["dub".into()],
+        recording_mbid: Some(rec.into()),
+        isrc: Some("GBXYZ2200001".into()),
+    };
+    for address in [
+        "https://tidal.com/track/601",
+        "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
+        "tidal:track:601",
+        "https://musicbrainz.org/isrc/GBXYZ2200001",
+        &crate::suggested_tags::recording_uri(rec),
+    ] {
+        assert!(crate::discover::kept_name(&lib, &song).is_none());
+        let key = format!("describe2.{address}");
+        let it = serde_json::json!([1, {"uri": address, "title": "Song", "kind": "track", "also_on": []}]);
+        lib.set_setting(&key, &it.to_string()).unwrap();
+        let kept = crate::discover::kept_name(&lib, &song);
+        assert_eq!(kept.and_then(|k| k.title).as_deref(), Some("Song"), "{address}");
+        lib.set_setting(&key, "").unwrap();
+    }
 }
