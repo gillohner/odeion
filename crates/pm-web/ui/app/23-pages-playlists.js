@@ -1045,14 +1045,31 @@
           // Connect pick, a song still being found) is left out and said, as the list's Play does,
           // never played alone in place of the rest (review of #258); a zone (Shuffle on a speaker) keeps them, as before
           const playAll = async (shuffle, anchorEl) => {
+            const gen = navGen;
+            const zid = state.zone;
+            if (!isBrowser() && !needZone(zid, { play: true, gen })) return false;
             // A listener's: what the library has of each item, albums as their songs, on any zone
-            // (its number at the press, before its albums are read: queueAsks)
+            // (take the zone's turn first so switching zones while albums load cannot move the queue;
+            // pass press navGen so a late refusal never opens #zonepop over another page)
             if (mine) {
-              const ask = pressAsk();
-              const { songs: list, out } = await listenerSongs(d);
-              if (!list.length) return toast('None of its songs is in this library', 'error');
-              if (out) toast(`${countOf(out, 'items')} not in this library; left out of the queue`);
-              return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle, ask });
+              const o0 = { shuffle, gen };
+              const run = async (o) => {
+                const rw = readWait(zoneOf(o), o.shuffle ? '' : (d.summary.name || ''), o.turn && o.turn.signal);
+                try {
+                  const { songs: list, out } = await listenerSongs(d, (rw && rw.signal) || (o.turn && o.turn.signal), rw && rw.read);
+                  if (overtaken(o.ask)) return false;
+                  if (!list.length) return toast('None of its songs is in this library', 'error');
+                  if (out) toast(`${countOf(out, 'items')} not in this library; ${onBrowser(o) ? `left out of ${hereName().toLowerCase()}'s queue` : 'left out of the queue'}`);
+                  if (rw) rw.keep();
+                  return await playSongs(list, 0, 'replace', null, anchorEl, undefined, o);
+                } catch (e) {
+                  if (e.name !== 'AbortError' && !overtaken(o.ask)) toast(e.message, 'error');
+                  return false;
+                } finally {
+                  if (rw) rw.drop();
+                }
+              };
+              return isBrowser() ? run({ ...o0, ask: askQueue(BROWSER, false), turn: hereTurn() }) : withTurn(zid, o0, run);
             }
             const wait = phoneMode() && pfPending;
             const ask = wait ? pressAsk() : null;
@@ -1069,7 +1086,7 @@
                 return toast(out ? `${countOf(out, 'songs')} ${out === 1 ? 'plays' : 'play'} only elsewhere; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
               }
               if (out) toast(`${countOf(out, 'songs')} left out of ${hereName().toLowerCase()}'s queue: ${out === 1 ? 'it plays' : 'they play'} only elsewhere`);
-              return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle, ...(ask ? { ask } : {}) });
+              return playSongs(list, 0, 'replace', null, anchorEl, undefined, { shuffle, gen, ...(ask ? { ask } : {}) });
             };
             return wait ? busy(anchorEl, go) : go();
           };

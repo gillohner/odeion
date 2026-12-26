@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-26
+
+- **Listeners shuffling or playing a collection keep the speaker they pressed,** even when they switch speakers while its albums are still loading, and leaving the page beforehand no longer opens the speaker picker over the next page. Test: `tools/ui-personal-play-share.js`.
+- **In the queue's *⋯* menu, *Add to collection…* and *Tag…* use the song's own address first** (matching *Now playing*), so shared links with extra address parts still join the same song's tags and collections. Test: `tools/ui-queue-row-menu.js`.
+
 ### 2026-12-25
 
 - **Collections is a page of covers.** Your own collections, those you follow and your smart collections are there with a *Play* on each cover, and one *New* button makes one: empty, from tags, from the queue or from a file. It opens a shared link too. *Add to collection…* is in the menu of a song wherever it shows, in the queue and in *Now playing* too. *Share* is one button that says *Share* or *Public*. A public collection can have tags. *Follow* keeps someone else's collection theirs and up to date, *Duplicate* makes a copy that is yours. Test: `tools/ui-collections-main.js`.

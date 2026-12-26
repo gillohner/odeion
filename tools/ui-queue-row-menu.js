@@ -365,9 +365,32 @@ async function runZone(browser, width) {
   await context.close();
 }
 
+async function runCanonicalUri(browser) {
+  const { context, page, state } = await fx.create(browser, 1280, { tracks, collections: [fx.summary] });
+  const q = [{ id: 10, uri: 'https://listen.tidal.com/track/534050212?u=99', title: 'Link with query', artist: 'Someone', duration_ms: 60000, stream: 'https://example.com/s2.flac' }];
+  await context.addInitScript(([jq, a]) => { localStorage.setItem('pm.browserQueue', jq); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify(q), JSON.stringify({ index: 0, id: q[0].id, pos: 0 })]);
+  await fx.go(page, '/queue');
+  await page.locator('.list.queue .list-row').first().waitFor();
+  await openMenu(page, 0, false);
+  await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' }).click();
+  await page.locator('dialog [data-ppi="0"]').click();
+  await page.waitForTimeout(300);
+  const addLink = [...state.hits].reverse().find((h) => h.m === 'POST' && h.v === '/playlists/c1/items');
+  check(addLink && JSON.parse(addLink.body).uris?.join(',') === 'https://tidal.com/track/534050212', `1280: Queue ⋯ Add to collection uses canonical song URI (${addLink && addLink.body})`);
+  await openMenu(page, 0, false);
+  await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Tag…' }).click();
+  await page.locator('dialog.tagdialog #tdinput').fill('ambient');
+  await page.locator('dialog.tagdialog #tdform button[type="submit"]').click();
+  await page.waitForTimeout(300);
+  const tagHit = [...state.hits].reverse().find((h) => h.m === 'PUT' && h.v === '/tags');
+  check(tagHit && JSON.parse(tagHit.body).uri === 'https://tidal.com/track/534050212', `1280: Queue ⋯ Tag uses canonical song URI (${tagHit && tagHit.body})`);
+  check(state.errors.length === 0, `1280 canonical uri: no page errors ${state.errors.join('; ')}`);
+  await context.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
-  try { for (const w of [1280, 1024, 768, 412]) await run(browser, w); await runNoPage(browser, 1024); for (const w of [1280, 412]) await runZone(browser, w); } finally { await browser.close(); }
+  try { for (const w of [1280, 1024, 768, 412]) await run(browser, w); await runNoPage(browser, 1024); for (const w of [1280, 412]) await runZone(browser, w); await runCanonicalUri(browser); } finally { await browser.close(); }
   console.log(`${ok} ok, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
