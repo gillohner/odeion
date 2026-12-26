@@ -480,12 +480,21 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         steps: document.querySelectorAll('.np-vol [data-volstep]').length,
       }));
       check(grpVolState.val === 28 && grpVolState.steps === 0, `A3 [${ENGINE}]: group zone shows node level (${grpVolState.val}%) without -/+ steps (${grpVolState.steps})`);
-      // Group Mute shows immediately and second tap unmutes
+      // Group Mute shows immediately and second tap unmutes even while the first request is in flight
+      let npMuteReqs = 0; let freeNpMute; const npMuteGate = new Promise((res) => { freeNpMute = res; });
+      await context.route('**/v1/zones/group%3Az1%2Bz2/volume', async (r) => {
+        const b = JSON.parse(r.request().postData() || '{}');
+        if (b.volume && typeof b.volume.mute === 'boolean') { npMuteReqs++; await npMuteGate; }
+        return r.fallback();
+      });
       await page.click('#npmute');
       const grpMuted1 = await page.evaluate(() => document.querySelector('#npmute')?.getAttribute('aria-pressed'));
-      await page.click('#npmute');
+      await page.locator('#npmute').click({ force: true });
       const grpMuted2 = await page.evaluate(() => document.querySelector('#npmute')?.getAttribute('aria-pressed'));
-      check(grpMuted1 === 'true' && grpMuted2 === 'false', `A3 [${ENGINE}]: group Mute shows at once and second tap unmutes (${grpMuted1} -> ${grpMuted2})`);
+      freeNpMute();
+      await until(() => npMuteReqs >= 2, 1500);
+      await context.unroute('**/v1/zones/group%3Az1%2Bz2/volume');
+      check(grpMuted1 === 'true' && grpMuted2 === 'false' && npMuteReqs === 2, `A3 [${ENGINE}]: group Mute shows at once and second tap unmutes while in flight (${grpMuted1} -> ${grpMuted2}, reqs=${npMuteReqs})`);
       // Verify #volpop step button size & member sliders
       await page.keyboard.press('Escape'); // close NP to inspect desktop/popover volpop
       await page.waitForSelector('#nowplaying', { state: 'hidden' });
@@ -544,8 +553,115 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       check(memberFar.endVal === memberFar.startVal && volPosts.length === beforeMemberFar,
         `A3 [${ENGINE}]: far-from-thumb touch on #volpop member [data-zvol] does not jump (${memberFar.startVal}->${memberFar.endVal}, w=${memberFar.w}, posts=${volPosts.length - beforeMemberFar})`);
 
+      // Member slider in #volpop must NOT cancel touchstart >24px (panel can scroll) and must guard vertical swipes within 24px of knob
+      const memberScroll = await page.evaluate(() => {
+        const s = document.querySelector('#volpop .volpop-members [data-zvol="z1"]');
+        const r = s.getBoundingClientRect();
+        const farX = r.left + r.width * 0.95;
+        const y = r.top + r.height / 2;
+        const tsFar = new Event('touchstart', { bubbles: true, cancelable: true });
+        Object.defineProperty(tsFar, 'touches', { value: [{ clientX: farX, clientY: y, identifier: 31 }] });
+        s.dispatchEvent(tsFar);
+        const startVal = Number(s.value);
+        const nearX = r.left + r.width * (startVal / 100);
+        s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 32, isPrimary: true, clientX: nearX, clientY: y }));
+        s.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'touch', pointerId: 32, isPrimary: true, clientX: nearX, clientY: y + 30 }));
+        s.value = '16';
+        s.dispatchEvent(new Event('input', { bubbles: true }));
+        s.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerType: 'touch', pointerId: 32, isPrimary: true, clientX: nearX, clientY: y + 30 }));
+        s.dispatchEvent(new Event('change', { bubbles: true }));
+        return { farPrevented: tsFar.defaultPrevented, startVal, endVal: Number(s.value) };
+      });
+      await sleep(80);
+      check(!memberScroll.farPrevented && memberScroll.endVal === memberScroll.startVal && volPosts.length === beforeMemberFar,
+        `A3 [${ENGINE}]: #volpop member slider allows touch scroll (prevented=${memberScroll.farPrevented}) and guards near-knob vertical swipe (${memberScroll.startVal}->${memberScroll.endVal}, posts=${volPosts.length - beforeMemberFar})`);
+
+      // Dragging #volpopvol holds drawVolPop until drag ends
+      await page.evaluate(() => {
+        const v = document.querySelector('#volpopvol');
+        v.dataset.probe = '1';
+        v.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse', isPrimary: true }));
+      });
+      const z2Renamed = { ...z2, name: 'Kitchen 2' };
+      const grpRenamed = { ...grp, name: 'Dining + Kitchen 2' };
+      wsSock.send(JSON.stringify({ type: 'snapshot', seq: 291, boot: 'b3', library_rev: 0, zones: [z1, z2Renamed, grpRenamed] }));
+      await sleep(120);
+      const keptDuringDrag = await page.evaluate(() => {
+        const v = document.querySelector('#volpopvol');
+        return { same: !!v && v.dataset.probe === '1', dragging: !!(v && v.dataset.dragging) };
+      });
+      await page.evaluate(() => {
+        const v = document.querySelector('#volpopvol');
+        v.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerType: 'mouse', isPrimary: true }));
+      });
+      const redrewAfterDrag = await until(() => page.evaluate(() => /Dining \+ Kitchen 2/.test(document.querySelector('#volpop .pop-title')?.textContent || '')), 1500);
+      check(keptDuringDrag.same && keptDuringDrag.dragging && !!redrewAfterDrag,
+        `A3 [${ENGINE}]: #volpop does not redraw while slider is dragged (${JSON.stringify(keptDuringDrag)}, redrew=${!!redrewAfterDrag})`);
+
+      // flushZoneVol passes an AbortSignal so volume POSTs time out
+      const beforeSigCheck = volPosts.length;
+      await page.evaluate(() => {
+        window.__volSignals = [];
+        const origFetch = window.fetch;
+        window.__restoreVolFetch = () => { window.fetch = origFetch; };
+        window.fetch = function (input, init) {
+          if (typeof input === 'string' && input.includes('/volume')) window.__volSignals.push(!!(init && init.signal));
+          return origFetch.apply(this, arguments);
+        };
+        const v = document.querySelector('#volpopvol');
+        v.value = '36';
+        v.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await until(() => volPosts.length > beforeSigCheck, 1500);
+      const volHasSignal = await page.evaluate(() => { const s = window.__volSignals; window.__restoreVolFetch(); return s && s.length > 0 && s.every(Boolean); });
+      check(!!volHasSignal, `A3 [${ENGINE}]: flushZoneVol passes an AbortSignal (${volHasSignal})`);
+
       await page.keyboard.press('Escape');
       await page.waitForSelector('#volpop', { state: 'hidden' });
+
+      // Two quick mute presses on a zone with null volume: 1st succeeds, 2nd fails -> keeps 1st press's mute (mp.none = false)
+      const zNull = makeZone('z1', 'Dining', 'upnp:z1', 'playing', makeSong(1, 'Dinner Jazz'), null);
+      wsSock.send(JSON.stringify({ type: 'snapshot', seq: 292, boot: 'b3', library_rev: 0, zones: [zNull, z2, grp] }));
+      await page.waitForTimeout(100);
+      await page.setViewportSize({ width: 1320, height: 800 });
+      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Dining' || document.querySelector('.player .volume')), 1500);
+      await page.click('#zonebtn');
+      await page.waitForSelector('#zonepop [data-zone="z1"]');
+      await page.click('#zonepop [data-zone="z1"]');
+      await until(() => page.evaluate(() => document.querySelector('#barmute')?.getAttribute('data-volmute') === 'z1'), 1500);
+      let muteReqN = 0; let freeMute1; let freeMute2;
+      const muteGate1 = new Promise((res) => { freeMute1 = res; });
+      const muteGate2 = new Promise((res) => { freeMute2 = res; });
+      await context.route('**/v1/zones/z1/volume', async (r) => {
+        const b = JSON.parse(r.request().postData() || '{}');
+        if (b.volume && typeof b.volume.mute === 'boolean') {
+          muteReqN++;
+          if (muteReqN === 1) { await muteGate1; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...zNull, volume: { muted: true } }) }); }
+          if (muteReqN === 2) { await muteGate2; return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Mute rejected' }) }); }
+        }
+        return r.fallback();
+      });
+      await page.click('#barmute');
+      await page.click('#barmute');
+      await until(() => muteReqN >= 2, 1500);
+      freeMute1();
+      await sleep(60);
+      freeMute2();
+      await until(() => page.evaluate(() => /Mute rejected/.test(document.querySelector('#toast')?.textContent || '')), 1500);
+      const afterNullMuteFail = await page.evaluate(() => ({
+        pressed: document.querySelector('#barmute')?.getAttribute('aria-pressed'),
+        volMuted: document.querySelector('#vol')?.classList.contains('muted'),
+      }));
+      await context.unroute('**/v1/zones/z1/volume');
+      check(afterNullMuteFail.pressed === 'true' && afterNullMuteFail.volMuted,
+        `A3 [${ENGINE}]: null-volume zone keeps 1st mute when 2nd mute fails (${JSON.stringify(afterNullMuteFail)})`);
+      await page.setViewportSize({ width: 900, height: 700 });
+      wsSock.send(JSON.stringify({ type: 'snapshot', seq: 293, boot: 'b3', library_rev: 0, zones: [z1, z2, grp] }));
+      await page.waitForTimeout(80);
+      await page.click('#zonebtn');
+      await page.waitForSelector('#zonepop [data-zone="group:z1+z2"]');
+      await page.click('#zonepop [data-zone="group:z1+z2"]');
+      await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Dining + Kitchen'), 1500);
 
       // renderBar does not re-read pm.bar from localStorage once zones are seen
       await page.evaluate(() => {

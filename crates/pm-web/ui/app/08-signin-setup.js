@@ -4,7 +4,7 @@
   // The fallback for a sign-in whose last step could not reach this node (another network, an app allowing only
   // loopback redirects): paste the address the sign-in page landed on; the node finishes from its parameters.
   const pasteBack = (svc) => `<details class="small"><summary>Landed on a page that didn't load?</summary><form class="toolbar" id="${svc}paste"><input class="input" name="url" placeholder="Paste that page's address (…?code=…)" autocomplete="off" spellcheck="false" required aria-label="The address you landed on"><button class="btn sm" type="submit">Finish sign-in</button></form></details>`;
-  const wirePasteBack = (svc, done) => { const f = $(`#${svc}paste`); if (f) f.onsubmit = async (e) => { e.preventDefault(); const b = f.querySelector('button'); b.disabled = true; try { await api('POST', `/sources/${svc}/callback`, { url: String(new FormData(f).get('url') || '').trim() }); f.reset(); toast(done); state.sources = null; render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; const m = signinMem(svc); if (m.flush) m.flush(); } }; };
+  const wirePasteBack = (svc, done) => { const f = $(`#${svc}paste`); if (f) f.onsubmit = async (e) => { e.preventDefault(); const b = f.querySelector('button'); b.disabled = true; try { await api('POST', `/sources/${svc}/callback`, { url: String(new FormData(f).get('url') || '').trim() }); f.reset(); toast(done); state.sources = null; render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; flushHeld(signinMem(svc)); } }; };
   const spotAppRow = (sp) => sp.app_from === 'settings' ? `<p class="muted small">Your Spotify app: <code class="path">${esc(sp.client_id || '')}</code> <button class="btn ghost sm" id="spotappchange">Change</button> <button class="btn ghost sm" id="spotappforget">Forget</button></p>` : sp.app_from === 'config' ? '<p class="muted small">This node’s Spotify app is set in its config.</p>' : '';
   const wireSpotSetup = () => {
     const f = $('#spotapp'); if (!f) return;
@@ -81,8 +81,12 @@
       && !['checkbox', 'radio', 'range', 'file', 'submit', 'button', 'hidden'].includes(f.type)
       && f.value !== f.defaultValue && f.value !== '');
   };
+  const BOX_HOLD_SEL = 'button[type="submit"]:is([disabled], [aria-busy="true"]), #qbinerr:not([hidden]), #tbfinisherr:not([hidden]), [data-sg="error"]:not([hidden])';
+  const boxHeld = (el) => boxEditing(el) || !!(el && el.isConnected && el.querySelector(BOX_HOLD_SEL));
   // (a held answer dropped for a newer draw was still the newest one known: an older one that comes later is no longer drawn)
   const dropHeld = (mem) => { mem.held = null; mem.drawn = Math.max(mem.drawn || 0, mem.heldNo || 0); mem.heldNo = 0; };
+  // Defer flush past the current microtask so viaBusy clears aria-busy="true" before holdBoxRedraw checks it.
+  const flushHeld = (mem) => setTimeout(() => { if (mem && mem.flush) mem.flush(); }, 0);
   const holdBoxRedraw = (el, mem, src, draw) => {
     mem.held = draw;
     if (el.dataset.sgHold) return;
@@ -90,7 +94,7 @@
     const flush = () => {
       const cur = liveBox(el, src);
       if (!cur || !cur.isConnected) { dropHeld(mem); return; }
-      if (boxEditing(cur) || cur.contains(document.activeElement) || cur.querySelector('button[type="submit"][disabled], #qbinerr:not([hidden]), #tbfinisherr:not([hidden]), [data-sg="error"]:not([hidden])')) return;
+      if (boxHeld(cur) || cur.contains(document.activeElement)) return;
       const fn = mem.held; mem.held = null;
       if (fn) fn();
     };
@@ -108,14 +112,14 @@
     if (typeof cfg.el !== 'string') cfg.el = el;
     const m = signinMem(cfg.source); const read = !si;
     const showErr = (box, err) => { box.innerHTML = `<div class="notice warn retry" role="alert">${esc(err.message)} <button class="btn sm" type="button" data-sg="retry">Try again</button></div>`; const r = box.querySelector('[data-sg="retry"]'); r.onclick = (ev) => busy(r, () => retryBox(box, () => signinChooser(cfg), '[data-sg="retry"]'), ev); };
-    if (read) { no = signinAsk(cfg.source); try { si = await api('GET', `/sources/${cfg.source}/signin`); } catch (e) { el = liveBox(cfg.el, cfg.source); if (no > (m.drawn || 0) && (!m.heldNo || no >= m.heldNo) && el && el.isConnected) { if (typeof cfg.el !== 'string') cfg.el = el; if (!opts.force && boxEditing(el)) { m.heldNo = no; holdBoxRedraw(el, m, cfg.source, () => { const cur = liveBox(cfg.el, cfg.source); if (no > (m.drawn || 0) && cur && cur.isConnected) { if (typeof cfg.el !== 'string') cfg.el = cur; showErr(cur, e); } }); } else { dropHeld(m); showErr(el, e); } } return; } }
+    if (read) { no = signinAsk(cfg.source); try { si = await api('GET', `/sources/${cfg.source}/signin`); } catch (e) { el = liveBox(cfg.el, cfg.source); if (no > (m.drawn || 0) && (!m.heldNo || no >= m.heldNo) && el && el.isConnected) { if (typeof cfg.el !== 'string') cfg.el = el; if (!opts.force && boxHeld(el)) { m.heldNo = no; holdBoxRedraw(el, m, cfg.source, () => { const cur = liveBox(cfg.el, cfg.source); if (no > (m.drawn || 0) && cur && cur.isConnected) { if (typeof cfg.el !== 'string') cfg.el = cur; showErr(cur, e); } }); } else { dropHeld(m); showErr(el, e); } } return; } }
     // (handed in too late, by the service's details drawn again: their box is new and empty, it gets the newer one)
-    if (no < (m.drawn || 0)) { if (read) return; si = m.si; }
-    if (m.heldNo && no < m.heldNo) { if (read) return; si = m.si || si; no = m.heldNo; }
+    if (no != null && no < (m.drawn || 0)) { if (read) return; if (m.si && (m.siNo || 0) > no) { si = m.si; no = m.siNo; } }
+    if (no != null && m.heldNo && no < m.heldNo) { if (read) return; if (m.si && (m.siNo || 0) > no) { si = m.si; no = m.siNo; } }
     el = liveBox(cfg.el, cfg.source); if (!el || !el.isConnected) return;
     if (typeof cfg.el !== 'string') cfg.el = el;
-    m.si = si;
-    if (!opts.force && boxEditing(el)) {
+    if (si && (no == null || no >= (m.siNo || 0))) { m.si = si; if (no != null) m.siNo = no; }
+    if (!opts.force && boxHeld(el)) {
       m.heldNo = Math.max(no || 0, m.heldNo || 0);
       holdBoxRedraw(el, m, cfg.source, () => signinChooser(cfg, si, Math.max(no || 0, m.drawn || 0), { force: true }));
       return;
@@ -158,8 +162,8 @@
       pick: () => pick,
       choose: async (way) => { m.way = way; try { await api('PUT', `/sources/${cfg.source}/signin`, { way }); return true; } catch (e) { toast(e.message, 'error'); return false; } },
       refill: (now, no, ropts) => signinChooser(cfg, now, no, ropts),
-      done: () => { el.querySelectorAll('form').forEach((fm) => fm.reset()); dropHeld(m); m.change = false; m.way = null; state.sources = null; render(); },
-      useImport: async (body, what) => { try { const r = await api('POST', `/sources/${cfg.source}/signin/import`, body); el.querySelectorAll('form').forEach((fm) => fm.reset()); toast(`Saved ${r.in_use ? r.in_use.label : what}`); dropHeld(m); m.change = false; m.way = null; state.sources = null; render(); } catch (e) { const notice = el.querySelector('[data-sg="error"]'); if (notice) { notice.querySelector('[data-sg="error-text"]').textContent = e.message; notice.hidden = false; } else { toast(e.message, 'error'); if (m.flush) m.flush(); } } },
+      done: () => { el.querySelectorAll('form').forEach((fm) => fm.reset()); dropHeld(m); m.si = null; m.siNo = 0; m.change = false; m.way = null; state.sources = null; render(); },
+      useImport: async (body, what) => { try { const r = await api('POST', `/sources/${cfg.source}/signin/import`, body); el.querySelectorAll('form').forEach((fm) => fm.reset()); toast(`Saved ${r.in_use ? r.in_use.label : what}`); dropHeld(m); m.si = null; m.siNo = 0; m.change = false; m.way = null; state.sources = null; render(); } catch (e) { const notice = el.querySelector('[data-sg="error"]'); if (notice) { notice.querySelector('[data-sg="error-text"]').textContent = e.message; notice.hidden = false; } else { toast(e.message, 'error'); flushHeld(m); } } },
       useButton: (w, who) => `<div class="toolbar"><button class="btn primary" data-sg="use">Use ${esc(w.label)}</button><span class="muted small">Already signed in with it${who || ''}.</span></div>`,
       // What other apps on this machine hold (read-only), the file itself, where the node looked
       importArea: (o = {}) => {
@@ -189,7 +193,7 @@
     el.querySelectorAll('[data-sg-way]').forEach((b) => b.onclick = () => { m.way = b.dataset.sgWay; signinChooser(cfg, m.si || si, undefined, { force: true }).then(() => { const a = el.querySelector('[data-sg="action"]'); const f = a && a.querySelector('button, input, textarea, select, a[href]'); if (f) f.focus(); }); });
     const another = el.querySelector('[data-sg="another"]'); if (another) another.onclick = () => { const d = el.querySelector('[data-sg="other"]'); if (d) { d.open = true; const b = d.querySelector('[data-sg-way]'); if (b) b.focus(); } };
     const ch = el.querySelector('[data-sg="change"]'); if (ch) ch.onclick = () => { m.change = !m.change; m.way = null; signinChooser(cfg, m.si || si, undefined, { force: true }).then(() => { const a = m.change && el.querySelector('[data-sg="action"]'); const f = (a && a.querySelector('button, input, textarea, select, a[href]')) || el.querySelector('[data-sg="change"]'); if (f) f.focus(); }); };
-    const out = el.querySelector('[data-sg="out"]'); if (out) out.onclick = async () => { try { if (cfg.signOut) { if ((await cfg.signOut(h)) === false) return; } else await api('DELETE', `/sources/${cfg.source}/signin`); toast(`Signed out of ${cfg.name}`); dropHeld(m); m.change = false; m.way = null; state.sources = null; render(); } catch (e) { toast(e.message, 'error'); } };
+    const out = el.querySelector('[data-sg="out"]'); if (out) out.onclick = async () => { try { if (cfg.signOut) { if ((await cfg.signOut(h)) === false) return; } else await api('DELETE', `/sources/${cfg.source}/signin`); toast(`Signed out of ${cfg.name}`); dropHeld(m); m.si = null; m.siNo = 0; m.change = false; m.way = null; state.sources = null; render(); } catch (e) { toast(e.message, 'error'); } };
     if (cfg.after) cfg.after(si, h, el);
   };
   // TIDAL (owner, 2026-11-04 and 11-08): Sign in with TIDAL (the browser sign-in: full tracks,
@@ -264,7 +268,7 @@
       const cf = $('#tfclient'); if (cf) {
         wireSecretToggles(cf); wireAppPaste(cf, 'tidal');
         const tc = $('#tfcheck'); if (tc) tc.onclick = () => { const f = new FormData(cf); runCheck(tc, $('#tfcheckout'), '/sources/tidal/unofficial/client/check', { client_id: f.get('id'), client_secret: f.get('secret') }); };
-        cf.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(cf); const b = cf.querySelector('button[type=submit]'); b.disabled = true; let saved = false; try { await api('PUT', '/sources/tidal/unofficial', { client_id: f.get('id'), client_secret: f.get('secret') }); saved = true; cf.reset(); toast('Device client saved'); h.m.way = 'device'; if (await h.choose('device')) await api('POST', '/sources/tidal/unofficial/login'); } catch (er) { toast(er.message, 'error'); if (!saved) { b.disabled = false; if (h.m.flush) h.m.flush(); return; } } h.refill(); };
+        cf.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(cf); const b = cf.querySelector('button[type=submit]'); b.disabled = true; let saved = false; try { await api('PUT', '/sources/tidal/unofficial', { client_id: f.get('id'), client_secret: f.get('secret') }); saved = true; cf.reset(); toast('Device client saved'); h.m.way = 'device'; if (await h.choose('device')) await api('POST', '/sources/tidal/unofficial/login'); } catch (er) { toast(er.message, 'error'); if (!saved) { b.disabled = false; flushHeld(h.m); return; } } h.refill(); };
       }
       const cfg = $('#tfclientforget'); if (cfg) cfg.onclick = async () => { try { await api('PUT', '/sources/tidal/unofficial', { client_id: '' }); toast('Device client forgotten'); } catch (e) { toast(e.message, 'error'); } h.refill(); };
     },
@@ -324,7 +328,7 @@
       const a2 = $('#tsiapp2'); if (a2) a2.onclick = () => tidalBrowserSignIn(a2);
       // From a code sign-in to the browser one: the chooser opens on it and TIDAL's tab opens
       const ag = $('#tbagain'); if (ag) ag.onclick = () => { h.m.change = true; h.m.way = 'browser'; tidalPkceStart(h, ag); };
-      const out = $('#tfout'); if (out) out.onclick = async () => { try { await api('DELETE', '/sources/tidal/unofficial/login'); toast('Signed out of TIDAL full tracks'); dropHeld(h.m); h.m.change = false; h.m.codeExpired = false; h.m.browserUrl = null; state.sources = null; render(); } catch (e) { toast(e.message, 'error'); } };
+      const out = $('#tfout'); if (out) out.onclick = async () => { try { await api('DELETE', '/sources/tidal/unofficial/login'); toast('Signed out of TIDAL full tracks'); dropHeld(h.m); h.m.si = null; h.m.siNo = 0; h.m.change = false; h.m.codeExpired = false; h.m.browserUrl = null; state.sources = null; render(); } catch (e) { toast(e.message, 'error'); } };
       const minNo = () => Math.max(h.m.drawn || 0, h.m.heldNo || 0);
       const armTidalPoll = (curSi) => {
         clearTimeout(state.tidalFullPoll);
@@ -377,7 +381,7 @@
       el = liveBox(el, 'qobuz');
       if (seq !== state.qobuzSeq || !el || !el.isConnected) return;
     }
-    if (!opts.force && boxEditing(el)) {
+    if (!opts.force && boxHeld(el)) {
       holdBoxRedraw(el, m, 'qobuz', () => { if (seq === state.qobuzSeq) qobuzSetup(el, { force: true, seq, u, err }); });
       return;
     }
@@ -459,7 +463,7 @@
       return null;
     },
     wire: (pick, si, h, act) => {
-      const kf = act.querySelector('[data-yt="key"]'); if (kf) kf.onsubmit = async (e) => { e.preventDefault(); const b = kf.querySelector('button'); b.disabled = true; try { await api('PUT', '/sources/youtube/key', { key: String(new FormData(kf).get('key') || '').trim() }); kf.reset(); toast('YouTube key saved'); if (await h.choose('key')) h.done(); } catch (er) { toast(er.message, 'error'); b.disabled = false; if (h.m.flush) h.m.flush(); } };
+      const kf = act.querySelector('[data-yt="key"]'); if (kf) kf.onsubmit = async (e) => { e.preventDefault(); const b = kf.querySelector('button'); b.disabled = true; try { await api('PUT', '/sources/youtube/key', { key: String(new FormData(kf).get('key') || '').trim() }); kf.reset(); toast('YouTube key saved'); if (await h.choose('key')) h.done(); } catch (er) { toast(er.message, 'error'); b.disabled = false; flushHeld(h.m); } };
       const kg = act.querySelector('[data-yt="forget"]'); if (kg) kg.onclick = async () => { try { await api('PUT', '/sources/youtube/key', { key: '' }); toast('YouTube key forgotten'); h.done(); } catch (e) { toast(e.message, 'error'); } };
     },
   });
@@ -483,7 +487,7 @@
       return null;
     },
     wire: (pick, si, h, act) => {
-      const af = act.querySelector('[data-lf="app"]'); if (af) af.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(af); try { await api('PUT', '/lastfm', { api_key: String(f.get('key') || '').trim(), api_secret: String(f.get('secret') || '').trim() }); af.reset(); toast('Last.fm app saved'); h.refill(); } catch (er) { toast(er.message, 'error'); } };
+      const af = act.querySelector('[data-lf="app"]'); if (af) af.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(af); try { await api('PUT', '/lastfm', { api_key: String(f.get('key') || '').trim(), api_secret: String(f.get('secret') || '').trim() }); af.reset(); toast('Last.fm app saved'); h.refill(); } catch (er) { toast(er.message, 'error'); flushHeld(h.m); } };
       const ag = act.querySelector('[data-lf="appforget"]'); if (ag) ag.onclick = async () => { try { await api('PUT', '/lastfm', { api_key: '' }); toast('Last.fm app forgotten'); h.refill(); } catch (er) { toast(er.message, 'error'); } };
       const li = act.querySelector('[data-lf="in"]'); if (li) li.onclick = async () => { if (await h.choose('own')) { try { const r = await api('GET', '/lastfm/login'); location.href = r.url; } catch (er) { toast(er.message, 'error'); } } };
     },

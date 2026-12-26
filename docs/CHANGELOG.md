@@ -24,6 +24,10 @@ Newest first. Dates are when the change landed on `main`.
 - **Pressing *Try again* again while a page is still reloading no longer drops keyboard focus, dragging a volume slider on *Zones* stays smooth across live speaker updates, and reordering the queue stops cleanly if another device changes the queue mid-drag.** Tests: `tools/ui-retry-focus.js`, `tools/ui-zones-focus.js`, `tools/ui-queue-keep-focus.js`.
 - **A person's page no longer shows *Could not check whether you follow them* for a moment** when nobody is signed in to Pubky on the node. Test: `tools/ui-phase4-discover-home.js`.
 
+### 2026-12-26
+
+- **Volume panel scrolling, sideways *Report a problem*, *Search* chips in *Layout › Phone*, and service sign-ins work more reliably.** Swiping vertically on a group member's slider now scrolls the volume panel without changing the level, dragging a slider in the volume panel keeps it from resetting when the speaker updates until you let go, a hung volume change times out instead of freezing the slider, muting a speaker with no prior volume keeps your first mute when a second press fails, and quick repeated *Mute* presses on the player bar go through. *Report a problem* keeps clear of side notches on a phone held sideways, *Search* source chips stay on one scrolling row in *Layout › Phone* on wide windows, a small landscape screen switches back to the phone layout as soon as focus leaves a text field, and pasting a token holds background redraws while saving even if focus moves elsewhere. Tests: `tools/ui-safari-remote.js`, `tools/ui-feedback.js`, `tools/ui-phone-search-head.js`, `tools/ui-phone-keyboard.js`, `tools/ui-services-redraw.js`.
+
 ### 2026-12-25
 
 - ***Bring files here* keeps your folder path on a blank or failed submit** so you can fix it without re-opening the dialog and re-typing it, and still tracks a started job if you close the dialog while it starts. Submitting a blank API token on the Log in screen asks you to paste a token and puts focus in the box, and other node errors stay on the Log in screen instead of signing you in. Tests: `tools/ui-copy-jobs-retry.js`, `tools/ui-logout-limit.js`.

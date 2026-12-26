@@ -313,6 +313,43 @@ const afterIntake = async (browser) => {
       ok(errors.length === 0, `${w} no page errors ${errors.join('; ')}`);
       await ctx.close();
     }
+    // Sideways phone (740x360) and narrow phone (<=600px) feedback dialog rules include side safe-area insets
+    {
+      const ctx = await browser.newContext({ viewport: { width: 740, height: 360 }, hasTouch: true, isMobile: true });
+      const page = await ctx.newPage();
+      await page.route(`${ORIGIN}/__fb-host`, (r) => r.fulfill({ contentType: 'text/html', body: HOST }));
+      await page.route(`${ORIGIN}/__fb-mount.js`, (r) => r.fulfill({ contentType: 'text/javascript', body: MOUNT }));
+      for (const f of ['feedback.js', 'feedback.css', 'app.css']) {
+        await page.route(`${ORIGIN}/${f}`, (r) => r.fulfill({ contentType: f.endsWith('.js') ? 'text/javascript' : 'text/css', body: fs.readFileSync(path.join(STATIC, f), 'utf8') }));
+      }
+      await page.goto(`${ORIGIN}/__fb-host`);
+      await page.getByRole('button', { name: 'Help and problem reports' }).click();
+      await page.getByRole('menuitem', { name: 'Report a problem…' }).click();
+      await page.getByRole('dialog', { name: 'Report a problem' }).waitFor();
+      const safeRules = await page.evaluate(() => {
+        const hasSafe = (condRe) => {
+          for (const sh of document.styleSheets) {
+            let rules; try { rules = [...sh.cssRules]; } catch { continue; }
+            for (const r of rules) {
+              if (r instanceof CSSMediaRule && condRe.test(r.conditionText || '')) {
+                for (const cr of r.cssRules) {
+                  const sel = cr.selectorText || '';
+                  const txt = cr.cssText || '';
+                  if (sel.includes('.fb-dialog') && /safe-area-inset-left/.test(txt) && /safe-area-inset-right/.test(txt)) return true;
+                }
+              }
+            }
+          }
+          return false;
+        };
+        return {
+          landscape: hasSafe(/max-height:\s*500px/),
+          narrow: hasSafe(/max-width:\s*600px/),
+        };
+      });
+      ok(safeRules.landscape && safeRules.narrow, `feedback.css dialog rules include safe-area-inset-left/right (landscape=${safeRules.landscape}, narrow=${safeRules.narrow})`);
+      await ctx.close();
+    }
     console.log(`${passed} passed`);
   } finally {
     await browser.close();
