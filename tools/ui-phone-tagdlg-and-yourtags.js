@@ -333,12 +333,13 @@ const reachMetrics = (el) => {
     //    without scrolling the outer dialog when suggestions fill the screen at 200% text size or short
     //    soft-keyboard heights, while #tdsugg scrolls internally with usable height (>= 44 px).
     //    tight: too short for all of it. #tdsugg still keeps its 44 px (32 without its least height), and the
-    //    outer dialog scrolls the few px that are missing.
+    //    outer dialog scrolls the few px that are missing. over: shorter still, all of the dialog scrolls.
     for (const cfg of [
       { label: '360x640-zoom200', width: 360, height: 640, zoom: 2 },
       { label: '320x568-zoom200', width: 320, height: 568, zoom: 2 },
       { label: '360x360-kbd', width: 360, height: 360, zoom: 1 },
       { label: '360x300-kbd', width: 360, height: 300, zoom: 1, tight: true },
+      { label: '360x360-zoom200', width: 360, height: 360, zoom: 2, over: true },
     ]) {
       const sugFixtures = {
         '/pubky': { body: { user: PID, name: 'Me', connected: true } },
@@ -383,6 +384,8 @@ const reachMetrics = (el) => {
           const br = body.getBoundingClientRect();
           const sugg = document.querySelector('#tdsugg');
           const sr = sugg.getBoundingClientRect();
+          const notice = document.querySelector('#tdnotice');
+          const nr = notice.getBoundingClientRect();
           return {
             dlgInView: dr.top >= 0 && dr.bottom <= innerHeight + 0.5,
             dlgScrolls: d.scrollHeight > d.clientHeight + 1,
@@ -391,14 +394,17 @@ const reachMetrics = (el) => {
             addInView: add.top >= dr.top && add.bottom <= innerHeight + 0.5 && add.bottom <= dr.bottom + 0.5,
             msgInView: msg.top >= dr.top && msg.bottom <= innerHeight + 0.5 && msg.bottom <= dr.bottom + 0.5,
             bodyH: Math.round(br.height),
+            noticeH: Math.round(nr.height),
+            noticeFont: parseFloat(getComputedStyle(notice.firstElementChild || notice).fontSize) || 12,
             suggOverflowY: getComputedStyle(sugg).overflowY,
             suggScrolls: sugg.scrollHeight > sugg.clientHeight + 1,
             suggH: Math.round(sr.height),
           };
         });
-        check(m.dlgInView && (cfg.tight || !m.dlgScrolls), `${cfg.label}: Tag dialog stays inside viewport${cfg.tight ? '' : ' without outer scroll'} (${JSON.stringify(m)})`);
-        check(m.clsInView && m.inpInView && m.addInView && (cfg.tight || m.msgInView), `${cfg.label}: #tdclose, #tdinput, ${cfg.tight ? 'and #tdadd' : '#tdadd, and #tdmsg'} stay visible without scrolling (${JSON.stringify(m)})`);
+        check(m.dlgInView && (cfg.tight || cfg.over || !m.dlgScrolls), `${cfg.label}: Tag dialog stays inside viewport${cfg.tight ? '' : ' without outer scroll'} (${JSON.stringify(m)})`);
+        if (!cfg.over) check(m.clsInView && m.inpInView && m.addInView && (cfg.tight || m.msgInView), `${cfg.label}: #tdclose, #tdinput, ${cfg.tight ? 'and #tdadd' : '#tdadd, and #tdmsg'} stay visible without scrolling (${JSON.stringify(m)})`);
         check(m.bodyH >= 52, `${cfg.label}: #tdbody keeps at least one tag chip row reachable (${m.bodyH} px)`);
+        check(m.noticeH >= Math.floor(m.noticeFont * 1.2), `${cfg.label}: #tdnotice stays at least one line tall (${m.noticeH} px, font=${m.noticeFont})`);
         check((m.suggOverflowY === 'auto' || m.suggOverflowY === 'scroll') && m.suggScrolls && m.suggH >= 44, `${cfg.label}: #tdsugg scrolls internally with usable height (${m.suggOverflowY}, scrolls=${m.suggScrolls}, h=${m.suggH})`);
         check(!state.errors.length, `${cfg.label}: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }

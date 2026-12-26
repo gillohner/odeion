@@ -746,6 +746,51 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+
+    // 9. Person & Tag pages opened directly fall back to Discover when Home is unavailable (phone without Home, or listener on a node with Home)
+    for (const [label, width, mobile, infoBody, role] of [
+      ['360 phone without Home', 360, true, { name: 'This phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'listens', 'songs'] }, 'owner'],
+      ['360 listener with Home', 360, true, { name: 'Node', offline: false, library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } }, 'listener'],
+    ]) {
+      const { context, page, state } = await fx.create(b, width, {
+        mobile,
+        role,
+        fixtures: {
+          '/info': { body: infoBody },
+          [`/profiles/${BEN}`]: { body: { id: BEN, name: 'Ben', known: true, following: false, follow_known: true, followers: 12, following_count: 4, tags: [], tagged: [] } },
+          [`/shared/${BEN}/playlists`]: { body: [] },
+          '/discover/tag/dub': { body: { label: 'dub', count: 0, tracks: [], albums: [], artists: [], items: [], co_tags: [] } },
+        },
+      });
+      try {
+        await fx.go(page, `/person/${BEN}`);
+        await page.locator('#main .hero.person').waitFor();
+        const personBack = await page.evaluate(() => ({
+          label: document.querySelector('[data-back]')?.textContent?.trim(),
+          target: document.querySelector('[data-back]')?.dataset?.back,
+          tab: document.querySelector('.bnav.on')?.dataset?.bnav || null,
+        }));
+        check(personBack.label === 'Discover' && personBack.target === 'search' && personBack.tab === 'search',
+          `${label}: Person page opened directly backs to Discover (${JSON.stringify(personBack)})`);
+        await page.locator('[data-back]').click();
+        check(await page.waitForFunction(() => location.pathname === '/search', null, { timeout: 5000 }).then(() => true, () => false),
+          `${label}: Person page Discover back button opens /search`);
+
+        await fx.go(page, '/tag/dub');
+        await page.locator('#main .page-head').waitFor();
+        const tagBack = await page.evaluate(() => ({
+          label: document.querySelector('[data-back]')?.textContent?.trim(),
+          target: document.querySelector('[data-back]')?.dataset?.back,
+          tab: document.querySelector('.bnav.on')?.dataset?.bnav || null,
+        }));
+        check(tagBack.label === 'Discover' && tagBack.target === 'search' && tagBack.tab === 'search',
+          `${label}: Tag page opened directly backs to Discover (${JSON.stringify(tagBack)})`);
+        await page.locator('[data-back]').click();
+        check(await page.waitForFunction(() => location.pathname === '/search', null, { timeout: 5000 }).then(() => true, () => false),
+          `${label}: Tag page Discover back button opens /search`);
+        check(state.errors.length === 0, `${label}: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
   } finally { await b.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
