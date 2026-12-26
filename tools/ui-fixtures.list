@@ -3,7 +3,7 @@
 #   <script in tools/>  <its screenshot folder>  [runner]
 # Each runs as `node tools/<script> <repo> <shots>/<folder>`. A page with a runner number always
 # runs on that runner and starts first there: these are the pages that take a minute or more,
-# spread over the three runners by their measured times (#791) so that the runners finish at
+# spread over the three runners by their measured times so that the runners finish at
 # about the same time. The others go round robin in the order of this list. A new page goes at
 # the end; give it a runner number only if it takes a minute or more.
 
@@ -81,7 +81,7 @@ ui-add-music-ask.js add-music-ask-shots
 ui-phone-library-nav.js phone-library-nav-shots
 ui-phone-chip-fade.js phone-chip-fade-shots
 ui-phone-libnav-ring.js phone-libnav-ring-shots
-ui-phone-action-rows.js phone-action-rows-shots 2
+ui-phone-action-rows.js phone-action-rows-shots 1
 ui-phone-queue-rows.js phone-queue-rows-shots
 ui-phone-item-hero-row.js phone-item-hero-row-shots
 ui-phone-rating-taps.js phone-rating-taps-shots
@@ -129,17 +129,17 @@ ui-item-redraw.js item-redraw-shots 3
 ui-songs-name.js songs-name-shots
 ui-song-row-album.js song-row-album-shots
 ui-song-row-focus-ring.js song-row-focus-ring-shots
-ui-row-click.js row-click-shots 2
+ui-row-click.js row-click-shots 3
 ui-menu-close-click.js menu-close-click-shots
 ui-list-focus-ring.js list-focus-ring-shots
 ui-forced-focus-chosen.js forced-focus-chosen-shots
 ui-list-filter-ends.js list-filter-ends-shots
 ui-srow-click.js srow-click-shots 1
-ui-browser-start-title.js browser-start-title-shots 2
+ui-browser-start-title.js browser-start-title-shots 1
 ui-latest-press.js latest-press-shots
 ui-browser-source-toast.js browser-source-toast-shots
 ui-sticky-focus.js sticky-focus-shots 3
-ui-select-bar-focus.js select-bar-focus-shots 2
+ui-select-bar-focus.js select-bar-focus-shots 3
 ui-row-line-focus.js row-line-focus-shots
 ui-phone-library-head.js phone-library-head-shots
 ui-text-zoom-fit.js text-zoom-fit-shots

@@ -705,14 +705,15 @@ jobs:
         run: tail -n 50 /tmp/pm/node.log; tail -n 30 /tmp/fresh/node.log || true; tail -n 30 /tmp/tl/node.log || true; tail -n 30 /tmp/pwa/out/node.log || true
 
   # The UI pages checked against fixtures in a real Chromium (tools/ui-fixture.js: the app's own
-  # files, no node, no build), split over three runners that each run three pages at a time; every
+  # files, no node, no build), split over three runners that each run six pages at a time; every
   # page is in exactly one of them. The pages mostly wait (for timers, frames, the fixture's
-  # delays), so three side by side take a third of the time on the same runner: measured on #791
-  # with all 167 pages, twice, no page failed, 40 runner-minutes against 115 for seven runners
-  # with one page at a time. The pages that take a minute or more have a fixed runner (a number
-  # after the page in tools/ui-fixtures.list), spread by their measured times, and start first;
-  # the others go round robin. Each runner takes 24 to 27 minutes with the Playwright install
-  # (2026-12-22), and a slow apt mirror has made that install 9 of them: the limit leaves room.
+  # delays), so pages side by side cost little on the same runner. Measured with one runner's 132
+  # pages (2026-12-26): three at a time take 31 minutes and leave the processor 61 % idle, five 20
+  # minutes (39 % idle), seven 16 minutes (30 % idle); at nine the processor is full and it takes
+  # longer again. Six leaves room for a slow runner. The pages with a fixed runner (a number after
+  # the page in tools/ui-fixtures.list) are long ones, spread by their measured times, and start
+  # first; the others go round robin. A slow apt mirror has made the Playwright install 17 minutes
+  # long: the limit leaves room.
   # The list is a file of its own, so a new page changes no workflow (a workflow change also runs
   # the `docker` job).
   ui-fixtures:
@@ -745,7 +746,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
-        run: cd /tmp/pw && node "$GITHUB_WORKSPACE/tools/ui-fixtures-run.js" --shard "$SHARD/$SHARDS" --jobs 3 < /dev/null
+        run: cd /tmp/pw && node "$GITHUB_WORKSPACE/tools/ui-fixtures-run.js" --shard "$SHARD/$SHARDS" --jobs 6 < /dev/null
       # feedback.js on a test page, the node mocked: text stays text, a draft is its sign-in's,
       # only ticked details are sent. It takes <token> <mock> <shots>, not the list's <repo> <shots>
       - name: problem reports (Help "?", the report dialog and My reports; mocked node)
