@@ -2506,6 +2506,16 @@ async fn qobuz_a_late_answer_never_undoes_what_the_person_did_meanwhile() {
         "{q}"
     );
 
+    // Signed out everywhere (the vault's step on this node): the same.
+    let (_, start, _) = qobuz_start(&app, owner, false).await;
+    let under_way = tokio::spawn(back(start, "slow-3", String::new()));
+    arrived().await;
+    crate::vault_cache::prepare_local_clear(&s, &|| true).unwrap();
+    go.notify_one();
+    let to = tokio::time::timeout(LIMIT, under_way).await.unwrap().unwrap();
+    assert!(to.contains("qobuz=error"), "{to}");
+    assert_eq!(status().await["signed_in"], false);
+
     // Started again meanwhile: the newer one is the one that signs in.
     let (_, start, _) = qobuz_start(&app, owner, false).await;
     let under_way = tokio::spawn(back(start, "slow-2", String::new()));

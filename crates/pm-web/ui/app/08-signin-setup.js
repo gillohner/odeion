@@ -371,13 +371,11 @@
   const tidalCodeBox = (p) => `<div class="codebox" id="tfpending"><p class="small">Open link.tidal.com, sign in to TIDAL and enter this code. The button opens it with the code filled in. This page continues by itself once TIDAL says yes.</p><div class="toolbar"><code class="tf-code big" id="tfcode">${esc(p.user_code)}</code><button class="btn ghost sm" type="button" data-copylink="${esc(p.user_code)}" aria-label="Copy the code">${icon('copy')} Copy</button></div><div class="toolbar"><a class="btn primary" id="tfopen" href="${esc(webUrl(p.uri))}" target="_blank" rel="noopener">${icon('external')} Open link.tidal.com</a><span class="muted small" id="tfcount" role="status"></span></div></div>`;
   // ---- Qobuz: browser OAuth sign-in; web-player app discovery happens on the node / phone ----
   const qobuzSetup = async (el, opts = {}) => {
-    clearTimeout(state.qobuzPoll);
     el = liveBox(el, 'qobuz');
     if (!el || !el.isConnected) return;
     if ('seq' in opts && opts.seq !== state.qobuzSeq) return;
     const m = signinMem('qobuzSetup');
     const stopListen = () => { if (m.unlisten) { m.unlisten(); m.unlisten = null; } };
-    stopListen();
     const seq = opts.seq || (state.qobuzSeq = (state.qobuzSeq || 0) + 1);
     let u = opts.u; let err = opts.err;
     if (!('u' in opts) && !('err' in opts)) {
@@ -385,10 +383,13 @@
       el = liveBox(el, 'qobuz');
       if (seq !== state.qobuzSeq || !el || !el.isConnected) return;
     }
-    if (!opts.force && boxHeld(el)) {
+    // (held back: the box on screen stays and goes on asking. Signed in: the address typed there has nothing left to do)
+    if (!opts.force && boxHeld(el) && !(u && u.signed_in && $('#qbfinish', el))) {
       holdBoxRedraw(el, m, 'qobuz', () => { if (seq === state.qobuzSeq) qobuzSetup(el, { force: true, seq, u, err }); });
       return;
     }
+    clearTimeout(state.qobuzPoll);
+    stopListen();
     m.held = null;
     if (err) { el.innerHTML = `<div class="notice warn" role="alert">${esc(err.message)}</div>`; return; }
     const broke = !!(u.health && !u.health.ok);
@@ -450,7 +451,7 @@
           if (tab) tab.close();
           if (no !== m.startNo) return;
           toast(er.message, 'error');
-          if (waiting) refill({ force: true, seq, u }); // (Settings drawn again meanwhile looks for itself: another number)
+          if (waiting && qi.isConnected) refill({ force: true, u }); // (drawn again meanwhile: that box asks for itself)
           else qi.disabled = false;
         }
       };
@@ -466,7 +467,7 @@
     const qq = $('#qbq'); if (qq) qq.onchange = () => put({ quality: qq.value }, 'Quality saved');
     if (!u.signed_in && waiting) {
       let pollFails = 0; let polling = false; let on = true;
-      const box = () => { const cur = liveBox(el, 'qobuz'); return on && cur && cur.isConnected && seq === state.qobuzSeq ? cur : null; };
+      const box = () => { const cur = liveBox(el, 'qobuz'); return on && cur && cur.isConnected ? cur : null; };
       const finishing = (cur) => !!cur.querySelector('#qbfinish button[type="submit"][disabled]');
       const pollNow = async () => {
         if (polling) return;
@@ -483,7 +484,7 @@
         cur = box();
         if (!cur || finishing(cur)) return;
         if (nu.signed_in) { stopListen(); m.browserUrl = null; toast('Signed in to Qobuz'); state.sources = null; render(); return; }
-        if (!nu.browser_pending) { stopListen(); m.browserUrl = null; qobuzSetup(cur, { seq, u: nu }); return; }
+        if (!nu.browser_pending) { stopListen(); m.browserUrl = null; qobuzSetup(cur, { u: nu }); return; }
         armPoll();
       };
       armPoll = () => {

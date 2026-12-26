@@ -805,6 +805,9 @@ pub(crate) fn prepare_local_clear(s: &NodeState, still: &dyn Fn() -> bool) -> Re
         return Err(VaultStoreError::Replaced);
     }
     reconcile_clear(&lib)?;
+    // A Qobuz code under way belongs to a sign-in started before it (under this guard, as the
+    // session of one that ends just now is written)
+    crate::qobuz::clear_pending_for(&crate::accounts::Who::Owner);
     // A sign-in from now on is after the wipe about to be written (its marker is this second or
     // the next; the handler notes the exact one once written)
     note_wipe(&lib, now_secs().saturating_add(1));
