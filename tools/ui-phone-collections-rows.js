@@ -43,11 +43,18 @@ const SHARED_LISTS = [
   { id: SHARED_ID, name: 'Long Shared Ambient Collection Name', items: 4, description: 'Shared mix' },
 ];
 
+const SHARED_DETAIL = {
+  summary: { id: SHARED_ID, name: 'Long Shared Ambient Collection Name With Many Words', items: 1, tracks_only: true, visibility: 'public', synced: true, link: `pubky://${PK1.slice(3)}/pub/social/v1/posts/${SHARED_ID}` },
+  entries: [{ kind: 'track', uri: fx.SONG }],
+  play_from: { items: [{ index: 0, uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', duration_ms: fx.track.duration_ms, track_id: 1, plays_from: { service: 'library', label: 'Your library' } }] },
+};
+
 const fixtures = {
   '/playlists': { body: PLAYLISTS },
   '/smart': { body: SMARTS },
   [`/profiles/${PK1.slice(3)}`]: { body: PERSON },
   [`/shared/${PK1.slice(3)}/playlists`]: { body: SHARED_LISTS },
+  [`/shared/${PK1.slice(3)}/playlists/${SHARED_ID}`]: { body: SHARED_DETAIL },
 };
 
 const measureTile = (page, sel) => page.evaluate((sel) => {
@@ -153,6 +160,38 @@ async function checkPhone(browser, { width, android = false, zoom = 1, layout = 
     });
     check(tagAlign.align === 'center' && (!tagAlign.sameRow || tagAlign.dy <= 2) && tagAlign.overDoc <= 0 && tagAlign.overMain <= 0, `${at} /tag/ambient: "Also tagged:" centered with chip (align=${tagAlign.align}, sameRow=${tagAlign.sameRow}, dy=${tagAlign.dy.toFixed(1)}, doc=${tagAlign.overDoc}, main=${tagAlign.overMain})`);
 
+    // Shared collection page: hero cover sits beside title at 1x and stacks above title at 200% text size on phone
+    if (width === 360) {
+      await fx.go(page, `/shared/${PK1.slice(3)}/${SHARED_ID}`);
+      await page.waitForSelector('#shplay');
+      if (zoom !== 1) await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(zoom * 100)}%; text-size-adjust: ${Math.round(zoom * 100)}%; }` });
+      await page.waitForTimeout(80);
+      const shHero = await page.evaluate(() => {
+        const m = document.querySelector('#main');
+        const hero = document.querySelector('#main > .hero');
+        const artEl = hero?.querySelector('.art');
+        const art = artEl?.getBoundingClientRect();
+        const h1 = hero?.querySelector('h1')?.getBoundingClientRect();
+        const span = hero?.querySelector('.art > span:first-child:not([class])');
+        const sr = span ? span.getBoundingClientRect() : null;
+        return {
+          art: art ? { l: art.left, r: art.right, t: art.top, b: art.bottom, w: art.width } : null,
+          h1: h1 ? { l: h1.left, r: h1.right, t: h1.top, w: h1.width } : null,
+          initFits: !!art && (artEl.classList.contains('mosaic') ? !sr : !!sr && sr.left >= art.left - 1 && sr.right <= art.right + 1 && sr.top >= art.top - 1 && sr.bottom <= art.bottom + 1),
+          overDoc: document.documentElement.scrollWidth - innerWidth,
+          overMain: m ? m.scrollWidth - m.clientWidth : 0,
+        };
+      });
+      if (zoom > 1) {
+        check(shHero.art && shHero.h1 && Math.abs(shHero.art.w - 96) <= 1 && shHero.art.b <= shHero.h1.t + 1 && shHero.h1.l <= shHero.art.l + 1 && shHero.initFits && shHero.overDoc <= 0 && shHero.overMain <= 0,
+          `${at} /shared/${SHARED_ID}: hero cover stacks at 96 px above full-width title (${JSON.stringify(shHero)})`);
+      } else {
+        check(shHero.art && shHero.h1 && Math.abs(shHero.art.w - 112) <= 1 && shHero.h1.l >= shHero.art.r - 1 && shHero.overDoc <= 0 && shHero.overMain <= 0,
+          `${at} /shared/${SHARED_ID}: hero cover sits beside title at 1x (${JSON.stringify(shHero)})`);
+      }
+      await page.screenshot({ path: path.join(SHOTS, `${at}-shared-hero.png`) });
+    }
+
     check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
   } finally {
     await context.close();
@@ -244,6 +283,30 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
         tracks: [],
         entries: [],
         local_tracks: [],
+      },
+    });
+  });
+  let cSyncPlayPfGate = null;
+  let cSyncPlayGets = 0;
+  await page.route('**/v1/playlists/c_sync_play', (r) => {
+    if (r.request().method() === 'GET') cSyncPlayGets++;
+    return r.fulfill({
+      json: {
+        summary: { id: 'c_sync_play', name: 'Sync Play Mix', items: 1, covers: [], visibility: pub ? 'public' : 'private', synced, layout: 'list' },
+        playlist: { id: 'c_sync_play', name: 'Sync Play Mix', items: [{ uri: fx.SONG }], updated_at: 10 },
+        tracks: [fx.track],
+        entries: [{ index: 0, uri: fx.SONG, kind: 'track' }],
+        local_tracks: [],
+      },
+    });
+  });
+  await page.route('**/v1/playlists/c_sync_play/play-from', async (r) => {
+    if (cSyncPlayPfGate) await cSyncPlayPfGate;
+    return r.fulfill({
+      json: {
+        order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] },
+        own_order: false,
+        items: [{ index: 0, uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', track_id: 1, plays_from: { service: 'library', label: 'Your library' }, sources: [] }],
       },
     });
   });
@@ -414,6 +477,77 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     synced = true;
     const onShare = await page.waitForFunction(() => !document.querySelector('#plsyncretry') && document.activeElement?.id === 'plshare', null, { timeout: 15000 }).then(() => true, () => false);
     check(onShare, `${at}: a sync that gets through by itself moves the focus from Try again to Share (${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)})`);
+
+    // 6. bindSyncRetry keeps its answer and spinner across a late play-from redraw
+    syncError = '507 storage full';
+    synced = false;
+    syncHits = 0;
+    let freePlayPf;
+    cSyncPlayPfGate = new Promise((res) => { freePlayPf = res; });
+    await fx.go(page, '/playlist/c_sync_play');
+    await page.locator('#plsyncretry').waitFor({ timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector('.plsummary[aria-hidden]') !== null, null, { timeout: 5000 });
+    let freeRetrySync;
+    syncGate = new Promise((res) => { freeRetrySync = res; });
+    await page.locator('#plsyncretry').click();
+    for (let i = 0; i < 100 && syncHits < 1; i++) await page.waitForTimeout(20);
+    cSyncPlayPfGate = null;
+    freePlayPf();
+    await page.waitForFunction(() => !document.querySelector('.plsummary[aria-hidden]'), null, { timeout: 10000 });
+    await page.waitForTimeout(220);
+    const retryAfterPf = await page.evaluate(() => {
+      const b = document.querySelector('#plsyncretry');
+      return b ? { busy: b.getAttribute('aria-busy'), ariaDis: b.getAttribute('aria-disabled'), cls: b.className } : null;
+    });
+    check(!!retryAfterPf && retryAfterPf.busy === 'true' && retryAfterPf.ariaDis === 'true' && retryAfterPf.cls.includes('is-busy') && retryAfterPf.cls.includes('is-spinning'),
+      `${at}: #plsyncretry stays busy and spinning after late play-from redraw (${JSON.stringify(retryAfterPf)})`);
+    syncError = null;
+    synced = true;
+    syncGate = null;
+    freeRetrySync();
+    const retryAppliedAtOnce = await page.waitForFunction(() => !document.querySelector('#plsyncretry') && /Public on Pubky/.test(document.querySelector('#plsyncnote')?.textContent || ''), null, { timeout: 1200 }).then(() => true, () => false);
+    check(retryAppliedAtOnce, `${at}: bindSyncRetry applies its answer right away after a late play-from redraw (${retryAppliedAtOnce})`);
+
+    // 7. pollSync defers and bindSyncRetry keeps the spinner on a Play button waiting for play-from
+    syncError = '507 storage full';
+    synced = false;
+    cSyncPlayPfGate = new Promise((res) => { freePlayPf = res; });
+    await fx.go(page, '/playlist/c_sync_play');
+    await page.locator('#plplay').waitFor({ timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector('.plsummary[aria-hidden]') !== null, null, { timeout: 5000 });
+    await page.locator('#plplay').click();
+    await page.waitForTimeout(220);
+    const spinStart = await page.evaluate(() => {
+      const b = document.querySelector('#plplay');
+      return b ? { cls: b.className } : null;
+    });
+    check(!!spinStart && spinStart.cls.includes('is-busy') && spinStart.cls.includes('is-spinning'), `${at}: waiting #plplay spins while play-from is pending (${JSON.stringify(spinStart)})`);
+    syncError = null;
+    synced = true;
+    const getsBeforePoll = cSyncPlayGets;
+    // Wait past pollSync's 2 s interval (plus the 1.2 s initial pf race) and past applySyncRedraw's 1.2 s race so pollSync would have redrawn if not held
+    for (let i = 0; i < 40 && cSyncPlayGets === getsBeforePoll; i++) await page.waitForTimeout(100);
+    await page.waitForTimeout(1500);
+    const heldDuringPoll = await page.evaluate(() => ({
+      hasRetry: !!document.querySelector('#plsyncretry'),
+      cls: document.querySelector('#plplay')?.className || '',
+    }));
+    check(heldDuringPoll.hasRetry && heldDuringPoll.cls.includes('is-spinning'), `${at}: pollSync defers redraw while #plplay waits for play-from (${JSON.stringify(heldDuringPoll)}, gets=${cSyncPlayGets - getsBeforePoll})`);
+    await page.locator('#plsyncretry').click();
+    await page.waitForFunction(() => !document.querySelector('#plsyncretry') && /Public on Pubky/.test(document.querySelector('#plsyncnote')?.textContent || ''), null, { timeout: 5000 });
+    await page.waitForTimeout(220);
+    const spinAfterRetry = await page.evaluate(() => {
+      const b = document.querySelector('#plplay');
+      return b ? { busy: b.getAttribute('aria-busy'), ariaDis: b.getAttribute('aria-disabled'), cls: b.className } : null;
+    });
+    check(!!spinAfterRetry && spinAfterRetry.busy === 'true' && spinAfterRetry.ariaDis === 'true' && spinAfterRetry.cls.includes('is-spinning'),
+      `${at}: redrawn #plplay keeps its spinner when bindSyncRetry redraws while waiting (${JSON.stringify(spinAfterRetry)})`);
+    cSyncPlayPfGate = null;
+    freePlayPf();
+    await page.waitForFunction(() => !document.querySelector('.plsummary[aria-hidden]') && !document.querySelector('#plplay')?.classList.contains('is-busy'), null, { timeout: 10000 });
+    const qLen = await page.evaluate(() => window.pmPlayer ? window.pmPlayer.queue().length : 0);
+    check(qLen === 1, `${at}: waiting #plplay finishes queuing once play-from arrives (${qLen})`);
+
     check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
   } finally {
     await context.close();
@@ -505,6 +639,7 @@ async function checkPhonePlWriteTimeout(browser) {
     await checkPhone(browser, { width: 360, android: true });
     await checkPhone(browser, { width: 412 });
     await checkPhone(browser, { width: 360, zoom: 1.7 });
+    await checkPhone(browser, { width: 360, zoom: 2 });
     await checkPhone(browser, { width: 800, layout: 'phone' });
     await checkDesktop(browser);
     await checkPhoneSyncAndItems(browser, { width: 360 });

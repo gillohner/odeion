@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-26
 
+- **On a phone at 200 % text size, shared collection headers stack the cover above the title so long names use the full width,** while collection *Try again* sync checks stay spinning and apply right away across song-source updates, background sync checks hold off while *Play* waits for song sources, and *Save* / *Delete* in the smart collection editor keep spinning if the form redraws while saving. Tests: `tools/ui-phone-collections-rows.js`, `tools/ui-collections-from-tags.js`.
+
 - **On a phone, the Tag dialog, *Add to collection*, and the cloud folder picker stay reachable when text is large or the keyboard is open.** The tags, suggestions, or folder/collection list scroll inside the dialog, so the new-tag box, *Add tag*, *Add this folder*, and *Cancel* stay on screen. Tests: `tools/ui-phone-tagdlg-and-yourtags.js`, `tools/ui-picker-long-names.js`, `tools/ui-drive-folders.js`.
 - **In the queue's *⋯* menu, *Add to collection…* and *Tag…* use the song's own address first** (matching *Now playing*), so shared links with extra address parts still join the same song's tags and collections. Test: `tools/ui-queue-row-menu.js`.
 - **Pasting a person’s `pubky.app` profile link, a `pk:` key or a `PUBKY://` collection link into *Collections › New › Open shared link…* (or `PUBKY://` into Search) now opens it, and `Tag:` / `TAG:` in Search works the same as `tag:`.** Before, mobile keyboards that capitalised `Tag:` searched for it as plain words instead of a tag, and *Open shared link…* only accepted `pubky://`, `pubky<key>` or bare keys. Tests: `tools/ui-search-shared-link.js`, `crates/pm-api/src/shared.rs`, `crates/pm-api/src/search.rs`, `crates/pm-offline/tests/phone_mode.rs`.

@@ -673,6 +673,7 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .sub { fo
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow { font-size: var(--fs-2xs); }
 /* (the author's short key goes on in a second line with large text; cut off, it can't be told from another) */
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow code { white-space: normal; overflow-wrap: anywhere; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) { container: shhero / inline-size; }
 /* Smart collections and Person pages (phones): match the compact 112 px hero used on collections
    and item pages so primary actions and the first rows appear on the first screen. */
 html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) { grid-template-columns: 112px minmax(0, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--sp-1) var(--sp-4); align-items: start; }
@@ -691,8 +692,8 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #smplay) { contain
 html[data-shell="phone"] #main > .hero.person { container: phero / inline-size; }
 /* At 200 % text size on phones, stack the cover/avatar above the title so long names use the full width */
 @container (width < 26ch) {
-  html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > :is(#plplay, #smplay)), .person) > .art { width: 96px; grid-row: 1; grid-column: 1 / -1; font-size: var(--fs-2xl); }
-  html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > :is(#plplay, #smplay)), .person) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 1 / -1; }
+  html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > :is(#plplay, #shplay, #smplay)), .person) > .art { width: 96px; grid-row: 1; grid-column: 1 / -1; font-size: var(--fs-2xl); }
+  html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > :is(#plplay, #shplay, #smplay)), .person) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 1 / -1; }
 }
 /* Touch screens in the desktop layout (tablets): 40 px targets */
 @media (pointer: coarse) {

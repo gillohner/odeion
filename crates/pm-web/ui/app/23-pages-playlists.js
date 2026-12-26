@@ -994,12 +994,28 @@
             const next = { ...(o0 || {}), ask, gen };
             return zid === BROWSER ? fn({ ...next, turn: hereTurn() }) : withTurn(zid, next, fn);
           };
+          const holdPlaySpin = (el, fn) => {
+            const row = el && el.closest ? el.closest('[data-srow]') : null;
+            const sel = !el ? null
+              : el.id ? `#${CSS.escape(el.id)}`
+              : el.matches && el.matches('[data-sticky-play]') ? '[data-sticky-play]'
+              : row ? `#plsongs [data-srow="${row.dataset.srow}"] ${el.matches('[data-splay]') ? '[data-splay]' : ''}`.trim()
+              : null;
+            const p = busy(el, fn);
+            if (p && typeof p.then === 'function' && sel) {
+              const wait = { id: plId, gen: navGen, sel, p, at: Date.now() };
+              state.plPlayWait = wait;
+              const clear = () => { if (state.plPlayWait === wait) state.plPlayWait = null; };
+              p.then(clear, clear);
+            }
+            return p;
+          };
           const playPlRow = (list, idx, how, pfArg, anchorEl, fallback, opts) => {
             const spinEl = anchorEl && anchorEl.matches && anchorEl.matches('[data-srow]') ? ($('[data-splay]', anchorEl) || anchorEl) : anchorEl;
             if (mine || !phoneMode() || !pfPending) return playSongs(list, idx, how, pfArg, anchorEl, fallback, opts);
             const add = how === 'next' || how === 'end';
             const gen = (opts && opts.gen) ?? navGen;
-            return busy(spinEl, () => takeTurn({ ...(opts || {}), how, gen }, async (o) => {
+            return holdPlaySpin(spinEl, () => takeTurn({ ...(opts || {}), how, gen }, async (o) => {
               const resolved = await pfP;
               if (!add && overtaken(o.ask)) return false;
               const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
@@ -1095,12 +1111,22 @@
               return playSongs(list, 0, 'replace', null, anchorEl, undefined, o);
             };
             if (!wait) return runOwner({ shuffle, gen });
-            return busy(anchorEl, () => takeTurn({ shuffle, gen }, runOwner));
+            return holdPlaySpin(anchorEl, () => takeTurn({ shuffle, gen }, runOwner));
           };
           $('#plplay').onclick = (e) => (isBrowser() ? playAll(false, e.currentTarget) : playPlaylist(d.summary.id));
           if (songsHere) stickyHead(d.summary.name, (el) => (isBrowser() ? playAll(false, el) : playPlaylist(d.summary.id)));
           { const sh = $('#plshuffle'); if (sh) sh.onclick = (e) => playAll(true, e.currentTarget); }
           $('#plzone').onclick = (e) => { const pz = e.currentTarget; playOnMenu(pz, () => (!songsHere ? null : isBrowser() ? playAll(false, pz) : playPlaylist(d.summary.id))); };
+          {
+            const pw = state.plPlayWait;
+            if (pw && pw.id === plId && pw.gen === navGen) {
+              const wb = $(pw.sel, main);
+              if (wb && !BUSY.has(wb)) {
+                busy(wb, () => pw.p.catch(() => {}), { type: 'redrawn' });
+                if (Date.now() - pw.at >= 150) wb.classList.add('is-spinning');
+              }
+            }
+          }
           // Name and description (second review: a playlist couldn't be renamed or described)
           const editField = async (key, label, value) => {
             let saved = false; let closed = false; let act = null; const gen = navGen; // (act: a click or key of theirs once the dialog is closed)
@@ -1316,32 +1342,47 @@
             const bindSyncRetry = () => {
               const btn = $('#plsyncretry', main);
               if (!btn) return;
-              btn.onclick = async () => {
+              const activeRetry = state.plSyncRetry && state.plSyncRetry.id === plId && state.plSyncRetry.gen === syncGen ? state.plSyncRetry : null;
+              if (activeRetry && !BUSY.has(btn)) {
+                busy(btn, () => activeRetry.p.catch(() => {}), { type: 'redrawn' });
+                if (Date.now() - activeRetry.at >= 150) btn.classList.add('is-spinning');
+              }
+              btn.onclick = () => {
+                if (state.plSyncRetry && state.plSyncRetry.id === plId && state.plSyncRetry.gen === syncGen) return state.plSyncRetry.p;
                 const had = document.activeElement === btn;
-                const act = watchAct(had, btn);
-                try {
-                  await api('POST', '/pubky/sync').catch(() => null);
-                  const [inf, cur] = await Promise.all([
-                    api('GET', '/info').catch(() => null),
-                    api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),
-                  ]);
-                  if (drawStale()) return;
-                  if (cur) {
-                    if (inf) state.info = inf;
-                    await render();
-                    if (had && !act.acted() && syncGen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
-                      const to = $('#plsyncretry', main) || $('#plshare', main) || $('#plmore', main);
-                      if (to) to.focus({ preventScroll: true });
+                const act = watchAct(had, '#plsyncretry');
+                const p = (async () => {
+                  try {
+                    await api('POST', '/pubky/sync').catch(() => null);
+                    const [inf, cur] = await Promise.all([
+                      api('GET', '/info').catch(() => null),
+                      api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),
+                    ]);
+                    if (syncGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                    if (cur) {
+                      if (state.plSyncRetry && state.plSyncRetry.p === p) state.plSyncRetry = null;
+                      if (inf) state.info = inf;
+                      await render();
+                      if (had && !act.acted() && syncGen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
+                        const to = $('#plsyncretry', main) || $('#plshare', main) || $('#plmore', main);
+                        if (to) to.focus({ preventScroll: true });
+                      }
                     }
+                  } finally {
+                    act.stop();
+                    if (state.plSyncRetry && state.plSyncRetry.p === p) state.plSyncRetry = null;
                   }
-                } finally { act.stop(); }
+                })();
+                state.plSyncRetry = { id: plId, gen: syncGen, p, at: Date.now() };
+                return p;
               };
             };
             bindSyncRetry();
-            // (not under an open menu or dialog, nor while a box or field is in use. A button's focus is no reason
+            // (not under an open menu or dialog, nor while a box, field, or Play/sync press is waiting. A button's focus is no reason
             // to wait: it could stay there for good, and the redraw gives it back)
             const syncHeld = () => !menuEl.hidden || !!$('dialog[open]') || !zonePop.hidden || !qPanel.hidden || !volPop().hidden || !jobPop().hidden
-              || (main.contains(document.activeElement) && document.activeElement.matches('input, textarea, select'));
+              || (main.contains(document.activeElement) && document.activeElement.matches('input, textarea, select'))
+              || !!$('.is-busy', main);
             const applySyncRedraw = async (inf) => {
               const retryBtn = $('#plsyncretry', main);
               const hadRetry = !!retryBtn && document.activeElement === retryBtn;
