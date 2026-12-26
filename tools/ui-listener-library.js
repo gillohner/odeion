@@ -131,10 +131,10 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       const sp = await page.locator('details[data-svc="spotify"]').innerText();
       assert.doesNotMatch(sp, /nodesclientid0123|Your Spotify app/, 'never the node’s Spotify app');
       assert.equal(await page.locator('details[data-svc="spotify"] #spotapp, details[data-svc="spotify"] #spotappchange').count(), 0);
-      // Qobuz: the sign-in form of their own account, no app ID or secret (the node's)
+      // Qobuz: the browser sign-in button for their own account, no app ID or secret (the node's)
       await page.locator('details[data-svc="qobuz"] > summary').click();
-      await page.locator('details[data-svc="qobuz"] #qbin input[name="email"]').waitFor();
-      assert.equal(await page.locator('details[data-svc="qobuz"] #qbapp, details[data-svc="qobuz"] input[name="secret"]').count(), 0, 'never the node’s Qobuz app');
+      await page.locator('details[data-svc="qobuz"] #qbin').waitFor();
+      assert.equal(await page.locator('details[data-svc="qobuz"] #qbapp, details[data-svc="qobuz"] input[name="secret"], details[data-svc="qobuz"] input[type="password"]').count(), 0, 'never the node’s Qobuz app');
       await shot('settings-qobuz');
       // Disconnect
       // (the page says so once the node answers and it is drawn again: wait for the words, up to

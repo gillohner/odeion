@@ -437,7 +437,7 @@ if usb_action not in mtext:
     mtext = mtext[: a.start()] + block + mtext[a.end():]
     manifest.write_text(mtext)
 
-# 16b. Return link from Pubky Ring (`odeion://ring/...`): singleTask reuses the waiting activity.
+# 16b. Return links from Pubky Ring (`odeion://ring/...`) and Qobuz (`odeion://qobuz/...`): singleTask reuses the waiting activity.
 mtext = manifest.read_text()
 acts = list(re.finditer(r'<activity\b[^>]*?android:name="\.MainActivity"[^>]*?(?:/>|>.*?</activity>)', mtext, re.S))
 if len(acts) != 1:
@@ -453,6 +453,7 @@ if 'android:scheme="odeion"' not in block:
         '                <category android:name="android.intent.category.DEFAULT" />\n'
         '                <category android:name="android.intent.category.BROWSABLE" />\n'
         '                <data android:scheme="odeion" android:host="ring" />\n'
+        '                <data android:scheme="odeion" android:host="qobuz" />\n'
         "            </intent-filter>\n"
         "        "
     )
@@ -460,6 +461,17 @@ if 'android:scheme="odeion"' not in block:
         block = block[:-2].rstrip() + ">\n" + ring_entry + "</activity>"
     else:
         block = block[: -len("</activity>")].rstrip() + "\n" + ring_entry + "</activity>"
+    mtext = mtext[: a.start()] + block + mtext[a.end():]
+    manifest.write_text(mtext)
+elif 'android:host="qobuz"' not in block:
+    ring_tag = '<data android:scheme="odeion" android:host="ring" />'
+    if ring_tag not in block:
+        die(f'expected {ring_tag} inside .MainActivity in {manifest}')
+    block = block.replace(
+        ring_tag,
+        ring_tag + '\n                <data android:scheme="odeion" android:host="qobuz" />',
+        1,
+    )
     mtext = mtext[: a.start()] + block + mtext[a.end():]
     manifest.write_text(mtext)
 

@@ -233,7 +233,9 @@ pub fn check_login(
                 .filter_map(|v| v.to_str().ok())
                 .flat_map(|v| v.split(';'))
                 .find_map(|c| c.trim().strip_prefix(&want).map(str::to_string));
-            binding.is_some() && cookie.as_deref() == binding
+            binding
+                .zip(cookie.as_deref())
+                .is_some_and(|(a, b)| crate::state::same_secret(a, b))
         }
     };
     ok.then_some(()).ok_or_else(|| {

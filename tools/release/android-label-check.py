@@ -106,9 +106,12 @@ try:
         '<action android:name="android.intent.action.VIEW" />' in activity
         and '<category android:name="android.intent.category.DEFAULT" />' in activity
         and '<category android:name="android.intent.category.BROWSABLE" />' in activity
-        and '<data android:scheme="odeion" android:host="ring" />' in activity,
-        "MainActivity takes odeion://ring (VIEW, DEFAULT, BROWSABLE)",
+        and '<data android:scheme="odeion" android:host="ring" />' in activity
+        and '<data android:scheme="odeion" android:host="qobuz" />' in activity,
+        "MainActivity takes odeion://ring and odeion://qobuz (VIEW, DEFAULT, BROWSABLE)",
     )
+    player_svc = (java / "PlayerService.kt").read_text()
+    check("fun holdSignIn(" in player_svc, "PlayerService exposes holdSignIn")
     ring_return = (java / "RingReturn.kt").read_text()
     check("package to.synonym.pubkymusic" in ring_return, "RingReturn keeps its package")
     main_act = (java / "MainActivity.kt").read_text()

@@ -273,6 +273,11 @@ fn is_passport_link(u: &url::Url) -> bool {
             .is_some_and(|h| h.eq_ignore_ascii_case("d=pubkyauth%3a"))
 }
 
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn is_qobuz_signin_link(u: &url::Url) -> bool {
+    u.scheme() == "https" && u.host_str() == Some("www.qobuz.com") && u.path() == "/signin/oauth"
+}
+
 /// Open a link in the system browser or the app that handles it (Pubky Ring for `pubkyauth://`).
 /// The opener is a mobile plugin on Android: its call runs on the main thread and waits there for
 /// the answer, so it is never called from a main-thread callback (navigation, new-window, sync
@@ -282,10 +287,13 @@ fn is_passport_link(u: &url::Url) -> bool {
 /// identity between log ins; closing it comes back to the waiting Log in screen.
 fn open_external(app: &AppHandle, url: &str) {
     #[cfg(target_os = "android")]
-    if url::Url::parse(url).is_ok_and(|u| is_passport_link(&u))
-        && android::open_custom_tab(app, url.to_string()).is_ok()
-    {
-        return;
+    if let Ok(u) = url::Url::parse(url) {
+        if is_passport_link(&u) && android::open_custom_tab(app, url.to_string()).is_ok() {
+            return;
+        }
+        if is_qobuz_signin_link(&u) {
+            android::hold_player_for_sign_in(app);
+        }
     }
     let app = app.clone();
     let url = url.to_string();
@@ -2110,6 +2118,18 @@ mod tests {
         // Calling twice does not duplicate callback params.
         let opened_twice = ring_open_url(&opened, None).unwrap();
         assert_eq!(opened_twice.matches("x-success=").count(), 1);
+
+        // Only Qobuz's own sign-in OAuth page activates the Android background hold.
+        assert!(is_qobuz_signin_link(&url::Url::parse("https://www.qobuz.com/signin/oauth?ext_app_id=100000000&redirect_url=http://127.0.0.1:9/qobuz/callback/n").unwrap()));
+        assert!(!is_qobuz_signin_link(
+            &url::Url::parse("http://www.qobuz.com/signin/oauth").unwrap()
+        ));
+        assert!(!is_qobuz_signin_link(
+            &url::Url::parse("https://evil.qobuz.com/signin/oauth").unwrap()
+        ));
+        assert!(!is_qobuz_signin_link(
+            &url::Url::parse("https://www.qobuz.com/album/123").unwrap()
+        ));
         // No sign-in of the app's own (the Log in page opens Ring): the plain links
         assert!(
             opened_twice.ends_with("x-cancel=odeion%3A%2F%2Fring%2Fcancel"),
