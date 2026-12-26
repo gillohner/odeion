@@ -399,16 +399,21 @@ pub fn set_discovery_urls_for_test(nexus_base: &str, pinakes_base: &str) {
     }
 }
 
+/// The services phone mode asks: the default ones.
+pub(crate) fn pubky_config() -> pm_pubky::PmPubkyConfig {
+    pm_pubky::PmPubkyConfig {
+        user_agent_contact: "Odeion app".into(),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn discovery() -> Option<Arc<pm_pubky::Discovery>> {
     if let Some(d) = DISCOVERY_OVERRIDE.get() {
         return Some(d.clone());
     }
     static D: OnceLock<Option<Arc<pm_pubky::Discovery>>> = OnceLock::new();
     D.get_or_init(|| {
-        let cfg = pm_pubky::PmPubkyConfig {
-            user_agent_contact: "Odeion app".into(),
-            ..Default::default()
-        };
+        let cfg = pubky_config();
         let pinakes = pm_pubky::PinakesClient::new(&cfg).ok()?;
         let nexus = pm_pubky::NexusClient::new(&cfg).ok()?;
         Some(Arc::new(pm_pubky::Discovery::new(pinakes, nexus)))

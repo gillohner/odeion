@@ -342,6 +342,7 @@ async fn open(
             tidal: tidal_conf(),
         })
         .map_err(|e| format!("Phone mode can't start: {e}"))?;
+        phone.enable_nexus_notice();
         let key = phone.key().to_string();
         let weak = std::sync::Arc::downgrade(&phone);
         let (addr, task) = pm_offline::phone::serve(phone)
