@@ -649,6 +649,8 @@ const armGate = (sim, kind) => {
         { id: 'spotify', name: 'Spotify', btnAttr: 'data-spl', plId: 'sp1', plName: 'Road Trip', then: 'failed' },
         { id: 'soundcloud', name: 'SoundCloud', btnAttr: 'data-scpl', plId: 'sc1', plName: 'Late Set', then: 'failed' },
         { id: 'spotify', name: 'Spotify', btnAttr: 'data-spl', plId: 'sp1', plName: 'Road Trip', then: 'goneWithDeviceFail' },
+        { id: 'spotify', name: 'Spotify', btnAttr: 'data-spl', plId: 'sp1', plName: 'Road Trip', then: 'signedOut' },
+        { id: 'tidal', name: 'TIDAL', btnAttr: 'data-tpl', plId: 'tp1', plName: 'Night Drive', then: 'signedOut' },
       ]) {
         const im = await setup(browser, w, { live: true });
         let relOrder = null; let onOrderAsked = null; let holdOrder = false; let heldOrder = null;
@@ -658,16 +660,20 @@ const armGate = (sim, kind) => {
         let onPlAsked = null; const plAsked = new Promise((res) => { onPlAsked = res; });
         let importedCount = 0;
         let scanning = true;
+        let signedInNow = true;
+        let failSourcesNow = false;
         await im.context.addInitScript(() => {
           const orig = window.setTimeout;
           window.setTimeout = (fn, ms, ...rest) => orig(fn, ms === 2000 ? 150 : ms === 3000 ? 30000 : ms, ...rest); // (3 s: the question no longer waits for the play order)
         });
         await im.page.route(/\/v1\/info$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...nodeInfo(), scanning }) }));
-        await im.page.route(/\/v1\/sources$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.id, name: svc.name, enabled: true, healthy: true, status: 'signed in', features: ['search'] }]) }));
+        await im.page.route(/\/v1\/sources$/, (r) => (failSourcesNow
+          ? r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Sources unavailable' }) })
+          : r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.id, name: svc.name, enabled: true, healthy: signedInNow, status: signedInNow ? 'signed in' : 'not signed in', features: ['search'] }]) })));
         await im.page.route(/\/v1\/sources\/apps$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) }));
         if (svc.id === 'spotify') {
-          await im.page.route(/\/v1\/sources\/spotify\/signin$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ source: 'spotify', ways: [], details: { status: { signed_in: true } } }) }));
-          await im.page.route(/\/v1\/sources\/spotify\/status$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ signed_in: true }) }));
+          await im.page.route(/\/v1\/sources\/spotify\/signin$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ source: 'spotify', ways: [], details: { status: { signed_in: signedInNow } } }) }));
+          await im.page.route(/\/v1\/sources\/spotify\/status$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ signed_in: signedInNow }) }));
           await im.page.route(/\/v1\/sources\/spotify\/collection$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [] }) }));
           await im.page.route(/\/v1\/sources\/spotify\/devices$/, (r) => r.fulfill(svc.then === 'goneWithDeviceFail' ? { status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Device error' }) } : { status: 200, contentType: 'application/json', body: JSON.stringify([]) }));
           await im.page.route(/\/v1\/sources\/spotify\/unofficial$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ enabled: false }) }));
@@ -686,7 +692,7 @@ const armGate = (sim, kind) => {
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.plId, name: svc.plName, items: 4 }]) });
           });
         } else {
-          await im.page.route(/\/v1\/sources\/tidal\/signin$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ source: 'tidal', ways: [], details: { status: { signed_in: true } } }) }));
+          await im.page.route(/\/v1\/sources\/tidal\/signin$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ source: 'tidal', ways: [], details: { status: { signed_in: signedInNow } } }) }));
           await im.page.route(/\/v1\/sources\/tidal\/collection$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ albums: [], tracks: [] }) }));
           await im.page.route(/\/v1\/sources\/tidal\/playlists$/, async (r) => {
             if (holdPlaylists) { onPlAsked(); await Promise.race([new Promise((res) => { relPlaylists = res; }), sleep(15000)]); }
@@ -714,11 +720,27 @@ const armGate = (sim, kind) => {
         holdOrder = false;
         // (TIDAL keeps its last list in this browser and shows it at once: without it, it loads as the others do)
         await im.page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('pm.srcmine.')) localStorage.removeItem(k); });
+        const orderIn = async () => { const a = await heldOrder.response(); if (a) await a.finished(); return !!a; };
+        if (svc.then === 'signedOut') {
+          signedInNow = false;
+          holdPlaylists = false;
+          await im.page.evaluate(() => { const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; } });
+          scanning = false;
+          await until(() => im.page.evaluate((id) => {
+            const d = document.querySelector(`details[data-svc="${id}"][open]`);
+            return !!d && !d.querySelector('#spotmine, #scmine, #tidalpls') && !!d.querySelector('.svc-body > div');
+          }, svc.id));
+          relOrder();
+          const cameOut = await orderIn();
+          await sleep(150);
+          const outToast = await im.page.evaluate(() => (document.querySelector('#toast')?.classList.contains('show') ? document.querySelector('#toast').textContent.trim() : ''));
+          check(cameOut && !(await im.page.$('dialog[open]')) && !/isn’t on .* any more/i.test(outToast), `${at} importPlaylist (${svc.id} signed out during play-order): does not claim playlist is gone (${JSON.stringify(outToast)})`);
+          await im.context.close(); continue;
+        }
         scanning = false;
         await Promise.race([plAsked, new Promise((_, rej) => setTimeout(() => rej(new Error(`${svc.id}: playlists reload timed out`)), 5000))]);
         const gap = await until(() => im.page.evaluate((s) => !document.querySelector(s) && !!document.querySelector('#srcmine [data-loading]'), sel));
         // (Import's own question for the play order answered, not another one's: what the page does then, it has done)
-        const orderIn = async () => { const a = await heldOrder.response(); if (a) await a.finished(); return !!a; };
         if (svc.then === 'failed') {
           failPlaylists = true;
           holdPlaylists = false;
