@@ -448,6 +448,7 @@ const shotFull = async (page, filePath) => {
       await page.locator('#ex-similar-people .hperson-row').first().waitFor();
       await page.locator('#ex-following [data-hcol]').first().waitFor();
       await page.locator('#ex-new-collections [data-hcol]').first().waitFor();
+      await page.locator('#ex-tags [data-tag-open="dub"]').waitFor(); // (every row is read by itself, in any order)
       check(await page.locator('#ex-tags [data-tag-open="dub"]').isVisible(), `${tag}: Discover tags shows #dub`);
       check((await page.locator('#ex-following').innerText()).includes('King Tubby') && (await page.locator('#ex-following').innerText()).includes('Sunday Dub'), `${tag}: Discover following shows track + collection`);
       check((await page.locator('#ex-new-collections').innerText()).includes('Late Night Dub'), `${tag}: Discover new-collections shows collection`);
@@ -460,6 +461,8 @@ const shotFull = async (page, filePath) => {
       await fx.go(page, '/search');
       await page.locator('#ex-following [data-hretry]').waitFor();
       await page.locator('#ex-similar-people .hperson-row').first().waitFor();
+      await page.locator('#ex-tags [data-tag-open="dub"]').waitFor();
+      await page.locator('#ex-new-collections [data-hcol]').first().waitFor();
       check(await page.locator('#ex-tags [data-tag-open="dub"]').isVisible() && await page.locator('#ex-new-collections [data-hcol]').isVisible() && await page.locator('#ex-similar-people [data-hperson]').isVisible(), `${tag}: partial Discover failure keeps the three healthy rows visible`);
       await page.screenshot({ path: path.join(shots, '1280-discover-partial-error.png') });
       const hitsBefore = (k) => state.hits.filter((h) => h.v === `/discover/explore/${k}` && h.m === 'GET').length;
@@ -555,6 +558,7 @@ const shotFull = async (page, filePath) => {
 
       await page.locator('[data-bnav="search"]').tap();
       await page.locator('#ex-tags [data-tag-open="dub"]').waitFor();
+      await page.locator('#ex-similar-people .hperson-row').first().waitFor();
       check(await page.locator('#ex-similar-people .hperson-row').first().isVisible(), `${tag}: responsive phone connected to node sees Discover Explore`);
       await shotFull(page, path.join(shots, '360-discover.png'));
       check(state.errors.length === 0, `${tag}: zero page errors (${state.errors.join(' | ')})`);
