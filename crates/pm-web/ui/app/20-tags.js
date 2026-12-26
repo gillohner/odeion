@@ -381,12 +381,13 @@
     const pendingFocus = ytPendingFocus && ytPendingFocus.gen === navGen ? ytPendingFocus.focus : null;
     ytPendingFocus = null;
     const hadFocus = main.contains(document.activeElement) && document.activeElement !== main;
-    const act = watchAct(!!pendingFocus || hadFocus);
+    const actSelf = pendingFocus && (pendingFocus[0] === 'syncretry' || pendingFocus[0] === 'again') ? '#ytsyncretry, #ytagain' : null;
+    const act = watchAct(!!pendingFocus || hadFocus, actSelf);
     if (!again) loading();
     const hsNoteOf = (hs) => {
       if (phoneMode()) {
         const serr = state.info && state.info.sync_error;
-        return serr ? `<p class="muted small" id="hsnote" role="alert">Sync paused: ${esc(serr)}</p>` : '';
+        return serr ? `<p class="muted small" id="hsnote" role="alert">Sync paused: ${esc(serr)} <button type="button" class="btn sm again" id="ytsyncretry">Try again</button></p>` : '';
       }
       if (!hs) return '';
       if (!hs.connected) return '<div class="notice" id="hsnote"><p>Your tags live on your own homeserver. Connect it once to keep your tags synced.</p><button class="btn primary" data-hsconnect>Connect your homeserver</button></div>';
@@ -396,9 +397,10 @@
       return '';
     };
 
-    const scheduleYtSync = (ms = 3000) => {
+    const syncWait = () => (phoneMode() && state.info && state.info.sync_error ? (ytSyncTries >= YT_SYNC_MAX ? 15000 : 2000) : 3000);
+    const scheduleYtSync = (ms = syncWait()) => {
       clearYtSync();
-      if (!live() || nav !== navGen || ytSyncTries >= YT_SYNC_MAX) return;
+      if (!live() || nav !== navGen || (ytSyncTries >= YT_SYNC_MAX && !(phoneMode() && state.info && state.info.sync_error))) return;
       const sig = navCtl ? navCtl.signal : null;
       ytSyncTimer = setTimeout(() => {
         ytSyncTimer = null;
@@ -432,7 +434,7 @@
       return;
     }
     if (!live()) { act.stop(); return; }
-    const answer = JSON.stringify(data);
+    const answer = JSON.stringify({ data, syncErr: phoneMode() ? ((state.info && state.info.sync_error) || '') : '' });
     if (autoSync && again && $('#yourtags', main)) {
       // (nothing new: the page stays as it is, with what is pressed or read on it)
       if (answer === ytDrawn) { act.stop(); scheduleYtSync(); return; }
@@ -452,7 +454,8 @@
           : prevAct?.dataset?.ytopen ? ['open', prevAct.dataset.ytopen]
             : prevAct?.id === 'filter' ? ['filter', '']
               : prevAct?.id === 'ytagain' ? ['again', '']
-                : prevAct?.id === 'ytmerge' ? ['merge', '']
+                : prevAct?.id === 'ytsyncretry' ? ['syncretry', '']
+                  : prevAct?.id === 'ytmerge' ? ['merge', '']
                   : prevAct?.matches?.('[data-back]') ? ['back', '']
                     : prevAct?.matches?.('[data-hsconnect]') ? ['hsconnect', '']
                       : prevAct?.matches?.('.page-head h2[data-navfocus]') ? ['head', ''] : null;
@@ -616,10 +619,34 @@
     $('[data-back]', main).onclick = () => goBack(backTo[0]);
     const hc = $('[data-hsconnect]', main);
     if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(data.homeserver && data.homeserver.lost))) render(); };
+    const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
     const ya = $('#ytagain', main);
     if (ya) {
-      ya.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
-      ya.onclick = () => render();
+      ya.onkeydown = noRepeat;
+      ya.onclick = () => {
+        if (document.activeElement === ya) ytPendingFocus = { gen: navGen, focus: ['again', ''] };
+        return render();
+      };
+    }
+    const sr = $('#ytsyncretry', main);
+    if (sr) {
+      sr.onkeydown = noRepeat;
+      sr.onclick = async () => {
+        clearYtSync();
+        yourTagsGen++;
+        const had = document.activeElement === sr;
+        const pressGen = navGen;
+        const pressAct = watchAct(had, sr);
+        try {
+          await apiFn('POST', '/pubky/sync');
+        } catch (er) {
+          toast(er.message, 'error');
+        }
+        const stillHere = here() && navGen === pressGen;
+        if (stillHere && had && !pressAct.acted()) ytPendingFocus = { gen: pressGen, focus: ['syncretry', ''] };
+        pressAct.stop();
+        if (stillHere) await render();
+      };
     }
     const f = $('#filter', main);
     if (f) {
@@ -671,7 +698,8 @@
       const escK = k ? CSS.escape(k) : '';
       const to = kind === 'filter' ? $('#filter', main)
         : kind === 'again' ? ($('#ytagain', main) || $('[data-ytrename]', main))
-          : kind === 'merge' ? $('#ytmerge', main)
+          : kind === 'syncretry' ? ($('#ytsyncretry', main) || $('#ytagain', main) || $('[data-ytrename]', main) || $('[data-ytopen]', main))
+            : kind === 'merge' ? $('#ytmerge', main)
             : kind === 'back' ? $('[data-back]', main)
               : kind === 'hsconnect' ? $('[data-hsconnect]', main)
                 : kind === 'rename' ? $(`[data-ytrename="${escK}"]`, main) || $('[data-ytrename]', main)
@@ -686,5 +714,5 @@
     }
     state.drawnPage = 'tags';
     const hs = data.homeserver;
-    if (hs && hs.connected && !hs.lost && (hs.stale || hs.pending)) scheduleYtSync();
+    if ((hs && hs.connected && !hs.lost && (hs.stale || hs.pending)) || (phoneMode() && state.info && state.info.sync_error)) scheduleYtSync();
   };
