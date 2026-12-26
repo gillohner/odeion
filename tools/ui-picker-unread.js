@@ -206,8 +206,7 @@ const gets = (state) => state.hits.filter((h) => h.m === 'GET' && h.v === '/play
         const reachTry = () => page.evaluate(() => { const b = document.querySelector('dialog[open] [data-ppretry]'); b.scrollIntoView({ block: 'nearest', behavior: 'instant' }); const r = b.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { fail: Math.round(document.querySelector('dialog[open] #ppfail').getBoundingClientRect().height), hit: !!hit && b.contains(hit) }; });
         const r0 = await reachTry();
         check(r0.fail >= 44 && r0.hit, `${cfg.label} unread: Try again can be reached (message ${r0.fail} px, ${r0.hit ? 'pressable' : 'covered'})`);
-        if (cfg.tight) check(m.listHidden && m.failMb === 8, `${cfg.label} unread: empty #pplist hidden, #ppfail mb=${m.failMb}`);
-        else check(m.listHidden && m.failMb === 8 && !m.dlgScrolls && m.cancelInView, `${cfg.label} unread: empty #pplist hidden, #ppfail mb=${m.failMb}, Cancel inside without scroll (${JSON.stringify(m)})`);
+        check(m.listHidden && m.failMb === 8 && !m.dlgScrolls && m.cancelInView, `${cfg.label} unread: empty #pplist hidden, #ppfail mb=${m.failMb}, Cancel inside without scroll (${JSON.stringify(m)})`);
         await page.screenshot({ path: path.join(SHOTS, `picker-unread-${cfg.label}.png`) });
         await page.fill('dialog[open] #ppq', 'Road');
         const typed = await read(page);

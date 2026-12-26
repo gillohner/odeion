@@ -396,11 +396,12 @@ async function runCase(browser, label, width, { mobile = false, android = false 
         stateSim.tagsErr = true;
         await page.focus('#ytagain');
         await page.keyboard.press('Enter');
-        await page.click('#main .page-head h2');
+        await page.click('#filter'); // (a control that goes with the page: on the heading the focus is on #main, which stays, and nothing could take it)
+        const inFilter = await page.evaluate(() => document.activeElement?.id === 'filter');
         stateSim.tagsGate = null; relTags();
         await page.waitForSelector('[data-failed] [data-retry]');
-        const noSteal = await page.evaluate(() => !document.activeElement?.matches('[data-failed] [data-retry]'));
-        check(noSteal, `${label} /tags: Look again failure does not steal focus when user acted elsewhere`);
+        const nowOn = await page.evaluate(() => { const a = document.activeElement; return !a || a === document.body ? 'body' : a.matches('[data-failed] [data-retry]') ? 'Try again' : a.id || a.tagName; });
+        check(inFilter && nowOn === 'body', `${label} /tags: Look again failure does not steal focus when user acted elsewhere (in the filter ${inFilter}, then on ${nowOn})`);
         stateSim.tagsErr = false; stateSim.tagsPending = 0;
       }
     }

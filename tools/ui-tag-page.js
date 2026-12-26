@@ -454,6 +454,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
             growW: Math.round(grow.getBoundingClientRect().width),
             growBottom: Math.round(grow.getBoundingClientRect().bottom),
             followTop: Math.round(rb.top),
+            followH: Math.round(rb.height * 10) / 10,
             tagsBottom: tagsBox ? Math.round(tagsBox.getBoundingClientRect().bottom) : 0,
             hitW: Math.round(hitW * 10) / 10,
             hitH: Math.round(hitH * 10) / 10,
@@ -464,6 +465,8 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
         check(pinfo.wide <= 0, `${cfg.label} person card: no horizontal overflow (${pinfo.wide})`);
         check(pinfo.hitW >= 43.5 && pinfo.hitH >= 43.5, `${cfg.label} person card: Follow target >= 44 px (${pinfo.hitW}×${pinfo.hitH})`);
         if (cfg.wrap) {
+          // (its own box, without the reach a touch screen adds: a narrow desktop window has none)
+          check(pinfo.followH >= 43.5, `${cfg.label} person card: Follow on its own line is itself 44 px high (${pinfo.followH})`);
           check(pinfo.followTop >= pinfo.growBottom - 1 && pinfo.followTop >= pinfo.tagsBottom, `${cfg.label} person card: Follow wraps cleanly below details (${pinfo.followTop} >= ${pinfo.growBottom})`);
           check(pinfo.growW >= (cfg.width >= 360 ? 200 : 170) && !pinfo.nameClip && pinfo.chipClips.length === 0, `${cfg.label} person card: name and tag chips keep full width without clipping (grow=${pinfo.growW}, nameClip=${pinfo.nameClip}, chips=${JSON.stringify(pinfo.chipClips)})`);
         } else {

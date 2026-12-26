@@ -155,6 +155,18 @@ async function artistPage(browser, width) {
     await page.waitForFunction(() => !window.__beforeBm.isConnected && document.querySelector('[data-smore="12"]'), null, { timeout: 6000 });
     await page.waitForTimeout(150);
     assert.equal(await page.locator('[data-smore="12"]').evaluate((el) => el === document.activeElement), true, `${where}: keyboard action on redrawn open menu returns focus to new row (${await active(page)})`);
+    // A dialog opened from a redrawn menu, and the page drawn again under it: the ⋯ that had the focus is gone,
+    // so closing the dialog puts the keyboard on the same row's new ⋯, not on the page's heading
+    await page.keyboard.press('Enter');
+    await page.locator('.popover.menu:not([hidden])').waitFor();
+    await nextRedraw(page, state, `${where} open menu, then a dialog`);
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).focus();
+    await page.keyboard.press('Enter');
+    await page.locator('dialog[open] #ppq').waitFor();
+    await nextRedraw(page, state, `${where} under the dialog`);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && document.activeElement !== document.body, null, { timeout: 5000 }).catch(() => {});
+    assert.equal(await page.locator('[data-smore="12"]').evaluate((el) => el === document.activeElement), true, `${where}: a dialog from a redrawn menu, closed after one more redraw, returns focus to the row (${await active(page)})`);
     state.delay = 0;
     await page.locator('[data-smore="12"]').click();
     await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Go to artist' }).click();
