@@ -114,14 +114,7 @@
             { label: 'Open shared link…', icon: 'external', run: openSharedLink },
           ]);
           bindPlaylistFile($('#plimport'), 'plimportout');
-          const keyOpen = (el, open) => {
-            el.onkeydown = (e) => {
-              if (e.target !== el || e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
-              if (e.key === 'Enter') { e.preventDefault(); open(); }
-              else if (e.key === ' ' && !(focusByPointer && document.activeElement === el)) { e.preventDefault(); open(); }
-            };
-          };
-          $$('[data-pl]', main).forEach((el) => { const open = () => setView('playlist', el.dataset.pl); el.onclick = (e) => { if (!e.target.closest('[data-plplay]')) open(); }; keyOpen(el, open); });
+          $$('[data-pl]', main).forEach((el) => { const open = () => setView('playlist', el.dataset.pl); el.onclick = (e) => { if (!e.target.closest('[data-plplay]')) open(); }; keyAct(el, open); });
           $$('[data-plplay]', main).forEach((b) => { b.onclick = (e) => { e.stopPropagation(); return playPlaylist(b.dataset.plplay); }; keyAct(b); });
           const followedFocusOf = (box) => {
             const a = box && document.activeElement;
@@ -169,7 +162,7 @@
               if (!to) to = $('#plnew', main);
               if (to) to.focus({ preventScroll: true });
             }
-            $$('[data-followed]', box).forEach((el) => { const f = list[Number(el.dataset.followed)]; const open = () => setView('shared', { user: f.user, id: f.id }); el.onclick = (e) => { if (!e.target.closest('[data-fplay], [data-funfollow]')) open(); }; keyOpen(el, open); });
+            $$('[data-followed]', box).forEach((el) => { const f = list[Number(el.dataset.followed)]; const open = () => setView('shared', { user: f.user, id: f.id }); el.onclick = (e) => { if (!e.target.closest('[data-fplay], [data-funfollow]')) open(); }; keyAct(el, open); });
             $$('[data-fplay]', box).forEach((b) => {
               b.onclick = (e) => {
                 e.stopPropagation();
@@ -254,7 +247,7 @@
             renderFollowed(cachedFol || [], null);
             loadFollowed(false);
           } else loadFollowed(false);
-          $$('[data-smart]', main).forEach((el) => { const open = () => setView('smart', el.dataset.smart); el.onclick = (e) => { if (!e.target.closest('[data-splay]')) open(); }; keyOpen(el, open); });
+          $$('[data-smart]', main).forEach((el) => { const open = () => setView('smart', el.dataset.smart); el.onclick = (e) => { if (!e.target.closest('[data-splay]')) open(); }; keyAct(el, open); });
           $$('[data-splay]', main).forEach((b) => {
             b.onclick = (e) => {
               e.stopPropagation();
