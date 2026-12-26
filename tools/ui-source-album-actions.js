@@ -292,6 +292,16 @@ async function run(browser, width, opts = {}) {
       await page.waitForSelector('#rresults');
       const cachedRadioText = await page.textContent('#rresults');
       check(/Station FreshLink/.test(cachedRadioText || '') && !/Station SlowOld/.test(cachedRadioText || ''), `${tag}: cached /radio?q=FreshLink survives late SlowOld answer`);
+
+      // A station search that fails after Radio was left and opened again still shows the error on Radio
+      findHold = new Promise((res) => { relFind = res; }); findAsked = 0; failSearch = true;
+      await page.fill('#rq', 'BackFail'); await page.click('#rsearch'); check(await askedFor(() => findAsked), `${tag}: failing search before leaving Radio is on its way`);
+      await toHome();
+      await toRadio();
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) { t.textContent = ''; t.className = 'toast'; } });
+      await fx.landed(page, /\/v1\/radio\/search/, () => relFind());
+      const backFailToast = await page.waitForFunction(() => document.querySelector('#toast')?.textContent || '', null, { timeout: 3000 }).then((h) => h.jsonValue(), () => '');
+      check(/Directory down/.test(backFailToast), `${tag}: failed Radio search after returning to Radio shows error (${backFailToast})`);
     }
     check(!state.errors.length, `${tag}: no page errors (${state.errors.join(' | ')})`);
   } finally { await context.close(); }

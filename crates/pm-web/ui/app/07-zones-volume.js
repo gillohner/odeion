@@ -573,6 +573,7 @@
   const cssStr = (v) => String(v).replace(/["\\]/g, '\\$&').replace(/[\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `);
   const levelText = (r) => (!r ? '' : r.muted ? 'Muted' : r.value == null ? 'Level unknown' : r.kind === 'percent' ? `${Math.round(r.value)} %` : `${Math.round(r.value)} dB`);
   // A slider shows the zone's level; one being dragged is left alone until it is let go
+  const volApplied = new WeakMap();
   const applyVol = (el, r) => {
     if (!el || !r || el.dataset.dragging) return;
     const min = String(r.min); const max = String(r.max); const step = String(r.step);
@@ -580,12 +581,21 @@
     const unk = r.value == null; const muted = !!r.muted;
     const vt = levelText(r);
     let fill = false;
+    const prevVal = el.value;
+    const stepChanged = el.step !== step;
     if (el.min !== min) { el.min = min; fill = true; }
     if (el.max !== max) { el.max = max; fill = true; }
-    if (el.step !== step) el.step = step;
+    if (stepChanged) { el.step = step; if (el.value !== prevVal) fill = true; }
     if (el.classList.contains('unknown') !== unk) el.classList.toggle('unknown', unk);
     if (el.classList.contains('muted') !== muted) el.classList.toggle('muted', muted);
-    if (el.value !== val) { el.value = val; fill = true; }
+    const last = volApplied.get(el);
+    if (el.value !== val && (stepChanged || !last || last.val !== val || el.value !== last.snap)) {
+      el.value = val;
+      volApplied.set(el, { val, snap: el.value });
+      fill = true;
+    } else if (fill || !last) {
+      volApplied.set(el, { val, snap: el.value });
+    }
     if (el.getAttribute('aria-valuetext') !== vt) el.setAttribute('aria-valuetext', vt);
     if (fill || !el.style.getPropertyValue('--fill')) setFill(el);
   };
@@ -1034,9 +1044,11 @@
       toast(`${countOf(qitems.length - rest.length, 'YouTube items')} left out: YouTube plays only ${hereOnly()}`);
       qitems = rest;
     }
+    const zid = zoneOf(o);
+    if (!onBrowser(o) && !needZone(zid, { play: true, gen, ref: o.ref })) return false;
     // (the press is a change asked for its zone; a new queue on This browser whose songs came after a later
     // press starts nothing, as playTracks)
-    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if ((replace || at === 'now') && a && z === BROWSER && !lastAsked(BROWSER, a)) return false; if (!a) askQueue(z, !replace && at !== 'now'); }
+    { const z = onBrowser(o) ? BROWSER : zid; const a = ownAsk(o, z); if ((replace || at === 'now') && a && z === BROWSER && !lastAsked(BROWSER, a)) return false; if (!a) askQueue(z, !replace && at !== 'now'); }
     if (onBrowser(o)) {
       const bitems = qitems.map((q, k) => ({ id: Date.now() + k, uri: q.uri, track_id: q.track_id ?? trackIdOf(q), artists: q.artists, stream: streamUrlFor(q.uri) || q.uri, title: q.title, artist: q.artist, album: q.album, duration_ms: q.duration_ms, image: q.image || null }));
       if (at === 'now' && state.browserQueue.length) { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); browserPlay(state.browserIndex + 1, 0, true); return true; }
@@ -1046,8 +1058,6 @@
       return true;
     }
     // (every change of the zone's queue takes its turn: an add can't be lost to a replace still waiting)
-    const zid = zoneOf(o);
-    if (!needZone(zid, { play: true, gen, ref: o.ref })) return false;
     if (at === 'now') { try { await zoneOp(zid, async (t) => { await api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { items: qitems, at: 'next', replace: false, play: false }, { signal: t.signal }); const ev0 = evOf(zid); const st = await api('POST', `/zones/${encodeURIComponent(zid)}/transport`, { action: 'next' }, { repeat: true, signal: t.signal }); applyAnswer(st, ev0); }, o.turn); renderBar(); refreshQueue(); return true; } catch (e) { toast(e.message, 'error'); return false; } }
     if (replace && o.shuffle !== undefined) return loadZoneQueue(qitems, o.shuffle, o);
     const wait = replace ? startWait('play', zid, qitems[0].title || '', true, true) : null;

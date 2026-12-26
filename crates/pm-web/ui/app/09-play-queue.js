@@ -489,11 +489,13 @@
     tracks = (tracks || []).filter((t) => t && t.id != null);
     if (!tracks.length) return false;
     rememberTracks(tracks);
+    const zid = zoneOf(o);
+    if (!onBrowser(o) && !needZone(zid, { play: true, gen, ref: o.ref })) return false;
     // (a new queue on This browser whose songs came late, fetched or read after its press (a shared
     // collection's, Shuffle my music's, a collection's from the list): This browser's changes don't
     // wait for each other, so one asked since that press, an album's Play, an add or that Play again,
     // is the last word and these start nothing. An add always goes)
-    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (replace && a && z === BROWSER && !lastAsked(BROWSER, a)) return false; if (!a) askQueue(z, !replace); }
+    { const z = onBrowser(o) ? BROWSER : zid; const a = ownAsk(o, z); if (replace && a && z === BROWSER && !lastAsked(BROWSER, a)) return false; if (!a) askQueue(z, !replace); }
     if (onBrowser(o)) {
       const items = tracks.map((t) => ({ id: t.id, uri: 'track:' + t.id, track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album ? t.album.title : '', duration_ms: t.duration_ms }));
       if (replace) browserLoad(items, o.shuffle);
@@ -504,8 +506,6 @@
       return true;
     }
     if (replace && o.shuffle !== undefined) return loadZoneQueue(tracks.map((t) => ({ uri: `track:${t.id}`, title: t.title || null, artist: artists(t) || null, album: t.album ? t.album.title : null, duration_ms: t.duration_ms || null })), o.shuffle, { ...o, gen });
-    const zid = zoneOf(o);
-    if (!needZone(zid, { play: true, gen, ref: o.ref })) return false;
     const wait = replace ? startWait('play', zid, tracks[0].title, true, true) : null;
     try {
       await zoneOp(zid, (t) => { if (replace) startSending(wait, zid); return api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { track_ids: tracks.map((t) => t.id), replace, play: replace, at }, { signal: t.signal }); }, o.turn);
@@ -535,6 +535,7 @@
   const canShuffleMine = () => !isOffline() && hasSongs();
   const shuffleMyMusic = (zid = state.zone) => {
     const gen = navGen;
+    if (zid !== BROWSER && !needZone(zid, { play: true, gen })) return Promise.resolve();
     if (zid === BROWSER ? startComing(BROWSER) : (shuffling.has(zid) && shuffling.get(zid) === zoneOps.get(zid))) { toast(`Songs are on their way${onZoneWords(zid)}`); return Promise.resolve(); }
     // (This browser still busy with a start a song's or album's Play overtook, its songs still read:
     // this shuffle waits until those reads end (a minute at most), so the bar says "Starting on…" from the

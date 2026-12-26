@@ -21,6 +21,13 @@ Newest first. Dates are when the change landed on `main`.
 
 - **In *Layout › Phone* on a wide screen, *Unfollow* on an unavailable followed collection has a full 44 px tap target,** and tapping elsewhere on *Collections* while *Unfollow* is at work no longer pulls focus back. Test: `tools/ui-phone-social-collections.js`.
 
+### 2026-12-26
+
+- **Typing and submitting a tag while that suggested tag is still saving says it is being saved** instead of sending it a second time and keeps what you typed, while tapping a suggested tag while you are saving that tag waits without sending it twice. Test: `tools/ui-tagging-one-tap.js`.
+- **A station search on *Radio* that fails after you left *Radio* and opened it again still says what went wrong,** while a search replaced by a newer search or another view stays quiet. Test: `tools/ui-source-album-actions.js`.
+- **Pressing *Play* on an unplayable song in an album says it doesn’t play on your services instead of starting the next song,** a *Play* stopped because its only library song beside a Spotify song was removed uses the plural message, an overtaken song read no longer flashes its error over a newer *Play*, and a *Play* or *Shuffle* refused when no speaker is ready no longer cancels a Spotify Connect play that was already starting. Test: `tools/ui-item-radio-zone.js`.
+- **Volume sliders keep a fractional level untouched between polls and update both the slider and its track when a device’s volume step changes** (fixing decibel sliders whose top is `0 dB`). Test: `tools/ui-sound-pill-idle.js`.
+
 ### 2026-12-25
 
 - ***Bring files here* keeps your folder path on a blank or failed submit** so you can fix it without re-opening the dialog and re-typing it, and still tracks a started job if you close the dialog while it starts. Submitting a blank API token on the Log in screen asks you to paste a token and puts focus in the box, and other node errors stay on the Log in screen instead of signing you in. Tests: `tools/ui-copy-jobs-retry.js`, `tools/ui-logout-limit.js`.

@@ -230,8 +230,12 @@
 
     const applyLabel = (raw, from, ev) => {
       const clean = cleanTag(raw);
-      const sel = from && clean ? `[data-tsugg="${CSS.escape(clean)}" i]` : (from ? `[data-tsugg="${CSS.escape(raw)}"]` : null);
-      const key = from ? `tsugg:${clean || raw}` : null;
+      const key = clean ? `tsugg:${clean}` : (from ? `tsugg:${raw}` : null);
+      const sel = clean ? `[data-tsugg="${CSS.escape(clean)}" i]` : (from ? `[data-tsugg="${CSS.escape(raw)}"]` : null);
+      if (key && saving.has(key)) {
+        say(`#${clean || raw} is being saved`);
+        return from ? saving.get(key).p : false;
+      }
       const out = trackBusyJob(saving, key, sel, ev, async () => {
       const label = clean;
       if (!label) return;
@@ -268,7 +272,7 @@
       if (!closed && (!applied || (hsState && (!hsState.connected || hsState.lost)))) loadDlg(); // (connected on the way: the note goes)
       landed();
       });
-      if (from) reapplyBusyJobs(d, saving);
+      reapplyBusyJobs(d, saving);
       return out;
     };
 
@@ -283,8 +287,7 @@
       const was = document.activeElement === inp || document.activeElement === btn;
       inp.readOnly = true;
       try {
-        await applyLabel(val);
-        inp.value = '';
+        if ((await applyLabel(val)) !== false) inp.value = '';
       } catch (er) {
         say(er.message, true);
       } finally {

@@ -213,6 +213,54 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(writeLog.filter((w) => w.op === 'put' && w.label === 'late-night').length === 1, `${at}: duplicate Enter while saving sends only one PUT`);
       check(await page.evaluate(() => document.activeElement?.id === 'tdinput'), `${at}: the box keeps the focus moved to it while the tag was saved`);
       check(await page.$$eval('.tagdialog [data-tsugg]', (b) => b.map((x) => x.dataset.tsugg)).then((l) => l.includes('Hypnotic') && !l.includes('Late-Night')), `${at}: the Tag dialog offers no tag that is there already, also spelled Late-Night`);
+      // Typing the same tag while a suggestion is saving says it is being saved and sends no second PUT;
+      // and submitting a tag via the form marks a matching suggestion chip busy and deduplicates clicks
+      const putsBeforeDup = writeLog.filter((w) => w.op === 'put').length;
+      let relDup1; const holdDup1 = new Promise((r) => { relDup1 = r; });
+      const dupRoute1 = async (route) => {
+        if (route.request().method() === 'PUT' && new URL(route.request().url()).pathname === '/v1/tags') {
+          await holdDup1;
+          await page.unroute('**/v1/tags**', dupRoute1);
+          return route.fallback();
+        }
+        return route.fallback();
+      };
+      await page.route('**/v1/tags**', dupRoute1);
+      await page.click('.tagdialog [data-tsugg="Hypnotic"]');
+      await page.waitForFunction(() => document.querySelector('.tagdialog [data-tsugg="Hypnotic"]')?.getAttribute('aria-busy') === 'true');
+      await page.fill('#tdinput', 'hypnotic');
+      await page.click('#tdadd');
+      const dupMsg = await page.textContent('#tdmsg');
+      check(/#hypnotic is being saved/.test(dupMsg || ''), `${at}: typing a tag while its suggestion saves says it is being saved (${dupMsg})`);
+      relDup1();
+      await page.waitForSelector('.tagdialog [data-tdopen="hypnotic"]');
+      check(writeLog.filter((w) => w.op === 'put').length - putsBeforeDup === 1 && await page.$eval('#tdinput', (el) => el.value) === 'hypnotic', `${at}: typing while suggestion saves sends only one PUT (${writeLog.filter((w) => w.op === 'put').length - putsBeforeDup})`);
+      await page.fill('#tdinput', '');
+
+      const putsBeforeForm = writeLog.filter((w) => w.op === 'put').length;
+      let relDup2; const holdDup2 = new Promise((r) => { relDup2 = r; });
+      const dupRoute2 = async (route) => {
+        if (route.request().method() === 'PUT' && new URL(route.request().url()).pathname === '/v1/tags') {
+          await holdDup2;
+          await page.unroute('**/v1/tags**', dupRoute2);
+          return route.fallback();
+        }
+        return route.fallback();
+      };
+      await page.route('**/v1/tags**', dupRoute2);
+      await page.fill('#tdinput', 'hardcore');
+      await page.click('#tdadd');
+      await page.waitForFunction(() => document.querySelector('.tagdialog [data-tsugg="hardcore"]')?.getAttribute('aria-busy') === 'true', null, { timeout: 2000 }).catch(() => {});
+      const chipBusyOnForm = await page.$eval('.tagdialog [data-tsugg="hardcore"]', (el) => ({
+        ariaBusy: el.getAttribute('aria-busy'),
+        ariaDisabled: el.getAttribute('aria-disabled'),
+      }));
+      check(chipBusyOnForm.ariaBusy === 'true' && chipBusyOnForm.ariaDisabled === 'true', `${at}: submitting #tdform marks matching suggestion chip busy (${JSON.stringify(chipBusyOnForm)})`);
+      await page.click('.tagdialog [data-tsugg="hardcore"]', { force: true });
+      relDup2();
+      await page.waitForSelector('.tagdialog [data-tdopen="hardcore"]');
+      check(writeLog.filter((w) => w.op === 'put').length - putsBeforeForm === 1, `${at}: clicking suggestion while #tdform saves sends only one PUT (${writeLog.filter((w) => w.op === 'put').length - putsBeforeForm})`);
+
       await page.click('#tdclose');
 
       // Album page #imore -> Tag…

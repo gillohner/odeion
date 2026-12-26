@@ -131,6 +131,27 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
         const steady = await page.evaluate(() => { window.__mo.disconnect(); return { barReads: window.__barReads, muts: window.__muts }; });
         check(zonePolls > beforePolls && steady.barReads === 0, `1024 steady state: renderBar does not read pm.bar after zonesSeen (polls ${beforePolls}->${zonePolls}, reads ${steady.barReads})`);
         check(zonePolls > beforePolls && steady.muts.length === 0, `1024 steady state: unchanged HTTP poll causes 0 #connbar/slider/volstep attribute mutations (${JSON.stringify(steady.muts)})`);
+
+        // Fractional volume between steps (40.4 with step 1) is not rewritten on every poll
+        singleSpeaker.volume = { percent: 40.4, muted: false };
+        const fracFirst = zonePolls;
+        await until(() => zonePolls > fracFirst, 6000);
+        await sleep(100);
+        await page.evaluate(() => {
+          window.__valWrites = 0;
+          const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+          const el = document.querySelector('#volpopvol');
+          Object.defineProperty(el, 'value', {
+            configurable: true,
+            get: () => desc.get.call(el),
+            set: (v) => { window.__valWrites++; return desc.set.call(el, v); },
+          });
+        });
+        const fracPolls = zonePolls;
+        await until(() => zonePolls > fracPolls, 6000);
+        await sleep(100);
+        const fracWrites = await page.evaluate(() => window.__valWrites);
+        check(zonePolls > fracPolls && fracWrites === 0, `1024 fractional volume (40.4 with step 1): steady poll does not rewrite slider value (${fracWrites} writes)`);
         check(!state.errors.length, `1024 steady: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
@@ -175,6 +196,42 @@ const PLAYING = { id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'playi
         });
         check(!!unavail && unavail.label === 'Sound. Nothing playing on this zone. Open the sound panel', `412 unavailable zone: idle Sound label says Nothing playing on this zone (${unavail && unavail.label})`);
         check(!state.errors.length, `412 no-zone: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
+    // Outputs_changed step change snapping el.value redraws --fill (at 1280 desktop bar slider)
+    {
+      let wsSend = null;
+      const zDb = { ...PLAYING, id: 'z1', name: 'Kitchen', output: 'upnp:k', transport: 'stopped', now_playing: null, volume: { db: -31, muted: false } };
+      let curStep = 1;
+      const dbOutputs = (step) => [{ id: 'upnp:k', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: { kind: 'db', min: -60, max: 0, step } } }];
+      const { page, context, state } = await fx.create(browser, 1280, { zone: 'z1' });
+      await context.route('**/v1/outputs', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(dbOutputs(curStep)) }));
+      await context.route('**/v1/zones', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([zDb]) }));
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        wsSend = (m) => ws.send(JSON.stringify(m));
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zDb] }));
+      });
+      try {
+        await fx.go(page, '/');
+        await until(() => page.evaluate(() => document.querySelector('#vol')?.value === '-31' && document.querySelector('#vol')?.step === '1'), 5000);
+        const fill1 = await page.evaluate(() => document.querySelector('#vol')?.style.getPropertyValue('--fill'));
+        curStep = 2;
+        wsSend({ type: 'outputs_changed', seq: 1 });
+        await until(() => page.evaluate(() => document.querySelector('#vol')?.step === '2'), 5000);
+        await sleep(50);
+        const stepRes = await page.evaluate(() => ({ val: document.querySelector('#vol')?.value, fill: document.querySelector('#vol')?.style.getPropertyValue('--fill') }));
+        check(Math.abs(parseFloat(fill1) - (29 / 60) * 100) < 0.1 && Math.abs(parseFloat(stepRes.fill) - 50) < 0.1 && stepRes.val === '-30', `1280 step change snapping slider updates --fill (${fill1} -> ${stepRes.fill}, val=${stepRes.val})`);
+        // Shrinking step (2 -> 0.5) when value (-30.5) matches last.snap (-30) updates slider to -30.5
+        wsSend({ type: 'zone', seq: 2, state: { ...zDb, volume: { db: -30.5, muted: false } } });
+        await sleep(100);
+        curStep = 0.5;
+        wsSend({ type: 'outputs_changed', seq: 3 });
+        await until(() => page.evaluate(() => document.querySelector('#vol')?.step === '0.5'), 5000);
+        await sleep(50);
+        const shrinkRes = await page.evaluate(() => ({ val: document.querySelector('#vol')?.value, fill: document.querySelector('#vol')?.style.getPropertyValue('--fill') }));
+        check(shrinkRes.val === '-30.5' && Math.abs(parseFloat(shrinkRes.fill) - (29.5 / 60) * 100) < 0.1, `1280 step shrink (2 -> 0.5) at -30.5 dB unsnaps slider and updates --fill (val=${shrinkRes.val}, fill=${shrinkRes.fill})`);
+        check(!state.errors.length, `1280 step change: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }

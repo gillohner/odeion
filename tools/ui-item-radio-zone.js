@@ -248,16 +248,22 @@ async function connectEdges(browser, width) {
   const noPlay = await page.waitForFunction(() => /Nothing here plays/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
   check(/Nothing here plays/.test(noPlay) && !state.hits.slice(m).some((h) => h.m === 'POST'), `${tag}: unaddressed-only song says Nothing here plays and sends nothing (${noPlay})`);
 
-  // 2. Pressed song without an address followed by a Spotify Connect track -> plays on Spotify Connect, never leaks spotify: URI to zone queue
+  // 2. Album Play on unaddressed row followed by Spotify Connect track -> plays on Spotify Connect, never leaks spotify: URI to zone queue;
+  // pressing Play on the unaddressed row itself says it doesn't play and starts nothing
   await fx.go(page, '/album/lib-9');
   await page.waitForSelector('#isongs [data-srow="0"]');
   m = state.hits.length;
   await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
-  await page.click('#isongs [data-splay="0"]', { force: true });
+  await page.click('#iplay');
   await page.waitForFunction(() => /Playing on Spotify/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).catch(() => {});
   const sent2 = state.hits.slice(m).filter((h) => h.m === 'POST');
   const spPlay2 = sent2.find((h) => h.v === '/sources/spotify/play');
-  check(!!spPlay2 && JSON.parse(spPlay2.body).uris.join(',') === 'spotify:track:sp2' && !sent2.some((h) => /\/zones\//.test(h.v)), `${tag}: unaddressed row before Spotify song plays on Spotify Connect without leaking to zone queue (${sent2.map((h) => h.v).join(', ')})`);
+  check(!!spPlay2 && JSON.parse(spPlay2.body).uris.join(',') === 'spotify:track:sp2' && !sent2.some((h) => /\/zones\//.test(h.v)), `${tag}: album Play with unaddressed row before Spotify song plays on Spotify Connect without leaking to zone queue (${sent2.map((h) => h.v).join(', ')})`);
+  m = state.hits.length;
+  await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+  await page.click('#isongs [data-splay="0"]', { force: true });
+  const rowNoPlay = await page.waitForFunction(() => /doesn’t play on your services/.test(document.querySelector('#toast').textContent), null, { timeout: 3000 }).then(() => page.textContent('#toast'), () => '');
+  check(/doesn’t play on your services/.test(rowNoPlay) && !state.hits.slice(m).some((h) => h.m === 'POST'), `${tag}: row Play on unaddressed row says it plays nowhere and starts no next song (${rowNoPlay})`);
 
   // 3. Baseline coverage: Shuffle over several artists -> sends all URIs to Spotify Connect with artists spread out
   await fx.go(page, '/album/lib-10');
@@ -659,6 +665,65 @@ async function connectEdges(browser, width) {
   const list23 = await page.evaluate(() => window.__told);
   check(reads23 === 1 && list23.join('|') === 'Added to queue', `${tag}: on This browser a Play called off by an add says nothing more (${JSON.stringify(list23)})`);
   await menuGone(page); await page.unroute(read22, hold23);
+
+  // 21. Gone library song beside Spotify-only song on page Play says None of these songs; overtaken readTracks 500 stays quiet;
+  // and needZone refusal does not cancel an in-flight Spotify Connect play
+  await page.route('**/v1/item/album/lib-23', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...connectFixtures['/item/album/lib-7'].body, id: 'lib-23', artist: { name: 'Sefa', id: 'lib-78' }, songs: [{ ...song, no: 1, title: 'Gone 22', track_id: 22, id: 'lib-22', page: 'lib-22', uri: null }, { ...song, no: 2, title: 'Spotify 2', track_id: null, id: 'sp-2', page: null, uri: 'spotify:track:sp2' }] }) }));
+  await page.route('**/v1/item/album/lib-23/extras', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ collections: [], related: [], concerts: [], similar: [] }) }));
+  await fx.go(page, '/album/lib-23');
+  await page.waitForSelector('#iplay');
+  await watchToasts();
+  await page.click('#iplay');
+  const toldMixGone = await page.waitForFunction(() => /in the library any more/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
+  check(toldMixGone === 'None of these songs is in the library any more', `${tag}: page Play with 1 gone library song beside Spotify-only song uses plural (${toldMixGone})`);
+
+  await fx.go(page, '/album/lib-22');
+  await page.waitForSelector('#iplay');
+  let go24; const held24 = new Promise((r) => { go24 = r; }); let reads24 = 0; const read24 = /\/v1\/library\/tracks\/24(\?|$)/;
+  const hold24 = async (r) => { reads24++; await held24; return r.fallback(); };
+  await page.route(read24, hold24);
+  await page.click('#iplay');
+  for (let i = 0; i < 100 && !reads24; i++) await page.waitForTimeout(50);
+  await fx.go(page, '/album/lib-7');
+  await page.waitForSelector('#iplay');
+  await watchToasts();
+  await page.click('#iplay');
+  await page.waitForFunction(() => /Playing on Spotify/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).catch(() => {});
+  await page.evaluate(() => { window.__told = []; });
+  go24();
+  await page.waitForTimeout(200);
+  const list24 = await page.evaluate(() => window.__told);
+  check(reads24 === 1 && !list24.some((s) => /library is busy/.test(s)), `${tag}: overtaken readTracks 500 error does not toast over newer Play (${JSON.stringify(list24)})`);
+  await page.unroute(read24, hold24);
+
+  {
+    const lib7Artist = { ...edgeFixtures['/item/album/lib-7'].body, artist: { name: 'Sefa', id: 'lib-78' } };
+    const { context: c2, page: p2, state: s2 } = await fx.create(browser, width, { fixtures: { ...edgeFixtures, '/item/album/lib-7': { body: lib7Artist }, '/zones': { body: [] }, '/zones/z1': { status: 404, body: { error: 'gone' } } }, zone: 'z1', tracks: [fx.track, fx.track2] });
+    await c2.addInitScript(() => localStorage.setItem('pm.layout', 'phone'));
+    await c2.routeWebSocket(/\/v1\/events/, (w) => { w.onMessage((m0) => { let j; try { j = JSON.parse(m0); } catch { return; } if (j.type === 'ping') w.send(JSON.stringify({ type: 'pong', id: j.id })); }); w.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
+    let relSp; const holdSp = new Promise((r) => { relSp = r; }); let spAsked = 0;
+    await c2.route('**/v1/sources/spotify/devices', async (r) => { spAsked++; await holdSp; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'sp-phone', name: 'Phone', type: 'Smartphone', is_active: true }]) }); });
+    await fx.go(p2, '/album/lib-7');
+    await p2.waitForSelector('#iplay');
+    await p2.click('#iplay');
+    for (let i = 0; i < 100 && !spAsked; i++) await p2.waitForTimeout(40);
+    await p2.click('#iartist');
+    await p2.waitForFunction(() => location.pathname === '/artist/lib-78' && !!document.querySelector('#iplay'));
+    await p2.click('#iplay');
+    const popShown = await p2.waitForSelector('#zonepop:not([hidden])', { timeout: 3000 }).then(() => true, () => false);
+    // Dismiss zone picker and trigger Home Shuffle my music too (also refused before askQueue)
+    await p2.keyboard.press('Escape');
+    await p2.click('[data-bnav="home"]');
+    await p2.waitForSelector('#hshufmine');
+    await p2.click('#hshufmine');
+    const popHome = await p2.waitForSelector('#zonepop:not([hidden])', { timeout: 3000 }).then(() => true, () => false);
+    const m2 = s2.hits.length;
+    relSp();
+    await p2.waitForFunction(() => /Playing on Spotify/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+    const spSent = s2.hits.slice(m2).some((h) => h.m === 'POST' && h.v === '/sources/spotify/play');
+    check(popShown && popHome && spSent, `${tag}: refused Play and Shuffle my music when no speaker is ready do not cancel an in-flight Spotify Connect play (pop=${popShown}, popHome=${popHome}, spSent=${spSent})`);
+    await c2.close();
+  }
 
   check(state.errors.length === 0, `${tag}: no page errors ${state.errors.join('; ')}`);
   await context.close();

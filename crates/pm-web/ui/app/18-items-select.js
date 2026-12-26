@@ -68,6 +68,10 @@
     const discTarget = o.fromSelect ? slice.find((t) => !t.card && t.track_id == null && t.page && (!t.uri || (connect && !isSpotifyUri(t.uri)))) : first;
     // (with Spotify Connect also a song with another service's address, one that isn't connected: the node looks for it on Spotify)
     const rowDiscover = !!(discTarget && discTarget.track_id == null && discTarget.page && (!discTarget.uri || (connect && !isSpotifyUri(discTarget.uri))) && (o.row || !slice.some(playsDirectly)));
+    if (o.row && first && !playsDirectly(first) && !rowDiscover && songs.length > 1) {
+      toast('This song doesn’t play on your services', 'error');
+      return false;
+    }
     // (nothing of the library's in it: refused before it takes a number or a turn, so it calls off no Play still being read)
     if (connect && add && !slice.some((t) => t.track_id != null) && slice.some((t) => t.uri)) return spotifyNoQueue();
     if (connect) {
@@ -84,7 +88,7 @@
       return false;
     }
     // (check the zone before entering its turn or reading library tracks)
-    if (!onBrowser(o) && !rowDiscover && list.every((t) => t.track_id != null) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
+    if (!onBrowser(o) && !rowDiscover && (list.every((t) => t.track_id != null) || ytLeftOut(list.map((t) => qOf(t, fallback)), o) < list.length) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
     // (the press's number, before any song is read: queueAsks)
     // (a number from another zone that is stale on This browser stays stale here: ownAsk)
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, how !== 'replace' && how !== 'now') }; }
@@ -121,7 +125,7 @@
         // pressed gone: nothing starts, never the next one in its place)
         const pressedGone = o.row && first === list[0] && !(tr.length && String(tr[0].id) === String(first.track_id));
         if (!tr.length || pressedGone) {
-          if (add || !overtaken(o.ask)) toast(pressedGone || list.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
+          if (add || !overtaken(o.ask)) toast(pressedGone || slice.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
           return false;
         }
         addedCount = tr.length;
@@ -129,7 +133,7 @@
         const callOpt = add && leftParts.length ? { ...o, quiet: true } : o;
         if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep();
         ok = await (how === 'replace' ? playTracks(tr, true, 'end', callOpt) : playTracks(tr, false, how, callOpt));
-      } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
+      } catch (e) { if (add || !overtaken(o.ask)) toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
     } else {
       // In a mixed queue a library row has track_id, not a provider URI.
       // Keep every playable row (and duplicates) in its original position.
