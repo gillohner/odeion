@@ -28,8 +28,10 @@
           }
           if (gen !== navGen || state.view !== 'source-item' || !state.viewArg || state.viewArg.id !== id || state.viewArg.source !== source) return;
           const isList = /^(playlist|mix|track|video):/.test(String(id)) || source === 'radio';
-          const isAlbum = !isList;
-          const listAlbumId = isAlbum && it.url ? idOf(it.url) : null;
+          // (an Audius item is one song, not an album: its title is no album's name, as in the node's queue_item.
+          // A podcast and an audiobook have no album page to link to)
+          const isAlbum = !isList && source !== 'audius';
+          const listAlbumId = isAlbum && !['podcasts', 'audiobookshelf'].includes(source) && it.url ? idOf(it.url) : null;
           const canonTrackUri = (u) => { if (!u) return null; if (/^(https?:\/\/|pubky:\/\/)/.test(u)) return u; const p = npPageId(u); return (p && uriOf('song', p)) || null; };
           const qitems = it.tracks.map((t) => ({ uri: t.url, title: t.title, artist: t.artist || it.creator || '', album: t.album || (isAlbum ? it.title : ''), album_id: (t.album_url ? idOf(t.album_url) : null) || listAlbumId, duration_ms: t.duration_ms, image: t.image || it.image || null }));
           // (a song the service gives no address for can't play: from a row, the songs from there that can;

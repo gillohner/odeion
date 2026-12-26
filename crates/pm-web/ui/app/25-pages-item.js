@@ -45,7 +45,7 @@
           // (and a screen reader's current page with it: Library stays marked for library items)
           const itemTab = state.tab || (LIB_VIEWS.includes(pg.section) ? 'library' : null);
           $$('.nav-item').forEach((b) => { const on = b.dataset.view === itemTab; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
-          const fallback = { artist: pg.artist && pg.artist.name, album: kind === 'album' ? pg.title : '', image: pg.image };
+          const fallback = { artist: pg.artist && pg.artist.name, album: kind === 'album' ? pg.title : '', album_id: kind === 'album' ? pg.id : null, image: pg.image };
           const songs = pg.songs || [];
           const rawTarget = pg.target && (pg.target.uri || pg.target.track_id != null || pg.target.album_id != null || pg.target.artist_id != null) ? pg.target : {};
           const target = rawTarget;

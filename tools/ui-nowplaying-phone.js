@@ -660,8 +660,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     await Promise.race([plAskedP, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /playlists did not start')), 10000))]);
     await page.click('#npclose');
     await page.waitForFunction(() => document.querySelector('#nowplaying')?.hidden === true, null, { timeout: 5000 });
-    holdPl.go();
-    await sleep(300);
+    await fx.landed(page, /\/v1\/playlists$/, () => holdPl.go());
     const leakedPicker = await page.locator('dialog.dialog[open] .picker').count();
     check(leakedPicker === 0, `Closing Now playing while Add to collection… loads keeps collection picker closed (count=${leakedPicker})`);
     check(!state.errors.length, `Now playing close during uriMenu: no page errors (${state.errors.join(' | ')})`);

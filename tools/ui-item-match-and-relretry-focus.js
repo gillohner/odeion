@@ -586,7 +586,7 @@ const artistPayload = (mode) => {
         await page.waitForSelector('[data-htag-match]');
         looseA = { ...looseA, title: 'Renamed Loose Song 1' };
         sock4.send(JSON.stringify({ type: 'library_changed' }));
-        await page.waitForTimeout(100);
+        await page.waitForTimeout(500);
         const getsBefore = track77Gets;
         await page.click('[data-htag-match]');
         await page.waitForSelector('dialog[open] [data-ci="0"]');

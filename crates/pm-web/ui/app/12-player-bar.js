@@ -43,7 +43,10 @@
   };
   // Why the node converts, from the signal path's own notes (resample, requantize, DSD to PCM)
   const headline = (p) => p.stages.reduce((w, s) => (ORDER[s.quality] > ORDER[w] ? s.quality : w), 'bit_perfect');
-  const albumIdOf = (it) => { const t = state.trackCache.get(it.uri); return t && t.album ? t.album.id : null; };
+  // (a song this page hasn't read, a saved queue's after a reload, names its library album itself: `album_id` lib-7)
+  const albumIdOf = (it) => { const t = state.trackCache.get(it.uri); if (t && t.album) return t.album.id; const m = /^lib-(\d+)$/.exec(it.album_id || ''); return m ? Number(m[1]) : null; };
+  // The page id of a library song's own album, for what goes into a queue
+  const libAlbumPage = (t) => (t && t.album && t.album.id != null ? 'lib-' + t.album.id : null);
   const albumPageIdOf = (it) => (it && it.album_id) || (albumIdOf(it) != null ? 'lib-' + albumIdOf(it) : null);
   // The artists a credit names ("Sefa, Dr. Peacock" → two links), like the node splits them
   // Credits are identities, not comma-delimited text: a real artist can have

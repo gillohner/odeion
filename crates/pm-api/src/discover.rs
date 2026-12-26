@@ -712,7 +712,7 @@ pub(crate) async fn play_plan(
                         title: it.title.clone(),
                         artist: it.artist.clone(),
                         album: album_name,
-                        album_id: None,
+                        album_id: it.album_id.clone(),
                         duration_ms: duration.map(|d| d * 1000),
                         image: it.image.clone(),
                         limit: None,

@@ -128,6 +128,8 @@ function makeFixtures() {
     '/sources/tidal/stream/102': { redirect: `${fx.ORIGIN}/audio/102.wav` },
     '/sources/tidal/stream/103': { redirect: `${fx.ORIGIN}/audio/103.wav` },
     '/sources/qobuz/stream/551': { redirect: `${fx.ORIGIN}/audio/551.wav` },
+    '/sources/audius/items/W0NJ0': { body: { source: 'audius', id: 'W0NJ0', title: 'Lone Track', creator: 'Ann', image: cov1, url: 'https://audius.co/ann/lone-track', tracks: [{ title: 'Lone Track', track_no: 1, duration_ms: 180000, format: 'MP3', url: `${fx.ORIGIN}/audio/audius-1.wav`, artist: 'Ann', image: cov1 }] } },
+    '/sources/podcasts/items/show-1': { body: { source: 'podcasts', id: 'show-1', title: 'Night Talks', creator: 'Bob', image: cov2, url: 'https://pod.example/night-talks', tracks: [{ title: 'Episode 1', duration_ms: 180000, format: 'audio', url: `${fx.ORIGIN}/audio/podcasts-1.wav`, artist: 'Bob', image: cov2, album: 'Night Talks' }] } },
     '/playlists': { body: [plColl] },
     '/playlists/p1/items': { body: { summary: { ...plColl, items: 1 } } },
     '/playlists/from-queue': { body: { playlist: { summary: { ...plColl, id: 'p2', name: 'Queue · This browser', items: 3 } }, skipped: [] } },
@@ -300,6 +302,33 @@ async function runCase(browser, width, { mobile, android }) {
     })));
     check(JSON.stringify(svcAlbumRows.map((r) => r.num)) === '["1","2","1","2"]' && svcAlbumRows.every((r) => !r.img), `${tag} service two-disc album keeps disc track numbers 1,2,1,2 and omits row covers (${JSON.stringify(svcAlbumRows)})`);
 
+    // 3c. An Audius item is one song: its title is no album's name; a podcast's episodes keep the show's name without an album link
+    const openSource = async (source, id) => {
+      await fx.go(page, '/search');
+      await page.waitForTimeout(600); // (Search has drawn: its own address is set by then, as in ui-phone-mode.js)
+      await page.evaluate(([s, i]) => {
+        history.pushState({ v: 'source-item', arg: { source: s, id: i }, depth: 1 }, '', '/search');
+        history.pushState({ v: 'search', depth: 2 }, '', '/search');
+      }, [source, id]);
+      await page.goBack();
+      await page.waitForSelector('#main #aplay');
+      await press(page.locator('#main #aplay'));
+      return page.waitForFunction((u) => { const q = JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0]; return q && q.uri.includes(u) ? { album: q.album || '', album_id: q.album_id || null } : null; }, `${source}-1`, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
+    };
+    const au = await openSource('audius', 'W0NJ0');
+    check(au && au.album === '' && au.album_id === null, `${tag} an Audius song gets no album of its own name (${JSON.stringify(au)})`);
+    const pod = await openSource('podcasts', 'show-1');
+    check(pod && pod.album === 'Night Talks' && pod.album_id === null, `${tag} a podcast episode keeps the show's name without an album link (${JSON.stringify(pod)})`);
+
+    // 3d. Songs › Play here, then the page loaded again: the saved queue still knows the album and its cover
+    await fx.go(page, '/tracks');
+    await page.waitForSelector('.track[data-tid="1"]');
+    await page.evaluate(() => localStorage.removeItem('pm.browserQueue'));
+    await press(page.locator('.track[data-tid="1"] [data-act="more"]'));
+    await press(page.locator('.menu .pop-item', { hasText: 'Add to queue' }));
+    const libQ = await page.waitForFunction(() => { const q = JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').find((x) => x.track_id === 1); return q ? { album_id: q.album_id || null } : null; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
+    check(libQ && libQ.album_id === 'lib-7', `${tag} a library song in the saved queue keeps its album (${JSON.stringify(libQ)})`);
+
     // 4. TIDAL Mix omits track 6 and shows own cover + own album link
     await fx.go(page, '/home');
     await press(page.locator('[data-svcid="tidal:mix:m-1"]'));
@@ -388,6 +417,13 @@ async function runPhoneMode(browser) {
       alb: r.querySelector('[data-salbum]')?.textContent.trim() || null,
     }));
     check(colRow.num === null && colRow.img === cov1 && colRow.alb === '90125', `phone mode collection shows own song cover/album and no track number (${JSON.stringify(colRow)})`);
+
+    // 2b. Play on the collection's tile: the song in the queue keeps its album
+    await fx.go(page, '/playlists');
+    await page.locator('[data-plplay="p1"]').waitFor();
+    await page.locator('[data-plplay="p1"]').tap();
+    const colQ = await page.waitForFunction(() => { const q = JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0]; return q && q.uri === 'tidal:track:101' ? { album: q.album, album_id: q.album_id || null, image: q.image } : null; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
+    check(colQ && colQ.album === '90125' && colQ.album_id === 'tidal-901' && colQ.image === cov1, `phone mode Play on a collection's tile keeps the song's album (${JSON.stringify(colQ)})`);
 
     // 3. Offline Android app two-disc item album page keeps disc track numbers
     await fx.go(page, `/album/${albId}`);

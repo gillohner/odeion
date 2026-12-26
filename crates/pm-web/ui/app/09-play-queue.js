@@ -507,7 +507,7 @@
     // is the last word and these start nothing. An add always goes)
     { const z = onBrowser(o) ? BROWSER : zid; const a = ownAsk(o, z); if (replace && a && z === BROWSER && !lastAsked(BROWSER, a)) return false; if (!a) askQueue(z, !replace); }
     if (onBrowser(o)) {
-      const items = tracks.map((t) => ({ id: t.id, uri: 'track:' + t.id, track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album ? t.album.title : '', duration_ms: t.duration_ms }));
+      const items = tracks.map((t) => ({ id: t.id, uri: 'track:' + t.id, track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album ? t.album.title : '', album_id: libAlbumPage(t), duration_ms: t.duration_ms }));
       if (replace) browserLoad(items, o.shuffle);
       else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...items); clearPreload(); maybePreloadNext(); }
       else browserAppend(items);
@@ -515,7 +515,7 @@
       if (state.view === 'queue') render();
       return true;
     }
-    if (replace && o.shuffle !== undefined) return loadZoneQueue(tracks.map((t) => ({ uri: `track:${t.id}`, title: t.title || null, artist: artists(t) || null, album: t.album ? t.album.title : null, duration_ms: t.duration_ms || null })), o.shuffle, { ...o, gen });
+    if (replace && o.shuffle !== undefined) return loadZoneQueue(tracks.map((t) => ({ uri: `track:${t.id}`, title: t.title || null, artist: artists(t) || null, album: t.album ? t.album.title : null, album_id: libAlbumPage(t), duration_ms: t.duration_ms || null })), o.shuffle, { ...o, gen });
     const wait = replace ? startWait('play', zid, tracks[0].title, true, true) : null;
     try {
       await zoneOp(zid, (t) => { if (replace) startSending(wait, zid); return api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { track_ids: tracks.map((t) => t.id), replace, play: replace, at }, { signal: t.signal }); }, o.turn);
@@ -750,7 +750,7 @@
     await Promise.all(ids.map(async (aid) => { try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`, undefined, opts)).tracks || []); } catch (e) { if (signal && signal.aborted) throw e; albums.set(aid, []); } read(); }));
     albums.forEach((ts) => rememberTracks(ts, libGen));
     rememberTracks(d.tracks, libGen);
-    const song = (t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, duration_ms: t.duration_ms });
+    const song = (t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, album_id: libAlbumPage(t), duration_ms: t.duration_ms });
     let out = 0;
     const songs = d.playlist.items.flatMap((it, k) => {
       const t = d.tracks[k]; const e = d.entries && d.entries[k];
@@ -806,11 +806,11 @@
           if (['link', 'post'].includes(d.entries && d.entries[k] && d.entries[k].kind)) return [];
           if (!r.plays_from) { elsewhere.push(null); return []; }
           const lib = r.plays_from.service === 'library'; const t = lib ? d.tracks[k] : null;
-          const song = { uri: r.stream_uri || null, track_id: lib ? (r.track_id ?? (t && t.id)) : null, artists: t ? t.artists : undefined, title: r.title, artist: r.artist, album: r.album, duration_ms: r.duration_ms, image: r.image };
+          const song = { uri: r.stream_uri || null, track_id: lib ? (r.track_id ?? (t && t.id)) : null, artists: t ? t.artists : undefined, title: r.title, artist: r.artist, album: r.album, album_id: r.album_id || libAlbumPage(t), duration_ms: r.duration_ms, image: r.image };
           if (song.track_id != null || song.uri) return [song];
           elsewhere.push(r.plays_from); return [];
         });
-        const local = (d.local_tracks || []).map((t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, duration_ms: t.duration_ms }));
+        const local = (d.local_tracks || []).map((t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, album_id: libAlbumPage(t), duration_ms: t.duration_ms }));
         const left = elsewhereWords(elsewhere);
         if (!songs.length && !local.length) return toast(left ? `${left}; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
         // Say what was omitted before starting: a playback failure must remain the last notice.

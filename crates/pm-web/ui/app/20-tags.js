@@ -638,7 +638,7 @@
         const pressGen = navGen;
         const pressAct = watchAct(had, sr);
         try {
-          await apiFn('POST', '/pubky/sync');
+          await inAMinute('Pubky sync', 'POST', '/pubky/sync'); // (an answer that never comes would keep the button busy and the page's own checks off)
         } catch (er) {
           toast(er.message, 'error');
         }

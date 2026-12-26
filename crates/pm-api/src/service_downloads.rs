@@ -113,7 +113,12 @@ pub(crate) fn songs_of(it: &SourceItem) -> Vec<(SourceTrack, Meta)> {
                     .artist
                     .clone()
                     .or_else(|| (!collection).then(|| it.creator.clone()).flatten()),
-                album: t.album.clone().or_else(|| album.clone()),
+                // (an album's songs stay in one folder, whatever edition the service names for one of them)
+                album: if collection || single {
+                    t.album.clone().or_else(|| album.clone())
+                } else {
+                    album.clone()
+                },
                 album_artist: (!collection && !single).then(|| it.creator.clone()).flatten(),
                 track_no: (!collection && !single).then_some(t.track_no).flatten(),
                 disc_no: (!collection && !single).then_some(t.disc_no).flatten(),
@@ -468,6 +473,7 @@ mod tests {
                 t(1),
                 SourceTrack {
                     disc_no: Some(2),
+                    album: Some("Spaces (Live)".into()),
                     ..t(2)
                 },
             ],

@@ -533,8 +533,7 @@ const reachMetrics = (el) => {
           for (let i = 0; i < 100 && syncPosts < 2; i++) await sleep(20);
           await sleep(350);
           tagsGate = null;
-          releasePoll();
-          await sleep(100);
+          await fx.landed(page, /\/v1\/tags$/, () => releasePoll());
           await page.keyboard.press('Enter');
           const midPoll = await page.evaluate(() => {
             const b = document.querySelector('#ytsyncretry');
@@ -549,6 +548,18 @@ const reachMetrics = (el) => {
             return b && b !== window.__oldRetryBtn2 && document.activeElement === b;
           }, null, { timeout: 5000 });
           check(syncPosts === 2, `${cfg.label}: second #ytsyncretry survives slow flight + stale poll and focuses redrawn button (${syncPosts})`);
+          // Third retry: an answer that never comes ends after a minute (here 800 ms) with its words, and the button can be pressed again
+          let releaseThird;
+          syncGate = new Promise((res) => { releaseThird = res; });
+          await page.evaluate(() => { const st = window.setTimeout; window.setTimeout = (f, ms, ...a) => st(f, ms === 60000 ? 800 : ms, ...a); });
+          await page.keyboard.press('Enter');
+          const ended = await page.waitForFunction(() => {
+            const b = document.querySelector('#ytsyncretry');
+            return /Pubky sync didn’t answer in a minute/.test(document.querySelector('#toast')?.textContent || '') && b && b.getAttribute('aria-busy') !== 'true' && document.activeElement === b;
+          }, null, { timeout: 6000 }).then(() => true, () => false);
+          check(ended && syncPosts === 3, `${cfg.label}: a sync that never answers ends with its words and frees #ytsyncretry (${JSON.stringify({ ended, syncPosts })})`);
+          syncGate = null;
+          releaseThird();
           syncErr = null;
           await page.waitForFunction(() => !document.querySelector('#hsnote'), null, { timeout: 8000 });
           const after = await page.evaluate(() => document.activeElement?.dataset?.ytrename || document.activeElement?.id || document.activeElement?.tagName);
