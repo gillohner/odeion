@@ -94,7 +94,8 @@
   const webUrl = (u) => { if (!u) return ''; try { const x = new URL(String(u), location.href); return x.protocol === 'http:' || x.protocol === 'https:' ? x.href : ''; } catch { return ''; } };
   // A public Pubky collection link (`pubky://<key>/pub/social/v1/posts/<id>`): { user, id }, or null.
   const sharedCollectionRef = (u) => {
-    const m = /^(?:pubky:\/\/)?(?:pubky)?([a-zA-Z0-9]{52})\/pub\/social\/v1\/posts\/([0-9A-HJKMNP-TV-Z]{13})(?:[/?#]|$)/.exec(String(u || '').trim());
+    const s = String(u || '').trim().replace(/^pubky:\/\//i, '').replace(/^pubky(?=[a-z0-9]{52}\/)/i, '');
+    const m = /^([a-zA-Z0-9]{52})\/pub\/social\/v1\/posts\/([0-9A-HJKMNP-TV-Z]{13})(?:[/?#]|$)/.exec(s);
     return m ? { user: m[1].toLowerCase(), id: m[2] } : null;
   };
   // Pubky Ring's deep links (pubkyauth:, pubkyring:) besides web ones

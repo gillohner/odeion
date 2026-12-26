@@ -72,7 +72,7 @@ async function run(browser, width, { phone, android }) {
     await fx.go(page, '/tracks'); await page.locator('.tracks .track').first().waitFor();
     if (phone) { await page.click('[data-bnav="search"]'); await until(() => where(page) === '/search'); }
     else await page.click('#search');
-    for (const [label, text] of [['pubky:// link', LINK], ['link without pubky://', `${KEY}/pub/social/v1/posts/${ID}`], ['link with pubky prefix and a trailing slash', `pubky${KEY}/pub/social/v1/posts/${ID}/`], ['link with the key in capitals', `pubky://${KEY.toUpperCase()}/pub/social/v1/posts/${ID}`]]) {
+    for (const [label, text] of [['pubky:// link', LINK], ['link without pubky://', `${KEY}/pub/social/v1/posts/${ID}`], ['link with pubky prefix and a trailing slash', `pubky${KEY}/pub/social/v1/posts/${ID}/`], ['link with the key in capitals', `pubky://${KEY.toUpperCase()}/pub/social/v1/posts/${ID}`], ['link with uppercase PUBKY:// prefix', `PUBKY://${KEY}/pub/social/v1/posts/${ID}`]]) {
       const before = searched(state);
       await paste(page, text);
       check(await until(() => where(page) === `/shared/${KEY}/${ID}`), `${tag}: a pasted ${label} opens the shared collection (at ${where(page)})`);
@@ -543,11 +543,11 @@ async function runSearchTagsAndRowRepeat(browser) {
       await fx.go(page, '/tracks'); await page.locator('.tracks .track').first().waitFor();
       if (phone) { await page.click('[data-bnav="search"]'); await until(() => where(page) === '/search'); }
       else await page.click('#search');
-      for (const q of ['#Ambient', 'tag:Ambient']) {
+      for (const [q, want] of [['#Ambient', 'ambient'], ['tag:Chill', 'chill'], ['Tag:Jazz', 'jazz'], ['TAG:Dub', 'dub']]) {
         const before = tagPrefixes.length;
         await paste(page, q);
         check(await until(() => tagPrefixes.length > before), `${tag}: ${q} asks /search/tags`);
-        check(tagPrefixes[tagPrefixes.length - 1] === 'ambient', `${tag}: ${q} asks lowercase prefix "ambient" (${tagPrefixes[tagPrefixes.length - 1]})`);
+        check(tagPrefixes[tagPrefixes.length - 1] === want, `${tag}: ${q} asks lowercase prefix "${want}" (${tagPrefixes[tagPrefixes.length - 1]})`);
       }
       // Holding Enter or Space on a clickable row (e.g. an Upcoming concert row that stays mounted) activates it once
       await fx.go(page, '/song/lib-1');
