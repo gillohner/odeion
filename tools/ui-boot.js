@@ -57,13 +57,29 @@ const until = async (fn, ms = 7000) => { const t0 = Date.now(); for (;;) { const
   {
     // A slow start says so in words: "Loading…" for a screen reader from the start, "Still loading…" on the page after 2 s
     const { context, page, state } = await fx.create(browser, 390, { delay: 3200, mobile: true });
+    // Watch #navstatus from before the page opens so a slow runner never misses the initial empty state
+    await page.addInitScript(() => {
+      const log = { seen: false, role: null, outside: null, initialText: null, changes: [] };
+      window.__navStatusLog = log;
+      const watch = (s) => {
+        if (log.seen) return;
+        log.seen = true;
+        log.role = s.getAttribute('role');
+        const m = document.getElementById('main');
+        log.outside = !m || !m.contains(s);
+        log.initialText = s.textContent;
+        new MutationObserver(() => log.changes.push(s.textContent)).observe(s, { childList: true, characterData: true, subtree: true });
+      };
+      new MutationObserver(() => {
+        const s = document.getElementById('navstatus');
+        if (s) watch(s);
+      }).observe(document, { childList: true, subtree: true });
+    });
     await fx.go(page, '/tracks');
-    // (a status region reads out what is put into it after the page has opened: empty at first, then the word)
-    const region = () => page.evaluate(() => { const s = document.getElementById('navstatus'); return s ? { role: s.getAttribute('role'), text: s.textContent, outside: !document.getElementById('main').contains(s) } : null; });
-    const atOpen = await region();
-    const saidLoading = await until(async () => { const r = await region(); return !!r && r.text === 'Loading…'; }, 1500);
+    const saidLoading = await until(() => page.evaluate(() => { const s = document.getElementById('navstatus'); return !!s && s.textContent === 'Loading…'; }), 1500);
+    const navLog = await page.evaluate(() => window.__navStatusLog);
     const words = await page.evaluate(() => { const n = document.querySelector('#bootskel .slow-note'); return { note: !!n, hidden: n ? n.hidden : null }; });
-    check(!!atOpen && atOpen.role === 'status' && atOpen.outside && atOpen.text === '' && saidLoading && words.note && words.hidden === true, `slow start: "Loading…" is put into a status region outside the page after it opened, and no "Still loading…" yet (${JSON.stringify(atOpen)}, ${JSON.stringify(words)})`);
+    check(!!navLog && navLog.seen && navLog.role === 'status' && navLog.outside && navLog.initialText === '' && navLog.changes[0] === 'Loading…' && saidLoading && words.note && words.hidden === true, `slow start: "Loading…" is put into a status region outside the page after it opened, and no "Still loading…" yet (${JSON.stringify(navLog)}, ${JSON.stringify(words)})`);
     const still = await until(() => page.evaluate(() => { const n = document.querySelector('#bootskel .slow-note'); return !!n && !n.hidden && n.getClientRects().length > 0; }), 3000);
     check(still, 'slow start: "Still loading…" shows on the loader after 2 s');
     await page.screenshot({ path: path.join(SHOTS, 'boot-still-loading-390.png') });

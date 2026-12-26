@@ -601,7 +601,7 @@ const noOwnerReads = run => {
         assert.equal(await page.locator('[data-scope-in="tidal"]').count(), 0, 'stale Search /sources cannot reintroduce disabled TIDAL');
         // A switch that fails while Search's own read is on its way draws nothing again: Search asks for the list once more,
         // so the services still come
-        let putGo; let putHeld = new Promise(res => { putGo = res; });
+        let putGo; const putHeld = new Promise(res => { putGo = res; });
         await context.route(url => url.pathname === '/v1/sources/tidal/enabled', async route => {
           await putHeld;
           return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) });
@@ -721,7 +721,7 @@ const noOwnerReads = run => {
         await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
         await page.locator('#qbon').click();
         await page.locator('.toast').filter({ hasText: 'Qobuz full tracks are' }).waitFor();
-        let putGo; let putHeld = new Promise(res => { putGo = res; });
+        let putGo; const putHeld = new Promise(res => { putGo = res; });
         await context.route(url => url.pathname === '/v1/sources/qobuz/unofficial', async route => {
           if (route.request().method() === 'GET') return route.fallback();
           await putHeld;

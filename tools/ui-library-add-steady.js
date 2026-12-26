@@ -414,6 +414,8 @@ const waitUntil = async (fn, ms = 15000, step = 25) => {
         let infoReads = 0;
         let scanningNow = true;
         let fixWrites = 0;
+        let fixFail = false; let fixHold = null; let fixPostSeen = null;
+        let idPostCount = 0; let idPostHold = null; let idPostSeen = null; let idGetHold = null; let idGetSeen = null;
         let checkHold = null; let idRunning = false; let idFails = 0;
         let idSettings = { auto_match: true, write_ids: false, acoustid_own: false };
         const fixtures = {
@@ -421,11 +423,21 @@ const waitUntil = async (fn, ms = 15000, step = 25) => {
           '/library/tag-fixes': { body: { total: 1, cannot: 0, files: [{ title: 'Song 1', changes: [{ key: 'ARTISTS', now: ['A, B'], then: ['A', 'B'] }] }] } },
         };
         const { page, context, state } = await fx.create(browser, width, { mobile: phone, fixtures });
-        await context.route('**/v1/library/identify', (r) => (idFails > 0 && idFails-- ? r.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"busy"}' }) : r.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({ phase: idRunning ? 'running' : 'ready', write_ids: idSettings.write_ids, auto_match: idSettings.auto_match, acoustid_configured: true, acoustid_own: idSettings.acoustid_own, counts: { total: 10, identified: 10, suggested: 0, skipped: 0, unknown: 0, unchecked: 0, outdated: 0 }, progress: { running: idRunning, done: 10, total: 10 } }),
-        })));
+        await context.route('**/v1/library/identify', async (r) => {
+          if (r.request().method() === 'POST') {
+            idPostCount++;
+            if (idPostSeen) idPostSeen();
+            if (idPostHold) await idPostHold;
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ started: true }) });
+          }
+          if (idGetSeen) idGetSeen();
+          if (idGetHold) await idGetHold;
+          return (idFails > 0 && idFails-- ? r.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"busy"}' }) : r.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ phase: idRunning ? 'running' : 'ready', write_ids: idSettings.write_ids, auto_match: idSettings.auto_match, acoustid_configured: true, acoustid_own: idSettings.acoustid_own, counts: { total: 10, identified: 10, suggested: 0, skipped: 0, unknown: 0, unchecked: 0, outdated: 0 }, progress: { running: idRunning, done: 10, total: 10 } }),
+          }));
+        });
         await context.route('**/v1/library/identify/settings', async (r) => {
           const b = JSON.parse(r.request().postData() || '{}');
           if (typeof b.auto_match === 'boolean') idSettings.auto_match = b.auto_match;
@@ -461,8 +473,11 @@ const waitUntil = async (fn, ms = 15000, step = 25) => {
         });
         let hidden = ['a', 'b', 'c'].map((n) => ({ path: `/mnt/nas/Music/${n}.flac`, hidden_at: 1700000000 }));
         await context.route('**/v1/library/hidden', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: hidden }) : r.fallback()));
-        await context.route('**/v1/library/tag-fixes', (r) => {
+        await context.route('**/v1/library/tag-fixes', async (r) => {
           if (r.request().method() === 'POST') {
+            if (fixPostSeen) fixPostSeen();
+            if (fixHold) await fixHold;
+            if (fixFail) { fixFail = false; return r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"write failed"}' }); }
             fixWrites++;
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ written: 1, skipped: [], backup_dir: '/tmp/bak' }) });
           }
@@ -490,6 +505,25 @@ const waitUntil = async (fn, ms = 15000, step = 25) => {
           check(kept.errsOpen, `${at} Node library scan poll keeps #scanerrs open`);
           check(kept.fixGo, `${at} Node library scan poll keeps #fixout tag-fix results`);
 
+          fixFail = true;
+          let relFix; fixHold = new Promise((res) => { relFix = res; });
+          const fixSeen = new Promise((res) => { fixPostSeen = res; });
+          await page.focus('#fixgo');
+          await page.keyboard.press('Enter');
+          await Promise.race([fixSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /library/tag-fixes not seen')), 15000))]);
+          fixPostSeen = null;
+          const fixBusy = await page.evaluate(() => {
+            const b = document.querySelector('#fixgo');
+            return { text: b?.textContent.trim(), dis: b?.disabled, busy: b?.getAttribute('aria-busy'), ariaDis: b?.getAttribute('aria-disabled'), on: document.activeElement?.id };
+          });
+          check(fixBusy.text === 'Write into 1 file' && !fixBusy.dis && fixBusy.busy === 'true' && fixBusy.ariaDis === 'true' && fixBusy.on === 'fixgo', `${at} #fixgo keeps label, busy state, and focus while writing (${JSON.stringify(fixBusy)})`);
+          relFix(); fixHold = null;
+          await page.waitForFunction(() => document.querySelector('#fixgo')?.getAttribute('aria-busy') !== 'true', null, { timeout: 15000 });
+          const fixAfterFail = await page.evaluate(() => {
+            const b = document.querySelector('#fixgo');
+            return { text: b?.textContent.trim(), dis: b?.disabled, on: document.activeElement?.id };
+          });
+          check(fixAfterFail.text === 'Write into 1 file' && !fixAfterFail.dis && fixAfterFail.on === 'fixgo', `${at} failed #fixgo restores original label and keeps focus (${JSON.stringify(fixAfterFail)})`);
           await page.click('#fixgo');
           await waitUntil(() => fixWrites > 0, 15000, 50);
           check(fixWrites === 1, `${at} preserved #fixgo button still submits tag fixes`);
@@ -625,6 +659,44 @@ const waitUntil = async (fn, ms = 15000, step = 25) => {
           check(wentAway && cameBack, `${at} an Identify run's progress comes back after a failed read (${wentAway}, ${cameBack})`);
           idRunning = false;
           await page.waitForSelector('#idphase[data-phase="ready"]', { timeout: 15000 });
+
+          // Identify button (#idrun) stays busy across a page redraw and card refresh, deduplicates clicks, and keeps focus
+          let releaseIdFolder; folderHold = new Promise((res) => { releaseIdFolder = res; });
+          await page.fill('#folderadd', '/mnt/media/WhileIdRun');
+          await page.click('#folderbtn');
+          let relIdPost; idPostHold = new Promise((res) => { relIdPost = res; });
+          const seenIdPost = new Promise((res) => { idPostSeen = res; });
+          await page.focus('#idrun');
+          await page.evaluate(() => { document.querySelector('#idrun').dataset.before = '1'; });
+          await page.keyboard.press('Enter');
+          await Promise.race([seenIdPost, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /library/identify not seen')), 15000))]);
+          idPostSeen = null;
+          releaseIdFolder(); folderHold = null;
+          await page.waitForSelector('#idrun:not([data-before])', { timeout: 15000 });
+          const idBusyAfterRedraw = await page.evaluate(() => {
+            const b = document.querySelector('#idrun');
+            return { busy: b?.getAttribute('aria-busy'), ariaDis: b?.getAttribute('aria-disabled'), on: document.activeElement?.id };
+          });
+          await page.keyboard.press('Enter'); // duplicate press after redraw while POST is still in flight is ignored
+          await page.waitForTimeout(50);
+          check(idBusyAfterRedraw.busy === 'true' && idBusyAfterRedraw.ariaDis === 'true' && idBusyAfterRedraw.on === 'idrun' && idPostCount === 1, `${at} #idrun keeps busy state, focus, and deduplication across redraw (${JSON.stringify(idBusyAfterRedraw)}, posts=${idPostCount})`);
+          let relIdGet; idGetHold = new Promise((res) => { relIdGet = res; });
+          const seenIdGet = new Promise((res) => { idGetSeen = res; });
+          await page.evaluate(() => { document.querySelector('#idrun').dataset.before = '2'; });
+          relIdPost(); idPostHold = null;
+          await Promise.race([seenIdGet, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /library/identify not seen after POST')), 15000))]);
+          idGetSeen = null;
+          await page.keyboard.press('Enter'); // duplicate press while card refreshes is ignored
+          await page.waitForTimeout(50);
+          const idBusyDuringRefresh = await page.evaluate(() => {
+            const b = document.querySelector('#idrun');
+            return { busy: b?.getAttribute('aria-busy'), ariaDis: b?.getAttribute('aria-disabled'), count: b ? 1 : 0 };
+          });
+          check(idBusyDuringRefresh.busy === 'true' && idBusyDuringRefresh.ariaDis === 'true' && idPostCount === 1, `${at} #idrun stays busy until Identify card refreshes and deduplicates (${JSON.stringify(idBusyDuringRefresh)}, posts=${idPostCount})`);
+          relIdGet(); idGetHold = null;
+          await page.waitForSelector('#idrun:not([data-before])', { timeout: 15000 });
+          const idFocusedAfter = await page.evaluate(() => document.activeElement?.id);
+          check(idFocusedAfter === 'idrun', `${at} #idrun keeps keyboard focus after card refresh (${idFocusedAfter})`);
 
           // Restart scan poll for Add folder check
           scanningNow = true;
