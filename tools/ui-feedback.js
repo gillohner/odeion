@@ -348,6 +348,21 @@ const afterIntake = async (browser) => {
         };
       });
       ok(safeRules.landscape && safeRules.narrow, `feedback.css dialog rules include safe-area-inset-left/right (landscape=${safeRules.landscape}, narrow=${safeRules.narrow})`);
+      // The same with real insets (59 px on both sides, put in for env()), on a phone held sideways: at 568 px the dialog fills the
+      // screen and its padding keeps the text clear, at 610 px the box itself stays between them
+      await page.unroute(`${ORIGIN}/feedback.css`);
+      await page.route(`${ORIGIN}/feedback.css`, (r) => r.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(STATIC, 'feedback.css'), 'utf8').replace(/env\(safe-area-inset-(left|right), 0px\)/g, '59px') }));
+      for (const [width, height] of [[568, 320], [610, 340]]) {
+        await page.setViewportSize({ width, height });
+        await page.goto(`${ORIGIN}/__fb-host`);
+        await page.evaluate(() => { document.documentElement.dataset.shell = 'phone'; });
+        await page.getByRole('button', { name: 'Help and problem reports' }).click();
+        await page.getByRole('menuitem', { name: 'Report a problem…' }).click();
+        await page.getByRole('dialog', { name: 'Report a problem' }).waitFor();
+        const at = await page.evaluate(() => { const d = document.querySelector('.fb-dialog'); const b = d.getBoundingClientRect(); const s = getComputedStyle(d); return { shell: document.documentElement.dataset.shell, box: [Math.round(b.left), Math.round(b.right)], text: [Math.round(b.left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft)), Math.round(b.right - parseFloat(s.borderRightWidth) - parseFloat(s.paddingRight))] }; });
+        const [l, r] = width > 600 ? at.box : at.text;
+        ok(at.shell === 'phone' && l >= 59 && r <= width - 59, `${width}x${height} sideways with 59 px insets: the dialog's ${width > 600 ? 'box' : 'text'} stays between them (${JSON.stringify(at)})`);
+      }
       await ctx.close();
     }
     console.log(`${passed} passed`);

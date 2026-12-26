@@ -735,6 +735,39 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       check(!state.errors.length, `${at}: async settings forms: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
+    // 12. Last.fm's form: its sign-in, read again while the form is sent, waits for that and is drawn once the send has failed
+    {
+      const { context, page, state } = await open({ '/info': info(true) });
+      const reads = []; // (one per read of the sign-in, in the order asked, each held until let go)
+      await context.route('**/v1/sources/lastfm/signin', async (r) => {
+        await new Promise((go) => { reads.push({ go, req: r.request() }); });
+        await r.fulfill({ contentType: 'application/json', body: JSON.stringify({ source: 'lastfm', chosen: 'own', in_use: null, ways: [{ id: 'own', label: 'Own app', note: 'Create app', available: true, recommended: true }], details: { lastfm: { configured: false, connected: false } }, imports: [], places: [] }) }).catch(() => {});
+      });
+      let puts = 0; let refuse; const refused = new Promise((res) => { refuse = res; });
+      await context.route('**/v1/lastfm', async (r) => { if (r.request().method() !== 'PUT') return r.fallback(); puts++; await refused; return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Bad key' }) }).catch(() => {}); });
+      const until = async (fn, ms = 8000) => { for (const end = Date.now() + ms; !fn() && Date.now() < end;) await new Promise((res) => setTimeout(res, 20)); return !!fn(); };
+      const landed = async (x) => { x.go(); const a = await x.req.response(); if (a) await a.finished(); await page.evaluate(() => new Promise((res) => setTimeout(res, 50))); };
+      const lfForm = '#lfbody [data-lf="app"]';
+      await fx.go(page, '/settings/accounts');
+      const one = await until(() => reads.length === 1);
+      // (the scan's end draws the page again: a second read, while the first is still on its way)
+      state.fixtures['/info'] = info(false);
+      const two = await until(() => reads.length === 2);
+      if (one && two) {
+        await landed(reads[0]); await page.locator(lfForm).waitFor({ timeout: 6000 });
+        await page.locator(`${lfForm} input[name="key"]`).fill('a'.repeat(32)); await page.locator(`${lfForm} input[name="secret"]`).fill('sec');
+        await page.evaluate((q) => { document.querySelector(q).dataset.before = '1'; }, lfForm);
+        await page.locator(`${lfForm} button[type="submit"]`).click(); await until(() => puts === 1);
+        // (nothing is typed and nothing in the box has the focus any more: only the send holds the second answer back)
+        await page.evaluate((q) => { document.querySelectorAll(`${q} input`).forEach((i) => { i.value = ''; }); document.activeElement?.blur(); }, lfForm);
+        await landed(reads[1]);
+      }
+      const held = await page.locator(`${lfForm}[data-before]`).count() === 1; refuse();
+      const drawn = await page.locator(`${lfForm}:not([data-before])`).waitFor({ timeout: 4000 }).then(() => true, () => false);
+      check(one && two && puts === 1 && held && drawn && reads.length === 2, `${at}: Last.fm's sign-in read again while its form is sent waits, and is drawn once the send failed (${reads.length} reads, ${puts} sent, held ${held}, drawn ${drawn})`);
+      check(!state.errors.length, `${at}: Last.fm held: no page errors (${state.errors.join('; ')})`);
+      await context.close();
+    }
   }
   await browser.close();
   console.log(`\n${passed} ok, ${failed} FAIL`);
