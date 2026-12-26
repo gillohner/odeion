@@ -4301,3 +4301,16 @@ html[data-shell="phone"] body.kb-open .player { display: none; }
 .hperson-row .avatar { position: relative; overflow: hidden; }
 .hperson-av img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 .hperson-tags { margin-top: var(--sp-1h); margin-bottom: 0; }
+/* Phone: wrap Follow below a person card's details when narrow or text-zoomed so their name,
+   reason, and tags keep the row width instead of being squeezed beside Follow. */
+html[data-shell="phone"] .hpeople { container: hperson / inline-size; }
+@container hperson (width < 39ch) {
+  html[data-shell="phone"] .list-row.hperson-row:has(> [data-hfollow]) { flex-wrap: wrap; row-gap: var(--sp-2); }
+  html[data-shell="phone"] .list-row.hperson-row:has(> [data-hfollow]) > .grow { flex: 1 1 calc(100% - 58px); min-width: 0; }
+  html[data-shell="phone"] .list-row.hperson-row > [data-hfollow] { margin-left: auto; min-height: 44px; }
+}
+/* Smart collection editor: size number and exclude inputs in ch so they scale with text zoom
+   without clipping, and let text rule inputs share their row with Remove on phones. */
+.smartedit :is(#smlimit, #smminutes, #smexdays), .smartedit .smrule input.input[type="number"] { width: min(100%, 10ch); }
+.smartedit :is(#smexart, #smexgen) { width: min(100%, 22ch); }
+html[data-shell="phone"] .smrule > input.input:not([type="number"]) { max-width: calc(100% - 54px); }
