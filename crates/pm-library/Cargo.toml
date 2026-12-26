@@ -33,6 +33,8 @@ libc = "0.2"
 
 [dev-dependencies]
 hound = { workspace = true }
+# hooks: the speed test counts SQLite's steps, which a busy machine does not change
+rusqlite = { workspace = true, features = ["hooks"] }
 tempfile = "3"
 tokio = { workspace = true }
 serde_json = { workspace = true }

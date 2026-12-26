@@ -2332,7 +2332,43 @@ impl Library {
 mod tests {
     use super::*;
     use pm_model::{Album, Artist, AudioFile, AudioFormat, Isrc, Mbid, Track};
-    use std::time::Instant;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// The processor time this thread has used (Linux), without the time it waited for a busy machine.
+    fn cpu_time() -> Option<Duration> {
+        let s = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+        Some(Duration::from_nanos(s.split_whitespace().next()?.parse().ok()?))
+    }
+
+    /// Runs `f` and checks how much work it was, not how long it took: a busy machine changes the
+    /// clock, but not the number of SQLite's steps. A lost index, a worse plan or rows loaded for
+    /// every song add steps; the processor time is for work outside SQLite that grows with the
+    /// square of the library.
+    fn work<T>(lib: &Library, what: &str, limit: u64, f: impl FnOnce() -> T) -> T {
+        // Asked every 10 steps: a query that is shorter than that is not counted.
+        const EVERY: u32 = 10;
+        let steps = Arc::new(AtomicU64::new(0));
+        let seen = steps.clone();
+        let count = move || {
+            seen.fetch_add(EVERY.into(), Ordering::Relaxed);
+            false
+        };
+        lib.lock().progress_handler(EVERY as i32, Some(count)).unwrap();
+        let before = cpu_time();
+        let out = f();
+        let cpu = before.and_then(|b| Some(cpu_time()? - b)).unwrap_or_default();
+        lib.lock().progress_handler(0, None::<fn() -> bool>).unwrap();
+        let steps = steps.load(Ordering::Relaxed);
+        eprintln!("{what}: {steps} steps, limit {limit}, processor time {cpu:?}");
+        assert!(steps <= limit, "{what}: {steps} SQLite steps, limit {limit}");
+        assert!(
+            cpu < Duration::from_millis(600),
+            "{what} took {cpu:?} of processor time"
+        );
+        out
+    }
 
     fn sample_track(i: usize) -> Track {
         Track {
@@ -2532,21 +2568,15 @@ mod tests {
         })
         .unwrap();
 
-        let started = Instant::now();
-        let hits = lib
-            .search_tracks_by_suggested_tags(&["ambient".into()], false, 50)
-            .unwrap();
-        let narrow_ms = started.elapsed();
+        let hits = work(&lib, "narrow search", 6_000, || {
+            lib.search_tracks_by_suggested_tags(&["ambient".into()], false, 50)
+                .unwrap()
+        });
         assert_eq!(hits.len(), 50);
-        assert!(narrow_ms.as_millis() < 500, "search took {narrow_ms:?}");
-        let st_started = Instant::now();
-        let status = lib.suggested_tags_status(true, true).unwrap();
+        let status = work(&lib, "status", 400_000, || {
+            lib.suggested_tags_status(true, true).unwrap()
+        });
         assert_eq!(status.with_tags, 200);
-        assert!(
-            st_started.elapsed().as_millis() < 500,
-            "status took {:?}",
-            st_started.elapsed()
-        );
 
         // Broad label matching ALL 20,000 tracks (e.g. a top-level genre) must stay fast by only
         // loading artists for the first `limit` slice rather than all 20,000 rows.
@@ -2607,60 +2637,39 @@ mod tests {
             }
             tx.commit().unwrap();
         }
-        let bulk_plan_t = Instant::now();
-        let (bulk_plan, bulk_has_more) = lib.plan_bulk_lookup(100, 32, true).unwrap();
-        let bulk_plan_ms = bulk_plan_t.elapsed();
+        let (bulk_plan, bulk_has_more) = work(&lib, "bulk plan", 120_000, || {
+            lib.plan_bulk_lookup(100, 32, true).unwrap()
+        });
         assert!(!bulk_plan.is_empty());
         assert!(bulk_has_more);
 
-        let isrc_plan_t = Instant::now();
-        let (isrc_plan, isrc_has_more) = lib.plan_wanted_isrcs(100, 32).unwrap();
-        let isrc_plan_ms = isrc_plan_t.elapsed();
+        let (isrc_plan, isrc_has_more) = work(&lib, "ISRC plan", 150_000, || {
+            lib.plan_wanted_isrcs(100, 32).unwrap()
+        });
         assert!(isrc_plan.is_empty(), "all 2k wanted ISRCs are already mapped");
         assert!(!isrc_has_more);
 
-        let resolve_plan_t = Instant::now();
-        let resolve_plan = lib.next_resolve_candidates(100, 32, false).unwrap();
-        let resolve_plan_ms = resolve_plan_t.elapsed();
+        let resolve_plan = work(&lib, "resolve plan", 70_000, || {
+            lib.next_resolve_candidates(100, 32, false).unwrap()
+        });
         assert_eq!(resolve_plan.len(), 32);
 
-        let broad_started = Instant::now();
-        let broad_hits = lib
-            .search_tracks_by_suggested_tags(&["electronic".into()], false, 50)
-            .unwrap();
-        let broad_ms = broad_started.elapsed();
+        let broad_hits = work(&lib, "broad 20k search", 180_000, || {
+            lib.search_tracks_by_suggested_tags(&["electronic".into()], false, 50)
+                .unwrap()
+        });
         assert_eq!(broad_hits.len(), 50);
-        assert!(broad_ms.as_millis() < 200, "broad 20k search took {broad_ms:?}");
 
-        let wanted_started = Instant::now();
-        let wanted_hits = lib
-            .search_wanted_uris_by_suggested_tags(&["dub".into()], false, true, true)
-            .unwrap();
-        let wanted_ms = wanted_started.elapsed();
+        let wanted_hits = work(&lib, "2k wanted + 2k ISRC search", 110_000, || {
+            lib.search_wanted_uris_by_suggested_tags(&["dub".into()], false, true, true)
+                .unwrap()
+        });
         assert_eq!(wanted_hits.len(), 500);
-        assert!(
-            wanted_ms.as_millis() < 500,
-            "2k wanted+2k isrc search took {wanted_ms:?}"
-        );
 
-        let broad_status_started = Instant::now();
-        let broad_status = lib.suggested_tags_status(true, true).unwrap();
-        let broad_status_ms = broad_status_started.elapsed();
+        let broad_status = work(&lib, "broad 20k + 2k status", 1_000_000, || {
+            lib.suggested_tags_status(true, true).unwrap()
+        });
         assert_eq!(broad_status.with_tags, 20_500);
-        assert!(
-            broad_status_ms.as_millis() < 500,
-            "broad 20k+2k status took {broad_status_ms:?}"
-        );
-        eprintln!(
-            "20k+2k+2k bench: bulk_plan={:?} isrc_plan={:?} resolve_plan={:?} narrow_search={:?} broad_search={:?} wanted_search={:?} status={:?}",
-            bulk_plan_ms,
-            isrc_plan_ms,
-            resolve_plan_ms,
-            narrow_ms,
-            broad_ms,
-            wanted_ms,
-            broad_status_ms
-        );
     }
 
     #[test]
