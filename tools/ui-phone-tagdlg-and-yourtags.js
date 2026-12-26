@@ -328,6 +328,78 @@ const reachMetrics = (el) => {
         check(!state.errors.length, `${cfg.label}: duplicate suggestion no page errors`);
       } finally { await context.close(); }
     }
+
+    // 5. Phone Tag dialog keeps header (#tdclose) and #tdform (#tdinput + #tdadd) inside the viewport
+    //    without scrolling the outer dialog when suggestions fill the screen at 200% text size or short
+    //    soft-keyboard heights, while #tdsugg scrolls internally with usable height (>= 44 px).
+    for (const cfg of [
+      { label: '360x640-zoom200', width: 360, height: 640, zoom: 2 },
+      { label: '320x568-zoom200', width: 320, height: 568, zoom: 2 },
+      { label: '360x360-kbd', width: 360, height: 360, zoom: 1 },
+    ]) {
+      const sugFixtures = {
+        '/pubky': { body: { user: PID, name: 'Me', connected: true } },
+        '/tags': {
+          body: {
+            tags: [{ label: 'ambient', uri: fx.SONG }, { label: 'dub-techno', uri: fx.SONG }],
+            homeserver: { connected: true },
+          },
+        },
+        '/tags/suggestions': {
+          body: {
+            mine: [{ label: 'chillout', count: 8 }, { label: 'deep', count: 5 }, { label: 'focus', count: 3 }],
+            following: [{ label: 'drone', by: [PID] }, { label: 'night', by: [PID] }],
+            genres: [{ label: 'electronic' }, { label: 'techno' }],
+          },
+        },
+      };
+      const { context, page, state } = await fx.create(browser, cfg.width, {
+        mobile: true,
+        tracks: [longTrack],
+        fixtures: sugFixtures,
+      });
+      try {
+        await page.setViewportSize({ width: cfg.width, height: cfg.height });
+        await fx.go(page, '/song/lib-1');
+        if (cfg.zoom > 1) await textZoom(page, cfg.zoom);
+        await page.waitForSelector('#imore');
+        await page.locator('#imore').tap();
+        await page.locator('.menu .pop-item').filter({ hasText: /^Tag…$/ }).tap();
+        await page.waitForSelector('dialog.tagdialog #tdsugg [data-tsugg]');
+        await page.locator('#tdadd').tap();
+        await page.waitForFunction(() => /Enter a tag/i.test(document.querySelector('#tdmsg')?.textContent || ''));
+        await sleep(150);
+        const m = await page.evaluate(() => {
+          const d = document.querySelector('dialog.tagdialog');
+          const dr = d.getBoundingClientRect();
+          const cls = document.querySelector('#tdclose').getBoundingClientRect();
+          const inp = document.querySelector('#tdinput').getBoundingClientRect();
+          const add = document.querySelector('#tdadd').getBoundingClientRect();
+          const msg = document.querySelector('#tdmsg').getBoundingClientRect();
+          const body = document.querySelector('#tdbody');
+          const br = body.getBoundingClientRect();
+          const sugg = document.querySelector('#tdsugg');
+          const sr = sugg.getBoundingClientRect();
+          return {
+            dlgInView: dr.top >= 0 && dr.bottom <= innerHeight + 0.5,
+            dlgScrolls: d.scrollHeight > d.clientHeight + 1,
+            clsInView: cls.top >= dr.top - 0.5 && cls.bottom <= innerHeight + 0.5,
+            inpInView: inp.top >= dr.top && inp.bottom <= innerHeight + 0.5 && inp.bottom <= dr.bottom + 0.5,
+            addInView: add.top >= dr.top && add.bottom <= innerHeight + 0.5 && add.bottom <= dr.bottom + 0.5,
+            msgInView: msg.top >= dr.top && msg.bottom <= innerHeight + 0.5 && msg.bottom <= dr.bottom + 0.5,
+            bodyH: Math.round(br.height),
+            suggOverflowY: getComputedStyle(sugg).overflowY,
+            suggScrolls: sugg.scrollHeight > sugg.clientHeight + 1,
+            suggH: Math.round(sr.height),
+          };
+        });
+        check(m.dlgInView && !m.dlgScrolls, `${cfg.label}: Tag dialog stays inside viewport without outer scroll (${JSON.stringify(m)})`);
+        check(m.clsInView && m.inpInView && m.addInView && m.msgInView, `${cfg.label}: #tdclose, #tdinput, #tdadd, and #tdmsg stay visible without scrolling (${JSON.stringify(m)})`);
+        check(m.bodyH >= 52, `${cfg.label}: #tdbody keeps at least one tag chip row reachable (${m.bodyH} px)`);
+        check((m.suggOverflowY === 'auto' || m.suggOverflowY === 'scroll') && m.suggScrolls && m.suggH >= 44, `${cfg.label}: #tdsugg scrolls internally with usable height (${m.suggOverflowY}, scrolls=${m.suggScrolls}, h=${m.suggH})`);
+        check(!state.errors.length, `${cfg.label}: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
   } finally {
     await browser.close();
   }

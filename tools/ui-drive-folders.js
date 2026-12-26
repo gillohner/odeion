@@ -44,8 +44,9 @@ const tree = {
   f4: Array.from({ length: 40 }, (_, k) => ({ id: `f4-${k + 1}`, name: `Disc ${k + 1}` })),
 };
 
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
   let fails = 0; let oks = 0;
   const check = async (name, fn) => { try { await fn(); oks++; console.log('ok  ', name); } catch (e) { fails++; console.log('FAIL', name, '-', e.message.split('\n')[0]); } };
   for (const width of [1280, 1024, 768, 412]) {
@@ -322,6 +323,44 @@ const tree = {
         await page.locator('dialog.dialog[open] #dfadd').waitFor({ state: 'detached' });
         assert.deepEqual(adds, [{ provider: 'google', folder_id: 'f12', name: 'Singles' }], 'one add, of Singles');
         await page.waitForFunction(() => document.querySelector('#toast')?.textContent === 'Singles added; scanning', null, { timeout: 3000 });
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+  }
+  for (const cfg of [
+    { label: '320x568-zoom200', width: 320, height: 568, zoom: 2 },
+    { label: '360x360-kbd', width: 360, height: 360, zoom: 1 },
+  ]) {
+    await check(`Drive folder picker keeps #dfbox scrolling and buttons visible at ${cfg.label}`, async () => {
+      const { page, context, state } = await fx.create(browser, cfg.width, { mobile: true, fixtures });
+      const folders = Array.from({ length: 8 }, (_, k) => ({ id: `df${k}`, name: `Music Folder ${k + 1}` }));
+      await page.route('**/v1/library/drives/google/folders*', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(folders) }));
+      try {
+        await page.setViewportSize({ width: cfg.width, height: cfg.height });
+        await fx.go(page, '/settings/library');
+        if (cfg.zoom > 1) await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(cfg.zoom * 100)}%; text-size-adjust: ${Math.round(cfg.zoom * 100)}%; }` });
+        await page.locator('[data-dr-add="google"]').click();
+        await page.locator('dialog.dialog[open] [data-dfopen]').first().waitFor();
+        await page.evaluate(() => new Promise((r) => setTimeout(r, 150)));
+        const m = await page.evaluate(() => {
+          const d = document.querySelector('dialog[open]');
+          const dr = d.getBoundingClientRect();
+          const box = document.querySelector('#dfbox');
+          const br = box.getBoundingClientRect();
+          const add = document.querySelector('#dfadd').getBoundingClientRect();
+          const cls = document.querySelector('[data-dfclose]').getBoundingClientRect();
+          return {
+            dlgInView: dr.top >= 0 && dr.bottom <= innerHeight + 0.5,
+            dlgScrolls: d.scrollHeight > d.clientHeight + 1,
+            addInView: add.top >= dr.top && add.bottom <= innerHeight + 0.5 && add.bottom <= dr.bottom + 0.5,
+            clsInView: cls.top >= dr.top && cls.bottom <= innerHeight + 0.5 && cls.bottom <= dr.bottom + 0.5,
+            boxScrolls: box.scrollHeight > box.clientHeight + 1,
+            boxH: Math.round(br.height),
+          };
+        });
+        assert.equal(m.dlgInView && !m.dlgScrolls, true, `dialog fits viewport without outer scroll: ${JSON.stringify(m)}`);
+        assert.equal(m.addInView && m.clsInView, true, `Add and Cancel stay visible: ${JSON.stringify(m)}`);
+        assert.equal(m.boxScrolls && m.boxH >= 44, true, `#dfbox scrolls with >= 44 px height: ${JSON.stringify(m)}`);
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
