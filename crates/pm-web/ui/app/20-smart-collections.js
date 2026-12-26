@@ -103,11 +103,12 @@
     return bits.join('');
   };
 
-  const renderSuggestedSongs = ({ box, kind, id, onAdded, isCurrent }) => {
+  const renderSuggestedSongs = ({ box, kind, id, again = false, onAdded, isCurrent }) => {
     if (!box) return;
     state.colSugg = state.colSugg || {};
     const key = `${kind}:${id}`;
-    const entry = state.colSugg[key] || (state.colSugg[key] = { offset: 0, page: null, err: null, loading: false, reqSeq: 0 });
+    const entry = state.colSugg[key] || (state.colSugg[key] = { offset: 0, want: null, page: null, err: null, reqSeq: 0 });
+    if (!again) entry.err = null;
     const toRow = (s, k) => ({
       no: k + 1,
       title: s.title || 'Unknown track',
@@ -127,6 +128,7 @@
     const captureFocus = () => {
       const a = document.activeElement;
       if (!a || !box.contains(a)) return null;
+      if (a.id === 'sgsretry') return { kind: 'retry' };
       if (a.id === 'sgsothers') return { kind: 'others' };
       const row = a.closest('[data-srow]');
       const idx = row ? Number(row.dataset.srow) : -1;
@@ -136,57 +138,58 @@
       return null;
     };
 
-    const restoreFocus = (had, rows) => {
-      if (!had || !lostFocus()) return;
+    const restoreFocus = (had, rows, act = null) => {
+      if (!had || (act && act.acted()) || !lostFocus()) return;
+      const vis = (x) => (x && !x.hidden && x.getClientRects().length ? x : null);
+      const othersBtn = vis($('#sgsothers', box));
       let el = null;
-      if (had.kind === 'others') {
-        el = $('#sgsothers', box);
+      if (had.kind === 'retry') {
+        el = othersBtn || $('[data-sgadd="0"]', box);
+      } else if (had.kind === 'others') {
+        el = othersBtn;
       } else if (rows.length) {
         const matchIdx = had.uri ? rows.findIndex((r) => r.rawUri === had.uri) : -1;
         const idx = matchIdx >= 0 ? matchIdx : Math.min(Math.max(0, had.idx), rows.length - 1);
-        el = $(`[data-${had.kind === 'add' ? 'sgadd' : 'sgno'}="${idx}"]`, box);
+        el = vis($(`[data-${had.kind === 'add' ? 'sgadd' : 'sgno'}="${idx}"]`, box));
       }
-      if (!el) el = $('#sgsothers', box) || $('[data-sgadd="0"]', box);
-      if (el && !el.hidden) el.focus({ preventScroll: true });
+      if (!el) el = othersBtn || $('[data-sgadd="0"]', box);
+      if (el) el.focus({ preventScroll: true });
     };
 
-    const paint = () => {
+    const paint = (act = null) => {
       if (!box.isConnected || !isCurrent()) return;
       const had = captureFocus();
       const items = (entry.page && entry.page.items) || [];
       const more = !!(entry.page && entry.page.has_more);
       const head = `<div class="section-head"><h3>Suggested songs</h3><button type="button" class="btn sm" id="sgsothers"${more ? '' : ' hidden'}>Show others</button></div>`;
-      const errBanner = entry.err
-        ? `<div class="notice warn small retry" role="status">${esc(entry.err.message)} <button type="button" class="btn sm again" id="sgsretry">Try again</button></div>`
-        : '';
-      if (entry.err && !entry.page) {
-        box.innerHTML = head + errBanner;
-        const rt = $('#sgsretry', box);
-        if (rt) rt.onclick = () => fetchPage(entry.offset, rt);
-        return;
-      }
-      if (entry.loading && !entry.page) {
-        box.innerHTML = head + '<p class="muted small">Finding songs for this collection…</p>';
-        return;
-      }
-      if (!items.length) {
-        box.innerHTML = head + errBanner + '<p class="muted small">No suggested songs right now.</p>';
+      if (!items.length && entry.err) {
+        if ($('.sg-note', box)) return;
+        box.innerHTML = head + '<p class="muted small sg-note" role="status">Couldn’t find songs for this collection. <button type="button" class="link" id="sgsretry">Try again</button></p>';
         const ob = $('#sgsothers', box);
         if (ob) ob.onclick = () => fetchPage(0, ob);
         const rt = $('#sgsretry', box);
         if (rt) rt.onclick = () => fetchPage(entry.offset, rt);
         return;
       }
+      if (!entry.page) {
+        box.innerHTML = head + '<p class="muted small">Finding songs for this collection…</p>';
+        return;
+      }
+      if (!items.length) {
+        box.innerHTML = head + '<p class="muted small">No suggested songs right now.</p>';
+        const ob = $('#sgsothers', box);
+        if (ob) ob.onclick = () => fetchPage(0, ob);
+        restoreFocus(had, [], act);
+        return;
+      }
       const rows = items.map(toRow);
-      box.innerHTML = head + errBanner + songRows(rows, {
+      box.innerHTML = head + songRows(rows, {
         covers: true,
         numbers: 'index',
         listClass: 'suggest-list',
         under: (t) => (t.reason ? `<div class="sub">${esc(t.reason)}</div>` : ''),
         extra: (t, k) => `<span class="sg-actions"><button type="button" class="icon-btn sg-add" data-sgadd="${k}" title="${kind === 'smart' ? 'Pin to collection' : 'Add to collection'}" aria-label="${esc((kind === 'smart' ? 'Pin ' : 'Add ') + t.title)}">${icon('plus')}</button><button type="button" class="btn sm ghost sg-no" data-sgno="${k}" aria-label="Not this: ${esc(t.title)}">Not this</button></span>`,
       });
-      const rt = $('#sgsretry', box);
-      if (rt) rt.onclick = () => fetchPage(entry.offset, rt);
       bindSongRows(box, rows, {});
       $$('[data-sgadd]', box).forEach((btn) => {
         btn.onclick = async (e) => {
@@ -209,12 +212,14 @@
             if (!isCurrent()) return;
             if (entry.page && Array.isArray(entry.page.items)) {
               entry.page.items = entry.page.items.filter((x) => x.uri !== r.rawUri);
+              if (!entry.page.items.length) { entry.page = null; entry.err = null; }
             }
             toast(kind === 'smart' ? `Pinned “${r.title}”` : `Added “${r.title}”`);
+            entry.reqSeq++;
             if (onAdded) onAdded(r);
             else {
               paint();
-              fetchPage(entry.offset);
+              fetchPage(entry.want != null ? entry.want : entry.offset);
             }
           } catch {}
         };
@@ -230,9 +235,10 @@
             if (!isCurrent()) return;
             if (entry.page && Array.isArray(entry.page.items)) {
               entry.page.items = entry.page.items.filter((x) => x.uri !== r.rawUri);
+              if (!entry.page.items.length) { entry.page = null; entry.err = null; }
             }
             paint();
-            fetchPage(entry.offset);
+            fetchPage(entry.want != null ? entry.want : entry.offset);
           } catch {}
         };
       });
@@ -243,33 +249,39 @@
           fetchPage(next, ob);
         };
       }
-      restoreFocus(had, rows);
+      restoreFocus(had, rows, act);
     };
 
     const fetchPage = async (offset, anchorBtn = null) => {
       const seq = ++entry.reqSeq;
-      entry.offset = offset;
-      entry.loading = true;
-      entry.err = null;
-      if (!anchorBtn) paint();
+      entry.want = offset;
       const load = () => api('GET', `/${kind}/${encodeURIComponent(id)}/suggestions?offset=${offset}`);
+      const act = anchorBtn && document.activeElement === anchorBtn ? watchAct(true, anchorBtn) : null;
       try {
         const res = anchorBtn ? await busy(anchorBtn, load) : await load();
         if (seq !== entry.reqSeq || !isCurrent()) return;
-        entry.loading = false;
+        entry.offset = offset;
         entry.page = res;
         entry.err = null;
-        paint();
+        entry.want = null;
+        paint(act);
       } catch (er) {
+        if (seq === entry.reqSeq) entry.want = null;
         if (seq !== entry.reqSeq || !isCurrent()) return;
-        entry.loading = false;
+        const hadItems = !!(entry.page && Array.isArray(entry.page.items) && entry.page.items.length);
+        if (hadItems) {
+          entry.err = null;
+          return;
+        }
         entry.err = er;
-        paint();
+        if (!$('.sg-note', box)) paint(act);
+      } finally {
+        if (act) act.stop();
       }
     };
 
     paint();
-    fetchPage(entry.offset);
+    fetchPage(entry.want != null ? entry.want : entry.offset);
   };
 
   const renderSmartPage = async (api) => {
@@ -305,6 +317,7 @@
       box: $('#smsuggest', main),
       kind: 'smart',
       id: sid,
+      again: false,
       isCurrent: () => navGen === navAt && state.view === 'smart' && state.viewArg === sid,
       onAdded: () => render(),
     });

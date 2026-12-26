@@ -2,12 +2,12 @@
 // "Description" heading, an "Add one" link and a hint ("A few words about this collection, shown
 // with it when you share it.") for every collection nobody had described, about 130 px on a phone
 // under the songs, while the collection's ⋯ already offers "Add a description…". Now:
-//   * no description: no Description heading, no Add one, no hint; the songs are the page's last
-//     section; ⋯ › Add a description… opens the description box, and saving it sends the words
-//     and draws the Description section with them and Edit;
-//   * a description: the section shows it with Edit (named "Edit description"), which opens the
-//     box with the words in it; emptied there and saved, the section goes and the keyboard focus
-//     goes on to the collection's ⋯ (not lost to the page);
+//   * no description: no Description heading, no Add one, no hint; the last section is plsuggest
+//     and the songs are the one right before it; ⋯ › Add a description… opens the description box,
+//     and saving it sends the words and draws the Description section between them with them and Edit;
+//   * a description: the order is songs, description, suggestions; the section shows it with Edit
+//     (named "Edit description"), which opens the box with the words in it; emptied there and saved,
+//     the section goes and the keyboard focus goes on to the collection's ⋯ (not lost to the page);
 //   * a listener's collection keeps Add a description… in its ⋯;
 //   * no sideways scroll, no page errors.
 // At 360 and 412 px (phone, also in the Android app), 768 and 1280 px.
@@ -28,10 +28,11 @@ const withDesc = (text) => ({ ...fx.detail, playlist: { ...fx.detail.playlist, .
 const read = (page) => page.evaluate(() => {
   const main = document.querySelector('#main');
   const secs = [...main.querySelectorAll(':scope > .section')].filter((s) => s.getClientRects().length);
+  const ids = secs.map((s) => s.id);
   const heads = secs.map((s) => (s.querySelector('.section-head h3') || {}).textContent || '');
   const desc = document.querySelector('#pldesc');
   return {
-    heads, last: secs.length ? secs[secs.length - 1].id : null,
+    ids, heads, last: secs.length ? secs[secs.length - 1].id : null,
     desc: desc ? { text: desc.textContent.trim(), label: desc.getAttribute('aria-label') || '' } : null,
     hint: /A few words about this collection/.test(main.innerText) || /\bAdd one\b/.test(main.innerText),
     words: (() => { const s = desc && desc.closest('.section'); const p = s && s.querySelector(':scope > p'); return p ? p.textContent : null; })(),
@@ -65,7 +66,7 @@ const menuLabels = (page) => page.evaluate(() => [...document.querySelectorAll('
           let r = await read(page);
           check(!r.heads.includes('Description') && !r.desc, `${at}: no Description section (sections: ${r.heads.join(', ')})`);
           check(!r.hint, `${at}: no "Add one" or hint about descriptions on the page`);
-          check(r.last === 'plsongs', `${at}: the songs are the page's last section (${r.last})`);
+          check(r.last === 'plsuggest' && r.ids[r.ids.length - 2] === 'plsongs', `${at}: the last section is plsuggest and the songs are right before it (${r.ids.join(', ')})`);
           check(r.overflowX <= 0, `${at}: no sideways scroll (${r.overflowX})`);
           await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
           await page.screenshot({ path: path.join(SHOTS, `none-${at0.replace(' ', '-')}.png`) });
@@ -82,7 +83,7 @@ const menuLabels = (page) => page.evaluate(() => [...document.querySelectorAll('
           await page.waitForSelector('#pldesc', { timeout: 5000 }).catch(() => {});
           r = await read(page);
           check(puts.length === 1 && puts[0].description === WORDS, `${at}: saving sends the words (${JSON.stringify(puts)})`);
-          check(r.heads.includes('Description') && r.words === WORDS && r.desc && r.desc.text === 'Edit', `${at}: the Description section shows the words with Edit (${JSON.stringify(r)})`);
+          check(r.ids.join(',') === 'plsongs,pldescsec,plsuggest' && r.words === WORDS && r.desc && r.desc.text === 'Edit', `${at}: the order is songs, description, suggestions with Edit (${JSON.stringify(r)})`);
           // Rename with an empty name explains why nothing was saved instead of closing silently
           await page.click('#plmore');
           await page.waitForSelector('.menu');
@@ -112,7 +113,7 @@ const menuLabels = (page) => page.evaluate(() => [...document.querySelectorAll('
           await fx.go(page, '/playlist/c1');
           await page.waitForSelector('#pldesc');
           const r = await read(page);
-          check(r.heads.includes('Description') && r.words === WORDS, `${at}: the Description section shows the words`);
+          check(r.ids.join(',') === 'plsongs,pldescsec,plsuggest' && r.words === WORDS, `${at}: the order is songs, description, suggestions with the words (${r.ids.join(', ')})`);
           check(!!r.desc && r.desc.text === 'Edit' && r.desc.label === 'Edit description', `${at}: its button reads Edit, named "Edit description" (${JSON.stringify(r.desc)})`);
           check(!r.hint, `${at}: no hint about descriptions`);
           check(r.overflowX <= 0, `${at}: no sideways scroll (${r.overflowX})`);

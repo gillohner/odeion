@@ -281,7 +281,7 @@ html[data-shell="phone"] body.np-open .connbar.embed-left:not(.low) { left: 16px
 .main:has(> .stickyhead) { scroll-padding-top: 60px; }
 .main > * + * { margin-top: 28px; }
 /* A page drawn again keeps its height below until its later parts are back (app.js keepPlace) */
-.main[data-hold]::after { content: ''; display: block; height: var(--hold, 0); }
+.main[data-hold]::after { content: ''; display: block; height: var(--hold, 0); overflow-anchor: none; }
 
 /* ---- player bar ---- */
 .player {
@@ -2209,13 +2209,13 @@ html[data-shell="phone"] .ptag :is(.chiplink, .chipx) { align-self: stretch; hei
    in Zones and outputs) take a 44 px tap. They keep their look; an invisible layer centred on each reaches
    into the empty space around it. Each address added by hand gets a row of its own (46 px, so two forgets'
    layers never meet) with its forget beside it, so a forget never sits under another or away from its address. */
-html[data-shell="phone"] :is(.section-head, .pfnote, #rendsaved, .artist-hero .muted) .link { position: relative; }
+html[data-shell="phone"] :is(.section-head, .pfnote, .sg-note, #rendsaved, .artist-hero .muted) .link { position: relative; }
 html[data-shell="phone"] #rendsaved:not(:empty) { margin-top: var(--sp-2h); }
 html[data-shell="phone"] #rendsaved .rendrow { display: flex; align-items: center; gap: var(--sp-2); min-height: 46px; }
 html[data-shell="phone"] #rendsaved .rendrow code { min-width: 0; overflow-wrap: anywhere; }
 html[data-shell="phone"] #rendsaved .rendrow .link { flex: none; }
 html[data-shell="phone"] #rendsaved .rendsep { display: none; }
-html[data-shell="phone"] .switch::before, html[data-shell="phone"] :is(.section-head, .pfnote, #rendsaved, .artist-hero .muted) .link::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%); }
+html[data-shell="phone"] .switch::before, html[data-shell="phone"] :is(.section-head, .pfnote, .sg-note, #rendsaved, .artist-hero .muted) .link::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%); }
 .tf-code { font-size: var(--fs-xl); font-weight: var(--fw-bold); letter-spacing: 0.12em; padding: var(--sp-1) var(--sp-2h); border-radius: var(--radius-sm); background: var(--surface-2); }
 /* Guided setup (Sources › Qobuz, TIDAL full tracks): numbered step cards, secret fields with
    Show, a Check's answer in place, and the device code big enough to read across a room */
@@ -4228,6 +4228,7 @@ html[data-shell="phone"] body.kb-open .player { display: none; }
 .hperson-row .avatar { position: relative; overflow: hidden; }
 .hperson-av img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 .hperson-tags { margin-top: var(--sp-1h); margin-bottom: 0; }
+.sg-note .link { padding: 0; }
 .sg-actions { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; }
 .sg-no { white-space: nowrap; }
 @media (max-width: 600px) {
