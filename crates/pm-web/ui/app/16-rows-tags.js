@@ -355,7 +355,7 @@
   const bindRelRetry = () => {
     const rr = $('#irelretry', main); if (!rr) return;
     rr.onclick = () => retryPage(() => { state.viewArg.tries = 0; state.viewArg.refresh = 1; render(); return latestDraw(navGen); },
-      () => $('#irelretry', main) || ($('[data-gone]', main) && $('[data-back]', main)) || $('#ialbums .relsec h3', main));
+      () => $('#irelretry', main) || ($('[data-gone]', main) && $('[data-back]', main)) || $('#ialbums .relsec h3', main), rr);
   };
   const fmtOf = (id) => (state.formats && state.formats.get(id)) || null;
   const fmtBadge = (id) => { const f = fmtOf(id); return f ? `<span class="fmt ${f.dsd || f.hi_res ? 'hi' : f.lossless ? '' : 'lossy'}" title="Best file on this album">${esc(f.label)}</span>` : ''; };
@@ -670,8 +670,10 @@
     const inp = b.nextElementSibling; const hint = inp.nextElementSibling; const suggEl = hint.nextElementSibling;
     const dk = `${ht.page}|${g.scope}`;
     let pickingSugg = false;
-    suggEl.onpointerdown = () => { pickingSugg = true; };
-    suggEl.onmousedown = () => { pickingSugg = true; };
+    const onSuggDown = (e) => { pickingSugg = !!(e.target && e.target.closest('[data-tsugg]')); };
+    suggEl.onpointerdown = onSuggDown;
+    suggEl.onmousedown = onSuggDown;
+    suggEl.onpointercancel = () => { pickingSugg = false; };
     const close = () => { pickingSugg = false; heroDrafts.delete(dk); heroDraftFocus.delete(dk); inp.remove(); hint.remove(); suggEl.remove(); b.hidden = false; };
     if (focus) inp.focus();
     inp.oninput = () => { if (inp.value.trim()) heroDrafts.set(dk, inp.value); else heroDrafts.delete(dk); };
@@ -974,7 +976,7 @@
       const sg = $(`[data-htag-sugg="${sc}"]`, box);
       const inSugg = ae && sg && sg.contains(ae);
       const pendSugg = sg && sg.dataset.pendingSugg != null ? sg.dataset.pendingSugg : null;
-      return [sc, { value: t.value, sel: [t.selectionStart, t.selectionEnd, t.selectionDirection || 'none'], focus: ae === t, suggFocus: inSugg ? (ae.dataset?.tsugg || '') : pendSugg }];
+      return [sc, { value: t.value, sel: [t.selectionStart, t.selectionEnd, t.selectionDirection || 'none'], focus: ae === t, suggFocus: ae === t ? null : (inSugg ? (ae.dataset?.tsugg || '') : pendSugg) }];
     }));
     // A group's + or Try again with the focus keeps it across the redraw (Pubky's answer coming in);
     // a Try again gone meanwhile (your tags read, Pubky's answer in) hands it to the group's +, or, with

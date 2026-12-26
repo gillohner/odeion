@@ -286,6 +286,21 @@ const artistPayload = (mode) => {
       await page.waitForSelector('#ialbums .relsec h3');
       check(await page.evaluate(() => document.activeElement?.id === 'search'), `${tag}: Artist #irelretry does not steal focus from #search`);
 
+      // 2e. Artist page #irelretry: second tap on #irelretry while focus was elsewhere in main still restores focus
+      artistMode = 'error';
+      await fx.go(page, `/artist/${ARTIST_ID}`);
+      await page.waitForSelector('#ialbums #irelretry');
+      let relTap2; itemGate = new Promise((res) => { relTap2 = res; });
+      artistMode = 'ok';
+      await page.focus('#main [data-back]');
+      await page.evaluate(() => {
+        const rr = document.querySelector('#ialbums #irelretry');
+        rr.click();
+        rr.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      });
+      itemGate = null; relTap2();
+      check(await until(() => page.evaluate(() => document.activeElement?.matches('#ialbums .relsec h3'))), `${tag}: Artist #irelretry repeated tap with focus elsewhere in main still moves focus to release heading`);
+
       // 3a. View all releases catch #irelretry -> repeated error keeps #irelretry, success focuses h1
       itemStatus = 502;
       await fx.go(page, `/artist/${ARTIST_ID}/releases/albums`);

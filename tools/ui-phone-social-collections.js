@@ -192,12 +192,13 @@ async function checkPerson(browser, width, opts, label) {
         await page.locator('[data-funfollow="0"]').focus();
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
-        await page.mouse.click(230, 5);
+        const pb = await page.locator('.player').boundingBox();
+        await page.mouse.click(2, pb.y + 10);
         releaseBm();
         bmGate = null;
         await page.waitForFunction(() => !document.querySelector('[data-funfollow]'), null, { timeout: 3000 });
         const actId = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
-        check(actId === 'BODY', `${label}: tapping empty bar while Unfollow runs does not pull focus to #plnew (active=${actId})`);
+        check(actId === 'BODY', `${label}: tapping empty margin while Unfollow runs does not pull focus to #plnew (active=${actId})`);
 
         // The same when Unfollow fails: the button stays, the focus isn't put back on it
         await openFollowing();
@@ -205,13 +206,13 @@ async function checkPerson(browser, width, opts, label) {
         await page.locator('[data-funfollow="0"]').focus();
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
-        await page.mouse.click(230, 5);
+        await page.mouse.click(2, pb.y + 10);
         await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
         releaseBm();
         bmGate = null; bmFail = false;
         await page.waitForFunction(() => /Not removed/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 });
         const failId = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
-        check(failId === 'BODY' && (await page.locator('[data-funfollow="0"]').count()) === 1, `${label}: tapping empty bar while an Unfollow fails does not pull focus back onto it (active=${failId})`);
+        check(failId === 'BODY' && (await page.locator('[data-funfollow="0"]').count()) === 1, `${label}: tapping empty margin while an Unfollow fails does not pull focus back onto it (active=${failId})`);
 
         // Pressing the same busy Unfollow button again still moves focus to #plnew once removed (watchAct(had, b))
         await openFollowing();
@@ -282,12 +283,12 @@ async function checkPerson(browser, width, opts, label) {
         await drawnAgain();
         check(await until(() => folAsks.length > asked2), `${label}: second in-place redraw asks for followed collections`);
         await listsIn(asked2);
-        await page.mouse.click(230, 5);
+        await page.mouse.click(2, pb.y + 10);
         releaseBm();
         bmGate = null;
         await page.waitForFunction(() => !document.querySelector('[data-funfollow]'), null, { timeout: 3000 });
         const awayAfterRedraw = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
-        check(awayAfterRedraw === 'BODY', `${label}: tapping empty bar after in-place redraw does not pull focus to #plnew (active=${awayAfterRedraw})`);
+        check(awayAfterRedraw === 'BODY', `${label}: tapping empty margin after in-place redraw does not pull focus to #plnew (active=${awayAfterRedraw})`);
 
         // Failed Unfollow after in-place redraw restores focus to the redrawn [data-funfollow="0"]
         await openFollowing();

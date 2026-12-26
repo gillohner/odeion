@@ -79,8 +79,17 @@ const pageText = (page) => page.evaluate(() => document.getElementById('main').i
     }
     // ---- service 403 / 429 on an item page names the service (and keeps Pubky busy) ----------
     for (const [status, raw, want] of [
-      [403, 'TIDAL answered 403', 'TIDAL refused this request'],
+      [403, 'TIDAL answered 403', 'TIDAL refused this request (your plan or region may not include it) · Settings › Music services.'],
       [429, 'Pubky is busy (429)', 'Pubky is busy; try again in a minute.'],
+      [403, 'Last.fm refused (403 forbidden)', 'Last.fm refused this request (your plan or region may not include it).'],
+      [503, 'Internet Archive answered 503', 'The Internet Archive isn\'t answering right now; try again later.'],
+      [403, 'Internet Archive answered 403', 'The Internet Archive refused this request (your plan or region may not include it).'],
+      [401, 'YouTube search needs a key (401 unauthorized)', 'YouTube wants you to sign in again · Settings › Music services.'],
+      [503, 'Pubky answered 503', 'Your homeserver isn\'t answering right now; try again later.'],
+      [504, 'Radio is timed out', 'The service took too long to answer; try again.'],
+      [401, 'ListenBrainz answered 401', 'ListenBrainz wants you to sign in again.'],
+      [403, 'radio directory answered 403', 'The radio directory refused this request (your plan or region may not include it).'],
+      [403, 'Audius answered 403', 'Audius refused this request (your plan or region may not include it).'],
     ]) {
       const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: { '/item/song/tidal-123': { status, body: { error: raw } } } });
       await fx.go(page, '/song/tidal-123');

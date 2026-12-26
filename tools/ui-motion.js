@@ -102,7 +102,12 @@ const settledLyricsScroll = (page) => page.$eval('#nplyrics .lyric-lines', (box)
     const seek = state.hits.slice(hits0).find((x) => /\/zones\/linn\/transport|\/zones\/linn\/seek/.test(x.v) && x.body && x.body.includes(String(TAP)));
     check(!!seek, `${at}: a tap on a line asks the node to play from its time (${seek ? seek.v : 'no seek sent'})`);
     // …and once the node is there, the panel follows that line at once (the tap's own hold is over)
-    state.send({ ...zone, now_playing: { ...np, position_ms: TAP + 500 } }); await sleep(1000);
+    state.send({ ...zone, now_playing: { ...np, position_ms: TAP + 500 } });
+    await page.waitForFunction((ms) => {
+      const box = document.querySelector('#nplyrics .lyric-lines');
+      return box?.querySelector('.lyric-line.on')?.dataset.ms === String(ms) && !box.dataset.auto;
+    }, TAP);
+    await settledLyricsScroll(page);
     const followed = await page.evaluate(() => { const box = document.querySelector('#nplyrics .lyric-lines'); const on = box.querySelector('.lyric-line.on'); const b = box.getBoundingClientRect(); const o = on && on.getBoundingClientRect(); return { ms: on && on.dataset.ms, frac: on ? (o.top - b.top + o.height / 2) / b.height : null }; });
     check(followed.ms === String(TAP) && followed.frac != null && followed.frac > 0.15 && followed.frac < 0.55, `${at}: the tapped line is followed at once (${followed.ms}, ${followed.frac != null ? Math.round(followed.frac * 100) : '?'}% down the panel)`);
     state.send({ ...zone, now_playing: { ...np, position_ms: 61000 } });

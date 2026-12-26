@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-26
 
+- **Service errors now name Last.fm, the Internet Archive, YouTube, and your homeserver cleanly without sending you to *Music services* for services set up elsewhere, and tapping between tag suggestions or scrolling them closes an empty tag box.** Keeping focus in a hero tag box while suggestions finish loading no longer lets suggestions steal focus, and a second tap on *Try again* for an artist's releases or bookmarked albums keeps keyboard focus on the page even when focus started elsewhere. Tests: `tools/ui-failed-reads.js`, `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-item-match-and-relretry-focus.js`, `tools/ui-library-sort.js`.
 - **Volume in *Now playing* and the volume panel now uses Mute and the slider without *−* and *+* buttons,** giving the slider the full width while keeping touch targets and safe first-touch behaviour. Tests: `tools/ui-nowplaying-phone.js`, `tools/ui-safari-remote.js`, `tools/ui-sound-pill-idle.js`, `tools/ui-zone-card-mute.js`.
 - **On a phone, song, album and artist initials fit inside their cover at 200 % text size,** instead of being clipped at the edges. Test: `tools/ui-hero-cover-fallback.js`.
 - **In *Edit smart collection* on a phone, *Add a rule* leaves room below a rule's remove button,** and a preview that fails to load offers *Try again* in place. Test: `tools/ui-smart-summary.js`.

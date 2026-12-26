@@ -387,7 +387,21 @@ async function failedFavourites(browser, width, late = false) {
     letGo();
     await page.waitForFunction(() => document.querySelector('#albumsfavretry')?.getAttribute('aria-busy') !== 'true', null, { timeout: 6000 });
     assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute('data-lfav')), true, `${width}: retry does not steal focus when user moved away`);
+    // Second tap on #albumsfavretry while focus was elsewhere in main still restores focus to first album on recovery
+    await page.locator('[data-lfav]').focus();
+    await page.evaluate(() => document.querySelector('#albumsfavretry').click());
+    await page.waitForFunction(() => document.querySelector('#albumsfavretry')?.getAttribute('aria-busy') === 'true', null, { timeout: 4000 });
+    await held(3);
+    delete state.fixtures['/favourites'];
+    await page.click('#albumsfavretry', { force: true });
+    letGo();
+    await page.waitForFunction(() => document.querySelectorAll('#albumgrid .tile').length === 1, null, { timeout: 6000 })
+      .catch(() => assert.fail(`${width}: Try again lists the bookmarks after second tap`));
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.album), '3', `${width}: repeated tap on #albumsfavretry with focus elsewhere in main still moves focus to first tile`);
+    state.fixtures['/favourites'] = { status: 503, body: { error: 'The homeserver did not answer' } };
     await page.unroute(/\/v1\/favourites(\?|$)/, hold);
+    await page.reload();
+    await page.waitForSelector('#albumsfavretry');
     // Readable again via keyboard: Try again lists them and moves focus to the first tile
     delete state.fixtures['/favourites'];
     await page.getByRole('button', { name: 'Try again' }).focus();

@@ -728,7 +728,7 @@
               fl.then(clear, () => { if (favLoad === fl) favRedraw = null; });
             }
             if (gen === navGen) await render();
-          }, () => ['#albumsfavretry', '#albumgrid .tile', '[data-lfav]'].map((q) => firstShown(q, main)).find(Boolean)); };
+          }, () => ['#albumsfavretry', '#albumgrid .tile', '[data-lfav]'].map((q) => firstShown(q, main)).find(Boolean), fr); };
           const grid = $('#albumgrid');
           if (grid) {
             let stop = () => {};
