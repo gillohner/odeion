@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-26
 
+- **On a phone without a node, bookmarked songs on your phone whose bookmark uses a hyphenated ISRC or `http://`/`www.` MusicBrainz link now open the song’s page instead of a broken link, and reading bookmark names no longer copies your whole song list on every batch.** Tests: `crates/pm-offline/tests/phone_mode.rs`, `crates/pm-offline/src/phone/songs.rs`, `tools/ui-phone-bookmark-names.js`.
 - **On a phone, song, album and artist initials fit inside their cover at 200 % text size,** instead of being clipped at the edges. Test: `tools/ui-hero-cover-fallback.js`.
 - **In *Edit smart collection* on a phone, *Add a rule* leaves room below a rule's remove button,** and a preview that fails to load offers *Try again* in place. Test: `tools/ui-smart-summary.js`.
 - **Sharing or deleting a collection keeps its dialog open on an error and shows progress while waiting.** Tapping *Share*, *Share & tag*, or *Delete collection…* › *Delete* now spins the button until the answer arrives and lets you try again in one tap instead of reopening the menu or dialog; *Bookmarks* also formats counts from other services above a thousand with commas (`1,000 from other services`). Tests: `tools/ui-menu-remove-last.js`, `tools/ui-favourites-count.js`.

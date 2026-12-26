@@ -9,20 +9,13 @@ use base64::Engine;
 /// recordings, artists and release groups, `isrc-<ISRC>`, else
 /// `u-<base64url of the link>`.
 pub fn page_id(url: &str) -> String {
-    for prefix in [
-        "https://musicbrainz.org/recording/",
-        "https://musicbrainz.org/artist/",
-        "https://musicbrainz.org/release-group/",
-    ] {
-        if let Some(m) = url.strip_prefix(prefix) {
-            if pm_model::Mbid::parse(m.trim_end_matches('/')).is_ok() {
-                return format!("mb-{}", m.trim_end_matches('/'));
-            }
-        }
-    }
-    if let Some(i) = url.strip_prefix("https://musicbrainz.org/isrc/") {
-        if pm_model::Isrc::parse(i).is_ok() {
-            return format!("isrc-{}", i.to_ascii_uppercase());
+    if let Ok(mb) = pm_model::MusicUri::parse(url) {
+        match mb {
+            pm_model::MusicUri::Recording { mbid }
+            | pm_model::MusicUri::Artist { mbid }
+            | pm_model::MusicUri::ReleaseGroup { mbid } => return format!("mb-{mbid}"),
+            pm_model::MusicUri::Isrc { isrc } => return format!("isrc-{isrc}"),
+            pm_model::MusicUri::Release { .. } | pm_model::MusicUri::Service(_) => {}
         }
     }
     let link = match service_item(url) {
@@ -219,6 +212,14 @@ mod tests {
         );
         // Anything else keeps the base64 id, and an id never carries more than itself
         assert!(page_id("https://example.org/track/1").starts_with("u-"));
+        assert_eq!(
+            page_id("https://musicbrainz.org/isrc/US-RC1-76-07839"),
+            "isrc-USRC17607839"
+        );
+        assert_eq!(
+            page_id("http://www.musicbrainz.org/recording/33333333-3333-4333-8333-333333333333"),
+            "mb-33333333-3333-4333-8333-333333333333"
+        );
         assert_eq!(url_of_page("song", "tidal-1?x=1"), None);
         assert_eq!(url_of_page("song", "youtube-bSnlKl_PoQU&t=1"), None);
     }

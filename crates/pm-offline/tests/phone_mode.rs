@@ -2727,3 +2727,83 @@ async fn shared_resolve_accepts_all_pubky_link_formats() {
     }
     srv.abort();
 }
+
+#[tokio::test]
+async fn phone_mode_describe_normalizes_local_isrc_page_and_canonical_lookup() {
+    let f = Fixture::new().await;
+    let upload = |name: &'static str, bytes: Vec<u8>| {
+        let f = &f;
+        async move {
+            let up: Value = f
+                .http
+                .post(format!("{}/v1/library/uploads", f.base))
+                .bearer_auth(f.phone.key())
+                .json(&json!({ "name": name, "size": bytes.len() }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let id = up["id"].as_str().unwrap().to_string();
+            let done: Value = f
+                .http
+                .put(format!("{}/v1/library/uploads/{id}?offset=0", f.base))
+                .bearer_auth(f.phone.key())
+                .body(bytes)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(done["state"], "stored", "{done}");
+        }
+    };
+
+    const MBID: &str = "33333333-3333-4333-8333-333333333333";
+    upload(
+        "local-isrc.flac",
+        tagged_flac(&["TITLE=Local ISRC Song", "ISRC=USRC17607839"]),
+    )
+    .await;
+    upload(
+        "local-mb.flac",
+        tagged_flac(&["TITLE=Local MB Song", &format!("MUSICBRAINZ_TRACKID={MBID}")]),
+    )
+    .await;
+
+    let raw_isrc = "https://musicbrainz.org/isrc/US-RC1-76-07839";
+    let raw_mb = format!("http://www.musicbrainz.org/recording/{MBID}");
+    let r = f
+        .http
+        .post(format!("{}/v1/discover/describe", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({
+            "uris": [raw_isrc, raw_mb, "https://tidal.com/track/2"],
+            "cached_only": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let rows: Vec<Value> = r.json().await.unwrap();
+    assert_eq!(rows.len(), 3);
+
+    assert_eq!(rows[0]["uri"], raw_isrc);
+    assert_eq!(rows[0]["title"], "Local ISRC Song");
+    assert_eq!(rows[0]["kind"], "track");
+    assert_eq!(rows[0]["plays_from"]["service"], "library");
+    assert_eq!(rows[0]["page"], "https://musicbrainz.org/isrc/USRC17607839");
+
+    assert_eq!(rows[1]["uri"], raw_mb);
+    assert_eq!(rows[1]["title"], "Local MB Song");
+    assert_eq!(rows[1]["plays_from"]["service"], "library");
+    assert_eq!(
+        rows[1]["page"],
+        format!("https://musicbrainz.org/recording/{MBID}")
+    );
+
+    assert_eq!(rows[2]["uri"], "https://tidal.com/track/2");
+    assert_eq!(rows[2]["site"], "TIDAL");
+}

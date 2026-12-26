@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -165,7 +165,36 @@ impl Songs {
     }
 
     pub fn get(&self, id: i64) -> Option<Song> {
-        self.list().into_iter().find(|s| s.id == id)
+        self.index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+    }
+
+    /// Look up songs whose normalized canonical URL (`MusicUri::to_url()`) is in `keys`, without
+    /// cloning the entire library list.
+    pub fn find_by_canonical(&self, keys: &HashSet<String>) -> HashMap<String, Song> {
+        if keys.is_empty() {
+            return HashMap::new();
+        }
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = HashMap::new();
+        for s in index.iter() {
+            let Some(raw) = s.canonical.as_deref() else {
+                continue;
+            };
+            if keys.contains(raw) {
+                out.entry(raw.to_string()).or_insert_with(|| s.clone());
+            } else if let Ok(uri) = pm_model::MusicUri::parse(raw) {
+                let norm = uri.to_url();
+                if keys.contains(&norm) {
+                    out.entry(norm).or_insert_with(|| s.clone());
+                }
+            }
+        }
+        out
     }
 
     pub fn path_of(&self, s: &Song) -> PathBuf {
@@ -401,12 +430,15 @@ impl Songs {
 
     /// The cover of an album, when one of its songs had one.
     pub fn cover(&self, album: i64) -> Option<PathBuf> {
-        self.list()
-            .into_iter()
-            .filter(|s| s.album_id() == Some(album))
-            .find_map(|s| s.cover)
-            .map(|c| self.dir.join("covers").join(c))
-            .filter(|p| p.is_file())
+        let cover = {
+            let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+            index
+                .iter()
+                .filter(|s| s.album_id() == Some(album))
+                .find_map(|s| s.cover.clone())
+        }?;
+        let p = self.dir.join("covers").join(cover);
+        p.is_file().then_some(p)
     }
 
     /// Songs whose title, artist or album has every word of `q`.
@@ -1189,5 +1221,52 @@ mod tests {
         .unwrap();
         p.songs().repair_missing_durations(&|| true);
         assert_eq!(std::fs::read(&list_path).unwrap(), bad);
+    }
+
+    #[test]
+    fn find_by_canonical_matches_requested_keys_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let songs = Songs::open(dir.path()).unwrap();
+        let mk = |id: i64, title: &str, canonical: Option<&str>| Song {
+            id,
+            file: format!("{id}.flac"),
+            title: title.into(),
+            artists: vec!["Artist".into()],
+            album: None,
+            album_artist: None,
+            year: None,
+            track_no: None,
+            disc_no: None,
+            duration_ms: Some(10_000),
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            bytes: 100,
+            cover: None,
+            canonical: canonical.map(str::to_string),
+        };
+        let mb = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+        let isrc_norm = "https://musicbrainz.org/isrc/USRC17607839";
+        *songs.index.lock().unwrap() = vec![
+            mk(1, "MB Song", Some(mb)),
+            mk(
+                2,
+                "ISRC Song",
+                Some("http://www.musicbrainz.org/isrc/US-RC1-76-07839"),
+            ),
+            mk(
+                3,
+                "Other MB",
+                Some("https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222"),
+            ),
+            mk(4, "No Canonical", None),
+        ];
+
+        assert!(songs.find_by_canonical(&HashSet::new()).is_empty());
+
+        let wanted: HashSet<String> = [mb.to_string(), isrc_norm.to_string()].into_iter().collect();
+        let found = songs.find_by_canonical(&wanted);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[mb].id, 1);
+        assert_eq!(found[isrc_norm].id, 2);
     }
 }

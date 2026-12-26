@@ -162,7 +162,8 @@
   // A page id is the canonical identity in short form: mb-<mbid>, isrc-<ISRC>, a service's own page as <service>-<id>,
   // else u-<base64url of the link>. A service's link gets one page however it was shared: what a share adds (?si=…,
   // &t=42s, a user name) is never in an address. pm-sources/src/pages.rs makes the same ids.
-  const idOf = (uri) => { let m = uri.match(/^https:\/\/musicbrainz\.org\/(recording|artist|release-group)\/([0-9a-f-]{36})$/); if (m) return 'mb-' + m[2]; m = uri.match(/^https:\/\/musicbrainz\.org\/isrc\/([A-Za-z0-9]{12})$/); if (m) return 'isrc-' + m[1].toUpperCase(); const s = svcLink(uri); if (!s) return 'u-' + b64u(uri); return s.url ? 'u-' + b64u(s.url) : `${s.svc}-${s.id}`; };
+  const mbPage = (uri) => { let u; try { u = new URL(uri); } catch { return null; } if (!/^https?:$/.test(u.protocol) || !/^(?:(?:www|beta)\.)?musicbrainz\.org$/i.test(u.hostname)) return null; const p = u.pathname.split('/').filter(Boolean); if (p.length >= 2 && /^(?:recording|artist|release-group)$/.test(p[0]) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(p[1])) return { kind: p[0] === 'release-group' ? 'album' : p[0] === 'artist' ? 'artist' : 'track', id: 'mb-' + p[1].toLowerCase() }; if (p.length >= 2 && p[0] === 'isrc') { const c = p[1].replace(/[-\s]/g, '').toUpperCase(); if (/^[A-Z0-9]{12}$/.test(c)) return { kind: 'track', id: 'isrc-' + c }; } return null; };
+  const idOf = (uri) => { const mb = mbPage(uri); if (mb) return mb.id; const s = svcLink(uri); if (!s) return 'u-' + b64u(uri); return s.url ? 'u-' + b64u(s.url) : `${s.svc}-${s.id}`; };
   // A service's own song/album/artist page has a readable id (/song/tidal-1), as on the node
   const SVC_HOSTS = { 'tidal.com': 'tidal', 'listen.tidal.com': 'tidal', 'www.tidal.com': 'tidal', 'www.deezer.com': 'deezer', 'deezer.com': 'deezer', 'open.spotify.com': 'spotify', 'open.qobuz.com': 'qobuz', 'play.qobuz.com': 'qobuz', 'www.qobuz.com': 'qobuz', 'qobuz.com': 'qobuz', 'www.youtube.com': 'youtube', 'youtube.com': 'youtube', 'm.youtube.com': 'youtube', 'music.youtube.com': 'youtube', 'youtu.be': 'youtube' };
   const SVC_BASES = { tidal: 'https://tidal.com', deezer: 'https://www.deezer.com', spotify: 'https://open.spotify.com' };
@@ -191,7 +192,7 @@
   };
   // A phone without a node has pages of TIDAL's and Qobuz's items only: another service's link opens its site there
   const noPageHere = (uri) => { const s = phoneMode() && !offers('discover') ? svcLink(uri) : null; return !!s && !['tidal', 'qobuz'].includes(s.svc); };
-  const discoverLinkKind = (uri) => { const m = /^https:\/\/musicbrainz\.org\/(recording|artist|release-group)\/([0-9a-f-]{36})$/.exec(uri || ''); if (m) return m[1] === 'release-group' ? 'album' : m[1] === 'artist' ? 'artist' : 'track'; if (/^https:\/\/musicbrainz\.org\/isrc\/[A-Za-z0-9]{12}$/.test(uri || '')) return 'track'; const s = svcLink(uri); return s ? s.kind : 'other'; };
+  const discoverLinkKind = (uri) => { const mb = mbPage(uri); if (mb) return mb.kind; const s = svcLink(uri); return s ? s.kind : 'other'; };
   // The page kind of an item: one of kind other is what its link says (an album's link is never read as the song of that number)
   const linkSeg = (kind, uri) => itemSeg(!kind || kind === 'other' ? discoverLinkKind(uri) : kind);
   // The song page for a queue item: a library track, or a service track by its page.
