@@ -265,12 +265,13 @@ impl MusicBrainzClient {
         loop {
             attempt += 1;
             let mut turn = take_turn(url.as_str(), self.config.min_interval).await;
-            let resp = self
-                .http
-                .get(url.clone())
-                .send()
-                .await
-                .map_err(|e| LibraryError::MusicBrainz(e.to_string()))?;
+            let resp = self.http.get(url.clone()).send().await.map_err(|e| {
+                if e.is_timeout() {
+                    LibraryError::MusicBrainz(e.to_string())
+                } else {
+                    LibraryError::MusicBrainzNetwork(e.to_string())
+                }
+            })?;
             let status = resp.status();
             if status == reqwest::StatusCode::NOT_FOUND {
                 return Ok(None);
@@ -316,6 +317,16 @@ impl MusicBrainzClient {
     pub async fn recordings_by_isrc(&self, isrc: &Isrc) -> Result<Vec<Mbid>> {
         let v = self.get(&format!("isrc/{isrc}"), &[]).await?;
         Ok(v.map(|v| parse_isrc_recordings(&v)).unwrap_or_default())
+    }
+
+    /// Resolve an ISRC via the shared MusicBrainz gate (`isrc/{isrc}?inc=artists`) into the best
+    /// recording MBID and its credited `(artist_mbid, artist_name)` pairs.
+    pub async fn isrc_recording_and_artists(
+        &self,
+        isrc: &Isrc,
+    ) -> Result<Option<(Mbid, Vec<(Mbid, String)>)>> {
+        let v = self.get(&format!("isrc/{isrc}"), &[("inc", "artists")]).await?;
+        Ok(v.and_then(|v| parse_isrc_recording_and_artists(&v)))
     }
 
     /// Entities linked to a URL in MusicBrainz's URL relationships. Empty if
@@ -432,6 +443,34 @@ pub fn parse_isrc_recordings(v: &Value) -> Vec<Mbid> {
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|r| mbid_at(r, "id")).collect())
         .unwrap_or_default()
+}
+
+pub fn parse_isrc_recording_and_artists(v: &Value) -> Option<(Mbid, Vec<(Mbid, String)>)> {
+    let recs = v.get("recordings").and_then(Value::as_array)?;
+    for rec in recs {
+        let Some(rec_mbid) = mbid_at(rec, "id") else {
+            continue;
+        };
+        let artists = rec
+            .get("artist-credit")
+            .and_then(Value::as_array)
+            .map(|ac| {
+                ac.iter()
+                    .filter_map(|c| {
+                        let aid = mbid_at(&c["artist"], "id")?;
+                        let name = c["artist"]["name"]
+                            .as_str()
+                            .or_else(|| c["name"].as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        Some((aid, name))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Some((rec_mbid, artists));
+    }
+    None
 }
 
 pub fn parse_url_relations(v: &Value) -> Vec<(MusicEntity, Mbid)> {

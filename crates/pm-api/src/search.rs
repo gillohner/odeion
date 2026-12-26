@@ -41,6 +41,9 @@ pub struct SearchParams {
     /// Tag labels, comma-separated: the same as `#label` words in `q` (several: all of them).
     #[serde(default)]
     pub tags: Option<String>,
+    /// Include Pinakes suggested tags (`true` by default; `false` leaves them out).
+    #[serde(default)]
+    pub suggested: Option<bool>,
 }
 
 /// `q` with the `tags` parameter folded in as `#label` words, so one grammar serves both.
@@ -195,6 +198,7 @@ pub(crate) async fn search(
     }
     let scope = p.scope.clone().unwrap_or_default();
     let limit = p.limit.unwrap_or(20).clamp(1, 50);
+    let include_suggested = p.suggested.unwrap_or(true);
     let sources = if q.is_empty() {
         Vec::new()
     } else if !hash_tags(&q).is_empty() {
@@ -218,6 +222,11 @@ pub(crate) async fn search(
             let who = crate::accounts::asking();
             // One answer per term whatever its case; a pasted link keeps its case (ids in paths
             // differ by it)
+            let base_src = if !include_suggested && src == "library" {
+                format!("{src}|nosug")
+            } else {
+                src.clone()
+            };
             let key = (
                 if matches!(identifier(&q), Some(Ident::Link(_))) {
                     q.clone()
@@ -225,9 +234,9 @@ pub(crate) async fn search(
                     q.to_lowercase()
                 },
                 if owner {
-                    src.clone()
+                    base_src
                 } else {
-                    format!("{src}|{}", who.tag())
+                    format!("{base_src}|{}", who.tag())
                 },
             );
             let epoch = s.search_library_epoch.load(Ordering::SeqCst);
@@ -245,8 +254,11 @@ pub(crate) async fn search(
                 }
                 None => {
                     let started = Instant::now();
-                    let res =
-                        tokio::time::timeout(SOURCE_TIMEOUT, one_source(&s, &src, &q, limit, owner)).await;
+                    let res = tokio::time::timeout(
+                        SOURCE_TIMEOUT,
+                        one_source(&s, &src, &q, limit, owner, include_suggested),
+                    )
+                    .await;
                     let ms = started.elapsed().as_millis() as u64;
                     let a = match res {
                         Ok(Ok((hits, counts))) => SourceAnswer {
@@ -307,12 +319,18 @@ async fn one_source(
     q: &str,
     limit: u32,
     owner: bool,
+    include_suggested: bool,
 ) -> Result<Found, String> {
     match src {
-        "library" => Ok((
-            library(s, q, limit, owner).map_err(|e| e.to_string())?,
-            Vec::new(),
-        )),
+        "library" => {
+            let st = s.clone();
+            let q = q.to_string();
+            let hits = tokio::task::spawn_blocking(move || library(&st, &q, limit, owner, include_suggested))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok((hits, Vec::new()))
+        }
         "pubky" => pubky(s, q, limit, owner).await,
         "people" => people(s, q, limit).await,
         "posts" => posts(s, q, limit).await,
@@ -424,11 +442,14 @@ pub(crate) fn file_quality(f: &pm_model::AudioFile) -> &'static str {
     }
 }
 
-/// `#chill #90s` in the library: what you tagged with all of them (your tags table, offline).
+/// `#chill #90s` in the library: what you tagged with all of them (your tags table, offline),
+/// followed by songs carrying matching Pinakes suggested tags (when `include_suggested` is true).
 fn library_tagged(
     lib: &pm_library::Library,
     labels: &[String],
     limit: u32,
+    owner: bool,
+    include_suggested: bool,
 ) -> pm_library::Result<Vec<SearchHit>> {
     let mut by_uri: HashMap<String, Vec<String>> = HashMap::new();
     for t in lib
@@ -444,6 +465,10 @@ fn library_tagged(
         .collect::<Vec<_>>()
         .join(" ");
     let mut out = Vec::new();
+    let mut seen_tracks: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut seen_recs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_isrcs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_pages: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (uri, got) in by_uri {
         if !labels.iter().all(|l| got.contains(l)) {
             continue;
@@ -468,13 +493,107 @@ fn library_tagged(
             continue;
         }
         for t in lib.tracks_by_canonical(&m)?.into_iter().take(1) {
+            if let Some(mbid) = t.recording_mbid {
+                let s = mbid.to_string();
+                seen_recs.insert(s.clone());
+                seen_pages.insert(crate::suggested_tags::recording_uri(&s));
+            }
+            if let Some(i) = t.isrc.as_ref() {
+                let up = i.as_str().to_ascii_uppercase();
+                seen_isrcs.insert(up.clone());
+                if let Some(code) = pm_library::suggested_tags::isrc_uri(&up) {
+                    seen_pages.insert(code);
+                }
+            }
             if let Some(mut h) = song_hit(&t) {
+                if let Some(tid) = h.track_id {
+                    seen_tracks.insert(tid);
+                }
                 h.tagged = Some(shown.clone());
                 out.push(h);
             }
         }
+        seen_pages.insert(m.to_url());
+        seen_pages.insert(uri);
         if out.len() >= limit as usize {
             break;
+        }
+    }
+
+    if include_suggested && crate::suggested_tags::enabled(lib) && out.len() < limit as usize {
+        for (tid, _) in
+            lib.search_tracks_by_suggested_tags(labels, true, limit as usize + seen_tracks.len())?
+        {
+            if !seen_tracks.insert(tid) {
+                continue;
+            }
+            if let Some(t) = lib.get_track(pm_model::TrackId(tid))? {
+                if let Some(mbid) = t.recording_mbid {
+                    let s = mbid.to_string();
+                    seen_recs.insert(s.clone());
+                    seen_pages.insert(crate::suggested_tags::recording_uri(&s));
+                }
+                if let Some(i) = t.isrc.as_ref() {
+                    let up = i.as_str().to_ascii_uppercase();
+                    seen_isrcs.insert(up.clone());
+                    if let Some(code) = pm_library::suggested_tags::isrc_uri(&up) {
+                        seen_pages.insert(code);
+                    }
+                }
+                if let Some(mut h) = song_hit(&t) {
+                    h.suggested = Some(shown.clone());
+                    out.push(h);
+                    if out.len() >= limit as usize {
+                        return Ok(out);
+                    }
+                }
+            }
+        }
+        for wm in lib.search_wanted_uris_by_suggested_tags(labels, true, owner, owner)? {
+            let canon = pm_model::MusicUri::parse(&wm.uri)
+                .map(|m| m.to_url())
+                .unwrap_or_else(|_| wm.uri.clone());
+            if wm.recording_mbid.as_ref().is_some_and(|m| seen_recs.contains(m))
+                || wm
+                    .isrc
+                    .as_ref()
+                    .is_some_and(|i| seen_isrcs.contains(&i.to_ascii_uppercase()))
+                || !seen_pages.insert(canon.clone())
+            {
+                continue;
+            }
+            if let Some(m) = wm.recording_mbid.as_ref() {
+                seen_recs.insert(m.clone());
+            }
+            if let Some(i) = wm.isrc.as_ref() {
+                seen_isrcs.insert(i.to_ascii_uppercase());
+            }
+            let mut keys = Vec::new();
+            if let Some(m) = &wm.recording_mbid {
+                keys.push(format!("mb:{m}"));
+            }
+            if let Some(i) = &wm.isrc {
+                keys.push(format!("isrc:{}", i.to_ascii_uppercase()));
+            }
+            let link = crate::discover::service_link(&wm.uri, true);
+            let title = link
+                .as_ref()
+                .map(|l| format!("{} · {}", l.service, l.id))
+                .unwrap_or_else(|| wm.uri.clone());
+            out.push(SearchHit {
+                kind: "song".into(),
+                title,
+                id: crate::discover::page_id(&wm.uri),
+                page: Some(wm.uri.clone()),
+                uri: crate::discover::playable_uri(&wm.uri),
+                keys,
+                site: link.map(|l| l.service.to_string()),
+                suggested: Some(shown.clone()),
+                ..Default::default()
+            });
+            if out.len() >= limit as usize {
+                break;
+            }
         }
     }
     Ok(out)
@@ -498,11 +617,17 @@ fn own_playlist_hit(pl: &crate::types::PlaylistSummary) -> SearchHit {
 }
 
 /// `owner`: the node's own playlists are the owner's; a listener's search leaves them out.
-fn library(s: &NodeState, q: &str, limit: u32, owner: bool) -> pm_library::Result<Vec<SearchHit>> {
+fn library(
+    s: &NodeState,
+    q: &str,
+    limit: u32,
+    owner: bool,
+    include_suggested: bool,
+) -> pm_library::Result<Vec<SearchHit>> {
     let lib = s.library.lock().expect("library poisoned");
     let hashed = hash_tags(q);
     if !hashed.is_empty() {
-        return library_tagged(&lib, &hashed, limit);
+        return library_tagged(&lib, &hashed, limit, owner, include_suggested);
     }
     let needle = q.to_lowercase();
     let mut out = Vec::new();
