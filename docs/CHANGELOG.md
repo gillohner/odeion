@@ -20,6 +20,10 @@ Newest first. Dates are when the change landed on `main`.
 
 - **Shared collections show unmatched MusicBrainz search links with their song name and *Find on MusicBrainz*, hide *Tag…* when a collection has no link, and stay quiet when a newer *Play* overtakes them on a speaker.** Tests: `tools/ui-card-row-align.js`, `tools/ui-phone-shared-copy.js`, `tools/ui-late-start.js`.
 
+### 2026-12-26
+
+- **On a phone without a node, pasting a Spotify, YouTube, Deezer or other external link into Search opens its own site** instead of a page the phone cannot open. Test: `tools/ui-phone-shared-discovery.js`.
+
 ### 2026-12-25
 
 - ***Bring files here* keeps your folder path on a blank or failed submit** so you can fix it without re-opening the dialog and re-typing it, and still tracks a started job if you close the dialog while it starts. Submitting a blank API token on the Log in screen asks you to paste a token and puts focus in the box, and other node errors stay on the Log in screen instead of signing you in. Tests: `tools/ui-copy-jobs-retry.js`, `tools/ui-logout-limit.js`.

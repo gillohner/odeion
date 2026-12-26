@@ -696,11 +696,40 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       await page.locator('#search').press('Enter');
       const searchOpened = await until(() => page.evaluate(([s, y]) => window.__opened.filter((u) => u === s).length === 1 && window.__opened.filter((u) => u === y).length === 1, [SPOTIFY_Q, YT_Q]));
       check(!!searchOpened && await page.evaluate(() => location.pathname === '/favourites'), `${label} pasting Spotify/YouTube link in Search opens site once externally without navigating to a broken item page (${await page.evaluate(() => location.pathname)})`);
+      // Pasting links into Search on a phone without a node: Spotify/YouTube/external/MB-artist links
+      // open their site instead of failing on /song/..., while TIDAL, Qobuz, and MB recording links
+      // still open their item pages here, and #search clears after opening an external site.
+      await fx.go(page, '/favourites');
+      await page.waitForSelector('#search');
+      const SPOTIFY_PL = 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M';
+      const MB_ARTIST = 'https://musicbrainz.org/artist/8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f11';
+      const MB_SONG = fx.SONG;
+      await page.locator('#search').fill(SPOTIFY);
+      await page.locator('#search').press('Enter');
+      check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), SPOTIFY))) && await page.evaluate(() => location.pathname === '/favourites' && document.querySelector('#search').value === ''), `${label} pasting Spotify link in Search opens its site and clears the box (${await page.evaluate(() => location.pathname)})`);
+      await page.locator('[data-bnav="search"]').tap();
+      check(!!(await until(() => page.evaluate(() => location.pathname === '/search' && location.search === ''))), `${label} tapping Discover afterwards opens empty Search instead of searching the URL (${await page.evaluate(() => location.pathname + location.search)})`);
+      await page.locator('#search').fill(SPOTIFY_PL);
+      await page.locator('#search').press('Enter');
+      check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), SPOTIFY_PL))) && await page.evaluate(() => location.pathname === '/favourites'), `${label} pasting Spotify playlist link in Search opens its site (${await page.evaluate(() => location.pathname)})`);
+      await page.locator('#search').fill(MB_ARTIST);
+      await page.locator('#search').press('Enter');
+      check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), MB_ARTIST))) && await page.evaluate(() => location.pathname === '/favourites'), `${label} pasting MusicBrainz artist link in Search opens its site (${await page.evaluate(() => location.pathname)})`);
+      await page.screenshot({ path: path.join(SHOTS, 'phone-alone-search-paste.png') });
       // Such a link in the address (a reload): it stays in the field, no search for its text, nothing opens by itself
       await page.evaluate(() => { window.__opened = []; });
       await fx.go(page, `/search?q=${encodeURIComponent(SPOTIFY_Q)}`);
       const again = await until(() => page.evaluate((q) => (location.pathname === '/search' && !location.search && document.querySelector('#search').value === q ? true : null), SPOTIFY_Q));
       check(!!again && await page.evaluate(() => (window.__opened || []).length) === 0, `${label} a Spotify link in Search's address stays in the field, without a search for its text (${await page.evaluate(() => location.pathname + location.search)})`);
+      await page.locator('#search').fill(MB_SONG);
+      await page.locator('#search').press('Enter');
+      check(!!(await until(() => page.evaluate(() => location.pathname === '/song/mb-b1a9c0e9-d987-4042-ae91-78d6a3267d69'))) && (await page.evaluate(() => window.__opened)).length === 0, `${label} pasting MusicBrainz recording link in Search still opens its song page here (${await page.evaluate(() => location.pathname)})`);
+      await page.locator('#search').fill(TIDAL_Q);
+      await page.locator('#search').press('Enter');
+      check(!!(await until(() => page.evaluate((id) => location.pathname === `/song/${id}`, tidalQId))) && (await page.evaluate(() => window.__opened)).length === 0, `${label} pasting TIDAL ?u=1 in Search still opens its song page here (${await page.evaluate(() => location.pathname)})`);
+      await page.locator('#search').fill(QOBUZ_INT);
+      await page.locator('#search').press('Enter');
+      check(!!(await until(() => page.evaluate((id) => location.pathname === `/artist/${id}`, qobuzIntId))) && (await page.evaluate((id) => location.pathname === `/artist/${id}` && window.__opened.length === 0, qobuzIntId)), `${label} pasting Qobuz /interpreter/ in Search still opens its artist page here (${await page.evaluate(() => location.pathname)})`);
       check(!state.errors.length, `${label}: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }

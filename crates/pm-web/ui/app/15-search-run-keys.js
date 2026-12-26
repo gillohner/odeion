@@ -229,10 +229,11 @@
     // A pasted Pubky profile link or key (with or without `pk:`, `pubky://`, or `pubky`) opens that person
     const asked = /^(?:https?:\/\/(?:www\.)?pubky\.app\/profile\/([a-z0-9]{52})(?:[/?#]|$)|(?:pk:|pubky:\/\/|pubky)?([a-z0-9]{52})\/?$)/i.exec(q); const pk = asked && keyFrom(asked[1] || asked[2]);
     if (pk && (offers('pubky') || phoneMode())) { setView('person', pk, how === 'replace' ? 'replace' : 'push'); return; }
-    // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…"), or its site on a phone without a node.
+    // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…"), or its site on a phone
+    // without a node that has no page for it (Spotify, YouTube, Deezer, an album or artist of MusicBrainz, any other site).
     if (!pk && isLink(q)) {
-      if (noPageHere(q)) {
-        if (!how) { openWebOrTell(q); return; }
+      if (noPageHere(q) || (phoneMode() && !offers('discover') && !svcLink(q) && discoverLinkKind(q) !== 'track')) {
+        if (!how) { openWebOrTell(q); search.value = ''; return; }
         if (how === 'input') return;
         setView('search', undefined, how); return; // (a reload or Back: the link stays in the field, Enter opens it)
       } else { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
