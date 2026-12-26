@@ -324,6 +324,69 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       check(!state.errors.length, `${w}: no page errors on tag page link row`);
       await context.close();
     }
+    // ---- phone bottom nav & Back consistency across Collections -> Your tags -> Tag page and Genres -> Manage tags ----
+    if (w === 360) {
+      const activeTab = (p) => p.evaluate(() => document.querySelector('#bottomnav .bnav.on')?.dataset.bnav || null);
+      const backLabel = (p) => p.evaluate(() => document.querySelector('#main [data-back]')?.textContent?.trim() || null);
+      // 1) Phone mode without home/genres: Collections -> Your tags -> Tag page keeps Collections highlighted; direct /tag/ambient backs to Discover
+      {
+        const PHONE_CAPS = ['search', 'items', 'sources', 'songs', 'bookmarks', 'collections', 'tags'];
+        const { page, context, state } = await fx.create(browser, w, {
+          mobile: true,
+          fixtures: {
+            '/info': { body: { name: 'This phone', mode: 'phone', offline: false, capabilities: PHONE_CAPS } },
+            '/pubky': { body: { user: 'o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo', name: 'Me', connected: true } },
+            '/tags': { body: { tags: [{ label: 'dub', uri: fx.SONG }], pending: 0 } },
+            '/home/tag': { body: { items: [item('On dub')], tags: [] } },
+          },
+        });
+        await fx.go(page, '/playlists');
+        await page.waitForSelector('#pltagsview', { timeout: 8000 });
+        check((await activeTab(page)) === 'playlists', `${w}: phone mode Collections starts on playlists tab (${await activeTab(page)})`);
+        await page.click('#pltagsview');
+        await until(page, () => location.pathname === '/tags' && !!document.querySelector('[data-ytopen="dub"]'));
+        check((await backLabel(page)) === 'Collections' && (await activeTab(page)) === 'playlists', `${w}: Collections -> Your tags keeps Collections tab active (${await backLabel(page)}, ${await activeTab(page)})`);
+        await page.click('[data-ytopen="dub"]');
+        await until(page, () => location.pathname === '/tag/dub' && !!document.querySelector('#tagbody') && !document.querySelector('#tagbody .skeleton'));
+        check((await backLabel(page)) === 'Your tags' && (await activeTab(page)) === 'playlists', `${w}: Your tags -> Tag page keeps Collections tab active (${await backLabel(page)}, ${await activeTab(page)})`);
+        await fx.go(page, '/tags');
+        await until(page, () => location.pathname === '/tags' && !!document.querySelector('[data-ytopen="dub"]'));
+        check((await backLabel(page)) === 'Collections' && (await activeTab(page)) === 'playlists', `${w}: direct /tags in phone mode highlights Collections (${await backLabel(page)}, ${await activeTab(page)})`);
+        await fx.go(page, '/tag/dub');
+        await until(page, () => location.pathname === '/tag/dub' && !!document.querySelector('#tagbody') && !document.querySelector('#tagbody .skeleton'));
+        check((await backLabel(page)) === 'Discover' && (await activeTab(page)) === 'search', `${w}: direct /tag/dub without home backs to Discover and highlights search (${await backLabel(page)}, ${await activeTab(page)})`);
+        await page.click('#main [data-back]');
+        await until(page, () => location.pathname === '/search');
+        check((await page.evaluate(() => location.pathname)) === '/search' && (await activeTab(page)) === 'search', `${w}: tapping Discover back on /tag/dub goes to /search`);
+        check(!state.errors.length, `${w}: no page errors in phone tag navigation`);
+        await context.close();
+      }
+      // 2) Node with Genres: Genres -> Manage tags -> Tag page keeps Library highlighted, direct /tags highlights Library
+      {
+        const { page, context, state } = await fx.create(browser, w, {
+          mobile: true,
+          fixtures: {
+            '/pubky': { body: { user: 'o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo', name: 'Me', connected: true } },
+            '/library/genres': { body: [{ id: 1, name: 'Ambient', albums: 1, tracks: 2 }] },
+            '/tags': { body: { tags: [{ label: 'dub', uri: fx.SONG }], pending: 0 } },
+            '/home/tag': { body: { items: [item('On dub')], tags: [] } },
+          },
+        });
+        await fx.go(page, '/genres');
+        await page.waitForSelector('#openmytags', { timeout: 8000 });
+        await page.click('#openmytags');
+        await until(page, () => location.pathname === '/tags' && !!document.querySelector('[data-ytopen="dub"]'));
+        check((await backLabel(page)) === 'Genres' && (await activeTab(page)) === 'library', `${w}: Genres -> Your tags keeps Library tab active (${await backLabel(page)}, ${await activeTab(page)})`);
+        await page.click('[data-ytopen="dub"]');
+        await until(page, () => location.pathname === '/tag/dub' && !!document.querySelector('#tagbody') && !document.querySelector('#tagbody .skeleton'));
+        check((await backLabel(page)) === 'Your tags' && (await activeTab(page)) === 'library', `${w}: Genres -> Your tags -> Tag page keeps Library tab active (${await backLabel(page)}, ${await activeTab(page)})`);
+        await fx.go(page, '/tags');
+        await until(page, () => location.pathname === '/tags' && !!document.querySelector('[data-ytopen="dub"]'));
+        check((await backLabel(page)) === 'Genres' && (await activeTab(page)) === 'library', `${w}: direct /tags on node with Genres highlights Library (${await backLabel(page)}, ${await activeTab(page)})`);
+        check(!state.errors.length, `${w}: no page errors in node tag navigation`);
+        await context.close();
+      }
+    }
   }
   await browser.close();
   console.log(failed ? `${failed} failed` : 'all passed'); console.log(`screenshots: ${SHOTS}`);

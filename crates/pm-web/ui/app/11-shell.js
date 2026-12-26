@@ -44,14 +44,15 @@
   const shell = $('.shell');
   // The shell's arrangement; off the desktop the services warning moves from the sidebar to the top bar
   // The phone's tabs mark the current place; again when the shell changes
-  const LIB_VIEWS = ['library', 'albums', 'artists', 'tracks', 'genres', 'genre', 'tags', 'favourites', 'item', 'releases', 'album', 'artist', 'shared', 'radio', 'person', 'identify', 'add-music'];
+  const LIB_VIEWS = ['library', 'albums', 'artists', 'tracks', 'genres', 'genre', 'favourites', 'item', 'releases', 'album', 'artist', 'shared', 'radio', 'person', 'identify', 'add-music'];
   // A page opened from a tab (an album from Home, an artist from Search) keeps that tab marked: Back
   // goes there. The tab rides in the page's history entry, so Back and Forward mark it again. A page
   // opened on its own (a link, a reload without the entry) is marked as before: Library's pages are Library's
-  const DETAIL_VIEWS = new Set(['item', 'album', 'artist', 'releases', 'person', 'playlist', 'genre', 'tag', 'source-item', 'source-artist', 'shared', 'home-section', 'smart', 'smart-edit', 'lossless', 'lossy', 'dsd']);
+  const DETAIL_VIEWS = new Set(['item', 'album', 'artist', 'releases', 'person', 'playlist', 'genre', 'tags', 'tag', 'source-item', 'source-artist', 'shared', 'home-section', 'smart', 'smart-edit', 'lossless', 'lossy', 'dsd']);
   const TAB_ROOTS = { home: 'home', search: 'search', discover: 'search', playlists: 'playlists', zones: 'zones' };
+  const homeFallback = () => (offers('home') ? ['home', 'Home'] : ['search', 'Discover']);
   // (Identify for some songs, opened from their album's tags, is a page of that album's tab)
-  const tabFor = (v, from, arg) => TAB_ROOTS[v] || ((DETAIL_VIEWS.has(v) || (v === 'identify' && arg)) && from ? from : ['playlist', 'smart', 'smart-edit', 'shared'].includes(v) ? 'playlists' : LIB_VIEWS.includes(v) ? 'library' : null);
+  const tabFor = (v, from, arg) => TAB_ROOTS[v] || ((DETAIL_VIEWS.has(v) || (v === 'identify' && arg)) && from ? from : ['playlist', 'smart', 'smart-edit', 'shared'].includes(v) ? 'playlists' : v === 'tags' ? (phoneMode() || !offers('genres') ? 'playlists' : 'library') : (v === 'tag' || v === 'home-section') ? homeFallback()[0] : LIB_VIEWS.includes(v) ? 'library' : null);
   const markTabs = () => {
     const activeTab = state.tab || (state.view === 'downloads' ? 'library' : null);
     $$('.bnav').forEach((b) => { const on = b.dataset.bnav === activeTab; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
