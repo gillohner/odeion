@@ -512,16 +512,22 @@ async fn lastfm_scrobbles_and_finds_similar_artists_from_a_mock() {
             .any(|p| p.get("method").map(String::as_str) == Some("track.scrobble"))
     }))
     .await;
+    // (the mock has the call before the node has its answer: wait for what the answer changes)
     let mut lf = serde_json::Value::Null;
-    for _ in 0..50 {
+    for _ in 0..100 {
         lf = call(&app, "GET", "/v1/lastfm", None).await.1;
-        if lf["pending"] == 1 {
+        if lf["problem"].is_string() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert_eq!(lf["pending"], 1, "{lf}");
-    assert!(lf["problem"].as_str().unwrap().contains("sign in again"), "{lf}");
+    assert!(
+        lf["problem"]
+            .as_str()
+            .is_some_and(|p| p.contains("sign in again")),
+        "{lf}"
+    );
     // Signing in again clears it; the waiting scrobble goes out with the next play. The
     // first sign-in's state is used up; a new one is needed
     refuse.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -559,7 +565,15 @@ async fn lastfm_scrobbles_and_finds_similar_artists_from_a_mock() {
             .collect();
         assert_eq!(titles, ["Second", "Third"].into_iter().collect());
     }
-    let (_, lf) = call(&app, "GET", "/v1/lastfm", None).await;
+    // They leave the list once Last.fm's answer is in
+    let mut lf = serde_json::Value::Null;
+    for _ in 0..100 {
+        lf = call(&app, "GET", "/v1/lastfm", None).await.1;
+        if lf["pending"] == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     assert_eq!(lf["pending"], 0, "{lf}");
     // Similar artists, matched to the library by name
     let (st, sim) = call(&app, "GET", &format!("/v1/library/artists/{aid}/similar"), None).await;
