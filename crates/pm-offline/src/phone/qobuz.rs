@@ -401,8 +401,15 @@ fn html_page(status: StatusCode, ok: bool, msg: &str) -> Response {
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+            ),
         ],
-        qobuz::callback_html(ok, msg),
+        qobuz::callback_html(ok, true, msg),
     )
         .into_response()
 }
@@ -417,9 +424,9 @@ pub(crate) async fn callback(
     if let Err((st, msg)) = take_pending_matching(&p, &nonce) {
         return html_page(st, false, msg);
     }
-    if let Some(e) = q.error {
-        let why = q.error_description.unwrap_or(e);
-        let safe: String = why.chars().take(120).collect();
+    if let Some(e) = q.error.filter(|s| !s.trim().is_empty()) {
+        let why = q.error_description.filter(|s| !s.trim().is_empty()).unwrap_or(e);
+        let safe: String = why.chars().filter(|c| !c.is_control()).take(120).collect();
         return html_page(
             StatusCode::BAD_REQUEST,
             false,
@@ -428,9 +435,9 @@ pub(crate) async fn callback(
     }
     let Some(code) = q
         .code_autorisation
-        .or(q.code)
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty())
+        .or_else(|| q.code.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()))
     else {
         return html_page(StatusCode::BAD_REQUEST, false, "Qobuz sent no sign-in code.");
     };

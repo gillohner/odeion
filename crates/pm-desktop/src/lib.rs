@@ -2118,6 +2118,18 @@ mod tests {
         // Calling twice does not duplicate callback params.
         let opened_twice = ring_open_url(&opened, None).unwrap();
         assert_eq!(opened_twice.matches("x-success=").count(), 1);
+
+        // Only Qobuz's own sign-in OAuth page activates the Android background hold.
+        assert!(is_qobuz_signin_link(&url::Url::parse("https://www.qobuz.com/signin/oauth?ext_app_id=100000000&redirect_url=http://127.0.0.1:9/qobuz/callback/n").unwrap()));
+        assert!(!is_qobuz_signin_link(
+            &url::Url::parse("http://www.qobuz.com/signin/oauth").unwrap()
+        ));
+        assert!(!is_qobuz_signin_link(
+            &url::Url::parse("https://evil.qobuz.com/signin/oauth").unwrap()
+        ));
+        assert!(!is_qobuz_signin_link(
+            &url::Url::parse("https://www.qobuz.com/album/123").unwrap()
+        ));
         // No sign-in of the app's own (the Log in page opens Ring): the plain links
         assert!(
             opened_twice.ends_with("x-cancel=odeion%3A%2F%2Fring%2Fcancel"),

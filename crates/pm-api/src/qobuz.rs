@@ -275,6 +275,7 @@ struct Pending {
     who: Who,
     binding: Option<String>,
     in_app: bool,
+    android: bool,
     started: Instant,
     #[cfg(any(test, feature = "test-hooks"))]
     aged: Duration,
@@ -329,9 +330,31 @@ fn insert_pending(nonce: String, entry: Pending) {
     map.insert(nonce, entry);
 }
 
-fn take_pending(nonce: &str) -> Option<Pending> {
+enum TakeCallback {
+    Ready(Pending),
+    PasteInApp(bool),
+    Missing,
+}
+
+fn take_pending_for_callback(nonce: &str, headers: &HeaderMap) -> TakeCallback {
     let mut map = pending().lock().expect("qobuz pending");
-    map.remove(nonce).filter(|p| p.elapsed() < SIGN_IN_FOR)
+    map.retain(|_, p| p.elapsed() < SIGN_IN_FOR);
+    let Some(key) = map.keys().find(|k| crate::state::same_secret(k, nonce)).cloned() else {
+        return TakeCallback::Missing;
+    };
+    let p = map.get(&key).expect("checked present");
+    if p.in_app
+        && crate::accounts::check_login(
+            "qobuz",
+            &p.who,
+            p.binding.as_deref(),
+            &crate::accounts::LoginFinish::Browser(headers.clone()),
+        )
+        .is_err()
+    {
+        return TakeCallback::PasteInApp(p.android);
+    }
+    TakeCallback::Ready(map.remove(&key).expect("checked present"))
 }
 
 fn take_pending_for(who: &Who, nonce: &str) -> Result<Pending, ApiError> {
@@ -421,6 +444,8 @@ pub(crate) async fn login(
 pub(crate) struct BrowserStartReq {
     #[serde(default)]
     in_app: bool,
+    #[serde(default)]
+    android: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -452,13 +477,14 @@ pub(crate) async fn start_browser(
     let url = authorize_url(&app.id, &redirect_url);
     let expires_at = now() + SIGN_IN_FOR.as_secs() as i64;
     let binding = crate::accounts::login_binding("qobuz", &who);
-    let in_app = body.is_some_and(|b| b.0.in_app);
+    let (in_app, android) = body.map(|b| (b.0.in_app, b.0.android)).unwrap_or((false, false));
     insert_pending(
         nonce,
         Pending {
             who,
             binding: binding.as_ref().map(|(v, _)| v.clone()),
             in_app,
+            android,
             started: Instant::now(),
             #[cfg(any(test, feature = "test-hooks"))]
             aged: Duration::ZERO,
@@ -528,14 +554,21 @@ pub(crate) async fn finish_browser(
     Ok(Json(view(&s, &who)))
 }
 
-fn html_page(status: StatusCode, ok: bool, msg: &str) -> Response {
+fn html_page(status: StatusCode, ok: bool, return_link: bool, msg: &str) -> Response {
     (
         status,
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+            ),
         ],
-        callback_html(ok, msg),
+        callback_html(ok, return_link, msg),
     )
         .into_response()
 }
@@ -547,11 +580,22 @@ pub(crate) async fn callback(
     Query(q): Query<CallbackQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(p) = take_pending(&nonce) else {
-        return Redirect::to(
-            "/?qobuz=error&detail=That%20sign-in%20expired%20or%20was%20already%20used.%20Try%20again.",
-        )
-        .into_response();
+    let p = match take_pending_for_callback(&nonce, &headers) {
+        TakeCallback::Ready(p) => p,
+        TakeCallback::PasteInApp(android) => {
+            return html_page(
+                StatusCode::FORBIDDEN,
+                false,
+                android,
+                "Sign-in was started inside Odeion. Copy this page’s address from your browser, go back to Odeion, and paste it under “Landed on a page that didn’t load?”.",
+            );
+        }
+        TakeCallback::Missing => {
+            return Redirect::to(
+                "/?qobuz=error&detail=That%20sign-in%20expired%20or%20was%20already%20used.%20Try%20again.",
+            )
+            .into_response();
+        }
     };
     let finish = async {
         crate::accounts::check_login(
@@ -560,25 +604,37 @@ pub(crate) async fn callback(
             p.binding.as_deref(),
             &crate::accounts::LoginFinish::Browser(headers),
         )?;
-        if let Some(err) = q.error {
-            let why = q.error_description.unwrap_or(err);
-            let safe: String = why.chars().take(120).collect();
+        if !p.who.is_owner()
+            && crate::accounts::source_policy(&s.library.lock().expect("library poisoned"))
+                == crate::accounts::SourcePolicy::Node
+        {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                crate::accounts::NODE_SOURCES_ONLY,
+            ));
+        }
+        if let Some(err) = q.error.filter(|s| !s.trim().is_empty()) {
+            let why = q
+                .error_description
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(err);
+            let safe: String = why.chars().filter(|c| !c.is_control()).take(120).collect();
             return Err(ApiError::bad_request(format!(
                 "Qobuz refused the sign-in: {safe}"
             )));
         }
         let code = q
             .code_autorisation
-            .or(q.code)
             .map(|c| c.trim().to_string())
             .filter(|c| !c.is_empty())
+            .or_else(|| q.code.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()))
             .ok_or_else(|| ApiError::bad_request("Qobuz sent no sign-in code"))?;
         finish_browser_login(&s, &p.who, &code).await
     };
     match finish.await {
-        Ok(()) if p.in_app => html_page(StatusCode::OK, true, ""),
+        Ok(()) if p.in_app => html_page(StatusCode::OK, true, p.android, ""),
         Ok(()) => Redirect::to("/?qobuz=signed_in").into_response(),
-        Err(e) if p.in_app => html_page(e.status, false, &e.message),
+        Err(e) if p.in_app => html_page(e.status, false, p.android, &e.message),
         Err(e) => {
             tracing::warn!("Qobuz sign-in failed: {}", e.message);
             let msg: String = url::form_urlencoded::byte_serialize(e.message.as_bytes()).collect();

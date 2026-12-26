@@ -341,7 +341,9 @@ fn one(
             &pm_sources::qobuz::gate_account(&sess),
             stop,
             || {
-                crate::qobuz::file_url_blocking(&s.library, &tid, who).map_err(|e| match e {
+                let r = crate::qobuz::file_url_blocking(&s.library, &tid, who);
+                crate::qobuz::record(&s.library, who, &r);
+                r.map_err(|e| match e {
                     pm_sources::qobuz::StreamError::Mode(m)
                     | pm_sources::qobuz::StreamError::Ended(m)
                     | pm_sources::qobuz::StreamError::Track(m)

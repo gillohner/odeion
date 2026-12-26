@@ -221,14 +221,17 @@ fn set_sign_in_hold(app: &tauri::AppHandle, ms: i64) {
     };
     let _ = window.with_webview(move |wv| {
         wv.jni_handle().exec(move |env, activity, _webview| {
-            let _ = crate::crash::guarded("sign-in keepalive", || {
+            if let Err(e) = crate::crash::guarded("sign-in keepalive", || {
                 use jni021::objects::{JClass, JValue};
                 let class = app_class(env, activity, "PlayerService")?;
                 let cls: &JClass = class.as_obj().into();
                 env.call_static_method(cls, "holdSignIn", "(J)V", &[JValue::Long(ms)])?;
                 Ok(())
-            });
+            }) {
+                tracing::warn!("sign-in keepalive: {e}");
+            }
             if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_describe();
                 let _ = env.exception_clear();
             }
         });

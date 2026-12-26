@@ -370,6 +370,7 @@
     clearTimeout(state.qobuzPoll);
     el = liveBox(el, 'qobuz');
     if (!el || !el.isConnected) return;
+    if ('seq' in opts && opts.seq !== state.qobuzSeq) return;
     const m = signinMem('qobuzSetup');
     const seq = opts.seq || (state.qobuzSeq = (state.qobuzSeq || 0) + 1);
     let u = opts.u; let err = opts.err;
@@ -397,8 +398,9 @@
       : { cls: 'ok', label: 'Working', text: `Full tracks ${quality}.` };
     const lead = `<p class="sg-lead" data-sg="lead">Full tracks in CD or hi-res quality. Needs a paid Qobuz plan. Unofficial: can stop working. ${guideLink('qobuz.md')}</p>`;
     const here = phoneMode() ? 'this phone' : 'the node';
-    const openAgain = waiting && m.browserUrl
-      ? `<a class="btn ghost sm" href="${esc(m.browserUrl)}" target="_blank" rel="noopener">${icon('external')} Open Qobuz’s sign-in again</a>`
+    const safeUrl = waiting && webUrl(m.browserUrl);
+    const openAgain = safeUrl
+      ? `<a class="btn ghost sm" href="${esc(safeUrl)}" target="_blank" rel="noopener">${icon('external')} Open Qobuz’s sign-in again</a>`
       : '';
     const pasteFallback = waiting
       ? `<details class="small qb-paste" id="qbpastedet"><summary>Landed on a page that didn’t load?</summary><form class="stack" id="qbfinish" autocomplete="off"><p class="muted small">Copy the whole address of that Qobuz page from the address bar and paste it here.</p><div class="toolbar"><input class="input" name="text" type="text" inputmode="url" placeholder="http://…/qobuz/callback/…?code_autorisation=…" aria-label="Address of the Qobuz page" autocomplete="off" spellcheck="false" required><button class="btn primary" type="submit">Finish sign-in</button></div><p class="check-out small bad" id="qbfinisherr" role="alert" hidden></p></form></details>`
@@ -429,7 +431,8 @@
         const inApp = !!window.pmDesktop;
         const tab = inApp ? null : window.open('about:blank', '_blank');
         try {
-          const r = await api('POST', '/sources/qobuz/unofficial/browser', inApp ? { in_app: true } : {});
+          const r = await api('POST', '/sources/qobuz/unofficial/browser', inApp ? { in_app: true, android: appPlatform() === 'android' } : {});
+          if (seq !== state.qobuzSeq) { if (tab) tab.close(); return; }
           m.browserUrl = r.url;
           if (inApp) window.open(r.url, '_blank');
           else if (tab) { tab.opener = null; tab.location.href = r.url; }
@@ -437,8 +440,10 @@
           refill({ force: true, seq, u: { ...u, browser_pending: true } });
         } catch (er) {
           if (tab) tab.close();
+          if (seq !== state.qobuzSeq) return;
           toast(er.message, 'error');
-          qi.disabled = false;
+          if (waiting) refill({ force: true, seq, u });
+          else qi.disabled = false;
         }
       };
     }
@@ -450,16 +455,18 @@
     }
     const qq = $('#qbq'); if (qq) qq.onchange = () => put({ quality: qq.value }, 'Quality saved');
     if (!u.signed_in && waiting) {
+      let pollFails = 0;
       const armPoll = () => {
         clearTimeout(state.qobuzPoll);
         state.qobuzPoll = setTimeout(async () => {
           const cur = liveBox(el, 'qobuz');
           if (!cur || !cur.isConnected || seq !== state.qobuzSeq) return;
           let nu;
-          try { nu = await api('GET', '/sources/qobuz/unofficial'); } catch { armPoll(); return; }
+          try { nu = await api('GET', '/sources/qobuz/unofficial'); pollFails = 0; }
+          catch { if (++pollFails < 20) armPoll(); return; }
           if (seq !== state.qobuzSeq) return;
           if (nu.signed_in) { m.browserUrl = null; toast('Signed in to Qobuz'); state.sources = null; render(); return; }
-          if (!nu.browser_pending) { qobuzSetup(cur, { seq, u: nu }); return; }
+          if (!nu.browser_pending) { m.browserUrl = null; qobuzSetup(cur, { seq, u: nu }); return; }
           armPoll();
         }, 3000);
       };

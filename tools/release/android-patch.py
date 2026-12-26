@@ -463,6 +463,17 @@ if 'android:scheme="odeion"' not in block:
         block = block[: -len("</activity>")].rstrip() + "\n" + ring_entry + "</activity>"
     mtext = mtext[: a.start()] + block + mtext[a.end():]
     manifest.write_text(mtext)
+elif 'android:host="qobuz"' not in block:
+    ring_tag = '<data android:scheme="odeion" android:host="ring" />'
+    if ring_tag not in block:
+        die(f'expected {ring_tag} inside .MainActivity in {manifest}')
+    block = block.replace(
+        ring_tag,
+        ring_tag + '\n                <data android:scheme="odeion" android:host="qobuz" />',
+        1,
+    )
+    mtext = mtext[: a.start()] + block + mtext[a.end():]
+    manifest.write_text(mtext)
 
 print(
     f"android-patch: multicast permission, cleartext on, rustls-platform-verifier {version}, keep rule, "

@@ -552,11 +552,15 @@ fn html_escape(s: &str) -> String {
 }
 
 /// Self-contained browser callback page for phone mode (and app-launched node sign-ins).
-pub fn callback_html(ok: bool, message: &str) -> String {
+pub fn callback_html(ok: bool, return_link: bool, message: &str) -> String {
     let (title, body, btn) = if ok {
         (
             "Signed in, go back to Odeion",
-            "Your Qobuz account is ready in Odeion.",
+            if return_link {
+                "Your Qobuz account is ready in Odeion."
+            } else {
+                "Your Qobuz account is ready. You can close this tab and return to Odeion."
+            },
             "Open Odeion",
         )
     } else {
@@ -564,6 +568,11 @@ pub fn callback_html(ok: bool, message: &str) -> String {
     };
     let title = html_escape(title);
     let body = html_escape(body);
+    let link = if return_link {
+        format!("<a class=\"btn\" href=\"odeion://qobuz/done\">{btn}</a>")
+    } else {
+        String::new()
+    };
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
@@ -579,8 +588,7 @@ pub fn callback_html(ok: bool, message: &str) -> String {
          a.btn{{display:inline-flex;align-items:center;justify-content:center;min-height:44px;\
          padding:0 18px;border-radius:10px;background:#3a7afe;color:#fff;text-decoration:none;\
          font-weight:600}}\
-         </style></head><body><main><h1>{title}</h1><p>{body}</p>\
-         <a class=\"btn\" href=\"odeion://qobuz/done\">{btn}</a></main></body></html>"
+         </style></head><body><main><h1>{title}</h1><p>{body}</p>{link}</main></body></html>"
     )
 }
 
@@ -731,19 +739,19 @@ pub fn parse_pasted_callback(text: &str) -> Result<(String, String), SourceError
         parsed
             .query_pairs()
             .find(|(n, _)| n == k)
-            .map(|(_, v)| v.into_owned())
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|v| !v.is_empty())
     };
     if let Some(err) = q("error") {
         let why = q("error_description").unwrap_or(err);
-        let safe: String = why.chars().take(120).collect();
+        let safe: String = why.chars().filter(|c| !c.is_control()).take(120).collect();
         return Err(SourceError::bad_request(format!(
             "Qobuz didn't sign you in: {safe}. Press Sign in at Qobuz to try again."
         )));
     }
     let code = q("code_autorisation")
         .or_else(|| q("code"))
-        .map(|c| c.trim().to_string())
-        .filter(|c| !c.is_empty() && c.len() <= 4096)
+        .filter(|c| c.len() <= 4096)
         .ok_or_else(|| {
             SourceError::bad_request("That address carries no sign-in code; paste the one Qobuz sent you to")
         })?;
@@ -828,7 +836,18 @@ async fn fetch_user(client: &reqwest::Client, app: &App, token: &str) -> Result<
         ));
     }
     if status == StatusCode::BAD_REQUEST {
-        return Err(auto::Fail::Declined.into());
+        let v = auto::json_of(response).await;
+        return Err(if about_app_id(&v) {
+            auto::discovery_failed()
+        } else {
+            auto::Fail::Declined.into()
+        });
+    }
+    if status.is_server_error()
+        || status == StatusCode::TOO_MANY_REQUESTS
+        || status == StatusCode::REQUEST_TIMEOUT
+    {
+        return Err(auto::Fail::Unreachable.into());
     }
     if !status.is_success() {
         return Err(upstream(
@@ -1011,7 +1030,9 @@ pub fn judge_file_url(status: u16, v: &Value) -> Result<String, StreamError> {
             "Qobuz sent a 30-second sample: the plan may not include this track".into(),
         ));
     }
-    if v.get("key").is_some_and(|k| !k.is_null()) {
+    if v.get("key")
+        .is_some_and(|k| !k.is_null() && k.as_str() != Some("") && k.as_bool() != Some(false))
+    {
         return Err(StreamError::Track(
             "Qobuz did not give a plain audio file for this track".into(),
         ));
@@ -1383,6 +1404,9 @@ pub async fn sign_in_with_code(cache: &dyn AppCache, code: &str) -> Result<Sessi
         }
         let token = oauth_token(&client, &app, code).await.map_err(|e| match e {
             OAuthFailure::Failed(err) => err,
+            OAuthFailure::Refused {
+                about_app_or_key: true,
+            } => upstream("Qobuz refused the configured app_id or private_key"),
             OAuthFailure::Refused { .. } => code_refused(),
         })?;
         return fetch_user(&client, &app, &token).await;
@@ -1474,18 +1498,29 @@ pub async fn sign_in_with_code(cache: &dyn AppCache, code: &str) -> Result<Sessi
             }
             Err(auto::Fail::NoStream) => {
                 let _guard = APP_LOCK.lock().await;
-                if let Ok(candidates_list) = candidates(&client, false).await {
-                    let others: Vec<App> = candidates_list
-                        .into_iter()
-                        .filter(|a| a.id != app_used.id || a.secret != app_used.secret)
-                        .collect();
-                    if !others.is_empty() {
-                        if let Ok(chosen) = auto::select_secret(&client, &others, &sess.token).await {
+                let candidates_list = match candidates(&client, false).await {
+                    Ok(c) => c,
+                    Err(f @ (auto::Fail::Unreachable | auto::Fail::Interrupted)) => {
+                        return Err(f.into());
+                    }
+                    Err(_) => return Err(auto::Fail::NoStream.into()),
+                };
+                let others: Vec<App> = candidates_list
+                    .into_iter()
+                    .filter(|a| a.id != app_used.id || a.secret != app_used.secret)
+                    .collect();
+                if !others.is_empty() {
+                    match auto::select_secret(&client, &others, &sess.token).await {
+                        Ok(chosen) => {
                             if cache.cached().as_ref() != Some(&chosen) {
                                 cache.keep(&chosen)?;
                             }
                             return Ok(sess);
                         }
+                        Err(f @ (auto::Fail::Unreachable | auto::Fail::Interrupted)) => {
+                            return Err(f.into());
+                        }
+                        Err(_) => {}
                     }
                 }
                 return Err(auto::Fail::NoStream.into());
@@ -1495,8 +1530,8 @@ pub async fn sign_in_with_code(cache: &dyn AppCache, code: &str) -> Result<Sessi
     }
     let _guard = APP_LOCK.lock().await;
     let found = match found {
-        Some(f) if !fresh || f.first().is_some_and(|a| a.secret != app_used.secret) => f,
-        _ => candidates(&client, fresh).await?,
+        Some(f) => f,
+        None => candidates(&client, fresh).await?,
     };
     let chosen = select(&client, &found, &sess.token).await?;
     if cache.cached().as_ref() != Some(&chosen) {

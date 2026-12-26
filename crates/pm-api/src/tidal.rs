@@ -190,6 +190,15 @@ fn login_base(s: &NodeState) -> String {
 /// `X-Forwarded-Proto` / `X-Forwarded-Host`; plain access has `Host`). A `public_url` the node
 /// guessed for speakers (its LAN address) is not what a browser on `localhost`, behind a proxy
 /// or a `.local` name used, and sign-in providers check the redirect exactly.
+fn valid_authority(raw: &str) -> Option<&str> {
+    if raw.is_empty() || raw.contains(['/', '?', '#', '@', '\\']) || raw.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let u = url::Url::parse(&format!("http://{raw}")).ok()?;
+    (u.username().is_empty() && u.password().is_none() && u.path() == "/" && u.host_str().is_some())
+        .then_some(raw)
+}
+
 pub(crate) fn external_base(s: &NodeState, headers: &axum::http::HeaderMap) -> String {
     let configured = s.public_url.trim_end_matches('/');
     let unusable = s.public_url_guessed()
@@ -207,9 +216,15 @@ pub(crate) fn external_base(s: &NodeState, headers: &axum::http::HeaderMap) -> S
             .map(|v| v.split(',').next().unwrap_or("").trim().to_string())
             .filter(|v| !v.is_empty())
     };
-    match h("x-forwarded-host").or_else(|| h("host")) {
+    let host = h("x-forwarded-host")
+        .filter(|v| valid_authority(v).is_some())
+        .or_else(|| h("host").filter(|v| valid_authority(v).is_some()));
+    match host {
         Some(host) => {
-            let proto = h("x-forwarded-proto").unwrap_or_else(|| "http".into());
+            let proto = match h("x-forwarded-proto").as_deref() {
+                Some(p) if p.eq_ignore_ascii_case("https") => "https",
+                _ => "http",
+            };
             format!("{proto}://{host}")
         }
         None => configured.to_string(),

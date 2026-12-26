@@ -255,6 +255,39 @@ const PHONE_INFO = {
       check(!state.errors.length, `first start (${label}): no page error`);
       await context.close();
     }
+
+    // 7. Callback return URL (?qobuz=error&detail=...) opens Qobuz panel with inline failure and clears on Sign in click
+    {
+      const { context, page, state } = await fx.create(browser, 412, {
+        mobile: true,
+        fixtures: {
+          '/sources': { body: [qobuzRow('needs sign-in', 'Not signed in')] },
+          ...qobuzDetails({
+            signed_in: false,
+            user: null,
+            plan: null,
+            hires: false,
+            enabled: false,
+            quality: 'max',
+            health: null,
+            browser_pending: false,
+          }),
+        },
+      });
+      await page.addInitScript(() => {
+        window.open = () => ({ opener: null, location: { set href(_) {} }, close() {} });
+      });
+      await page.route('**/v1/sources/qobuz/unofficial/browser', (r) => r.fulfill({ json: { url: 'https://www.qobuz.com/signin/oauth?ext_app_id=100000000&redirect_url=mock', expires_at: Math.floor(Date.now() / 1000) + 600 } }));
+      await fx.go(page, '/?qobuz=error&detail=Qobuz%20refused%20the%20sign-in');
+      const errBanner = await until(() => page.locator('.src-failed').innerText().then((t) => t.includes('Qobuz refused the sign-in')));
+      check(!!errBanner, 'callback error return: shows .src-failed banner on Qobuz panel');
+      await page.locator('#qbin').click();
+      const cleared = await until(() => page.locator('.src-failed').count().then((n) => n === 0));
+      check(!!cleared, 'callback error return: clears .src-failed when Sign in at Qobuz is clicked');
+      await fx.cleanCopy(page);
+      check(!state.errors.length, 'callback error return: no page error');
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

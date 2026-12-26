@@ -2132,7 +2132,8 @@ async fn qobuz_browser_oauth_and_retired_login_smoke() {
     .await;
     assert_eq!(q["signed_in"], false);
 
-    // 4. Both Owner (browser redirect) and Anna (with listener cookie, in_app HTML) finish cleanly.
+    // 4. Both Owner (browser redirect) and Anna (with listener cookie, in_app HTML) finish cleanly,
+    // and in_app listener missing the WebView cookie preserves her nonce for paste-back.
     let (_, o_start2, _) = qobuz_start(&app, Some("s3cret"), false).await;
     let o_path2 = url::Url::parse(&qobuz_redirect_url(o_start2["url"].as_str().unwrap()))
         .unwrap()
@@ -2152,25 +2153,89 @@ async fn qobuz_browser_oauth_and_retired_login_smoke() {
     assert_eq!(ok_cb.headers()["location"], "/?qobuz=signed_in");
 
     let (_, a_start2, a_cookie2) = qobuz_start(&app, Some(&anna_token), true).await;
-    let a_path2 = url::Url::parse(&qobuz_redirect_url(a_start2["url"].as_str().unwrap()))
-        .unwrap()
-        .path()
-        .to_string();
-    let a_done = app
+    let a_redir2 = qobuz_redirect_url(a_start2["url"].as_str().unwrap());
+    let a_path2 = url::Url::parse(&a_redir2).unwrap().path().to_string();
+    // Desktop/app system browser has no WebView cookie: returns 403 HTML asking to paste, keeps nonce!
+    let a_no_cookie_in_app = app
         .clone()
         .oneshot(
             Request::builder()
                 .uri(format!("{a_path2}?code_autorisation=anna-code"))
-                .header("cookie", a_cookie2.unwrap())
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(a_done.status(), StatusCode::OK);
-    let html_bytes = a_done.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(a_no_cookie_in_app.status(), StatusCode::FORBIDDEN);
+    let _ = a_cookie2;
+    let (st, a_pasted) = qobuz_finish_paste(&app, Some(&anna_token), &a_redir2, "anna-code").await;
+    assert_eq!(st, StatusCode::OK, "{a_pasted}");
+
+    // Desktop in_app callback omits dead odeion:// link and sends hardening headers.
+    let (_, o_app_start, _) = qobuz_start(&app, Some("s3cret"), true).await;
+    let o_app_path = url::Url::parse(&qobuz_redirect_url(o_app_start["url"].as_str().unwrap()))
+        .unwrap()
+        .path()
+        .to_string();
+    let o_app_done = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{o_app_path}?code_autorisation=ok-code"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(o_app_done.status(), StatusCode::OK);
+    assert_eq!(o_app_done.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(o_app_done.headers()["x-frame-options"], "DENY");
+    let html_bytes = o_app_done.into_body().collect().await.unwrap().to_bytes();
     let html = String::from_utf8_lossy(&html_bytes);
     assert!(html.contains("Signed in, go back to Odeion"), "{html}");
+    assert!(
+        !html.contains("odeion://qobuz/done"),
+        "desktop in_app omits mobile link: {html}"
+    );
+
+    // Mid-flight switch to SourcePolicy::Node blocks listener callback before hitting Qobuz.
+    let (_, a_start3, a_cookie3) = qobuz_start(&app, Some(&anna_token), false).await;
+    let a_path3 = url::Url::parse(&qobuz_redirect_url(a_start3["url"].as_str().unwrap()))
+        .unwrap()
+        .path()
+        .to_string();
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(accounts::SOURCE_POLICY_KEY, "node")
+        .unwrap();
+    let hits_before_policy = hits.load(SeqCst);
+    let policy_cb = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{a_path3}?code_autorisation=anna-code"))
+                .header("cookie", a_cookie3.unwrap())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(policy_cb.status(), StatusCode::SEE_OTHER);
+    assert!(policy_cb.headers()["location"]
+        .to_str()
+        .unwrap()
+        .contains("qobuz=error"));
+    assert_eq!(
+        hits.load(SeqCst),
+        hits_before_policy,
+        "no Qobuz call under SourcePolicy::Node"
+    );
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(accounts::SOURCE_POLICY_KEY, "own")
+        .unwrap();
 
     // 5. privateKey rotation refreshes bundle.js and succeeds on sign-in.
     *expected_key.write().unwrap() = "keyNew".into();
@@ -2243,6 +2308,58 @@ async fn qobuz_browser_oauth_and_retired_login_smoke() {
 
     let (_, bms, _) = send_as(&app, "GET", "/v1/bookmarks", Some("s3cret"), &[], None).await;
     assert!(bms.to_string().contains("https://open.qobuz.com/track/5966783"));
+
+    // 7. Stream 401 (`track/getFileUrl`) also clears session cleanly while preserving quality="cd" & bookmarks.
+    ended.store(false, SeqCst);
+    let (st, q) = qobuz_sign_in_as(&app, Some("s3cret"), "ok-code").await;
+    assert_eq!(st, StatusCode::OK, "{q}");
+    assert_eq!(q["quality"], "cd");
+    ended.store(true, SeqCst);
+    let stream_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/sources/qobuz/stream/5966783")
+                .header("authorization", "Bearer s3cret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream_resp.status(), StatusCode::BAD_GATEWAY);
+    let (_, q2, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/qobuz/unofficial",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(q2["signed_in"], false);
+    assert_eq!(q2["enabled"], false);
+    assert_eq!(q2["quality"], "cd");
+    assert_eq!(q2["health"]["detail"], qobuz::SESSION_ENDED);
+
+    // 8. external_base rejects injected X-Forwarded-Proto / X-Forwarded-Host headers.
+    let (_, bad_hdr, _) = send_as(
+        &app,
+        "POST",
+        "/v1/sources/qobuz/unofficial/browser",
+        Some("s3cret"),
+        &[
+            ("x-forwarded-proto", "javascript"),
+            ("x-forwarded-host", "evil.com/steal"),
+            ("host", "127.0.0.1:7788"),
+        ],
+        Some(serde_json::json!({})),
+    )
+    .await;
+    let redir = qobuz_redirect_url(bad_hdr["url"].as_str().unwrap());
+    assert!(
+        redir.starts_with("http://127.0.0.1:7788/qobuz/callback/"),
+        "{redir}"
+    );
 
     server.abort();
 }

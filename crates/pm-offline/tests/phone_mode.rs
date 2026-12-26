@@ -2997,6 +2997,9 @@ async fn phone_mode_qobuz_browser_oauth_callback_rotation_and_ended_session() {
         .unwrap();
     assert_eq!(done.status(), 200);
     assert_eq!(done.headers()["cache-control"], "no-store");
+    assert_eq!(done.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(done.headers()["x-frame-options"], "DENY");
+    assert_eq!(done.headers()["x-content-type-options"], "nosniff");
     let html = done.text().await.unwrap();
     assert!(html.contains("Signed in, go back to Odeion"), "{html}");
     assert!(html.contains("odeion://qobuz/done"), "{html}");
@@ -3079,6 +3082,45 @@ async fn phone_mode_qobuz_browser_oauth_callback_rotation_and_ended_session() {
     assert_eq!(st["health"]["detail"], pm_sources::qobuz::SESSION_ENDED);
     let (_, bms) = f.json("/v1/bookmarks").await;
     assert!(bms.to_string().contains("https://open.qobuz.com/track/5966783"));
+
+    // 8. Stream 401 (`track/getFileUrl`) also clears session cleanly and keeps quality="cd" + bookmarks.
+    ended.store(false, SeqCst);
+    let start5: Value = f
+        .http
+        .post(format!("{}/v1/sources/qobuz/unofficial/browser", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let redir5 = url::Url::parse(start5["url"].as_str().unwrap())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_url")
+        .unwrap()
+        .1
+        .into_owned();
+    let done5 = f
+        .http
+        .get(format!("{redir5}?code_autorisation=ok-code"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(done5.status(), 200);
+
+    ended.store(true, SeqCst);
+    let stream = f.get("/v1/sources/qobuz/stream/5966783").send().await.unwrap();
+    assert!(!stream.status().is_success());
+    let (_, st2) = f.json("/v1/sources/qobuz/unofficial").await;
+    assert_eq!(st2["signed_in"], false);
+    assert_eq!(st2["enabled"], false);
+    assert_eq!(st2["quality"], "cd");
+    assert_eq!(st2["health"]["detail"], pm_sources::qobuz::SESSION_ENDED);
+    let (_, bms2) = f.json("/v1/bookmarks").await;
+    assert!(bms2.to_string().contains("https://open.qobuz.com/track/5966783"));
 
     srv.abort();
 }
