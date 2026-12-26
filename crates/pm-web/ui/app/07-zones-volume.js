@@ -887,7 +887,9 @@
       if (touchDrag) {
         if (e && touchDrag.pointerId != null && e.pointerId !== touchDrag.pointerId) return;
         const moved = touchDrag.axis === 'x';
-        const val = moved ? String(touchDrag.relVal) : String(touchDrag.startVal);
+        // (the panel took the finger to scroll after its first few px sideways: the level goes back to where it was)
+        const scrolled = !!e && e.type === 'pointercancel' && guardScrollTouch();
+        const val = moved && !scrolled ? String(touchDrag.relVal) : String(touchDrag.startVal);
         const dz = touchDrag.zoneId;
         touchRestoreVal = val;
         touchHandledUntil = Date.now() + 250;

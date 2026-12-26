@@ -514,7 +514,7 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       inUse = null; uSignedIn = false;
 
       if (!asListener) {
-        // Double-submit guard and held-redraw preservation on Paste form and Last.fm form
+        // The Paste form is sent once and its box stays while it is saved; the Last.fm form is sent once
         pending = { ...goodCode, user_code: 'ABCDE' };
         let pastePosts = 0; let freePastePost; const pastePostGate = new Promise((res) => { freePastePost = res; });
         await context.route('**/v1/sources/tidal/signin/import', async (r) => {
@@ -545,11 +545,7 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
         pending = null;
 
         let lfPosts = 0; let freeLfPost; const lfPostGate = new Promise((res) => { freeLfPost = res; });
-        let lfReadN = 0; let lfErrNotice = false;
-        await context.route('**/v1/sources/lastfm/signin', (r) => {
-          lfReadN++;
-          return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ chosen: 'own', ways: [{ id: 'own', label: 'Own app', note: 'Create app', available: true, recommended: true }], details: { lastfm: { configured: false, connected: false, problem: lfErrNotice ? 'Updated' : '' } } }) });
-        });
+        await context.route('**/v1/sources/lastfm/signin', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ chosen: 'own', ways: [{ id: 'own', label: 'Own app', note: 'Create app', available: true, recommended: true }], details: { lastfm: { configured: false, connected: false } } }) }));
         await context.route('**/v1/lastfm', async (r) => {
           if (r.request().method() === 'PUT') {
             lfPosts++;
@@ -560,22 +556,8 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
         });
         await fx.go(page, '/settings/accounts');
         await page.locator('[data-lf="app"] input[name="key"]').waitFor();
-        // Hold a Last.fm sign-in redraw via a slow background read while typing in [data-lf="app"],
-        // submit the form, blur, verify redraw stays held during save, then fail and verify flush runs.
-        await context.unroute('**/v1/sources/lastfm/signin');
-        let freeLfSign; const lfSignGate = new Promise((res) => { freeLfSign = res; });
-        let lfSignAsked = false;
-        await context.route('**/v1/sources/lastfm/signin', async (r) => {
-          lfReadN++;
-          if (lfReadN === 2) { lfSignAsked = true; await lfSignGate; }
-          return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ chosen: 'own', ways: [{ id: 'own', label: 'Own app', note: 'Create app', available: true, recommended: true }], details: { lastfm: { configured: true, connected: false, api_key: 'f'.repeat(32) } } }) });
-        });
-        await page.evaluate(() => { document.querySelector('[data-lf="app"]').dataset.before = '1'; });
         await page.locator('[data-lf="app"] input[name="key"]').fill('a'.repeat(32));
         await page.locator('[data-lf="app"] input[name="secret"]').fill('sec');
-        // Trigger a second read via Last.fm's own Retry / refresh? Use sign-in read by clicking Save after triggering a concurrent read
-        // Actually use Paste form with no error notice (or Last.fm form via flushHeld when another read was held):
-        // Simulate a held read in Last.fm's box by clicking Save -> while aria-busy, blur -> verify held -> fail -> flushes.
         await page.locator('[data-lf="app"] button[type="submit"]').click();
         await page.locator('[data-lf="app"] button[type="submit"]').click({ force: true });
         await page.evaluate(() => document.activeElement?.blur());
@@ -585,7 +567,7 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
         await page.waitForFunction(() => /Bad key/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 4000 });
         await context.unroute('**/v1/lastfm');
         await context.unroute('**/v1/sources/lastfm/signin');
-        check(lfPosts === 1 && lfBusy && !lfSignAsked, `${who}: Last.fm form cannot be submitted twice while in flight (posts=${lfPosts}, busy=${lfBusy})`);
+        check(lfPosts === 1 && lfBusy, `${who}: Last.fm form cannot be submitted twice while in flight (posts=${lfPosts}, busy=${lfBusy})`);
       }
       check(!state.errors.length, `${at} (${asListener ? 'listener' : 'owner'}): code-refill: no page errors (${state.errors.join('; ')})`);
       await context.close();

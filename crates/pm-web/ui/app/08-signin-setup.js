@@ -268,7 +268,7 @@
       const cf = $('#tfclient'); if (cf) {
         wireSecretToggles(cf); wireAppPaste(cf, 'tidal');
         const tc = $('#tfcheck'); if (tc) tc.onclick = () => { const f = new FormData(cf); runCheck(tc, $('#tfcheckout'), '/sources/tidal/unofficial/client/check', { client_id: f.get('id'), client_secret: f.get('secret') }); };
-        cf.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(cf); const b = cf.querySelector('button[type=submit]'); b.disabled = true; let saved = false; try { await api('PUT', '/sources/tidal/unofficial', { client_id: f.get('id'), client_secret: f.get('secret') }); saved = true; cf.reset(); toast('Device client saved'); h.m.way = 'device'; if (await h.choose('device')) await api('POST', '/sources/tidal/unofficial/login'); } catch (er) { toast(er.message, 'error'); if (!saved) { b.disabled = false; flushHeld(h.m); return; } } h.refill(); };
+        cf.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(cf); const b = cf.querySelector('button[type=submit]'); b.disabled = true; let saved = false; try { await api('PUT', '/sources/tidal/unofficial', { client_id: f.get('id'), client_secret: f.get('secret') }); saved = true; cf.reset(); toast('Device client saved'); h.m.way = 'device'; if (await h.choose('device')) await api('POST', '/sources/tidal/unofficial/login'); } catch (er) { toast(er.message, 'error'); if (!saved) { b.disabled = false; flushHeld(h.m); return; } } b.disabled = false; h.refill(); };
       }
       const cfg = $('#tfclientforget'); if (cfg) cfg.onclick = async () => { try { await api('PUT', '/sources/tidal/unofficial', { client_id: '' }); toast('Device client forgotten'); } catch (e) { toast(e.message, 'error'); } h.refill(); };
     },
@@ -463,7 +463,7 @@
       return null;
     },
     wire: (pick, si, h, act) => {
-      const kf = act.querySelector('[data-yt="key"]'); if (kf) kf.onsubmit = async (e) => { e.preventDefault(); const b = kf.querySelector('button'); b.disabled = true; try { await api('PUT', '/sources/youtube/key', { key: String(new FormData(kf).get('key') || '').trim() }); kf.reset(); toast('YouTube key saved'); if (await h.choose('key')) h.done(); } catch (er) { toast(er.message, 'error'); b.disabled = false; flushHeld(h.m); } };
+      const kf = act.querySelector('[data-yt="key"]'); if (kf) kf.onsubmit = async (e) => { e.preventDefault(); const b = kf.querySelector('button'); b.disabled = true; try { await api('PUT', '/sources/youtube/key', { key: String(new FormData(kf).get('key') || '').trim() }); kf.reset(); toast('YouTube key saved'); if (await h.choose('key')) h.done(); else { b.disabled = false; flushHeld(h.m); } } catch (er) { toast(er.message, 'error'); b.disabled = false; flushHeld(h.m); } };
       const kg = act.querySelector('[data-yt="forget"]'); if (kg) kg.onclick = async () => { try { await api('PUT', '/sources/youtube/key', { key: '' }); toast('YouTube key forgotten'); h.done(); } catch (e) { toast(e.message, 'error'); } };
     },
   });

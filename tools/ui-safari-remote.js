@@ -576,6 +576,26 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       check(!memberScroll.farPrevented && memberScroll.endVal === memberScroll.startVal && volPosts.length === beforeMemberFar,
         `A3 [${ENGINE}]: #volpop member slider allows touch scroll (prevented=${memberScroll.farPrevented}) and guards near-knob vertical swipe (${memberScroll.startVal}->${memberScroll.endVal}, posts=${volPosts.length - beforeMemberFar})`);
 
+      // A finger that starts far from the knob, goes a few px sideways and is then taken by the panel's scrolling
+      // (pointercancel) leaves the level as it was, on the slider and on the node
+      const beforeTaken = volPosts.length;
+      const taken = await page.evaluate(async () => {
+        const s = document.querySelector('#volpop .volpop-members [data-zvol="z1"]');
+        const r = s.getBoundingClientRect(); const x = r.left + r.width * 0.9; const y = r.top + r.height / 2;
+        const startVal = Number(s.value);
+        const ev = (type, dx, dy) => s.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerType: 'touch', pointerId: 41, isPrimary: true, clientX: x + dx, clientY: y + dy }));
+        ev('pointerdown', 0, 0); ev('pointermove', -20, 4);
+        const midVal = Number(s.value);
+        await new Promise((f) => setTimeout(f, 400)); // (the level of the drag has gone out by now, 150 ms)
+        ev('pointermove', -20, 30); ev('pointercancel', -20, 40);
+        return { startVal, midVal, endVal: Number(s.value) };
+      });
+      const levels1 = () => volPosts.slice(beforeTaken).filter((p) => p.z === 'z1' && p.volume && p.volume.percent != null).map((p) => p.volume.percent);
+      await until(async () => { const l = levels1(); return l.includes(taken.midVal) && l[l.length - 1] === taken.startVal; }, 5000);
+      const takenPosts = levels1();
+      check(taken.midVal !== taken.startVal && taken.endVal === taken.startVal && takenPosts.includes(taken.midVal) && takenPosts[takenPosts.length - 1] === taken.startVal,
+        `A3 [${ENGINE}]: a drag the panel's scrolling takes over leaves the level (${JSON.stringify(taken)}, sent ${JSON.stringify(takenPosts)})`);
+
       // Dragging #volpopvol holds drawVolPop until drag ends
       await page.evaluate(() => {
         const v = document.querySelector('#volpopvol');
@@ -585,6 +605,10 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       const z2Renamed = { ...z2, name: 'Kitchen 2' };
       const grpRenamed = { ...grp, name: 'Dining + Kitchen 2' };
       wsSock.send(JSON.stringify({ type: 'snapshot', seq: 291, boot: 'b3', library_rev: 0, zones: [z1, z2Renamed, grpRenamed] }));
+      // (the outputs told anew while the finger is down draw the panel by a second way: refreshOutputs)
+      const outsRead = page.waitForResponse((r) => /\/v1\/outputs$/.test(r.url()), { timeout: 5000 }).then((r) => r.finished()).then(() => true, () => false);
+      wsSock.send(JSON.stringify({ type: 'outputs_changed', seq: 292 }));
+      const outsCame = await outsRead;
       await sleep(120);
       const keptDuringDrag = await page.evaluate(() => {
         const v = document.querySelector('#volpopvol');
@@ -595,8 +619,8 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         v.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerType: 'mouse', isPrimary: true }));
       });
       const redrewAfterDrag = await until(() => page.evaluate(() => /Dining \+ Kitchen 2/.test(document.querySelector('#volpop .pop-title')?.textContent || '')), 1500);
-      check(keptDuringDrag.same && keptDuringDrag.dragging && !!redrewAfterDrag,
-        `A3 [${ENGINE}]: #volpop does not redraw while slider is dragged (${JSON.stringify(keptDuringDrag)}, redrew=${!!redrewAfterDrag})`);
+      check(outsCame && keptDuringDrag.same && keptDuringDrag.dragging && !!redrewAfterDrag,
+        `A3 [${ENGINE}]: #volpop does not redraw while slider is dragged (${JSON.stringify(keptDuringDrag)}, outputs read=${outsCame}, redrew=${!!redrewAfterDrag})`);
 
       // flushZoneVol passes an AbortSignal so volume POSTs time out
       const beforeSigCheck = volPosts.length;
@@ -621,7 +645,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
 
       // Two quick mute presses on a zone with null volume: 1st succeeds, 2nd fails -> keeps 1st press's mute (mp.none = false)
       const zNull = makeZone('z1', 'Dining', 'upnp:z1', 'playing', makeSong(1, 'Dinner Jazz'), null);
-      wsSock.send(JSON.stringify({ type: 'snapshot', seq: 292, boot: 'b3', library_rev: 0, zones: [zNull, z2, grp] }));
+      wsSock.send(JSON.stringify({ type: 'snapshot', seq: 293, boot: 'b3', library_rev: 0, zones: [zNull, z2, grp] }));
       await page.waitForTimeout(100);
       await page.setViewportSize({ width: 1320, height: 800 });
       await until(() => page.evaluate(() => document.querySelector('#zonename')?.textContent === 'Dining' || document.querySelector('.player .volume')), 1500);
@@ -641,22 +665,23 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         }
         return r.fallback();
       });
+      // (the second goes to the node once the first is answered: one write at a time per address)
       await page.click('#barmute');
-      await page.click('#barmute');
-      await until(() => muteReqN >= 2, 1500);
+      await page.locator('#barmute').click({ force: true });
+      await until(() => muteReqN >= 1, 5000);
       freeMute1();
-      await sleep(60);
+      await until(() => muteReqN >= 2, 5000);
       freeMute2();
-      await until(() => page.evaluate(() => /Mute rejected/.test(document.querySelector('#toast')?.textContent || '')), 1500);
+      const muteRefused = await until(() => page.evaluate(() => /Mute rejected/.test(document.querySelector('#toast')?.textContent || '')), 5000);
       const afterNullMuteFail = await page.evaluate(() => ({
         pressed: document.querySelector('#barmute')?.getAttribute('aria-pressed'),
         volMuted: document.querySelector('#vol')?.classList.contains('muted'),
       }));
       await context.unroute('**/v1/zones/z1/volume');
-      check(afterNullMuteFail.pressed === 'true' && afterNullMuteFail.volMuted,
-        `A3 [${ENGINE}]: null-volume zone keeps 1st mute when 2nd mute fails (${JSON.stringify(afterNullMuteFail)})`);
+      check(muteReqN === 2 && !!muteRefused && afterNullMuteFail.pressed === 'true' && afterNullMuteFail.volMuted,
+        `A3 [${ENGINE}]: two quick presses on the bar's Mute both go through, and a refused 2nd keeps the 1st on a zone without a level (${muteReqN} sent, refused said=${!!muteRefused}, ${JSON.stringify(afterNullMuteFail)})`);
       await page.setViewportSize({ width: 900, height: 700 });
-      wsSock.send(JSON.stringify({ type: 'snapshot', seq: 293, boot: 'b3', library_rev: 0, zones: [z1, z2, grp] }));
+      wsSock.send(JSON.stringify({ type: 'snapshot', seq: 294, boot: 'b3', library_rev: 0, zones: [z1, z2, grp] }));
       await page.waitForTimeout(80);
       await page.click('#zonebtn');
       await page.waitForSelector('#zonepop [data-zone="group:z1+z2"]');

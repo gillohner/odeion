@@ -23,18 +23,10 @@ Newest first. Dates are when the change landed on `main`.
 - **Volume sliders keep a fractional level untouched between polls and update both the slider and its track when a device’s volume step changes** (fixing decibel sliders whose top is `0 dB`). Test: `tools/ui-sound-pill-idle.js`.
 - **Pressing *Try again* again while a page is still reloading no longer drops keyboard focus, dragging a volume slider on *Zones* stays smooth across live speaker updates, and reordering the queue stops cleanly if another device changes the queue mid-drag.** Tests: `tools/ui-retry-focus.js`, `tools/ui-zones-focus.js`, `tools/ui-queue-keep-focus.js`.
 - **A person's page no longer shows *Could not check whether you follow them* for a moment** when nobody is signed in to Pubky on the node. Test: `tools/ui-phase4-discover-home.js`.
-
-### 2026-12-26
-
 - **Volume panel scrolling, sideways *Report a problem*, *Search* chips in *Layout › Phone*, and service sign-ins work more reliably.** Swiping vertically on a group member's slider now scrolls the volume panel without changing the level, dragging a slider in the volume panel keeps it from resetting when the speaker updates until you let go, a hung volume change times out instead of freezing the slider, muting a speaker with no prior volume keeps your first mute when a second press fails, and quick repeated *Mute* presses on the player bar go through. *Report a problem* keeps clear of side notches on a phone held sideways, *Search* source chips stay on one scrolling row in *Layout › Phone* on wide windows, a small landscape screen switches back to the phone layout as soon as focus leaves a text field, and pasting a token holds background redraws while saving even if focus moves elsewhere. Tests: `tools/ui-safari-remote.js`, `tools/ui-feedback.js`, `tools/ui-phone-search-head.js`, `tools/ui-phone-keyboard.js`, `tools/ui-services-redraw.js`.
-
-### 2026-12-26
-
 - **On Collections, *New › Open shared link…* keeps your pasted link in the dialog when it can’t be opened** so you can fix a typo or try again without starting over, and *Duplicate* on a shared collection refreshes your collections list even after an earlier read failed. Tests: `tools/ui-phone-page-buttons.js`, `tools/ui-phone-shared-copy.js`.
-
-### 2026-12-26
-
-- **Collections and selections that mix streaming songs with songs from your library now skip songs you removed from your library instead of queueing dead entries,** and tapping a removed song's own row says it isn't in the library any more without starting another song. Switching to a speaker while a lookup loads no longer overwrites the speaker's *Starting…* line. Tests: `tools/ui-playlist-said-once.js`, `tools/ui-late-start.js`.
+- **Collections and selections that mix streaming songs with songs from your library now skip songs you removed from your library instead of queueing dead entries,** and tapping a removed song's own row says it isn't in the library any more without starting another song. An *Add to queue* or *Play next* in *This browser* whose songs never answer ends after 20 seconds and says so. Tests: `tools/ui-playlist-said-once.js`, `tools/ui-late-start.js`.
+- **A tag search and a tag page also find songs of your library by the tags Pinakes suggests for them,** after what people tagged. The node asks Pinakes and MusicBrainz for these tags in the background, slowly, and keeps them for itself: they are never written to your homeserver. `PUT /v1/node/settings` with `suggested_tags: false` turns them off. Tests: `crates/pm-api/src/tests/suggested_tags.rs`, `crates/pm-api/tests/suggested_tags_homeserver.rs`.
 
 ### 2026-12-25
 

@@ -845,6 +845,8 @@
           if (pfAfterRead) pfP = askPf();
           let pf = (pfFits && cachedPf) || (pfMoved ? undefined : await Promise.race([pfP, new Promise((r) => setTimeout(() => r(undefined), 1200))]));
           if (drawStale()) return;
+          // (its library songs are known now: Play, Shuffle and Add ask for none of them again, playSongs)
+          rememberTracks(d.tracks); rememberTracks(d.local_tracks);
           // (an answer asked before the list was read may be for the old places, another device having
           // changed it meanwhile: the rows wait for one that fits. One asked after the read that
           // doesn't fit says the list moved past this read: each row takes its own song's answer, by

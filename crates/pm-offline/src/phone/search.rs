@@ -35,7 +35,11 @@ fn tag_labels(q: &str, tags_param: Option<&str>) -> Vec<String> {
     for w in q.split_whitespace() {
         let raw = if let Some(r) = w.strip_prefix('#') {
             r
-        } else if let Some(r) = w.strip_prefix("tag:") {
+        } else if let Some(r) = w
+            .get(..4)
+            .filter(|head| head.eq_ignore_ascii_case("tag:"))
+            .map(|_| &w[4..])
+        {
             r
         } else {
             continue;
@@ -286,4 +290,18 @@ pub(crate) async fn search(State(p): State<Arc<Phone>>, Query(q): Query<Params>)
         Body::from_stream(lines),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tag_labels;
+
+    #[test]
+    fn tag_words_count_in_any_case() {
+        assert_eq!(
+            tag_labels("日本語 é Tag:Chill TAG:90s #dub", None),
+            ["chill", "90s", "dub"]
+        );
+        assert!(tag_labels("Tag: tags:x", None).is_empty());
+    }
 }

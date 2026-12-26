@@ -119,7 +119,9 @@
     // (This browser's too are read in its own turn, so a switch of zone while they are read can't
     // send them to the zone switched to; before, they went there)
     if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
-    // (an add on This browser has the wait's time limit only: nothing starts, so nothing spins but its own button)
+    // (an add too stays on This browser when a speaker is picked while its songs are read. It has the wait's time
+    // limit only: nothing starts, so nothing spins but its own button)
+    if (unread && onBrowser(o) && !o.turn) o = { ...o, turn: hereTurn() };
     const rw = reads || (unread && onBrowser(o)) ? readWait(zoneOf(o), o.shuffle ? '' : list[0].title || '', o.turn && o.turn.signal, 20, !reads) : null;
     try {
       const read = new Map((await readTracks(lib.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null)).filter((t) => t && t.id != null).map((t) => [String(t.id), t]));
