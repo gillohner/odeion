@@ -456,10 +456,10 @@ const toBookmarks = async (page) => { await toLibView(page, 'favourites'); await
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
       } finally { await context.close(); }
     }
-    // ---- Missing speaker: playSharedCollection and discoverPlay refuse before taking askQueue / fetching ----
+    // ---- Missing speaker: a shared collection's Play refuses before taking askQueue / fetching; Spotify Connect plays without one ----
     {
       const pw = 412;
-      const at = `${pw} Kitchen gone: Following Play and Discover Play refuse before taking a turn or calling off a loading Spotify Connect play`;
+      const at = `${pw} Kitchen gone: Play on a shared collection refuses before taking a turn or calling off a loading Spotify Connect play`;
       const albumBody = {
         kind: 'album', id: 'lib-7', title: 'Journey', source: 'Your library', source_id: 'library',
         target: { album_id: 7 }, artist: { name: 'Sefa', id: 'lib-11' }, section: 'albums',
@@ -468,7 +468,7 @@ const toBookmarks = async (page) => { await toLibView(page, 'favourites'); await
         songs: [{ no: 1, title: 'Track 1', artist: 'Sefa', duration_ms: 200000, uri: 'spotify:track:7', id: 'spotify-7', page: 'https://open.spotify.com/track/7', versions: [] }], versions: [], also_on: [], open_on: [], related: [], concerts: [], albums: [], about: [],
       };
       let relSpItem; const spItemHeld = new Promise((r) => { relSpItem = r; });
-      let spItemAsked = false; let spPlayCalls = 0; let discoverPlayCalls = 0; let sharedCalls = 0;
+      let spItemAsked = false; let spPlayCalls = 0; let sharedCalls = 0;
       const PK_GONE = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       const hit = { kind: 'album', id: 'lib-7', title: 'Journey', subtitle: 'Sefa', keys: ['album:7'], exact: true, sources: ['library'] };
       const { page, context, state } = await fx.create(browser, pw, {
@@ -497,7 +497,7 @@ const toBookmarks = async (page) => { await toLibView(page, 'favourites'); await
         });
         await page.route('**/v1/item/album/lib-7', async (r) => { spItemAsked = true; await spItemHeld; return r.fulfill({ contentType: 'application/json', body: JSON.stringify(albumBody) }); });
         await page.route('**/v1/sources/spotify/play', async (r) => { spPlayCalls++; return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }); });
-        await page.route('**/v1/discover/play*', async (r) => { discoverPlayCalls++; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ plays_from: null }) }); });
+        await page.route('**/v1/discover/play*', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ plays_from: { service: 'spotify', kind: 'album', id: 'sp-8', label: 'Spotify', url: 'https://open.spotify.com/album/8', mode: 'connect' }, spotify_uris: ['spotify:album:8'], track_ids: [], items: [], connect: [] }) }));
         await page.route(new RegExp(`/v1/shared/${PK_GONE}/playlists/${ID}$`), async (r) => { sharedCalls++; return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: { id: ID, name: 'Night drives', items: 0 }, entries: [], play_from: { items: [] } }) }); });
 
         // 1. Start loading a Spotify Connect album play via Search's Top result while Kitchen is still there
@@ -520,20 +520,25 @@ const toBookmarks = async (page) => { await toLibView(page, 'favourites'); await
         check(popOpen1 && sharedCalls === 0, `${at}: Following Play with speaker gone sends no GET /shared (${sharedCalls}) and opens #zonepop (${popOpen1})`);
         if (popOpen1) await page.keyboard.press('Escape');
 
-        // 4. Home Discover Play on album tile and shared collection tile: refuses, sends no GET /discover/play or GET /shared, opens #zonepop
+        // 4. Home, Play on a shared collection's tile: refuses, sends no GET /shared, opens #zonepop
         await page.click('#bottomnav [data-bnav="home"]');
-        await page.waitForSelector('#h-trending-albums [data-tileplay="0"]');
-        await page.click('#h-trending-albums [data-tileplay="0"]');
-        const popOpen2 = await page.waitForFunction(() => { const p = document.querySelector('#zonepop'); return p && !p.hidden; }, null, { timeout: 3000 }).then(() => true, () => false);
-        if (popOpen2) await page.keyboard.press('Escape');
+        await page.waitForSelector('#h-trending-albums [data-tileplay="1"]');
         await page.click('#h-trending-albums [data-tileplay="1"]');
         const popOpen3 = await page.waitForFunction(() => { const p = document.querySelector('#zonepop'); return p && !p.hidden; }, null, { timeout: 3000 }).then(() => true, () => false);
-        check(popOpen2 && popOpen3 && discoverPlayCalls === 0 && sharedCalls === 0, `${at}: discoverPlay with speaker gone sends no GET /discover/play (${discoverPlayCalls}) or /shared (${sharedCalls}) and opens #zonepop (${popOpen2}/${popOpen3})`);
+        check(popOpen3 && sharedCalls === 0, `${at}: Home's Play with speaker gone sends no GET /shared (${sharedCalls}) and opens #zonepop (${popOpen3})`);
+        if (popOpen3) await page.keyboard.press('Escape');
 
-        // 5. Release the earlier Spotify Connect read: refused Discover Play must NOT have called it off
+        // 5. Release the earlier Spotify Connect read: the refused Play must NOT have called it off
         relSpItem();
         for (let k = 0; k < 100 && !spPlayCalls; k++) await page.waitForTimeout(50);
-        check(spPlayCalls === 1, `${at}: loading Spotify Connect play still starts after refused Discover Play (${spPlayCalls} plays)`);
+        check(spPlayCalls === 1, `${at}: loading Spotify Connect play still starts after a refused Play (${spPlayCalls} plays)`);
+
+        // 6. An album that Spotify Connect plays needs no speaker of the node: it starts, no zone is asked for
+        await page.waitForFunction(() => document.querySelector('#zonepop').hidden, null, { timeout: 3000 });
+        await page.click('#h-trending-albums [data-tileplay="0"]');
+        for (let k = 0; k < 100 && spPlayCalls < 2; k++) await page.waitForTimeout(50);
+        const popConnect = await page.evaluate(() => !document.querySelector('#zonepop').hidden);
+        check(spPlayCalls === 2 && !popConnect, `${at}: an album Spotify Connect plays starts without a speaker (${spPlayCalls} plays, zone menu ${popConnect})`);
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
       } finally { relSpItem(); await context.close(); }
     }
