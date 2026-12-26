@@ -423,10 +423,14 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
                 { kind: 'playlist', title: 'Empty Shared', artist: 'Ada', page: EMPTY_URI, uri: EMPTY_URI },
                 { kind: 'podcast', title: 'Synth Cast', artist: 'Host', page: POD_URL, uri: POD_URL },
                 { kind: 'podcast', title: 'Local Cast', artist: 'Host', page: 'urn:cast:1', uri: 'urn:cast:1' },
+                { kind: 'album', title: 'External MB Album', artist: 'Ada', page: 'https://musicbrainz.org/release-group/0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d07', uri: 'https://musicbrainz.org/release-group/0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d07' },
+                { kind: 'artist', title: 'External MB Artist', page: 'https://musicbrainz.org/artist/8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f11', uri: 'https://musicbrainz.org/artist/8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f11' },
+                { kind: 'album', title: 'Local MB Album', artist: 'Sefa', page: 'https://musicbrainz.org/release-group/0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d08', uri: 'https://musicbrainz.org/release-group/0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d08', in_library: true },
               ],
               tags: [],
             },
           },
+          '/item/album/mb-0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d08': { body: { ...fx.itemPage('album', 'lib-7', [fx.track]), id: 'mb-0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d08' } },
           [`/shared/${PK}/playlists/${SH}`]: { body: sharedBody },
           [`/shared/${PK}/playlists/${SH_EMPTY}`]: { body: emptySharedBody },
           '/bookmarks': { body: { uris: [POST_URI, POD_URL], tracks: [], albums: [], artists: [], other: [POST_URI, POD_URL] } },
@@ -480,6 +484,27 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       await page.locator('#h-new [data-tile="3"]').tap({ position: { x: 12, y: 12 } });
       const noOpenMsg = await until(() => page.evaluate(() => [...document.querySelectorAll('.toast')].some((t) => /Nothing to open here/.test(t.textContent || ''))));
       check(!!noOpenMsg, `${label} #h-new non-HTTP podcast tile tap: shows plain message instead of silent no-op`);
+      const MB_ALB = 'https://musicbrainz.org/release-group/0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d07';
+      const MB_ART = 'https://musicbrainz.org/artist/8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f11';
+      await page.evaluate(() => { window.__opened = []; });
+      await page.locator('#h-new [data-tile="4"]').tap({ position: { x: 12, y: 12 } });
+      const mbAlbOpened = await until(() => page.evaluate((a) => window.__opened.some((x) => x.u === a), MB_ALB), 2000);
+      if (mbAlbOpened && await page.evaluate(() => location.pathname === '/')) {
+        await page.locator('#h-new [data-tile="5"]').tap({ position: { x: 12, y: 12 } });
+      }
+      check(
+        !!mbAlbOpened
+          && !!(await until(() => page.evaluate((b) => window.__opened.some((x) => x.u === b), MB_ART), 2000))
+          && await page.evaluate(() => location.pathname === '/')
+          && !state.hits.some((h) => /^\/item\/(album|artist)\/mb-/.test(h.v)),
+        `${label} #h-new MusicBrainz album and artist tiles open externally even when library is offered`,
+      );
+      if (!await page.evaluate(() => location.pathname === '/')) await fx.go(page, '/home');
+      await page.waitForSelector('#h-new [data-tile="6"]');
+      await page.locator('#h-new [data-tile="6"]').tap({ position: { x: 12, y: 12 } });
+      check(!!(await until(() => page.evaluate(() => location.pathname === '/album/mb-0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d08'))), `${label} #h-new in_library MusicBrainz album tile opens its album page here`);
+      await fx.go(page, '/home');
+      await page.waitForSelector('#h-new [data-tile="0"]');
       if (label === '360-phone-mode') await page.screenshot({ path: path.join(SHOTS, 'phone-mode-home-play-360.png') });
 
       // 2e. Tapping shared collection tile in mode: 'phone' opens /shared/<user>/<id>, and pasting link in #search opens it too
@@ -738,6 +763,32 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       await page.locator('#search').fill(MB_SONG);
       await page.locator('#search').press('Enter');
       check(!!(await until(() => page.evaluate(() => location.pathname === '/song/mb-b1a9c0e9-d987-4042-ae91-78d6a3267d69'))) && (await page.evaluate(() => window.__opened)).length === 0, `${label} pasting MusicBrainz recording link in Search still opens its song page here (${await page.evaluate(() => location.pathname)})`);
+      await page.waitForSelector('[data-gone]', { timeout: 8000 }).catch(() => null);
+      const mbMissing = await page.evaluate((u) => {
+        const g = document.querySelector('[data-gone]');
+        const a = g && g.querySelector(`a.btn[href="${u}"]`);
+        const r = a && a.getBoundingClientRect();
+        return {
+          text: g ? g.textContent.trim() : '',
+          retry: !!document.querySelector('[data-retry]'),
+          link: !!a,
+          h: r ? Math.round(r.height * 10) / 10 : 0,
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      }, MB_SONG);
+      check(/My songs on this phone/.test(mbMissing.text) && !mbMissing.retry && mbMissing.link && mbMissing.h >= 44 && mbMissing.overflow <= 0, `${label} missing MusicBrainz song notice offers Open on MusicBrainz without Try again (${JSON.stringify(mbMissing)})`);
+      await page.screenshot({ path: path.join(SHOTS, 'phone-alone-mb-missing-360.png') });
+      const ISRC_SONG = 'https://musicbrainz.org/isrc/GBUM71029604';
+      await page.locator('#search').fill(ISRC_SONG);
+      await page.locator('#search').press('Enter');
+      check(!!(await until(() => page.evaluate(() => location.pathname === '/song/isrc-GBUM71029604'))) && (await page.evaluate(() => window.__opened)).length === 0, `${label} pasting ISRC link in Search opens its song page here (${await page.evaluate(() => location.pathname)})`);
+      await page.waitForSelector('[data-gone]', { timeout: 8000 }).catch(() => null);
+      const isrcMissing = await page.evaluate((u) => {
+        const g = document.querySelector('[data-gone]');
+        const a = g && g.querySelector(`a.btn[href="${u}"]`);
+        return { text: g ? g.textContent.trim() : '', retry: !!document.querySelector('[data-retry]'), link: !!a };
+      }, ISRC_SONG);
+      check(/My songs on this phone/.test(isrcMissing.text) && !isrcMissing.retry && isrcMissing.link, `${label} missing ISRC song notice offers Open on MusicBrainz without Try again (${JSON.stringify(isrcMissing)})`);
       await page.locator('#search').fill(TIDAL_Q);
       await page.locator('#search').press('Enter');
       check(!!(await until(() => page.evaluate((id) => location.pathname === `/song/${id}`, tidalQId))) && (await page.evaluate(() => window.__opened)).length === 0, `${label} pasting TIDAL ?u=1 in Search still opens its song page here (${await page.evaluate(() => location.pathname)})`);
