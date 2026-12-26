@@ -803,6 +803,17 @@ pub(crate) async fn tracks(
     Path(id): Path<String>,
 ) -> ApiResult<serde_json::Value> {
     let p = load(&s, &id)?;
+    if !pm_pubky::smart_rules::is_known_reach(&p.rules.reach) {
+        return Ok(Json(serde_json::json!({
+            "playlist": p,
+            "matched": 0,
+            "tracks": [],
+            "items": [],
+            "unchecked": 0,
+            "network": [],
+            "network_note": "This version of Odeion can\u{2019}t fill collections with that choice yet.",
+        })));
+    }
     check(&p.rules)?;
     let (r, _) = evaluate_pool(&s, &p.rules).await?;
     Ok(Json(serde_json::json!({
@@ -835,6 +846,11 @@ pub(crate) async fn play(
         .get(&pm_zones::ZoneId::new(&body.zone))
         .ok_or_else(|| ApiError::not_found(format!("no zone {}", body.zone)))?;
     let p = load(&s, &id)?;
+    if !pm_pubky::smart_rules::is_known_reach(&p.rules.reach) {
+        return Err(ApiError::bad_request(
+            "This version of Odeion can\u{2019}t fill collections with that choice yet.",
+        ));
+    }
     check(&p.rules)?;
     let (res, queues) = evaluate_pool(&s, &p.rules).await?;
     let mut items = Vec::new();

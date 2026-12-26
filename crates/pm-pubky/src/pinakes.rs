@@ -35,7 +35,7 @@ use crate::config::PmPubkyConfig;
 use reqwest::StatusCode;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -651,7 +651,7 @@ pub struct SearchQuery {
     /// `all` to require every tag (at most 3), default any.
     pub match_: Option<String>,
     pub author: Option<String>,
-    /// `following` with `viewer`.
+    /// `following`, `friends`, or `wot_2` with `viewer` (what people in that set tagged).
     pub reach: Option<String>,
     /// `following`, `friends` or `wot_2` of `viewer`: what that set referenced ranks
     /// higher, nothing is left out. An instance whose Nexus serves no reach set
@@ -1181,6 +1181,45 @@ impl PinakesClient {
         }
         Self::json(resp).await
     }
+}
+
+/// Pinakes instances that refused `reach=wot_2` (their Nexus serves no reach set), remembered per
+/// Pinakes base URL for an hour.
+fn no_wot_reach() -> &'static Mutex<HashMap<String, Instant>> {
+    static NO_WOT: std::sync::OnceLock<Mutex<HashMap<String, Instant>>> = std::sync::OnceLock::new();
+    NO_WOT.get_or_init(Default::default)
+}
+
+const NO_WOT_TTL: Duration = Duration::from_secs(3600);
+
+/// Whether an error is Pinakes refusing `reach=wot_2` (`501` or `400` naming `wot_2`/`reach`).
+pub fn wot_reach_refused(e: &PinakesError) -> bool {
+    match e {
+        PinakesError::Status { status: 501, .. } => true,
+        PinakesError::BadRequest(m) => m.contains("wot_2") || m.contains("reach"),
+        _ => false,
+    }
+}
+
+/// True if this Pinakes base URL refused `reach=wot_2` within the last hour.
+pub fn is_wot_reach_refused(base: &str) -> bool {
+    no_wot_reach()
+        .lock()
+        .expect("wot memo")
+        .get(base.trim_end_matches('/'))
+        .is_some_and(|at| at.elapsed() < NO_WOT_TTL)
+}
+
+/// Remembers that `base` refused `reach=wot_2` for an hour.
+pub fn remember_wot_reach_refused(base: &str) {
+    let mut g = no_wot_reach().lock().expect("wot memo");
+    if g.len() >= 128 {
+        g.retain(|_, at| at.elapsed() < NO_WOT_TTL);
+        if g.len() >= 128 {
+            g.clear();
+        }
+    }
+    g.insert(base.trim_end_matches('/').to_string(), Instant::now());
 }
 
 fn error_message(body: &str) -> String {

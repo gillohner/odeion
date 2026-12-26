@@ -509,7 +509,7 @@ pub(crate) async fn merge(State(p): State<Arc<Phone>>, Json(b): Json<MergeBody>)
     run_rename_merge(&p, &b.sources, &b.to)
 }
 
-/// `GET /v1/tags/suggestions?uri=&track_id=`: mine -> following -> genre.
+/// `GET /v1/tags/suggestions?uri=&track_id=`: mine -> following -> network -> suggested -> genre.
 pub(crate) async fn suggestions(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery>) -> Response {
     if let Some(r) = unsupported_target(&q) {
         return r;
@@ -541,6 +541,35 @@ pub(crate) async fn suggestions(State(p): State<Arc<Phone>>, Query(q): Query<Tag
             seen.insert(lb.to_string());
         }
     }
+    let (mut following, mut network) = (Vec::new(), Vec::new());
+    if let (Some(url), Some(viewer), Some(d)) = (target_url.as_deref(), p.pubky.as_deref(), data::discovery())
+    {
+        let wait = std::time::Duration::from_millis(if cfg!(test) { 500 } else { 3000 });
+        let (fol, net) = tokio::time::timeout(
+            wait,
+            pm_pubky::discovery::suggest_reach_tags(d.nexus(), url, viewer),
+        )
+        .await
+        .unwrap_or_default();
+        let to_json = |t: pm_pubky::discovery::ReachTag| {
+            json!({
+                "label": t.label,
+                "origin": t.origin,
+                "count": t.count,
+                "by": t.by,
+            })
+        };
+        following = fol
+            .into_iter()
+            .filter(|t| seen.insert(t.label.clone()))
+            .map(to_json)
+            .collect();
+        network = net
+            .into_iter()
+            .filter(|t| seen.insert(t.label.clone()))
+            .map(to_json)
+            .collect();
+    }
     let suggested: Vec<Value> = target_url
         .as_deref()
         .map(|u| {
@@ -568,7 +597,14 @@ pub(crate) async fn suggestions(State(p): State<Arc<Phone>>, Query(q): Query<Tag
                 .collect()
         })
         .unwrap_or_default();
-    Json(json!({ "mine": mine, "following": [], "suggested": suggested, "genres": [] })).into_response()
+    Json(json!({
+        "mine": mine,
+        "following": following,
+        "network": network,
+        "suggested": suggested,
+        "genres": []
+    }))
+    .into_response()
 }
 
 /// `GET /v1/search/tags?prefix=`.

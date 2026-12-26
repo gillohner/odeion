@@ -11,8 +11,10 @@
 
 use crate::nexus::{NexusClient, NexusError};
 use crate::pinakes::{self, Card, PinakesClient, PinakesError, SearchQuery, TagFacet};
+use crate::tags_util::normal_label;
 use pm_model::MusicUri;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// The label the staging seed data and the clients agree on.
 pub const MUSIC_TAG: &str = "music";
@@ -203,6 +205,96 @@ impl Discovery {
             Err(e) => Err(e.into()),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachTag {
+    pub label: String,
+    pub origin: &'static str,
+    pub count: usize,
+    pub by: Vec<String>,
+}
+
+/// Tags on `url` from people `viewer` follows (`following`) and their 2-hop Web of Trust (`network`).
+/// Only people confirmed in `/v1/user/{viewer}/reach-set?depth=2` are included in `network`; when the
+/// reach-set route returns 404 or fails, `network` is empty while `following` still comes through.
+pub async fn suggest_reach_tags(
+    nexus: &NexusClient,
+    url: &str,
+    viewer: &str,
+) -> (Vec<ReachTag>, Vec<ReachTag>) {
+    let viewer = viewer.trim_start_matches("pubky");
+    let tags = match nexus.resources_by_uris(&[url.to_string()], Some(viewer)).await {
+        Ok(views) => views.into_iter().next().map(|v| v.tags).unwrap_or_default(),
+        Err(NexusError::RouteUnavailable) => nexus
+            .resource_by_uri(url)
+            .await
+            .map(|v| v.tags)
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    let mut people: Vec<String> = tags.iter().flat_map(|t| t.taggers.iter().cloned()).collect();
+    people.sort();
+    people.dedup();
+    people.retain(|p| p != viewer);
+    people.truncate(500);
+    if people.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let (users_res, reach_res) = tokio::join!(
+        nexus.users_by_ids(&people, Some(viewer)),
+        nexus.cached_reach_set(viewer, 2)
+    );
+    let followed: HashSet<String> = users_res
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|u| u.relationship.as_ref().is_some_and(|r| r.following))
+        .map(|u| u.details.id)
+        .collect();
+    let reach_set: HashSet<String> = reach_res
+        .map(|rs| rs.authors.into_iter().collect())
+        .unwrap_or_default();
+
+    let mut following = Vec::new();
+    let mut network = Vec::new();
+    for t in tags {
+        let Ok(label) = normal_label(&t.label) else {
+            continue;
+        };
+        let fol_by: Vec<String> = t
+            .taggers
+            .iter()
+            .filter(|k| followed.contains(*k))
+            .cloned()
+            .collect();
+        if !fol_by.is_empty() {
+            following.push(ReachTag {
+                label,
+                origin: "following",
+                count: fol_by.len(),
+                by: fol_by.into_iter().take(3).collect(),
+            });
+            continue;
+        }
+        let net_by: Vec<String> = t
+            .taggers
+            .iter()
+            .filter(|k| *k != viewer && reach_set.contains(*k))
+            .cloned()
+            .collect();
+        if !net_by.is_empty() {
+            network.push(ReachTag {
+                label,
+                origin: "network",
+                count: net_by.len(),
+                by: net_by.into_iter().take(3).collect(),
+            });
+        }
+    }
+    let cmp = |a: &ReachTag, b: &ReachTag| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label));
+    following.sort_by(cmp);
+    network.sort_by(cmp);
+    (following, network)
 }
 
 #[cfg(test)]
