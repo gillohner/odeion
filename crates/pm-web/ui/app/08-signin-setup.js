@@ -428,28 +428,29 @@
     const put = async (body, ok) => { try { await api('PUT', '/sources/qobuz/unofficial', body); if (ok) toast(ok); } catch (e) { toast(e.message, 'error'); } state.sources = null; refill(); };
     const on = $('#qbon'); if (on) on.onchange = (e) => put({ enabled: e.target.checked }, e.target.checked ? 'Qobuz full tracks are on' : 'Qobuz full tracks are off');
     const retry = $('#qbretry'); if (retry) retry.onclick = () => put({ enabled: true }, 'Trying Qobuz again');
-    const signOut = async () => { clearTimeout(state.qobuzPoll); stopListen(); m.browserUrl = null; try { await api('DELETE', '/sources/qobuz/unofficial/login'); toast('Signed out of Qobuz'); } catch (e) { toast(e.message, 'error'); } state.sources = null; render(); };
+    const signOut = async () => { clearTimeout(state.qobuzPoll); stopListen(); m.startNo = (m.startNo || 0) + 1; m.browserUrl = null; try { await api('DELETE', '/sources/qobuz/unofficial/login'); toast('Signed out of Qobuz'); } catch (e) { toast(e.message, 'error'); } state.sources = null; render(); };
     const so = $('#qbout'); if (so) so.onclick = signOut;
     const qi = $('#qbin'); if (qi) {
       qi.onclick = async () => {
         clearTimeout(state.qobuzPoll);
         stopListen();
         qi.disabled = true;
+        const no = m.startNo = (m.startNo || 0) + 1; // (counted here, not by the draw: Settings may be drawn again meanwhile)
         const inApp = !!window.pmDesktop;
         const tab = inApp ? null : window.open('about:blank', '_blank');
         try {
           const r = await api('POST', '/sources/qobuz/unofficial/browser', inApp ? { in_app: true, android: appPlatform() === 'android' } : {});
-          if (seq !== state.qobuzSeq) { if (tab) tab.close(); return; }
+          if (no !== m.startNo) { if (tab) tab.close(); return; }
           m.browserUrl = r.url;
           if (inApp) window.open(r.url, '_blank');
           else if (tab) { tab.opener = null; tab.location.href = r.url; }
           else toast(`${appPlatform() ? 'The app' : 'Your browser'} kept the tab from opening: use Open Qobuz’s sign-in again`, 'error');
-          refill({ force: true, seq, u: { ...u, browser_pending: true } });
+          refill({ force: true, u: { ...u, browser_pending: true } });
         } catch (er) {
           if (tab) tab.close();
-          if (seq !== state.qobuzSeq) return;
+          if (no !== m.startNo) return;
           toast(er.message, 'error');
-          if (waiting) refill({ force: true, seq, u });
+          if (waiting) refill({ force: true, seq, u }); // (Settings drawn again meanwhile looks for itself: another number)
           else qi.disabled = false;
         }
       };
@@ -464,19 +465,23 @@
     }
     const qq = $('#qbq'); if (qq) qq.onchange = () => put({ quality: qq.value }, 'Quality saved');
     if (!u.signed_in && waiting) {
-      let pollFails = 0; let polling = false;
+      let pollFails = 0; let polling = false; let on = true;
+      const box = () => { const cur = liveBox(el, 'qobuz'); return on && cur && cur.isConnected && seq === state.qobuzSeq ? cur : null; };
+      const finishing = (cur) => !!cur.querySelector('#qbfinish button[type="submit"][disabled]');
       const pollNow = async () => {
         if (polling) return;
-        const cur = liveBox(el, 'qobuz');
-        if (!cur || !cur.isConnected || seq !== state.qobuzSeq) { stopListen(); return; }
-        if (cur.querySelector('#qbfinish button[type="submit"][disabled]')) return;
+        let cur = box();
+        if (!cur) { if (on) stopListen(); return; }
+        if (finishing(cur)) return;
         clearTimeout(state.qobuzPoll);
         polling = true;
         let nu;
         try { nu = await api('GET', '/sources/qobuz/unofficial'); pollFails = 0; }
-        catch { polling = false; if (++pollFails < 20) armPoll(); return; }
+        catch { polling = false; if (box() && ++pollFails < 20) armPoll(); return; }
         polling = false;
-        if (seq !== state.qobuzSeq) return;
+        // (a newer press, a sign-out or another page came first, or the pasted address is on its way: this answer is old)
+        cur = box();
+        if (!cur || finishing(cur)) return;
         if (nu.signed_in) { stopListen(); m.browserUrl = null; toast('Signed in to Qobuz'); state.sources = null; render(); return; }
         if (!nu.browser_pending) { stopListen(); m.browserUrl = null; qobuzSetup(cur, { seq, u: nu }); return; }
         armPoll();
@@ -488,7 +493,7 @@
       const onVis = () => { if (document.visibilityState === 'visible') pollNow(); };
       window.addEventListener('pmdesktop:resumed', pollNow);
       document.addEventListener('visibilitychange', onVis);
-      m.unlisten = () => { window.removeEventListener('pmdesktop:resumed', pollNow); document.removeEventListener('visibilitychange', onVis); };
+      m.unlisten = () => { on = false; window.removeEventListener('pmdesktop:resumed', pollNow); document.removeEventListener('visibilitychange', onVis); };
       armPoll();
     }
   };

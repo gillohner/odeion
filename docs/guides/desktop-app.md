@@ -56,7 +56,7 @@ own TIDAL and Qobuz accounts and from songs you add to the phone. It keeps what 
 homeserver, so a node you add later has it too.
 
 - **Settings › Music services:** sign in to TIDAL (Sign in with TIDAL, or a code on
-  link.tidal.com) and to Qobuz (email and password). TIDAL plays full tracks. Your sign-ins go to your
+  link.tidal.com) and to Qobuz (on Qobuz's own page in your browser). TIDAL plays full tracks. Your sign-ins go to your
   sources vault on your homeserver, encrypted, and your nodes can use them. A sign-in you already made on
   your node shows up on the phone the same way, when the node made it with the same app (the built-in
   one, not a TIDAL client of your own).

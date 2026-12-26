@@ -133,6 +133,30 @@ pub struct Session {
     pub from: Option<String>,
 }
 
+/// The session Qobuz ended (a 401), known by the token that was sent: only that one is forgotten. An
+/// answer can come after the person has signed in again.
+#[derive(Clone, PartialEq)]
+pub struct EndedSession(String);
+
+impl EndedSession {
+    pub fn of(token: &str) -> Self {
+        Self(token.into())
+    }
+}
+
+impl std::fmt::Debug for EndedSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EndedSession")
+    }
+}
+
+/// What the person reads ([`SESSION_ENDED`]).
+impl std::fmt::Display for EndedSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(SESSION_ENDED)
+    }
+}
+
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Session")
@@ -166,6 +190,24 @@ pub struct ModeState {
     pub session: Option<Session>,
     #[serde(default)]
     pub health: Option<Health>,
+}
+
+impl ModeState {
+    /// Forgets the session Qobuz ended and switches the mode off; quality stays. `false`, and
+    /// nothing changed, when it isn't the one kept now (signed out or in again meanwhile).
+    pub fn end(&mut self, ended: &EndedSession) -> bool {
+        if self.session.as_ref().is_none_or(|s| s.token != ended.0) {
+            return false;
+        }
+        self.session = None;
+        self.enabled = false;
+        self.health = Some(Health {
+            ok: false,
+            detail: ended.to_string(),
+            at: now(),
+        });
+        true
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -548,6 +590,10 @@ pub const SIGN_IN_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// What Qobuz ended-session health and errors say.
 pub const SESSION_ENDED: &str = "Qobuz ended the session. Sign in again.";
+
+/// What a browser sign-in answers whose session is not kept: a sign-out or a newer start came first.
+pub const SIGN_IN_TAKEN_BACK: &str =
+    "That Qobuz sign-in was cancelled, or a newer one was started. Press Sign in at Qobuz to start again.";
 
 /// What the retired email/password route answers without contacting Qobuz.
 pub fn retired_login_error() -> SourceError {
@@ -958,7 +1004,7 @@ pub fn hex(b: &[u8]) -> String {
 #[derive(Debug)]
 pub enum StreamError {
     Mode(String),
-    Ended(String),
+    Ended(EndedSession),
     Track(String),
     Unavailable(String),
 }
@@ -1013,8 +1059,8 @@ pub fn app_refused(status: u16, v: &Value) -> bool {
     status == 400 && (about_app_id(v) || message(v).to_lowercase().contains("signature"))
 }
 
-/// What `track/getFileUrl` answered, judged: the stream URL, or why not.
-pub fn judge_file_url(status: u16, v: &Value) -> Result<String, StreamError> {
+/// What `track/getFileUrl` answered to `token`, judged: the stream URL, or why not.
+pub fn judge_file_url(status: u16, v: &Value, token: &str) -> Result<String, StreamError> {
     match status {
         200..=299 => {}
         400 if app_refused(status, v) => {
@@ -1024,7 +1070,7 @@ pub fn judge_file_url(status: u16, v: &Value) -> Result<String, StreamError> {
             )))
         }
         401 => {
-            return Err(StreamError::Ended(SESSION_ENDED.into()));
+            return Err(StreamError::Ended(EndedSession::of(token)));
         }
         403 => {
             return Err(StreamError::Track(format!(
@@ -1131,7 +1177,7 @@ pub fn app_of(cache: &dyn AppCache) -> Option<App> {
 #[derive(Debug)]
 pub enum CallError {
     /// Qobuz ended the session (401): a failure of the mode itself; the caller switches it off.
-    Ended(String),
+    Ended(EndedSession),
     Other(SourceError),
 }
 
@@ -1162,7 +1208,7 @@ pub async fn get_json(
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     match status.as_u16() {
         200..=299 => Ok(v),
-        401 => Err(CallError::Ended(SESSION_ENDED.into())),
+        401 => Err(CallError::Ended(EndedSession::of(token))),
         404 => Err(SourceError::not_found("not on Qobuz").into()),
         429 => Err(SourceError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -1598,7 +1644,7 @@ pub fn file_url_blocking(
         return Err(StreamError::Unavailable("the play was given up".into()));
     }
     if !app_refused(status, &v) || configured_app().is_some() {
-        return judge_file_url(status, &v);
+        return judge_file_url(status, &v, token);
     }
     let app = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1606,7 +1652,7 @@ pub fn file_url_blocking(
         .map_err(|_| StreamError::Track("Qobuz refresh runtime".into()))?
         .block_on(refresh_app(cache, &app, token))?;
     let (status, v) = ask_file_url_blocking(client, &app, token, id, format)?;
-    judge_file_url(status, &v)
+    judge_file_url(status, &v, token)
 }
 
 /// `track/getFileUrl`: its status and JSON.
@@ -1642,11 +1688,11 @@ pub async fn file_url(
 ) -> Result<String, StreamError> {
     let (status, v) = ask_file_url(http, &app, token, id, format).await?;
     if !app_refused(status, &v) || configured_app().is_some() {
-        return judge_file_url(status, &v);
+        return judge_file_url(status, &v, token);
     }
     let app = refresh_app(cache, &app, token).await?;
     let (status, v) = ask_file_url(http, &app, token, id, format).await?;
-    judge_file_url(status, &v)
+    judge_file_url(status, &v, token)
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QobuzStatus {
@@ -1748,25 +1794,62 @@ mod tests {
         let ok = judge_file_url(
             200,
             &serde_json::json!({"url": "https://x/a.flac", "format_id": 27}),
+            "t",
         );
         assert_eq!(ok.unwrap(), "https://x/a.flac");
         assert!(matches!(
             judge_file_url(
                 200,
-                &serde_json::json!({"url": "https://x/a.mp3", "sample": true})
+                &serde_json::json!({"url": "https://x/a.mp3", "sample": true}),
+                "t"
             ),
             Err(StreamError::Track(_))
         ));
         assert!(matches!(
             judge_file_url(
                 400,
-                &serde_json::json!({"message": "Invalid Request Signature parameter (request_sig)"})
+                &serde_json::json!({"message": "Invalid Request Signature parameter (request_sig)"}),
+                "t"
             ),
             Err(StreamError::Mode(_))
         ));
         assert!(matches!(
-            judge_file_url(404, &Value::Null),
+            judge_file_url(404, &Value::Null, "t"),
             Err(StreamError::Track(_))
         ));
+    }
+
+    #[test]
+    fn a_late_401_ends_only_the_session_it_was_sent_with() {
+        let signed_in = |token: &str| ModeState {
+            enabled: true,
+            quality: "cd".into(),
+            session: Some(Session {
+                token: token.into(),
+                ..Default::default()
+            }),
+            health: None,
+        };
+        let Err(StreamError::Ended(old)) = judge_file_url(401, &Value::Null, "old-token") else {
+            panic!("a 401 ends the session");
+        };
+        assert!(!format!("{old:?} {old}").contains("old-token"));
+        let mut newer = signed_in("new-token");
+        assert!(!newer.end(&old));
+        assert_eq!(newer, signed_in("new-token"));
+        let mut out = ModeState::default();
+        assert!(!out.end(&old));
+        assert_eq!(
+            out,
+            ModeState::default(),
+            "signed out meanwhile: no note about it"
+        );
+        let mut same = signed_in("old-token");
+        assert!(same.end(&old));
+        assert_eq!(
+            (same.session, same.enabled, same.quality.as_str()),
+            (None, false, "cd")
+        );
+        assert_eq!(same.health.unwrap().detail, SESSION_ENDED);
     }
 }

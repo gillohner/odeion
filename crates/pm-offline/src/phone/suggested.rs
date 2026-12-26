@@ -141,10 +141,10 @@ impl MergedPhoneSong {
                 return Some((c.title, c.artist, c.image));
             }
             let (svc, kind, id) = item::service_item_of_url(u)?;
-            let (title, artist, image, _) = (kind == "track")
+            let m = (kind == "track")
                 .then(|| item::cached_service_track_now(svc, &id))
                 .flatten()?;
-            Some((title, artist, image))
+            Some((m.title, m.artist, m.image))
         })
     }
 }
@@ -1395,6 +1395,18 @@ mod tests {
     };
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
     use std::sync::Mutex;
+
+    /// What a service said about a song: its name and artist only.
+    fn named(title: &str, artist: Option<&str>) -> item::SvcTrackMeta {
+        item::SvcTrackMeta {
+            title: title.into(),
+            artist: artist.map(Into::into),
+            image: None,
+            duration_ms: None,
+            album: None,
+            album_id: None,
+        }
+    }
 
     fn open_test_phone(dir: &tempfile::TempDir) -> Arc<Phone> {
         Phone::open(super::super::Config {
@@ -3225,7 +3237,7 @@ mod tests {
 
         // Named, so that a collection lists them
         for n in [801, 803] {
-            let meta = (format!("Song {n}"), None, None, None);
+            let meta = named(&format!("Song {n}"), None);
             item::keep_service_track("tidal", &n.to_string(), meta);
         }
         phone
@@ -3537,7 +3549,7 @@ mod tests {
             "https://tidal.com/track/888103",
             "https://tidal.com/track/888104",
         );
-        let meta = ("Opened Song".into(), Some("The Act".into()), None, None);
+        let meta = named("Opened Song", Some("The Act"));
         item::keep_service_track("tidal", "888104", meta);
         data::change(&phone, |l| {
             for uri in [known, unknown, opened] {

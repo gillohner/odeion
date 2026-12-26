@@ -352,8 +352,8 @@ fn one(
                 let r = crate::qobuz::file_url_blocking(&s.library, &tid, who);
                 crate::qobuz::record(&s.library, who, &r);
                 r.map_err(|e| match e {
+                    pm_sources::qobuz::StreamError::Ended(e) => e.to_string(),
                     pm_sources::qobuz::StreamError::Mode(m)
-                    | pm_sources::qobuz::StreamError::Ended(m)
                     | pm_sources::qobuz::StreamError::Track(m)
                     | pm_sources::qobuz::StreamError::Unavailable(m) => m,
                 })

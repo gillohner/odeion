@@ -55,7 +55,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       await page.route(/\/v1\/sources\/tidal\/signin$/, (r) => (listener && r.request().method() === 'GET' ? r.fulfill({ json: { source: 'tidal', chosen: 'own-device', in_use: null, ways: [
         { id: 'app', label: 'TIDAL’s own sign-in', available: true }, { id: 'device', label: 'A device code', available: true, recommended: true }, { id: 'own-device', label: 'A device client of your own', available: true }],
         details: { unofficial: { client_from: null }, status: { signed_in: false } }, imports: [], places: [] } }) : r.fallback()));
-      // Qobuz: their own account, email and password (the node finds Qobuz's app itself)
+      // Qobuz: their own account, signed in on Qobuz's page (the node finds Qobuz's app itself)
       await page.route(/\/v1\/sources\/qobuz\/unofficial$/, (r) => (listener && r.request().method() === 'GET' ? r.fulfill({ json: { signed_in: false, enabled: false, quality: 'max', hires: false } }) : r.fallback()));
       await page.route(/\/v1\/sources\/spotify\/signin$/, (r) => (listener && r.request().method() === 'GET' ? r.fulfill({ json: { source: 'spotify', chosen: 'app', in_use: null, ways: [{ id: 'app', label: 'Spotify’s own sign-in', available: true, recommended: true }],
         details: { status: { configured: true, signed_in: false, app_from: 'settings', client_id: 'nodesclientid0123', redirect_uri: 'http://node.example/v1/sources/spotify/callback' }, librespot: {} }, imports: [], places: [] } }) : r.fallback()));

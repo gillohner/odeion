@@ -100,7 +100,7 @@ const libFixtures = (savingState, resign = false, acoustidState = 'missing', tid
   },
   '/sources/qobuz/signin': {
     body: {
-      ways: [{ id: 'qobuz', label: 'Sign in', note: 'Email and password.', available: true, recommended: true }],
+      ways: [{ id: 'qobuz', label: 'Sign in', note: 'Opens Qobuz’s sign-in in your browser; only the session is kept.', available: true, recommended: true }],
       details: { status: { signed_in: false, configured: true } },
     },
   },

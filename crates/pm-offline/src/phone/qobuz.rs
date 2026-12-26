@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 pub(crate) struct PhonePending {
     nonce: String,
+    /// Its one-time value is used up and the code is being exchanged ([`Exchange`]).
+    exchanging: bool,
     started: Instant,
     aged: Duration,
 }
@@ -23,6 +25,27 @@ pub(crate) struct PhonePending {
 impl PhonePending {
     fn elapsed(&self) -> Duration {
         self.started.elapsed().saturating_add(self.aged)
+    }
+}
+
+/// The sign-in whose code is being exchanged. It stays in `qobuz_pending` so that a sign-out, a newer
+/// start or leaving phone mode takes it out: its session is then not kept. Gone with its end.
+struct Exchange<'a>(&'a Phone, String);
+
+impl Exchange<'_> {
+    /// Whether nothing took it back meanwhile.
+    fn stands(&self) -> bool {
+        let guard = self.0.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().is_some_and(|x| x.nonce == self.1)
+    }
+}
+
+impl Drop for Exchange<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.0.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|x| x.nonce == self.1) {
+            *guard = None;
+        }
     }
 }
 
@@ -40,15 +63,18 @@ fn new_nonce() -> String {
 
 fn has_pending(p: &Phone) -> bool {
     let mut guard = p.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.as_ref().is_some_and(|x| x.elapsed() >= qobuz::SIGN_IN_FOR) {
+    if guard
+        .as_ref()
+        .is_some_and(|x| !x.exchanging && x.elapsed() >= qobuz::SIGN_IN_FOR)
+    {
         *guard = None;
     }
     guard.is_some()
 }
 
-fn take_pending_matching(p: &Phone, nonce: &str) -> Result<(), (StatusCode, &'static str)> {
+fn take_pending_matching<'a>(p: &'a Phone, nonce: &str) -> Result<Exchange<'a>, (StatusCode, &'static str)> {
     let mut guard = p.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(pending) = guard.as_ref() else {
+    let Some(pending) = guard.as_mut().filter(|x| !x.exchanging) else {
         return Err((
             StatusCode::BAD_REQUEST,
             "That sign-in expired or was already used. Go back to Odeion and try again.",
@@ -67,8 +93,8 @@ fn take_pending_matching(p: &Phone, nonce: &str) -> Result<(), (StatusCode, &'st
             "That address does not match the sign-in waiting here. Go back to Odeion and try again.",
         ));
     }
-    *guard = None;
-    Ok(())
+    pending.exchanging = true;
+    Ok(Exchange(p, pending.nonce.clone()))
 }
 
 pub(crate) fn state(p: &Phone) -> ModeState {
@@ -149,26 +175,21 @@ pub(crate) fn mark_down(p: &Phone, why: &str) {
     });
 }
 
-/// An ended session: clear only the session, switch the mode off, keep quality and bookmarks.
-pub(crate) fn mark_ended(p: &Phone, why: &str) {
-    tracing::warn!("phone mode: Qobuz session ended: {why}");
+/// An ended session: clear only that session, switch the mode off, keep quality and bookmarks.
+pub(crate) fn mark_ended(p: &Phone, ended: &qobuz::EndedSession) {
     update(p, |st| {
-        st.session = None;
-        st.enabled = false;
-        st.health = Some(Health {
-            ok: false,
-            detail: why.into(),
-            at: pm_sources::now_unix(),
-        });
+        if st.end(ended) {
+            tracing::warn!("phone mode: Qobuz ended the session");
+        }
     });
 }
 
 /// What a failed catalogue call answers.
 pub(crate) fn failed(p: &Phone, e: qobuz::CallError) -> SourceError {
     match e {
-        qobuz::CallError::Ended(why) => {
-            mark_ended(p, &why);
-            SourceError::new(StatusCode::BAD_GATEWAY, why)
+        qobuz::CallError::Ended(e) => {
+            mark_ended(p, &e);
+            SourceError::new(StatusCode::BAD_GATEWAY, e.to_string())
         }
         qobuz::CallError::Other(e) => e,
     }
@@ -332,6 +353,7 @@ pub(crate) async fn start_browser(State(p): State<Arc<Phone>>, headers: HeaderMa
     let url = qobuz::authorize_url(&app.id, &redirect_url);
     *p.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(PhonePending {
         nonce,
+        exchanging: false,
         started: Instant::now(),
         aged: Duration::ZERO,
     });
@@ -360,12 +382,15 @@ pub(crate) struct CallbackQuery {
     error_description: Option<String>,
 }
 
-async fn finish_code(p: &Phone, code: &str) -> Result<(), SourceError> {
+async fn finish_code(p: &Phone, code: &str, ex: Exchange<'_>) -> Result<(), SourceError> {
     let sess = tokio::time::timeout(qobuz::DEADLINE, qobuz::sign_in_with_code(p.store.as_ref(), code))
         .await
         .map_err(|_| SourceError::from(qobuz::auto::Fail::Unreachable))??;
-    // The sign-in and its new id in one step
+    // The sign-in and its new id in one step, and only while nothing took it back
     let kept = super::vault::sign_in_here(p, pm_sources::vault_form::QOBUZ.service, |store| {
+        if !ex.stands() {
+            return false;
+        }
         update_in(store, |st| {
             st.session = Some(sess);
             st.enabled = true;
@@ -373,8 +398,8 @@ async fn finish_code(p: &Phone, code: &str) -> Result<(), SourceError> {
         });
         true
     });
-    if let Err(e) = kept {
-        return Err(super::store::not_saved(e));
+    if !kept.map_err(super::store::not_saved)? {
+        return Err(SourceError::new(StatusCode::CONFLICT, qobuz::SIGN_IN_TAKEN_BACK));
     }
     tracing::info!("phone mode: signed in to Qobuz");
     Ok(())
@@ -386,10 +411,11 @@ pub(crate) async fn finish_browser(State(p): State<Arc<Phone>>, Json(b): Json<Fi
         Ok(v) => v,
         Err(e) => return source_err(e),
     };
-    if let Err((st, msg)) = take_pending_matching(&p, &nonce) {
-        return err(st, msg);
-    }
-    match finish_code(&p, &code).await {
+    let ex = match take_pending_matching(&p, &nonce) {
+        Ok(ex) => ex,
+        Err((st, msg)) => return err(st, msg),
+    };
+    match finish_code(&p, &code, ex).await {
         Ok(()) => Json(view(&p)).into_response(),
         Err(e) => source_err(e),
     }
@@ -421,9 +447,10 @@ pub(crate) async fn callback(
     Path(nonce): Path<String>,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
-    if let Err((st, msg)) = take_pending_matching(&p, &nonce) {
-        return html_page(st, false, msg);
-    }
+    let ex = match take_pending_matching(&p, &nonce) {
+        Ok(ex) => ex,
+        Err((st, msg)) => return html_page(st, false, msg),
+    };
     if let Some(e) = q.error.filter(|s| !s.trim().is_empty()) {
         let why = q.error_description.filter(|s| !s.trim().is_empty()).unwrap_or(e);
         let safe: String = why.chars().filter(|c| !c.is_control()).take(120).collect();
@@ -441,7 +468,7 @@ pub(crate) async fn callback(
     else {
         return html_page(StatusCode::BAD_REQUEST, false, "Qobuz sent no sign-in code.");
     };
-    match finish_code(&p, &code).await {
+    match finish_code(&p, &code, ex).await {
         Ok(()) => html_page(StatusCode::OK, true, ""),
         Err(e) => html_page(e.status, false, &e.message),
     }

@@ -5,6 +5,8 @@
 //   * signed in (healthy & web-player failure): keeps #qbon, #qbout, #qbq, Health OK, and #qbretry on web-player failure
 //   * session ended: shows "Qobuz ended the session. Sign in again." with #qbin button, no #qbretry, no email/password form
 //   * First start (node & phone mode): Connect your music offers both TIDAL and Qobuz
+//   * a look at the sign-in never replaces a pasted address on its way, its refusal, or a newer start; Settings drawn
+//     again while the sign-in starts keeps Qobuz's tab
 //   node tools/ui-qobuz-signin.js [repo]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fx = require('./ui-fixture');
@@ -289,34 +291,93 @@ const PHONE_INFO = {
       await context.close();
     }
 
-    // 8. Paste submit keeps #qbfinish alive and preserves #qbfinisherr across 3s background polls
+    // 8. The pasted address on its way, then refused: no look at the sign-in replaces the form or its error
+    const waitingBox = async (width, more = {}) => {
+      let current = { signed_in: false, user: null, plan: null, hires: false, enabled: false, quality: 'max', health: null, ...more.current };
+      const made = await fx.create(browser, width, { mobile: width < 600, fixtures: { ...more.fixtures, '/sources': { body: [qobuzRow('needs sign-in', 'Not signed in')] } } });
+      const q = { reads: 0, answers: 0, hold: null, start: null, finish: null, starts: 0, set: (c) => { current = { ...current, ...c }; } };
+      await made.page.addInitScript(() => {
+        window.tabs = [];
+        window.open = () => { const t = { opener: 1, closed: false, url: '', location: { set href(u) { t.url = u; } }, close() { t.closed = true; } }; window.tabs.push(t); return t; };
+      });
+      // (an answer is as things were when it was asked for, also when it is held back)
+      await made.page.route('**/v1/sources/qobuz/unofficial', async (r) => {
+        const json = { warning: WARN, ...current }; q.reads++; const h = q.hold; q.hold = null; if (h) await h.wait;
+        await r.fulfill({ json }).catch(() => {}); q.answers++;
+      });
+      await made.page.route('**/v1/sources/qobuz/unofficial/browser', async (r) => {
+        const n = ++q.starts; if (q.start) await q.start.wait;
+        q.set({ browser_pending: true }); await r.fulfill({ json: { url: `https://www.qobuz.com/signin/oauth?n=${n}`, expires_at: Math.floor(Date.now() / 1000) + 600 } }).catch(() => {});
+      });
+      await made.page.route('**/v1/sources/qobuz/unofficial/browser/finish', async (r) => {
+        await q.finish.wait; q.set({ browser_pending: undefined });
+        await r.fulfill({ status: 410, json: { error: 'The sign-in waited too long' } }).catch(() => {});
+      });
+      const look = () => made.page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      return { ...made, q, look };
+    };
     {
-      let current = { signed_in: false, user: null, plan: null, hires: false, enabled: false, quality: 'max', health: null, browser_pending: true };
-      const { context, page, state } = await fx.create(browser, 412, {
-        mobile: true,
-        fixtures: {
-          '/sources': { body: [qobuzRow('needs sign-in', 'Not signed in')] },
-        },
-      });
-      await page.route('**/v1/sources/qobuz/unofficial', (r) => r.fulfill({ json: { warning: WARN, ...current } }));
-      await page.route('**/v1/sources/qobuz/unofficial/browser/finish', async (r) => {
-        // Server consumes the pending nonce immediately, then replies slowly so the 3s poll fires mid-flight.
-        current = { ...current, browser_pending: false };
-        await new Promise((res) => setTimeout(res, 3300));
-        return r.fulfill({ status: 410, json: { error: 'The sign-in waited too long' } });
-      });
+      const { context, page, state, q, look } = await waitingBox(412, { current: { browser_pending: true } });
+      q.finish = fx.held();
       await fx.go(page, '/sources/qobuz');
-      await until(() => page.locator('#qbpastedet > summary').count().then((n) => n === 1));
       await page.locator('#qbpastedet > summary').click();
       await page.locator('#qbfinish input[name="text"]').fill('http://127.0.0.1:7788/qobuz/callback/abc?code_autorisation=expired');
+      await page.evaluate(() => { document.querySelector('#qbfinish').dataset.before = '1'; });
       await page.locator('#qbfinish button[type="submit"]').click();
-      const errShown = await until(() => page.locator('#qbfinisherr:not([hidden])').innerText().then((t) => t.includes('waited too long')), 6000);
-      check(!!errShown, 'paste poll race: #qbfinisherr stays intact when 3s poll overlaps submit');
-      await page.waitForTimeout(3300);
-      const stillShown = await page.locator('#qbfinisherr:not([hidden])').isVisible();
-      check(stillShown, 'paste poll race: #qbfinisherr is not wiped by later polls');
+      await page.waitForFunction(() => document.querySelector('#qbfinish button[type="submit"]')?.disabled, null, { timeout: 5000 });
+      const before = q.reads;
+      await look(); await sleep(200);
+      check(q.reads === before && await page.locator('#qbfinish[data-before]').count() === 1, `paste: no look at the sign-in while the address is on its way (${q.reads - before} reads)`);
+      q.finish.go();
+      const errShown = await until(() => page.locator('#qbfinisherr:not([hidden])').innerText().then((t) => t.includes('waited too long')));
+      check(!!errShown, 'paste: the refusal is shown under the field');
+      const answered = q.answers;
+      const polled = await until(async () => q.answers >= answered + 1, 15000); await sleep(200);
+      check(polled && await page.locator('#qbfinish[data-before] #qbfinisherr:not([hidden])').isVisible(), `paste: the next look (${q.answers - answered}) leaves the refusal and the field`);
       await fx.cleanCopy(page);
-      check(!state.errors.length, 'paste poll race: no page error');
+      check(!state.errors.length, `paste: no page error (${state.errors.join('; ')})`);
+      await context.close();
+    }
+
+    // 9. A look that was on its way when the sign-in is started again doesn't replace the new start
+    {
+      const { context, page, state, q, look } = await waitingBox(1280, { current: { browser_pending: true } });
+      await fx.go(page, '/sources/qobuz');
+      await page.locator('#qbpastedet').waitFor({ timeout: 5000 });
+      q.set({ browser_pending: undefined }); // (the first one ran out)
+      const late = q.hold = fx.held(); const reads = q.reads; await look();
+      const asked = await until(async () => q.reads > reads);
+      q.start = fx.held();
+      await page.locator('#qbin').click();
+      const started = await until(async () => q.starts === 1);
+      await page.evaluate(() => { document.querySelector('#qbin').dataset.before = '1'; });
+      await fx.landed(page, /\/sources\/qobuz\/unofficial$/, late.go);
+      check(asked && started && await page.locator('#qbin[data-before]').count() === 1, 'started again: the older look leaves the pressed button');
+      q.start.go();
+      const there = await until(() => page.locator('#qbpastedet').count().then((n) => n === 1));
+      const tabs = await page.evaluate(() => window.tabs.map((t) => [t.url, t.closed]));
+      check(there && tabs.length === 1 && tabs[0][0].endsWith('n=1') && !tabs[0][1], `started again: Qobuz's page is open and the box waits (${JSON.stringify(tabs)})`);
+      check(!state.errors.length, `started again: no page error (${state.errors.join('; ')})`);
+      await context.close();
+    }
+
+    // 10. Settings drawn again while the sign-in is started: Qobuz's tab stays and the new box waits
+    {
+      const scan = (scanning) => ({ body: { name: 'Fixture node', offline: false, scanning, library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } });
+      const { context, page, state, q } = await waitingBox(1280, { fixtures: { '/info': scan(true) } });
+      await fx.go(page, '/sources/qobuz');
+      await page.locator('#qbin').waitFor({ timeout: 5000 });
+      await page.evaluate(() => { document.querySelector('.set-panel').dataset.before = '1'; });
+      q.start = fx.held();
+      await page.locator('#qbin').click();
+      const started = await until(async () => q.starts === 1);
+      state.fixtures['/info'] = scan(false); // (the scan's end draws the page again)
+      const redrawn = await page.waitForFunction(() => { const p = document.querySelector('.set-panel'); return p && !p.dataset.before && document.querySelector('#qbin'); }, null, { timeout: 10000 }).then(() => true, () => false);
+      q.start.go();
+      const there = await until(() => page.locator('#qbpastedet').count().then((n) => n === 1));
+      const tabs = await page.evaluate(() => window.tabs.map((t) => [t.url, t.closed]));
+      check(started && redrawn && there && tabs.length === 1 && tabs[0][0].endsWith('n=1') && !tabs[0][1], `drawn again meanwhile: Qobuz's page is open and the box waits (drawn again ${redrawn}, waiting ${there}, ${JSON.stringify(tabs)})`);
+      check(!state.errors.length, `drawn again meanwhile: no page error (${state.errors.join('; ')})`);
       await context.close();
     }
   } finally {

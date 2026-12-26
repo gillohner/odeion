@@ -220,7 +220,7 @@ APK of the top PR of the stack (or edge, once merged). A Pubky Ring account; a T
 2. Settings › My streaming accounts › TIDAL: sign in (Sign in with TIDAL, then the code way after
    signing out). Search a song and play it: it starts within a few seconds, seek works, the next song
    follows by itself, and it goes on with the screen off for 3 minutes.
-3. The same with Qobuz (email and password): search finds Qobuz songs and one plays.
+3. The same with Qobuz (Sign in at Qobuz opens the browser): search finds Qobuz songs and one plays.
 4. Bookmark a TIDAL album and play two songs. On your node, press Save now in Your library (a node
    takes in what other devices wrote when it syncs: at start, after its own changes, or then): the
    album is in its Bookmarks, and the songs are in its listen history.

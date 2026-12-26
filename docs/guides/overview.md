@@ -170,7 +170,7 @@ the code.
 - Each person signs in to their own TIDAL, Qobuz and Spotify; the node's owner chooses whose
   sign-ins people play with.
 - People you invite keep their own bookmarks and collections on their own homeserver.
-- TIDAL in lossless and hi-res with **Sign in with TIDAL**; Qobuz with just email and password.
+- TIDAL in lossless and hi-res with **Sign in with TIDAL**; Qobuz with a sign-in on Qobuz's own page.
 - Android app: keeps playing in the background, updates itself, and plays bit-perfect to a USB DAC
   (Android 14 and later, or with its own USB driver on older phones). The USB DAC modes are still
   being tested on real phones.

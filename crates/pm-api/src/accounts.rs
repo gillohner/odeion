@@ -1547,6 +1547,7 @@ pub(crate) async fn forget_person_locked(s: &NodeState, key: &str) -> Result<(),
         .lock()
         .expect("pending")
         .retain(|_, p| p.who != theirs);
+    crate::qobuz::clear_pending_for(&theirs);
     let settings_problems = {
         let lib = s.library.lock().expect("library poisoned");
         let mut problems = Vec::new();

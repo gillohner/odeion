@@ -64,14 +64,19 @@ pub(crate) fn update(s: &NodeState, who: &Who, f: impl FnOnce(&mut ModeState)) {
 
 /// [`update`] for an interactive sign-in: the state and the vault's "new sign-in" mark (the
 /// owner's only: the vault is theirs) are written under one library guard, so no vault pass sees
-/// one without the other.
+/// one without the other. Only while `ex` still stands, looked at under the same guard: a sign-out
+/// clears it before it writes, so it is never undone by an exchange that was under way.
 fn try_update_signed_in(
     s: &NodeState,
     who: &Who,
     service: &str,
+    ex: &Exchange,
     f: impl FnOnce(&mut ModeState),
 ) -> Result<(), ApiError> {
     let lib = s.library.lock().expect("library poisoned");
+    if !ex.stands() {
+        return Err(ApiError::new(StatusCode::CONFLICT, SIGN_IN_TAKEN_BACK));
+    }
     if !who.is_owner() && crate::accounts::source_policy(&lib) == crate::accounts::SourcePolicy::Node {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -172,26 +177,19 @@ pub(crate) fn not_connected(who: &Who) -> String {
 /// What a failed catalogue call answers: an ended session clears the session and switches the mode off.
 pub(crate) fn failed(s: &NodeState, e: CallError) -> ApiError {
     match e {
-        CallError::Ended(why) => {
-            mark_ended(s, &crate::accounts::asking(), &why);
-            ApiError::new(StatusCode::BAD_GATEWAY, why)
+        CallError::Ended(e) => {
+            update(s, &crate::accounts::asking(), |st| end(st, &e));
+            ApiError::new(StatusCode::BAD_GATEWAY, e.to_string())
         }
         CallError::Other(e) => e.into(),
     }
 }
 
-/// An ended session: clear only the session, switch the mode off, keep quality and bookmarks.
-fn mark_ended(s: &NodeState, who: &Who, why: &str) {
-    tracing::warn!("Qobuz session ended: {why}");
-    update(s, who, |st| {
-        st.session = None;
-        st.enabled = false;
-        st.health = Some(Health {
-            ok: false,
-            detail: why.into(),
-            at: now(),
-        });
-    });
+/// An ended session: clear only that session, switch the mode off, keep quality and bookmarks.
+fn end(st: &mut ModeState, ended: &EndedSession) {
+    if st.end(ended) {
+        tracing::warn!("Qobuz ended the session");
+    }
 }
 
 pub struct Qobuz;
@@ -271,17 +269,24 @@ impl StreamingService for Qobuz {
 
 const MAX_PENDING: usize = 256;
 
+#[derive(Clone)]
 struct Pending {
     who: Who,
     binding: Option<String>,
     in_app: bool,
     android: bool,
+    /// Its one-time value is used up and the code is being exchanged ([`Exchange`]).
+    exchanging: bool,
     started: Instant,
     #[cfg(any(test, feature = "test-hooks"))]
     aged: Duration,
 }
 
 impl Pending {
+    fn waits(&self) -> bool {
+        self.exchanging || self.elapsed() < SIGN_IN_FOR
+    }
+
     fn elapsed(&self) -> Duration {
         #[cfg(any(test, feature = "test-hooks"))]
         {
@@ -299,6 +304,33 @@ fn pending() -> &'static Mutex<HashMap<String, Pending>> {
     P.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// A sign-in whose code is being exchanged. It stays in [`pending`] so that a sign-out, a newer
+/// start or the listener's removal takes it out: its session is then not kept. Gone with its end.
+struct Exchange(String);
+
+impl Exchange {
+    /// Takes `key`'s sign-in for its one exchange.
+    fn start(map: &mut HashMap<String, Pending>, key: String) -> Option<(Pending, Self)> {
+        let p = map.get_mut(&key)?;
+        p.exchanging = true;
+        Some((p.clone(), Self(key)))
+    }
+
+    /// Whether nothing took it back meanwhile.
+    fn stands(&self) -> bool {
+        pending().lock().expect("qobuz pending").contains_key(&self.0)
+    }
+}
+
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        pending()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn age_pending(by: Duration) {
     let mut map = pending().lock().expect("qobuz pending");
@@ -309,18 +341,18 @@ pub fn age_pending(by: Duration) {
 
 fn has_pending(who: &Who) -> bool {
     let mut map = pending().lock().expect("qobuz pending");
-    map.retain(|_, p| p.elapsed() < SIGN_IN_FOR);
+    map.retain(|_, p| p.waits());
     map.values().any(|p| p.who == *who)
 }
 
-fn clear_pending_for(who: &Who) {
+pub(crate) fn clear_pending_for(who: &Who) {
     let mut map = pending().lock().expect("qobuz pending");
     map.retain(|_, p| p.who != *who);
 }
 
 fn insert_pending(nonce: String, entry: Pending) {
     let mut map = pending().lock().expect("qobuz pending");
-    map.retain(|_, p| p.who != entry.who && p.elapsed() < SIGN_IN_FOR);
+    map.retain(|_, p| p.who != entry.who && p.waits());
     while map.len() >= MAX_PENDING {
         let Some(oldest) = map.iter().min_by_key(|(_, p)| p.started).map(|(k, _)| k.clone()) else {
             break;
@@ -331,40 +363,58 @@ fn insert_pending(nonce: String, entry: Pending) {
 }
 
 enum TakeCallback {
-    Ready(Pending),
-    PasteInApp(bool),
+    Ready(Pending, Exchange),
+    /// Not this browser's to finish: it keeps waiting, for its own browser or for the pasted address.
+    Paste {
+        in_app: bool,
+        android: bool,
+    },
     Missing,
 }
 
 fn take_pending_for_callback(nonce: &str, headers: &HeaderMap) -> TakeCallback {
     let mut map = pending().lock().expect("qobuz pending");
-    map.retain(|_, p| p.elapsed() < SIGN_IN_FOR);
-    let Some(key) = map.keys().find(|k| crate::state::same_secret(k, nonce)).cloned() else {
+    map.retain(|_, p| p.waits());
+    let Some(key) = map
+        .iter()
+        .find(|(k, p)| !p.exchanging && crate::state::same_secret(k, nonce))
+        .map(|(k, _)| k.clone())
+    else {
         return TakeCallback::Missing;
     };
     let p = map.get(&key).expect("checked present");
-    if p.in_app
-        && crate::accounts::check_login(
-            "qobuz",
-            &p.who,
-            p.binding.as_deref(),
-            &crate::accounts::LoginFinish::Browser(headers.clone()),
-        )
-        .is_err()
+    if crate::accounts::check_login(
+        "qobuz",
+        &p.who,
+        p.binding.as_deref(),
+        &crate::accounts::LoginFinish::Browser(headers.clone()),
+    )
+    .is_err()
     {
-        return TakeCallback::PasteInApp(p.android);
+        return TakeCallback::Paste {
+            in_app: p.in_app,
+            android: p.android,
+        };
     }
-    TakeCallback::Ready(map.remove(&key).expect("checked present"))
+    match Exchange::start(&mut map, key) {
+        Some((p, ex)) => TakeCallback::Ready(p, ex),
+        None => TakeCallback::Missing,
+    }
 }
 
-fn take_pending_for(who: &Who, nonce: &str) -> Result<Pending, ApiError> {
-    let mut map = pending().lock().expect("qobuz pending");
-    let Some(key) = map.iter().find(|(_, p)| p.who == *who).map(|(k, _)| k.clone()) else {
-        return Err(ApiError::new(
+fn take_pending_for(who: &Who, nonce: &str) -> Result<(Pending, Exchange), ApiError> {
+    let none = || {
+        ApiError::new(
             StatusCode::CONFLICT,
             "No Qobuz sign-in is waiting here. Press Sign in at Qobuz, sign in, then paste the address.",
-        ));
+        )
     };
+    let mut map = pending().lock().expect("qobuz pending");
+    let key = map
+        .iter()
+        .find(|(_, p)| p.who == *who && !p.exchanging)
+        .map(|(k, _)| k.clone())
+        .ok_or_else(none)?;
     if map.get(&key).is_some_and(|p| p.elapsed() >= SIGN_IN_FOR) {
         map.remove(&key);
         return Err(ApiError::new(
@@ -377,7 +427,7 @@ fn take_pending_for(who: &Who, nonce: &str) -> Result<Pending, ApiError> {
             "That address does not match the sign-in waiting here. Press Sign in at Qobuz to start again.",
         ));
     }
-    Ok(map.remove(&key).expect("checked present"))
+    Exchange::start(&mut map, key).ok_or_else(none)
 }
 
 pub(crate) fn view(s: &NodeState, who: &Who) -> QobuzStatus {
@@ -485,6 +535,7 @@ pub(crate) async fn start_browser(
             binding: binding.as_ref().map(|(v, _)| v.clone()),
             in_app,
             android,
+            exchanging: false,
             started: Instant::now(),
             #[cfg(any(test, feature = "test-hooks"))]
             aged: Duration::ZERO,
@@ -517,11 +568,11 @@ pub(crate) struct CallbackQuery {
     error_description: Option<String>,
 }
 
-async fn finish_browser_login(s: &NodeState, who: &Who, code: &str) -> Result<(), ApiError> {
+async fn finish_browser_login(s: &NodeState, who: &Who, code: &str, ex: Exchange) -> Result<(), ApiError> {
     let sess = tokio::time::timeout(DEADLINE, sign_in_with_code(&NodeApps(&s.library), code))
         .await
         .map_err(|_| ApiError::from(pm_sources::SourceError::from(auto::Fail::Unreachable)))??;
-    try_update_signed_in(s, who, "qobuz", |st| {
+    try_update_signed_in(s, who, "qobuz", &ex, |st| {
         st.session = Some(sess);
         st.enabled = true;
         st.health = None;
@@ -543,14 +594,14 @@ pub(crate) async fn finish_browser(
         return Err(ApiError::new(StatusCode::FORBIDDEN, "sign in to the node first"));
     }
     let (nonce, code) = parse_pasted_callback(&b.text)?;
-    let p = take_pending_for(&who, &nonce)?;
+    let (p, ex) = take_pending_for(&who, &nonce)?;
     crate::accounts::check_login(
         "qobuz",
         &p.who,
         p.binding.as_deref(),
         &crate::accounts::LoginFinish::Pasted(who.clone()),
     )?;
-    finish_browser_login(&s, &p.who, &code).await?;
+    finish_browser_login(&s, &p.who, &code, ex).await?;
     Ok(Json(view(&s, &who)))
 }
 
@@ -580,14 +631,19 @@ pub(crate) async fn callback(
     Query(q): Query<CallbackQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let p = match take_pending_for_callback(&nonce, &headers) {
-        TakeCallback::Ready(p) => p,
-        TakeCallback::PasteInApp(android) => {
+    let (p, ex) = match take_pending_for_callback(&nonce, &headers) {
+        TakeCallback::Ready(p, ex) => (p, ex),
+        TakeCallback::Paste { in_app, android } => {
+            let began = if in_app {
+                "Sign-in was started inside Odeion."
+            } else {
+                "Sign-in was started in another browser, or at another address of your node."
+            };
             return html_page(
                 StatusCode::FORBIDDEN,
                 false,
                 android,
-                "Sign-in was started inside Odeion. Copy this page’s address from your browser, go back to Odeion, and paste it under “Landed on a page that didn’t load?”.",
+                &format!("{began} Copy this page’s address from your browser, go back to Odeion, and paste it under “Landed on a page that didn’t load?”."),
             );
         }
         TakeCallback::Missing => {
@@ -598,12 +654,6 @@ pub(crate) async fn callback(
         }
     };
     let finish = async {
-        crate::accounts::check_login(
-            "qobuz",
-            &p.who,
-            p.binding.as_deref(),
-            &crate::accounts::LoginFinish::Browser(headers),
-        )?;
         if !p.who.is_owner()
             && crate::accounts::source_policy(&s.library.lock().expect("library poisoned"))
                 == crate::accounts::SourcePolicy::Node
@@ -629,7 +679,7 @@ pub(crate) async fn callback(
             .filter(|c| !c.is_empty())
             .or_else(|| q.code.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()))
             .ok_or_else(|| ApiError::bad_request("Qobuz sent no sign-in code"))?;
-        finish_browser_login(&s, &p.who, &code).await
+        finish_browser_login(&s, &p.who, &code, ex).await
     };
     match finish.await {
         Ok(()) if p.in_app => html_page(StatusCode::OK, true, p.android, ""),
@@ -806,16 +856,7 @@ pub fn record(library: &pm_library::LibraryLock, who: &Who, r: &Result<String, S
                 at: now(),
             });
         }
-        Err(StreamError::Ended(e)) => {
-            tracing::warn!("Qobuz session ended: {e}");
-            st.session = None;
-            st.enabled = false;
-            st.health = Some(Health {
-                ok: false,
-                detail: e.clone(),
-                at: now(),
-            });
-        }
+        Err(StreamError::Ended(e)) => end(&mut st, e),
         Err(StreamError::Track(_) | StreamError::Unavailable(_)) => return,
     }
     save(&lib, who, &st);
@@ -849,10 +890,8 @@ pub(crate) fn open_track_blocking(
     let r = file_url_blocking(library, id, who);
     record(library, who, &r);
     let url = r.map_err(|e| match e {
-        StreamError::Mode(m)
-        | StreamError::Ended(m)
-        | StreamError::Track(m)
-        | StreamError::Unavailable(m) => fail(m),
+        StreamError::Ended(e) => fail(e.to_string()),
+        StreamError::Mode(m) | StreamError::Track(m) | StreamError::Unavailable(m) => fail(m),
     })?;
     let reader =
         pm_sources::qobuz::open_file_blocking(crate::sources::http_client(), &url, hold).map_err(fail)?;
@@ -946,7 +985,8 @@ async fn stream_with_query(
             let r = file_url_in_blocking(&s2.library, &id2, &who2, Some(format));
             record(&s2.library, &who2, &r);
             let url = r.map_err(|e| match e {
-                StreamError::Mode(m) | StreamError::Ended(m) => fail(502, m),
+                StreamError::Mode(m) => fail(502, m),
+                StreamError::Ended(e) => fail(502, e.to_string()),
                 StreamError::Track(m) => fail(404, m),
                 StreamError::Unavailable(m) => fail(503, m),
             })?;

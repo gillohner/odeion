@@ -3208,3 +3208,159 @@ async fn phone_mode_qobuz_browser_oauth_callback_rotation_and_ended_session() {
 
     srv.abort();
 }
+
+/// As on the node: a sign-out while Qobuz still exchanges the code stands, and a late "this session has
+/// ended" is not said of the sign-in made meanwhile.
+#[tokio::test]
+async fn phone_mode_qobuz_a_late_answer_never_undoes_what_the_person_did_meanwhile() {
+    let _qobuz_lock = pm_sources::qobuz::API_TEST_LOCK.lock().await;
+    use base64::Engine;
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+    pm_sources::qobuz::forget_discovery();
+    let piece = |secret: &str, zone: &str| {
+        let padded = format!(
+            "{}{}",
+            base64::engine::general_purpose::STANDARD.encode(secret),
+            "A".repeat(44)
+        );
+        format!(
+            "a.initialSeed(\"{}\",window.utimezone.{});name:\"Region/{zone}\",info:\"{}\",extras:\"{}\";",
+            &padded[..8],
+            zone.to_ascii_lowercase(),
+            &padded[8..16],
+            &padded[16..]
+        )
+    };
+    let bundle = format!(
+        "production:{{api:{{appId:\"100000000\",appSecret:\"{}\"}}}};n.authenticate({{privateKey:\"phonePriv1\",code:t}});{}{}",
+        "a".repeat(32),
+        piece("wrongSecr123", "First"),
+        piece("phoneSecret1", "Second"),
+    );
+    let (asked, go) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let qbase = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    let mock = Router::new()
+        .route(
+            "/login",
+            get(|| async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }),
+        )
+        .route("/resources/1.2.3-a004/bundle.js", get(move || async move { bundle }))
+        .route(
+            "/oauth/callback",
+            get({
+                let (asked, go) = (asked.clone(), go.clone());
+                move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                    if q["code"].starts_with("slow") {
+                        asked.notify_one();
+                        go.notified().await;
+                    }
+                    Json(json!({ "token": format!("t-{}", q["code"]) }))
+                }
+            }),
+        )
+        .route(
+            "/user/login",
+            axum::routing::post(|h: HeaderMap| async move {
+                let token = h["x-user-auth-token"].to_str().unwrap().to_string();
+                Json(json!({"user_auth_token": token, "user": {"id": 1, "display_name": "Phone User", "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
+            }),
+        )
+        .route(
+            "/catalog/search",
+            get({
+                let (asked, go) = (asked.clone(), go.clone());
+                move || async move {
+                    asked.notify_one();
+                    go.notified().await;
+                    (StatusCode::UNAUTHORIZED, Json(json!({"message": "Invalid user auth token"})))
+                }
+            }),
+        )
+        .route(
+            "/track/getFileUrl",
+            get(|| async { Json(json!({"url": "http://127.0.0.1:9/file.flac"})) }),
+        );
+    let srv = tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+    pm_sources::qobuz::set_api_base(&qbase);
+    pm_sources::qobuz::set_player(&qbase);
+    pm_sources::qobuz::set_signin_origin(&qbase);
+    let f = Fixture::new().await;
+    // Starts a sign-in; the answer is Qobuz' return with this code, still to be sent
+    let start = |code: &'static str| {
+        let f = &f;
+        async move {
+            let r = f
+                .http
+                .post(format!("{}/v1/sources/qobuz/unofficial/browser", f.base))
+                .bearer_auth(f.phone.key())
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            let v: Value = r.json().await.unwrap();
+            let url = url::Url::parse(v["url"].as_str().unwrap()).unwrap();
+            let to = url
+                .query_pairs()
+                .find(|(k, _)| k == "redirect_url")
+                .unwrap()
+                .1
+                .into_owned();
+            f.http.get(format!("{to}?code_autorisation={code}"))
+        }
+    };
+    let arrived = || async {
+        tokio::time::timeout(LIMIT, asked.notified())
+            .await
+            .expect("Qobuz was asked")
+    };
+    let status = "/v1/sources/qobuz/unofficial";
+
+    // Signed out while the code is exchanged: stays signed out. Until then the page still waits.
+    let under_way = tokio::spawn(start("slow-1").await.send());
+    arrived().await;
+    assert_eq!(f.json(status).await.1["browser_pending"], true);
+    let out = f
+        .http
+        .delete(format!("{}/v1/sources/qobuz/unofficial/login", f.base))
+        .bearer_auth(f.phone.key())
+        .send()
+        .await
+        .unwrap();
+    assert!(out.status().is_success());
+    go.notify_one();
+    let r = tokio::time::timeout(LIMIT, under_way)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(r.status(), 409);
+    let q = f.json(status).await.1;
+    assert_eq!(
+        (&q["signed_in"], q.get("browser_pending")),
+        (&json!(false), None),
+        "{q}"
+    );
+
+    // The search asked with the first session is told late that it ended: the second one stays.
+    assert_eq!(start("first").await.send().await.unwrap().status(), 200);
+    let search = tokio::spawn(f.get("/v1/search?q=daft&in=qobuz").send());
+    arrived().await;
+    assert_eq!(start("second").await.send().await.unwrap().status(), 200);
+    go.notify_one();
+    tokio::time::timeout(LIMIT, search)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let q = f.json(status).await.1;
+    assert_eq!(
+        (&q["signed_in"], &q["enabled"]),
+        (&json!(true), &json!(true)),
+        "{q}"
+    );
+    srv.abort();
+}

@@ -2080,12 +2080,22 @@ async fn qobuz_browser_oauth_and_retired_login_smoke() {
         )
         .await
         .unwrap();
-    assert_eq!(no_cookie_cb.status(), StatusCode::SEE_OTHER);
-    assert!(no_cookie_cb.headers()["location"]
-        .to_str()
-        .unwrap()
-        .contains("qobuz=error"));
-    // (Single-use: even with cookie now, Anna's first nonce is gone.)
+    assert_eq!(no_cookie_cb.status(), StatusCode::FORBIDDEN);
+    let html = no_cookie_cb.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&html).contains("started in another browser"));
+    // It isn't used up by that: her own browser still finishes it, once.
+    let own_cb = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{a_path}?code_autorisation=anna-code"))
+                .header("cookie", &a_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(own_cb.headers()["location"], "/?qobuz=signed_in");
     let reuse_cb = app
         .clone()
         .oneshot(
@@ -2361,5 +2371,180 @@ async fn qobuz_browser_oauth_and_retired_login_smoke() {
         "{redir}"
     );
 
+    server.abort();
+}
+
+/// What a person does while Qobuz still answers is the last word: a sign-out, a newer start or the
+/// listener's removal keeps out the session of a code under way, and a late "this session has ended"
+/// is not said of the sign-in made meanwhile.
+#[tokio::test]
+async fn qobuz_a_late_answer_never_undoes_what_the_person_did_meanwhile() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+    qobuz::forget_discovery();
+
+    // Codes and searches that wait: `asked` says one arrived, `go` lets it go on
+    let (asked, go) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let exchanges = Arc::new(AtomicUsize::new(0));
+    let bundle = qobuz_mock_bundle(&["s3cret"]);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let token_of = |h: &HeaderMap| h["x-user-auth-token"].to_str().unwrap().to_string();
+    let mock = Router::new()
+        .route(
+            "/login",
+            get(|| async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }),
+        )
+        .route("/resources/1.2.3-a004/bundle.js", get(move || async move { bundle }))
+        .route(
+            "/oauth/callback",
+            get({
+                let (asked, go, exchanges) = (asked.clone(), go.clone(), exchanges.clone());
+                move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                    exchanges.fetch_add(1, SeqCst);
+                    if q["code"].starts_with("slow") {
+                        asked.notify_one();
+                        go.notified().await;
+                    }
+                    Json(serde_json::json!({ "token": format!("t-{}", q["code"]) }))
+                }
+            }),
+        )
+        .route(
+            "/user/login",
+            post(move |h: HeaderMap| async move {
+                Json(serde_json::json!({"user_auth_token": token_of(&h), "user": {"id": 1, "display_name": "One", "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
+            }),
+        )
+        .route(
+            "/catalog/search",
+            get({
+                let (asked, go) = (asked.clone(), go.clone());
+                move || async move {
+                    asked.notify_one();
+                    go.notified().await;
+                    (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"message": "Invalid user auth token"})))
+                }
+            }),
+        )
+        .route(
+            "/track/getFileUrl",
+            get(|| async { Json(serde_json::json!({"url": "http://127.0.0.1:9/file.flac"})) }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+    qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), "http://127.0.0.1:9").await;
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(accounts::SOURCE_POLICY_KEY, "own")
+        .unwrap();
+    let app = router(s.clone());
+    let owner = Some("s3cret");
+    let get_as = |uri: &'static str| {
+        let app = app.clone();
+        async move { send_as(&app, "GET", uri, owner, &[], None).await }
+    };
+    let status = || async { get_as("/v1/sources/qobuz/unofficial").await.1 };
+    // Qobuz sends the browser back with this code
+    let back = |start: serde_json::Value, code: &'static str, cookie: String| {
+        let app = app.clone();
+        async move {
+            let path = url::Url::parse(&qobuz_redirect_url(start["url"].as_str().unwrap()))
+                .unwrap()
+                .path()
+                .to_string();
+            let r = app
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("{path}?code_autorisation={code}"))
+                        .header("cookie", cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            r.headers()["location"].to_str().unwrap().to_string()
+        }
+    };
+    let arrived = || async {
+        tokio::time::timeout(LIMIT, asked.notified())
+            .await
+            .expect("Qobuz was asked")
+    };
+
+    // Signed out while the code is exchanged: stays signed out. Until then the page still waits.
+    let (_, start, _) = qobuz_start(&app, owner, false).await;
+    let under_way = tokio::spawn(back(start, "slow-1", String::new()));
+    arrived().await;
+    assert_eq!(status().await["browser_pending"], true);
+    let (st, _, _) = send_as(
+        &app,
+        "DELETE",
+        "/v1/sources/qobuz/unofficial/login",
+        owner,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    go.notify_one();
+    let to = tokio::time::timeout(LIMIT, under_way).await.unwrap().unwrap();
+    assert!(to.contains("qobuz=error"), "{to}");
+    let q = status().await;
+    assert_eq!(
+        (&q["signed_in"], q.get("browser_pending")),
+        (&serde_json::json!(false), None),
+        "{q}"
+    );
+
+    // Started again meanwhile: the newer one is the one that signs in.
+    let (_, start, _) = qobuz_start(&app, owner, false).await;
+    let under_way = tokio::spawn(back(start, "slow-2", String::new()));
+    arrived().await;
+    let (_, newer, _) = qobuz_start(&app, owner, false).await;
+    go.notify_one();
+    let to = tokio::time::timeout(LIMIT, under_way).await.unwrap().unwrap();
+    assert!(to.contains("qobuz=error"), "{to}");
+    let q = status().await;
+    assert_eq!(
+        (&q["signed_in"], &q["browser_pending"]),
+        (&serde_json::json!(false), &serde_json::json!(true)),
+        "{q}"
+    );
+    assert_eq!(back(newer, "first", String::new()).await, "/?qobuz=signed_in");
+
+    // The search asked with the first session is told late that it ended: the second one stays.
+    let search = tokio::spawn(get_as("/v1/sources/qobuz/search?q=test"));
+    arrived().await;
+    let (st, q) = qobuz_sign_in_as(&app, owner, "second").await;
+    assert_eq!(st, StatusCode::OK, "{q}");
+    go.notify_one();
+    let (st, _, _) = tokio::time::timeout(LIMIT, search).await.unwrap().unwrap();
+    assert!(!st.is_success());
+    let q = status().await;
+    assert_eq!(
+        (&q["signed_in"], &q["enabled"]),
+        (&serde_json::json!(true), &serde_json::json!(true)),
+        "{q}"
+    );
+
+    // A listener who is removed: what they had started is gone, Qobuz isn't asked any more.
+    let anna_token = accounts::mint(&s, anna).unwrap();
+    let (st, start, cookie) = qobuz_start(&app, Some(&anna_token), false).await;
+    assert_eq!(st, StatusCode::OK, "{start}");
+    let _ = accounts::forget_person(&s, anna).await;
+    let before = exchanges.load(SeqCst);
+    let to = back(start, "anna", cookie.unwrap()).await;
+    assert!(to.contains("expired"), "{to}");
+    assert_eq!(exchanges.load(SeqCst), before);
     server.abort();
 }

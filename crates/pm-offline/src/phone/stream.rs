@@ -587,9 +587,9 @@ pub(crate) async fn qobuz(
                         qobuz::mark_down(&p2, &m);
                         Fetch::Failed(StatusCode::BAD_GATEWAY, m)
                     }
-                    pm_sources::qobuz::StreamError::Ended(m) => {
-                        qobuz::mark_ended(&p2, &m);
-                        Fetch::Failed(StatusCode::BAD_GATEWAY, m)
+                    pm_sources::qobuz::StreamError::Ended(e) => {
+                        qobuz::mark_ended(&p2, &e);
+                        Fetch::Failed(StatusCode::BAD_GATEWAY, e.to_string())
                     }
                     pm_sources::qobuz::StreamError::Track(m) => Fetch::Failed(StatusCode::NOT_FOUND, m),
                     pm_sources::qobuz::StreamError::Unavailable(m) => {
