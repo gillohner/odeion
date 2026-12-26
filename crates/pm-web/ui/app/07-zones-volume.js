@@ -786,7 +786,6 @@
       touchDrag = { kind: 'far', startX: clientX, startY: clientY, pointerId, zoneId: z.id, ...g, axis: null };
       return true;
     };
-    el.addEventListener('keydown', () => { touchHandledUntil = 0; touchRestoreVal = null; });
     el.addEventListener('touchstart', (e) => {
       if (!guardFarTouch() || guardScrollTouch()) return;
       if (e.touches.length !== 1) { if (touchDrag) { el.value = String(touchDrag.startVal); setFill(el); done(); } return; }

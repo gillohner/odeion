@@ -440,6 +440,22 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       check(volPosts.length === beforeTouchCount && Number(await page.evaluate(() => document.querySelector('#npvol')?.value)) === 20,
         `A3 [${ENGINE}]: second finger on #npvol is ignored (${volPosts.length - beforeTouchCount} posts)`);
 
+      // A key pressed right after a tap far from the level: the tap's own late input and change still set nothing
+      const lateTap = await page.evaluate(() => {
+        const el = document.querySelector('#npvol');
+        const r = el.getBoundingClientRect();
+        const at = { bubbles: true, pointerType: 'touch', pointerId: 5, isPrimary: true, clientX: r.left + r.width * 0.95, clientY: r.top + r.height / 2 };
+        el.dispatchEvent(new PointerEvent('pointerdown', at));
+        el.dispatchEvent(new PointerEvent('pointerup', at));
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true }));
+        el.value = '95';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        // (longer than the 250 ms in which the app takes a late change for the tap's; started after it, so it can't end before)
+        return new Promise((done) => { setTimeout(() => done(document.querySelector('#npvol').value), 300); });
+      });
+      check(lateTap === '20' && volPosts.length === beforeTouchCount, `A3 [${ENGINE}]: a key pressed right after a far tap on #npvol lets no loud level through (${lateTap}, ${volPosts.length - beforeTouchCount} posts)`);
+
       // No -/+ step buttons in Now playing; Mute keeps >= 44px hit target, slider takes free width, and keyboard arrow adjusts by 1 step
       const volLayout = await page.evaluate(() => {
         const steps = document.querySelectorAll('.np-vol .vol-step, .np-vol [data-volstep]').length;
