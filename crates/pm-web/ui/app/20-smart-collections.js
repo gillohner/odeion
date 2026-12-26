@@ -27,6 +27,7 @@
           tags: r.tags || [],
           suggested: r.suggested || [],
           tagged_by: r.tagged_by || [],
+          why: r.why || null,
         };
         if (t && lib) {
           return {
@@ -78,7 +79,9 @@
     if (t.sites && t.sites.length > 1) bits.push(`<span class="muted small">${esc(t.sites.join(' · '))}</span>`);
     else if (t.plays && t.plays.service && t.plays.service !== 'library') bits.push(`<span class="muted small">${esc(srcName(t.plays.service))}</span>`);
     if (t.unavailable) bits.push(`<span class="muted small">${esc(t.unavailable)}</span>`);
-    if (t.tagged_by && t.tagged_by.length) {
+    if (t.why) {
+      bits.push(`<span class="muted small">${esc(t.why)}</span>`);
+    } else if (t.tagged_by && t.tagged_by.length) {
       const who = t.tagged_by.slice(0, 3).map((x) => x.name || shortKey(x.key)).join(', ');
       bits.push(`<span class="muted small">tagged by ${esc(who)}</span>`);
     }
@@ -91,7 +94,9 @@
     if (tags.length) {
       const knownReach = SMART_REACHES.find(([k]) => k === (p.reach || 'me'));
       const rLabel = knownReach ? knownReach[1] : p.reach;
-      bits.push(`<div class="chips smmeta-tags">${tags.map((l) => tagChip(l, { attrs: `data-smtaggo="${esc(l)}"`, title: `Open #${l}` })).join('')}<span class="muted small">${tags.length > 1 && p.match === 'all' ? 'all tags · ' : ''}${p.reach === 'suggested' ? 'Suggested' : `tagged by ${esc(rLabel)}`}</span></div>`);
+      const scopeBits = p.reach === 'suggested' ? [] : [...(p.tag_albums ? ['albums'] : []), ...(p.tag_artists ? ['artists'] : [])];
+      const scopeText = scopeBits.length ? ` · including ${scopeBits.join(' and ')}` : '';
+      bits.push(`<div class="chips smmeta-tags">${tags.map((l) => tagChip(l, { attrs: `data-smtaggo="${esc(l)}"`, title: `Open #${l}` })).join('')}<span class="muted small">${tags.length > 1 && p.match === 'all' ? 'all tags · ' : ''}${p.reach === 'suggested' ? 'Suggested' : `tagged by ${esc(rLabel)}`}${scopeText}</span></div>`);
     }
     if (d.unchecked) bits.push(`<p class="muted small" id="smunchecked">${countOf(d.unchecked, 'songs')} left out because a rule cannot be checked on them.</p>`);
     if (d.network_note) bits.push(`<p class="muted small">${esc(d.network_note)}</p>`);
@@ -132,8 +137,8 @@
     const draft = sid === 'new' && state.smartDraft ? state.smartDraft : null;
     if (sid === 'new') state.smartDraft = null;
     let cur = draft
-      ? { name: draft.name || '', reach: draft.reach || 'all', tags: [...(draft.tags || [])], match: draft.match || 'any', rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} }
-      : { name: '', reach: 'me', tags: [], match: 'any', rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} };
+      ? { name: draft.name || '', reach: draft.reach || 'all', tags: [...(draft.tags || [])], match: draft.match || 'any', tag_albums: draft.tag_albums !== undefined ? !!draft.tag_albums : true, tag_artists: !!draft.tag_artists, rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} }
+      : { name: '', reach: 'me', tags: [], match: 'any', tag_albums: sid === 'new', tag_artists: false, rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} };
     if (sid && sid !== 'new') {
       loading();
       try { cur = await api('GET', `/smart/${encodeURIComponent(sid)}`); }
@@ -145,6 +150,8 @@
     if (!Array.isArray(cur.tags)) cur.tags = [];
     cur.reach = cur.reach || 'me';
     cur.match = cur.match || 'any';
+    cur.tag_albums = !!cur.tag_albums;
+    cur.tag_artists = !!cur.tag_artists;
     let prevGen = 0; let t = null; let prevAbort = null; let busyEdit = null; let delTimer = null; let moreOpen = null; let drawn = false; const nav = navGen;
 
     const usesDetailedRules = () => {
@@ -175,6 +182,12 @@
           <div class="field"><span>Songs tagged</span>
             <div class="chips" id="smtags">${tags.map((tg, i) => { const c = tagColour(tg); const st = `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`; return `<span class="ptag own" style="${st}"><span class="ptag-l">${esc(tg)}</span><button type="button" class="chipx" data-smtagrm="${i}" aria-label="Remove ${esc(tg)}" title="Remove">×</button></span>`; }).join('')}<input class="input sm" id="smtagq" value="${esc(tagDraft)}" placeholder="add a tag…" maxlength="20" autocomplete="off" aria-label="Add a tag"><select class="input sm" id="smtagmatch" aria-label="Tag match"><option value="any" ${cur.match !== 'all' ? 'selected' : ''}>any of these tags</option><option value="all" ${cur.match === 'all' ? 'selected' : ''}>all of these tags</option></select></div>
             <div id="smtaghits" class="smtaghits"></div>
+          </div>
+          <div class="field"${reach === 'suggested' ? ' hidden' : ''}><span>Also use tags on</span>
+            <div class="smscopes" role="group" aria-label="Also use tags on">
+              <label class="smscope"><input type="checkbox" id="smtagalbums" ${cur.tag_albums ? 'checked' : ''}><span>Albums</span></label>
+              <label class="smscope"><input type="checkbox" id="smtagartists" ${cur.tag_artists ? 'checked' : ''}><span>Artists</span></label>
+            </div>
           </div>
           <div class="field"><span>Tagged by</span>
             <div class="reachopts" role="radiogroup" aria-label="Tagged by">${SMART_REACHES.filter(([val]) => {
@@ -222,6 +235,8 @@
           reach: cur.reach || 'me',
           tags: cur.tags || [],
           match: $('#smtagmatch')?.value || 'any',
+          tag_albums: !!$('#smtagalbums')?.checked,
+          tag_artists: !!$('#smtagartists')?.checked,
           matches: $('#smmatch')?.value || 'all',
           sort: $('#smsort')?.value || 'random',
           limit: Number($('#smlimit')?.value) || 100,
@@ -241,6 +256,8 @@
         reach: cur.reach || 'me',
         tags: cur.tags || [],
         match: cur.match || 'any',
+        tag_albums: !!cur.tag_albums,
+        tag_artists: !!cur.tag_artists,
         rules: filled(),
         matches: cur.matches,
         sort: cur.sort,

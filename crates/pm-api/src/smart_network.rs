@@ -23,14 +23,7 @@ const CACHE: Duration = Duration::from_secs(300);
 const TAGGERS_SHOWN: usize = 5;
 
 /// Someone who tagged a network item.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct Tagger {
-    pub key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// Their labels on it, in the tags' canonical (sorted) order.
-    pub labels: Vec<String>,
-}
+pub use pm_pubky::discovery::Tagger;
 
 /// One item from the network.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -57,6 +50,8 @@ pub struct NetworkItem {
     pub tagged_by: Vec<Tagger>,
     /// Everyone who tagged it with one of the labels.
     pub taggers_count: usize,
+    #[serde(skip)]
+    pub also_on: Vec<pm_sources::types::Version>,
 }
 
 /// The smart playlist's music feed on the homeserver.
@@ -280,48 +275,12 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
         found.push((by, most));
     }
     // Only people in the reach are named: Nexus's tagger lists are everyone's
-    let in_reach: Option<HashSet<String>> = match (r.reach.as_str(), viewer.as_deref()) {
-        ("following" | "friends", Some(me)) => {
-            let mut ids: Vec<String> = found
-                .iter()
-                .flat_map(|(by, _)| by.iter().map(|(k, _)| k.clone()))
-                .collect();
-            ids.sort();
-            ids.dedup();
-            ids.truncate(500);
-            let users = tokio::time::timeout(
-                std::time::Duration::from_secs(4),
-                nexus.users_by_ids(&ids, Some(me)),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
-            Some(
-                users
-                    .into_iter()
-                    .filter(|u| {
-                        u.relationship
-                            .as_ref()
-                            .is_some_and(|rel| rel.following && (r.reach == "following" || rel.followed_by))
-                    })
-                    .map(|u| u.details.id)
-                    .collect(),
-            )
-        }
-        ("wot", Some(me)) => {
-            // Only authors confirmed by /v1/user/{me}/reach-set?depth=2; on 404 or failure, nobody
-            // is named while the songs themselves still come through.
-            let set = tokio::time::timeout(std::time::Duration::from_secs(4), nexus.cached_reach_set(me, 2))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .map(|rs| rs.authors.into_iter().collect())
-                .unwrap_or_default();
-            Some(set)
-        }
-        _ => None,
-    };
+    let reach_ids: Vec<String> = found
+        .iter()
+        .flat_map(|(by, _)| by.iter().map(|(k, _)| k.clone()))
+        .collect();
+    let in_reach: Option<HashSet<String>> =
+        pm_pubky::discovery::in_reach_authors(&nexus, &reach_ids, &r.reach, viewer.as_deref()).await;
     let mut out: Vec<NetworkItem> = Vec::new();
     let mut everyone: Vec<String> = Vec::new();
     let mut found = found.into_iter();
@@ -357,20 +316,12 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
             plays_from: it.plays_from,
             tagged_by: shown,
             taggers_count,
+            also_on: it.also_on,
         });
     }
     // Names, in one call
-    everyone.sort();
-    everyone.dedup();
     if !everyone.is_empty() {
-        let names: HashMap<String, String> = nexus
-            .users_by_ids(&everyone, viewer.as_deref())
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|u| !u.details.name.trim().is_empty())
-            .map(|u| (u.details.id, u.details.name))
-            .collect();
+        let names = pm_pubky::discovery::resolve_tagger_names(&nexus, &everyone, viewer.as_deref()).await;
         for it in &mut out {
             for t in &mut it.tagged_by {
                 t.name = names.get(&t.key).cloned();

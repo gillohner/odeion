@@ -10,8 +10,8 @@ use axum::Json;
 use futures_util::StreamExt;
 use pm_pubky::collections_util::checked_name;
 use pm_pubky::smart_rules::{
-    entry_keeps, norm_tag, norm_url, normalize_rules, reach_matches_tags, service_label, Check, RuleTarget,
-    Rules,
+    entry_keeps, format_group_reason, norm_tag, norm_url, normalize_rules, reach_matches_tags, service_label,
+    Check, RuleTarget, Rules, GROUP_TRACK_CAP,
 };
 use pm_pubky::SearchQuery;
 use serde::Deserialize;
@@ -245,6 +245,9 @@ struct Cand {
     network_tags: HashSet<String>,
     from_network: bool,
     bookmarked: bool,
+    why: Option<String>,
+    direct_tag_match: bool,
+    tagged_by: Vec<pm_pubky::discovery::Tagger>,
     service_lookup: Option<(&'static str, String)>,
 }
 
@@ -337,6 +340,716 @@ async fn hydrate_cands(
         }
     }
     unfinished.into_values().collect()
+}
+
+async fn resolve_phone_group_taggers(
+    nexus: &pm_pubky::nexus::NexusClient,
+    cards: &[pm_pubky::pinakes::Card],
+    labels: &[String],
+    reach: &str,
+    viewer: Option<&str>,
+) -> HashMap<String, Vec<pm_pubky::discovery::Tagger>> {
+    use pm_pubky::discovery::{in_reach_authors, resolve_tagger_names, Tagger};
+    let uris: Vec<String> = cards.iter().take(30).map(|c| c.uri.clone()).collect();
+    if uris.is_empty() || labels.is_empty() {
+        return HashMap::new();
+    }
+    let views: Vec<Option<pm_pubky::nexus::ResourceView>> = match tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        nexus.resources_by_uris(&uris, viewer),
+    )
+    .await
+    {
+        Ok(Ok(vs)) => {
+            let by_u: HashMap<String, pm_pubky::nexus::ResourceView> =
+                vs.into_iter().map(|v| (norm_url(&v.resource.uri), v)).collect();
+            uris.iter().map(|u| by_u.get(&norm_url(u)).cloned()).collect()
+        }
+        _ => {
+            let fallback_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+            tokio::time::timeout_at(
+                fallback_deadline,
+                futures_util::stream::iter(uris.iter().cloned().map(|u| async move {
+                    tokio::time::timeout_at(fallback_deadline, nexus.resource_by_uri(&u))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                }))
+                .buffered(8)
+                .collect::<Vec<_>>(),
+            )
+            .await
+            .unwrap_or_else(|_| vec![None; uris.len()])
+        }
+    };
+
+    type AuthorLabels = (String, Vec<String>);
+    let mut per_uri: Vec<(String, Vec<AuthorLabels>)> = Vec::new();
+    let mut all_people: Vec<String> = Vec::new();
+    for (u, view) in uris.into_iter().zip(views) {
+        let mut by: Vec<AuthorLabels> = Vec::new();
+        if let Some(v) = view {
+            for label in labels {
+                if let Some(t) = v.tags.iter().find(|t| &t.label == label) {
+                    for who in &t.taggers {
+                        all_people.push(who.clone());
+                        match by.iter_mut().find(|(k, _)| k == who) {
+                            Some((_, ls)) => ls.push(label.clone()),
+                            None => by.push((who.clone(), vec![label.clone()])),
+                        }
+                    }
+                }
+            }
+        }
+        per_uri.push((norm_url(&u), by));
+    }
+
+    let in_reach = in_reach_authors(nexus, &all_people, reach, viewer).await;
+    let mut need_names: Vec<String> = Vec::new();
+    let mut map: HashMap<String, Vec<Tagger>> = HashMap::new();
+    for (u, mut by) in per_uri {
+        if let Some(keep) = &in_reach {
+            by.retain(|(k, _)| keep.contains(k));
+        }
+        let taggers: Vec<Tagger> = by
+            .into_iter()
+            .take(5)
+            .map(|(key, labels)| {
+                need_names.push(key.clone());
+                Tagger {
+                    key,
+                    name: None,
+                    labels,
+                }
+            })
+            .collect();
+        map.insert(u, taggers);
+    }
+    if !need_names.is_empty() {
+        let names = resolve_tagger_names(nexus, &need_names, viewer).await;
+        for list in map.values_mut() {
+            for t in list {
+                t.name = names.get(&t.key).cloned();
+            }
+        }
+    }
+    map
+}
+
+#[derive(Clone)]
+struct PhoneGroupTrack {
+    uri: String,
+    stream_uri: String,
+    title: String,
+    artist: Option<String>,
+    year: Option<i32>,
+    image: Option<String>,
+    duration_ms: Option<u64>,
+    site: String,
+    svc: &'static str,
+    sid: String,
+}
+
+type PhoneGroupCacheKey = (String, String, String, String);
+type PhoneGroupCacheMap = HashMap<PhoneGroupCacheKey, (std::time::Instant, Option<Vec<PhoneGroupTrack>>)>;
+
+fn phone_group_cache() -> &'static std::sync::Mutex<PhoneGroupCacheMap> {
+    static C: std::sync::OnceLock<std::sync::Mutex<PhoneGroupCacheMap>> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+pub(crate) fn clear_phone_group_cache() {
+    phone_group_cache().lock().expect("phone group cache").clear();
+}
+
+fn phone_group_lock(svc: &str) -> &'static tokio::sync::Mutex<()> {
+    static TIDAL: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    static QOBUZ: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    if svc == "tidal" {
+        TIDAL.get_or_init(|| tokio::sync::Mutex::new(()))
+    } else {
+        QOBUZ.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+}
+
+async fn cached_phone_group_tracks(
+    p: &Arc<Phone>,
+    svc: &'static str,
+    kind: &str,
+    sid: &str,
+    deadline: tokio::time::Instant,
+) -> Option<Vec<PhoneGroupTrack>> {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
+    const FAIL_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+    let (account, tidal_sess, qobuz_sess) = match svc {
+        "tidal" => {
+            if !tidal::streams(p) {
+                return None;
+            }
+            let sess = tokio::time::timeout_at(deadline, tidal::session(p))
+                .await
+                .ok()?
+                .ok()?;
+            (sess.user_id.clone().unwrap_or_default(), Some(sess), None)
+        }
+        "qobuz" => {
+            if !qobuz::streams(p) {
+                return None;
+            }
+            let (app, sess) = qobuz::ready(p).ok()?;
+            (sess.user_id.clone().unwrap_or_default(), None, Some((app, sess)))
+        }
+        _ => return None,
+    };
+
+    let key: PhoneGroupCacheKey = (svc.to_string(), account, kind.to_string(), sid.to_string());
+    let check_cache = |k: &PhoneGroupCacheKey| -> Option<Option<Vec<PhoneGroupTrack>>> {
+        let guard = phone_group_cache().lock().expect("phone group cache");
+        match guard.get(k) {
+            Some((at, Some(list))) if at.elapsed() < TTL => Some(Some(list.clone())),
+            Some((at, None)) if at.elapsed() < FAIL_TTL => Some(None),
+            _ => None,
+        }
+    };
+    if let Some(hit) = check_cache(&key) {
+        return hit;
+    }
+
+    let Ok(_turn) = tokio::time::timeout_at(deadline, phone_group_lock(svc).lock()).await else {
+        return None;
+    };
+    if let Some(hit) = check_cache(&key) {
+        return hit;
+    }
+
+    let call_timeout = std::time::Duration::from_secs(3);
+    let until = deadline.min(tokio::time::Instant::now() + call_timeout);
+    let site = service_label(svc);
+    let fetched: Option<Vec<PhoneGroupTrack>> = match (svc, kind) {
+        ("tidal", "album") => {
+            let sess = tidal_sess.as_ref()?;
+            tokio::time::timeout_at(
+                until,
+                pm_sources::tidal::catalog::album_tracks_capped(
+                    &p.http,
+                    &p.tidal.v1_base,
+                    sess,
+                    sid,
+                    GROUP_TRACK_CAP,
+                ),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|it| {
+                it.tracks
+                    .into_iter()
+                    .take(GROUP_TRACK_CAP)
+                    .filter_map(|t| {
+                        let page = item::song_page(&t.url)?;
+                        let track_sid = t.url.split(':').next_back()?.to_string();
+                        Some(PhoneGroupTrack {
+                            uri: page,
+                            stream_uri: t.url,
+                            title: t.title,
+                            artist: t.artist.or_else(|| it.creator.clone()),
+                            year: it.year,
+                            image: it.image.clone(),
+                            duration_ms: t.duration_ms,
+                            site: site.clone(),
+                            svc: "tidal",
+                            sid: track_sid,
+                        })
+                    })
+                    .collect()
+            })
+        }
+        ("tidal", "artist") => {
+            let sess = tidal_sess.as_ref()?;
+            tokio::time::timeout_at(
+                until,
+                pm_sources::tidal::catalog::artist_top_tracks(
+                    &p.http,
+                    &p.tidal.v1_base,
+                    sess,
+                    sid,
+                    GROUP_TRACK_CAP,
+                ),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|hits| {
+                hits.into_iter()
+                    .take(GROUP_TRACK_CAP)
+                    .filter_map(|h| {
+                        let stream_uri = h.uri?;
+                        let page = item::song_page(&stream_uri).unwrap_or(h.url);
+                        let track_sid = stream_uri.split(':').next_back()?.to_string();
+                        Some(PhoneGroupTrack {
+                            uri: page,
+                            stream_uri,
+                            title: h.title,
+                            artist: h.creator,
+                            year: h.year,
+                            image: h.image,
+                            duration_ms: h.duration_ms,
+                            site: site.clone(),
+                            svc: "tidal",
+                            sid: track_sid,
+                        })
+                    })
+                    .collect()
+            })
+        }
+        ("qobuz", "album") => {
+            let (app, sess) = qobuz_sess.as_ref()?;
+            tokio::time::timeout_at(
+                until,
+                pm_sources::qobuz::item(&p.http, app, &sess.token, &format!("album:{sid}")),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|it| {
+                it.tracks
+                    .into_iter()
+                    .take(GROUP_TRACK_CAP)
+                    .filter_map(|t| {
+                        let page = item::song_page(&t.url)?;
+                        let track_sid = t.url.split(':').next_back()?.to_string();
+                        Some(PhoneGroupTrack {
+                            uri: page,
+                            stream_uri: t.url,
+                            title: t.title,
+                            artist: t.artist.or_else(|| it.creator.clone()),
+                            year: it.year,
+                            image: it.image.clone(),
+                            duration_ms: t.duration_ms,
+                            site: site.clone(),
+                            svc: "qobuz",
+                            sid: track_sid,
+                        })
+                    })
+                    .collect()
+            })
+        }
+        ("qobuz", "artist") => {
+            let (app, sess) = qobuz_sess.as_ref()?;
+            tokio::time::timeout_at(
+                until,
+                pm_sources::qobuz::artist_top_tracks(&p.http, app, &sess.token, sid, GROUP_TRACK_CAP),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|hits| {
+                hits.into_iter()
+                    .take(GROUP_TRACK_CAP)
+                    .filter_map(|h| {
+                        let stream_uri = h.uri?;
+                        let page = item::song_page(&stream_uri).unwrap_or(h.url);
+                        let track_sid = stream_uri.split(':').next_back()?.to_string();
+                        Some(PhoneGroupTrack {
+                            uri: page,
+                            stream_uri,
+                            title: h.title,
+                            artist: h.creator,
+                            year: h.year,
+                            image: h.image,
+                            duration_ms: h.duration_ms,
+                            site: site.clone(),
+                            svc: "qobuz",
+                            sid: track_sid,
+                        })
+                    })
+                    .collect()
+            })
+        }
+        _ => None,
+    };
+
+    {
+        let mut cache = phone_group_cache().lock().expect("phone group cache");
+        if cache.len() > 500 {
+            cache.retain(|_, (at, v)| match v {
+                Some(_) => at.elapsed() < TTL,
+                None => at.elapsed() < FAIL_TTL,
+            });
+        }
+        cache.insert(key, (std::time::Instant::now(), fetched.clone()));
+    }
+    fetched
+}
+
+fn phone_group_kind_of_uri(u: &str) -> Option<&'static str> {
+    if let Some((_, k, _)) = item::service_item_of_url(u) {
+        return match k {
+            "album" => Some("album"),
+            "artist" => Some("artist"),
+            _ => None,
+        };
+    }
+    match pm_model::MusicUri::parse(u).ok()? {
+        pm_model::MusicUri::Release { .. } | pm_model::MusicUri::ReleaseGroup { .. } => Some("album"),
+        pm_model::MusicUri::Artist { .. } => Some("artist"),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn expand_phone_groups(
+    p: &Arc<Phone>,
+    l: &data::Local,
+    rules: &Rules,
+    want_tags: &[String],
+    local_songs: &[super::songs::Song],
+    by_url: &HashMap<String, &super::songs::Song>,
+    net_cards: &[pm_pubky::pinakes::Card],
+    net_taggers: &HashMap<String, Vec<pm_pubky::discovery::Tagger>>,
+    tidal_on: bool,
+    qobuz_on: bool,
+    by_key: &mut HashMap<String, Cand>,
+) {
+    struct Group {
+        kind: &'static str,
+        uri: String,
+        title_hint: Option<String>,
+        artist_hint: Option<String>,
+        user_labels: HashSet<String>,
+        network_labels: HashSet<String>,
+        matched_labels: Vec<String>,
+        tagged_by: Vec<pm_pubky::discovery::Tagger>,
+        from_network: bool,
+        also_on: Vec<String>,
+    }
+
+    let match_labels = |labels: &HashSet<String>| -> Vec<String> {
+        let mut m: Vec<String> = want_tags
+            .iter()
+            .filter(|w| labels.contains(*w))
+            .cloned()
+            .collect();
+        m.sort();
+        m.dedup();
+        let ok = if rules.tags_match == "all" {
+            !want_tags.is_empty() && m.len() == want_tags.len()
+        } else {
+            !m.is_empty()
+        };
+        if ok {
+            m
+        } else {
+            Vec::new()
+        }
+    };
+
+    let mut groups: Vec<Group> = Vec::new();
+    let mut g_idx: HashMap<String, usize> = HashMap::new();
+
+    if matches!(rules.reach.as_str(), "me" | "all") {
+        let mut own: HashMap<String, (&'static str, String, HashSet<String>)> = HashMap::new();
+        for t in l.tags.values() {
+            let Some(kind) = phone_group_kind_of_uri(&t.uri) else {
+                continue;
+            };
+            if (kind == "album" && !rules.tag_albums) || (kind == "artist" && !rules.tag_artists) {
+                continue;
+            }
+            let k = norm_url(&t.uri);
+            let ent = own
+                .entry(k)
+                .or_insert_with(|| (kind, t.uri.clone(), HashSet::new()));
+            ent.2.insert(norm_tag(&t.label));
+        }
+        for (k, (kind, uri, labels)) in own {
+            let matched = match_labels(&labels);
+            if rules.reach == "me" && matched.is_empty() {
+                continue;
+            }
+            let idx = groups.len();
+            groups.push(Group {
+                kind,
+                uri,
+                title_hint: None,
+                artist_hint: None,
+                user_labels: labels,
+                network_labels: HashSet::new(),
+                matched_labels: matched,
+                tagged_by: Vec::new(),
+                from_network: false,
+                also_on: Vec::new(),
+            });
+            g_idx.insert(k, idx);
+        }
+    }
+
+    if rules.reach != "me" {
+        for card in net_cards {
+            let kind = match card.type_.as_deref() {
+                Some("MusicAlbum" | "MusicRelease") if rules.tag_albums => "album",
+                Some("MusicGroup") if rules.tag_artists => "artist",
+                _ => continue,
+            };
+            let key = norm_url(&card.uri);
+            let tagged_by = net_taggers.get(&key).cloned().unwrap_or_default();
+            let mut nlabels = HashSet::new();
+            for tb in &tagged_by {
+                for lb in &tb.labels {
+                    nlabels.insert(norm_tag(lb));
+                }
+            }
+            if nlabels.is_empty() && rules.tags_match == "all" {
+                nlabels.extend(want_tags.iter().cloned());
+            }
+            let also_on: Vec<String> = card.also_on.iter().map(|a| a.uri.clone()).collect();
+            if let Some(&idx) = g_idx.get(&key) {
+                let g = &mut groups[idx];
+                g.from_network = true;
+                g.title_hint = g.title_hint.take().or_else(|| card.name.clone());
+                g.artist_hint = g.artist_hint.take().or_else(|| card.artist_hint());
+                g.network_labels.extend(nlabels);
+                g.tagged_by.extend(tagged_by);
+                g.also_on.extend(also_on);
+                let mut combined = g.user_labels.clone();
+                combined.extend(g.network_labels.iter().cloned());
+                g.matched_labels = match_labels(&combined);
+                if g.matched_labels.is_empty()
+                    && g.tagged_by.is_empty()
+                    && (rules.tags_match == "all" || want_tags.len() == 1)
+                {
+                    g.matched_labels = want_tags.to_vec();
+                }
+            } else {
+                let mut matched = match_labels(&nlabels);
+                if matched.is_empty()
+                    && tagged_by.is_empty()
+                    && (rules.tags_match == "all" || want_tags.len() == 1)
+                {
+                    matched = want_tags.to_vec();
+                }
+                let idx = groups.len();
+                groups.push(Group {
+                    kind,
+                    uri: card.uri.clone(),
+                    title_hint: card.name.clone(),
+                    artist_hint: card.artist_hint(),
+                    user_labels: HashSet::new(),
+                    network_labels: nlabels,
+                    matched_labels: matched,
+                    tagged_by,
+                    from_network: true,
+                    also_on,
+                });
+                g_idx.insert(key, idx);
+            }
+        }
+    }
+
+    groups.retain(|g| {
+        if g.from_network {
+            true
+        } else {
+            let mut combined = g.user_labels.clone();
+            combined.extend(g.network_labels.iter().cloned());
+            !match_labels(&combined).is_empty()
+        }
+    });
+    if groups.is_empty() {
+        return;
+    }
+
+    let mut apply_cand = |key: String, mut cand: Cand, is_album: bool| {
+        if let Some(existing) = by_key.get_mut(&key) {
+            if existing.title.is_none() {
+                existing.title = cand.title;
+            }
+            if existing.artist.is_none() {
+                existing.artist = cand.artist;
+            }
+            if existing.year.is_none() {
+                existing.year = cand.year;
+            }
+            if existing.image.is_none() {
+                existing.image = cand.image;
+            }
+            if existing.duration_ms.is_none() {
+                existing.duration_ms = cand.duration_ms;
+            }
+            for s in cand.sites {
+                if !existing.sites.contains(&s) {
+                    existing.sites.push(s);
+                }
+            }
+            existing.tags.extend(cand.tags);
+            existing.network_tags.extend(cand.network_tags);
+            existing.from_network |= cand.from_network;
+            if !existing.direct_tag_match {
+                for tb in cand.tagged_by {
+                    if !existing.tagged_by.iter().any(|x| x.key == tb.key) {
+                        existing.tagged_by.push(tb);
+                    }
+                }
+                if existing.why.is_none() || is_album {
+                    existing.why = cand.why.take();
+                }
+            }
+        } else {
+            by_key.insert(key, cand);
+        }
+    };
+
+    let order = super::stored_play_order(p.store.as_ref());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
+
+    for g in groups {
+        let tagger_refs: Vec<(Option<&str>, &str, &[String])> = g
+            .tagged_by
+            .iter()
+            .map(|tb| (tb.name.as_deref(), tb.key.as_str(), tb.labels.as_slice()))
+            .collect();
+        let why = format_group_reason(g.kind, &g.matched_labels, &tagger_refs, g.from_network);
+        let is_album = g.kind == "album";
+
+        // Local phone songs first when title/artist match a Pinakes card.
+        let mut local_hits: Vec<&super::songs::Song> = Vec::new();
+        if let Some(title) = g.title_hint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let want = title.to_lowercase();
+            match g.kind {
+                "album" => {
+                    let want_artist = g
+                        .artist_hint
+                        .as_deref()
+                        .map(|a| a.trim().to_lowercase())
+                        .filter(|a| !a.is_empty());
+                    local_hits = local_songs
+                        .iter()
+                        .filter(|s| {
+                            s.album
+                                .as_deref()
+                                .is_some_and(|a| a.trim().to_lowercase() == want)
+                                && want_artist.as_deref().is_none_or(|wa| {
+                                    s.album_artist
+                                        .as_deref()
+                                        .is_some_and(|aa| aa.trim().to_lowercase() == wa)
+                                        || s.artists.iter().any(|ar| ar.trim().to_lowercase() == wa)
+                                })
+                        })
+                        .take(GROUP_TRACK_CAP)
+                        .collect();
+                }
+                "artist" => {
+                    local_hits = local_songs
+                        .iter()
+                        .filter(|s| s.artists.iter().any(|ar| ar.trim().to_lowercase() == want))
+                        .take(GROUP_TRACK_CAP)
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+        if !local_hits.is_empty() {
+            for s in local_hits {
+                let uri = s.canonical.clone().unwrap_or_else(|| format!("track:{}", s.id));
+                let k = norm_url(&uri);
+                let cand = Cand {
+                    uri,
+                    title: Some(s.title.clone()),
+                    artist: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+                    year: s.year,
+                    image: s
+                        .cover
+                        .is_some()
+                        .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
+                        .flatten(),
+                    duration_ms: s.duration_ms.filter(|&d| d > 0),
+                    song: Some(s.clone()),
+                    stream_uri: None,
+                    plays_from: Some(json!({ "service": "library", "label": "This phone" })),
+                    reason: None,
+                    sites: vec!["This phone".into()],
+                    tags: g.user_labels.clone(),
+                    suggested_tags: Vec::new(),
+                    network_tags: g.network_labels.clone(),
+                    from_network: g.from_network,
+                    bookmarked: false,
+                    why: Some(why.clone()),
+                    direct_tag_match: false,
+                    tagged_by: g.tagged_by.clone(),
+                    service_lookup: None,
+                };
+                apply_cand(k, cand, is_album);
+            }
+            continue;
+        }
+
+        if tokio::time::Instant::now() >= deadline {
+            continue;
+        }
+
+        let mut links: Vec<(&'static str, String)> = Vec::new();
+        for u in std::iter::once(g.uri.as_str()).chain(g.also_on.iter().map(String::as_str)) {
+            if let Some((svc, k, sid)) = item::service_item_of_url(u) {
+                let svc_ok = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
+                if k == g.kind && svc_ok && !links.iter().any(|(s, id)| *s == svc && *id == sid) {
+                    links.push((svc, sid));
+                }
+            }
+        }
+        links.sort_by_key(|(svc, _)| order.iter().position(|o| o == svc).unwrap_or(order.len()));
+
+        for (svc, sid) in links {
+            if let Some(tracks) = cached_phone_group_tracks(p, svc, g.kind, &sid, deadline).await {
+                if !tracks.is_empty() {
+                    for tr in tracks.into_iter().take(GROUP_TRACK_CAP) {
+                        let k = norm_url(&tr.uri);
+                        let local_s = by_url.get(&k).copied().cloned();
+                        let (plays_from, stream_uri, sites, svc_lookup) = if local_s.is_some() {
+                            (
+                                Some(json!({ "service": "library", "label": "This phone" })),
+                                None,
+                                vec!["This phone".into()],
+                                None,
+                            )
+                        } else {
+                            (
+                                Some(json!({ "service": svc, "label": tr.site.clone() })),
+                                Some(tr.stream_uri),
+                                vec![tr.site],
+                                Some((tr.svc, tr.sid)),
+                            )
+                        };
+                        let cand = Cand {
+                            uri: tr.uri,
+                            title: Some(tr.title),
+                            artist: tr.artist,
+                            year: tr.year,
+                            image: tr.image,
+                            duration_ms: tr.duration_ms,
+                            song: local_s,
+                            stream_uri,
+                            plays_from,
+                            reason: None,
+                            sites,
+                            tags: g.user_labels.clone(),
+                            suggested_tags: Vec::new(),
+                            network_tags: g.network_labels.clone(),
+                            from_network: g.from_network,
+                            bookmarked: false,
+                            why: Some(why.clone()),
+                            direct_tag_match: false,
+                            tagged_by: g.tagged_by.clone(),
+                            service_lookup: svc_lookup,
+                        };
+                        apply_cand(k, cand, is_album);
+                    }
+                    break;
+                }
+            }
+        }
+    }
 }
 
 async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
@@ -439,16 +1152,26 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     network_tags: HashSet::new(),
                     from_network: false,
                     bookmarked: m.bookmarked,
+                    why: None,
+                    direct_tag_match: true,
+                    tagged_by: Vec::new(),
                     service_lookup,
                 });
             }
         }
     } else {
         // 1. Local phone songs + own tags (`me` / `following` / `all` keep files and links apart)
+        let want_direct: Vec<String> = rules.tags.iter().map(|t| norm_tag(t)).collect();
+        let is_direct_user_song = |labels: &HashSet<String>| {
+            !want_direct.is_empty()
+                && matches!(rules.reach.as_str(), "me" | "all")
+                && reach_matches_tags(rules, &want_direct, false, labels, &HashSet::new())
+        };
         for s in &local_songs {
             let uri = s.canonical.clone().unwrap_or_else(|| format!("track:{}", s.id));
             let k = norm_url(&uri);
             let ut: HashSet<String> = user_tags.get(&k).map(|(_, set)| set.clone()).unwrap_or_default();
+            let direct_tag_match = is_direct_user_song(&ut);
             let artist_refs: Vec<&str> = s.artists.iter().map(String::as_str).collect();
             by_key.entry(k.clone()).or_insert(Cand {
                 uri: uri.clone(),
@@ -478,6 +1201,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 network_tags: HashSet::new(),
                 from_network: false,
                 bookmarked: bm_urls.contains_key(&k),
+                why: None,
+                direct_tag_match,
+                tagged_by: Vec::new(),
                 service_lookup: None,
             });
         }
@@ -515,6 +1241,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 }
                 let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
                 let suggested_tags = suggested_for_uri();
+                let direct_tag_match = is_direct_user_song(&tags);
                 by_key.insert(
                     k_url.clone(),
                     Cand {
@@ -534,6 +1261,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         network_tags: HashSet::new(),
                         from_network: false,
                         bookmarked: bm_urls.contains_key(&k_url),
+                        why: None,
+                        direct_tag_match,
+                        tagged_by: Vec::new(),
                         service_lookup: on.then_some((svc, sid)),
                     },
                 );
@@ -545,6 +1275,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     continue;
                 }
                 let suggested_tags = suggested_for_uri();
+                let direct_tag_match = is_direct_user_song(&tags);
                 by_key.insert(
                     k_url.clone(),
                     Cand {
@@ -564,6 +1295,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         network_tags: HashSet::new(),
                         from_network: false,
                         bookmarked: bm_urls.contains_key(&k_url),
+                        why: None,
+                        direct_tag_match,
+                        tagged_by: Vec::new(),
                         service_lookup: None,
                     },
                 );
@@ -587,6 +1321,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         static C: std::sync::OnceLock<PhoneNetCache> = std::sync::OnceLock::new();
         C.get_or_init(Default::default)
     }
+
+    let mut net_group_cards: Vec<pm_pubky::pinakes::Card> = Vec::new();
+    let mut net_group_taggers: HashMap<String, Vec<pm_pubky::discovery::Tagger>> = HashMap::new();
 
     // 3. Network Pinakes tags when reach != "me" and != "suggested" (`smart_network.rs` alignment, `c3`)
     let mut network_note: Option<String> = None;
@@ -651,16 +1388,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         {
                             Ok(Ok(page)) => {
                                 let has_more = page.cursor.is_some() || page.reach_truncated;
-                                let cards: Vec<_> = page
-                                    .items
-                                    .into_iter()
-                                    .filter(|c| {
-                                        matches!(
-                                            c.type_.as_deref(),
-                                            Some("MusicRecording" | "MusicComposition")
-                                        )
-                                    })
-                                    .collect();
+                                let cards: Vec<_> = page.items.into_iter().filter(|c| c.is_music()).collect();
                                 let mut cache_empty_wot = true;
                                 let empty_note = if rules.reach == "wot" && cards.is_empty() && !has_more {
                                     if let Some(me) = viewer.as_deref() {
@@ -736,7 +1464,28 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             }
                         }
                     };
-                    if let Some((mut song_cards, has_more, empty_note)) = stale_fallback {
+                    if let Some((all_cards, has_more, empty_note)) = stale_fallback {
+                        let mut song_cards = Vec::new();
+                        for card in all_cards {
+                            match card.type_.as_deref() {
+                                Some("MusicAlbum" | "MusicRelease") if rules.tag_albums => {
+                                    net_group_cards.push(card)
+                                }
+                                Some("MusicGroup") if rules.tag_artists => net_group_cards.push(card),
+                                Some("MusicRecording" | "MusicComposition") => song_cards.push(card),
+                                _ => {}
+                            }
+                        }
+                        if !net_group_cards.is_empty() {
+                            net_group_taggers = resolve_phone_group_taggers(
+                                d.nexus(),
+                                &net_group_cards,
+                                &feed_tags,
+                                &rules.reach,
+                                viewer.as_deref(),
+                            )
+                            .await;
+                        }
                         let total_songs = song_cards.len();
                         if total_songs > net_limit {
                             network_note = Some(format!(
@@ -747,6 +1496,25 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             network_note = Some(format!("Showing the first {total_songs} network songs"));
                         } else if network_note.is_none() {
                             network_note = empty_note;
+                        }
+                        if rules.reach == "wot"
+                            && song_cards.is_empty()
+                            && net_group_cards.is_empty()
+                            && !has_more
+                            && network_note.is_none()
+                        {
+                            if let Some(me) = viewer.as_deref() {
+                                if let Ok(note) = pm_pubky::discovery::empty_wot_note(
+                                    d.nexus(),
+                                    me,
+                                    l.following.values().any(|f| f.on),
+                                    std::time::Duration::from_millis(if cfg!(test) { 500 } else { 3000 }),
+                                )
+                                .await
+                                {
+                                    network_note = Some(note);
+                                }
+                            }
                         }
                         for card in song_cards {
                             let k = norm_url(&card.uri);
@@ -790,6 +1558,10 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             if let Some(existing) = by_key.get_mut(&k) {
                                 existing.from_network = true;
                                 existing.network_tags.extend(net_tags);
+                                if !rules.tags.is_empty() {
+                                    existing.direct_tag_match = true;
+                                    existing.why = None;
+                                }
                                 if existing.title.is_none() {
                                     existing.title = card.name.clone();
                                 }
@@ -819,6 +1591,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                         network_tags: net_tags,
                                         from_network: true,
                                         bookmarked: bm_urls.contains_key(&k),
+                                        why: None,
+                                        direct_tag_match: true,
+                                        tagged_by: Vec::new(),
                                         service_lookup: svc_hit.clone(),
                                     },
                                 );
@@ -832,6 +1607,25 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         }
     }
 
+    // 3b. Expand tagged albums and artists when enabled (local songs first, then TIDAL/Qobuz, max 20 each).
+    let want_tags: Vec<String> = rules.tags.iter().map(|t| norm_tag(t)).collect();
+    if (rules.tag_albums || rules.tag_artists) && !want_tags.is_empty() && rules.reach != "suggested" {
+        expand_phone_groups(
+            p,
+            l,
+            rules,
+            &want_tags,
+            &local_songs,
+            &by_url,
+            &net_group_cards,
+            &net_group_taggers,
+            tidal_on,
+            qobuz_on,
+            &mut by_key,
+        )
+        .await;
+    }
+
     // 4. Filter candidates by tag/reach first; hydrate TIDAL/Qobuz metadata BEFORE rules,
     // exclusions, or sort when any of them needs title/artist/duration (`b6`, `c M7`).
     let excl_artists: HashSet<String> = rules
@@ -841,7 +1635,6 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         .map(|a| a.trim().to_lowercase())
         .filter(|a| !a.is_empty())
         .collect();
-    let want_tags: Vec<String> = rules.tags.iter().map(|t| norm_tag(t)).collect();
     let now_unix = pm_pubky::ids::now_micros() / 1_000_000;
     let mut unchecked = 0usize;
 
@@ -1012,7 +1805,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         .map(|c| {
             let mut tags: Vec<&String> = c.tags.iter().collect();
             tags.sort();
-            json!({
+            let mut obj = json!({
                 "uri": c.uri,
                 "title": c.title,
                 "artist": c.artist,
@@ -1034,8 +1827,15 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 "sites": c.sites,
                 "tags": tags,
                 "suggested": c.suggested_tags,
+                "tagged_by": c.tagged_by,
                 "page": c.uri,
-            })
+            });
+            if let Some(why) = &c.why {
+                obj.as_object_mut()
+                    .expect("json object")
+                    .insert("why".into(), Value::String(why.clone()));
+            }
+            obj
         })
         .collect();
     let tracks: Vec<Value> = kept
@@ -1074,6 +1874,7 @@ mod my_network_phone_tests {
         Json, Router,
     };
     use pm_pubky::smart_rules::Rules;
+    use pm_sources::SessionStore;
     use serde_json::{json, Value};
     use std::collections::HashMap;
     use std::sync::{
@@ -1237,6 +2038,25 @@ mod my_network_phone_tests {
         ));
 
         let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("data/music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![json!({
+                "id": 501,
+                "file": "501-local.flac",
+                "title": "Local Album Song",
+                "artists": ["Local Creator"],
+                "album": "Local Dub Album",
+                "album_artist": "Local Creator",
+                "year": 2024,
+                "container": "flac",
+                "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                "bytes": 1234
+            })])
+            .unwrap(),
+        )
+        .unwrap();
         let p = Phone::new(Config {
             dir: dir.path().join("data"),
             cache: dir.path().join("cache"),
@@ -1413,6 +2233,308 @@ mod my_network_phone_tests {
                         .contains("can\u{2019}t fill"),
                     "{tr}"
                 );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn phone_tag_scopes_keep_saved_collections_compatible_and_expand_services_truthfully() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const ANA: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+        const STRANGER: &str = "agjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const TIDAL_ALBUM: &str = "https://tidal.com/album/7101";
+        const TIDAL_ARTIST: &str = "https://tidal.com/artist/8101";
+        const LOCAL_ALBUM_MB: &str = "https://musicbrainz.org/release/33333333-4444-5555-6666-777777777777";
+        const DIRECT_SONG: &str = "https://tidal.com/track/991";
+
+        let alb_hits = Arc::new(AtomicUsize::new(0));
+        let art_hits = Arc::new(AtomicUsize::new(0));
+        let mock = Router::new()
+            .route(
+                "/v1/albums/7101",
+                get(|| async {
+                    Json(json!({"id": 7101, "title": "Phone Dub", "artists": [{"name": "Ph Artist"}]}))
+                }),
+            )
+            .route(
+                "/v1/albums/7101/tracks",
+                get({
+                    let alb_hits = alb_hits.clone();
+                    move || {
+                        let alb_hits = alb_hits.clone();
+                        async move {
+                            alb_hits.fetch_add(1, Ordering::SeqCst);
+                            let items: Vec<_> = (1..=25)
+                                .map(|n| json!({"id": 71_000 + n, "title": format!("PhAlb {n}"), "trackNumber": n, "duration": 190, "artists": [{"name": "Ph Artist"}]}))
+                                .collect();
+                            Json(json!({"items": items, "totalNumberOfItems": 25}))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/artists/8101/toptracks",
+                get({
+                    let art_hits = art_hits.clone();
+                    move || {
+                        let art_hits = art_hits.clone();
+                        async move {
+                            art_hits.fetch_add(1, Ordering::SeqCst);
+                            let items: Vec<_> = (1..=23)
+                                .map(|n| json!({"id": 81_000 + n, "title": format!("PhArt {n}"), "duration": 210, "artists": [{"name": "Ph Top"}]}))
+                                .collect();
+                            Json(json!({"items": items}))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/search",
+                get(|| async {
+                    Json(json!({
+                        "items": [
+                            {"id": "la1", "uri": LOCAL_ALBUM_MB, "status": "ok", "type": "MusicRelease", "name": "Local Dub Album", "artist": "Local Creator"},
+                            {"id": "a1", "uri": TIDAL_ALBUM, "status": "ok", "type": "MusicAlbum", "name": "Phone Dub", "artist": "Ph Artist"},
+                            {"id": "ar1", "uri": TIDAL_ARTIST, "status": "ok", "type": "MusicGroup", "name": "Ph Top"}
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/resources/by_ids",
+                post(|| async {
+                    Json(json!([
+                        {
+                            "resource": {"id": "rla", "uri": LOCAL_ALBUM_MB},
+                            "tags": [
+                                {"label": "dub", "taggers": [ANA], "taggers_count": 1}
+                            ]
+                        },
+                        {
+                            "resource": {"id": "ra", "uri": TIDAL_ALBUM},
+                            "tags": [
+                                {"label": "dub", "taggers": [ANA, STRANGER], "taggers_count": 2}
+                            ]
+                        },
+                        {
+                            "resource": {"id": "rar", "uri": TIDAL_ARTIST},
+                            "tags": [
+                                {"label": "dub", "taggers": [ANA], "taggers_count": 1}
+                            ]
+                        }
+                    ]))
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|Json(b): Json<Value>| async move {
+                    let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap();
+                    let out: Vec<_> = ids
+                        .into_iter()
+                        .filter_map(|id| match id.as_str() {
+                            ANA => Some(json!({"details": {"id": ANA, "name": "Ana", "links": []}, "relationship": {"following": true, "followed_by": false}})),
+                            STRANGER => Some(json!({"details": {"id": STRANGER, "name": "Stranger", "links": []}, "relationship": {"following": false, "followed_by": false}})),
+                            _ => None,
+                        })
+                        .collect();
+                    Json(out)
+                }),
+            )
+            .route(
+                "/nexus/v0/user/{id}/following",
+                get(|| async { Json(json!([ANA])) }),
+            )
+            .route(
+                "/nexus/v0/user/{id}",
+                get(|| async {
+                    Json(json!({"details": {"id": ME, "name": "Me", "links": []}, "counts": {"followers": 0, "following": 1}}))
+                }),
+            );
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        super::clear_phone_group_cache();
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("data/music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![json!({
+                "id": 501,
+                "file": "501-local.flac",
+                "title": "Local Album Song",
+                "artists": ["Local Creator"],
+                "album": "Local Dub Album",
+                "album_artist": "Local Creator",
+                "year": 2024,
+                "container": "flac",
+                "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                "bytes": 1234
+            })])
+            .unwrap(),
+        )
+        .unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: format!("{base}/auth"),
+                login_base: format!("{base}/login"),
+                v1_base: format!("{base}/v1"),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        let st = pm_sources::tidal::full::ModeState {
+            enabled: true,
+            session: Some(pm_sources::tidal::full::Session {
+                access_token: "AT".into(),
+                expires_at: pm_sources::now_unix() + 3600,
+                country: "CH".into(),
+                user_id: Some("phone-acct".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sv = serde_json::to_string(&st).unwrap();
+        p.store
+            .update(pm_sources::tidal::full::STATE_KEY, &mut |_| Some(sv.clone()));
+
+        data::change(&p, |l| {
+            l.tags.insert(
+                "local-direct".into(),
+                super::super::data::StoredTag {
+                    uri: DIRECT_SONG.into(),
+                    label: "dub".into(),
+                    created_at: 1,
+                    synced: false,
+                    path: None,
+                },
+            );
+            l.tags.insert(
+                "local-alb".into(),
+                super::super::data::StoredTag {
+                    uri: TIDAL_ALBUM.into(),
+                    label: "dub".into(),
+                    created_at: 2,
+                    synced: false,
+                    path: None,
+                },
+            );
+            l.tags.insert(
+                "local-unrelated".into(),
+                super::super::data::StoredTag {
+                    uri: "https://tidal.com/track/71001".into(),
+                    label: "chill".into(),
+                    created_at: 3,
+                    synced: false,
+                    path: None,
+                },
+            );
+        })
+        .unwrap();
+
+        let p_cloned = p.clone();
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let run_preview = |rules_val: Value| {
+                    let p = p_cloned.clone();
+                    async move {
+                        let r: Rules = serde_json::from_value(rules_val).unwrap();
+                        read_json(preview(State(p), Json(r)).await).await
+                    }
+                };
+
+                // 1. Saved `main` collection (no tag_albums / tag_artists) picks ONLY the direct song tag
+                let (st0, r0) = run_preview(json!({"reach": "me", "tags": ["dub"], "limit": 200})).await;
+                assert_eq!(st0, StatusCode::OK, "{r0}");
+                assert_eq!(r0["matched"], 1, "{r0}");
+                assert_eq!(r0["items"][0]["uri"], DIRECT_SONG);
+                assert!(r0["items"][0].get("why").is_none());
+
+                // 2. `tag_albums: true` on `reach: me` expands TIDAL album (capped at 20), with truthful `why`, and caches it
+                let (st1, r1) =
+                    run_preview(json!({"reach": "me", "tags": ["dub"], "tag_albums": true, "limit": 200}))
+                        .await;
+                assert_eq!(st1, StatusCode::OK, "{r1}");
+                assert_eq!(r1["matched"], 21, "1 direct song + 20 capped album tracks: {r1}");
+                assert_eq!(alb_hits.load(Ordering::SeqCst), 1);
+                let alb_item = r1["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|it| it["title"] == "PhAlb 1")
+                    .unwrap();
+                assert_eq!(alb_item["why"], "album tagged #dub");
+
+                // 3. `reach: following` with both switches: TIDAL album hits cache (still 1), artist expands 20, names only Ana (not Stranger), and `exclude`/`limit` win
+                let (st2, r2) = run_preview(json!({
+                    "reach": "following",
+                    "tags": ["dub"],
+                    "tag_albums": true,
+                    "tag_artists": true,
+                    "limit": 200
+                }))
+                .await;
+                assert_eq!(st2, StatusCode::OK, "{r2}");
+                assert_eq!(r2["matched"], 41, "{r2}");
+                assert_eq!(alb_hits.load(Ordering::SeqCst), 1, "album cached");
+                assert_eq!(art_hits.load(Ordering::SeqCst), 1);
+                let local_alb = r2["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|it| it["title"] == "Local Album Song")
+                    .unwrap();
+                assert_eq!(local_alb["why"], "album tagged #dub by Ana", "{local_alb}");
+                let net_alb = r2["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|it| it["title"] == "PhAlb 1")
+                    .unwrap();
+                assert_eq!(net_alb["why"], "album tagged #dub by Ana");
+                assert!(!net_alb["why"].as_str().unwrap_or("").contains("Stranger"));
+
+                let (st3, r3) = run_preview(json!({
+                    "reach": "following",
+                    "tags": ["dub"],
+                    "tag_albums": true,
+                    "tag_artists": true,
+                    "exclude": {"artists": ["Ph Artist"]},
+                    "limit": 5
+                }))
+                .await;
+                assert_eq!(st3, StatusCode::OK, "{r3}");
+                assert_eq!(r3["matched"], 21);
+                assert_eq!(r3["items"].as_array().unwrap().len(), 5);
+                assert!(!r3["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|it| it["title"] == "PhAlb 1"));
             })
             .await;
     }

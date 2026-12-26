@@ -380,6 +380,99 @@ pub fn album_item(id: &str, aid: &str, a: &Value, tracks: &Value) -> SourceItem 
     }
 }
 
+/// Up to `cap` playable tracks of one TIDAL album (`aid`, numeric) in a single v1 request.
+pub async fn album_tracks_capped(
+    http: &reqwest::Client,
+    v1_base: &str,
+    sess: &Session,
+    aid: &str,
+    cap: usize,
+) -> Result<SourceItem, SourceError> {
+    let aid = numeric(aid)?;
+    let lim = cap.clamp(1, ALBUM_TRACKS);
+    let album_path = format!("/albums/{aid}");
+    let tracks_path = format!("/albums/{aid}/tracks");
+    let query = [("limit", lim.to_string()), ("offset", "0".into())];
+    let (a, t) = tokio::try_join!(
+        get(http, v1_base, sess, &album_path, &[]),
+        get(http, v1_base, sess, &tracks_path, &query),
+    )?;
+    let mut item = album_item(&format!("album:{aid}"), aid, &a, &t);
+    item.tracks.truncate(cap);
+    Ok(item)
+}
+
+/// Up to `cap` popular playable tracks of a TIDAL artist (`aid`, numeric), falling back to their
+/// newest album when `/toptracks` is absent or empty.
+pub async fn artist_top_tracks(
+    http: &reqwest::Client,
+    v1_base: &str,
+    sess: &Session,
+    aid: &str,
+    cap: usize,
+) -> Result<Vec<SourceHit>, SourceError> {
+    let aid = numeric(aid)?;
+    let lim = cap.clamp(1, 50);
+    if let Ok(v) = get(
+        http,
+        v1_base,
+        sess,
+        &format!("/artists/{aid}/toptracks"),
+        &[("limit", lim.to_string()), ("offset", "0".into())],
+    )
+    .await
+    {
+        let mut hits: Vec<SourceHit> = v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| streams(t))
+            .filter_map(track_hit)
+            .take(cap)
+            .collect();
+        if !hits.is_empty() {
+            hits.truncate(cap);
+            return Ok(hits);
+        }
+    }
+    let a = artist(http, v1_base, sess, &format!("artist:{aid}")).await?;
+    let mut out = Vec::new();
+    for rel in a.albums.iter().take(2) {
+        if out.len() >= cap {
+            break;
+        }
+        let Some(alb_id) = rel.hit.id.strip_prefix("album:") else {
+            continue;
+        };
+        if let Ok(it) = album_tracks_capped(http, v1_base, sess, alb_id, cap - out.len()).await {
+            for t in it.tracks {
+                let raw_id = t.url.strip_prefix(TRACK_URI_PREFIX).unwrap_or(&t.url);
+                out.push(SourceHit {
+                    id: format!("track:{raw_id}"),
+                    title: t.title,
+                    creator: t.artist.or_else(|| it.creator.clone()),
+                    year: it.year,
+                    downloads: None,
+                    image: it.image.clone(),
+                    kind: "track".into(),
+                    duration_ms: t.duration_ms,
+                    library_artist_id: None,
+                    isrc: None,
+                    upc: None,
+                    library_track_id: None,
+                    library_album_id: None,
+                    uri: Some(t.url.clone()),
+                    url: page_url("track", raw_id),
+                });
+                if out.len() >= cap {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// An artist (`artist:<id>` or the bare id) with their albums, EPs and singles, newest first.
 pub async fn artist(
     http: &reqwest::Client,
@@ -588,5 +681,65 @@ mod tests {
         assert!(numeric("").is_err());
         assert_eq!(image(Some("../x"), "640x640"), None);
         assert_eq!(id_of(&json!({"id": "1/2"})), None);
+    }
+
+    #[tokio::test]
+    async fn album_tracks_capped_and_artist_top_tracks_cap_and_fallback() {
+        let app = axum::Router::new()
+            .route(
+                "/v1/albums/7",
+                axum::routing::get(|| async {
+                    axum::Json(json!({"id": 7, "title": "Long", "artists": [{"name": "A"}]}))
+                }),
+            )
+            .route(
+                "/v1/albums/7/tracks",
+                axum::routing::get(|| async {
+                    let items: Vec<_> = (1..=30)
+                        .map(|n| json!({"id": n, "title": format!("T{n}"), "trackNumber": n}))
+                        .collect();
+                    axum::Json(json!({"items": items, "totalNumberOfItems": 30}))
+                }),
+            )
+            .route(
+                "/v1/artists/9/toptracks",
+                axum::routing::get(|| async {
+                    let items: Vec<_> = (101..=130)
+                        .map(|n| json!({"id": n, "title": format!("Top{n}")}))
+                        .collect();
+                    axum::Json(json!({"items": items}))
+                }),
+            )
+            .route(
+                "/v1/artists/10/toptracks",
+                axum::routing::get(|| async { axum::http::StatusCode::NOT_FOUND }),
+            )
+            .route(
+                "/v1/artists/10",
+                axum::routing::get(|| async { axum::Json(json!({"id": 10, "name": "B"})) }),
+            )
+            .route(
+                "/v1/artists/10/albums",
+                axum::routing::get(|| async {
+                    axum::Json(json!({"items": [{"id": 7, "title": "Long", "type": "ALBUM"}], "totalNumberOfItems": 1}))
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let sess = Session {
+            access_token: "t".into(),
+            country: "CH".into(),
+            ..Default::default()
+        };
+        let http = reqwest::Client::new();
+        let alb = album_tracks_capped(&http, &base, &sess, "7", 20).await.unwrap();
+        assert_eq!(alb.tracks.len(), 20);
+        let top = artist_top_tracks(&http, &base, &sess, "9", 20).await.unwrap();
+        assert_eq!(top.len(), 20);
+        assert_eq!(top[0].title, "Top101");
+        let fb = artist_top_tracks(&http, &base, &sess, "10", 20).await.unwrap();
+        assert_eq!(fb.len(), 20);
+        assert_eq!(fb[0].title, "T1");
     }
 }

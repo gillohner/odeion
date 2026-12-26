@@ -181,6 +181,7 @@ pub fn page_of_queue_uri(uri: &str) -> Option<String> {
     let (kind, id) = rest.split_once(':')?;
     Some(match svc {
         "tidal" => format!("https://tidal.com/{kind}/{id}"),
+        "qobuz" => format!("https://open.qobuz.com/{kind}/{id}"),
         "deezer" => format!("https://www.deezer.com/{kind}/{id}"),
         "spotify" => format!("https://open.spotify.com/{kind}/{id}"),
         _ => return None,
@@ -199,6 +200,10 @@ mod tests {
         assert_eq!(
             page_id("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"),
             "spotify-4uLU6hMCjMI75M1A2tKUQC"
+        );
+        assert_eq!(
+            page_of_queue_uri("qobuz:track:55").as_deref(),
+            Some("https://open.qobuz.com/track/55")
         );
         assert_eq!(
             url_of_page("song", "tidal-12345").as_deref(),

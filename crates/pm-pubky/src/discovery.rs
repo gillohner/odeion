@@ -297,6 +297,91 @@ pub async fn suggest_reach_tags(
     (following, network)
 }
 
+/// Someone who tagged a network item.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Tagger {
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Their labels on it, in the tags' canonical (sorted) order.
+    pub labels: Vec<String>,
+}
+
+/// Authors confirmed in `reach` (`following`, `friends`, or `wot`), or `None` for `all`.
+pub async fn in_reach_authors(
+    nexus: &NexusClient,
+    ids: &[String],
+    reach: &str,
+    viewer: Option<&str>,
+) -> Option<HashSet<String>> {
+    match (reach, viewer) {
+        ("following" | "friends", Some(me)) => {
+            if ids.is_empty() {
+                return Some(HashSet::new());
+            }
+            let mut uniq: Vec<String> = ids.to_vec();
+            uniq.sort();
+            uniq.dedup();
+            uniq.truncate(500);
+            let users = tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                nexus.users_by_ids(&uniq, Some(me)),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+            Some(
+                users
+                    .into_iter()
+                    .filter(|u| {
+                        u.relationship
+                            .as_ref()
+                            .is_some_and(|rel| rel.following && (reach == "following" || rel.followed_by))
+                    })
+                    .map(|u| u.details.id)
+                    .collect(),
+            )
+        }
+        ("wot", Some(me)) => {
+            let set = tokio::time::timeout(std::time::Duration::from_secs(4), nexus.cached_reach_set(me, 2))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|rs| rs.authors.into_iter().collect())
+                .unwrap_or_default();
+            Some(set)
+        }
+        _ => None,
+    }
+}
+
+/// Display names for a set of Pubky keys, in one Nexus call.
+pub async fn resolve_tagger_names(
+    nexus: &NexusClient,
+    keys: &[String],
+    viewer: Option<&str>,
+) -> std::collections::HashMap<String, String> {
+    let mut uniq: Vec<String> = keys.to_vec();
+    uniq.sort();
+    uniq.dedup();
+    if uniq.is_empty() {
+        return Default::default();
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        nexus.users_by_ids(&uniq, viewer),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|u| !u.details.name.trim().is_empty())
+    .map(|u| (u.details.id, u.details.name))
+    .collect()
+}
+
 /// Whether a Pubky viewer follows anyone, follows nobody, or has no Nexus profile yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewerFollowState {

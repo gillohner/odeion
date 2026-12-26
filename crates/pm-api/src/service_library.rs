@@ -100,7 +100,11 @@ fn new_key(source: &str, who: &str, account: Option<&str>) -> Option<String> {
 
 /// The account `who` is signed in to `source` with (its id; empty when the service names none), or
 /// `None` when not signed in: what new releases are kept under.
-async fn signed_in_account(s: &NodeState, who: &crate::accounts::Who, source: &str) -> Option<String> {
+pub(crate) async fn signed_in_account(
+    s: &NodeState,
+    who: &crate::accounts::Who,
+    source: &str,
+) -> Option<String> {
     match source {
         "tidal" => match tidal::load_user(s, who) {
             Some(u) => Some(u.user_id.unwrap_or_default()),

@@ -1141,6 +1141,50 @@ pub async fn artist(
     })
 }
 
+/// Up to `cap` playable tracks of a Qobuz artist from their releases (albums first).
+pub async fn artist_top_tracks(
+    http: &reqwest::Client,
+    app: &App,
+    token: &str,
+    id: &str,
+    cap: usize,
+) -> Result<Vec<SourceHit>, CallError> {
+    let a = artist(http, app, token, id).await?;
+    let mut out = Vec::new();
+    for rel in a.albums.iter().take(3) {
+        if out.len() >= cap {
+            break;
+        }
+        let Ok(it) = item(http, app, token, &rel.hit.id).await else {
+            continue;
+        };
+        for t in it.tracks {
+            let raw_id = t.url.strip_prefix(TRACK_URI_PREFIX).unwrap_or(&t.url);
+            out.push(SourceHit {
+                id: format!("track:{raw_id}"),
+                title: t.title,
+                creator: t.artist.or_else(|| it.creator.clone()),
+                year: it.year,
+                downloads: None,
+                image: it.image.clone(),
+                kind: "track".into(),
+                duration_ms: t.duration_ms,
+                library_artist_id: None,
+                isrc: None,
+                upc: None,
+                library_track_id: None,
+                library_album_id: None,
+                uri: Some(t.url.clone()),
+                url: page_url("track", raw_id),
+            });
+            if out.len() >= cap {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
 // ---- sign-in ---------------------------------------------------------------------------------
 
 /// This person's session, with app values that work for it kept in `cache`. `APP_LOCK` covers
