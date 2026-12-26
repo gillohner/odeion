@@ -297,10 +297,12 @@ function makeMeta(uri, idx) {
     {
       const uris = ['https://tidal.com/track/901'];
       let failDescribe = true;
+      let holdDescribe = null;
       const { context, page, state } = await fx.create(browser, 1280, {
         fixtures: { '/favourites': { body: { uris, tracks: [], albums: [], artists: [], other: uris } } },
       });
-      await page.route('**/v1/discover/describe', (r) => {
+      await page.route('**/v1/discover/describe', async (r) => {
+        if (holdDescribe) await holdDescribe;
         if (failDescribe) return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Node busy' }) });
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ uri: uris[0], page: uris[0], title: 'Node Recovered', artist: 'Node Band', kind: 'track', site: 'TIDAL', also_on: [] }]) });
       });
@@ -311,6 +313,16 @@ function makeMeta(uri, idx) {
         const retryBtn = page.locator('#favother [data-favretry]');
         check(await retryBtn.count() === 1, '1280 node describe error: shows Try again button');
         await retryBtn.focus();
+        // Clicking elsewhere while retry is in flight does not steal focus back to #favother
+        let relRetry; holdDescribe = new Promise((res) => { relRetry = res; });
+        await page.keyboard.press('Enter');
+        await page.locator('.topbar').click({ position: { x: 10, y: 10 } });
+        holdDescribe = null; relRetry();
+        await until(() => page.locator('#favother [data-favretry]').count().then((n) => n === 1));
+        await page.waitForTimeout(100);
+        check(await page.evaluate(() => !document.activeElement?.closest('#favother')), '1280 node describe error: clicking elsewhere during retry does not steal focus back');
+        // Keyboard Enter on Try again recovers and keeps focus inside #favother
+        await page.locator('#favother [data-favretry]').focus();
         failDescribe = false;
         await page.keyboard.press('Enter');
         const ok = await until(() => page.evaluate(() => document.querySelector('#favother .list-row .name')?.textContent?.includes('Node Recovered')));
@@ -355,7 +367,8 @@ function makeMeta(uri, idx) {
       try {
         await fx.go(page, '/favourites');
         const allRendered = await until(() => page.evaluate(() => document.querySelectorAll('#favother .list-row').length === 2000));
-        check(!!allRendered, '412 phone 2000: all 2,000 rows render immediately');
+        const headCount = await page.evaluate(() => document.querySelector('#main .page-head .count')?.textContent?.trim() || '');
+        check(!!allRendered && /2,000 from other services/.test(headCount), `412 phone 2000: all 2,000 rows render immediately with formatted count (${headCount})`);
         await page.locator('#favother [data-ditem="10"] [data-dmore]').focus();
         const scrollBefore = await page.evaluate(() => Math.round(document.querySelector('#main').scrollTop));
         if (releaseBatch) releaseBatch();
