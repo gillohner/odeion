@@ -332,7 +332,7 @@
             loadDlg().then(() => {
               if (closed || (wa && wa.acted())) return;
               if (had && lostFocus()) {
-                const to = $('#tdretry', d) || $('[data-tdrm]', d) || $('[data-tsugg]', d) || (!blocked ? $('#tdinput', d) : null) || $('#tdclose', d);
+                const to = $('#tdretry', d) || $('[data-tdrm]', d) || $('[data-tsugg]', d) || (keyedLast && !blocked ? $('#tdinput', d) : null) || $('#tdclose', d);
                 if (to) to.focus({ preventScroll: true });
               }
             }).finally(() => { if (wa) wa.stop(); });

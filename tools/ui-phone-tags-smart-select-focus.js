@@ -192,6 +192,41 @@ const makeTracks = () => [
       await page.waitForSelector('.tagdialog [data-tdrm="ambient"]');
       if (retryRect) check(await page.evaluate(() => document.activeElement?.dataset?.tdrm === 'ambient'), `${cfg.tag}: successful #tdretry moves focus into loaded tags`);
 
+      // On phone, tapping #tdretry with no tags and no suggestions must not focus #tdinput (would open soft keyboard)
+      if (cfg.mobile) {
+        await page.locator('#tdclose').tap();
+        await page.waitForFunction(() => !document.querySelector('dialog.tagdialog'));
+        let failEmpty = true;
+        let emptySugg = false;
+        await page.route(/\/v1\/tags(?:\/suggestions)?(?:\?|$)/, async (r) => {
+          const u = new URL(r.request().url());
+          if (u.pathname === '/v1/tags/suggestions' && emptySugg) {
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ mine: [], following: [], genres: [] }) });
+          }
+          if (u.pathname === '/v1/tags' && r.request().method() === 'GET' && u.searchParams.has('track_id') && emptySugg) {
+            if (failEmpty) return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) });
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: fx.SONG, tags: [] }) });
+          }
+          return r.fallback();
+        });
+        emptySugg = true;
+        await page.locator('#tracklist [data-act="more"]').first().tap();
+        await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).tap();
+        await page.waitForSelector('.tagdialog #tdretry');
+        failEmpty = false;
+        await page.focus('#tdretry');
+        await page.locator('#tdretry').tap();
+        await page.waitForFunction(() => !document.querySelector('.tagdialog #tdretry') && /No tags on this yet/i.test(document.querySelector('#tdbody')?.textContent || ''));
+        const tapFocusId = await page.evaluate(() => document.activeElement?.id || null);
+        check(tapFocusId === 'tdclose', `${cfg.tag}: tapping #tdretry with no tags or suggestions moves focus to #tdclose, not #tdinput (${tapFocusId})`);
+        emptySugg = false;
+        await page.locator('#tdclose').tap();
+        await page.waitForFunction(() => !document.querySelector('dialog.tagdialog'));
+        await page.locator('#tracklist [data-act="more"]').first().click({ force: true });
+        await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+        await page.waitForSelector('.tagdialog [data-tdrm="ambient"]');
+      }
+
       const tdAttr = await page.evaluate(() => ({
         hint: document.querySelector('#tdinput')?.getAttribute('enterkeyhint'),
       }));
