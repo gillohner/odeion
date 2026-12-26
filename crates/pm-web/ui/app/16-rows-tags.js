@@ -877,7 +877,7 @@
     mark.save = (async () => {
       let done = null;
       try {
-        const tr = state.trackCache.get('track:' + tid) || await inAMinute('The node', 'GET', `/library/tracks/${encodeURIComponent(tid)}`, slot.ac.signal).catch(() => fallback);
+        const tr = trackRead(tid) || await inAMinute('The node', 'GET', `/library/tracks/${encodeURIComponent(tid)}`, slot.ac.signal).catch(() => fallback);
         if (!slot.ac.signal.aborted && still()) done = await whichSong(tr, still, slot);
         if (done) toast(`Identified: ${songTitle(done)}`);
       } finally {

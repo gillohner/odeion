@@ -16,7 +16,18 @@ const check = (cond, msg) => { if (cond) { ok++; console.log(`ok   ${msg}`); } e
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function run(browser, width) {
-  const r = await fx.create(browser, width, { collections: [fx.summary] });
+  const PK1 = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
+  const SH1 = '0035WKVKQDHSM';
+  const r = await fx.create(browser, width, {
+    collections: [fx.summary],
+    fixtures: {
+      [`/profiles/${PK1}`]: { body: { id: PK1, name: 'Alice', known: true, following: false, tags: [], tagged: [] } },
+      [`/shared/${PK1}/playlists`]: { body: [{ id: SH1, user: PK1, name: 'Night Tapes', items: 2, link: `pubky://${PK1}/pub/social/v1/posts/${SH1}` }] },
+      [`/shared/${PK1}/playlists/${SH1}`]: { body: { summary: { id: SH1, user: PK1, name: 'Night Tapes', items: 0 }, entries: [], play_from: { items: [] } } },
+      '/favourites': { body: { uris: [fx.LINK], tracks: [], albums: [], artists: [], other: [fx.LINK] } },
+      '/discover/describe': { body: [{ uri: fx.LINK, kind: 'other', title: 'Liner notes', site: 'example.com' }] },
+    },
+  });
   const { page, state } = r;
   const row = '#main [data-pl="c1"]';
   const opened = () => page.evaluate(() => location.pathname !== '/playlists');
@@ -55,12 +66,64 @@ async function run(browser, width) {
   }
   await page.screenshot({ path: path.join(shots, `row-ctrl-space-${width}.png`) });
 
+  // Plain Space after clicking a collection tile toggles playback instead of opening it
+  {
+    await back();
+    await page.evaluate((s) => { const el = document.querySelector(s); el.addEventListener('click', (e) => e.stopImmediatePropagation(), { capture: true, once: true }); }, row);
+    await page.click(row, { position: { x: 4, y: 4 } });
+    const calls = await page.evaluate(() => window.__calls);
+    await page.keyboard.press('Space'); await sleep(300);
+    check(!await opened() && await page.evaluate(() => window.__calls) > calls, `${width}: plain Space after clicking a collection tile toggles playback instead of opening it (opened: ${await opened()})`);
+  }
+
   // Plain Space and Enter still open it
   for (const key of ['Space', 'Enter']) {
     await back(); await page.focus(row);
     await page.keyboard.press(key);
     await page.waitForFunction(() => location.pathname !== '/playlists', null, { timeout: 3000 }).catch(() => {});
     check(await opened(), `${width}: ${key} on a row opens it (${await page.evaluate(() => location.pathname)})`);
+  }
+
+  // A .clickable[tabindex] list row (shared collection on a Person page): Space after a click
+  // toggles playback (Alt+Space stays the system's), while Space from the keyboard opens it
+  {
+    const crow = '#main [data-pshared]';
+    const onPerson = async () => { await fx.go(page, `/person/${PK1}`); await page.waitForSelector(crow); };
+    await onPerson();
+    await page.evaluate((s) => { const el = document.querySelector(s); el.addEventListener('click', (e) => e.stopImmediatePropagation(), { capture: true, once: true }); }, crow);
+    await page.click(crow, { position: { x: 4, y: 4 } });
+    const focused = await page.evaluate((s) => document.activeElement === document.querySelector(s), crow);
+    const leftAlt = await page.evaluate((s) => { const e = new KeyboardEvent('keydown', { key: ' ', code: 'Space', altKey: true, bubbles: true, cancelable: true }); document.querySelector(s).dispatchEvent(e); return !e.defaultPrevented; }, crow);
+    const calls = await page.evaluate(() => window.__calls);
+    await page.keyboard.press('Space'); await sleep(300);
+    const stillHere = await page.evaluate((pk) => location.pathname === `/person/${pk}`, PK1);
+    check(focused && leftAlt && stillHere && await page.evaluate(() => window.__calls) > calls, `${width}: Space after clicking a .clickable[tabindex] row toggles playback instead of opening it (stillHere: ${stillHere}, leftAlt: ${leftAlt}, calls+: ${await page.evaluate(() => window.__calls) - calls})`);
+
+    await onPerson();
+    await page.focus(crow);
+    await page.keyboard.press('Space');
+    await page.waitForFunction((pk) => location.pathname !== `/person/${pk}`, PK1, { timeout: 3000 }).catch(() => {});
+    check(await page.evaluate(([pk, sh]) => location.pathname === `/shared/${pk}/${sh}`, [PK1, SH1]), `${width}: Space from keyboard focus on a .clickable[tabindex] row opens it (${await page.evaluate(() => location.pathname)})`);
+  }
+
+  // Bookmarks' Other items ([data-ditem].clickable): Space after a click toggles playback instead of opening it
+  {
+    const drow = '#main [data-ditem].clickable';
+    const onFavs = async () => { await fx.go(page, '/favourites'); await page.waitForSelector(drow); };
+    await onFavs();
+    await page.evaluate((s) => { const el = document.querySelector(s); el.addEventListener('click', (e) => e.stopImmediatePropagation(), { capture: true, once: true }); }, drow);
+    await page.click(drow, { position: { x: 4, y: 4 } });
+    const focused = await page.evaluate((s) => document.activeElement === document.querySelector(s), drow);
+    const calls = await page.evaluate(() => window.__calls);
+    await page.keyboard.press('Space'); await sleep(300);
+    const stillHere = await page.evaluate(() => location.pathname === '/favourites');
+    check(focused && stillHere && await page.evaluate(() => window.__calls) > calls, `${width}: Space after clicking a [data-ditem].clickable row toggles playback instead of opening it (stillHere: ${stillHere}, calls+: ${await page.evaluate(() => window.__calls) - calls})`);
+
+    await onFavs();
+    await page.focus(drow);
+    await page.keyboard.press('Space');
+    await page.waitForFunction(() => location.pathname !== '/favourites', null, { timeout: 3000 }).catch(() => {});
+    check(await page.evaluate(() => location.pathname !== '/favourites'), `${width}: Space from keyboard focus on a [data-ditem].clickable row opens it (${await page.evaluate(() => location.pathname)})`);
   }
   check(!state.errors.length, `${width}: no page errors (${state.errors.join('; ')})`);
   await r.context.close();
