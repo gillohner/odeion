@@ -407,13 +407,25 @@
       const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
       const editor = () => nav === navGen && state.view === 'smart-edit' && state.viewArg === sid;
       const lockEdit = (lock, skip = null) => {
-        busyEdit = lock;
+        if (!lock) busyEdit = null;
         if (!editor()) return;
         for (const s of ['#smsave', '#smdel']) {
           const b = $(s, main);
           if (!b || b === skip) continue;
-          if (lock) { b.setAttribute('aria-disabled', 'true'); b.setAttribute('aria-busy', 'true'); b.classList.add('is-busy'); }
-          else { b.removeAttribute('aria-disabled'); b.removeAttribute('aria-busy'); b.classList.remove('is-busy'); }
+          if (lock) {
+            if (busyEdit && s === busyEdit.sel) {
+              if (!BUSY.has(b)) busy(b, () => busyEdit.p.catch(() => {}), { type: 'redrawn' });
+              if (Date.now() - busyEdit.at >= 150) b.classList.add('is-spinning');
+            } else {
+              b.setAttribute('aria-disabled', 'true');
+              b.setAttribute('aria-busy', 'true');
+              b.classList.add('is-busy');
+            }
+          } else {
+            b.removeAttribute('aria-disabled');
+            b.removeAttribute('aria-busy');
+            b.classList.remove('is-busy', 'is-spinning');
+          }
         }
       };
       if (busyEdit) lockEdit(true);
@@ -425,7 +437,7 @@
       };
       const saveBtn = $('#smsave');
       saveBtn.onkeydown = noRepeat;
-      saveBtn.onclick = async () => {
+      saveBtn.onclick = () => {
         if (busyEdit) return;
         // A tag typed and not yet added is meant too
         if ($('#smtagq').value.trim()) {
@@ -439,26 +451,31 @@
         if (overTags()) { $('#smtagq').focus(); return; }
         const liveBtn = $('#smsave');
         const had = document.activeElement === liveBtn;
-        const wa = had ? watchAct(true, liveBtn) : null;
+        const wa = had ? watchAct(true, '#smsave') : null;
         clearTimeout(delTimer); delTimer = null;
         const delBtn = $('#smdel', main);
         if (delBtn && delBtn.dataset.armed) { delete delBtn.dataset.armed; delBtn.innerHTML = `${icon('trash')} Delete`; }
+        const p = (async () => {
+          try {
+            const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body());
+            busyEdit = null;
+            toast(`Saved “${saved.name}”`);
+            if (editor()) {
+              // Replace the new-collection editor so Back returns to where it was opened (never the empty form);
+              // when editing an existing one from its page, pop back to that page instead of stacking a duplicate.
+              if (sid !== 'new' && saved.id === sid && navDepth > 0 && history.state?.fromPath === pathFor('smart', saved.id)) goBack('playlists');
+              else setView('smart', saved.id, 'replace');
+            }
+          } catch (e) { failEdit(e, '#smsave', had, wa); } finally { if (wa) wa.stop(); }
+        })();
+        busyEdit = { sel: '#smsave', p, at: Date.now() };
         lockEdit(true, liveBtn === saveBtn ? saveBtn : null);
-        try {
-          const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body());
-          toast(`Saved “${saved.name}”`);
-          if (editor()) {
-            // Replace the new-collection editor so Back returns to where it was opened (never the empty form);
-            // when editing an existing one from its page, pop back to that page instead of stacking a duplicate.
-            if (sid !== 'new' && saved.id === sid && navDepth > 0 && history.state?.fromPath === pathFor('smart', saved.id)) goBack('playlists');
-            else setView('smart', saved.id, 'replace');
-          }
-        } catch (e) { failEdit(e, '#smsave', had, wa); } finally { if (wa) wa.stop(); }
+        return p;
       };
       const del = $('#smdel');
       if (del) {
         del.onkeydown = noRepeat;
-        del.onclick = async () => {
+        del.onclick = () => {
           if (busyEdit) return;
           if (!del.dataset.armed) {
             del.dataset.armed = '1';
@@ -475,13 +492,17 @@
           }
           clearTimeout(delTimer); delTimer = null;
           const had = document.activeElement === del;
-          const wa = had ? watchAct(true, del) : null;
+          const wa = had ? watchAct(true, '#smdel') : null;
+          const p = (async () => {
+            try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); busyEdit = null; toast('Smart collection deleted'); if (editor()) setView('playlists'); }
+            catch (e) {
+              if (del.isConnected) { delete del.dataset.armed; del.innerHTML = `${icon('trash')} Delete`; }
+              failEdit(e, '#smdel', had, wa);
+            } finally { if (wa) wa.stop(); }
+          })();
+          busyEdit = { sel: '#smdel', p, at: Date.now() };
           lockEdit(true, del);
-          try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); toast('Smart collection deleted'); if (editor()) setView('playlists'); }
-          catch (e) {
-            if (del.isConnected) { delete del.dataset.armed; del.innerHTML = `${icon('trash')} Delete`; }
-            failEdit(e, '#smdel', had, wa);
-          } finally { if (wa) wa.stop(); }
+          return p;
         };
       }
       preview();
