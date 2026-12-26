@@ -215,15 +215,22 @@ const visibleNav = (page, width) => page.evaluate((w) => {
         try {
           await fx.go(page, '/');
           await page.click('.connect-music-card [data-connect-svc="qobuz"]');
-          await page.locator('#qbin [name="email"]').fill('me@example.org'); await page.locator('#qbin [name="password"]').fill('pw');
+          await page.evaluate(() => { window.open = () => ({ opener: null, location: { set href(_) {} }, close() {} }); });
+          await page.route('**/v1/sources/qobuz/unofficial/browser', (r) => {
+            state.fixtures['/sources/qobuz/unofficial'] = { body: { signed_in: false, enabled: false, quality: 'max', hires: true, browser_pending: true } };
+            return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ url: 'https://www.qobuz.com/signin/oauth?ext_app_id=100000000&redirect_url=mock', expires_at: Math.floor(Date.now() / 1000) + 600 }) });
+          });
           // (the node now plays from an account: it no longer lists the music step)
-          await page.route('**/v1/sources/qobuz/unofficial/login', (r) => {
+          await page.route('**/v1/sources/qobuz/unofficial/browser/finish', (r) => {
             state.fixtures['/sources'] = { body: PHONE_SOURCES.map((x) => (x.id === 'qobuz' ? { ...x, status: 'signed in', healthy: true } : x)) };
             state.fixtures['/sources/qobuz/unofficial'] = { body: { signed_in: true, user: 'me', enabled: true, quality: 'max', hires: true, health: { ok: true, detail: 'ok' } } };
             state.fixtures['/me/first-steps'].body.steps.shift();
             return r.fulfill({ contentType: 'application/json', body: '{"signed_in":true}' });
           });
-          await page.locator('#qbin button[type="submit"]').click();
+          await page.locator('#qbin').click();
+          await page.locator('#qbpastedet > summary').click();
+          await page.locator('#qbfinish [name="text"]').fill('http://127.0.0.1:7788/qobuz/callback/n?code_autorisation=ok');
+          await page.locator('#qbfinish button[type="submit"]').click();
           await page.waitForSelector('#qbout', { timeout: 6000 });
           await page.click(mobile ? '#bottomnav [data-bnav="home"]' : '.sidebar [data-view="home"]');
           const next = await page.waitForFunction(() => { const x = [...document.querySelectorAll('#h-setup .setup-step')].map((e) => e.dataset.step); return x.length && x.join(); }, null, { timeout: 6000 }).then((h) => h.jsonValue(), () => 'none');

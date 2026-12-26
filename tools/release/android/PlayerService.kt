@@ -53,8 +53,9 @@ class PlayerService : Service() {
             // paused) must not end the service just after the music starts and the app is left
             // The app's own player counts as music too (Exclusive USB is no AudioTrack, so
             // isMusicActive says nothing of it)
+            val signingIn = android.os.SystemClock.elapsedRealtime() < signInUntilMs
             val music = am.isMusicActive || appPlays
-            idleMs = if (music || seen) 0L else idleMs + WATCH_MS
+            idleMs = if (music || seen || signingIn) 0L else idleMs + WATCH_MS
             // (debug: what the watch saw, for tools/android-background-probe.py part E2)
             android.util.Log.d("pubky-music", "player service: watch music=$music app=$appPlays seen=$seen importance=${me.importance} idle=${idleMs / 1000} s")
             if (idleMs >= IDLE_MS) {
@@ -260,10 +261,17 @@ class PlayerService : Service() {
 
         /// Whether the app's own player plays now (src/native.rs, told on every change).
         @Volatile private var appPlays = false
+        /// Deadline (`elapsedRealtime`) while a browser sign-in is waiting for its return.
+        @Volatile private var signInUntilMs = 0L
 
         @JvmStatic
         fun appPlaying(on: Boolean) {
             appPlays = on
+        }
+
+        @JvmStatic
+        fun holdSignIn(durationMs: Long) {
+            signInUntilMs = if (durationMs <= 0L) 0L else android.os.SystemClock.elapsedRealtime() + durationMs
         }
     }
 }

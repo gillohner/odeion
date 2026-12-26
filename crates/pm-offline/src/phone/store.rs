@@ -491,6 +491,7 @@ mod tests {
             .keep(&App {
                 id: "1".into(),
                 secret: "s".into(),
+                private_key: None,
                 from: "web".into(),
                 bundle_url: None,
             })

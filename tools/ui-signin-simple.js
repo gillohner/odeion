@@ -110,13 +110,20 @@ const lastfmSi = () => ({
         return r.fulfill({ json: M.tidal.details.unofficial });
       });
       await p.route(/\/v1\/sources\/qobuz\/unofficial$/, (r) => r.fulfill({ json: qobuzU }));
-      await p.route(/\/v1\/sources\/qobuz\/unofficial\/login$/, (r) => {
-        const method = r.request().method();
-        if (method === 'DELETE') { Object.assign(qobuzU, { signed_in: false, user: undefined, plan: undefined }); return r.fulfill({ json: qobuzU }); }
-        const body = r.request().postDataJSON(); log.push(['QLOGIN', Object.keys(body).sort()]);
-        if (body.password === 'wrong') return r.fulfill({ status: 401, json: { error: 'Wrong Qobuz email or password' } });
-        Object.assign(qobuzU, { signed_in: true, user: 'Listener', plan: 'Studio', hires: true });
+      await p.route(/\/v1\/sources\/qobuz\/unofficial\/browser$/, (r) => {
+        log.push(['QBROWSER']);
+        qobuzU.browser_pending = true;
+        return r.fulfill({ json: { url: 'https://www.qobuz.com/signin/oauth?ext_app_id=100000000&redirect_url=mock', expires_at: Math.floor(Date.now() / 1000) + 600 } });
+      });
+      await p.route(/\/v1\/sources\/qobuz\/unofficial\/browser\/finish$/, (r) => {
+        const body = r.request().postDataJSON(); log.push(['QFINISH', Object.keys(body).sort()]);
+        if (String(body.text || '').includes('free')) return r.fulfill({ status: 403, json: { error: 'This Qobuz account is free; full tracks need a paid Qobuz plan' } });
+        Object.assign(qobuzU, { signed_in: true, user: 'Listener', plan: 'Studio', hires: true, browser_pending: false });
         return r.fulfill({ json: qobuzU });
+      });
+      await p.route(/\/v1\/sources\/qobuz\/unofficial\/login$/, (r) => {
+        if (r.request().method() === 'DELETE') { Object.assign(qobuzU, { signed_in: false, user: undefined, plan: undefined, browser_pending: false }); return r.fulfill({ json: qobuzU }); }
+        return r.fulfill({ status: 410, json: { error: 'retired' } });
       });
       await p.route(/\/v1\/sources\/youtube\/signin$/, (r) => r.fulfill({ json: M.youtube }));
       await p.route(/\/v1\/sources\/youtube\/unofficial$/, (r) => {
@@ -273,26 +280,32 @@ const lastfmSi = () => ({
       }
       delete M.retainedTidal; M.tidal = tidalSi();
 
-      // ---- Qobuz: automatic email/password-only setup, with or without an admin override ----
+      // ---- Qobuz: browser OAuth sign-in, with or without an admin override ----
       await p.goto(BASE + '/sources/qobuz');
       const qb = '#signin-qobuz';
       await p.waitForSelector(`${qb} #qbin`, { timeout: 20000 });
       await common(qb, 'Qobuz');
-      check(await p.locator(`${qb} #qbapp, ${qb} a[href^="mailto:"], ${qb} #qbcheck, ${qb} #qbimport, ${qb} textarea, ${qb} input[type=file], ${qb} .setup-step`).count() === 0 && !/api@qobuz|streamrip|qobuz-dl/.test(await p.textContent(qb)), `${w} Qobuz: no app ID, Check, config import or setup steps`);
-      check(await p.locator(`${qb} input[name=email]`).isEnabled() && await p.locator(`${qb} input[name=password]`).isEnabled(), `${w} Qobuz: the account form works without a saved app`);
-      await p.fill(`${qb} input[name=email]`, 'listener@example.test'); await p.fill(`${qb} input[name=password]`, 'wrong'); await p.click(`${qb} button[type=submit]`);
-      check(await until(async () => await p.isVisible('#qbinerr') && /Wrong Qobuz email or password/.test(await p.textContent('#qbinerr'))), `${w} Qobuz: a refused account is explained in place`);
+      check(await p.locator(`${qb} #qbapp, ${qb} a[href^="mailto:"], ${qb} #qbcheck, ${qb} #qbimport, ${qb} textarea, ${qb} input[type=file], ${qb} input[type=password], ${qb} input[name=email], ${qb} .setup-step`).count() === 0 && !/api@qobuz|streamrip|qobuz-dl/.test(await p.textContent(qb)), `${w} Qobuz: no app ID, Check, password fields or setup steps`);
+      await p.evaluate(() => { window.__qbOpened = []; window.open = (u) => { window.__qbOpened.push(String(u || '')); return { opener: null, location: { set href(v) { window.__qbOpened.push(String(v)); } }, close() {} }; }; });
+      await p.click(`${qb} #qbin`);
+      await p.waitForSelector(`${qb} #qbpastedet`);
+      check(await p.evaluate(() => window.__qbOpened.some((u) => u.startsWith('https://www.qobuz.com/signin/oauth'))), `${w} Qobuz: Sign in at Qobuz opens Qobuz OAuth`);
       await shot('qobuz-new');
-      await p.fill(`${qb} input[name=password]`, 'synthetic-password'); await p.click(`${qb} button[type=submit]`);
+      await p.click(`${qb} #qbpastedet > summary`);
+      await p.fill(`${qb} #qbfinish input[name=text]`, 'http://127.0.0.1:7788/qobuz/callback/n?code_autorisation=free');
+      await p.click(`${qb} #qbfinish button[type=submit]`);
+      check(await until(async () => await p.isVisible('#qbfinisherr') && /account is free/.test(await p.textContent('#qbfinisherr'))), `${w} Qobuz: a refused account is explained in place`);
+      await p.fill(`${qb} #qbfinish input[name=text]`, 'http://127.0.0.1:7788/qobuz/callback/n?code_autorisation=ok');
+      await p.click(`${qb} #qbfinish button[type=submit]`);
       check(await until(async () => await p.locator(`${qb} [data-sg=signed-in]`).count() === 1), `${w} Qobuz: successful sign-in has one row`);
       check(await p.locator(`${qb} button:text("Sign out")`).count() === 1 && /Signed in as Listener/.test(await p.textContent(qb)) && /Studio/.test(await p.textContent(qb)) && await p.locator('#qbq').count() === 1, `${w} Qobuz: account, plan, quality and one Sign out`);
-      check(await p.locator(`${qb} #qbin, ${qb} [data-sg=change]`).count() === 0 && !/synthetic-password/.test(await p.content()), `${w} Qobuz: no password or alternate method remains after sign-in`);
-      check(log.filter((l) => l[0] === 'QLOGIN').every((l) => JSON.stringify(l[1]) === '["email","password"]'), `${w} Qobuz: only email and password go to sign-in`);
+      check(await p.locator(`${qb} #qbin, ${qb} [data-sg=change]`).count() === 0, `${w} Qobuz: no Sign in button or alternate method remains after sign-in`);
+      check(log.filter((l) => l[0] === 'QFINISH').every((l) => JSON.stringify(l[1]) === '["text"]'), `${w} Qobuz: only pasted address goes to /browser/finish`);
       await shot('qobuz-signed-in');
       await p.click('#qbout'); await p.waitForSelector('#qbin');
       Object.assign(qobuzU, { app_from: 'config' });
       await p.goto(BASE + '/sources/qobuz'); await p.waitForSelector('#qbin');
-      check(await p.locator(`${qb} #qbappforget, ${qb} textarea, ${qb} .setup-step`).count() === 0 && await p.locator(`${qb} input[name=email]`).isEnabled(), `${w} Qobuz: an admin override keeps the same account-only form`);
+      check(await p.locator(`${qb} #qbappforget, ${qb} textarea, ${qb} .setup-step`).count() === 0 && await p.locator(`${qb} #qbin`).isEnabled(), `${w} Qobuz: an admin override keeps the same browser sign-in`);
       delete qobuzU.app_from;
 
       // ---- YouTube: the key; cookies only with On your speakers ----

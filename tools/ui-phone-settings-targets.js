@@ -140,20 +140,18 @@ async function measureHit(page, selector, index = 0) {
         }
 
         await fx.go(page, '/sources/qobuz');
-        await page.waitForSelector('#qbin input[name="email"]');
+        await page.waitForSelector('#qbin');
         const qFit = await page.evaluate(() => {
           const card = document.querySelector('#signin-qobuz .set-rows')?.getBoundingClientRect();
-          const els = [...document.querySelectorAll('#qbin input, #qbin button[type="submit"]')];
+          const els = [...document.querySelectorAll('#qbactions #qbin')];
           const minInset = card && els.length ? els.reduce((m, el) => {
             const b = el.getBoundingClientRect();
             return Math.min(m, b.left - card.left, card.right - b.right, card.bottom - b.bottom);
           }, Infinity) : -1;
           return { n: els.length, minInset, over: document.documentElement.scrollWidth - innerWidth };
         });
-        check(qFit.n === 3 && qFit.minInset >= 12 && qFit.over <= 0, `${at} Qobuz sign-in inputs fit inside card with padding (${JSON.stringify(qFit)})`);
-        const qbEye = await measureHit(page, '#qbin .showpw', 0);
-        const qbBtn = await measureHit(page, '#qbin button[type="submit"]', 0);
-        check(qbEye && qbEye.boxW >= 44 && qbEye.boxH >= 44 && qbEye.reachH >= 44, `${at} Qobuz Show password >= 44 px (${qbEye ? `${qbEye.boxW.toFixed(1)}x${qbEye.boxH.toFixed(1)}, reach ${qbEye.reachH.toFixed(1)}` : 'missing'})`);
+        check(qFit.n === 1 && qFit.minInset >= 12 && qFit.over <= 0, `${at} Qobuz Sign in at Qobuz button fits inside card with padding (${JSON.stringify(qFit)})`);
+        const qbBtn = await measureHit(page, '#qbin', 0);
         check(qbBtn && qbBtn.boxH >= 44 && qbBtn.reachH >= 44, `${at} Qobuz Sign in button >= 44 px (${qbBtn ? `${qbBtn.boxH.toFixed(1)} px, reach ${qbBtn.reachH.toFixed(1)}` : 'missing'})`);
 
         await fx.go(page, '/library/mine');
@@ -198,17 +196,17 @@ async function measureHit(page, selector, index = 0) {
       });
       check(deskAdv.inputsOk && deskAdv.saveOk && deskAdv.linkCompact && deskAdv.overflow <= 0, `1280: Service apps own-app fields and Save fit inside card (${JSON.stringify(deskAdv)})`);
       await fx.go(page, '/sources/qobuz');
-      await page.waitForSelector('#qbin input[name="email"]');
+      await page.waitForSelector('#qbin');
       const dQFit = await page.evaluate(() => {
         const card = document.querySelector('#signin-qobuz .set-rows')?.getBoundingClientRect();
-        const els = [...document.querySelectorAll('#qbin input, #qbin button[type="submit"]')];
+        const els = [...document.querySelectorAll('#qbactions #qbin')];
         const minInset = card && els.length ? els.reduce((m, el) => {
           const b = el.getBoundingClientRect();
           return Math.min(m, b.left - card.left, card.right - b.right, card.bottom - b.bottom);
         }, Infinity) : -1;
         return { n: els.length, minInset, over: document.documentElement.scrollWidth - innerWidth };
       });
-      check(dQFit.n === 3 && dQFit.minInset >= 12 && dQFit.over <= 0, `1280: Qobuz sign-in inputs fit inside card with padding (${JSON.stringify(dQFit)})`);
+      check(dQFit.n === 1 && dQFit.minInset >= 12 && dQFit.over <= 0, `1280: Qobuz Sign in at Qobuz button fits inside card with padding (${JSON.stringify(dQFit)})`);
       check(!state.errors.length, `1280: no page errors`);
     } finally { await context.close(); }
     // Large text (200% text zoom at 320 px): Display chip rows and This node value rows stack

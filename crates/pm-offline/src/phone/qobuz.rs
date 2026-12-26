@@ -1,9 +1,10 @@
-//! Qobuz in phone mode: email and password once (only the session is kept), the web player's app
-//! values found and kept the way the node does it, and the node's Qobuz routes in its shapes.
+//! Qobuz in phone mode: browser OAuth sign-in on Qobuz's own page returning to 127.0.0.1 with
+//! a one-time random value (only the session is kept), the web player's app values found and kept
+//! the way the node does it, and the node's Qobuz routes in its shapes.
 
 use super::{err, source_err, Phone};
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pm_sources::qobuz::{self, App, Health, ModeState, Session};
@@ -11,6 +12,64 @@ use pm_sources::{SessionStore, SourceError};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub(crate) struct PhonePending {
+    nonce: String,
+    started: Instant,
+    aged: Duration,
+}
+
+impl PhonePending {
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed().saturating_add(self.aged)
+    }
+}
+
+pub(crate) fn age_pending(p: &Phone, by: Duration) {
+    if let Some(pending) = p.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        pending.aged = pending.aged.saturating_add(by);
+    }
+}
+
+fn new_nonce() -> String {
+    let mut b = [0u8; 24];
+    getrandom::fill(&mut b).expect("system random source");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn has_pending(p: &Phone) -> bool {
+    let mut guard = p.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_some_and(|x| x.elapsed() >= qobuz::SIGN_IN_FOR) {
+        *guard = None;
+    }
+    guard.is_some()
+}
+
+fn take_pending_matching(p: &Phone, nonce: &str) -> Result<(), (StatusCode, &'static str)> {
+    let mut guard = p.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(pending) = guard.as_ref() else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "That sign-in expired or was already used. Go back to Odeion and try again.",
+        ));
+    };
+    if pending.elapsed() >= qobuz::SIGN_IN_FOR {
+        *guard = None;
+        return Err((
+            StatusCode::GONE,
+            "That sign-in waited too long and expired. Go back to Odeion and start again.",
+        ));
+    }
+    if !crate::server::same(&pending.nonce, nonce) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "That address does not match the sign-in waiting here. Go back to Odeion and try again.",
+        ));
+    }
+    *guard = None;
+    Ok(())
+}
 
 pub(crate) fn state(p: &Phone) -> ModeState {
     p.store
@@ -90,11 +149,25 @@ pub(crate) fn mark_down(p: &Phone, why: &str) {
     });
 }
 
+/// An ended session: clear only the session, switch the mode off, keep quality and bookmarks.
+pub(crate) fn mark_ended(p: &Phone, why: &str) {
+    tracing::warn!("phone mode: Qobuz session ended: {why}");
+    update(p, |st| {
+        st.session = None;
+        st.enabled = false;
+        st.health = Some(Health {
+            ok: false,
+            detail: why.into(),
+            at: pm_sources::now_unix(),
+        });
+    });
+}
+
 /// What a failed catalogue call answers.
 pub(crate) fn failed(p: &Phone, e: qobuz::CallError) -> SourceError {
     match e {
         qobuz::CallError::Ended(why) => {
-            mark_down(p, &why);
+            mark_ended(p, &why);
             SourceError::new(StatusCode::BAD_GATEWAY, why)
         }
         qobuz::CallError::Other(e) => e,
@@ -102,7 +175,9 @@ pub(crate) fn failed(p: &Phone, e: qobuz::CallError) -> SourceError {
 }
 
 fn view(p: &Phone) -> Value {
-    serde_json::to_value(qobuz::status(&state(p))).unwrap_or(Value::Null)
+    let mut v = qobuz::status(&state(p));
+    v.browser_pending = has_pending(p);
+    serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
 /// The Sources page's row.
@@ -159,9 +234,9 @@ pub(crate) fn sign_in(p: &Phone) -> Value {
         "source": "qobuz",
         "ways": [{
             "id": "own",
-            "label": "Your Qobuz account",
-            "note": "Your Qobuz email and password; automatic app setup, and only the session is kept.",
-            "action": "setup",
+            "label": "Sign in at Qobuz",
+            "note": "Opens Qobuz’s sign-in in your browser; only the session is kept.",
+            "action": "browser",
             "recommended": true,
             "available": true,
         }],
@@ -172,7 +247,11 @@ pub(crate) fn sign_in(p: &Phone) -> Value {
 }
 
 pub(crate) fn sign_out(p: &Phone) -> Result<(), SourceError> {
-    change(p, |st| st.session = None)
+    *p.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    change(p, |st| {
+        st.session = None;
+        st.health = None;
+    })
 }
 
 /// `GET /v1/sources/qobuz/unofficial`.
@@ -218,25 +297,75 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(u): Json<Update>) -> R
     Json(view(&p)).into_response()
 }
 
-/// `POST /v1/sources/qobuz/unofficial/login {email, password}`: finds the app values when
-/// needed, signs in once and keeps only the session. Neither the password nor its MD5 is kept.
-pub(crate) async fn login(State(p): State<Arc<Phone>>, Json(l): Json<qobuz::Login>) -> Response {
-    if l.email.trim().is_empty() || l.password.is_empty() {
-        return err(StatusCode::BAD_REQUEST, "Enter your Qobuz email and password");
+/// `POST /v1/sources/qobuz/unofficial/login`: retired route kept for older pages; answers
+/// plainly without sending anything to Qobuz.
+pub(crate) async fn login(_body: Option<Json<Value>>) -> Response {
+    source_err(qobuz::retired_login_error())
+}
+
+fn port_of(p: &Phone, headers: &HeaderMap) -> Option<u16> {
+    let port = p.port();
+    if port != 0 {
+        return Some(port);
     }
-    let hash = qobuz::password_hash(&l.password);
-    let signed = tokio::time::timeout(
-        qobuz::DEADLINE,
-        qobuz::sign_in(p.store.as_ref(), l.email.trim(), &hash),
-    )
-    .await;
-    let sess = match signed {
+    headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.rsplit_once(':'))
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+}
+
+/// `POST /v1/sources/qobuz/unofficial/browser`: starts a Qobuz browser sign-in (one waiting
+/// sign-in at a time; a new start replaces any older one) and returns Qobuz's address.
+pub(crate) async fn start_browser(State(p): State<Arc<Phone>>, headers: HeaderMap) -> Response {
+    let Some(port) = port_of(&p, &headers) else {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "phone mode has no listen port");
+    };
+    let app = match tokio::time::timeout(qobuz::DEADLINE, qobuz::prepare_browser_app(p.store.as_ref())).await
+    {
         Err(_) => return source_err(qobuz::auto::Fail::Unreachable.into()),
         Ok(Err(e)) => return source_err(e),
-        Ok(Ok(s)) => s,
+        Ok(Ok(a)) => a,
     };
+    let nonce = new_nonce();
+    let redirect_url = format!("http://127.0.0.1:{port}/qobuz/callback/{nonce}");
+    let url = qobuz::authorize_url(&app.id, &redirect_url);
+    *p.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(PhonePending {
+        nonce,
+        started: Instant::now(),
+        aged: Duration::ZERO,
+    });
+    Json(json!({
+        "url": url,
+        "expires_at": pm_sources::now_unix() + qobuz::SIGN_IN_FOR.as_secs() as i64,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Finish {
+    #[serde(alias = "url")]
+    text: String,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct CallbackQuery {
+    #[serde(default)]
+    code_autorisation: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+async fn finish_code(p: &Phone, code: &str) -> Result<(), SourceError> {
+    let sess = tokio::time::timeout(qobuz::DEADLINE, qobuz::sign_in_with_code(p.store.as_ref(), code))
+        .await
+        .map_err(|_| SourceError::from(qobuz::auto::Fail::Unreachable))??;
     // The sign-in and its new id in one step
-    let kept = super::vault::sign_in_here(&p, pm_sources::vault_form::QOBUZ.service, |store| {
+    let kept = super::vault::sign_in_here(p, pm_sources::vault_form::QOBUZ.service, |store| {
         update_in(store, |st| {
             st.session = Some(sess);
             st.enabled = true;
@@ -245,10 +374,70 @@ pub(crate) async fn login(State(p): State<Arc<Phone>>, Json(l): Json<qobuz::Logi
         true
     });
     if let Err(e) = kept {
-        return source_err(super::store::not_saved(e));
+        return Err(super::store::not_saved(e));
     }
     tracing::info!("phone mode: signed in to Qobuz");
-    Json(view(&p)).into_response()
+    Ok(())
+}
+
+/// `POST /v1/sources/qobuz/unofficial/browser/finish {text}`: fallback paste path.
+pub(crate) async fn finish_browser(State(p): State<Arc<Phone>>, Json(b): Json<Finish>) -> Response {
+    let (nonce, code) = match qobuz::parse_pasted_callback(&b.text) {
+        Ok(v) => v,
+        Err(e) => return source_err(e),
+    };
+    if let Err((st, msg)) = take_pending_matching(&p, &nonce) {
+        return err(st, msg);
+    }
+    match finish_code(&p, &code).await {
+        Ok(()) => Json(view(&p)).into_response(),
+        Err(e) => source_err(e),
+    }
+}
+
+fn html_page(status: StatusCode, ok: bool, msg: &str) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        qobuz::callback_html(ok, msg),
+    )
+        .into_response()
+}
+
+/// `GET /qobuz/callback/{nonce}?code_autorisation=…`: on 127.0.0.1 without the page's key,
+/// accepting only the waiting sign-in's one-time random value.
+pub(crate) async fn callback(
+    State(p): State<Arc<Phone>>,
+    Path(nonce): Path<String>,
+    Query(q): Query<CallbackQuery>,
+) -> Response {
+    if let Err((st, msg)) = take_pending_matching(&p, &nonce) {
+        return html_page(st, false, msg);
+    }
+    if let Some(e) = q.error {
+        let why = q.error_description.unwrap_or(e);
+        let safe: String = why.chars().take(120).collect();
+        return html_page(
+            StatusCode::BAD_REQUEST,
+            false,
+            &format!("Qobuz refused the sign-in: {safe}"),
+        );
+    }
+    let Some(code) = q
+        .code_autorisation
+        .or(q.code)
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+    else {
+        return html_page(StatusCode::BAD_REQUEST, false, "Qobuz sent no sign-in code.");
+    };
+    match finish_code(&p, &code).await {
+        Ok(()) => html_page(StatusCode::OK, true, ""),
+        Err(e) => html_page(e.status, false, &e.message),
+    }
 }
 
 /// `DELETE /v1/sources/qobuz/unofficial/login`: forget the session.

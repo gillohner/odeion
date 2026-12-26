@@ -761,7 +761,7 @@ async fn the_other_sources_have_sign_in_ways_and_picked_files_stay_private() {
             .unwrap()
             .clone()
     };
-    // Qobuz has one email/password way and never scans streamrip's Qobuz section.
+    // Qobuz has one browser sign-in way and never scans streamrip's Qobuz section.
     let (st, q) = call(&app, "GET", "/v1/sources/qobuz/signin", None).await;
     assert_eq!(st, StatusCode::OK, "{q}");
     assert_eq!(ids(&q), ["own"]);

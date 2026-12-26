@@ -243,6 +243,7 @@ pub struct SpotifyConfig {
 pub struct QobuzConfig {
     pub app_id: String,
     pub app_secret: String,
+    pub private_key: String,
 }
 
 impl std::fmt::Debug for QobuzConfig {
@@ -252,6 +253,10 @@ impl std::fmt::Debug for QobuzConfig {
             .field(
                 "app_secret",
                 &if self.app_secret.is_empty() { "" } else { "<set>" },
+            )
+            .field(
+                "private_key",
+                &if self.private_key.is_empty() { "" } else { "<set>" },
             )
             .finish()
     }

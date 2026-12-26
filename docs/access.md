@@ -118,7 +118,7 @@ the routes the node serves). Each hands out nothing private, or checks a key or 
 | :-- | :-- |
 | `/v1/auth/pubky/start`, `/v1/auth/pubky/poll`, `/v1/auth/pubky/owner/avatar` | logging in with Pubky Ring: this is how a sign-in is got |
 | `/v1/party/join` | joining a party, with the code in its link |
-| `/tidal/callback`, `/spotify/callback`, `/lastfm/callback`, `/jamendo/callback`, `/drives/{provider}/callback` | where a service sends the browser back after a sign-in someone started |
+| `/tidal/callback`, `/qobuz/callback/{nonce}`, `/spotify/callback`, `/lastfm/callback`, `/jamendo/callback`, `/drives/{provider}/callback` | where a service sends the browser back after a sign-in someone started |
 | `/v1/outputs/pull/{name}/{file}`, `/v1/art/{id}` | a stream or a cover for a speaker or TV, with that stream's or cover's own key |
 | `/v1/upnp/events/{token}` | a speaker's volume events, from the home network only |
 | `/upnp/node.xml` | discovery: the node's name, id and version |

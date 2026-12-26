@@ -90,7 +90,7 @@
     const flush = () => {
       const cur = liveBox(el, src);
       if (!cur || !cur.isConnected) { dropHeld(mem); return; }
-      if (boxEditing(cur) || cur.contains(document.activeElement) || cur.querySelector('button[type="submit"][disabled], #qbinerr:not([hidden]), #tbfinisherr:not([hidden]), [data-sg="error"]:not([hidden])')) return;
+      if (boxEditing(cur) || cur.contains(document.activeElement) || cur.querySelector('button[type="submit"][disabled], #qbfinisherr:not([hidden]), #tbfinisherr:not([hidden]), [data-sg="error"]:not([hidden])')) return;
       const fn = mem.held; mem.held = null;
       if (fn) fn();
     };
@@ -365,8 +365,9 @@
   // The device code, big: Open link.tidal.com fills it in (TIDAL's complete verification address);
   // Copy for a device where that doesn't work; the time left under it (wired in `after`)
   const tidalCodeBox = (p) => `<div class="codebox" id="tfpending"><p class="small">Open link.tidal.com, sign in to TIDAL and enter this code. The button opens it with the code filled in. This page continues by itself once TIDAL says yes.</p><div class="toolbar"><code class="tf-code big" id="tfcode">${esc(p.user_code)}</code><button class="btn ghost sm" type="button" data-copylink="${esc(p.user_code)}" aria-label="Copy the code">${icon('copy')} Copy</button></div><div class="toolbar"><a class="btn primary" id="tfopen" href="${esc(webUrl(p.uri))}" target="_blank" rel="noopener">${icon('external')} Open link.tidal.com</a><span class="muted small" id="tfcount" role="status"></span></div></div>`;
-  // ---- Qobuz: one account card; web-player app discovery happens on the node ----
+  // ---- Qobuz: browser OAuth sign-in; web-player app discovery happens on the node / phone ----
   const qobuzSetup = async (el, opts = {}) => {
+    clearTimeout(state.qobuzPoll);
     el = liveBox(el, 'qobuz');
     if (!el || !el.isConnected) return;
     const m = signinMem('qobuzSetup');
@@ -384,17 +385,34 @@
     m.held = null;
     if (err) { el.innerHTML = `<div class="notice warn" role="alert">${esc(err.message)}</div>`; return; }
     const broke = !!(u.health && !u.health.ok);
+    const waiting = !!(!u.signed_in && u.browser_pending);
+    const ended = !u.signed_in && broke;
     const quality = u.quality === 'mp3' ? 'MP3 320 kbps' : u.quality === 'cd' || !u.hires ? 'up to 16-bit/44.1 kHz' : 'up to 24-bit/192 kHz';
-    const st = !u.signed_in ? { cls: '', label: 'Needs sign-in', text: 'Sign in with your Qobuz account below.' }
+    const st = !u.signed_in
+      ? (waiting ? { cls: 'warn', label: 'Waiting', text: 'Finish signing in at Qobuz in your browser.' }
+        : ended ? { cls: 'bad', label: 'Ended', text: 'Sign in with your Qobuz account again.' }
+        : { cls: '', label: 'Needs sign-in', text: 'Sign in with your Qobuz account below.' })
       : broke ? { cls: 'bad', label: 'Problem', text: `Switched itself off: ${u.health.detail}.` }
       : !u.enabled ? { cls: '', label: 'Off', text: 'Signed in, switched off here.' }
       : { cls: 'ok', label: 'Working', text: `Full tracks ${quality}.` };
     const lead = `<p class="sg-lead" data-sg="lead">Full tracks in CD or hi-res quality. Needs a paid Qobuz plan. Unofficial: can stop working. ${guideLink('qobuz.md')}</p>`;
+    const here = phoneMode() ? 'this phone' : 'the node';
+    const openAgain = waiting && m.browserUrl
+      ? `<a class="btn ghost sm" href="${esc(m.browserUrl)}" target="_blank" rel="noopener">${icon('external')} Open Qobuz’s sign-in again</a>`
+      : '';
+    const pasteFallback = waiting
+      ? `<details class="small qb-paste" id="qbpastedet"><summary>Landed on a page that didn’t load?</summary><form class="stack" id="qbfinish" autocomplete="off"><p class="muted small">Copy the whole address of that Qobuz page from the address bar and paste it here.</p><div class="toolbar"><input class="input" name="text" type="text" inputmode="url" placeholder="http://…/qobuz/callback/…?code_autorisation=…" aria-label="Address of the Qobuz page" autocomplete="off" spellcheck="false" required><button class="btn primary" type="submit">Finish sign-in</button></div><p class="check-out small bad" id="qbfinisherr" role="alert" hidden></p></form></details>`
+      : '';
     const account = u.signed_in
       ? `<div class="set-row sg-in" data-sg="signed-in"><div class="set-label"><div class="set-name">Signed in${u.user ? ' as ' + esc(u.user) : ''} <span class="pill ${st.cls}">${esc(st.label)}</span></div>${sgHelp(esc([u.plan, st.text].filter(Boolean).join(' · ')))}</div><div class="set-ctl"><input type="checkbox" class="switch" role="switch" id="qbon" ${u.enabled ? 'checked' : ''} aria-label="Qobuz full tracks"><button class="btn ghost sm" id="qbout">Sign out</button></div></div>`
-        + (broke ? `<div class="notice warn retry" role="status">${esc(u.health.detail)}. Qobuz links still open on qobuz.com.<div class="actions"><button class="btn sm" id="qbretry">Try again</button></div></div>` : '')
-      : sgRow(`Full tracks <span class="pill">Needs sign-in</span>`, `Your email and password go to Qobuz once; ${phoneMode() ? 'this phone' : 'the node'} keeps only the session.`, '')
-        + `<form class="stack" id="qbin"><div class="toolbar"><input class="input" name="email" type="email" placeholder="Qobuz email" autocomplete="username" aria-label="Qobuz email" required>${secretInput('password', 'Qobuz password', 'Password', 'current-password')}<button class="btn primary" type="submit">Sign in</button></div><div class="notice warn" role="alert" id="qbinerr" hidden></div></form>`;
+        + (broke ? `<div class="notice warn retry" role="status">${esc(String(u.health.detail || '').replace(/\.$/, ''))}. Qobuz links still open on qobuz.com.<div class="actions"><button class="btn sm" id="qbretry">Try again</button></div></div>` : '')
+      : sgRow(`Full tracks <span class="pill ${st.cls}">${esc(st.label)}</span>`,
+        waiting ? 'Qobuz opened in your browser. Finish signing in there to come back here.'
+          : `Qobuz opens in your browser; ${here} never sees your password and keeps only the session.`,
+        '')
+        + (ended ? `<div class="notice warn" role="status">${esc(String(u.health.detail || '').replace(/\.$/, ''))}. Qobuz links still open on qobuz.com.</div>` : '')
+        + `<div class="toolbar" id="qbactions"><button class="btn primary" id="qbin" type="button">${icon('external')} ${waiting ? 'Sign in at Qobuz again' : 'Sign in at Qobuz'}</button>${openAgain}</div>`
+        + pasteFallback;
     const playback = u.signed_in ? sgGroup('Playback', sgRow('Quality', 'Max plays up to 24-bit/192 kHz where Qobuz has it and your plan allows.', `<select class="input" id="qbq" aria-label="Qobuz quality"><option value="max" ${u.quality === 'max' ? 'selected' : ''}>Max (up to 24-bit/192 kHz)</option><option value="cd" ${u.quality === 'cd' ? 'selected' : ''}>CD (16-bit/44.1 kHz)</option><option value="mp3" ${u.quality === 'mp3' ? 'selected' : ''}>MP3 (320 kbps)</option></select>`)
       + (u.health && u.health.ok ? sgRow('Health', `Working: ${esc(u.health.detail)}.`, '<span class="pill ok">OK</span>') : '')) : '';
     el.innerHTML = sgGroup('Sign in with your Qobuz account', lead + account) + playback;
@@ -402,16 +420,51 @@
     const put = async (body, ok) => { try { await api('PUT', '/sources/qobuz/unofficial', body); if (ok) toast(ok); } catch (e) { toast(e.message, 'error'); } state.sources = null; refill(); };
     const on = $('#qbon'); if (on) on.onchange = (e) => put({ enabled: e.target.checked }, e.target.checked ? 'Qobuz full tracks are on' : 'Qobuz full tracks are off');
     const retry = $('#qbretry'); if (retry) retry.onclick = () => put({ enabled: true }, 'Trying Qobuz again');
-    const signOut = async () => { try { await api('DELETE', '/sources/qobuz/unofficial/login'); toast('Signed out of Qobuz'); } catch (e) { toast(e.message, 'error'); } state.sources = null; render(); };
+    const signOut = async () => { clearTimeout(state.qobuzPoll); m.browserUrl = null; try { await api('DELETE', '/sources/qobuz/unofficial/login'); toast('Signed out of Qobuz'); } catch (e) { toast(e.message, 'error'); } state.sources = null; render(); };
     const so = $('#qbout'); if (so) so.onclick = signOut;
     const qi = $('#qbin'); if (qi) {
-      wireSecretToggles(qi);
-      qi.onsubmit = async (e) => {
-        e.preventDefault(); const f = new FormData(qi); const b = qi.querySelector('button[type=submit]'); const errEl = $('#qbinerr'); b.disabled = true; errEl.hidden = true;
-        try { await api('POST', '/sources/qobuz/unofficial/login', { email: f.get('email'), password: f.get('password') }); qi.reset(); m.held = null; toast('Signed in to Qobuz'); state.sources = null; render(); } catch (er) { errEl.textContent = er.message; errEl.hidden = false; b.disabled = false; }
+      qi.onclick = async () => {
+        clearTimeout(state.qobuzPoll);
+        qi.disabled = true;
+        const inApp = !!window.pmDesktop;
+        const tab = inApp ? null : window.open('about:blank', '_blank');
+        try {
+          const r = await api('POST', '/sources/qobuz/unofficial/browser', inApp ? { in_app: true } : {});
+          m.browserUrl = r.url;
+          if (inApp) window.open(r.url, '_blank');
+          else if (tab) { tab.opener = null; tab.location.href = r.url; }
+          else toast(`${appPlatform() ? 'The app' : 'Your browser'} kept the tab from opening: use Open Qobuz’s sign-in again`, 'error');
+          refill({ force: true, seq, u: { ...u, browser_pending: true } });
+        } catch (er) {
+          if (tab) tab.close();
+          toast(er.message, 'error');
+          qi.disabled = false;
+        }
+      };
+    }
+    const qf = $('#qbfinish'); if (qf) {
+      qf.onsubmit = async (e) => {
+        e.preventDefault(); const b = qf.querySelector('button[type="submit"]'); const errEl = $('#qbfinisherr'); b.disabled = true; errEl.hidden = true;
+        try { await api('POST', '/sources/qobuz/unofficial/browser/finish', { text: String(new FormData(qf).get('text') || '').trim() }); qf.reset(); m.held = null; m.browserUrl = null; toast('Signed in to Qobuz'); state.sources = null; render(); } catch (er) { errEl.textContent = er.message; errEl.hidden = false; b.disabled = false; }
       };
     }
     const qq = $('#qbq'); if (qq) qq.onchange = () => put({ quality: qq.value }, 'Quality saved');
+    if (!u.signed_in && waiting) {
+      const armPoll = () => {
+        clearTimeout(state.qobuzPoll);
+        state.qobuzPoll = setTimeout(async () => {
+          const cur = liveBox(el, 'qobuz');
+          if (!cur || !cur.isConnected || seq !== state.qobuzSeq) return;
+          let nu;
+          try { nu = await api('GET', '/sources/qobuz/unofficial'); } catch { armPoll(); return; }
+          if (seq !== state.qobuzSeq) return;
+          if (nu.signed_in) { m.browserUrl = null; toast('Signed in to Qobuz'); state.sources = null; render(); return; }
+          if (!nu.browser_pending) { qobuzSetup(cur, { seq, u: nu }); return; }
+          armPoll();
+        }, 3000);
+      };
+      armPoll();
+    }
   };
   // Spotify (owner, 2026-11-08): one sign-in, your own free developer app then Connect, in two
   // numbered steps. librespot and Soloist are ways to play, not to sign in: they sit under Other

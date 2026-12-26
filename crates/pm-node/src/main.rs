@@ -246,7 +246,7 @@ async fn serve(
     pm_api::soloist::set_config_path(&cfg.spotify.soloist);
     pm_api::librespot::set_data_dir(&cfg.data_dir);
     pm_api::librespot::set_config_path(&cfg.spotify.librespot);
-    pm_api::qobuz::set_config_app(&cfg.qobuz.app_id, &cfg.qobuz.app_secret);
+    pm_api::qobuz::set_config_app_with_key(&cfg.qobuz.app_id, &cfg.qobuz.app_secret, &cfg.qobuz.private_key);
     pm_api::soundcloud::set_config_client(&cfg.soundcloud.client_id, &cfg.soundcloud.token);
     pm_api::lastfm::set_config_app(
         &env_or("PM_LASTFM_API_KEY", &cfg.lastfm.api_key),

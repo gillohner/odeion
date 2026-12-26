@@ -2,16 +2,19 @@
 //! open API, so the source is unofficial-only: it uses the private API Qobuz's own players use,
 //! opt-in behind a warning, and can stop working at any time.
 //!
-//! - **App:** the current web player's app ID and signing secret, discovered automatically and
-//!   cached for the whole node. `[qobuz] app_id` / `app_secret` and `PM_QOBUZ_APP_ID` / `_SECRET`
-//!   are silent admin overrides and suppress discovery.
-//! - **Sign-in:** each person's Qobuz email and password, sent once to `user/login`; the node keeps
-//!   only the session token Qobuz answers with (a sign-in: a backup carries it only under the
-//!   passphrase). Accounts without a streaming plan are refused there.
+//! - **App:** the current web player's app ID, signing secret and OAuth `privateKey`, discovered
+//!   automatically and cached for the whole node. `[qobuz] app_id` / `app_secret` and
+//!   `PM_QOBUZ_APP_ID` / `_SECRET` (with optional `private_key`) are silent admin overrides and
+//!   suppress discovery.
+//! - **Sign-in:** Qobuz's own browser sign-in (`/signin/oauth`) returning to the node or phone
+//!   with `?code_autorisation=<code>`, exchanged once via `oauth/callback` + `private_key`, then
+//!   `POST user/login` (`extra=partner`) for profile and plan; only the session token is kept.
+//!   Accounts without a streaming plan are refused there.
 //! - **Streams:** `track/getFileUrl` (signed with the app secret) answers a plain FLAC URL, up to
 //!   24-bit/192 kHz, read straight into the decoder. A sample (30 s) answer is refused, not played.
-//! - **Health:** a failure of the mode itself (refused app, ended session) switches it off and the
-//!   page says why, with Retry. Qobuz links still open on qobuz.com and match through Pinakes.
+//! - **Health:** a failure of the mode itself (refused app) switches it off and the page says why,
+//!   with Retry; an ended session (401) clears the session while keeping quality and asks the
+//!   person to sign in again. Qobuz links still open on qobuz.com and match through Pinakes.
 //!
 //! This module is the part the node and the phone share: the app values, sign-in, catalogue calls
 //! and stream URLs. Where the app values are kept ([`AppCache`]) and a person's state is the
@@ -26,6 +29,9 @@ use std::time::{Duration, Instant};
 
 pub mod auto;
 pub mod library;
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub use auto::set_signin_origin;
 
 /// Points discovery at a mock web player and forgets what the last discovery found.
 #[cfg(any(test, feature = "test-hooks"))]
@@ -170,6 +176,8 @@ pub struct App {
     pub from: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<String>,
 }
 
 impl std::fmt::Debug for App {
@@ -179,6 +187,14 @@ impl std::fmt::Debug for App {
             .field("secret", &if self.secret.is_empty() { "" } else { "<set>" })
             .field("from", &self.from)
             .field("bundle_url", &self.bundle_url)
+            .field(
+                "private_key",
+                &if self.private_key.as_deref().is_some_and(|k| !k.is_empty()) {
+                    "<set>"
+                } else {
+                    ""
+                },
+            )
             .finish()
     }
 }
@@ -197,7 +213,7 @@ pub fn set_test_config_app(app: Option<App>) {
 }
 
 /// An admin override counts only with both values; one alone is ignored with a warning.
-pub fn override_app(id: &str, secret: &str) -> Option<App> {
+pub fn override_app_with_key(id: &str, secret: &str, private_key: Option<&str>) -> Option<App> {
     let (id, secret) = (id.trim(), secret.trim());
     if id.is_empty() || secret.is_empty() {
         if !id.is_empty() || !secret.is_empty() {
@@ -205,28 +221,43 @@ pub fn override_app(id: &str, secret: &str) -> Option<App> {
         }
         return None;
     }
+    let private_key = private_key
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string);
     Some(App {
         id: id.into(),
         secret: secret.into(),
         from: "config".into(),
         bundle_url: None,
+        private_key,
     })
 }
 
-/// The silent admin override from node.toml (`[qobuz] app_id` / `app_secret`).
-pub fn set_config_app(id: &str, secret: &str) {
-    if let Some(app) = override_app(id, secret) {
+pub fn override_app(id: &str, secret: &str) -> Option<App> {
+    override_app_with_key(id, secret, None)
+}
+
+/// The silent admin override from node.toml (`[qobuz] app_id` / `app_secret` / `private_key`).
+pub fn set_config_app_with_key(id: &str, secret: &str, private_key: &str) {
+    if let Some(app) = override_app_with_key(id, secret, Some(private_key)) {
         let _ = config_app().set(app);
     }
 }
 
-/// `PM_QOBUZ_APP_ID` / `PM_QOBUZ_APP_SECRET`, read once.
+pub fn set_config_app(id: &str, secret: &str) {
+    set_config_app_with_key(id, secret, "");
+}
+
+/// `PM_QOBUZ_APP_ID` / `PM_QOBUZ_APP_SECRET` (+ optional `PM_QOBUZ_PRIVATE_KEY`), read once.
 fn env_app() -> Option<App> {
     static E: std::sync::OnceLock<Option<App>> = std::sync::OnceLock::new();
     E.get_or_init(|| {
-        override_app(
+        let pk = std::env::var("PM_QOBUZ_PRIVATE_KEY").unwrap_or_default();
+        override_app_with_key(
             &std::env::var("PM_QOBUZ_APP_ID").unwrap_or_default(),
             &std::env::var("PM_QOBUZ_APP_SECRET").unwrap_or_default(),
+            Some(&pk),
         )
     })
     .clone()
@@ -491,6 +522,68 @@ pub const CANDIDATES_FOR: Duration = Duration::from_secs(10 * 60);
 /// A sign-in, and a stream's app refresh, end within this.
 pub const DEADLINE: Duration = Duration::from_secs(60);
 
+/// How long a browser sign-in waits before its one-time value expires.
+pub const SIGN_IN_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// What Qobuz ended-session health and errors say.
+pub const SESSION_ENDED: &str = "Qobuz ended the session. Sign in again.";
+
+/// What the retired email/password route answers without contacting Qobuz.
+pub fn retired_login_error() -> SourceError {
+    SourceError::new(
+        StatusCode::GONE,
+        "Qobuz no longer lets other apps sign in with an email and password. Update Odeion.",
+    )
+}
+
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Self-contained browser callback page for phone mode (and app-launched node sign-ins).
+pub fn callback_html(ok: bool, message: &str) -> String {
+    let (title, body, btn) = if ok {
+        (
+            "Signed in, go back to Odeion",
+            "Your Qobuz account is ready in Odeion.",
+            "Open Odeion",
+        )
+    } else {
+        ("Could not sign in to Qobuz", message, "Go back to Odeion")
+    };
+    let title = html_escape(title);
+    let body = html_escape(body);
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <meta name=\"color-scheme\" content=\"dark light\">\
+         <title>{title}</title>\
+         <style>\
+         body{{font-family:system-ui,-apple-system,sans-serif;margin:0;min-height:100vh;\
+         display:grid;place-items:center;padding:24px;background:#f5f5f8;color:#14151a}}\
+         @media(prefers-color-scheme:dark){{body{{background:#0f1014;color:#eef0f6}}}}\
+         main{{max-width:420px;width:100%;padding:24px;border-radius:14px;\
+         background:rgba(128,128,140,.12)}}\
+         h1{{font-size:20px;margin:0 0 10px}}p{{margin:0 0 20px;line-height:1.45;opacity:.88}}\
+         a.btn{{display:inline-flex;align-items:center;justify-content:center;min-height:44px;\
+         padding:0 18px;border-radius:10px;background:#3a7afe;color:#fff;text-decoration:none;\
+         font-weight:600}}\
+         </style></head><body><main><h1>{title}</h1><p>{body}</p>\
+         <a class=\"btn\" href=\"odeion://qobuz/done\">{btn}</a></main></body></html>"
+    )
+}
+
 /// Time since the first discovery-clock read, for the discovery limits (tests move it on).
 fn clock() -> Duration {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -585,65 +678,122 @@ async fn select(client: &reqwest::Client, found: &[App], token: &str) -> Result<
     chosen
 }
 
-#[derive(Deserialize)]
-pub struct Login {
-    pub email: String,
-    pub password: String,
+/// Qobuz's message is about the `private_key` or `app_id`.
+fn about_app_or_key(v: &Value) -> bool {
+    let m = message(v).to_lowercase();
+    m.contains("app_id") || m.contains("app id") || m.contains("private_key") || m.contains("private key")
 }
 
-enum LoginFailure {
-    /// A 400 about the app ID.
-    BadApp,
-    /// Any other 400: this sign-in's own, as far as anyone can tell.
-    Declined,
+/// Qobuz's sign-in URL for the person's browser (`ext_app_id` and `redirect_url`).
+pub fn authorize_url(app_id: &str, redirect_url: &str) -> String {
+    let mut url = url::Url::parse(&format!("{}/signin/oauth", auto::signin_origin()))
+        .expect("valid Qobuz signin origin");
+    url.query_pairs_mut()
+        .append_pair("ext_app_id", app_id)
+        .append_pair("redirect_url", redirect_url);
+    url.to_string()
+}
+
+/// Extract `(nonce, code)` from a pasted Qobuz callback URL (`/qobuz/callback/<nonce>?code_autorisation=…`).
+/// Rejects addresses without a valid `/qobuz/callback/<nonce>` path or without a code.
+pub fn parse_pasted_callback(text: &str) -> Result<(String, String), SourceError> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err(SourceError::bad_request(
+            "Paste the whole address of the page you ended on after signing in at Qobuz.",
+        ));
+    }
+    let parsed = url::Url::parse(t).map_err(|_| {
+        SourceError::bad_request("Paste the whole address, starting with http:// or https://")
+    })?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(SourceError::bad_request(
+            "Paste the whole address, starting with http:// or https://",
+        ));
+    }
+    let nonce = parsed
+        .path()
+        .strip_prefix("/qobuz/callback/")
+        .filter(|n| {
+            !n.is_empty()
+                && !n.contains('/')
+                && n.len() <= 128
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        })
+        .map(str::to_string)
+        .ok_or_else(|| {
+            SourceError::bad_request(
+                "That address does not match a Qobuz sign-in here; paste the one Qobuz sent you to",
+            )
+        })?;
+    let q = |k: &str| {
+        parsed
+            .query_pairs()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.into_owned())
+    };
+    if let Some(err) = q("error") {
+        let why = q("error_description").unwrap_or(err);
+        let safe: String = why.chars().take(120).collect();
+        return Err(SourceError::bad_request(format!(
+            "Qobuz didn't sign you in: {safe}. Press Sign in at Qobuz to try again."
+        )));
+    }
+    let code = q("code_autorisation")
+        .or_else(|| q("code"))
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty() && c.len() <= 4096)
+        .ok_or_else(|| {
+            SourceError::bad_request("That address carries no sign-in code; paste the one Qobuz sent you to")
+        })?;
+    Ok((nonce, code))
+}
+
+enum OAuthFailure {
+    /// Qobuz refused the callback request (400/401/403/404).
+    Refused {
+        about_app_or_key: bool,
+    },
     Failed(SourceError),
 }
 
-impl LoginFailure {
-    fn into_configured(self) -> SourceError {
-        match self {
-            Self::BadApp => upstream("Qobuz refused the configured app ID or secret"),
-            Self::Declined => auto::Fail::Declined.into(),
-            Self::Failed(e) => e,
-        }
-    }
-}
-
-async fn authenticate(
-    client: &reqwest::Client,
-    app: &App,
-    email: &str,
-    hash: &str,
-) -> Result<Session, LoginFailure> {
+async fn oauth_token(client: &reqwest::Client, app: &App, code: &str) -> Result<String, OAuthFailure> {
+    let Some(private_key) = app.private_key.as_deref().filter(|k| !k.is_empty()) else {
+        return Err(OAuthFailure::Refused {
+            about_app_or_key: true,
+        });
+    };
     let response = client
-        .get(format!("{}/user/login", api_base()))
+        .get(format!("{}/oauth/callback", api_base()))
         .header("X-App-Id", &app.id)
-        .query(&[("email", email), ("password", hash), ("app_id", &app.id)])
+        .query(&[("code", code), ("private_key", private_key)])
         .send()
         .await
-        .map_err(|_| LoginFailure::Failed(auto::Fail::Unreachable.into()))?;
+        .map_err(|_| OAuthFailure::Failed(auto::Fail::Unreachable.into()))?;
     let status = response.status();
-    if status == StatusCode::BAD_REQUEST {
-        // Only a message about the app ID is the app's; any other 400 is this sign-in's alone
-        return Err(if about_app_id(&auto::json_of(response).await) {
-            LoginFailure::BadApp
-        } else {
-            LoginFailure::Declined
+    if status.is_server_error()
+        || status == StatusCode::TOO_MANY_REQUESTS
+        || status == StatusCode::REQUEST_TIMEOUT
+    {
+        return Err(OAuthFailure::Failed(auto::Fail::Unreachable.into()));
+    }
+    if matches!(
+        status,
+        StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+    ) {
+        let v = auto::json_of(response).await;
+        return Err(OAuthFailure::Refused {
+            about_app_or_key: about_app_or_key(&v),
         });
     }
-    if status == StatusCode::UNAUTHORIZED {
-        return Err(LoginFailure::Failed(SourceError::new(
-            StatusCode::UNAUTHORIZED,
-            "Wrong Qobuz email or password",
-        )));
-    }
     if !status.is_success() {
-        return Err(LoginFailure::Failed(upstream(
+        return Err(OAuthFailure::Failed(upstream(
             "Qobuz could not sign you in right now. Try again later",
         )));
     }
     let bytes = auto::bounded(response, 64 * 1024).await.map_err(|f| {
-        LoginFailure::Failed(match f {
+        OAuthFailure::Failed(match f {
             auto::Fail::Changed => upstream("Qobuz returned an unreadable sign-in response"),
             auto::Fail::Unreachable
             | auto::Fail::Interrupted
@@ -652,12 +802,55 @@ async fn authenticate(
         })
     })?;
     let value: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| LoginFailure::Failed(upstream("Qobuz returned an unreadable sign-in response")))?;
-    let token = value["user_auth_token"]
+        .map_err(|_| OAuthFailure::Failed(upstream("Qobuz returned an unreadable sign-in response")))?;
+    value["token"]
         .as_str()
         .filter(|t| !t.is_empty() && t.len() <= 4096)
-        .ok_or_else(|| LoginFailure::Failed(upstream("Qobuz returned no session")))?;
-    session_from_user(token, &value["user"]).map_err(LoginFailure::Failed)
+        .map(str::to_string)
+        .ok_or_else(|| OAuthFailure::Failed(upstream("Qobuz returned no session")))
+}
+
+async fn fetch_user(client: &reqwest::Client, app: &App, token: &str) -> Result<Session, SourceError> {
+    let response = client
+        .post(format!("{}/user/login", api_base()))
+        .header("X-App-Id", &app.id)
+        .header("X-User-Auth-Token", token)
+        .header(reqwest::header::CONTENT_TYPE, "text/plain;charset=UTF-8")
+        .body("extra=partner")
+        .send()
+        .await
+        .map_err(|_| SourceError::from(auto::Fail::Unreachable))?;
+    let status = response.status();
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        return Err(SourceError::new(
+            StatusCode::BAD_GATEWAY,
+            "Qobuz refused the new session. Try signing in again.",
+        ));
+    }
+    if status == StatusCode::BAD_REQUEST {
+        return Err(auto::Fail::Declined.into());
+    }
+    if !status.is_success() {
+        return Err(upstream(
+            "Qobuz could not finish signing you in right now. Try again later",
+        ));
+    }
+    let bytes = auto::bounded(response, 64 * 1024).await.map_err(|f| match f {
+        auto::Fail::Changed => upstream("Qobuz returned an unreadable sign-in response"),
+        other => other.into(),
+    })?;
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| upstream("Qobuz returned an unreadable sign-in response"))?;
+    let user = if value["user"].is_object() {
+        &value["user"]
+    } else {
+        &value
+    };
+    let final_token = value["user_auth_token"]
+        .as_str()
+        .filter(|t| !t.is_empty() && t.len() <= 4096)
+        .unwrap_or(token);
+    session_from_user(final_token, user)
 }
 
 pub fn session_from_user(token: &str, user: &Value) -> Result<Session, SourceError> {
@@ -720,11 +913,12 @@ pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Whether a failure is the mode's (switch it off), only this track's, or a Qobuz that could not
-/// be reached or is busy (neither: try again soon).
+/// Whether a failure is the mode's (switch it off), an ended session (clear session, keep quality),
+/// only this track's, or a Qobuz that could not be reached or is busy (neither: try again soon).
 #[derive(Debug)]
 pub enum StreamError {
     Mode(String),
+    Ended(String),
     Track(String),
     Unavailable(String),
 }
@@ -790,10 +984,7 @@ pub fn judge_file_url(status: u16, v: &Value) -> Result<String, StreamError> {
             )))
         }
         401 => {
-            return Err(StreamError::Mode(format!(
-                "Qobuz ended the session: {}",
-                message(v)
-            )))
+            return Err(StreamError::Ended(SESSION_ENDED.into()));
         }
         403 => {
             return Err(StreamError::Track(format!(
@@ -820,11 +1011,16 @@ pub fn judge_file_url(status: u16, v: &Value) -> Result<String, StreamError> {
             "Qobuz sent a 30-second sample: the plan may not include this track".into(),
         ));
     }
+    if v.get("key").is_some_and(|k| !k.is_null()) {
+        return Err(StreamError::Track(
+            "Qobuz did not give a plain audio file for this track".into(),
+        ));
+    }
     v["url"]
         .as_str()
         .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
         .map(str::to_string)
-        .ok_or_else(|| StreamError::Mode("Qobuz answered without a stream URL".into()))
+        .ok_or_else(|| StreamError::Track("Qobuz did not give a plain audio file for this track".into()))
 }
 
 /// A refresh's failure: only a web player that no longer works is the mode's; a network problem,
@@ -887,11 +1083,6 @@ pub fn app_of(cache: &dyn AppCache) -> Option<App> {
     configured_app().or_else(|| cache.cached())
 }
 
-/// What Qobuz's sign-in takes instead of the password: its MD5. Neither is stored.
-pub fn password_hash(password: &str) -> String {
-    hex(&Md5::digest(password.as_bytes()))
-}
-
 // ---- catalogue -------------------------------------------------------------------------------
 
 /// How a catalogue call failed.
@@ -929,10 +1120,7 @@ pub async fn get_json(
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     match status.as_u16() {
         200..=299 => Ok(v),
-        401 => Err(CallError::Ended(format!(
-            "Qobuz ended the session: {}",
-            message(&v)
-        ))),
+        401 => Err(CallError::Ended(SESSION_ENDED.into())),
         404 => Err(SourceError::not_found("not on Qobuz").into()),
         429 => Err(SourceError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -1143,70 +1331,176 @@ pub async fn artist(
 
 // ---- sign-in ---------------------------------------------------------------------------------
 
-/// This person's session, with app values that work for it kept in `cache`. `APP_LOCK` covers
-/// discovery and the secret selection with its cache write, not the person's `user/login`.
-///
-/// A 400 with the cached values that is not about them is this person's own, or Qobuz retired
-/// those values and says so in other words. Either way nothing is refused: the web player's
-/// candidates (remembered ones, or a look the limits allow) get one try when the first of them
-/// differs from the cached values, and the 400 stands when they do not or when there are none.
-pub async fn sign_in(cache: &dyn AppCache, email: &str, hash: &str) -> Result<Session, SourceError> {
+/// App ID and `privateKey` to build Qobuz's browser sign-in URL. Discovers from the web player if
+/// not cached yet (or if an older cached app has no `privateKey`).
+pub async fn prepare_browser_app(cache: &dyn AppCache) -> Result<App, SourceError> {
+    if let Some(app) = configured_app() {
+        if app.private_key.as_deref().is_none_or(|k| k.is_empty()) {
+            return Err(SourceError::new(
+                StatusCode::PRECONDITION_FAILED,
+                "Qobuz: configured app needs private_key for browser sign-in",
+            ));
+        }
+        return Ok(app);
+    }
+    if let Some(app) = cache
+        .cached()
+        .filter(|a| a.private_key.as_deref().is_some_and(|k| !k.is_empty()))
+    {
+        return Ok(app);
+    }
+    let client = auto::client()?;
+    let _guard = APP_LOCK.lock().await;
+    let found = candidates(&client, false).await?;
+    found
+        .into_iter()
+        .find(|a| a.private_key.as_deref().is_some_and(|k| !k.is_empty()))
+        .ok_or_else(auto::discovery_failed)
+}
+
+fn code_refused() -> SourceError {
+    SourceError::new(
+        StatusCode::BAD_GATEWAY,
+        "Qobuz refused the sign-in code. Try signing in again.",
+    )
+}
+
+/// Exchange an OAuth `code_autorisation` for a user session, refreshing `privateKey` and signing
+/// `secret` from the web player when cached values are missing or refused, and verifying the plan
+/// is paid before keeping the app values.
+pub async fn sign_in_with_code(cache: &dyn AppCache, code: &str) -> Result<Session, SourceError> {
+    let code = code.trim();
+    if code.is_empty() || code.len() > 4096 {
+        return Err(SourceError::bad_request("missing Qobuz sign-in code"));
+    }
     let client = auto::client()?;
     if let Some(app) = configured_app() {
-        let sess = authenticate(&client, &app, email, hash)
-            .await
-            .map_err(LoginFailure::into_configured)?;
-        return Ok(sess);
-    }
-    let cached = cache.cached();
-    let mut declined = None;
-    if let Some(app) = &cached {
-        match authenticate(&client, app, email, hash).await {
-            Ok(sess) => match auto::secret_works(&client, app, &sess.token).await {
-                Ok(true) => return Ok(sess),
-                Ok(false) => {}
-                Err(auto::Fail::NoStream) => declined = Some((auto::Fail::NoStream, app)),
-                Err(f) => return Err(f.into()),
-            },
-            Err(LoginFailure::BadApp) => {}
-            Err(LoginFailure::Declined) => declined = Some((auto::Fail::Declined, app)),
-            Err(LoginFailure::Failed(e)) => return Err(e),
+        if app.private_key.as_deref().is_none_or(|k| k.is_empty()) {
+            return Err(SourceError::new(
+                StatusCode::PRECONDITION_FAILED,
+                "Qobuz: configured app needs private_key for browser sign-in",
+            ));
         }
+        let token = oauth_token(&client, &app, code).await.map_err(|e| match e {
+            OAuthFailure::Failed(err) => err,
+            OAuthFailure::Refused { .. } => code_refused(),
+        })?;
+        return fetch_user(&client, &app, &token).await;
     }
-    // `fresh` only when Qobuz refused the cached values themselves
-    let fresh = cached.is_some() && declined.is_none();
-    let found = {
-        let _guard = APP_LOCK.lock().await;
-        candidates(&client, fresh).await
-    };
-    let found = match declined {
-        None => found?,
-        Some((why, old)) => match found {
-            // `user/login` reads only the app ID; the stream check also the secret
-            Ok(found)
-                if found.first().is_some_and(|new| {
-                    new.id != old.id || (why == auto::Fail::NoStream && new.secret != old.secret)
-                }) =>
-            {
-                found
+
+    let cached = cache
+        .cached()
+        .filter(|a| a.private_key.as_deref().is_some_and(|k| !k.is_empty()));
+    let mut fresh = false;
+    let (found, app_used, token) = if let Some(app) = cached {
+        match oauth_token(&client, &app, code).await {
+            Ok(token) => (None, app, token),
+            Err(OAuthFailure::Failed(e)) => return Err(e),
+            Err(OAuthFailure::Refused { about_app_or_key }) => {
+                fresh = true;
+                let looked = {
+                    let _guard = APP_LOCK.lock().await;
+                    candidates(&client, true).await
+                };
+                match looked {
+                    Ok(found) => {
+                        let Some(new_app) = found
+                            .iter()
+                            .find(|a| a.private_key.as_deref().is_some_and(|k| !k.is_empty()))
+                            .cloned()
+                        else {
+                            return Err(auto::discovery_failed());
+                        };
+                        if new_app.id != app.id || new_app.private_key != app.private_key {
+                            let token = oauth_token(&client, &new_app, code).await.map_err(|e| match e {
+                                OAuthFailure::Failed(err) => err,
+                                OAuthFailure::Refused {
+                                    about_app_or_key: true,
+                                } => {
+                                    refuse(&found);
+                                    auto::discovery_failed()
+                                }
+                                OAuthFailure::Refused { .. } => code_refused(),
+                            })?;
+                            (Some(found), new_app, token)
+                        } else if about_app_or_key {
+                            refuse(&found);
+                            return Err(auto::discovery_failed());
+                        } else {
+                            return Err(code_refused());
+                        }
+                    }
+                    Err(fail) => {
+                        return Err(if about_app_or_key {
+                            fail.into()
+                        } else {
+                            code_refused()
+                        });
+                    }
+                }
             }
-            _ => return Err(why.into()),
-        },
-    };
-    let first = found.first().ok_or_else(auto::discovery_failed)?;
-    let sess = match authenticate(&client, first, email, hash).await {
-        Ok(sess) => sess,
-        Err(LoginFailure::BadApp) => {
-            refuse(&found);
-            return Err(auto::discovery_failed());
         }
-        Err(LoginFailure::Declined) => return Err(auto::Fail::Declined.into()),
-        Err(LoginFailure::Failed(e)) => return Err(e),
+    } else {
+        let found = {
+            let _guard = APP_LOCK.lock().await;
+            candidates(&client, false).await?
+        };
+        let Some(first) = found
+            .iter()
+            .find(|a| a.private_key.as_deref().is_some_and(|k| !k.is_empty()))
+            .cloned()
+        else {
+            return Err(auto::discovery_failed());
+        };
+        let token = oauth_token(&client, &first, code).await.map_err(|e| match e {
+            OAuthFailure::Failed(err) => err,
+            OAuthFailure::Refused {
+                about_app_or_key: true,
+            } => {
+                refuse(&found);
+                auto::discovery_failed()
+            }
+            OAuthFailure::Refused { .. } => code_refused(),
+        })?;
+        (Some(found), first, token)
     };
+
+    let sess = fetch_user(&client, &app_used, &token).await?;
+    if found.is_none() {
+        match auto::secret_works(&client, &app_used, &sess.token).await {
+            Ok(true) => return Ok(sess),
+            Ok(false) => {
+                fresh = true;
+            }
+            Err(auto::Fail::NoStream) => {
+                let _guard = APP_LOCK.lock().await;
+                if let Ok(candidates_list) = candidates(&client, false).await {
+                    let others: Vec<App> = candidates_list
+                        .into_iter()
+                        .filter(|a| a.id != app_used.id || a.secret != app_used.secret)
+                        .collect();
+                    if !others.is_empty() {
+                        if let Ok(chosen) = auto::select_secret(&client, &others, &sess.token).await {
+                            if cache.cached().as_ref() != Some(&chosen) {
+                                cache.keep(&chosen)?;
+                            }
+                            return Ok(sess);
+                        }
+                    }
+                }
+                return Err(auto::Fail::NoStream.into());
+            }
+            Err(f) => return Err(f.into()),
+        }
+    }
     let _guard = APP_LOCK.lock().await;
-    let app = select(&client, &found, &sess.token).await?;
-    if cache.cached().as_ref() != Some(&app) {
-        cache.keep(&app)?;
+    let found = match found {
+        Some(f) if !fresh || f.first().is_some_and(|a| a.secret != app_used.secret) => f,
+        _ => candidates(&client, fresh).await?,
+    };
+    let chosen = select(&client, &found, &sess.token).await?;
+    if cache.cached().as_ref() != Some(&chosen) {
+        cache.keep(&chosen)?;
     }
     Ok(sess)
 }
@@ -1311,6 +1605,8 @@ pub struct QobuzStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<Health>,
     pub warning: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser_pending: bool,
 }
 
 /// What the Qobuz page shows for this state.
@@ -1331,6 +1627,7 @@ pub fn status(st: &ModeState) -> QobuzStatus {
         },
         health: st.health.clone(),
         warning: WARNING.into(),
+        browser_pending: false,
     }
 }
 
@@ -1367,6 +1664,7 @@ mod tests {
             secret: "abc123".into(),
             from: "settings".into(),
             bundle_url: None,
+            private_key: Some("priv-secret-val".into()),
         };
         let q = file_url_query(&app, "5966783", 27, 1_700_000_000);
         let sig = &q.iter().find(|(k, _)| *k == "request_sig").unwrap().1;
@@ -1374,7 +1672,8 @@ mod tests {
             b"trackgetFileUrlformat_id27intentstreamtrack_id59667831700000000abc123",
         ));
         assert_eq!(sig, &want);
-        assert!(format!("{app:?}").contains("<set>") && !format!("{app:?}").contains("abc123"));
+        let dbg = format!("{app:?}");
+        assert!(dbg.contains("<set>") && !dbg.contains("abc123") && !dbg.contains("priv-secret-val"));
     }
 
     #[test]

@@ -2,27 +2,34 @@
 //! open API, so the source is unofficial-only: it uses the private API Qobuz's own players use,
 //! opt-in behind a warning, and can stop working at any time.
 //!
-//! - **App:** the current web player's app ID and signing secret, discovered automatically and
-//!   cached for the whole node. `[qobuz] app_id` / `app_secret` and `PM_QOBUZ_APP_ID` / `_SECRET`
-//!   are silent admin overrides and suppress discovery.
-//! - **Sign-in:** each person's Qobuz email and password, sent once to `user/login`; the node keeps
-//!   only the session token Qobuz answers with (a sign-in: a backup carries it only under the
-//!   passphrase). Accounts without a streaming plan are refused there.
+//! - **App:** the current web player's app ID, signing secret and OAuth `privateKey`, discovered
+//!   automatically and cached for the whole node. `[qobuz] app_id` / `app_secret` and
+//!   `PM_QOBUZ_APP_ID` / `_SECRET` (with optional `private_key`) are silent admin overrides and
+//!   suppress discovery.
+//! - **Sign-in:** Qobuz's own browser sign-in (`/signin/oauth`) returning to the node with a
+//!   one-time random path value (`/qobuz/callback/{nonce}?code_autorisation=…`), or pasted back via
+//!   `/v1/sources/qobuz/unofficial/browser/finish`; the node keeps only the session token Qobuz
+//!   answers with (a sign-in: a backup carries it only under the passphrase). Accounts without a
+//!   streaming plan are refused there.
 //! - **Streams:** `track/getFileUrl` (signed with the app secret) answers a plain FLAC URL, up to
 //!   24-bit/192 kHz, read straight into the decoder. A sample (30 s) answer is refused, not played.
-//! - **Health:** a failure of the mode itself (refused app, ended session) switches it off and the
-//!   page says why, with Retry. Qobuz links still open on qobuz.com and match through Pinakes.
+//! - **Health:** a failure of the mode itself (refused app) switches it off and the page says why,
+//!   with Retry; an ended session (401) clears the session while keeping quality and asks the
+//!   person to sign in again. Qobuz links still open on qobuz.com and match through Pinakes.
 
 use crate::accounts::Who;
 use crate::state::NodeState;
 use crate::streaming::StreamingService;
 use crate::types::*;
 use crate::{ApiError, ApiResult};
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::Json;
-use serde::Deserialize;
-use std::sync::Arc;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 // The app values, sign-in, catalogue and stream URLs are shared with the phone (pm-sources).
 pub use pm_sources::qobuz::*;
@@ -58,14 +65,30 @@ pub(crate) fn update(s: &NodeState, who: &Who, f: impl FnOnce(&mut ModeState)) {
 /// [`update`] for an interactive sign-in: the state and the vault's "new sign-in" mark (the
 /// owner's only: the vault is theirs) are written under one library guard, so no vault pass sees
 /// one without the other.
-pub(crate) fn update_signed_in(s: &NodeState, who: &Who, service: &str, f: impl FnOnce(&mut ModeState)) {
+fn try_update_signed_in(
+    s: &NodeState,
+    who: &Who,
+    service: &str,
+    f: impl FnOnce(&mut ModeState),
+) -> Result<(), ApiError> {
     let lib = s.library.lock().expect("library poisoned");
+    if !who.is_owner() && crate::accounts::source_policy(&lib) == crate::accounts::SourcePolicy::Node {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            crate::accounts::NODE_SOURCES_ONLY,
+        ));
+    }
     let mut st = load(&lib, who);
     f(&mut st);
-    save(&lib, who, &st);
+    who.put(
+        &lib,
+        STATE_KEY,
+        Some(&serde_json::to_string(&st).expect("state serializes")),
+    )?;
     if who.is_owner() {
         crate::vault_cache::new_sign_in(&lib, service);
     }
+    Ok(())
 }
 
 fn cached_app(lib: &pm_library::Library) -> Option<App> {
@@ -146,21 +169,22 @@ pub(crate) fn not_connected(who: &Who) -> String {
 
 // ---- API -----------------------------------------------------------------------------------------
 
-/// What a failed catalogue call answers: an ended session switches the mode off first.
+/// What a failed catalogue call answers: an ended session clears the session and switches the mode off.
 pub(crate) fn failed(s: &NodeState, e: CallError) -> ApiError {
     match e {
         CallError::Ended(why) => {
-            mark_down(s, &why);
+            mark_ended(s, &crate::accounts::asking(), &why);
             ApiError::new(StatusCode::BAD_GATEWAY, why)
         }
         CallError::Other(e) => e.into(),
     }
 }
 
-/// A failure of the mode itself: switch it off and say why.
-fn mark_down(s: &NodeState, why: &str) {
-    tracing::warn!("Qobuz (unofficial) switched off: {why}");
-    update(s, &crate::accounts::asking(), |st| {
+/// An ended session: clear only the session, switch the mode off, keep quality and bookmarks.
+fn mark_ended(s: &NodeState, who: &Who, why: &str) {
+    tracing::warn!("Qobuz session ended: {why}");
+    update(s, who, |st| {
+        st.session = None;
         st.enabled = false;
         st.health = Some(Health {
             ok: false,
@@ -245,8 +269,98 @@ impl StreamingService for Qobuz {
 
 // ---- status, settings, sign-in ---------------------------------------------------------------------
 
+const MAX_PENDING: usize = 256;
+
+struct Pending {
+    who: Who,
+    binding: Option<String>,
+    in_app: bool,
+    started: Instant,
+    #[cfg(any(test, feature = "test-hooks"))]
+    aged: Duration,
+}
+
+impl Pending {
+    fn elapsed(&self) -> Duration {
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            self.started.elapsed().saturating_add(self.aged)
+        }
+        #[cfg(not(any(test, feature = "test-hooks")))]
+        {
+            self.started.elapsed()
+        }
+    }
+}
+
+fn pending() -> &'static Mutex<HashMap<String, Pending>> {
+    static P: OnceLock<Mutex<HashMap<String, Pending>>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn age_pending(by: Duration) {
+    let mut map = pending().lock().expect("qobuz pending");
+    for p in map.values_mut() {
+        p.aged = p.aged.saturating_add(by);
+    }
+}
+
+fn has_pending(who: &Who) -> bool {
+    let mut map = pending().lock().expect("qobuz pending");
+    map.retain(|_, p| p.elapsed() < SIGN_IN_FOR);
+    map.values().any(|p| p.who == *who)
+}
+
+fn clear_pending_for(who: &Who) {
+    let mut map = pending().lock().expect("qobuz pending");
+    map.retain(|_, p| p.who != *who);
+}
+
+fn insert_pending(nonce: String, entry: Pending) {
+    let mut map = pending().lock().expect("qobuz pending");
+    map.retain(|_, p| p.who != entry.who && p.elapsed() < SIGN_IN_FOR);
+    while map.len() >= MAX_PENDING {
+        let Some(oldest) = map.iter().min_by_key(|(_, p)| p.started).map(|(k, _)| k.clone()) else {
+            break;
+        };
+        map.remove(&oldest);
+    }
+    map.insert(nonce, entry);
+}
+
+fn take_pending(nonce: &str) -> Option<Pending> {
+    let mut map = pending().lock().expect("qobuz pending");
+    map.remove(nonce).filter(|p| p.elapsed() < SIGN_IN_FOR)
+}
+
+fn take_pending_for(who: &Who, nonce: &str) -> Result<Pending, ApiError> {
+    let mut map = pending().lock().expect("qobuz pending");
+    let Some(key) = map.iter().find(|(_, p)| p.who == *who).map(|(k, _)| k.clone()) else {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "No Qobuz sign-in is waiting here. Press Sign in at Qobuz, sign in, then paste the address.",
+        ));
+    };
+    if map.get(&key).is_some_and(|p| p.elapsed() >= SIGN_IN_FOR) {
+        map.remove(&key);
+        return Err(ApiError::new(
+            StatusCode::GONE,
+            "That sign-in waited too long and expired. Press Sign in at Qobuz to start again.",
+        ));
+    }
+    if !crate::state::same_secret(&key, nonce) {
+        return Err(ApiError::bad_request(
+            "That address does not match the sign-in waiting here. Press Sign in at Qobuz to start again.",
+        ));
+    }
+    Ok(map.remove(&key).expect("checked present"))
+}
+
 pub(crate) fn view(s: &NodeState, who: &Who) -> QobuzStatus {
-    status(&load(&s.library.lock().expect("library poisoned"), who))
+    let mut st = status(&load(&s.library.lock().expect("library poisoned"), who));
+    st.browser_pending = has_pending(who);
+    st
 }
 
 /// `GET /v1/sources/qobuz/unofficial`.
@@ -291,36 +405,186 @@ pub(crate) async fn put(
     Ok(Json(view(&s, &who)))
 }
 
-/// `POST /v1/sources/qobuz/unofficial/login {email, password}`: discovers the app when needed,
-/// signs in once, and keeps only the session token. Neither password nor its MD5 is stored.
+/// `POST /v1/sources/qobuz/unofficial/login`: retired route kept for older pages; answers
+/// plainly without sending anything to Qobuz.
 pub(crate) async fn login(
+    axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
+    _body: Option<Json<serde_json::Value>>,
+) -> ApiResult<QobuzStatus> {
+    if Who::of(&caller) == Who::Nobody {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "sign in to the node first"));
+    }
+    Err(retired_login_error().into())
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct BrowserStartReq {
+    #[serde(default)]
+    in_app: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct BrowserStart {
+    url: String,
+    expires_at: i64,
+}
+
+/// `POST /v1/sources/qobuz/unofficial/browser`: starts this person's Qobuz browser sign-in (one
+/// waiting sign-in per person; a new start replaces any older one) and returns Qobuz's address.
+pub(crate) async fn start_browser(
     State(s): State<Arc<NodeState>>,
     axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
-    Json(l): Json<Login>,
+    headers: HeaderMap,
+    body: Option<Json<BrowserStartReq>>,
+) -> Result<Response, ApiError> {
+    let who = Who::of(&caller);
+    if who == Who::Nobody {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "sign in to the node first"));
+    }
+    let app = tokio::time::timeout(DEADLINE, prepare_browser_app(&NodeApps(&s.library)))
+        .await
+        .map_err(|_| ApiError::from(pm_sources::SourceError::from(auto::Fail::Unreachable)))??;
+    let nonce = crate::tidal::random_urlsafe(24);
+    let redirect_url = format!(
+        "{}/qobuz/callback/{nonce}",
+        crate::tidal::external_base(&s, &headers)
+    );
+    let url = authorize_url(&app.id, &redirect_url);
+    let expires_at = now() + SIGN_IN_FOR.as_secs() as i64;
+    let binding = crate::accounts::login_binding("qobuz", &who);
+    let in_app = body.is_some_and(|b| b.0.in_app);
+    insert_pending(
+        nonce,
+        Pending {
+            who,
+            binding: binding.as_ref().map(|(v, _)| v.clone()),
+            in_app,
+            started: Instant::now(),
+            #[cfg(any(test, feature = "test-hooks"))]
+            aged: Duration::ZERO,
+        },
+    );
+    let mut resp = Json(BrowserStart { url, expires_at }).into_response();
+    if let Some((_, cookie)) = binding {
+        if let Ok(v) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().append(header::SET_COOKIE, v);
+        }
+    }
+    Ok(resp)
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct BrowserFinish {
+    #[serde(alias = "url")]
+    text: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(crate) struct CallbackQuery {
+    #[serde(default)]
+    code_autorisation: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+async fn finish_browser_login(s: &NodeState, who: &Who, code: &str) -> Result<(), ApiError> {
+    let sess = tokio::time::timeout(DEADLINE, sign_in_with_code(&NodeApps(&s.library), code))
+        .await
+        .map_err(|_| ApiError::from(pm_sources::SourceError::from(auto::Fail::Unreachable)))??;
+    try_update_signed_in(s, who, "qobuz", |st| {
+        st.session = Some(sess);
+        st.enabled = true;
+        st.health = None;
+    })?;
+    crate::search::forget_answers(s);
+    tracing::info!("Qobuz sign-in stored");
+    Ok(())
+}
+
+/// `POST /v1/sources/qobuz/unofficial/browser/finish {text}`: fallback when Qobuz's redirect
+/// could not reach the node. Checks the caller's waiting one-time value and exchanges the code.
+pub(crate) async fn finish_browser(
+    State(s): State<Arc<NodeState>>,
+    axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
+    Json(b): Json<BrowserFinish>,
 ) -> ApiResult<QobuzStatus> {
     let who = Who::of(&caller);
     if who == Who::Nobody {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "sign in to the node first"));
     }
-    if l.email.trim().is_empty() || l.password.is_empty() {
-        return Err(ApiError::bad_request("Enter your Qobuz email and password"));
-    }
-    let hash = password_hash(&l.password);
-    let sess = tokio::time::timeout(DEADLINE, sign_in(&NodeApps(&s.library), l.email.trim(), &hash))
-        .await
-        .map_err(|_| ApiError::from(pm_sources::SourceError::from(auto::Fail::Unreachable)))??;
-    finish_login(&s, &who, sess)
+    let (nonce, code) = parse_pasted_callback(&b.text)?;
+    let p = take_pending_for(&who, &nonce)?;
+    crate::accounts::check_login(
+        "qobuz",
+        &p.who,
+        p.binding.as_deref(),
+        &crate::accounts::LoginFinish::Pasted(who.clone()),
+    )?;
+    finish_browser_login(&s, &p.who, &code).await?;
+    Ok(Json(view(&s, &who)))
 }
 
-fn finish_login(s: &NodeState, who: &Who, sess: Session) -> ApiResult<QobuzStatus> {
-    update_signed_in(s, who, "qobuz", |st| {
-        st.session = Some(sess);
-        st.enabled = true;
-        st.health = None;
-    });
-    crate::search::forget_answers(s);
-    tracing::info!("Qobuz sign-in stored");
-    Ok(Json(view(s, who)))
+fn html_page(status: StatusCode, ok: bool, msg: &str) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        callback_html(ok, msg),
+    )
+        .into_response()
+}
+
+/// `GET /qobuz/callback/{nonce}?code_autorisation=…`: Qobuz's OAuth return target.
+pub(crate) async fn callback(
+    State(s): State<Arc<NodeState>>,
+    Path(nonce): Path<String>,
+    Query(q): Query<CallbackQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(p) = take_pending(&nonce) else {
+        return Redirect::to(
+            "/?qobuz=error&detail=That%20sign-in%20expired%20or%20was%20already%20used.%20Try%20again.",
+        )
+        .into_response();
+    };
+    let finish = async {
+        crate::accounts::check_login(
+            "qobuz",
+            &p.who,
+            p.binding.as_deref(),
+            &crate::accounts::LoginFinish::Browser(headers),
+        )?;
+        if let Some(err) = q.error {
+            let why = q.error_description.unwrap_or(err);
+            let safe: String = why.chars().take(120).collect();
+            return Err(ApiError::bad_request(format!(
+                "Qobuz refused the sign-in: {safe}"
+            )));
+        }
+        let code = q
+            .code_autorisation
+            .or(q.code)
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| ApiError::bad_request("Qobuz sent no sign-in code"))?;
+        finish_browser_login(&s, &p.who, &code).await
+    };
+    match finish.await {
+        Ok(()) if p.in_app => html_page(StatusCode::OK, true, ""),
+        Ok(()) => Redirect::to("/?qobuz=signed_in").into_response(),
+        Err(e) if p.in_app => html_page(e.status, false, &e.message),
+        Err(e) => {
+            tracing::warn!("Qobuz sign-in failed: {}", e.message);
+            let msg: String = url::form_urlencoded::byte_serialize(e.message.as_bytes()).collect();
+            Redirect::to(&format!("/?qobuz=error&detail={msg}")).into_response()
+        }
+    }
 }
 
 // ---- one Sign in, the ways side by side (STEWARD-CREDENTIALS-REUSE.md step 3) ----
@@ -358,9 +622,9 @@ impl crate::signin::SignInSource for QobuzSignIn {
         };
         let ways = vec![Way {
             id: WAY_OWN.into(),
-            label: "Your Qobuz account".into(),
-            note: "Your Qobuz email and password; automatic app setup, and only the session is kept.".into(),
-            action: "setup".into(),
+            label: "Sign in at Qobuz".into(),
+            note: "Opens Qobuz’s sign-in in your browser; only the session is kept.".into(),
+            action: "browser".into(),
             recommended: true,
             advanced: false,
             available: true,
@@ -388,7 +652,11 @@ impl crate::signin::SignInSource for QobuzSignIn {
     }
 
     fn sign_out_of(&self, s: &NodeState, who: &Who, _way: &str) -> Result<(), ApiError> {
-        update(s, who, |st| st.session = None);
+        clear_pending_for(who);
+        update(s, who, |st| {
+            st.session = None;
+            st.health = None;
+        });
         crate::service_library::clear_saved_tracks_for(who, "qobuz");
         crate::search::forget_answers(s);
         Ok(())
@@ -400,7 +668,9 @@ impl crate::signin::SignInSource for QobuzSignIn {
         _who: &Who,
         _body: crate::signin::ImportBody,
     ) -> Result<&'static str, ApiError> {
-        Err(ApiError::not_found("Qobuz signs in with email and password only"))
+        Err(ApiError::not_found(
+            "Qobuz signs in at Qobuz in your browser only",
+        ))
     }
 }
 
@@ -410,7 +680,11 @@ pub(crate) async fn logout(
     axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
 ) -> ApiResult<QobuzStatus> {
     let who = Who::of(&caller);
-    update(&s, &who, |st| st.session = None);
+    clear_pending_for(&who);
+    update(&s, &who, |st| {
+        st.session = None;
+        st.health = None;
+    });
     crate::service_library::clear_saved_tracks_for(&who, "qobuz");
     crate::search::forget_answers(&s);
     Ok(Json(view(&s, &who)))
@@ -476,6 +750,16 @@ pub fn record(library: &pm_library::LibraryLock, who: &Who, r: &Result<String, S
                 at: now(),
             });
         }
+        Err(StreamError::Ended(e)) => {
+            tracing::warn!("Qobuz session ended: {e}");
+            st.session = None;
+            st.enabled = false;
+            st.health = Some(Health {
+                ok: false,
+                detail: e.clone(),
+                at: now(),
+            });
+        }
         Err(StreamError::Track(_) | StreamError::Unavailable(_)) => return,
     }
     save(&lib, who, &st);
@@ -509,7 +793,10 @@ pub(crate) fn open_track_blocking(
     let r = file_url_blocking(library, id, who);
     record(library, who, &r);
     let url = r.map_err(|e| match e {
-        StreamError::Mode(m) | StreamError::Track(m) | StreamError::Unavailable(m) => fail(m),
+        StreamError::Mode(m)
+        | StreamError::Ended(m)
+        | StreamError::Track(m)
+        | StreamError::Unavailable(m) => fail(m),
     })?;
     let reader =
         pm_sources::qobuz::open_file_blocking(crate::sources::http_client(), &url, hold).map_err(fail)?;
@@ -603,7 +890,7 @@ async fn stream_with_query(
             let r = file_url_in_blocking(&s2.library, &id2, &who2, Some(format));
             record(&s2.library, &who2, &r);
             let url = r.map_err(|e| match e {
-                StreamError::Mode(m) => fail(502, m),
+                StreamError::Mode(m) | StreamError::Ended(m) => fail(502, m),
                 StreamError::Track(m) => fail(404, m),
                 StreamError::Unavailable(m) => fail(503, m),
             })?;

@@ -42,7 +42,7 @@ const inTheApp = async (ctx, shellJs) => ctx.addInitScript(([t, js]) => {
 }, [TOKEN, shellJs]);
 
 const qobuzMocks = async (p, log) => {
-  const U = { enabled: false, signed_in: false, hires: false, quality: 'max', warning: WARN };
+  const U = { enabled: false, signed_in: false, hires: false, quality: 'max', browser_pending: false, warning: WARN };
   await p.route(/\/v1\/sources\/qobuz\/unofficial$/, (r) => {
     if (r.request().method() === 'PUT') {
       const b = r.request().postDataJSON(); log.push(['PUT', b]);
@@ -51,15 +51,23 @@ const qobuzMocks = async (p, log) => {
     }
     return r.fulfill({ json: U });
   });
-  await p.route(/\/v1\/sources\/qobuz\/unofficial\/login$/, (r) => {
-    if (r.request().method() === 'DELETE') { U.signed_in = false; delete U.user; delete U.plan; U.enabled = false; return r.fulfill({ json: U }); }
-    const b = r.request().postDataJSON(); log.push(['LOGIN', b.email]);
-    if (b.email === 'free@example.com') return r.fulfill({ status: 403, json: { error: 'This Qobuz account is free; full tracks need a paid Qobuz plan' } });
-    if (b.password === 'wrong') return r.fulfill({ status: 401, json: { error: 'Wrong Qobuz email or password' } });
-    if (b.email === 'changed@example.com') return r.fulfill({ status: 502, json: { error: 'Qobuz changed its web player. Try again later.' } });
-    if (b.email === 'unreachable@example.com') return r.fulfill({ status: 503, json: { error: 'Could not reach Qobuz. Try again later.' } });
-    Object.assign(U, { signed_in: true, user: 'Listener', plan: 'Studio', hires: true, enabled: true, health: { ok: true, detail: 'streams play', at: 1 } });
+  await p.route(/\/v1\/sources\/qobuz\/unofficial\/browser$/, (r) => {
+    log.push(['BROWSER']);
+    U.browser_pending = true;
+    return r.fulfill({ json: { url: 'https://www.qobuz.com/signin/oauth?ext_app_id=100000000&redirect_url=mock', expires_at: Math.floor(Date.now() / 1000) + 600 } });
+  });
+  await p.route(/\/v1\/sources\/qobuz\/unofficial\/browser\/finish$/, (r) => {
+    const b = r.request().postDataJSON(); log.push(['FINISH', b.text]);
+    if (String(b.text || '').includes('free')) return r.fulfill({ status: 403, json: { error: 'This Qobuz account is free; full tracks need a paid Qobuz plan' } });
+    if (String(b.text || '').includes('changed')) return r.fulfill({ status: 502, json: { error: 'Qobuz changed its web player. Try again later.' } });
+    if (String(b.text || '').includes('unreachable')) return r.fulfill({ status: 503, json: { error: 'Could not reach Qobuz. Try again later.' } });
+    if (!String(b.text || '').includes('code_autorisation=ok')) return r.fulfill({ status: 400, json: { error: 'That address has no sign-in code' } });
+    Object.assign(U, { signed_in: true, user: 'Listener', plan: 'Studio', hires: true, enabled: true, browser_pending: false, health: { ok: true, detail: 'streams play', at: 1 } });
     return r.fulfill({ json: U });
+  });
+  await p.route(/\/v1\/sources\/qobuz\/unofficial\/login$/, (r) => {
+    if (r.request().method() === 'DELETE') { U.signed_in = false; delete U.user; delete U.plan; U.enabled = false; U.browser_pending = false; return r.fulfill({ json: U }); }
+    return r.fulfill({ status: 410, json: { error: 'retired' } });
   });
   return U;
 };
@@ -124,35 +132,32 @@ const tidalMocks = async (p, log, si0) => {
       const w = `${width}:`;
       const shot = async (name) => { if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `${name}-${width}.png`), fullPage: true }); };
 
-      // ---- Qobuz: automatic email/password-only setup ----
+      // ---- Qobuz: browser OAuth sign-in ----
       {
         const log = []; const U = await qobuzMocks(p, log);
+        await ctx.route(/^https:\/\/www\.qobuz\.com\//, (r) => r.fulfill({ contentType: 'text/html', body: '<title>Qobuz</title><p>sign in</p>' }));
         await p.goto(BASE + '/sources/qobuz');
         const root = '#signin-qobuz';
         await p.waitForSelector(`${root} #qbin`, { timeout: 20000 });
         check(await pillOf(p, root) === 'Needs sign-in', `${w} Qobuz: fresh, the status asks for the account`);
-        check(await p.locator(`${root} h3:text("Sign in with your Qobuz account")`).count() === 1 && await p.locator(`${root} #qbin input[name=email]`).isEnabled(), `${w} Qobuz: one account card, ready for email and password`);
-        check(await p.locator(`${root} #qbapp, ${root} #qbcheck, ${root} #qbimport, ${root} .setup-step`).count() === 0 && !/api@qobuz\.com|streamrip|App ID and secret/.test(await p.textContent(root)), `${w} Qobuz: no app step, Check or config import`);
+        check(await p.locator(`${root} h3:text("Sign in with your Qobuz account")`).count() === 1 && await p.locator(`${root} #qbin`).isEnabled(), `${w} Qobuz: one account card, ready for Sign in at Qobuz`);
+        check(await p.locator(`${root} #qbapp, ${root} #qbcheck, ${root} #qbimport, ${root} input[type=password], ${root} input[name=email], ${root} .setup-step`).count() === 0 && !/api@qobuz\.com|streamrip|App ID and secret/.test(await p.textContent(root)), `${w} Qobuz: no password fields, app step, Check or config import`);
         check(await p.locator(`${root} a[href*="guides/qobuz.md"]`).count() >= 1, `${w} Qobuz: the guide stays linked`);
-        check(await p.getAttribute(`${root} #qbin input[name=password]`, 'type') === 'password', `${w} Qobuz: the password is hidden`);
-        await p.click(`${root} #qbin .showpw`);
-        check(await p.getAttribute(`${root} #qbin input[name=password]`, 'type') === 'text' && await p.getAttribute(`${root} #qbin .showpw`, 'aria-pressed') === 'true', `${w} Qobuz: Show shows it`);
-        await p.click(`${root} #qbin .showpw`);
-        await p.fill('#qbin input[name=email]', 'free@example.com'); await p.fill('#qbin input[name=password]', 'hunter2'); await p.click('#qbin button[type=submit]');
-        check(await until(async () => /account is free/.test(await p.textContent('#qbinerr'))) && await p.isVisible('#qbinerr'), `${w} Qobuz: an account without a plan is told so, in place`);
-        await p.fill('#qbin input[name=email]', 'me@example.com'); await p.fill('#qbin input[name=password]', 'wrong'); await p.click('#qbin button[type=submit]');
-        check(await until(async () => /Wrong Qobuz email or password/.test(await p.textContent('#qbinerr'))), `${w} Qobuz: a wrong password is told so`);
-        await p.fill('#qbin input[name=password]', 'hunter2');
-        for (const [email, error] of [['changed@example.com', 'changed its web player'], ['unreachable@example.com', 'Could not reach Qobuz']]) {
-          await p.fill('#qbin input[name=email]', email); await p.click('#qbin button[type=submit]');
-          check(await until(async () => await p.isVisible('#qbinerr') && (await p.textContent('#qbinerr')).includes(error) && await p.isEnabled('#qbin button[type=submit]')), `${w} Qobuz: ${error}, inline with retry enabled`);
+        await p.click(`${root} #qbin`);
+        await p.waitForSelector(`${root} #qbpastedet`, { timeout: 10000 });
+        await p.click(`${root} #qbpastedet > summary`);
+        for (const [param, error] of [['free', 'account is free'], ['changed', 'changed its web player'], ['unreachable', 'Could not reach Qobuz'], ['bad', 'no sign-in code']]) {
+          await p.fill('#qbfinish input[name=text]', `http://127.0.0.1:7788/qobuz/callback/n?code_autorisation=${param}`);
+          await p.click('#qbfinish button[type=submit]');
+          check(await until(async () => await p.isVisible('#qbfinisherr') && (await p.textContent('#qbfinisherr')).includes(error) && await p.isEnabled('#qbfinish button[type=submit]')), `${w} Qobuz: ${error}, inline with retry enabled`);
         }
-        await p.fill('#qbin input[name=email]', 'me@example.com'); await p.click('#qbin button[type=submit]');
+        await p.fill('#qbfinish input[name=text]', 'http://127.0.0.1:7788/qobuz/callback/n?code_autorisation=ok');
+        await p.click('#qbfinish button[type=submit]');
         check(await until(async () => (await pillOf(p, root)) === 'Working'), `${w} Qobuz: signed in, Working`);
         check(/Signed in as Listener/.test(await p.textContent(root)) && /Studio · Full tracks up to 24-bit\/192 kHz/.test(await p.textContent(root)) && await p.isVisible('#qbout') && await p.locator('#qbq').count() === 1, `${w} Qobuz: who, plan, quality and Sign out`);
         check(/Needs a paid Qobuz plan. Unofficial: can stop working/.test(await p.textContent(root)), `${w} Qobuz: the one-line warning`);
         check(await p.locator(`${root} [data-sg=signed-in]`).count() === 1 && await p.locator(`${root} button:text("Sign out")`).count() === 1, `${w} Qobuz: one signed-in row and one Sign out`);
-        check(await p.locator('#qbin').count() === 0 && log.filter((l) => l[0] === 'LOGIN').length === 5, `${w} Qobuz: no password field remains after sign-in`);
+        check(await p.locator('#qbin').count() === 0 && log.filter((l) => l[0] === 'FINISH').length === 5, `${w} Qobuz: no Sign in button remains after sign-in`);
         await shot('qobuz-working');
         await p.click('#qbon');
         check(await until(async () => (await pillOf(p, root)) === 'Off'), `${w} Qobuz: switched off`);
@@ -162,7 +167,7 @@ const tidalMocks = async (p, log, si0) => {
         await p.click('#qbout');
         check(await until(async () => (await pillOf(p, root)) === 'Needs sign-in' && await p.locator('#qbin').count() === 1), `${w} Qobuz: Sign out returns to the one account card`);
         check(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${w} Qobuz: no horizontal overflow`);
-        for (const re of [/\/v1\/sources\/qobuz\/unofficial$/, /\/v1\/sources\/qobuz\/unofficial\/login$/]) await p.unroute(re);
+        for (const re of [/\/v1\/sources\/qobuz\/unofficial$/, /\/v1\/sources\/qobuz\/unofficial\/browser$/, /\/v1\/sources\/qobuz\/unofficial\/browser\/finish$/, /\/v1\/sources\/qobuz\/unofficial\/login$/]) await p.unroute(re);
       }
 
       // ---- TIDAL full tracks ----

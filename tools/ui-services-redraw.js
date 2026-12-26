@@ -484,19 +484,29 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       browserWay = false; browserPending = false;
       if (!asListener) {
         let qbSignedIn = false;
-        await context.route(/\/v1\/sources\/qobuz\/unofficial/, (r) => {
-          if (r.request().method() === 'POST') { qbSignedIn = true; return r.fulfill({ contentType: 'application/json', body: '{}' }); }
-          return r.fulfill({ contentType: 'application/json', body: JSON.stringify(qbSignedIn ? { signed_in: true, enabled: true, user: 'qobuz-user', quality: 'max', hires: true } : { signed_in: false, enabled: false }) });
+        let qbPending = false;
+        await context.route(/\/v1\/sources\/qobuz\/unofficial(\/browser(\/finish)?)?$/, (r) => {
+          const u = r.request().url();
+          if (u.endsWith('/browser') && r.request().method() === 'POST') {
+            qbPending = true;
+            return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ url: 'https://www.qobuz.com/signin/oauth?ext_app_id=100000000&redirect_url=mock', expires_at: Math.floor(Date.now() / 1000) + 600 }) });
+          }
+          if (u.endsWith('/browser/finish') && r.request().method() === 'POST') {
+            qbSignedIn = true; qbPending = false;
+            return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ signed_in: true, enabled: true, user: 'qobuz-user', quality: 'max', hires: true }) });
+          }
+          return r.fulfill({ contentType: 'application/json', body: JSON.stringify(qbSignedIn ? { signed_in: true, enabled: true, user: 'qobuz-user', quality: 'max', hires: true } : { signed_in: false, enabled: false, browser_pending: qbPending }) });
         });
         await fx.go(page, '/settings/playback');
         await fx.go(page, '/settings/services?source=qobuz');
-        await page.locator('#qbin input[name="email"]').waitFor();
-        await page.locator('#qbin input[name="email"]').fill('user@example.test');
-        await page.locator('#qbin input[name="password"]').fill('pw123');
-        await page.locator('#qbin input[name="password"]').press('Enter');
+        await page.evaluate(() => { window.open = () => ({ opener: null, location: { set href(_) {} }, close() {} }); });
+        await page.locator('#qbin').click();
+        await page.locator('#qbpastedet > summary').click();
+        await page.locator('#qbfinish input[name="text"]').fill('http://127.0.0.1:7788/qobuz/callback/n1?code_autorisation=ok');
+        await page.locator('#qbfinish input[name="text"]').press('Enter');
         const qbDone = await page.locator('#signin-qobuz [data-sg="signed-in"]').waitFor({ timeout: 5000 }).then(() => true, () => false);
-        check(qbDone && await page.locator('#qbin').count() === 0, `${who}: Enter in #qbin draws Qobuz signed-in row without leaving form stuck`);
-        await context.unroute(/\/v1\/sources\/qobuz\/unofficial/);
+        check(qbDone && await page.locator('#qbfinish').count() === 0, `${who}: Enter in #qbfinish draws Qobuz signed-in row without leaving form stuck`);
+        await context.unroute(/\/v1\/sources\/qobuz\/unofficial(\/browser(\/finish)?)?$/);
       }
       // Transient 500 on TIDAL's 3 s poll recovers on the next 3 s tick and completes sign-in
       pending = { ...goodCode, user_code: 'ABCDE' }; inUse = null; uSignedIn = false;

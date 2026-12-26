@@ -161,6 +161,10 @@ pub struct Phone {
     /// Capabilities missing from the restored Pubky session relative to `PHONE_CAPABILITIES`.
     pub(crate) missing_caps: std::sync::Mutex<Vec<String>>,
     hs_override: std::sync::OnceLock<pm_pubky::homeserver::NodeHomeserver>,
+    /// Port this phone backend serves on (`127.0.0.1:<port>`).
+    listen_port: std::sync::atomic::AtomicU16,
+    /// Waiting Qobuz browser sign-in (one at a time, in memory only).
+    pub(crate) qobuz_pending: std::sync::Mutex<Option<qobuz::PhonePending>>,
 }
 
 #[derive(Default)]
@@ -241,6 +245,8 @@ impl Phone {
             sync_error: Default::default(),
             missing_caps: Default::default(),
             hs_override: std::sync::OnceLock::new(),
+            listen_port: std::sync::atomic::AtomicU16::new(0),
+            qobuz_pending: std::sync::Mutex::new(None),
         });
         if p.songs.needs_repair() {
             // Songs kept before their length could be read (they showed 0:00): worked out beside
@@ -268,6 +274,7 @@ impl Phone {
     /// still runs, this backend comes back ([`Phone::open`], [`serve`]).
     pub fn close(&self) {
         self.life.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        *self.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
         // A sync waiting for its next pass sees it now
         self.sync_now.notify_one();
     }
@@ -354,6 +361,15 @@ impl Phone {
     #[doc(hidden)]
     pub fn set_homeserver_for_test(&self, hs: pm_pubky::homeserver::NodeHomeserver) {
         let _ = self.hs_override.set(hs);
+    }
+
+    #[doc(hidden)]
+    pub fn age_qobuz_pending(&self, by: std::time::Duration) {
+        qobuz::age_pending(self, by);
+    }
+
+    pub(crate) fn port(&self) -> u16 {
+        self.listen_port.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(crate) fn test_homeserver(&self) -> Option<&pm_pubky::homeserver::NodeHomeserver> {
@@ -580,6 +596,12 @@ pub fn router(phone: Arc<Phone>) -> Router {
             "/v1/sources/qobuz/unofficial/login",
             post(qobuz::login).delete(qobuz::logout),
         )
+        .route("/v1/sources/qobuz/unofficial/browser", post(qobuz::start_browser))
+        .route(
+            "/v1/sources/qobuz/unofficial/browser/finish",
+            post(qobuz::finish_browser),
+        )
+        .route("/qobuz/callback/{nonce}", get(qobuz::callback))
         .route("/v1/sources/qobuz/stream/{id}", get(stream::qobuz))
         .route(
             "/v1/{*rest}",
@@ -617,6 +639,9 @@ pub async fn serve(
     };
     let addr = listener.local_addr()?;
     let port = addr.port();
+    phone
+        .listen_port
+        .store(port, std::sync::atomic::Ordering::Release);
     if before != Some(port) {
         let _ = std::fs::write(&saved, port.to_string());
     }

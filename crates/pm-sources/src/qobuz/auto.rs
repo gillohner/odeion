@@ -7,6 +7,7 @@ use base64::Engine;
 use std::time::Duration;
 
 const PLAYER_ORIGIN: &str = "https://play.qobuz.com";
+const SIGNIN_ORIGIN: &str = "https://www.qobuz.com";
 const HTML_LIMIT: usize = 512 * 1024;
 const BUNDLE_LIMIT: usize = 12 * 1024 * 1024;
 const MAX_CANDIDATES: usize = 16;
@@ -15,8 +16,16 @@ const MAX_CANDIDATES: usize = 16;
 static PLAYER: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
 #[cfg(any(test, feature = "test-hooks"))]
+static SIGNIN: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn set_player(url: &str) {
     *PLAYER.write().expect("Qobuz player") = Some(url.trim_end_matches('/').into());
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn set_signin_origin(url: &str) {
+    *SIGNIN.write().expect("Qobuz signin") = Some(url.trim_end_matches('/').into());
 }
 
 /// One fixed browser-like User-Agent for every request to Qobuz (the web player and the API), as
@@ -48,7 +57,7 @@ impl Fail {
                 "Qobuz: Qobuz changed its web player, so automatic setup failed. Try again later"
             }
             Self::Interrupted => "Qobuz setup was interrupted. Try again in a minute.",
-            Self::Declined => "Qobuz refused this sign-in. Check your email address and try again.",
+            Self::Declined => "Qobuz refused this sign-in. Try again.",
             Self::NoStream => "Qobuz would not stream for this account. Try again later.",
         }
     }
@@ -91,6 +100,14 @@ fn player_origin() -> String {
     PLAYER_ORIGIN.into()
 }
 
+pub fn signin_origin() -> String {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(origin) = SIGNIN.read().expect("Qobuz signin").clone() {
+        return origin;
+    }
+    SIGNIN_ORIGIN.into()
+}
+
 /// The longest start of `s` whose bytes all pass `ok`, and the rest (`ok` accepts ASCII only).
 fn run(s: &str, ok: impl Fn(u8) -> bool) -> (&str, &str) {
     s.split_at(s.bytes().position(|b| !ok(b)).unwrap_or(s.len()))
@@ -104,6 +121,28 @@ fn is_word(b: u8) -> bool {
 /// `[\w=]`
 fn is_encoded(b: u8) -> bool {
     is_word(b) || b == b'='
+}
+
+/// `privateKey:\s*"([A-Za-z0-9_-]{6,64})"` in the web player's bundle.
+pub fn private_key(bundle: &str) -> Option<String> {
+    for (at, _) in bundle.match_indices("privateKey") {
+        if bundle[..at].bytes().next_back().is_some_and(is_word) {
+            continue;
+        }
+        let rest = bundle[at + "privateKey".len()..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let Some(rest) = rest.strip_prefix(':') else {
+            continue;
+        };
+        let rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let Some(rest) = rest.strip_prefix('"') else {
+            continue;
+        };
+        let (key, tail) = run(rest, |b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if (6..=64).contains(&key.len()) && tail.starts_with('"') {
+            return Some(key.to_string());
+        }
+    }
+    None
 }
 
 /// `production:{api:{appId:"(\d{9})",appSecret:"\w{32}`: the first occurrence that matches.
@@ -192,6 +231,7 @@ fn capitalized(zone: &str) -> String {
 
 fn parse_bundle(bundle: &str, bundle_url: &str) -> Result<Vec<App>, Fail> {
     let id = app_id(bundle).ok_or(Fail::Changed)?;
+    let pkey = private_key(bundle);
     let mut seeds = seeds(bundle)?;
     if seeds.len() < 2 {
         return Err(Fail::Changed);
@@ -220,6 +260,7 @@ fn parse_bundle(bundle: &str, bundle_url: &str) -> Result<Vec<App>, Fail> {
             secret,
             from: "web".into(),
             bundle_url: Some(bundle_url.to_string()),
+            private_key: pkey.clone(),
         })
         .collect();
     if apps.is_empty() {
@@ -335,7 +376,7 @@ mod tests {
     fn bundle(secrets: &[&str]) -> String {
         let zones = ["First", "Second", "Third", "Fourth"];
         format!(
-            "production:{{api:{{appId:\"100000001\",appSecret:\"{}\"}}}};{}",
+            "production:{{api:{{appId:\"100000001\",appSecret:\"{}\"}}}};n.authenticate({{privateKey:\"MockPrivKey1\",code:t}});{}",
             "a".repeat(32),
             secrets
                 .iter()
@@ -359,10 +400,25 @@ mod tests {
         assert_eq!(apps[0].secret, "MockSecretTwo123456789012345678901");
         assert_eq!(apps[1].secret, "MockSecretOne123456789012345678901");
         assert_eq!(apps[0].id, "100000001");
+        assert_eq!(apps[0].private_key.as_deref(), Some("MockPrivKey1"));
         assert_eq!(
             apps[0].bundle_url.as_deref(),
             Some("https://play.qobuz.com/resources/1.2.3-a004/bundle.js")
         );
+    }
+
+    #[test]
+    fn extracts_private_key_and_ignores_non_literal_references() {
+        assert_eq!(
+            private_key("t.paramsMapper=function(e){return{private_key:e.privateKey}};n.authenticate({privateKey:\"AbCdEf123456\",code:t})").as_deref(),
+            Some("AbCdEf123456")
+        );
+        assert_eq!(
+            private_key("myprivateKey:\"AbCdEf123456\";privateKey : \"Key_987-xyz\"").as_deref(),
+            Some("Key_987-xyz")
+        );
+        assert_eq!(private_key("privateKey:\"short\""), None);
+        assert_eq!(private_key("privateKey:e.privateKey"), None);
     }
 
     #[test]
@@ -533,6 +589,7 @@ mod tests {
             secret: secret.into(),
             from: "web".into(),
             bundle_url: Some("mock".into()),
+            private_key: None,
         })
         .collect();
         let chosen = select_secret(&client().unwrap(), &candidates, "mock-token")
@@ -579,6 +636,7 @@ mod tests {
             secret: "MockSecret".into(),
             from: "web".into(),
             bundle_url: None,
+            private_key: None,
         };
         let c = client().unwrap();
         // A 400 about the app ID moves on; one about anything else stops, for this caller only
@@ -633,6 +691,7 @@ mod tests {
                 secret: secret.into(),
                 from: "web".into(),
                 bundle_url: None,
+                private_key: None,
             })
             .collect();
         for (round, code) in [503, 429].into_iter().enumerate() {

@@ -382,7 +382,7 @@
       + (!phone && cur.id === 'soundcloud' ? '<div id="scmode"></div>' : '')
       + '<div id="srcmine"></div>';
     if (place) place();
-    if (failed) bodyEl.addEventListener('click', (e) => { if (!e.target.closest('#tidalin, #tbin, #tbfinish, #tfin, #spotin, #jamin, form[id$="paste"] button[type=submit]')) return; state.signinFailed = null; $$('.src-failed', bodyEl).forEach((n) => n.remove()); }, true);
+    if (failed) bodyEl.addEventListener('click', (e) => { if (!e.target.closest('#tidalin, #tbin, #tbfinish, #tfin, #qbin, #qbfinish, #spotin, #jamin, form[id$="paste"] button[type=submit]')) return; state.signinFailed = null; $$('.src-failed', bodyEl).forEach((n) => n.remove()); }, true);
     if ($('#tidalsignin', bodyEl)) signinChooser(tidalSigninCfg($('#tidalsignin', bodyEl)), tidalSi, tidalNo);
     if ($('#signin-qobuz', bodyEl)) qobuzSetup($('#signin-qobuz', bodyEl));
     if ($('#signin-spotify', bodyEl)) signinChooser(spotifySigninCfg($('#signin-spotify', bodyEl)));
