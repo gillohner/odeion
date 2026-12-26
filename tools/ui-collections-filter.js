@@ -161,13 +161,17 @@ const IMPORT_FILE = { name: 'trip.m3u', mimeType: 'audio/x-mpegurl', buffer: Buf
       const { page, context, state } = await fx.create(browser, 1280, { collections: list, fixtures: { '/library/artists': { body: artists } } });
       try {
         let go; const held = new Promise((r) => { go = r; });
-        await page.route('**/v1/playlists', async (r) => { if (r.request().method() !== 'POST') return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) }); await held; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ summary: { ...list[0], id: 'c14', name: 'Slow Waves' }, playlist: { items: [] }, tracks: [], entries: [], local_tracks: [] }) }); });
+        let postHit; const postStarted = new Promise((r) => { postHit = r; });
+        await page.route('**/v1/playlists', async (r) => { if (r.request().method() !== 'POST') return r.fulfill({ contentType: 'application/json', body: JSON.stringify(list) }); postHit(); await held; return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ summary: { ...list[0], id: 'c14', name: 'Slow Waves' }, playlist: { items: [] }, tracks: [], entries: [], local_tracks: [] }) }); });
         await fx.go(page, '/playlists');
         await page.fill('#plhead #filter', 'jazz');
         await page.locator('#plnew').click();
         await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
         await page.locator('dialog.dialog input').fill('Slow Waves');
         await page.locator('dialog.dialog button.primary').click();
+        await Promise.race([postStarted, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /playlists did not start')), 10000))]);
+        await page.locator('dialog.dialog button[data-ci="-1"]').click();
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
         await page.click('.nav-item[data-view="library"]');
         await page.waitForSelector('#main .libnav [data-libnav="artists"]');
         await page.click('#main .libnav [data-libnav="artists"]');
