@@ -215,7 +215,9 @@ const TAGGED_COL = {
         const b = document.querySelector('#smsave');
         return b && b.getAttribute('aria-disabled') === 'true' && { ariaDis: b.getAttribute('aria-disabled'), busy: b.getAttribute('aria-busy'), dis: b.disabled, active: document.activeElement?.id };
       }, null, { timeout: 5000 }).then((h) => h.jsonValue());
-      check(saveBusy && saveBusy.ariaDis === 'true' && saveBusy.busy === 'true' && !saveBusy.dis && saveBusy.active === 'smsave', `${at}: #smsave stays focusable (aria-disabled) while saving (${JSON.stringify(saveBusy)})`);
+      await page.waitForTimeout(220);
+      const saveSpin = await page.evaluate(() => document.querySelector('#smsave')?.className || '');
+      check(saveBusy && saveBusy.ariaDis === 'true' && saveBusy.busy === 'true' && !saveBusy.dis && saveBusy.active === 'smsave' && saveSpin.includes('is-spinning'), `${at}: #smsave stays focusable (aria-disabled) and spins when redrawn by a typed tag (${JSON.stringify({ ...saveBusy, cls: saveSpin })})`);
       // Pressing elsewhere while saving keeps the focus from returning on failure (words that take no focus of their own)
       // (on a phone the top bar has no empty place: the page's heading there)
       if (phone) await page.click('#main .page-head h2');
@@ -340,10 +342,26 @@ const TAGGED_COL = {
       await page.click('#smsave');
       const both = await page.waitForFunction(() => { const s = document.querySelector('#smsave'); return s.getAttribute('aria-disabled') === 'true' && { save: s.getAttribute('aria-disabled'), del: document.querySelector('#smdel').getAttribute('aria-disabled') }; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
       check(both && both.del === 'true', `${at}: Save locks Delete too while it saves (${JSON.stringify(both)})`);
+      await page.waitForTimeout(220);
+      await page.click('#smadd');
+      const afterAddWhileSaving = await page.evaluate(() => {
+        const s = document.querySelector('#smsave');
+        const d = document.querySelector('#smdel');
+        return {
+          saveAria: s?.getAttribute('aria-disabled'),
+          saveBusy: s?.getAttribute('aria-busy'),
+          saveCls: s?.className || '',
+          delAria: d?.getAttribute('aria-disabled'),
+          delCls: d?.className || '',
+        };
+      });
+      check(afterAddWhileSaving.saveAria === 'true' && afterAddWhileSaving.saveBusy === 'true' && afterAddWhileSaving.saveCls.includes('is-spinning') && afterAddWhileSaving.delAria === 'true' && !afterAddWhileSaving.delCls.includes('is-spinning'),
+        `${at}: #smsave keeps spinning and #smdel stays locked after Add a rule redraws while saving (${JSON.stringify(afterAddWhileSaving)})`);
+      await page.click('#smsave', { force: true });
       await letPut();
-      const saveDisarms = await page.waitForFunction(() => /save refused/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#smdel')?.getAttribute('aria-disabled') !== 'true' && { armed: !!document.querySelector('#smdel').dataset.armed, words: document.querySelector('#smdel').textContent.trim() }, null, { timeout: 8000 }).then((h) => h.jsonValue(), () => null);
+      const saveDisarms = await page.waitForFunction(() => /save refused/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#smdel')?.getAttribute('aria-disabled') !== 'true' && { armed: !!document.querySelector('#smdel').dataset.armed, words: document.querySelector('#smdel').textContent.trim(), saveCls: document.querySelector('#smsave')?.className || '', saveAria: document.querySelector('#smsave')?.getAttribute('aria-disabled') }, null, { timeout: 8000 }).then((h) => h.jsonValue(), () => null);
       await page.evaluate(() => { window.setTimeout = window.__st; });
-      check(saveDisarms && !saveDisarms.armed && saveDisarms.words === 'Delete', `${at}: Save takes Really delete? back (${JSON.stringify(saveDisarms)})`);
+      check(saveDisarms && !saveDisarms.armed && saveDisarms.words === 'Delete' && !saveDisarms.saveCls.includes('is-spinning') && !saveDisarms.saveCls.includes('is-busy') && saveDisarms.saveAria === null, `${at}: Save takes Really delete? back and unlocks after redraw (${JSON.stringify(saveDisarms)})`);
       putFails = false;
       // A seed chosen: the same places for the focus as a tag
       await page.route('**/v1/library/search?**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ artists: [{ id: 11, name: 'Sefa' }], albums: [], genres: [], tracks: [] }) }));
