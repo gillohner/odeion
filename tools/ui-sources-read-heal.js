@@ -114,8 +114,7 @@ const searchFromBox = async (page) => {
           await page.waitForSelector('[data-src-on="tidal"]:not(:checked)', { timeout: 5000 });
           await searchFromBox(page);
           await until(async () => { const c = await chips(page); return c.includes('qobuz') && !c.includes('tidal') && c; });
-          releaseConnect();
-          await sleep(150);
+          await fx.landed(page, /\/v1\/sources$/, () => releaseConnect());
           await page.locator('#search').fill('Journey 2');
           await page.locator('#search').press('Enter');
           await page.waitForFunction(() => window.pmLastSearch && window.pmLastSearch.q === 'Journey 2', null, { timeout: 5000 }).catch(() => {});
@@ -153,8 +152,7 @@ const searchFromBox = async (page) => {
           await page.waitForSelector('[data-src-on="tidal"]:not(:checked)', { timeout: 5000 });
           await searchFromBox(page);
           await until(async () => { const c = await chips(page); return c.includes('qobuz') && !c.includes('tidal') && c; });
-          releaseHome();
-          await sleep(150);
+          await fx.landed(page, /\/v1\/sources$/, () => releaseHome());
           await page.locator('#search').fill('Journey 2');
           await page.locator('#search').press('Enter');
           await page.waitForFunction(() => window.pmLastSearch && window.pmLastSearch.q === 'Journey 2', null, { timeout: 5000 }).catch(() => {});

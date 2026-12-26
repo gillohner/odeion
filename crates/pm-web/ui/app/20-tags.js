@@ -160,7 +160,16 @@
     let applied = null; let sugg = null; let hsState = null; let blocked = false; let dlgGen = 0; let sugGen = 0;
     const saving = new Map();
     // What a change came to: in the dialog, or as a toast once it is closed (nothing is lost unsaid)
-    const say = (text, bad = false) => { const msg = $('#tdmsg', d); if (!closed && msg) msg.textContent = text; else toast(text, bad ? 'error' : undefined); };
+    const say = (text, bad = false) => {
+      const msg = $('#tdmsg', d);
+      if (!closed && msg) {
+        msg.className = bad ? 'small warn-text' : 'muted small';
+        msg.setAttribute('role', bad ? 'alert' : 'status');
+        msg.textContent = text;
+      } else if (text) {
+        toast(text, bad ? 'error' : undefined);
+      }
+    };
     const landed = () => {
       changed = true; invalidateTagCaches();
       if (onChanged) onChanged();
@@ -195,7 +204,7 @@
             const lbl = b.dataset.tdrm;
             const sel = `[data-tdrm="${CSS.escape(lbl)}"]`;
             return trackBusyJob(saving, sel, sel, e, async () => {
-              $('#tdmsg', d).textContent = '';
+              say('');
               const rmBtns = $$('[data-tdrm]', body);
               const idx = rmBtns.indexOf(b);
               const nextFocus = rmBtns[idx + 1]?.dataset?.tdrm || rmBtns[idx - 1]?.dataset?.tdrm || '';
@@ -239,7 +248,7 @@
       const out = trackBusyJob(saving, key, sel, ev, async () => {
       const label = clean;
       if (!label) return;
-      if (!closed) $('#tdmsg', d).textContent = '';
+      if (!closed) say('');
       if (multi) {
         const res = await sendBulkOrSingle(items, label);
         if (res.added > 0) {
@@ -332,6 +341,7 @@
             const had = document.activeElement === r;
             const wa = had ? watchAct(true, r) : null;
             body.innerHTML = '<p class="muted small"><span class="spin"></span> Loading tags…</p>';
+            if (!sugg) loadSugg();
             loadDlg().then(() => {
               if (closed || (wa && wa.acted())) return;
               if (had && lostFocus()) {

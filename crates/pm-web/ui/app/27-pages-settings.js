@@ -468,7 +468,7 @@
               const res = await fetch('/v1/backup', { method: 'POST', headers: { ...authH(), ...(p ? { 'x-backup-passphrase': p } : {}) } });
               if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.status);
               const name = (/filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '') || [])[1] || 'pubky-music.pmbackup';
-              saveBlob(await res.blob(), name); toB = document.activeElement === f2; if (f1.value === p) { f1.value = ''; if (f2.value === p) f2.value = ''; f2.hidden = true; } toast(p ? 'Backup saved, sign-ins locked with your passphrase' : 'Backup saved (without sign-ins)');
+              saveBlob(await res.blob(), name); toB = document.activeElement === f2; if (f1.value === p) { f1.value = ''; f2.value = ''; f2.hidden = true; } toast(p ? 'Backup saved, sign-ins locked with your passphrase' : 'Backup saved (without sign-ins)');
             } catch (er) { toast(er.message, 'error'); }
             b.disabled = false; if (toB && f2.hidden && b.isConnected) b.focus(); // (Enter in the field that is hidden now)
           };

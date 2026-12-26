@@ -163,6 +163,8 @@ async function runWidth(browser, w) {
     try {
       await fx.go(page, '/song/lib-1');
       await page.waitForSelector('[data-vplay="0"]');
+      const vLabel = await page.locator('[data-vplay="0"]').getAttribute('aria-label');
+      check(vLabel === 'Play Extended mix', `${w}: [data-vplay="0"] names its version in aria-label (${vLabel})`);
 
       // 404 on version read -> plain removed-song toast, .starting cleared
       track2Mode = 'gone';
@@ -227,6 +229,7 @@ async function runWidth(browser, w) {
       check(!!spinDuringLoad, `${w}: >1.5 s version fetch preserves .starting on [data-vplay] during zone load`);
       if (w === 1280) await page.screenshot({ path: path.join(SHOTS, `song-version-starting-${w}.png`) });
 
+      const idlePlay = () => page.waitForFunction(() => !document.querySelector('#iplay')?.hasAttribute('aria-busy'), null, { timeout: 5000 });
       // "Starting on Kitchen…" names the song: a version by its own name, the same song elsewhere by the page's
       const naming = async (sel) => { releaseTrack2 = null; track2Mode = 'slow-switch'; const n = zoneQueueTrackIds.length; await page.click(sel); await until(() => Promise.resolve(!!releaseTrack2)); const t = await until(() => page.evaluate(() => (/Starting on Kitchen/.test(document.querySelector('.np-title')?.textContent || '') ? document.querySelector('.np-sub')?.textContent.trim() || '-' : null)), 3000); releaseTrack2(); await until(() => Promise.resolve(zoneQueueTrackIds.length > n)); return t; };
       const vName = await naming('[data-vplay="0"]'); const aName = await naming('[data-aplay="0"]');
@@ -239,6 +242,7 @@ async function runWidth(browser, w) {
       const audioBefore = await page.evaluate(() => document.querySelector('audio')?.getAttribute('src') || '');
       await page.click('[data-vplay="0"]');
       await until(() => Promise.resolve(!!releaseTrack2));
+      await idlePlay();
       await page.click('#iplay');
       await page.click('#zonebtn');
       await page.waitForSelector('#zonepop:not([hidden]) [data-zone="browser"]');
@@ -260,6 +264,7 @@ async function runWidth(browser, w) {
       await page.evaluate(() => { const t = document.getElementById('toast'); if (t) { t.classList.remove('show'); t.textContent = ''; } });
       await page.click('[data-vplay="0"]');
       await until(() => Promise.resolve(!!releaseTrack2));
+      await idlePlay();
       await page.click('#iplay');
       releaseTrack2(); // (#iplay's own songs wait behind this read: one turn at a time on a speaker)
       const newerIn = await until(() => Promise.resolve(zoneQueueTrackIds.length > zMid + 2));
@@ -274,6 +279,7 @@ async function runWidth(browser, w) {
       await page.evaluate(() => { const t = document.getElementById('toast'); if (t) { t.classList.remove('show'); t.textContent = ''; } });
       await page.click('[data-vplay="0"]');
       const failAsked = await until(() => Promise.resolve(!!releaseTrack2));
+      await idlePlay();
       await page.click('#iplay');
       if (releaseTrack2) releaseTrack2();
       const newerAfterFail = await until(() => Promise.resolve(zoneQueueTrackIds.length > zFail));
