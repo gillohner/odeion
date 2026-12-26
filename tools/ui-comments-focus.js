@@ -1122,6 +1122,72 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         const afterAway = (await annBtn.textContent()).trim();
         check(awayRead === 1 && awayNote === 1 && afterAway === '19 replies', `${at}: a read without Nexus keeps the count of a thread of 21 with 2 deleted (${awayRead} read, note ${awayNote}, ${afterAway})`);
 
+        // 7ae. Delete raises commentDelSeq before sending DELETE so a concurrent comments read already seeing the lower count does not subtract 1 again
+        const aeBatch = Array.from({ length: 20 }, (_, i) => ({ post: post(ME, `0034AE_${i}`), id: `0034AE_${i}`, author: ME, name: 'Me', content: `AE reply ${i}`, at: Date.now() - 20000 + i, replies: 0, mine: true, parent: NEST_P }));
+        annReplies = aeBatch;
+        await visit(25);
+        let releaseAeDel; delGate = new Promise((res) => { releaseAeDel = res; });
+        let releaseAeGet; getGate = new Promise((res) => { releaseAeGet = res; });
+        const readsPreAE = getsAsked;
+        await annRow.locator(`.comment-replies li.comment[data-cpost="${post(ME, '0034AE_0')}"] [data-cdel]`).click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await until(page, () => [...document.querySelectorAll('#icomments [data-cdel]')].some((b) => b.getAttribute('aria-disabled') === 'true' && !document.querySelector('dialog[open]')), '7ae delete in flight');
+        topThread = [{ post: NEST_P, id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: 24, mine: false, parent: fx.SONG }];
+        annReplies = aeBatch.slice(1);
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); });
+        await redrawPage();
+        for (let k = 0; k < 200 && getsAsked === readsPreAE; k++) await sleep(40);
+        releaseAeDel(); delGate = null;
+        await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
+        releaseAeGet(); getGate = null;
+        await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && !!s.querySelector('li.comment'); }, '7ae redrawn');
+        const aeCount = (await annBtn.count()) ? (await annBtn.textContent()).trim() : 'no button';
+        check(aeCount === '24 replies', `${at}: concurrent GET /comments during DELETE keeps "24 replies" instead of dropping to 23 (${aeCount})`);
+
+        // 7af. Deleting all 20 loaded replies of a 25-reply thread without redraw removes .comment-replies so clicking "5 replies" re-reads the remaining 5
+        const afBatch1 = Array.from({ length: 20 }, (_, i) => ({ post: post(ME, `0034AF1_${i}`), id: `0034AF1_${i}`, author: ME, name: 'Me', content: `AF batch1 ${i}`, at: Date.now() - 30000 + i, replies: 0, mine: true, parent: NEST_P }));
+        const afBatch2 = Array.from({ length: 5 }, (_, i) => ({ post: post(ME, `0034AF2_${i}`), id: `0034AF2_${i}`, author: ME, name: 'Me', content: `AF batch2 ${i}`, at: Date.now() - 5000 + i, replies: 0, mine: true, parent: NEST_P }));
+        annReplies = afBatch1;
+        await visit(25);
+        for (let i = 0; i < 20; i++) {
+          await annRow.locator(`.comment-replies li.comment[data-cpost="${post(ME, `0034AF1_${i}`)}"] [data-cdel]`).click();
+          await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+          await annRow.locator(`.comment-replies li.comment[data-cpost="${post(ME, `0034AF1_${i}`)}"]`).waitFor({ state: 'detached' });
+        }
+        annReplies = afBatch2;
+        const afBtnText = (await annBtn.textContent()).trim();
+        const afExpanded = await annBtn.getAttribute('aria-expanded');
+        const afBoxCount = await annRow.locator(':scope > .comment-sub > .comment-replies').count();
+        const afReadsBefore = postGetsAsked;
+        await annBtn.click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'AF batch2 0' }).waitFor({ timeout: 5000 }).catch(() => {});
+        const afLoadedCount = await annRow.locator('.comment-replies li.comment').count();
+        check(afBtnText === '5 replies' && afExpanded === 'false' && afBoxCount === 0 && postGetsAsked === afReadsBefore + 1 && afLoadedCount === 5, `${at}: deleting all 20 loaded replies of 25 removes .comment-replies and clicking "5 replies" reads remaining 5 (${afBtnText}, expanded=${afExpanded}, boxes=${afBoxCount}, reads=${postGetsAsked - afReadsBefore}, loaded=${afLoadedCount})`);
+
+        // 7ag. Thread > 20 with non-comment entries (e.g. 20 comments + 1 non-comment = 21): keep over20 while was >= 20 across delete + reopen at 20 + 2nd delete + lagging redraw
+        const agReplies = Array.from({ length: 20 }, (_, i) => ({ post: post(ME, `0034AG_${i}`), id: `0034AG_${i}`, author: ME, name: 'Me', content: `AG reply ${i}`, at: Date.now() - 20000 + i, replies: 0, mine: true, parent: NEST_P }));
+        annReplies = agReplies;
+        await visit(21);
+        await annRow.locator(`.comment-replies li.comment[data-cpost="${post(ME, '0034AG_0')}"] [data-cdel]`).click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await annRow.locator(`.comment-replies li.comment[data-cpost="${post(ME, '0034AG_0')}"]`).waitFor({ state: 'detached' });
+        // Redraw while count lags at 21 (sets cached.again because was !== 20), then reopen replies() at was === 20 with 19 comments + 1 non-comment
+        annReplies = agReplies.slice(1); count(21);
+        await newSec('7ag redraw before reopen at 20', true);
+        count(20);
+        const agReadsBefore = postGetsAsked;
+        await annBtn.click(); await annBtn.click();
+        for (let k = 0; k < 100 && postGetsAsked === agReadsBefore; k++) await sleep(40);
+        await until(page, () => !document.querySelector('#icomments [data-rloading]'), '7ag reopened at 20');
+        // Delete 2nd reply (20 -> 19) while Nexus lags at 20, then whole-page redraw must reconcile 20 -> 19 (needs cached.over20 = true)
+        await annRow.locator(`.comment-replies li.comment[data-cpost="${post(ME, '0034AG_1')}"] [data-cdel]`).click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await annRow.locator(`.comment-replies li.comment[data-cpost="${post(ME, '0034AG_1')}"]`).waitFor({ state: 'detached' });
+        annReplies = agReplies.slice(1); count(20);
+        await newSec('7ag redraw after 2nd delete', true);
+        const agCount = (await annBtn.textContent()).trim();
+        check(postGetsAsked === agReadsBefore + 1 && agCount === '19 replies', `${at}: >20 thread with non-comment keeps "19 replies" after delete + reopen at 20 + 2nd delete (reads=${postGetsAsked - agReadsBefore}, ${agCount})`);
+
         // 7aa. Post in thread > 20 replies while a lagging show() is in flight keeps +1 count (26 replies)
         annReplies = Array.from({ length: 20 }, (_, i) => ({ post: post(THEM, `0034AA${i}`), id: `0034AA${i}`, author: THEM, name: 'Ann', content: `Over20 reply ${i}`, at: Date.now() - 20000 + i, replies: 0, mine: false, parent: NEST_P }));
         await visit(25);
