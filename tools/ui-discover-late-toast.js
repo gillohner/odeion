@@ -360,6 +360,32 @@ async function runGoneOvertaken(browser, width) {
   } finally { free(); await context.close(); }
 }
 
+async function runDiscoverFailOvertaken(browser, width) {
+  const at = `${width} Kitchen, failed /discover/play overtaken by Bookmarks' Play`;
+  const kfix = { ...fixtures, ...kitchenFixtures };
+  const { page, context, state } = await fx.create(browser, width, { fixtures: kfix, zone: 'kitchen', delay: () => 0 });
+  await kitchenEvents(context);
+  let asked = false; let free; const held = new Promise((r) => { free = r; });
+  await page.route(/\/discover\/play(\?|$)/, async (r) => { asked = true; await held; return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Upstream timeout' }) }); });
+  await logToasts(page);
+  try {
+    await fx.go(page, '/favourites');
+    const play = page.locator('#favother .list-row [data-dplay]').first();
+    await play.waitFor({ timeout: 15000 });
+    await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 15000 });
+    const sent = () => state.hits.filter((h) => h.m === 'POST' && /^\/zones\/kitchen\/(queue|load)$/.test(h.v)).length;
+    await play.click();
+    for (let k = 0; k < 200 && !asked; k++) await page.waitForTimeout(50);
+    await page.click('#favplay');
+    free();
+    for (let k = 0; k < 200 && !sent(); k++) await page.waitForTimeout(50);
+    await page.waitForTimeout(300);
+    const all = await page.evaluate(() => window.__toasts);
+    check(asked && sent() === 1 && !all.some((s) => /took too long|Upstream timeout|502/.test(s)), `${at}: overtaken /discover/play error stays quiet (${sent()} sent, ${JSON.stringify(all)})`);
+    check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+  } finally { free(); await context.close(); }
+}
+
 async function runDiscoverReadWaitGuard(browser, width) {
   const at = `${width} readAndPlay-pinned BROWSER discoverPlay after switching to Kitchen`;
   let freeAlbum; const albumHeld = new Promise((r) => { freeAlbum = r; });
@@ -422,6 +448,7 @@ async function runDiscoverReadWaitGuard(browser, width) {
       try { await runKitchen(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} kitchen: ${e.message}`); }
       try { await runLibraryMissing(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} library missing: ${e.message}`); }
       try { await runGoneOvertaken(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} gone, overtaken: ${e.message}`); }
+      try { await runDiscoverFailOvertaken(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} discover fail overtaken: ${e.message}`); }
       if (width === 1280) { try { await runDiscoverReadWaitGuard(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} readWait guard: ${e.message}`); } }
       for (const add of ['', 'found', 'devices']) { try { await runSpotifyStale(browser, width, add); } catch (e) { failed++; console.log(`FAIL ${width} spotify stale${add ? ' add' : ''}: ${e.message}`); } }
       for (const how of width === 1280 ? ['next', 'zones', 'back', 'zonesback', 'radio', 'radio_qobuz', 'radio_track', 'past', 'zonespast', 'first', 'last', 'one', 'station', 'other'] : ['next', 'zones']) { try { await runSpotifyPausedNext(browser, width, how); } catch (e) { failed++; console.log(`FAIL ${width} spotify paused step ${how}: ${e.message}`); } }

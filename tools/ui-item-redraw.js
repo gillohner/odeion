@@ -19,7 +19,7 @@ const ITEM = `/item/artist/${ID}`;
 const MB = 'https://musicbrainz.org/artist/11111111-1111-1111-1111-111111111111';
 
 // A TIDAL artist whose songs and albums are still coming (pending: the page asks again in 3 s)
-const songs = Array.from({ length: 40 }, (_, i) => ({ title: `Song ${i + 1}`, artist: 'Sefa', artist_id: ID, uri: `tidal:track:${i + 1}`, duration_ms: 200000 }));
+const songs = Array.from({ length: 40 }, (_, i) => ({ title: `Song ${i + 1}`, artist: 'Sefa', artist_id: ID, uri: `tidal:track:${i + 1}`, ...(i === 12 ? { page: 'https://tidal.com/track/13' } : {}), duration_ms: 200000 }));
 const albums = Array.from({ length: 60 }, (_, i) => ({ id: `tidal-${700 + i}`, title: `Album ${i + 1}`, year: 2024 - (i % 20), release_type: 'album', page: `https://tidal.com/album/${700 + i}` }));
 const artist = (pending) => ({
   kind: 'artist', id: ID, title: 'Sefa', source: 'TIDAL', source_id: 'tidal', section: 'artists', pending, plays_from: { service: 'tidal' },
@@ -131,8 +131,31 @@ async function artistPage(browser, width) {
     // Opening a page is unchanged: the same page opened again starts at the top. (Its own songs
     // don't name it on their rows, so from the 13th song's ⋯ › Go to artist: the same setView an
     // artist link takes)
-    state.delay = 0;
+    fixtures[ITEM].body = artist(true);
+    await fx.go(page, `/artist/${ID}`);
+    await page.locator('[data-smore="12"]').waitFor();
+    state.delay = late;
     await scrollTo(page, 600);
+    await page.locator('[data-smore="12"]').focus({ preventScroll: true });
+    await page.keyboard.press('Enter');
+    await page.locator('.popover.menu:not([hidden])').waitFor();
+    await nextRedraw(page, state, `${where} open menu`);
+    assert.equal(await page.locator('[data-smore="12"]').getAttribute('aria-expanded'), 'true', `${where}: redrawn opener keeps aria-expanded=true while menu is open`);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('.popover.menu').hidden, null, { timeout: 3000 });
+    assert.equal(await page.locator('[data-smore="12"]').getAttribute('aria-expanded'), 'false', `${where}: closing menu resets redrawn opener aria-expanded=false`);
+    assert.equal(await page.locator('[data-smore="12"]').evaluate((el) => el === document.activeElement), true, `${where}: closing redrawn menu returns focus to new opener (${await active(page)})`);
+    // Activating Add to Bookmarks via keyboard on an open menu redrawn in place keeps focus on the redrawn row
+    await page.keyboard.press('Enter');
+    await page.locator('.popover.menu:not([hidden])').waitFor();
+    await nextRedraw(page, state, `${where} open menu action`);
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to Bookmarks' }).focus();
+    await page.evaluate(() => { window.__beforeBm = document.querySelector('#main > *'); });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !window.__beforeBm.isConnected && document.querySelector('[data-smore="12"]'), null, { timeout: 6000 });
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('[data-smore="12"]').evaluate((el) => el === document.activeElement), true, `${where}: keyboard action on redrawn open menu returns focus to new row (${await active(page)})`);
+    state.delay = 0;
     await page.locator('[data-smore="12"]').click();
     await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Go to artist' }).click();
     await page.waitForTimeout(600);
@@ -290,6 +313,72 @@ async function laterParts(browser, width) {
   } finally { await run.context.close(); }
 }
 
+async function collectionMenuRedraw(browser, width) {
+  const pl = { ...fx.detail, tracks: [fx.track], playlist: { ...fx.summary, items: [{ uri: fx.SONG }] }, entries: [{ kind: 'track', uri: fx.SONG }], local_tracks: [fx.track] };
+  const pf = { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: [{ index: 0, uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', track_id: 1, plays_from: { service: 'library', label: 'Your library' }, sources: [] }] };
+  const fixtures = { '/playlists/c1': { body: pl }, '/playlists/c1/play-from': { body: pf } };
+  let pfGate = fx.held();
+  let plsGate = fx.held();
+  let holdPf = true;
+  let holdPls = false;
+  const run = await fx.create(browser, width, {
+    fixtures,
+    collections: [fx.summary],
+    delay: (v, m) => (v === '/playlists/c1/play-from' && holdPf ? pfGate.wait : v === '/playlists' && m === 'GET' && holdPls ? plsGate.wait : 0),
+  });
+  const { page, state } = run;
+  const where = `collection menu redraw ${width}`;
+  try {
+    await fx.go(page, '/playlist/c1');
+    await page.locator('#plsongs [data-smore="0"]').waitFor();
+    await page.waitForTimeout(100);
+    // 1. Open row menu before play-from arrives, then let play-from redraw the list before /playlists answers:
+    // the menu opens with Go to artist and Go to album from the redrawn row, not Search “artist”.
+    holdPls = true;
+    await page.evaluate(() => { window.__oldRow0 = document.querySelector('#plsongs [data-srow="0"]'); });
+    await page.locator('#plsongs [data-smore="0"]').click();
+    await page.waitForFunction(() => true);
+    holdPf = false;
+    await fx.landed(page, /\/playlists\/c1\/play-from$/, pfGate.go);
+    await page.waitForFunction(() => !window.__oldRow0.isConnected && !!document.querySelector('#plsongs [data-salbum]'), null, { timeout: 6000 });
+    holdPls = false;
+    await fx.landed(page, /\/playlists$/, plsGate.go);
+    await page.locator('.popover.menu:not([hidden])').waitFor();
+    const menuItems = await page.locator('.popover.menu:not([hidden]) .pop-item').allTextContents();
+    assert.ok(menuItems.some((t) => t.trim() === 'Go to artist') && menuItems.some((t) => t.trim() === 'Go to album'), `${where}: menu refreshed after play-from offers Go to artist and Go to album (${menuItems.join(' | ')})`);
+    assert.ok(!menuItems.some((t) => /^Search “/.test(t.trim())), `${where}: stale Search “artist” is gone (${menuItems.join(' | ')})`);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('.popover.menu').hidden, null, { timeout: 3000 });
+
+    // 2. With the same song (track_id=1) in both #plsongs and #pllocal, open #pllocal's ⋯ while
+    // play-from and /playlists are held, let play-from redraw the page, then release /playlists:
+    // the menu opens on #pllocal's opener, not #plsongs' copy of the same song.
+    pfGate = fx.held();
+    plsGate = fx.held();
+    holdPf = true;
+    holdPls = true;
+    await fx.go(page, '/playlist/c1');
+    await page.locator('#pllocal [data-smore="0"]').waitFor();
+    await page.evaluate(() => { window.__oldLocal0 = document.querySelector('#pllocal [data-srow="0"]'); });
+    await page.locator('#pllocal [data-smore="0"]').click();
+    await page.waitForTimeout(80);
+    holdPf = false;
+    await fx.landed(page, /\/playlists\/c1\/play-from$/, pfGate.go);
+    await page.waitForFunction(() => !window.__oldLocal0.isConnected && document.querySelectorAll('#pllocal [data-smore="0"]').length === 1, null, { timeout: 6000 });
+    holdPls = false;
+    await fx.landed(page, /\/playlists$/, plsGate.go);
+    await page.locator('.popover.menu:not([hidden])').waitFor();
+    assert.equal(await page.locator('#pllocal [data-smore="0"]').getAttribute('aria-expanded'), 'true', `${where}: menu opens on #pllocal opener, not #plsongs copy`);
+    assert.equal(await page.locator('#plsongs [data-smore="0"]').getAttribute('aria-expanded'), 'false', `${where}: #plsongs copy stays aria-expanded=false`);
+    await fx.cleanCopy(page);
+    assert.deepEqual(state.errors, [], `${where}: no page errors`);
+  } finally {
+    pfGate.go();
+    plsGate.go();
+    await run.context.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch();
   let failed = 0; let passed = 0;
@@ -300,6 +389,7 @@ async function laterParts(browser, width) {
   try {
     for (const width of WIDTHS) {
       await run(`${width}: artist page asked again keeps scroll and focus; the heart keeps focus`, () => artistPage(browser, width));
+      await run(`${width}: collection row menu keeps section and updates after play-from redraw`, () => collectionMenuRedraw(browser, width));
       await run(`${width}: View all asked again keeps scroll and focus`, () => releasesPage(browser, width));
       await run(`${width}: slow or focused Similar, an error and a late heart`, () => laterParts(browser, width));
     }

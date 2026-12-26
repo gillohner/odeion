@@ -72,7 +72,7 @@ async function run(browser, width, { phone, android }) {
     await fx.go(page, '/tracks'); await page.locator('.tracks .track').first().waitFor();
     if (phone) { await page.click('[data-bnav="search"]'); await until(() => where(page) === '/search'); }
     else await page.click('#search');
-    for (const [label, text] of [['pubky:// link', LINK], ['link without pubky://', `${KEY}/pub/social/v1/posts/${ID}`], ['link with pubky prefix and a trailing slash', `pubky${KEY}/pub/social/v1/posts/${ID}/`], ['link with the key in capitals', `pubky://${KEY.toUpperCase()}/pub/social/v1/posts/${ID}`], ['link with uppercase PUBKY:// prefix', `PUBKY://${KEY}/pub/social/v1/posts/${ID}`]]) {
+    for (const [label, text] of [['pubky:// link', LINK], ['link without pubky://', `${KEY}/pub/social/v1/posts/${ID}`], ['link with pubky prefix and a trailing slash', `pubky${KEY}/pub/social/v1/posts/${ID}/`], ['link with the key in capitals', `pubky://${KEY.toUpperCase()}/pub/social/v1/posts/${ID}`], ['link with uppercase PUBKY:// prefix', `PUBKY://${KEY}/pub/social/v1/posts/${ID}`], ['pk: collection link', `pk:${KEY}/pub/social/v1/posts/${ID}`], ['collection link with ?query', `${LINK}?from=share`], ['collection link with #hash', `${LINK}#top`]]) {
       const before = searched(state);
       await paste(page, text);
       check(await until(() => where(page) === `/shared/${KEY}/${ID}`), `${tag}: a pasted ${label} opens the shared collection (at ${where(page)})`);
@@ -88,6 +88,8 @@ async function run(browser, width, { phone, android }) {
     for (const [label, personText] of [
       ['bare key', `pubky://${KEY}`],
       ['pk: key', `pk:${KEY}`],
+      ['pk: key with ?query', `pk:${KEY}?tab=posts`],
+      ['pk: key with #hash', `pk:${KEY}#top`],
       ['uppercase key', `PUBKY://${KEY.toUpperCase()}`],
       ['Pubky profile link', `https://pubky.app/profile/${KEY}`],
     ]) {
@@ -98,7 +100,7 @@ async function run(browser, width, { phone, android }) {
       await page.goBack(); await until(() => where(page) !== `/person/${KEY}`);
       if (!phone) await page.click('#search');
     }
-    for (const [label, bad] of [['a post id too long', `${LINK}X`], ['a post id with a letter no id has (I)', LINK.replace(/M$/, 'I')]]) {
+    for (const [label, bad] of [['a post id too long', `${LINK}X`], ['a post id with a letter no id has (I)', LINK.replace(/M$/, 'I')], ['a key with a letter no Pubky key has (0)', `pubky://${KEY.slice(0, -1)}0/pub/social/v1/posts/${ID}`], ['a key with a letter no Pubky key has (l)', `pubky://${KEY.slice(0, -1)}l/pub/social/v1/posts/${ID}`]]) {
       const n = searched(state);
       await paste(page, bad);
       check(await until(() => searched(state) > n), `${tag}: a link with ${label} is searched as text`);
