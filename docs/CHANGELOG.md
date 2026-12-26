@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-26
+
+- **Listeners shuffling or playing a collection keep the speaker they pressed,** even when they switch speakers while its albums are still loading, and leaving the page beforehand no longer opens the speaker picker over the next page. Test: `tools/ui-personal-play-share.js`.
+- **In the queue's *⋯* menu, *Add to collection…* and *Tag…* use the song's own address first** (matching *Now playing*), so shared links with extra address parts still join the same song's tags and collections. Test: `tools/ui-queue-row-menu.js`.
+
 ### 2026-12-25
 
 - ***Bring files here* keeps your folder path on a blank or failed submit** so you can fix it without re-opening the dialog and re-typing it, and still tracks a started job if you close the dialog while it starts. Submitting a blank API token on the Log in screen asks you to paste a token and puts focus in the box, and other node errors stay on the Log in screen instead of signing you in. Tests: `tools/ui-copy-jobs-retry.js`, `tools/ui-logout-limit.js`.
