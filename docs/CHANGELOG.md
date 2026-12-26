@@ -34,6 +34,7 @@ Newest first. Dates are when the change landed on `main`.
 - **A tag search and a tag page also find songs of your library by the tags Pinakes suggests for them,** after what people tagged. The node asks Pinakes and MusicBrainz for these tags in the background, slowly, and keeps them for itself: they are never written to your homeserver. `PUT /v1/node/settings` with `suggested_tags: false` turns them off. Tests: `crates/pm-api/src/tests/suggested_tags.rs`, `crates/pm-api/tests/suggested_tags_homeserver.rs`.
 - **Songs whose files carry no MusicBrainz ID get suggested tags of their own,** once identification is sure which recording they are. Before, they had only those of their album and artist. Tests: `crates/pm-library/src/suggested_tags.rs`, `crates/pm-api/src/tests/suggested_tags.rs`.
 - **The search for suggested tags asks a busy MusicBrainz less often.** After a refusal it leaves longer gaps, instead of sending nearly every question twice. Test: `the_filler_leaves_longer_gaps_once_musicbrainz_is_busy`.
+- **A tag search and a suggested collection show songs of music services by their name, artist and cover,** never by their address. A song whose name the node or the phone does not know yet is left out of the search until it does; one you tagged yourself on a phone says *Untitled on TIDAL*. Tests: `a_service_song_found_by_its_suggested_tag_has_its_name`, `phone_service_songs_found_by_a_tag_have_their_names`.
 
 ### 2026-12-25
 

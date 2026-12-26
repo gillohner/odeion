@@ -493,7 +493,7 @@ fn library_tagged(
             continue;
         }
         for t in lib.tracks_by_canonical(&m)?.into_iter().take(1) {
-            if let Some(mbid) = t.recording_mbid {
+            if let Some(mbid) = t.recording() {
                 let s = mbid.to_string();
                 seen_recs.insert(s.clone());
                 seen_pages.insert(crate::suggested_tags::recording_uri(&s));
@@ -528,7 +528,7 @@ fn library_tagged(
                 continue;
             }
             if let Some(t) = lib.get_track(pm_model::TrackId(tid))? {
-                if let Some(mbid) = t.recording_mbid {
+                if let Some(mbid) = t.recording() {
                     let s = mbid.to_string();
                     seen_recs.insert(s.clone());
                     seen_pages.insert(crate::suggested_tags::recording_uri(&s));
@@ -550,6 +550,9 @@ fn library_tagged(
             }
         }
         for wm in lib.search_wanted_uris_by_suggested_tags(labels, true, owner, owner)? {
+            let Some(known) = crate::discover::kept_name(lib, &wm) else {
+                continue;
+            };
             let canon = pm_model::MusicUri::parse(&wm.uri)
                 .map(|m| m.to_url())
                 .unwrap_or_else(|_| wm.uri.clone());
@@ -576,13 +579,11 @@ fn library_tagged(
                 keys.push(format!("isrc:{}", i.to_ascii_uppercase()));
             }
             let link = crate::discover::service_link(&wm.uri, true);
-            let title = link
-                .as_ref()
-                .map(|l| format!("{} · {}", l.service, l.id))
-                .unwrap_or_else(|| wm.uri.clone());
             out.push(SearchHit {
                 kind: "song".into(),
-                title,
+                title: known.title.unwrap_or_default(),
+                subtitle: known.artist,
+                image: known.image,
                 id: crate::discover::page_id(&wm.uri),
                 page: Some(wm.uri.clone()),
                 uri: crate::discover::playable_uri(&wm.uri),

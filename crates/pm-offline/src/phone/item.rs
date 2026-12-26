@@ -81,6 +81,15 @@ pub(crate) fn cached_service_track_now(svc: &str, sid: &str) -> Option<SvcTrackM
     }
 }
 
+/// Keeps a name as if its service had just told it.
+#[cfg(test)]
+pub(crate) fn keep_service_track(svc: &str, sid: &str, meta: SvcTrackMeta) {
+    track_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(
+        format!("{svc}:{sid}"),
+        CachedTrack::Ok(std::time::Instant::now(), meta),
+    );
+}
+
 /// Whether this track's lookup failed within the last minute (negative cache).
 pub(crate) fn recently_failed_service_track(svc: &str, sid: &str) -> bool {
     const FAIL_TTL: std::time::Duration = std::time::Duration::from_secs(60);

@@ -1314,10 +1314,17 @@ async fn evaluate_pool(
                     .into_iter()
                     .map(|(tid, lbls)| (tid, lbls.into_iter().collect()))
                     .collect();
-                let wanted = lib.search_wanted_uris_by_suggested_tags(&want_tags_c, match_all, true, true)?;
+                let wanted: Vec<_> = lib
+                    .search_wanted_uris_by_suggested_tags(&want_tags_c, match_all, true, true)?
+                    .into_iter()
+                    .map(|wm| {
+                        let name = crate::discover::kept_name(&lib, &wm);
+                        (wm, name)
+                    })
+                    .collect();
                 let by_uri: HashMap<String, HashSet<String>> = wanted
                     .iter()
-                    .map(|wm| (norm_url(&wm.uri), wm.labels.iter().cloned().collect()))
+                    .map(|(wm, _)| (norm_url(&wm.uri), wm.labels.iter().cloned().collect()))
                     .collect();
                 Ok((tr, wanted, by_uri))
             })
@@ -1573,7 +1580,7 @@ async fn evaluate_pool(
             let (entry, keys) = make_lib_entry(t, &described);
             pool.insert(entry, keys);
         }
-        for wm in suggested_wanted {
+        for (wm, name) in suggested_wanted {
             if wm.labels.is_empty() {
                 continue;
             }
@@ -1600,22 +1607,18 @@ async fn evaluate_pool(
             if let Some(idx) = matched_idx {
                 let root = pool.resolve(idx);
                 pool.slots[root].entry.suggested_tags.extend(wm.labels);
-            } else if !url_is_non_song(&wm.uri) {
-                let link = crate::discover::service_link(&wm.uri, true);
-                let svc_label = link.as_ref().map(|l| service_label(l.service));
-                let title = link
-                    .as_ref()
-                    .map(|l| format!("{} · {}", l.service, l.id))
-                    .unwrap_or_else(|| wm.uri.clone());
+            } else if let Some(known) = name.filter(|_| !url_is_non_song(&wm.uri)) {
+                let svc_label =
+                    crate::discover::service_link(&wm.uri, true).map(|l| service_label(l.service));
                 let entry = PoolEntry {
                     track: None,
                     uri: wm.uri.clone(),
                     sites: svc_label.clone().into_iter().collect(),
-                    title: Some(title),
-                    artist: None,
+                    title: known.title,
+                    artist: known.artist,
                     album: None,
                     year: None,
-                    image: None,
+                    image: known.image,
                     duration_ms: None,
                     user_tags: HashSet::new(),
                     network_tags: HashSet::new(),

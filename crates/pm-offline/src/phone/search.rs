@@ -129,6 +129,12 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
         if !user_matched && !sugg_matched {
             continue;
         }
+        let name = if m.song.is_none() { m.kept_name(p) } else { None };
+        // Its address is no title: a song that only a suggested tag brings waits until its name is
+        // known, one the person tagged stays and says so
+        if m.song.is_none() && name.is_none() && !user_matched {
+            continue;
+        }
         let keys: Vec<String> = m
             .keys
             .into_iter()
@@ -159,9 +165,18 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
                 ..Default::default()
             }
         } else {
+            let (title, subtitle, image) = name.unwrap_or_else(|| {
+                let untitled = match pm_sources::pages::site_of(&m.primary_uri) {
+                    Some(site) => format!("Untitled on {site}"),
+                    None => "Untitled".into(),
+                };
+                (untitled, None, None)
+            });
             SearchHit {
                 kind: "song".into(),
-                title: m.primary_uri.clone(),
+                title,
+                subtitle,
+                image,
                 id: pm_sources::pages::page_id(&m.primary_uri),
                 page: Some(m.primary_uri),
                 keys,

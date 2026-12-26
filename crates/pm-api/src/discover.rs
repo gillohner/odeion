@@ -921,6 +921,28 @@ pub(crate) fn described_before(
     found
 }
 
+/// What the node wrote down ([`described_before`]) about a song found by its suggested tags, under
+/// any of its addresses; asks nobody. `None`: its name is not known here, and a list leaves it out
+/// until it is, because an address is no title.
+pub(crate) fn kept_name(
+    lib: &pm_library::Library,
+    m: &pm_library::suggested_tags::WantedTagMatch,
+) -> Option<DiscoverItem> {
+    use pm_library::suggested_tags::{isrc_uri, recording_uri};
+    let ids = [
+        m.isrc.as_deref().and_then(isrc_uri),
+        m.recording_mbid.as_deref().map(recording_uri),
+    ];
+    // A queue or the history has a service's song by its queue address (`tidal:track:1`)
+    let played = m.uris.iter().filter_map(|u| playable_uri(u));
+    m.uris
+        .iter()
+        .cloned()
+        .chain(played)
+        .chain(ids.into_iter().flatten())
+        .find_map(|u| described_before(lib, &[&u]).remove(&u))
+}
+
 /// The rows behind [`describe`], one per URL in order (at most 500).
 pub(crate) async fn describe_uris(s: &Arc<NodeState>, uris: &[String]) -> Vec<DiscoverItem> {
     describe_uris_with(s, uris, false).await

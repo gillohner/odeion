@@ -86,6 +86,8 @@ pub struct SuggestedStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WantedTagMatch {
     pub uri: String,
+    /// Every address found for this song, `uri` first.
+    pub uris: Vec<String>,
     pub labels: Vec<String>,
     pub recording_mbid: Option<String>,
     pub isrc: Option<String>,
@@ -1886,6 +1888,7 @@ impl Library {
                 .or_else(|| c.isrcs.iter().find_map(|i| seen_isrc_idx.get(i).copied()));
             if let Some(idx) = existing_idx {
                 let target = &mut deduped[idx];
+                target.uris.push(uri);
                 for l in filtered_labels {
                     if !target.labels.contains(&l) {
                         target.labels.push(l);
@@ -1909,6 +1912,7 @@ impl Library {
                     seen_isrc_idx.insert(i.clone(), idx);
                 }
                 deduped.push(WantedTagMatch {
+                    uris: vec![uri.clone()],
                     uri,
                     labels: filtered_labels,
                     recording_mbid: c.mbid,
@@ -3108,9 +3112,9 @@ mod tests {
                 .execute_batch("UPDATE artists SET mbid = NULL; UPDATE albums SET release_group_mbid = NULL;")
                 .unwrap();
             assert_eq!(lib.suggested_tags_status(true, true).unwrap().waiting, 4);
-            tag(&lib, &recording_uri(&rec(1).to_string()), "dub");
-            assert_eq!(lib.suggested_tags_status(true, true).unwrap().waiting, 3);
             tag(&lib, &recording_uri(&rec(40).to_string()), "dub");
+            assert_eq!(lib.suggested_tags_status(true, true).unwrap().waiting, 3);
+            tag(&lib, &recording_uri(&rec(1).to_string()), "dub");
             assert_eq!(lib.suggested_tags_status(true, true).unwrap().waiting, 0);
         }
 
@@ -3161,6 +3165,19 @@ mod tests {
                 []
             );
             assert_eq!(lib.suggested_tags_status(true, true).unwrap().total_songs, 4);
+
+            // One song played from two services: one match, with both its addresses
+            for link in ["https://tidal.com/track/601", "https://www.deezer.com/track/602"] {
+                let isrc = Some("GBXYZ2200001");
+                lib.mark_wanted_uri(link, "", "track", "play", None, isrc, &[], 100)
+                    .unwrap();
+                tag(&lib, link, "ska");
+            }
+            let found = lib
+                .search_wanted_uris_by_suggested_tags(&["ska".into()], true, true, true)
+                .unwrap();
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!((found[0].uris.len(), &found[0].uris[0]), (2, &found[0].uri));
         }
 
         /// A big library stays fast by the plan, not by the clock: identified songs are read through

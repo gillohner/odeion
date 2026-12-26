@@ -1456,6 +1456,17 @@ async fn pinakes_base_switch_and_listener_isolation_and_http_error_backoff() {
         "{sug_picker}"
     );
 
+    // Their names, as History has them (a song without one is left out)
+    for n in [123, 124] {
+        let uri = format!("https://open.spotify.com/track/{n}");
+        let it = serde_json::json!([1, {"uri": uri, "title": format!("Song {n}"), "kind": "track", "also_on": []}]);
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(&format!("describe2.{uri}"), &it.to_string())
+            .unwrap();
+    }
+
     // Owner smart `"suggested"` includes both owner wanted service tracks (`track/123` and `track/124`),
     // proving `clear_pinakes_cache` replaced pk1's `"garage"` with pk2's `"electro"`,
     // while excluding guest's (`tidal.com/track/555`) and separating `suggested` from `tags`/`tagged_by`.
@@ -2583,4 +2594,134 @@ async fn the_filler_leaves_longer_gaps_once_musicbrainz_is_busy() {
     assert!(left.is_empty(), "all four were answered: {left:?}");
     let refused = busy.lock().unwrap().refused;
     assert!(refused <= 1, "{refused} of 4 questions were refused");
+}
+
+/// A service song found by its suggested tag has the name, artist and cover the node wrote down
+/// for it (what Bookmarks shows). Without a name it is left out: its address is no title.
+#[tokio::test]
+async fn a_service_song_found_by_its_suggested_tag_has_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = node_with_pinakes(dir.path(), |u| {
+        (u.contains("/isrc/") || u.contains("tidal.com")).then_some("dub")
+    })
+    .await;
+    // A song played from TIDAL and one bookmarked by its ISRC
+    let (played, saved) = (
+        "https://tidal.com/track/58990486",
+        "https://musicbrainz.org/isrc/DEH820000126",
+    );
+    {
+        let lib = s.library.lock().unwrap();
+        lib.mark_wanted_uri(played, "", "track", "play", None, None, &[], 100)
+            .unwrap();
+        lib.add_bookmark("b1", saved, 100).unwrap();
+        for (uri, label) in [(played, "dub"), (saved, "dub")] {
+            lib.upsert_pinakes_card(&pm_library::suggested_tags::PinakesCardWrite {
+                uri: uri.into(),
+                kind: "track".into(),
+                mbid: None,
+                isrcs: Vec::new(),
+                labels: vec![label.into()],
+                genres: Vec::new(),
+                credits: Vec::new(),
+                status: "ok".into(),
+                fetched_at: 100,
+                next_retry_at: 9_999_999_999,
+            })
+            .unwrap();
+        }
+    }
+    let app = router(s.clone());
+    let rules = serde_json::json!({"reach": "suggested", "tags": ["dub"], "sort": "title"});
+    let collection = || async {
+        let (st, v) = as_who(
+            &app,
+            "POST",
+            "/v1/smart/preview".into(),
+            "s3cret",
+            Some(rules.clone()),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        v["items"].as_array().unwrap().clone()
+    };
+    let nameless = tag_hits(&app, "dub").await;
+    assert!(nameless.is_empty(), "nothing has a name yet: {nameless:?}");
+    // (a bookmark's own row says that its name is not known; what was only played has no row)
+    let rows = collection().await;
+    assert!(
+        rows.iter().all(|r| r["uri"] == saved && r["title"].is_null()),
+        "{rows:?}"
+    );
+
+    // Bookmarks, History and the like had them described since
+    let name = |uri: &str, title: &str| {
+        let it = serde_json::json!([1, {
+            "uri": uri, "title": title, "artist": "The Band", "image": "https://img.example/c.jpg",
+            "kind": "track", "also_on": []
+        }]);
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(&format!("describe2.{uri}"), &it.to_string())
+            .unwrap();
+    };
+    name(played, "Played Song");
+    name(saved, "Saved Song");
+    // (an answer is kept for five minutes)
+    crate::search::forget_answers(&s);
+    let mut hits = tag_hits(&app, "dub").await;
+    hits.sort_by_key(|h| h["title"].to_string());
+    let shown: Vec<_> = hits
+        .iter()
+        .map(|h| (h["title"].as_str().unwrap(), h["page"].as_str().unwrap()))
+        .collect();
+    assert_eq!(shown, [("Played Song", played), ("Saved Song", saved)]);
+    for h in &hits {
+        assert_eq!(h["subtitle"], "The Band", "{h}");
+        assert_eq!(h["image"], "https://img.example/c.jpg", "{h}");
+        assert_eq!(h["suggested"], "#dub", "{h}");
+    }
+    let rows = collection().await;
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|r| (r["title"].as_str(), r["artist"].as_str(), r["image"].as_str()))
+        .collect();
+    let row = |title| (Some(title), Some("The Band"), Some("https://img.example/c.jpg"));
+    assert_eq!(shown, [row("Played Song"), row("Saved Song")]);
+}
+
+/// The name may be kept under another address of the same song: another service's, the queue's, or
+/// its ISRC's or recording's.
+#[tokio::test]
+async fn a_kept_name_is_found_under_any_address_of_the_song() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("s3cret")).await;
+    let lib = s.library.lock().unwrap();
+    let rec = "50000000-0000-4000-8000-000000000001";
+    let song = pm_library::suggested_tags::WantedTagMatch {
+        uri: "https://tidal.com/track/601".into(),
+        uris: vec![
+            "https://tidal.com/track/601".into(),
+            "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC".into(),
+        ],
+        labels: vec!["dub".into()],
+        recording_mbid: Some(rec.into()),
+        isrc: Some("GBXYZ2200001".into()),
+    };
+    for address in [
+        "https://tidal.com/track/601",
+        "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
+        "tidal:track:601",
+        "https://musicbrainz.org/isrc/GBXYZ2200001",
+        &crate::suggested_tags::recording_uri(rec),
+    ] {
+        assert!(crate::discover::kept_name(&lib, &song).is_none());
+        let key = format!("describe2.{address}");
+        let it = serde_json::json!([1, {"uri": address, "title": "Song", "kind": "track", "also_on": []}]);
+        lib.set_setting(&key, &it.to_string()).unwrap();
+        let kept = crate::discover::kept_name(&lib, &song);
+        assert_eq!(kept.and_then(|k| k.title).as_deref(), Some("Song"), "{address}");
+        lib.set_setting(&key, "").unwrap();
+    }
 }
