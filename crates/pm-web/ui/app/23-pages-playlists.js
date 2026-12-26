@@ -1135,22 +1135,36 @@
             const t = `pubky://${key.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
             toast(await copyText(t) ? 'Link copied' : t);
           };
-          const deleteCollection = async () => {
+          let delBusy = false;
+          const finishDelete = () => { if (state.view === 'playlist' && state.viewArg === plId) setView('playlists'); else if (state.view === 'playlists') render(); };
+          const deleteCollection = async (keepDlg = false) => {
+            if (delBusy) { toast('Still deleting this collection…', 'wait'); return false; }
+            delBusy = true;
             try {
               let kept = false;
               await api('DELETE', `/playlists/${d.summary.id}`, undefined, { onHeaders: (hdr) => { kept = hdr.get('x-public-kept') === '1'; } });
               editPlaylists((l) => l.filter((p) => p.id !== d.summary.id)); // (Add to collection… lists these)
               toast(kept ? (mine ? 'Collection deleted; its public copy goes once your homeserver answers' : 'Collection deleted; its public copy goes on the next sync') : 'Collection deleted');
-              if (state.view === 'playlist' && state.viewArg === plId) setView('playlists'); else if (state.view === 'playlists') render();
               return true;
             } catch (er) {
-              toast(er.message, 'error');
+              if (!keepDlg) toast(er.message, 'error');
+              else throw er;
               return false;
-            }
+            } finally { delBusy = false; }
           };
           $('#plmore').onclick = (e) => itemMenu(e.currentTarget, { kind: 'playlist', title: d.summary.name, songs, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [...(pub && sharer ? [{ label: 'Copy Pubky link', icon: 'copy', run: () => copyLink() }] : []), { label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
             // Delete is beside Play only in a wide desktop window (CSS, so it follows a resize); else here
-            ...($('#pldel') && $('#pldel').getClientRects().length ? [] : [{ label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => { const ok = await choiceDialog({ title: 'Delete this collection?', text: `“${d.summary.name}” goes from ${phoneMode() ? 'this phone' : 'this node'} and your homeserver. The songs stay where they are.`, choices: [{ label: 'Delete', value: true, primary: true, danger: true }] }); if (ok) await deleteCollection(); } }])] });
+            ...($('#pldel') && $('#pldel').getClientRects().length ? [] : [{ label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => {
+              let deleted = false; let closed = false;
+              const ok = await choiceDialog({
+                title: 'Delete this collection?',
+                text: `“${d.summary.name}” goes from ${phoneMode() ? 'this phone' : 'this node'} and your homeserver. The songs stay where they are.`,
+                choices: [{ label: 'Delete', value: true, primary: true, danger: true }],
+                onPick: async () => { if (!(await deleteCollection(true))) return false; deleted = true; if (closed) finishDelete(); },
+              });
+              closed = true;
+              if (ok && deleted) finishDelete();
+            } }])] });
           // (a held Enter arms it once: its repeats don't say Really delete? yes)
           const delBtn = $('#pldel');
           if (delBtn) {
@@ -1160,7 +1174,7 @@
             delBtn.onclick = async () => {
               if (!delBtn.dataset.armed) { delBtn.dataset.armed = '1'; delBtn.innerHTML = `${icon('trash')} Really delete?`; clearTimeout(delTimer); delTimer = setTimeout(disarm, 3000); return; }
               clearTimeout(delTimer); delTimer = null;
-              if (!(await deleteCollection())) disarm();
+              if (await deleteCollection()) finishDelete(); else disarm();
             };
           }
           // (Remove chosen from the keyboard in the row's ⋯ menu, as phones offer it: the menu gave the
@@ -1190,44 +1204,55 @@
               ...(t.connect && t.connect.length ? [{ label: `Connect ${t.connect.map((c) => SERVICE_NAMES[c] || c).join(' or ')}`, icon: 'plus', run: () => setView('sources', connectArg(t.connect)) }] : []),
               ...(t.id ? [{ label: 'Find another version', icon: 'disc', run: () => setView('item', { kind: 'song', id: t.id }) }] : [])]);
           });
+          let visBusy = false;
+          const applyVis = async (nextPub, r, was, act, gen) => {
+            const rSum = (r && r.summary) || {};
+            toast(
+              phoneMode()
+                ? (nextPub ? 'Sharing on Pubky' : 'Making private')
+                : nextPub
+                  ? 'Shared' + (rSum.synced ? '' : mine ? ' once your homeserver answers' : ' on the next sync')
+                  : rSum.synced
+                    ? 'Private again: the public copy is removed'
+                    : rSum.public_kept
+                      ? 'Private on this node; the public copy goes ' + (mine ? 'once your homeserver answers' : 'on the next sync')
+                      : 'Private again: the public copy is removed' + (mine ? ' once your homeserver answers' : ' on the next sync'),
+            );
+            if (phoneMode()) {
+              const inf = await api('GET', '/info').catch(() => null);
+              if (inf) state.info = inf;
+            }
+            if (gen === navGen && state.view === 'playlist' && state.viewArg === plId) {
+              await render();
+              if (was && !act.acted() && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
+                const to = $('#plshare', main) || $('[data-failed] [data-retry]', main);
+                if (to) to.focus({ preventScroll: true });
+              }
+            }
+          };
+          const saveVis = async (nextPub) => {
+            if (visBusy) { toast('Still updating sharing…', 'wait'); return null; }
+            visBusy = true;
+            try {
+              return await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: nextPub });
+            } finally { visBusy = false; }
+          };
           const setVis = async (nextPub, had = false) => {
             const gen = navGen;
             const was = had || document.activeElement === $('#plshare', main);
-            let acted = false; const ctl = was ? new AbortController() : null;
-            if (ctl) { const mark = (e) => { if (e.repeat) return; acted = true; ctl.abort(); }; for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal }); }
+            const act = watchAct(was, 'dialog');
             try {
-              const r = await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: nextPub });
-              const rSum = (r && r.summary) || {};
-              toast(
-                phoneMode()
-                  ? (nextPub ? 'Sharing on Pubky' : 'Making private')
-                  : nextPub
-                    ? 'Shared' + (rSum.synced ? '' : mine ? ' once your homeserver answers' : ' on the next sync')
-                    : rSum.synced
-                      ? 'Private again: the public copy is removed'
-                      : rSum.public_kept
-                        ? 'Private on this node; the public copy goes ' + (mine ? 'once your homeserver answers' : 'on the next sync')
-                        : 'Private again: the public copy is removed' + (mine ? ' once your homeserver answers' : ' on the next sync'),
-              );
-              if (phoneMode()) {
-                const inf = await api('GET', '/info').catch(() => null);
-                if (inf) state.info = inf;
-              }
-              if (gen === navGen && state.view === 'playlist' && state.viewArg === plId) {
-                await render();
-                if (was && !acted && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
-                  const to = $('#plshare', main) || $('[data-failed] [data-retry]', main);
-                  if (to) to.focus({ preventScroll: true });
-                }
-              }
-            } catch (e) { toast(e.message, 'error'); } finally { if (ctl) ctl.abort(); }
+              const r = await saveVis(nextPub);
+              if (r) await applyVis(nextPub, r, was, act, gen);
+            } catch (e) { toast(e.message, 'error'); } finally { act.stop(); }
           };
-          const askShare = async (forTag = false) => {
+          const askShare = async (forTag = false, onConfirm = null) => {
             const gen = navGen;
             const who = mine ? sharer : await pubkyUser();
             if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return null;
             // (no answer in 15 s: whether you're signed in isn't known, so it doesn't say you aren't)
             if (!mine && state.pubkyUser === undefined) { toast(`Couldn’t check your Pubky sign-in: ${phoneMode() ? 'this phone' : 'the node'} didn’t answer. Try again in a moment.`, 'error'); return null; }
+            let closed = false; let confirmed = null;
             const go = await choiceDialog({
               title: forTag ? `Share “${d.summary.name}” to tag it?` : `Share “${d.summary.name}”?`,
               text: who
@@ -1236,20 +1261,32 @@
                   : (mine ? 'A public copy goes to your homeserver' : 'A public copy goes to your homeserver with the next sync (in a few minutes)') + ': the songs and their order, never audio. Anyone with the link can open it, and people on Pubky can find it. You can make it private again at any time.')
                 : `You aren't signed in to Pubky yet, so there is nowhere to share it from. Sign in with Pubky Ring first (Settings › Account); the collection stays on this ${phoneMode() ? 'phone' : 'node'} until then.`,
               choices: who ? [{ label: forTag ? 'Share & tag' : 'Share', value: 'share', primary: true }] : [{ label: 'Open Account', value: 'accounts', primary: true }],
+              onPick: who && onConfirm ? async () => { confirmed = await onConfirm(() => closed); if (!confirmed) return false; } : undefined,
             });
+            closed = true;
             if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return null;
             if (go === 'accounts') { setView('settings', 'accounts'); return null; }
-            return go === 'share' ? who : null;
+            return go === 'share' ? (onConfirm ? { who, res: confirmed } : who) : null;
           };
           // One Share button with a plain Private / Public state
           let shBusy = false;
           const sh = $('#plshare'); if (sh) sh.onclick = async () => {
             if (shBusy) return;
+            if (visBusy) { toast('Still updating sharing…', 'wait'); return; }
             shBusy = true;
             try {
               if (!pub) {
-                const who = await askShare(false);
-                if (who) await setVis(true);
+                const gen = navGen;
+                const was = document.activeElement === sh;
+                const act = watchAct(was, 'dialog');
+                try {
+                  const got = await askShare(false, async (isClosed) => {
+                    const r = await saveVis(true);
+                    if (isClosed() && r) await applyVis(true, r, was, act, gen);
+                    return r;
+                  });
+                  if (got && got.res) await applyVis(true, got.res, was, act, gen);
+                } finally { act.stop(); }
                 return;
               }
               showMenu(sh, [
@@ -1265,6 +1302,7 @@
             const tb = $('#pltag', tagsBox); if (!tb) return;
             tb.onclick = async () => {
               if (tagBusy) return;
+              if (visBusy) { toast('Still updating sharing…', 'wait'); return; }
               tagBusy = true;
               const gen = navGen;
               try {
@@ -1280,11 +1318,15 @@
                   await openTagDialog({ uri: targetUri }, d.summary.name, { onDone: (ch) => { if (ch && gen === navGen && state.view === 'playlist' && state.viewArg === plId) render(); } });
                   return;
                 }
-                const whoRaw = await askShare(true);
+                const got = await askShare(true, async (isClosed) => {
+                  const res = await saveVis(true);
+                  if (isClosed() && res) await applyVis(true, res, false, watchAct(false), gen);
+                  return res;
+                });
+                const whoRaw = got && got.who;
                 const who = typeof whoRaw === 'string' ? whoRaw : (whoRaw && (whoRaw.pubky || whoRaw.key)) || '';
                 if (!who || gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
-                const res = await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: true });
-                if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                const res = got.res;
                 if (!(res && res.summary && res.summary.synced)) {
                   toast('Shared. You can tag it once your homeserver has it.');
                   await render();
