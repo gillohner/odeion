@@ -85,24 +85,17 @@
             } catch (e) { toast(e.message, 'error'); }
           };
           const createFromQueue = async () => {
+            if (queueSaving) { toast('Still saving the queue as a collection…', 'wait'); return; }
             const z = currentZone();
             const zId = state.zone;
             if (zId !== BROWSER && !needZone(zId)) return;
-            const browserUris = zId === BROWSER ? state.browserQueue.map((it) => it.uri) : null;
-            if (zId === BROWSER && !browserUris.length) { toast('Nothing in the queue yet', 'error'); return; }
+            if (zId === BROWSER && !state.browserQueue.length) { toast('Nothing in the queue yet', 'error'); return; }
             const def = zId === BROWSER ? `Queue · ${hereName().toLowerCase()}` : `Queue · ${(z && z.name) || 'zone'}`;
             const r = await choiceDialog({ title: 'New collection from the queue', field: { label: 'Name', value: def, required: true }, choices: [{ label: 'Create', value: 'create', primary: true }] });
             if (!r || !r.text) return;
-            const body = zId === BROWSER
-              ? { uris: browserUris, name: r.text }
-              : { zone: zId, name: r.text };
             const gen = navGen;
-            try {
-              const res = await api('POST', '/playlists/from-queue', body);
-              keepMade(res.playlist && res.playlist.summary);
-              toast(res.skipped && res.skipped.length ? `Saved “${res.playlist.summary.name}”; ${countOf(res.skipped.length, 'songs')} skipped` : `Created “${res.playlist.summary.name}”`);
-              if (gen === navGen && state.view === 'playlists') setView('playlist', res.playlist.summary.id);
-            } catch (e) { toast(e.message, 'error'); }
+            const summary = await saveQueueCollection(zId, { name: r.text, verb: 'Created', refresh: false });
+            if (summary && gen === navGen && state.view === 'playlists') setView('playlist', summary.id);
           };
           const openSharedLink = async () => {
             const r = await choiceDialog({ title: 'Open shared collection', field: { label: 'Pubky link or key', placeholder: 'pubky://… or o3ftkuxj…', required: true }, choices: [{ label: 'Open', value: 'open', primary: true }] });
@@ -492,7 +485,7 @@
           break;
         }
         case 'shared': {
-          // Someone's shared playlists, or one of them: read-only here; "Save a copy" makes it yours
+          // Someone's shared playlists, or one of them: read-only here; "Duplicate" makes it yours
           // (shown to who may save one: can('owner_music'), as Follow on a person's page).
           loading();
           const gen = state.pageGen = (state.pageGen || 0) + 1;

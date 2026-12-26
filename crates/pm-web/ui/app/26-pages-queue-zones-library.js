@@ -302,11 +302,7 @@
           const moveItems = () => zoneList().filter((o) => o.id !== drawnZone).map((o) => ({ label: o.name, icon: 'zone', note: deviceWords(o), run: forDrawn(() => moveTo(o.id)) }));
           // (for the zone the page was drawn for; one save at a time, a second tap while the first is
           // on its way made a second playlist, and one the node hasn't answered yet says so)
-          const saveQueue = async (zid) => {
-            if (queueSaving) { toast('Still saving the queue as a collection…', 'wait'); return; } queueSaving = true;
-            const body = zid === BROWSER ? { uris: state.browserQueue.map((it) => it.uri), name: `Queue · ${hereName().toLowerCase()}` } : { zone: zid };
-            try { const r = await api('POST', '/playlists/from-queue', body); await collectionMade(r.playlist && r.playlist.summary); toast(r.skipped.length ? `Saved “${r.playlist.summary.name}”; ${countOf(r.skipped.length, 'songs')} left out: not matched to a song yet (press the ? next to a song to pick which one it is)` : `Saved “${r.playlist.summary.name}”`); } catch (e) { toast(e.message, 'error'); } finally { queueSaving = false; }
-          };
+          const saveQueue = (zid) => saveQueueCollection(zid);
           const clearQueue = async (zid) => { try { await zoneOp(zid, (t) => api('DELETE', `/zones/${encodeURIComponent(zid)}/queue`, undefined, { signal: t.signal })); refreshQueue(); } catch (e) { toast(e.message, 'error'); } };
           const qt = $('#qtransfer'); if (qt) qt.onclick = forDrawn(() => showMenu(qt, [{ title: 'Move to' }, ...moveItems()]));
           const qsv = $('#qsave'); if (qsv) qsv.onclick = forDrawn(() => saveQueue(drawnZone));

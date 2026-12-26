@@ -260,6 +260,75 @@ const press = async (page, id) => { await page.focus(`#${id}`); await page.keybo
         check(!s.state.errors.length, `${at}: no page errors ${s.state.errors.join(' | ')}`);
       } finally { await s.context.close(); }
     }
+    // ---- Gone speaker on Songs › Play all fails immediately without paging /library/tracks --------------
+    {
+      const at = '412 gone speaker, Play all';
+      const { page, context, state } = await fx.create(browser, 412, {
+        mobile: true,
+        tracks: all.slice(0, 100),
+        zone: 'attic',
+        fixtures: { '/library/stats': { body: { tracks: TOTAL, albums: 1, artists: 2 } }, ...kitchenFixtures },
+      });
+      await context.addInitScript(() => localStorage.setItem('pm.zoneName', 'Attic'));
+      let pageAllCalls = 0;
+      await page.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] }));
+      });
+      await context.route('**/v1/library/tracks?*', async (r) => {
+        const u = new URL(r.request().url()); const limit = Number(u.searchParams.get('limit') || 100);
+        if (limit === 1000) pageAllCalls++;
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(0, 100), next: null }) });
+      });
+      try {
+        await fx.go(page, '/tracks');
+        await page.locator('#zonebtn', { hasText: 'unavailable' }).waitFor({ state: 'attached' });
+        await page.locator('#shuffle').waitFor();
+        await page.click('#shuffle');
+        const popOpen = await page.locator('#zonepop:not([hidden]) [data-zone="kitchen"]').waitFor({ timeout: 4000 }).then(() => true, () => false);
+        const toastTxt = await page.locator('#toast').innerText();
+        check(popOpen && /isn’t available right now/.test(toastTxt) && pageAllCalls === 0, `${at}: gone speaker opens zone picker at once without paging library (pop=${popOpen}, calls=${pageAllCalls}, toast=${toastTxt})`);
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+      } finally { await context.close(); }
+    }
+    // ---- Speaker removed while /library/tracks loads after navigating away: no late #zonepop over new page
+    {
+      const at = '412 speaker gone during load after leaving Songs';
+      let release = null; const held = new Promise((r) => { release = r; }); let socket = null;
+      const { page, context, state } = await fx.create(browser, 412, {
+        mobile: true,
+        tracks: all.slice(0, 100),
+        zone: 'kitchen',
+        fixtures: { '/library/stats': { body: { tracks: TOTAL, albums: 1, artists: 2 } }, ...kitchenFixtures },
+      });
+      await page.routeWebSocket(/\/v1\/events/, (ws) => {
+        socket = ws;
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] }));
+      });
+      await context.route('**/v1/library/tracks?*', async (r) => {
+        const u = new URL(r.request().url()); const limit = Number(u.searchParams.get('limit') || 100); const after = Number(u.searchParams.get('after') || 0);
+        if (limit !== 1000) return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(0, 100), next: null }) });
+        if (after) await held;
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: all.slice(after, after + 1000), next: null }) });
+      });
+      try {
+        await fx.go(page, '/tracks');
+        await page.waitForFunction(() => /Kitchen/.test(document.querySelector('#zonebtn')?.textContent || ''));
+        await page.click('#shuffle');
+        await disabled(page, 'shuffle');
+        await page.evaluate(() => { history.pushState(null, '', '/albums'); dispatchEvent(new PopStateEvent('popstate')); });
+        await page.waitForFunction(() => location.pathname === '/albums' && !!document.querySelector('#main .page-head h2'));
+        socket.send(JSON.stringify({ type: 'zone_removed', seq: 1, zone: 'kitchen' }));
+        await page.locator('#zonebtn', { hasText: 'unavailable' }).waitFor({ state: 'attached' });
+        release();
+        await page.waitForFunction(() => /isn’t available right now/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
+        await sleep(200);
+        const popHidden = await page.evaluate(() => document.querySelector('#zonepop')?.hidden === true);
+        check(popHidden, `${at}: #zonepop stays hidden over /albums`);
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} failed`);
   process.exit(failed ? 1 : 0);

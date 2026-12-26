@@ -1212,7 +1212,10 @@
             if (state.playAllLoading) allBtns().forEach((b) => { b.disabled = true; });
             const playAll = (shuffle) => async () => {
               if (state.playAllLoading) return;
-              if ((f && f.value.trim()) || shown.length >= total) return playTracks(shown, true, 'end', { shuffle });
+              const gen = navGen;
+              if ((f && f.value.trim()) || shown.length >= total) return playTracks(shown, true, 'end', { shuffle, gen });
+              const zid = state.zone;
+              if (zid !== BROWSER && !needZone(zid, { play: true, gen })) return;
               // (the pressed button is disabled while they load, which drops its focus to the page: it
               // gets it back when they have loaded, its copy if the page was drawn again meanwhile, unless
               // the focus has gone somewhere else by then, or was let go: a click on the page, Escape in
@@ -1231,8 +1234,8 @@
               // load itself runs outside the zone's turn, a big library can take longer than a turn's 60 s.
               // An album played or a song added on that zone while they load is the last word: the songs
               // then start nothing; before, they replaced that queue)
-              const zid = state.zone; const ask = askQueue(zid);
-              try { const ts = await pageAll('/library/tracks', (t) => t.id, (r) => r.tracks, { onPage, wait: 30000 }); await zoneOp(zid, (turn) => (lastAsked(zid, ask) ? playTracks(ts, true, 'end', { shuffle, turn, ask }) : false), undefined, ask); } catch (e) { toast(e.message, 'error'); }
+              const ask = askQueue(zid);
+              try { const ts = await pageAll('/library/tracks', (t) => t.id, (r) => r.tracks, { onPage, wait: 30000 }); await zoneOp(zid, (turn) => (lastAsked(zid, ask) ? playTracks(ts, true, 'end', { shuffle, turn, ask, gen }) : false), undefined, ask); } catch (e) { toast(e.message, 'error'); }
               clearTimeout(slow); toastDone(loading); state.playAllLoading = false; mine.forEach((b) => { b.disabled = false; });
               if (state.drawnPage === 'tracks') allBtns().forEach((b) => { b.disabled = false; });
               document.removeEventListener('click', away, true); document.removeEventListener('focusin', away, true);

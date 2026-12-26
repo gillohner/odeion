@@ -1209,6 +1209,121 @@ const ZONES = [{
       check(mState.errors.length === 0, `itemMenu nav guard: no page errors (${JSON.stringify(mState.errors)})`);
       await context.close();
     }
+
+    // Long tag chips in .pl-tags wrap cleanly at 600 px and 720 px desktop widths with sidebar open
+    for (const w of [600, 720]) {
+      const longTag = 'W'.repeat(20);
+      const col = {
+        summary: { ...fx.summary, id: 'c-long', name: 'Long Tag Collection', link: `pubky://${KEY}/pub/social/v1/posts/c-long`, visibility: 'public', synced: true, covers: ['/v1/library/albums/7/cover'] },
+        playlist: { name: 'Long Tag Collection', items: [{ uri: fx.SONG, added_at: 1 }], created_at: 1, updated_at: 2 },
+        tracks: [fx.track],
+        entries: [{ index: 0, uri: fx.SONG, kind: 'track', added_at: 1 }],
+        local_tracks: [],
+      };
+      const shared = {
+        summary: { id: SHARED_ID, name: 'Long Tag Shared', link: SHARED_LINK, description: '', items: 1, visibility: 'public', synced: true, covers: ['/v1/library/albums/7/cover'] },
+        play_from: { items: [{ uri: fx.SONG, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000, image: '/v1/library/albums/7/cover', plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library' } }] },
+        entries: [{ index: 0, uri: fx.SONG, kind: 'track' }],
+      };
+      const { page, context, state: tState } = await fx.create(browser, w, {
+        role: 'owner',
+        tracks: [fx.track],
+        fixtures: {
+          '/pubky': { body: { user: KEY, sync: { running: false } } },
+          '/playlists/c-long': { body: col },
+          '/playlists/c-long/play-from': { body: { items: [] } },
+          [`/shared/${KEY}/playlists/${SHARED_ID}`]: { body: shared },
+          [`/shared/${KEY}/playlists/${SHARED_ID}/play-from`]: { body: shared.play_from },
+          '/tags': { body: { tags: [{ label: longTag, count: 1, mine: true }], suggestions: [] } },
+        },
+        collections: [col.summary],
+      });
+      await context.addInitScript(() => localStorage.setItem('pm.sidebar', 'names'));
+      for (const [label, pathUrl, boxSel, tagChipSel] of [
+        ['collection', '/playlist/c-long', '#pltags', '#pltags [data-pltag-open]'],
+        ['shared', `/shared/${KEY}/${SHARED_ID}`, '#shtags', '#shtags [data-shtag-open]'],
+      ]) {
+        await fx.go(page, pathUrl);
+        await page.locator(tagChipSel).first().waitFor();
+        const box = await page.evaluate((sel) => {
+          const doc = document.documentElement;
+          const main = document.getElementById('main');
+          const mr = main.getBoundingClientRect();
+          const chips = [...document.querySelectorAll(`${sel} .chip`)].map((c) => {
+            const r = c.getBoundingClientRect();
+            return { text: c.textContent.trim(), right: Math.round(r.right), mrRight: Math.round(mr.right) };
+          });
+          return {
+            sideW: Math.round(document.getElementById('sidebar')?.getBoundingClientRect().width || 0),
+            docOver: doc.scrollWidth - window.innerWidth,
+            mainOver: main.scrollWidth - main.clientWidth,
+            chips,
+          };
+        }, boxSel);
+        check(
+          box.sideW >= 200 && box.chips.some((c) => c.text.includes('W'.repeat(20)))
+          && box.docOver <= 0 && box.mainOver <= 0 && box.chips.every((c) => c.right <= c.mrRight),
+          `${w}px desktop (sidebar ${box.sideW}px) ${label} .pl-tags wraps 20-char tag without overflow (${JSON.stringify(box)})`,
+        );
+      }
+      check(tState.errors.length === 0, `${w}px desktop long tag: no page errors (${JSON.stringify(tState.errors)})`);
+      await context.close();
+    }
+
+    // New › From the queue… reports left-out unmatched songs uniformly and honors queueSaving across Queue and Collections
+    {
+      const { page, context, state: uState } = await fx.create(browser, 1280, {
+        role: 'owner',
+        zone: 'kitchen',
+        fixtures: {
+          '/zones': { body: ZONES },
+          '/zones/kitchen/queue': { body: ZONES[0].queue },
+          '/shared/following': { body: [] },
+        },
+        collections: [{ ...fx.summary, id: 'own1', name: 'Own One' }],
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch { /* not for us */ } });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: ZONES }));
+      });
+      const keptSkip = { ...fx.summary, id: 'qskip', name: 'Queue skip', items: 1 };
+      await context.route('**/v1/playlists/qskip', (r) => r.fulfill({ json: { summary: keptSkip, playlist: { name: 'Queue skip', items: [], created_at: 1, updated_at: 2 }, tracks: [], entries: [], local_tracks: [] } }));
+      let holdSave = null;
+      let notifySave = null;
+      let savePosts = 0;
+      await context.route('**/v1/playlists/from-queue', async (r) => {
+        savePosts++;
+        if (notifySave) { notifySave(); notifySave = null; }
+        if (holdSave) await holdSave.wait;
+        return r.fulfill({ json: { skipped: ['u1', 'u2'], playlist: { summary: keptSkip } } });
+      });
+      await fx.go(page, '/playlists');
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From the queue' }).click();
+      await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
+      await page.waitForFunction(() => location.pathname === '/playlist/qskip');
+      const skipToast = await page.locator('#toast').innerText();
+      check(/Saved “Queue skip”; 2 songs left out: not matched to a song yet/.test(skipToast), `From the queue… uses unified left-out unmatched wording (${skipToast})`);
+
+      // Start a slow Queue › Save as collection, navigate in-app to Collections, and try New › From the queue…
+      holdSave = fx.held();
+      const saveHit = new Promise((res) => { notifySave = res; });
+      const postsBefore = savePosts;
+      await fx.go(page, '/queue');
+      await page.locator('#qsave').click();
+      await Promise.race([saveHit, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /playlists/from-queue did not start')), 10000))]);
+      await page.locator('.sidebar .nav-item[data-view="playlists"]').click();
+      await page.waitForFunction(() => location.pathname === '/playlists');
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From the queue' }).click();
+      await page.waitForFunction(() => /Still saving the queue as a collection/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      const busyToast = await page.locator('#toast').innerText();
+      check(/Still saving the queue as a collection/.test(busyToast) && savePosts === postsBefore + 1, `From the queue… honors in-flight queueSaving lock (${busyToast}, posts=${savePosts - postsBefore})`);
+      holdSave.go();
+      await page.waitForTimeout(300);
+      check(uState.errors.length === 0, `From the queue… unified save: no page errors (${JSON.stringify(uState.errors)})`);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

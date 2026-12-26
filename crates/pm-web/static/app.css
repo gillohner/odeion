@@ -1276,9 +1276,9 @@ html[data-shell="phone"] #plhead > .count { flex-basis: 100%; text-align: right;
 .tile .art .tile-pill { position: absolute; left: 8px; top: 8px; margin: 0; background: rgba(0, 0, 0, 0.72); color: #fff; border: 0; font-size: var(--fs-xs); }
 .tile .art .tile-pill.ok { background: var(--accent); color: var(--on-accent); }
 .pl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }
-.pl-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2h); }
-.pl-tags .chips { margin: 0; }
-html[data-shell="phone"] .pl-tags .chip { max-width: 100%; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.pl-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2h); max-width: 100%; min-width: 0; }
+.pl-tags .chips { margin: 0; max-width: 100%; min-width: 0; }
+.pl-tags .chip { max-width: 100%; min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .plshare-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
 .pl-vis-tabs { display: flex; flex-wrap: wrap; gap: var(--sp-1h); margin-bottom: var(--sp-3); }
 .src-badge.ico { width: 24px; height: 24px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.72); color: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.4); }
@@ -3176,19 +3176,18 @@ html[data-shell="phone"] .svc-own > summary { min-height: 44px; }
 html[data-shell="phone"] :is(#hson, #hsoff, [data-hsconnect]) { min-height: 44px; }
 /* The Playlists page's own controls (a listener has the page too): 44 px on phones, like the page's
    other buttons, and 40 px on any other touch screen */
-html[data-shell="phone"] :is(#plcreate, #plname, #plshared) { min-height: 44px; }
+html[data-shell="phone"] #plshared { min-height: 44px; }
 #plshared { flex: 1; min-width: 240px; }
 #rq { width: 360px; }
-/* On a phone each box shares its row with its button (name + Create, link + Open, station search),
+/* On a phone each box shares its row with its button (link + Open, station search),
    so lists start higher; Import keeps a row of its own. A long hint ends in … */
-html[data-shell="phone"] :is(#plname, #plshared, #rq) { flex: 1 1 160px; width: auto; min-width: 0; text-overflow: ellipsis; }
+html[data-shell="phone"] :is(#plshared, #rq) { flex: 1 1 160px; width: auto; min-width: 0; text-overflow: ellipsis; }
 /* Radio station rows on phones: tighter gap/padding (still clearing Save/Remove and Homepage touch layers),
    up to 2 lines for the station name so names aren't clipped to a dozen characters, and safe wrapping for tags. */
 html[data-shell="phone"] [data-st-row] { gap: var(--sp-2h); padding-inline: var(--sp-2h); }
 html[data-shell="phone"] [data-st-row] :is(.name, .sub) { overflow-wrap: anywhere; }
 html[data-shell="phone"] [data-st-row] .name { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 html[data-shell="phone"] [data-st-row] .sub { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
-@media (pointer: coarse) { :is(#plcreate, #plname) { min-height: 40px; } }
 /* Offline (the app's local server): only what this device keeps (STEWARD-DOWNLOADS.md) */
 .nav-item.nav-offline { display: none; }
 body.offline .nav-item.nav-offline { display: flex; }
