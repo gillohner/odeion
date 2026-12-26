@@ -8,9 +8,9 @@
 
   const safeImg = (u) => (u && (u.startsWith('/v1/') || webUrl(u)) ? imgSrc(u) : null);
 
-  const smartSongsOf = (d) => {
+  const smartSongsOf = (d, libGen) => {
     if (Array.isArray(d.items) && d.items.length) {
-      rememberTracks(d.items.map((r) => r.track).filter((t) => t && t.id != null));
+      rememberTracks(d.items.map((r) => r.track).filter((t) => t && t.id != null), libGen);
       return d.items.map((r, k) => {
         const t = r.track;
         const lib = !r.plays_from
@@ -55,7 +55,7 @@
         };
       });
     }
-    rememberTracks((d.tracks || []).filter((t) => t && t.id != null));
+    rememberTracks((d.tracks || []).filter((t) => t && t.id != null), libGen);
     return (d.tracks || []).map((t, k) => ({
       no: k + 1,
       title: t.title,

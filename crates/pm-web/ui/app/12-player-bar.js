@@ -132,11 +132,11 @@
       const id = hyd.queue.shift(); const s = hyd.seen.get(id);
       if (!s) continue;
       if (!creditEls(id).length) { hyd.seen.delete(id); continue; } // no longer on screen
-      const gen = hyd.gen; const ctrl = new AbortController(); let late = false;
+      const gen = hyd.gen; const libGen = state.libGen || 0; const ctrl = new AbortController(); let late = false;
       const timer = setTimeout(() => { late = true; ctrl.abort(); }, ARTIST_READ_MS);
       hyd.reading++; hyd.active.add(ctrl); s.tries++;
       api('GET', `/library/tracks/${id}`, undefined, { signal: ctrl.signal }).then((t) => {
-        rememberTracks([t]);
+        rememberTracks([t], libGen);
         if (gen === hyd.gen && namedCredits(t)) showCredits(id, t); // only the page that asked
       }).catch((e) => {
         if (gen !== hyd.gen || (ctrl.signal.aborted && !late)) return; // left the page: not a failure
@@ -148,7 +148,7 @@
   };
   const hydrateArtistCredits = (root) => {
     $$('[data-credit-track]', root).forEach((el) => {
-      const id = el.dataset.creditTrack; const known = state.trackCache.get('track:' + id);
+      const id = el.dataset.creditTrack; const known = trackRead(id);
       if (known && Array.isArray(known.artists)) { if (namedCredits(known)) showCredits(id, known); return; } // read meanwhile
       if (!/^\d+$/.test(id) || hyd.seen.has(id) || hyd.seen.size >= ARTIST_READS) return;
       hyd.seen.set(id, { tries: 0 }); hyd.queue.push(id);
@@ -192,8 +192,8 @@
     const box = $('#dash'); if (!box || state.view !== 'dashboard') return;
     const z = currentZone(); const np = z && z.now_playing; const raw = np && np.item;
     // A library song queued by another app may come without its details: the library has them
-    const tid = trackIdOf(raw); const known = tid != null ? state.trackCache.get('track:' + tid) : null;
-    if (tid != null && !known && !state.dashAsked) { state.dashAsked = tid; api('GET', `/library/tracks/${tid}`).then((t) => { rememberTracks([t]); state.dashKey = null; drawDashboard(); }).catch(() => {}).finally(() => { state.dashAsked = null; }); }
+    const tid = trackIdOf(raw); const known = tid != null ? trackRead(tid) : null;
+    if (tid != null && !known && !state.dashAsked) { state.dashAsked = tid; const libGen = state.libGen || 0; api('GET', `/library/tracks/${tid}`).then((t) => { rememberTracks([t], libGen); state.dashKey = null; drawDashboard(); }).catch(() => {}).finally(() => { state.dashAsked = null; }); }
     const it = raw && known ? { ...raw, title: raw.title || known.title, artist: raw.artist || artists(known), album: raw.album || (known.album && known.album.title) } : raw;
     const key = it ? `${z.id}|${it.uri}|${it.title}` : `${z ? z.id : ''}|none`;
     if (key !== state.dashKey) {
@@ -460,6 +460,7 @@
   const readAndPlay = async (title, load, play, secs = 20) => {
     const ask = pressAsk();
     const gen = navGen;
+    const libGen = state.libGen || 0;
     const browser = ask.zid === BROWSER;
     const turn = browser ? hereTurn() : null;
     const rw = readWait(ask.zid, title || '', null, secs);
@@ -473,11 +474,11 @@
     const newer = (zid) => (queueAsks.get(zid) || 0) > ask.n;
     const stale = () => (browser || isBrowser() ? newer(BROWSER) : newer(state.zone) || newer(ask.zid));
     try {
-      const data = await load(rw.signal || ac.signal, ask, rw.read);
+      const data = await load(rw.signal || ac.signal, ask, rw.read, libGen);
       // (a Spotify Connect play is called off by a later Play only, not by an add: spotifyPlay)
       if (data && data.plays_from && data.plays_from.mode === 'connect' ? lastStart > ask.n : stale()) return false;
       rw.keep();
-      return await play(data, ask, turn, gen);
+      return await play(data, ask, turn, gen, libGen);
     } catch (er) {
       if ((!er || er.name !== 'AbortError') && !stale()) toast(er.message, 'error');
       return false;

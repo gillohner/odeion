@@ -797,7 +797,7 @@ const K_CAROL = 'c'.repeat(52);
     let wsSend = null;
     const { context, page, state } = await fx.create(browser, 1280, {
       zone: 'z1',
-      fixtures: { '/zones': { body: [Z1, Z2] }, '/zones/z1': { body: Z1 }, '/zones/z2': { body: Z2 }, '/outputs': { body: outputs }, '/zones/z1/queue': { body: q }, '/zones/z1/volume': { body: {} } },
+      fixtures: { '/zones': { body: [Z1, Z2] }, '/zones/z1': { body: Z1 }, '/zones/z2': { body: Z2 }, '/outputs': { body: outputs }, '/zones/z1/queue': { body: q }, '/zones/z1/volume': { body: {} }, '/zones/z2/volume': { body: {} } },
     });
     await context.routeWebSocket(/\/v1\/events/, (ws) => {
       wsSend = (m) => ws.send(JSON.stringify(m));
@@ -841,6 +841,56 @@ const K_CAROL = 'c'.repeat(52);
       }), sliderSel);
       assert.ok(await until(() => vols().slice(sent).some((b) => /71/.test(b))), `the level let go is the one sent (${vols().slice(sent).join()})`);
       assert.ok(await until(() => page.evaluate(() => !window.__dragSlider.isConnected && document.querySelector('[data-zcard="z1"] [data-zt="toggle"]')?.title === 'Play' && !document.querySelector('[data-zcard="z3"]'))), 'the waiting redraw comes after it');
+      // Two sliders held at once and released 50 ms apart while a redraw waits (and a snapshot arrives mid-settle):
+      // even if the first slider's change fires immediately, the second slider's change at +80 ms still sends
+      const z1Vols = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/z1/volume').map((h) => h.body);
+      const z2Vols = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/z2/volume').map((h) => h.body);
+      const sent1 = z1Vols().length;
+      const sent2 = z2Vols().length;
+      const s1Sel = '[data-zcard="z1"] [data-zvol="z1"]';
+      const s2Sel = '[data-zcard="z2"] [data-zvol="z2"]';
+      await page.evaluate(([a, b]) => {
+        const s1 = document.querySelector(a); const s2 = document.querySelector(b);
+        window.__z2Slider = s2;
+        s1.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 11, pointerType: 'touch', isPrimary: true }));
+        s2.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 12, pointerType: 'touch', isPrimary: true }));
+        s1.value = '55'; s1.dispatchEvent(new Event('input', { bubbles: true }));
+        s2.value = '63'; s2.dispatchEvent(new Event('input', { bubbles: true }));
+      }, [s1Sel, s2Sel]);
+      await fx.landed(page, /\/v1\/outputs$/, () => wsSend({ type: 'snapshot', seq: 4, boot: 'fixture-boot', library_rev: 0, zones: [{ ...Z1, transport: 'playing' }, Z2, Z3] }));
+      await until(() => page.evaluate(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Pause'));
+      // Immediate change on s1 while s2 is still settling must keep s2 intact across WS snapshot and allow s2's change
+      await page.evaluate(([a, b]) => {
+        const s1 = document.querySelector(a); const s2 = document.querySelector(b);
+        s1.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 11, pointerType: 'touch', isPrimary: true }));
+        return new Promise((res) => setTimeout(() => {
+          s2.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 12, pointerType: 'touch', isPrimary: true }));
+          s1.value = '55';
+          s1.dispatchEvent(new Event('change', { bubbles: true }));
+          setTimeout(res, 15);
+        }, 25));
+      }, [s1Sel, s2Sel]);
+      assert.equal(await page.evaluate((b) => {
+        const el = document.querySelector(b);
+        return !!el && el === window.__z2Slider && el.dataset.settling === '1';
+      }, s2Sel), true, 's1 change while s2 is settling does not tear down s2');
+      // A live WS zone snapshot arriving while s2 is settling must also defer instead of tearing down s2 before change
+      wsSend({ type: 'snapshot', seq: 5, boot: 'fixture-boot', library_rev: 0, zones: [{ ...Z1, transport: 'paused' }, Z2, Z3] });
+      const endWait = Date.now() + 3000;
+      while (Date.now() < endWait) {
+        if (await page.evaluate(() => document.querySelector('#toggle')?.getAttribute('aria-label') === 'Play')) break;
+        await sleep(5);
+      }
+      assert.equal(await page.evaluate((b) => {
+        const live2 = document.querySelector(b);
+        if (!live2 || live2 !== window.__z2Slider) return false;
+        live2.value = '63';
+        live2.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }, s2Sel), true, 's2 slider still connected after mid-settle WS snapshot');
+      assert.ok(await until(() => z1Vols().slice(sent1).some((b) => /55/.test(b)), 3000), `two sliders released within 100 ms: first slider change sends (${z1Vols().slice(sent1).join()})`);
+      assert.ok(await until(() => z2Vols().slice(sent2).some((b) => /63/.test(b)), 3000), `two sliders released within 100 ms: second slider change still sends (${z2Vols().slice(sent2).join()})`);
+      assert.ok(await until(() => page.evaluate(() => !!document.querySelector('[data-zcard="z3"]'))), 'deferred snapshot redraw applies after both sliders settle');
       assert.deepEqual(state.errors, [], `no page errors: ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   });

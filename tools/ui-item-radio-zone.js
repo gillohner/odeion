@@ -720,6 +720,39 @@ async function connectEdges(browser, width) {
     await p2.waitForSelector('#hshufmine');
     await p2.click('#hshufmine');
     const popHome = await p2.waitForSelector('#zonepop:not([hidden])', { timeout: 3000 }).then(() => true, () => false);
+    // Get started's Shuffle my music while the speaker is gone also checks needZone before askQueue
+    let ws2b = null;
+    const { context: c2b, page: p2b, state: s2b } = await fx.create(browser, width, {
+      fixtures: {
+        ...edgeFixtures,
+        '/me/first-steps': { body: { show: true, steps: [{ id: 'music', done: true }, { id: 'play', done: false, optional: false }] } },
+        '/zones': { body: [z1] },
+        '/zones/z1': { body: z1 },
+      },
+      zone: 'z1',
+      tracks: [fx.track, fx.track2],
+    });
+    await c2b.addInitScript(() => localStorage.setItem('pm.layout', 'phone'));
+    await c2b.routeWebSocket(/\/v1\/events/, (w) => { ws2b = (m) => w.send(JSON.stringify(m)); w.onMessage((m0) => { let j; try { j = JSON.parse(m0); } catch { return; } if (j.type === 'ping') w.send(JSON.stringify({ type: 'pong', id: j.id })); }); w.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [z1] })); });
+    let relSp2; const holdSp2 = new Promise((r) => { relSp2 = r; }); let spAsked2 = 0;
+    await c2b.route('**/v1/sources/spotify/devices', async (r) => { spAsked2++; await Promise.race([holdSp2, new Promise((res) => setTimeout(res, 10000))]); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'sp-phone', name: 'Phone', type: 'Smartphone', is_active: true }]) }); });
+    await fx.go(p2b, '/album/lib-7');
+    await p2b.waitForSelector('#iplay');
+    await p2b.click('#iplay');
+    for (let i = 0; i < 100 && !spAsked2; i++) await p2b.waitForTimeout(40);
+    await p2b.click('[data-bnav="home"]');
+    await p2b.waitForSelector('#setupplay');
+    ws2b({ type: 'snapshot', seq: 1, boot: 'fixture-boot', library_rev: 0, zones: [] });
+    await p2b.waitForFunction(() => /Pick a zone first|that zone|unavailable/i.test(document.querySelector('#h-setup')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
+    await p2b.click('#setupplay');
+    const popSetup = await p2b.waitForSelector('#zonepop:not([hidden])', { timeout: 3000 }).then(() => true, () => false);
+    const m2b = s2b.hits.length;
+    relSp2();
+    await p2b.waitForFunction(() => /Playing on Spotify/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+    const spSent2 = s2b.hits.slice(m2b).some((h) => h.m === 'POST' && h.v === '/sources/spotify/play');
+    const dbg2 = popSetup && spSent2 ? '' : await p2b.evaluate(() => ({ zone: localStorage.getItem('pm.zone'), btn: document.querySelector('#zonebtn')?.textContent, toast: document.querySelector('#toast')?.textContent }));
+    check(popSetup && spSent2, `${tag}: Get started Shuffle my music when no speaker is ready does not cancel an in-flight Spotify Connect play (popSetup=${popSetup}, spSent=${spSent2}${dbg2 ? ', dbg=' + JSON.stringify(dbg2) : ''})`);
+    await c2b.close();
     // Songs' Play all (every song is on the page: playTracks at once) and songs of a service (playSourceItems)
     await p2.keyboard.press('Escape');
     await p2.waitForSelector('#zonepop[hidden]', { state: 'attached' });
@@ -738,6 +771,86 @@ async function connectEdges(browser, width) {
     const spSent = s2.hits.slice(m2).some((h) => h.m === 'POST' && h.v === '/sources/spotify/play');
     check(popShown && popHome && popSongs && popSvc && svcPlay === false && spSent, `${tag}: refused Play, Shuffle my music, Songs' Play all and a service's songs when no speaker is ready do not cancel an in-flight Spotify Connect play (pop=${popShown}, popHome=${popHome}, popSongs=${popSongs}, popSvc=${popSvc}, spSent=${spSent})`);
     await c2.close();
+  }
+
+  // 22. rememberTracks: a track read started before library_changed and answered after it stays marked old
+  {
+    let wsSend = null;
+    let relT1; const holdT1 = new Promise((r) => { relT1 = r; });
+    let holdOld = true;
+    let t1Calls = 0;
+    let curTitle = 'Old Track Title';
+    const { context: c3, page: p3, state: s3 } = await fx.create(browser, width, {
+      fixtures: {
+        '/item/album/lib-7': { body: { ...edgeFixtures['/item/album/lib-7'].body, songs: [{ ...song, title: 'Row Title', track_id: 1, id: 'lib-1', page: 'lib-1', uri: null }] } },
+        '/item/album/lib-7/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+      },
+      zone: 'browser',
+    });
+    await c3.routeWebSocket(/\/v1\/events/, (w) => {
+      wsSend = (m) => w.send(JSON.stringify(m));
+      w.onMessage((m0) => { let j; try { j = JSON.parse(m0); } catch { return; } if (j.type === 'ping') w.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      w.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+    });
+    await c3.route('**/v1/library/tracks/1', async (r) => {
+      t1Calls++;
+      const titleSnap = curTitle;
+      if (holdOld) await Promise.race([holdT1, new Promise((res) => setTimeout(res, 10000))]);
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fx.track, id: 1, title: titleSnap }) });
+    });
+    await fx.go(p3, '/album/lib-7');
+    await p3.waitForSelector('#iplay');
+    await p3.click('#iplay');
+    for (let i = 0; i < 60 && t1Calls < 1; i++) await p3.waitForTimeout(30);
+    curTitle = 'Renamed Track Title';
+    wsSend({ type: 'library_changed', library_rev: 2 });
+    await p3.waitForTimeout(80);
+    const callsBeforeRel = t1Calls;
+    holdOld = false;
+    relT1();
+    await p3.waitForFunction(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0] || {}).title === 'Old Track Title', null, { timeout: 5000 }).catch(() => {});
+    await p3.click('#iplay');
+    await p3.waitForFunction(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0] || {}).title === 'Renamed Track Title', null, { timeout: 5000 }).catch(() => {});
+    const finalTitle = await p3.evaluate(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0] || {}).title || '');
+    check(t1Calls > callsBeforeRel && finalTitle === 'Renamed Track Title', `${tag}: track asked before library_changed and answered after is not treated as fresh (calls=${t1Calls}, beforeRel=${callsBeforeRel}, finalTitle="${finalTitle}")`);
+    // Mixed cached (track 1 from /tracks list) + uncached (track 2) readTracks when library_changed fires while track 2 loads
+    let t2Calls = 0; let relT2; const holdT2 = new Promise((r) => { relT2 = r; }); let hold2 = true;
+    await c3.route('**/v1/library/tracks/2', async (r) => {
+      t2Calls++;
+      if (hold2) await Promise.race([holdT2, new Promise((res) => setTimeout(res, 10000))]);
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fx.track2, id: 2, title: 'Track Two' }) });
+    });
+    await c3.route('**/v1/item/album/lib-77', (r) => r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ...edgeFixtures['/item/album/lib-7'].body,
+        id: 'lib-77',
+        songs: [
+          { ...song, no: 1, title: 'Cached One', track_id: 1, id: 'lib-1', page: 'lib-1', uri: null },
+          { ...song, no: 2, title: 'Uncached Two', track_id: 2, id: 'lib-2', page: 'lib-2', uri: null },
+        ],
+      }),
+    }));
+    await c3.route('**/v1/item/album/lib-77/extras', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ collections: [], related: [], concerts: [], similar: [] }) }));
+    await fx.go(p3, '/tracks');
+    await p3.waitForSelector('#tracklist .track');
+    await fx.go(p3, '/album/lib-77');
+    await p3.waitForSelector('#iplay');
+    await p3.click('#iplay');
+    for (let i = 0; i < 60 && t2Calls < 1; i++) await p3.waitForTimeout(30);
+    curTitle = 'Renamed After Mixed';
+    wsSend({ type: 'library_changed', library_rev: 3 });
+    await p3.waitForTimeout(80);
+    const beforeMixRel = t1Calls;
+    hold2 = false; relT2();
+    await p3.waitForFunction(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[1] || {}).title === 'Track Two', null, { timeout: 5000 }).catch(() => {});
+    await p3.click('#iplay');
+    await p3.waitForFunction(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0] || {}).title === 'Renamed After Mixed', null, { timeout: 5000 }).catch(() => {});
+    const mixedTitle = await p3.evaluate(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0] || {}).title || '');
+    check(t1Calls > beforeMixRel && mixedTitle === 'Renamed After Mixed', `${tag}: mixed cached+uncached readTracks stays old after library_changed (calls=${t1Calls}, before=${beforeMixRel}, title="${mixedTitle}")`);
+    check(!s3.errors.length, `${tag}: no page errors in rememberTracks check`);
+    await c3.close();
   }
 
   check(state.errors.length === 0, `${tag}: no page errors ${state.errors.join('; ')}`);
