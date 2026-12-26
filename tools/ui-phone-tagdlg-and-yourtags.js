@@ -403,6 +403,151 @@ const reachMetrics = (el) => {
         check(!state.errors.length, `${cfg.label}: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
+
+    // 6. Phone-mode Your tags (/tags) with sync_error offers Try again (#ytsyncretry) with >= 44 px
+    //    target, guards busy duplicate submits, restores focus across redraws, and polls /info to
+    //    clear #hsnote once async sync finishes.
+    for (const cfg of [
+      { label: '360-phone', width: 360, height: 640, zoom: 1, android: false },
+      { label: '320-phone', width: 320, height: 568, zoom: 1, android: false },
+      { label: '360-zoom200', width: 360, height: 640, zoom: 2, android: false },
+      { label: '412-android', width: 412, height: 915, zoom: 1, android: true },
+    ]) {
+      let syncErr = 'Homeserver unreachable: o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo_pubky_sync_timeout';
+      let syncPosts = 0;
+      let syncGate = null;
+      let tagsGets = 0;
+      let tagsGate = null;
+      let holdNextTags = false;
+      const { context, page, state } = await fx.create(browser, cfg.width, {
+        mobile: true,
+        touch: true,
+        fixtures: {
+          '/pubky': { body: { user: PID, name: 'Me', connected: true } },
+        },
+      });
+      await page.setViewportSize({ width: cfg.width, height: cfg.height });
+      if (cfg.android) {
+        await context.addInitScript(() => { window.pmDesktop = { platform: 'android', openUrl: () => {}, back: () => {} }; });
+      }
+      await page.route('**/v1/tags?*', async (r) => {
+        tagsGets++;
+        if (holdNextTags && tagsGate) {
+          holdNextTags = false;
+          await tagsGate;
+        }
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [{ label: 'dub', count: 2, uri: fx.SONG }], pending: 0 }) });
+      });
+      await page.route('**/v1/info', (r) => r.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          name: 'This phone',
+          mode: 'phone',
+          offline: false,
+          sync_pending: syncErr ? 1 : 0,
+          sync_error: syncErr,
+          capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'listens', 'songs', 'add-songs', 'homeserver-files', 'service-library', 'home', 'service-downloads', 'lyrics'],
+          library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 },
+        }),
+      }));
+      await page.route('**/v1/pubky/sync', async (r) => {
+        syncPosts++;
+        if (syncGate) await syncGate;
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      });
+      try {
+        await fx.go(page, '/tags');
+        if (cfg.zoom > 1) await textZoom(page, cfg.zoom);
+        const retryBtn = page.locator('#ytsyncretry');
+        await retryBtn.waitFor({ timeout: 5000 });
+        const m = await page.evaluate(() => {
+          const btn = document.querySelector('#ytsyncretry');
+          const r = btn.getBoundingClientRect();
+          const noteEl = document.querySelector('#hsnote');
+          const note = noteEl.getBoundingClientRect();
+          const mainEl = document.querySelector('#main');
+          return {
+            noteText: noteEl.textContent.trim(),
+            w: Math.round(r.width),
+            h: Math.round(r.height),
+            inView: r.left >= 0 && r.right <= innerWidth + 0.5 && note.right <= innerWidth + 0.5,
+            noteOv: Math.round(noteEl.scrollWidth - noteEl.clientWidth),
+            mainOv: Math.round(mainEl.scrollWidth - mainEl.clientWidth),
+            ov: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          };
+        });
+        check(/Sync paused: Homeserver unreachable/.test(m.noteText) && m.h >= 43.5 && m.inView && m.ov <= 0 && m.noteOv <= 0 && m.mainOv <= 0,
+          `${cfg.label}: phone Your tags sync_error shows 44 px Try again without overflow (${JSON.stringify(m)})`);
+        if (cfg.label === '360-phone') {
+          await page.screenshot({ path: path.join(SHOTS, 'yourtags-sync-error-360.png') });
+          // First retry: stays busy while /pubky/sync is in flight, ignores duplicate Enter,
+          // survives an auto-poll completing while /pubky/sync is still pending, and redraws
+          // with a new #ytsyncretry node that receives focus when error persists.
+          let releaseSync;
+          syncGate = new Promise((res) => { releaseSync = res; });
+          await page.evaluate(() => { window.__oldRetryBtn = document.querySelector('#ytsyncretry'); });
+          await retryBtn.focus();
+          await page.keyboard.press('Enter');
+          for (let i = 0; i < 100 && syncPosts < 1; i++) await sleep(20);
+          await page.keyboard.press('Enter');
+          const busyMid = await page.evaluate(() => {
+            const b = document.querySelector('#ytsyncretry');
+            return b ? { focused: document.activeElement === b, disabled: b.disabled, busy: b.getAttribute('aria-busy'), ariaDis: b.getAttribute('aria-disabled') } : null;
+          });
+          check(syncPosts === 1 && !!busyMid && busyMid.focused && !busyMid.disabled && busyMid.busy === 'true' && busyMid.ariaDis === 'true',
+            `${cfg.label}: #ytsyncretry guards busy repeat submits without disabled (${JSON.stringify({ syncPosts, busyMid })})`);
+          syncGate = null;
+          releaseSync();
+          await page.waitForFunction(() => {
+            const b = document.querySelector('#ytsyncretry');
+            return b && b !== window.__oldRetryBtn && document.activeElement === b;
+          }, null, { timeout: 5000 });
+          check(syncPosts === 1, `${cfg.label}: #ytsyncretry restores focus to the redrawn button when error stays (${syncPosts})`);
+
+          // Second retry: wait until a background auto-poll is already in flight, then press
+          // #ytsyncretry while POST /v1/pubky/sync stays in flight and the earlier auto-poll
+          // resolves with a different sync_error; yourTagsGen++ must abort the stale poll so
+          // the busy button is not replaced or re-submitted before the retry finishes.
+          let releasePoll;
+          tagsGate = new Promise((res) => { releasePoll = res; });
+          syncErr = 'Different transient error';
+          holdNextTags = true;
+          const getsAtFirstDone = tagsGets;
+          for (let i = 0; i < 100 && tagsGets === getsAtFirstDone; i++) await sleep(50);
+          check(tagsGets > getsAtFirstDone, `${cfg.label}: background auto-poll started before second retry`);
+          let releaseSecond;
+          syncGate = new Promise((res) => { releaseSecond = res; });
+          await page.evaluate(() => { window.__oldRetryBtn2 = document.querySelector('#ytsyncretry'); });
+          await page.keyboard.press('Enter');
+          for (let i = 0; i < 100 && syncPosts < 2; i++) await sleep(20);
+          await sleep(350);
+          tagsGate = null;
+          releasePoll();
+          await sleep(100);
+          await page.keyboard.press('Enter');
+          const midPoll = await page.evaluate(() => {
+            const b = document.querySelector('#ytsyncretry');
+            return b ? { sameNode: b === window.__oldRetryBtn2, busy: b.getAttribute('aria-busy') } : null;
+          });
+          check(syncPosts === 2 && !!midPoll && midPoll.sameNode && midPoll.busy === 'true',
+            `${cfg.label}: stale in-flight auto-poll does not replace busy #ytsyncretry (${JSON.stringify({ syncPosts, midPoll })})`);
+          syncGate = null;
+          releaseSecond();
+          await page.waitForFunction(() => {
+            const b = document.querySelector('#ytsyncretry');
+            return b && b !== window.__oldRetryBtn2 && document.activeElement === b;
+          }, null, { timeout: 5000 });
+          check(syncPosts === 2, `${cfg.label}: second #ytsyncretry survives slow flight + stale poll and focuses redrawn button (${syncPosts})`);
+          syncErr = null;
+          await page.waitForFunction(() => !document.querySelector('#hsnote'), null, { timeout: 8000 });
+          const after = await page.evaluate(() => document.activeElement?.dataset?.ytrename || document.activeElement?.id || document.activeElement?.tagName);
+          check(after === 'dub', `${cfg.label}: async poll clears #hsnote once sync_error clears and focuses row control (${after})`);
+          await page.screenshot({ path: path.join(SHOTS, 'yourtags-sync-cleared-360.png') });
+        }
+        check(!state.errors.length, `${cfg.label}: no page errors in Your tags sync retry (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
   } finally {
     await browser.close();
   }
