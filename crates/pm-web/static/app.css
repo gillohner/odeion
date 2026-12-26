@@ -2681,17 +2681,15 @@ html[data-shell="phone"] #jobpop, html[data-shell="phone"] #volpop { width: auto
 /* A picker's line of text (reading, none inside, an error with Try again) sits in the rows' inset, not on the list's edge */
 .picker > p { margin: 0; padding: var(--sp-2) var(--sp-2h); }
 .picker .list-row + p { border-top: 1px solid var(--line); }
-/* Search: one scrolling row of sources on phones */
+/* Search: one scrolling row of sources on phones (all widths/heights, including Layout › Phone) and narrow tablets */
 @media (max-width: 720px) {
   .scopechips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: -14px; margin-right: -14px; padding: 0 var(--sp-3h); scroll-padding-inline: 14px; }
   .scopechips::-webkit-scrollbar { display: none; }
   .scopechips .chip { flex: none; }
 }
-@media (max-height: 500px) {
-  html[data-shell="phone"] .scopechips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: calc(-1 * var(--main-l, var(--sp-3h))); margin-right: calc(-1 * var(--main-r, var(--sp-3h))); padding: var(--sp-2) var(--main-r, var(--sp-3h)) var(--sp-2) var(--main-l, var(--sp-3h)); margin-top: -4px; margin-bottom: var(--sp-2); scroll-padding-inline: var(--main-l, var(--sp-3h)) var(--main-r, var(--sp-3h)); }
-  html[data-shell="phone"] .scopechips::-webkit-scrollbar { display: none; }
-  html[data-shell="phone"] .scopechips .chip { flex: none; }
-}
+html[data-shell="phone"] .scopechips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: calc(-1 * var(--main-l, var(--sp-3h))); margin-right: calc(-1 * var(--main-r, var(--sp-3h))); padding: 0 var(--main-r, var(--sp-3h)) 0 var(--main-l, var(--sp-3h)); scroll-padding-inline: var(--main-l, var(--sp-3h)) var(--main-r, var(--sp-3h)); }
+html[data-shell="phone"] .scopechips::-webkit-scrollbar { display: none; }
+html[data-shell="phone"] .scopechips .chip { flex: none; }
 /* Search on a phone: the words stay in the search box at the top, so "Results for …" is said only to
    screen readers (the page keeps its heading) and the results start right under the source chips */
 html[data-shell="phone"] .page-head.shead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -3496,6 +3494,7 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      sheet tabs are a desktop thing and wrap up to 1100 px) */
   .np-jump-chips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -8px; margin-bottom: var(--sp-2); }
   @media (max-width: 720px) { .scopechips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -4px; margin-bottom: var(--sp-2); } }
+  html[data-shell="phone"] .scopechips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -4px; margin-bottom: var(--sp-2); }
   /* (Search's title keeps its 12 px over the chips: 4 px of margin over the 8 px of padding) */
   @media (max-width: 720px) { html:not([data-shell="phone"]) .main > .page-head.shead + .sbar > .scopechips { margin-top: var(--sp-1); } }
   /* Wider, the filters' 8 px under the source chips was all reach: a tap just under Library pressed the
@@ -3548,8 +3547,7 @@ html[data-shell="phone"] .list-row > .row-actions.yourtag-acts { gap: var(--sp-2
   html[data-shell="phone"] .zone-card .zc-controls > [data-zt="next"]::before { content: ''; position: absolute; inset: -6px -6px -6px -3px; z-index: var(--z-below); }
   html[data-shell="phone"] .zone-card .zc-vol > .zc-mute::before { content: ''; position: absolute; inset: -3px -6px -6px -3px; z-index: var(--z-below); }
   html[data-shell="phone"] :is(.facets, .facets .facet) { row-gap: var(--sp-2); }
-  @media not all and (max-width: 720px) { html[data-shell="phone"] .scopechips { row-gap: var(--sp-2); } }
-  @media (max-width: 720px) { html[data-shell="phone"] .scopechips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -4px; margin-bottom: var(--sp-2); } }
+  html[data-shell="phone"] .scopechips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -4px; margin-bottom: var(--sp-2); }
   html[data-shell="phone"] .qualchips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -8px; margin-bottom: var(--sp-2); }
   html[data-shell="phone"] .main > .page-head + .qualchips { margin-top: var(--sp-1); }
 }

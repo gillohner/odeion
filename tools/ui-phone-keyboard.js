@@ -206,6 +206,27 @@ const stateSnapshot = (page) => page.evaluate(() => {
       check(!state.errors.length, `desktop no page errors${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
       await context.close();
     }
+
+    // 3. Small coarse tablet/phone landscape: shrinking to <= 440px while a text field has focus
+    //    keeps desktop until focus leaves, then switches to phone on focusout without another resize
+    {
+      const { context, page, state } = await fx.create(browser, 412, { mobile: true, touch: true });
+      await page.setViewportSize({ width: 740, height: 480 });
+      await fx.go(page, '/');
+      await page.waitForSelector('#search');
+      const startShell = await page.evaluate(() => document.documentElement.dataset.shell);
+      await page.click('#search');
+      await page.setViewportSize({ width: 740, height: 420 });
+      await sleep(120);
+      const focusedShell = await page.evaluate(() => document.documentElement.dataset.shell);
+      await page.evaluate(() => document.getElementById('search')?.blur());
+      await sleep(120);
+      const blurredShell = await page.evaluate(() => document.documentElement.dataset.shell);
+      check(startShell === 'desktop' && focusedShell === 'desktop' && blurredShell === 'phone',
+        `short-landscape focusout switches desktop -> phone (${startShell} -> ${focusedShell} -> ${blurredShell})`);
+      check(!state.errors.length, `short-landscape focusout no page errors${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

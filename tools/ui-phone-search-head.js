@@ -185,6 +185,32 @@ const fmt = (m) => `box ${m.search && m.search.bottom}, heading ${m.head && `${m
         check(!run.state.errors.length, `land-740: no page errors (${run.state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+    // Settings > Layout > Phone on a wide, tall window (800x900) keeps Search scopes on one scrolling row
+    {
+      const services = ['tidal', 'qobuz', 'spotify', 'deezer', 'bandcamp', 'soundcloud', 'youtube', 'jamendo'].map((id, i) => ({ id, name: ['TIDAL', 'Qobuz', 'Spotify', 'Deezer', 'Bandcamp', 'SoundCloud', 'YouTube', 'Jamendo'][i], enabled: true, status: 'signed in', features: ['search'] }));
+      const run = await fx.create(browser, 800, { searchHits, fixtures: { '/sources': { body: services } } });
+      await run.context.addInitScript(() => { try { localStorage.setItem('pm.layout', 'phone'); } catch {} });
+      const { page, context } = run;
+      try {
+        await page.setViewportSize({ width: 800, height: 900 });
+        await fx.go(page, '/search?q=journey');
+        await page.waitForSelector('#sresults section'); await page.waitForTimeout(300);
+        const widePhone = await page.evaluate(() => {
+          const sc = document.querySelector('#scopechips');
+          const chips = [...document.querySelectorAll('#scopechips .chip')].filter((e) => e.getClientRects().length);
+          const rows = new Set(chips.map((c) => Math.round(c.getBoundingClientRect().top))).size;
+          return {
+            shell: document.documentElement.dataset.shell,
+            wrap: sc ? getComputedStyle(sc).flexWrap : '',
+            rows,
+            ow: document.documentElement.scrollWidth - innerWidth,
+          };
+        });
+        check(widePhone.shell === 'phone' && widePhone.wrap === 'nowrap' && widePhone.rows === 1 && widePhone.ow <= 0,
+          `layout-phone-800x900: source chips stay one row without wrapping (${JSON.stringify(widePhone)})`);
+        check(!run.state.errors.length, `layout-phone-800x900: no page errors (${run.state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`\n${passed} passed; ${failed} failed`);
   if (failed) process.exitCode = 1;
