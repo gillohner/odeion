@@ -460,6 +460,80 @@ async function runCase(browser, cfg) {
   await page.press('input[data-htag-add="song"]', 'Escape');
   await redraw();
 
+  // Pressing between suggestions or cancelling a touch on a suggestion (scroll) closes an empty input on blur
+  await page.click('[data-htag-plus="song"]');
+  await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
+  await page.focus('input[data-htag-add="song"]');
+  await page.evaluate(() => {
+    const sg = document.querySelector('[data-htag-sugg="song"]');
+    sg.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    sg.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    document.querySelector('input[data-htag-add="song"]').blur();
+  });
+  await blurTimerOver();
+  const closedBetween = !(await page.$('input[data-htag-add="song"]'));
+  check(closedBetween, `${cfg.label}: pressing between suggestions closes empty input on blur`);
+  if (!closedBetween) await page.press('input[data-htag-add="song"]', 'Escape');
+
+  await page.click('[data-htag-plus="song"]');
+  await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
+  await page.focus('input[data-htag-add="song"]');
+  await page.evaluate(() => {
+    const chip = document.querySelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
+    chip.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    chip.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true }));
+    document.querySelector('input[data-htag-add="song"]').blur();
+  });
+  await blurTimerOver();
+  check(!(await page.$('input[data-htag-add="song"]')), `${cfg.label}: pointercancel on suggestion closes empty input on blur`);
+
+  // Focusing the input while suggestions are still loading with pendingSugg clears pendingSugg across a redraw
+  ownTags = [{ label: 'ambient', uri: SONG }, { label: 'melodic', uri: SONG }];
+  failPut = true;
+  await redraw();
+  const delBtn3 = await page.waitForSelector('#htags [data-htag-del="song"][data-label="melodic"]', { state: 'attached' });
+  await delBtn3.evaluate((b) => b.closest('.tagitem')?.removeAttribute('hidden'));
+  let releaseDelPend; let releasePutPend; let releaseSuggPend = () => {};
+  holdDel = new Promise((res) => { releaseDelPend = res; });
+  const delsBefore3 = dels;
+  await page.click('#htags [data-htag-del="song"][data-label="melodic"]');
+  await until(() => dels > delsBefore3, 4000);
+  await page.click('[data-htag-plus="song"]');
+  await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
+  await page.fill('input[data-htag-add="song"]', 'amb');
+  holdPut = new Promise((res) => { releasePutPend = res; });
+  const putsBeforePend = puts.length;
+  await page.click('[data-htag-sugg="song"] [data-tsugg="chill"]');
+  await until(() => puts.length > putsBeforePend, 4000);
+  holdSugg = new Promise((res) => { releaseSuggPend = res; });
+  let releaseDiscPend;
+  holdDiscover = new Promise((res) => { releaseDiscPend = res; });
+  discoverTags = [['ambient', 2], ['melodic', 1], ['synth', 1]];
+  releaseDelPend(); holdDel = null;
+  await page.waitForFunction(() => !document.querySelector('#htags [data-htag-del="song"][data-label="melodic"]'));
+  releasePutPend(); holdPut = null;
+  await refused();
+  await page.waitForFunction(() => document.querySelector('[data-htag-sugg="song"]')?.dataset?.pendingSugg != null, null, { timeout: 4000 });
+  await page.focus('input[data-htag-add="song"]');
+  releaseDiscPend(); holdDiscover = null;
+  await page.waitForSelector('#htags [data-htag-open="synth"]', { state: 'attached' });
+  const pendAfterInputRedraw = await page.evaluate(() => ({
+    focused: document.activeElement === document.querySelector('input[data-htag-add="song"]'),
+    pending: document.querySelector('[data-htag-sugg="song"]')?.dataset?.pendingSugg ?? null,
+  }));
+  await page.evaluate(() => document.querySelector('input[data-htag-add="song"]').blur());
+  holdSugg = null; releaseSuggPend();
+  await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
+  await sleep(120);
+  const stolenBySugg = await page.evaluate(() => document.activeElement?.dataset?.tsugg || null);
+  check(pendAfterInputRedraw.focused && pendAfterInputRedraw.pending === null && stolenBySugg === null, `${cfg.label}: drawHeroTags drops pendingSugg when input itself has focus (${JSON.stringify(pendAfterInputRedraw)}, stolen=${stolenBySugg})`);
+  failPut = false;
+  ownTags = [{ label: 'ambient', uri: SONG }, { label: 'melodic', uri: SONG }];
+  await page.fill('input[data-htag-add="song"]', '');
+  await page.press('input[data-htag-add="song"]', 'Escape');
+  await redraw();
+  await redraw();
+
   // The person goes into the box while the suggestion is saved. The page drawn again keeps the focus there and the caret
   // its place in the word; an empty box goes, and its + has the focus (read before Pubky's answer, which draws the tags again)
   for (const word of ['ambi', '']) {

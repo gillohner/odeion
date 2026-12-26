@@ -387,23 +387,28 @@
   // Errors in people's words: what happened and what to do, in one line. The node's own wording
   // passes through; raw service answers ("…answered 403 Forbidden: …") are translated, and the raw
   // text stays on the error as `raw` (UX review: wording leaks internals).
-  const SVC_WORDS = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', deezer: 'Deezer', jamendo: 'Jamendo', subsonic: 'Subsonic', jellyfin: 'Jellyfin', archive: 'The Internet Archive', audius: 'Audius', radio: 'The radio directory', pubky: 'Your homeserver', homeserver: 'Your homeserver', pinakes: 'Pinakes', listenbrainz: 'ListenBrainz' };
+  const SVC_WORDS = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', deezer: 'Deezer', jamendo: 'Jamendo', subsonic: 'Subsonic', jellyfin: 'Jellyfin', archive: 'The Internet Archive', audius: 'Audius', radio: 'The radio directory', pubky: 'Your homeserver', homeserver: 'Your homeserver', pinakes: 'Pinakes', listenbrainz: 'ListenBrainz', lastfm: 'Last.fm', youtube: 'YouTube' };
+  const SVC_LEAD = { 'last.fm': 'lastfm', 'internet archive': 'archive', 'the internet archive': 'archive', 'youtube search': 'youtube', youtube: 'youtube', 'radio directory': 'radio', 'the radio directory': 'radio', 'your subsonic server': 'subsonic' };
+  const NO_SVC_SETTINGS = new Set(['pubky', 'homeserver', 'pinakes', 'listenbrainz', 'lastfm', 'radio', 'archive', 'audius']);
   const isBusyError = (raw) => /answered 429|\b429\b|rate.?limit|too many|\bis busy\b/i.test(String(raw || ''));
   const humanError = (raw, path = '') => {
     const text = String(raw || '');
     // ("your homeserver: …" is the person's own; "their homeserver: …" is the one of whoever shared it)
     const own = /\b(?:your|the) (homeserver)\b/i.exec(text); const theirs = /\btheir homeserver\b/i.test(text);
-    const lead = /^([a-z]+)(?:: |\s+(?:answered|refused|returned|timed|needs|wants|is|isn't)\b)/i.exec(text);
-    const leadKey = lead && lead[1].toLowerCase() !== 'pubky' && SVC_WORDS[lead[1].toLowerCase()] ? lead[1].toLowerCase() : '';
-    const svcKey = ((/^\/sources\/([a-z]+)/.exec(path) || /^([a-z]+): /.exec(text) || (leadKey && [0, leadKey]) || (!theirs && own) || [])[1] || '').toLowerCase();
+    const lead = /^(last\.fm|(?:the )?internet archive|youtube(?: search)?|(?:the )?radio directory|your subsonic server|[a-z]+)(?:: |\s+(?:answered|refused|returned|timed|needs|wants|is|isn't)\b)/i.exec(text);
+    const rawLead = lead ? lead[1].toLowerCase() : '';
+    const leadKey = SVC_LEAD[rawLead] || (rawLead !== 'radio' && rawLead !== 'archive' && SVC_WORDS[rawLead] ? rawLead : '');
+    const colon = /^([a-z]+): /i.exec(text);
+    const colonKey = colon && !['radio', 'archive'].includes(colon[1].toLowerCase()) ? colon[1].toLowerCase() : '';
+    const svcKey = ((/^\/sources\/([a-z]+)/.exec(path) || (leadKey && [0, leadKey]) || (colonKey && [0, colonKey]) || (!theirs && own) || [])[1] || '').toLowerCase();
     const who = SVC_WORDS[svcKey] || (svcKey ? svcKey[0].toUpperCase() + svcKey.slice(1) : theirs ? 'Their homeserver' : 'The service');
-    const where = svcKey && SVC_WORDS[svcKey] && svcKey !== 'pubky' && svcKey !== 'homeserver' && svcKey !== 'pinakes' ? ' · Settings › Music services' : '';
+    const where = svcKey && SVC_WORDS[svcKey] && !NO_SVC_SETTINGS.has(svcKey) ? ' · Settings › Music services' : '';
     if (/deserializ|missing field|invalid type|unknown variant|at line \d+ column/i.test(text)) return "The node didn't understand that request. Reload the page and try again.";
     if (/premium/i.test(text)) return `${who} needs a Premium plan for this${where}.`;
     if (/answered 401|unauthori[sz]ed|invalid[_ ]token|token (has )?expired/i.test(text)) return `${who} wants you to sign in again${where}.`;
     if (/answered 403|forbidden/i.test(text)) return `${who} refused this request (your plan or region may not include it)${where}.`;
     if (/answered 404|not found/i.test(text) && /answered/.test(text)) return `${who} doesn't have this any more.`;
-    if (/answered 429|rate.?limit|too many requests|Pubky is busy \(429\)/i.test(text)) return `${svcKey || !/\bpubky\b/i.test(text) ? who : 'Pubky'} is busy; try again in a minute.`;
+    if (/answered 429|rate.?limit|too many requests|Pubky is busy \(429\)/i.test(text)) return `${svcKey === 'pubky' || (!svcKey && /\bpubky\b/i.test(text)) ? 'Pubky' : who} is busy; try again in a minute.`;
     if (/answered 5\d\d|bad gateway|service unavailable/i.test(text)) return `${who} isn't answering right now; try again later.`;
     if (/timed? ?out|deadline/i.test(text)) return `${who} took too long to answer; try again.`;
     if (/error sending request|connection refused|dns error|could not resolve/i.test(text)) return `Couldn't reach ${who.replace(/^(The|Your|Their) /, (w) => w.toLowerCase())}; check the node's internet connection.`;
