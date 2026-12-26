@@ -34,7 +34,7 @@ const CONCERTS_TWO = [
   { title: 'Festival in Ghent', description: 'Sun 21:00', site: 'example.com', page: 'https://example.com/ghent' },
 ];
 const COLLS_PREPEND = {
-  count: 3,
+  count: 1003,
   items: [
     { id: '0035WKVKQDHXX', author: ALICE, name: 'Added first', mine: false },
     ...COLLS_TWO.items,
@@ -174,6 +174,12 @@ const SIZES = [
         return { idx: document.activeElement?.dataset?.icoll || null, text: document.activeElement?.textContent || '' };
       }));
       check(collIdFocus && collIdFocus.idx === '2' && /Late night/.test(collIdFocus.text), `${label}: prepending to In collections keeps focus on Late night at [data-icoll="2"] (${JSON.stringify(collIdFocus)})`);
+      const collCounts = await page.evaluate(() => ({
+        note: document.querySelector('#icollections .section-head .muted')?.textContent?.trim() || '',
+        more: document.querySelector('#icollections .icoll-more')?.textContent?.trim() || '',
+      }));
+      check(collCounts.note === '1,003 public collections on Pubky' && collCounts.more === 'and 1,000 more',
+        `${label}: In collections formats large collection counts (${JSON.stringify(collCounts)})`);
 
       await page.locator('#iconcerts [data-iconcert="0"]').focus();
       extrasGate = gate();
