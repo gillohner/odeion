@@ -2747,6 +2747,9 @@ html[data-shell="phone"] .popover.menu.sheet .pop-item, html[data-shell="phone"]
 html[data-shell="phone"] #jobpop, html[data-shell="phone"] #volpop { width: auto; }
 .popover.sheet-drag { transition: none !important; }
 .picker { max-height: 50vh; overflow: auto; margin: var(--sp-2h) 0; }
+.picker:empty { display: none; }
+.dialog #ppfail { margin-top: var(--sp-2); margin-bottom: var(--sp-2); }
+html[data-shell="phone"] .dialog:has(> .picker)[open] > #ppfail { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
 .picker .list-row { width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); font: inherit; color: var(--fg); cursor: pointer; }
 .picker .list-row:first-child { border-top: 0; }
 .picker .list-row:hover { background: var(--surface-2); }
