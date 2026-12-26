@@ -119,7 +119,15 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
 });
 
 async function checkPerson(browser, width, opts, label) {
-  const { page, context, state } = await fx.create(browser, width, { ...opts, fixtures });
+  const unfollowFixtures = {
+    ...fixtures,
+    '/shared/following': {
+      body: [
+        { user: PK2, id: SHID, link: `pubky://${PK2}/pub/social/v1/posts/${SHID}`, name: 'Gone Shared Mix', items: 0, covers: [], gone: true },
+      ],
+    },
+  };
+  const { page, context, state } = await fx.create(browser, width, { ...opts, fixtures: unfollowFixtures });
   try {
     if (opts.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
     if (opts.phoneShell) {
@@ -147,6 +155,75 @@ async function checkPerson(browser, width, opts, label) {
       const sq = await reach(page, '[data-copykey]');
       const okFit = await page.evaluate(() => Math.max(...[document.documentElement, document.getElementById('main')].map((n) => n.scrollWidth - n.clientWidth)) <= 0);
       check(Math.abs(sq.w - 28) < 1 && sq.hitW >= 43.5 && okFit, `${label} z200: Copy key keeps 28 px width and >= 44 px reach beside a wide key (${sq.w.toFixed(1)} px, hit=${sq.hitW.toFixed(1)} px)`);
+    }
+    if (opts.expect44) {
+      // Collections > Following: Unfollow tile button reaches >= 44 px in both touch phones and Layout: Phone,
+      // and clicking empty heading area during an in-flight Unfollow does not pull focus to #plnew.
+      await fx.go(page, '/playlists');
+      await page.waitForSelector('[data-funfollow="0"]');
+      await sleep(150);
+      const uf = await reach(page, '[data-funfollow="0"]');
+      check(uf.hitW >= 43.5 && uf.hitH >= 43.5, `${label}: Collections Following Unfollow reach >= 44x44 px (${uf.hitW.toFixed(1)}x${uf.hitH.toFixed(1)})`);
+      if (opts.phoneShell) await page.screenshot({ path: path.join(SHOTS, `following-unfollow-${label}.png`) });
+      if (width === 360) {
+        let bmGate = null;
+        await context.route('**/v1/bookmarks*', async (route) => {
+          if (route.request().method() === 'DELETE') {
+            if (bmGate) await bmGate;
+            return route.fulfill({ json: { ok: true } });
+          }
+          return route.continue();
+        });
+        let releaseBm;
+        bmGate = new Promise((res) => { releaseBm = res; });
+        await page.locator('[data-funfollow="0"]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
+        await page.mouse.click(230, 5);
+        releaseBm();
+        bmGate = null;
+        await page.waitForFunction(() => !document.querySelector('[data-funfollow]'), null, { timeout: 3000 });
+        const actId = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
+        check(actId === 'BODY', `${label}: tapping empty bar while Unfollow runs does not pull focus to #plnew (active=${actId})`);
+
+        // Pressing the same busy Unfollow button again still moves focus to #plnew once removed (watchAct(had, b))
+        await fx.go(page, '/playlists');
+        await page.waitForSelector('[data-funfollow="0"]');
+        bmGate = new Promise((res) => { releaseBm = res; });
+        await page.locator('[data-funfollow="0"]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
+        await page.locator('[data-funfollow="0"]').click({ force: true });
+        releaseBm();
+        bmGate = null;
+        await page.waitForFunction(() => !document.querySelector('[data-funfollow]'), null, { timeout: 3000 });
+        const movedToNew = await page.evaluate(() => document.activeElement?.id === 'plnew');
+        check(movedToNew, `${label}: repeating press on busy Unfollow keeps focus transition to #plnew`);
+
+        // In-place Collections redraw while Unfollow is in flight still removes the unfollowed tile
+        let sendWs = null;
+        await context.routeWebSocket(/\/v1\/events/, (ws) => {
+          sendWs = (msg) => ws.send(JSON.stringify(msg));
+          ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+          ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+        });
+        await fx.go(page, '/playlists');
+        await page.waitForSelector('[data-funfollow="0"]');
+        bmGate = new Promise((res) => { releaseBm = res; });
+        await page.locator('[data-funfollow="0"]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
+        if (sendWs) {
+          sendWs({ type: 'library_changed', library_rev: 99 });
+          await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"]') && !document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
+        }
+        releaseBm();
+        bmGate = null;
+        await page.waitForFunction(() => !document.querySelector('[data-funfollow]'), null, { timeout: 3000 });
+        const afterRedrawFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
+        check((await page.locator('[data-funfollow]').count()) === 0 && afterRedrawFocus === 'plnew', `${label}: Unfollow after in-place redraw removes tile and moves focus to #plnew (active=${afterRedrawFocus})`);
+        await context.unroute('**/v1/bookmarks*');
+      }
     }
     check(!state.errors.length, `${label}: no page errors`);
   } finally { await context.close(); }

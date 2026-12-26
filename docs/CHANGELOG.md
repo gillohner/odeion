@@ -17,6 +17,10 @@ Newest first. Dates are when the change landed on `main`.
 - **While a suggested tag is being saved on a song, album or artist page, you can go on typing and press other suggestions.** The pressed tag shows that it is busy wherever it stands and is sent once. A tag that is refused keeps the focus, so a phone's keyboard stays closed. Tests: `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-hero-tags-picker-focus.js`.
 - ***Try again* on a tag page or a Home section leaves nothing behind that listens to your next presses.** Test: `tools/ui-tag-retry-focus.js`.
 
+### 2026-12-26
+
+- **In *Layout › Phone* on a wide screen, *Unfollow* on an unavailable followed collection has a full 44 px tap target,** and tapping elsewhere on *Collections* while *Unfollow* is at work no longer pulls focus back. Test: `tools/ui-phone-social-collections.js`.
+
 ### 2026-12-25
 
 - ***Bring files here* keeps your folder path on a blank or failed submit** so you can fix it without re-opening the dialog and re-typing it, and still tracks a started job if you close the dialog while it starts. Submitting a blank API token on the Log in screen asks you to paste a token and puts focus in the box, and other node errors stay on the Log in screen instead of signing you in. Tests: `tools/ui-copy-jobs-retry.js`, `tools/ui-logout-limit.js`.
