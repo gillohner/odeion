@@ -367,7 +367,8 @@
     const again = redrawing('tags');
     const pendingFocus = ytPendingFocus && ytPendingFocus.gen === navGen ? ytPendingFocus.focus : null;
     ytPendingFocus = null;
-    const act = watchAct(!!pendingFocus);
+    const hadFocus = main.contains(document.activeElement) && document.activeElement !== main;
+    const act = watchAct(!!pendingFocus || hadFocus);
     if (!again) loading();
     const hsNoteOf = (hs) => {
       if (phoneMode()) {
@@ -414,8 +415,7 @@
       if (autoSync && again && $('#yourtags', main)) { scheduleYtSync(); return; } // (keep list shown and retry when a background sync poll fails)
       main.innerHTML = backBtn(backTo[0], backTo[1]) + pageHead('Your tags') + failedHtml(e);
       $('[data-back]', main).onclick = () => goBack(backTo[0]);
-      retryOn(main, () => render());
-      const rb = pendingFocus && !act.acted() && lostFocus() && $('[data-failed] [data-retry]', main); if (rb) rb.focus({ preventScroll: true });
+      const rb = (hadFocus || pendingFocus) && !act.acted() && lostFocus() && $('[data-failed] [data-retry]', main); if (rb) rb.focus({ preventScroll: true });
       return;
     }
     if (!live()) { act.stop(); return; }
@@ -483,8 +483,11 @@
       toast(`${what} (${countOf(n, 'items')})${rep.waiting ? ' · the rest goes to your homeserver as soon as it answers' : ''}${kept ? ` · ${countOf(kept, 'items')} keep the old tag: your homeserver refused the new one` : ''}`, kept ? 'error' : undefined);
     };
 
+    const requireTagPick = ({ text, focusField }) => {
+      if (!cleanTag(text)) { toast('Enter a tag', 'error'); focusField(); return false; }
+    };
     const drawList = () => {
-      const q = ($('#filter', main)?.value || '').trim().toLowerCase();
+      const q = ($('#filter', main)?.value || '').trim().toLowerCase().replace(/^#+/, '');
       const shown = q ? entries.filter((x) => x.label.includes(q)) : entries;
       const list = $('#yourtags', main); if (!list) return;
       if (!shown.length) {
@@ -517,8 +520,9 @@
           const r = await choiceDialog({
             title: `Rename #${from}`,
             text: `All items with this tag get the new tag before the old tag is removed.${keptNote}`,
-            field: { label: 'New tag name', value: from },
+            field: { label: 'New tag name', value: from, required: true },
             choices: [{ label: 'Rename', value: true, primary: true }],
+            onPick: requireTagPick,
           });
           const to = r && r.text ? cleanTag(r.text) : '';
           if (!r || !to || to === from) { tr.restore(); return; }
@@ -625,8 +629,9 @@
           const r = await choiceDialog({
             title: `Merge ${sources.length} tags`,
             text: `Combining ${sources.map((s) => `#${s}`).join(', ')}. Every item gets the tag you keep before the others are removed. This can’t be undone.${keptNote}`,
-            field: { label: 'Keep or enter target tag name', value: sources[0] },
+            field: { label: 'Keep or enter target tag name', value: sources[0], required: true },
             choices: [{ label: 'Merge tags', value: true, primary: true }],
+            onPick: requireTagPick,
           });
           const to = r ? cleanTag(r.text) : '';
           if (!r || !to) { tr.restore(); return; }
