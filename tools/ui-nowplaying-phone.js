@@ -439,8 +439,12 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
         check(sc0.hasClass && sc0.ovY === 'auto' && sc0.ta === 'pan-y' && sc1.top > sc0.top && sc1.sheetHidden, `${at}: touch drag inside overflowing .np-body scrolls without opening Up next (${JSON.stringify({ sc0, sc1 })})`);
         // The next song starts while a finger is down scrolling: Now playing waits until the finger lifts, then keeps where it was scrolled
         await page.evaluate(() => { document.querySelector('#nowplaying .np-body').dataset.before = '1'; });
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: finger(380) });
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: finger(330) });
+        const y0 = await page.$eval('#nowplaying .np-titles h1', (h) => { const r = h.getBoundingClientRect(); return Math.round(r.top + r.height / 2); });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: finger(y0) });
+        // (on the title, not the seek bar, which scrolls the page itself; back down, the page stands at its end: until the browser has taken the touch for its own scrolling, pointercancel. From then on only the finger itself holds the redraw)
+        await page.evaluate(() => { window.scrollTaken = false; document.addEventListener('pointercancel', () => { window.scrollTaken = true; }, { once: true, capture: true }); });
+        let taken = false;
+        for (let y = y0 + 8; y <= y0 + 100 && !taken; y += 8) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: finger(y) }); await sleep(16); taken = await page.evaluate(() => window.scrollTaken); }
         sock.send(JSON.stringify({ type: 'zone', seq: 1, state: { ...longZone, queue_index: 1, now_playing: { ...longNp, index: 1, position_ms: 0, item: { ...longItem, id: 2, uri: 'track:2', title: 'Flowing River (Extended Festival Mix)' } } } }));
         // (the mini player shows it: Now playing has been asked to, too)
         await page.waitForFunction(() => /Flowing River/.test(document.querySelector('#np .np-title')?.textContent || ''), null, { timeout: 5000 });
@@ -449,7 +453,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
         const anew = await page.waitForFunction(() => /Flowing River/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || '') && !document.querySelector('#nowplaying .np-body').dataset.before, null, { timeout: 5000 }).then(() => true, () => false);
         const top2 = await page.$eval('#nowplaying .np-body', (b) => b.scrollTop);
-        check(heldDuringScroll.before && anew && heldDuringScroll.top > 0 && Math.abs(top2 - heldDuringScroll.top) <= 1, `${at}: mid-scroll song change waits for finger lift and keeps scroll (${JSON.stringify({ heldDuringScroll, anew, top2 })})`);
+        check(taken && heldDuringScroll.before && anew && heldDuringScroll.top > 0 && Math.abs(top2 - heldDuringScroll.top) <= 1, `${at}: mid-scroll song change waits for finger lift and keeps scroll (${JSON.stringify({ taken, heldDuringScroll, anew, top2 })})`);
         // The cover redrawn under the finger, then the next song: drawn once the finger is up, not seconds later
         const big = await page.$eval('#nowplaying .np-big', (h) => { h.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = h.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...big, radiusX: 12, radiusY: 12, force: 1 }] });

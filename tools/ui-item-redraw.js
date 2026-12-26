@@ -328,6 +328,12 @@ async function collectionMenuRedraw(browser, width) {
   });
   const { page, state } = run;
   const where = `collection menu redraw ${width}`;
+  // A row's ⋯ pressed, and its menu's read of the collections on its way (held)
+  const menuAsks = async (sec) => {
+    const n = () => state.hits.filter((h) => h.v === '/playlists' && h.m === 'GET').length; const before = n();
+    await page.locator(`${sec} [data-smore="0"]`).click();
+    for (let t = 0; n() === before; t++) { assert.ok(t < 200, `${where}: the ⋯ of ${sec} reads the collections`); await page.waitForTimeout(50); }
+  };
   try {
     await fx.go(page, '/playlist/c1');
     await page.locator('#plsongs [data-smore="0"]').waitFor();
@@ -336,8 +342,7 @@ async function collectionMenuRedraw(browser, width) {
     // the menu opens with Go to artist and Go to album from the redrawn row, not Search “artist”.
     holdPls = true;
     await page.evaluate(() => { window.__oldRow0 = document.querySelector('#plsongs [data-srow="0"]'); });
-    await page.locator('#plsongs [data-smore="0"]').click();
-    await page.waitForFunction(() => true);
+    await menuAsks('#plsongs');
     holdPf = false;
     await fx.landed(page, /\/playlists\/c1\/play-from$/, pfGate.go);
     await page.waitForFunction(() => !window.__oldRow0.isConnected && !!document.querySelector('#plsongs [data-salbum]'), null, { timeout: 6000 });
@@ -360,8 +365,7 @@ async function collectionMenuRedraw(browser, width) {
     await fx.go(page, '/playlist/c1');
     await page.locator('#pllocal [data-smore="0"]').waitFor();
     await page.evaluate(() => { window.__oldLocal0 = document.querySelector('#pllocal [data-srow="0"]'); });
-    await page.locator('#pllocal [data-smore="0"]').click();
-    await page.waitForTimeout(80);
+    await menuAsks('#pllocal');
     holdPf = false;
     await fx.landed(page, /\/playlists\/c1\/play-from$/, pfGate.go);
     await page.waitForFunction(() => !window.__oldLocal0.isConnected && document.querySelectorAll('#pllocal [data-smore="0"]').length === 1, null, { timeout: 6000 });

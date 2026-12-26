@@ -1447,7 +1447,7 @@ const ZONES = [{
       const emptyHit = new Promise((res) => { notifyEmpty = res; });
       await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
       await Promise.race([emptyHit, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /playlists did not start')), 10000))]);
-      await page.waitForTimeout(200);
+      await page.waitForFunction(() => document.querySelector('dialog[open] .is-spinning'), null, { timeout: 5000 }).catch(() => {});
       const emptyBusy = await page.evaluate(() => {
         const d = document.querySelector('dialog[open]');
         const b = d && [...d.querySelectorAll('button')].find((x) => /Create/.test(x.textContent || ''));
@@ -1474,7 +1474,7 @@ const ZONES = [{
       const fqHit = new Promise((res) => { notifyFq = res; });
       await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
       await Promise.race([fqHit, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /playlists/from-queue did not start')), 10000))]);
-      await page.waitForTimeout(200);
+      await page.waitForFunction(() => document.querySelector('dialog[open] .is-spinning'), null, { timeout: 5000 }).catch(() => {});
       const fqBusy = await page.evaluate(() => {
         const d = document.querySelector('dialog[open]');
         const b = d && [...d.querySelectorAll('button')].find((x) => /Create/.test(x.textContent || ''));
@@ -1520,6 +1520,27 @@ const ZONES = [{
         titles: [...document.querySelectorAll('#main [data-pl] .t')].map((el) => el.textContent.trim()),
       }));
       check(cancelShown.path === '/playlists' && cancelShown.titles.includes('Midnight drive'), `Empty collection… cancelled mid-save renders new collection on Collections (${JSON.stringify(cancelShown)})`);
+
+      // The same for From the queue…
+      const madeFqCancel = { ...fx.summary, id: 'c-fq-cancel', name: 'Night queue', items: 1 };
+      let relFq; const fqHeld = new Promise((res) => { relFq = res; }); let fqSeen; const fqAsked = new Promise((res) => { fqSeen = res; });
+      await context.route('**/v1/playlists/from-queue', async (r) => {
+        fqSeen(); await fqHeld;
+        cState.collections = [madeFqCancel, ...cState.collections];
+        return r.fulfill({ json: { skipped: [], playlist: { summary: madeFqCancel } } });
+      });
+      await fx.go(page, '/playlists');
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From the queue' }).click();
+      await page.locator('dialog.dialog input').fill('Night queue');
+      await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
+      await Promise.race([fqAsked, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /playlists/from-queue did not start for cancel check')), 10000))]);
+      await page.locator('dialog.dialog button', { hasText: 'Cancel' }).click();
+      await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
+      const fqEarly = await page.locator('#main [data-pl]', { hasText: 'Night queue' }).count();
+      relFq();
+      const fqShown = await page.waitForFunction(() => [...document.querySelectorAll('#main [data-pl] .t')].some((el) => /Night queue/.test(el.textContent || '')), null, { timeout: 10000 }).then(() => true, () => false);
+      check(fqEarly === 0 && fqShown && new URL(page.url()).pathname === '/playlists', `From the queue… cancelled mid-save renders new collection on Collections (before ${fqEarly}, after ${fqShown}, ${page.url()})`);
       check(cState.errors.length === 0, `New collection error retention: no page errors (${JSON.stringify(cState.errors)})`);
       await context.close();
     }
@@ -1561,15 +1582,14 @@ const ZONES = [{
       const plHit = new Promise((res) => { notifyPl = res; });
       await page.locator('#tracklist .track [data-act="more"]').first().click({ force: true });
       await Promise.race([plHit, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /playlists did not start')), 10000))]);
-      // Navigate to async /albums while #tracklist stays connected (< 120 ms skeleton), then release /playlists
+      // Navigate to /albums, then release /playlists: the menu's reads stop there (the old row is gone at once, so only versionsAsked shows it)
       await page.evaluate(() => {
         history.pushState({ v: 'albums', depth: 2 }, '', '/albums');
         dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
       });
       await page.waitForFunction(() => location.pathname === '/albums');
-      holdPl.go();
-      holdPl = null;
-      await page.waitForTimeout(250);
+      const goPl = holdPl.go; holdPl = null;
+      await fx.landed(page, /\/v1\/playlists$/, goPl);
       const staleMenu = await page.evaluate(() => ({
         path: location.pathname,
         menus: document.querySelectorAll('.popover.menu:not([hidden])').length,
@@ -1577,6 +1597,28 @@ const ZONES = [{
       holdAlbums.go();
       holdAlbums = null;
       check(staleMenu.path === '/albums' && staleMenu.menus === 0 && versionsAsked === 0, `Songs ⋯ aborted after navigating away while playlists load (${JSON.stringify(staleMenu)}, versionsAsked=${versionsAsked})`);
+
+      // The same while the song's versions load, the menu's last read: gone on to Collections, whose reads are held, so the
+      // Songs page still stands there (the app's skeleton timer, 120 ms, is swallowed) and its ⋯ could open a menu
+      let relVs; const vsHeld = new Promise((res) => { relVs = res; }); let vsSeen; const vsAsked = new Promise((res) => { vsSeen = res; });
+      let relSm; const smHeld = new Promise((res) => { relSm = res; });
+      const heldVersions = async (r) => { vsSeen(); await vsHeld; return r.fulfill({ json: [] }); }; const heldSmart = async (r) => { await smHeld; return r.fulfill({ json: [] }); };
+      await context.route('**/v1/library/tracks/1/versions', heldVersions); await context.route('**/v1/smart', heldSmart);
+      await fx.go(page, '/tracks');
+      await page.locator('#tracklist .track [data-act="more"]').first().waitFor();
+      await page.locator('#tracklist .track [data-act="more"]').first().click({ force: true });
+      await Promise.race([vsAsked, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /library/tracks/1/versions did not start')), 10000))]);
+      await page.evaluate(() => {
+        window.__menus = 0; new MutationObserver(() => { if (document.querySelector('.popover.menu:not([hidden])')) window.__menus++; }).observe(document.querySelector('.popover.menu'), { attributes: true, childList: true });
+        const later = window.setTimeout; window.setTimeout = (f, ms, ...rest) => (ms === 120 ? 0 : later(f, ms, ...rest));
+        history.pushState({ v: 'playlists', depth: 2 }, '', '/playlists');
+        dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+      });
+      await page.waitForFunction(() => location.pathname === '/playlists');
+      await fx.landed(page, /\/library\/tracks\/1\/versions$/, relVs);
+      const vsLeft = await page.evaluate(() => ({ path: location.pathname, row: !!document.querySelector('#tracklist .track [data-act="more"]'), menus: window.__menus }));
+      relSm(); await context.unroute('**/v1/library/tracks/1/versions', heldVersions); await context.unroute('**/v1/smart', heldSmart);
+      check(vsLeft.path === '/playlists' && vsLeft.row && vsLeft.menus === 0, `Songs ⋯ left while its versions load opens no menu (${JSON.stringify(vsLeft)})`);
 
       await fx.go(page, '/tracks');
       await page.locator('#tracklist .track [data-act="more"]').first().waitFor();

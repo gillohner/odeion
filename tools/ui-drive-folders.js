@@ -367,7 +367,10 @@ const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blin
           };
         });
         assert.equal(m.dlgInView && (cfg.over || !m.dlgScrolls), true, `dialog fits viewport without outer scroll: ${JSON.stringify(m)}`);
-        assert.equal(cfg.over || (m.addInView && m.clsInView), true, `Add and Cancel stay visible: ${JSON.stringify(m)}`);
+        if (cfg.over) {
+          const reached = await page.evaluate(() => ['#dfadd', '[data-dfclose]'].map((s) => { const e = document.querySelector(s); e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight + 0.5 && e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }));
+          assert.deepEqual(reached, [true, true], 'Add and Cancel are reached by scrolling the dialog');
+        } else assert.equal(m.addInView && m.clsInView, true, `Add and Cancel stay visible: ${JSON.stringify(m)}`);
         assert.ok(m.pathH >= Math.floor(m.pathFont * 1.2), `#dfpath keeps at least one line (${m.pathH} px, font=${m.pathFont})`);
         assert.equal(m.boxScrolls && m.boxH >= 44, true, `#dfbox scrolls with >= 44 px height: ${JSON.stringify(m)}`);
         assert.deepEqual(state.errors, [], 'no page errors');

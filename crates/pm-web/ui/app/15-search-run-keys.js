@@ -221,7 +221,8 @@
   // isn't among the services the app can have at all (TIDAL and Qobuz, pm-offline's /v1/sources)
   const PHONE_SERVICES = ['tidal', 'qobuz'];
   const notSearchedHere = (scope) => (['library', 'pubky'].includes(scope) ? !offers(scope) : phoneMode() && scope !== 'everywhere' && (state.sources ? !searchServices().some((x) => x.id === scope) : !PHONE_SERVICES.includes(scope)));
-  // One table for Pubky person and shared-collection links pasted into Search.
+  // One table for Pubky person and shared-collection links pasted into Search. A link with words after
+  // it is a search, no link: no address has a space in it.
   const PUBKY_LINKS = [
     ['person', (q) => {
       const m = /^(?:https?:\/\/(?:www\.)?pubky\.app\/profile\/([a-z0-9]{52})(?:[/?#]|$)|(?:pk:|pubky:\/\/|pubky)?([a-z0-9]{52})(?:[?#]|\/(?:[?#]|$)|$))/i.exec(q);
@@ -230,6 +231,7 @@
     ['shared', (q) => sharedCollectionRef(q)],
   ];
   const pubkySearchLink = (q) => {
+    if (/\s/.test(q)) return null;
     for (const [kind, parse] of PUBKY_LINKS) { const v = parse(q); if (v) return { kind, v }; }
     return null;
   };

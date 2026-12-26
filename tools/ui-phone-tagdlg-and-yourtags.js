@@ -403,6 +403,10 @@ const reachMetrics = (el) => {
         });
         check(m.dlgInView && (cfg.tight || cfg.over || !m.dlgScrolls), `${cfg.label}: Tag dialog stays inside viewport${cfg.tight ? '' : ' without outer scroll'} (${JSON.stringify(m)})`);
         if (!cfg.over) check(m.clsInView && m.inpInView && m.addInView && (cfg.tight || m.msgInView), `${cfg.label}: #tdclose, #tdinput, ${cfg.tight ? 'and #tdadd' : '#tdadd, and #tdmsg'} stay visible without scrolling (${JSON.stringify(m)})`);
+        else {
+          const reached = await page.evaluate(() => ['#tdclose', '#tdinput', '#tdadd'].map((q) => { const e = document.querySelector(q); e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight + 0.5 && e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }));
+          check(reached.every(Boolean), `${cfg.label}: #tdclose, #tdinput and #tdadd are reached by scrolling the dialog (${reached})`);
+        }
         check(m.bodyH >= 52, `${cfg.label}: #tdbody keeps at least one tag chip row reachable (${m.bodyH} px)`);
         check(m.noticeH >= Math.floor(m.noticeFont * 1.2), `${cfg.label}: #tdnotice stays at least one line tall (${m.noticeH} px, font=${m.noticeFont})`);
         check((m.suggOverflowY === 'auto' || m.suggOverflowY === 'scroll') && m.suggScrolls && m.suggH >= 44, `${cfg.label}: #tdsugg scrolls internally with usable height (${m.suggOverflowY}, scrolls=${m.suggScrolls}, h=${m.suggH})`);

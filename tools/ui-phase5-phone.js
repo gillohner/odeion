@@ -776,6 +776,14 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
         check(await page.waitForFunction(() => location.pathname === '/search', null, { timeout: 5000 }).then(() => true, () => false),
           `${label}: Person page Discover back button opens /search`);
 
+        // (a person who can't be read: the page with Try again goes back there too)
+        await fx.go(page, `/person/${BEN.slice(0, -1)}${BEN.endsWith('y') ? 'b' : 'y'}`);
+        await page.locator('#main [data-failed]').waitFor();
+        const failBack = await page.evaluate(() => { const x = document.querySelector('#main [data-back]'); return x ? `${x.textContent.trim()} ${x.dataset.back}` : 'none'; });
+        await page.locator('#main [data-back]').click();
+        check(failBack === 'Discover search' && await page.waitForFunction(() => location.pathname === '/search', null, { timeout: 5000 }).then(() => true, () => false),
+          `${label}: a person page that failed to load backs to Discover (${failBack})`);
+
         await fx.go(page, '/tag/dub');
         await page.locator('#main .page-head').waitFor();
         const tagBack = await page.evaluate(() => ({

@@ -106,6 +106,11 @@ async function run(browser, width, { phone, android }) {
       check(await until(() => searched(state) > n), `${tag}: a link with ${label} is searched as text`);
       check(await until(() => where(page) === '/search'), `${tag}: and stays on Search (at ${where(page)})`);
     }
+    // A link or key with words after it is searched as text, whatever stands before the words
+    for (const text of [`${LINK} and more`, `${LINK}/ and more`, `${LINK}?from=share and more`, `pk:${KEY}? and more`, `https://pubky.app/profile/${KEY}/ and more`]) {
+      await paste(page, text);
+      check(await until(() => where(page) === '/search' && new URL(page.url()).searchParams.get('q') === text && searchedFor(state, text) === 1), `${tag}: a link with words after it is searched: ${text.replace(KEY, '<key>')} (at ${where(page)})`);
+    }
     // A link to a post that is no playlist is searched as text, in the shared page's place:
     // Back goes where search was opened from (the phone's Search tab, desktop Songs)
     const depth = () => page.evaluate(() => (history.state && history.state.depth) || 0);
