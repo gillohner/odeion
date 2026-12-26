@@ -420,10 +420,11 @@
       else renderNowPlaying();
     }
     if (state.view === 'zones' && (zoneChanged || reason === 'zone_removed' || reason === 'snapshot')) {
-      if ($('#main [data-zvol][data-dragging]')) state.zonesNeedsRedraw = true;
+      if (zonesSliderBusy()) state.zonesNeedsRedraw = true;
       else render();
     }
   };
+  const zonesSliderBusy = () => !!$('#main [data-zvol][data-dragging], #main [data-zvol][data-settling]');
   const syncZonesAfterChange = ({ prevZoneId = state.zone, oldZones = null, reason = 'event' } = {}) => {
     ++zoneSyncSeq;
     const pick0 = state.userZonePickSeq || 0;

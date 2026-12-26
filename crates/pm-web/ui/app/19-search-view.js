@@ -318,11 +318,10 @@
     shownSearch = run;
     const scope = run.scope;
     if (!state.sources && (!state.sourcesLoading || state.sourcesLoading.gen !== (state.svcRankGen || 0))) {
-      const gen = state.svcRankGen || 0; const load = { gen }; state.sourcesLoading = load;
-      api('GET', '/sources').then((l) => {
+      const load = { gen: state.svcRankGen || 0 }; state.sourcesLoading = load;
+      // (a service switched meanwhile, or tried: this list is older, the search on screen asks again)
+      loadSources().then(() => {
         if (state.sourcesLoading === load) state.sourcesLoading = null;
-        // (a service switched meanwhile, or tried: this list is older, the search on screen asks again)
-        if (gen === (state.svcRankGen || 0)) { state.sources = l; applySourcesOff(); }
         renderSearchBody(displayedSearch());
       }).catch(() => { if (state.sourcesLoading === load) state.sourcesLoading = null; });
     }
