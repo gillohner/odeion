@@ -2324,3 +2324,51 @@ async fn search_says_a_playlists_new_count_right_after_an_edit() {
     let (_, a) = call(&app, "GET", "/v1/search?q=late%20night&in=library", None).await;
     assert_eq!(found(&a), (false, Some("1 song · your playlist".into())));
 }
+
+#[tokio::test]
+async fn from_queue_unmatched_message_ends_after_nothing_to_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lib.sqlite");
+    let outputs = OutputRegistry::new();
+    outputs.register(Arc::new(NullOutput::new()));
+    let s = NodeState::new(
+        NodeSettings {
+            name: "t".into(),
+            version: "0".into(),
+            db_path: db.clone(),
+            scan_folders: vec![],
+            art_dir: dir.path().join("art"),
+            mirror_dir: dir.path().join("homeserver"),
+            pipeline: PipelineConfig::default(),
+            token: None,
+            subsonic_user: "pubky".into(),
+            pubky: Default::default(),
+            public_url: "http://127.0.0.1:7788".into(),
+            upnp: false,
+            cast: false,
+            slimproto_port: 0,
+            session_secret_path: None,
+            tidal: Default::default(),
+            spotify: Default::default(),
+            acoustid_key: String::new(),
+            jamendo: Default::default(),
+        },
+        Library::open(&db).unwrap(),
+        outputs,
+    );
+    let app = router(s);
+    let (st, body) = call(
+        &app,
+        "POST",
+        "/v1/playlists/from-queue",
+        Some(serde_json::json!({ "uris": ["https://example.com/unknown-stream"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let err = body["error"].as_str().unwrap_or("");
+    assert!(
+        err.ends_with("so there is nothing to save"),
+        "expected message ending at 'nothing to save', got: {err}"
+    );
+    assert!(!err.contains("press the ?"), "stale ? hint in: {err}");
+}

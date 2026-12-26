@@ -88,6 +88,9 @@ async function run(browser, width, { phone, android }) {
     for (const [label, personText] of [
       ['bare key', `pubky://${KEY}`],
       ['pk: key', `pk:${KEY}`],
+      ['pk: query', `pk:${KEY}?tab=posts`],
+      ['PK: fragment', `PK:${KEY}#top`],
+      ['pk: slash query', `pk:${KEY}/?x=1`],
       ['uppercase key', `PUBKY://${KEY.toUpperCase()}`],
       ['Pubky profile link', `https://pubky.app/profile/${KEY}`],
     ]) {
