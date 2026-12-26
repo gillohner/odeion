@@ -766,7 +766,7 @@
       el.classList.remove('unknown'); el.setAttribute('aria-valuetext', now);
       for (const t of $$(`[data-vollevel="${cssStr(z.id)}"]`)) t.textContent = now;
     };
-    const done = () => { delete el.dataset.dragging; touchDrag = null; };
+    const done = (keepMark = false) => { if (!keepMark) delete el.dataset.dragging; touchDrag = null; };
     const guardFarTouch = () => el.id === 'npvol' || el.id === 'volpopvol' || !!el.closest('#volpop');
     const guardScrollTouch = () => el.hasAttribute('data-zvol');
     const farFromThumb = (clientX) => {
@@ -816,7 +816,7 @@
       if (touchDrag.pointerId == null) touchDrag.pointerId = e.pointerId;
       else if (e.pointerId !== touchDrag.pointerId) return;
       const z = zoneOf();
-      if (!z || z.id !== touchDrag.zoneId) { el.value = String(touchDrag.startVal); setFill(el); done(); return; }
+      if (!z || z.id !== touchDrag.zoneId) { el.value = String(touchDrag.startVal); setFill(el); done(); maybeRedrawNp(); return; }
       const dx = e.clientX - touchDrag.startX;
       const dy = e.clientY - touchDrag.startY;
       if (!touchDrag.axis && (Math.abs(dx) >= 6 || Math.abs(dy) >= 6)) {
@@ -842,19 +842,20 @@
       if (el.id === 'npvol' && !$('#nowplaying').hidden && (state.npNeedsRedraw || (typeof npOnSong === 'function' && !npOnSong()))) renderNowPlaying();
       if (el.closest('#volpop')) maybeRedrawVolPop();
     };
+    const scheduleClear = () => { dragClearTimer = setTimeout(() => { delete el.dataset.dragging; dragZoneId = null; syncVolumeSliders(zoneOf()); maybeRedrawNp(); }, 100); };
     // Let go: the slider catches up with the zone (after `change`, which follows the pointer)
     const letGo = (e) => {
       if (touchDrag && touchDrag.kind === 'scroll') {
         if (e && touchDrag.pointerId != null && e.pointerId !== touchDrag.pointerId) return;
         const blocked = touchDrag.axis === 'y' || (e && e.type === 'pointercancel');
         const restore = String(touchDrag.startVal);
-        done();
+        done(true);
         if (blocked) {
           touchRestoreVal = restore;
           touchHandledUntil = Date.now() + 250;
           el.value = restore; setFill(el);
         }
-        dragClearTimer = setTimeout(() => { dragZoneId = null; syncVolumeSliders(zoneOf()); maybeRedrawNp(); }, 100);
+        scheduleClear();
         return;
       }
       if (touchDrag) {
@@ -867,14 +868,14 @@
         touchRestoreVal = val;
         touchHandledUntil = Date.now() + 250;
         el.value = val; setFill(el);
-        done();
+        done(true);
         const z = zoneOf();
         if (moved && z && z.id === dz) setZoneVol(z, val, el, true);
-        dragClearTimer = setTimeout(() => { dragZoneId = null; syncVolumeSliders(zoneOf()); maybeRedrawNp(); }, 100);
+        scheduleClear();
         return;
       }
-      done();
-      dragClearTimer = setTimeout(() => { dragZoneId = null; syncVolumeSliders(zoneOf()); maybeRedrawNp(); }, 100);
+      done(true);
+      scheduleClear();
     };
     el.addEventListener('pointerup', letGo); el.addEventListener('pointercancel', letGo);
     el.addEventListener('input', () => {

@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-26
 
+- **Swiping a song row while its menu is still loading keeps working even if the list redraws meanwhile,** running the swiped action instead of opening the full menu. When *Add to collection* fails to load on a phone, *Try again*'s focus outline stays clear inside its box; long unbroken choice labels wrap on small screens without squeezing the loading spinner; service portraits keep full-size initials in *Layout › Phone* on wide windows; volume drags in *Now playing* and the volume popover keep the dragged level across pointer release until saved; and the volume popover redraws immediately if its speaker disappears mid-drag. Tests: `tools/ui-phone-track-menu-focus.js`, `tools/ui-picker-unread.js`, `tools/ui-danger-buttons.js`, `tools/ui-hero-cover-fallback.js`, `tools/ui-bar-mute.js`.
 - **Volume in *Now playing* and the volume panel now uses Mute and the slider without *−* and *+* buttons,** giving the slider the full width while keeping touch targets and safe first-touch behaviour. Tests: `tools/ui-nowplaying-phone.js`, `tools/ui-safari-remote.js`, `tools/ui-sound-pill-idle.js`, `tools/ui-zone-card-mute.js`.
 - **On a phone, song, album and artist initials fit inside their cover at 200 % text size,** instead of being clipped at the edges. Test: `tools/ui-hero-cover-fallback.js`.
 - **In *Edit smart collection* on a phone, *Add a rule* leaves room below a rule's remove button,** and a preview that fails to load offers *Try again* in place. Test: `tools/ui-smart-summary.js`.

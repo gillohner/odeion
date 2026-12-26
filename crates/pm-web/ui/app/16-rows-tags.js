@@ -342,7 +342,7 @@
       if (act === 'play') playTracks(tracksFrom(list, tracks, i), true);
       else if (act === 'next') playTracks([tracks[i]], false, 'next');
       else if (act === 'add') playTracks([tracks[i]], false, 'end');
-      else if (act === 'more') trackMenu(btn, [tracks[i]], { live: () => (btn.isConnected ? btn : null) });
+      else if (act === 'more') trackMenu(btn, [tracks[i]], { live: () => { const a = liveMenuAnchor(btn); return a && a.isConnected ? a : null; } });
       else if (act === 'fav') {
         const on = btn.classList.contains('on');
         try { if (await setFavourite({ track_id: tracks[i].id }, !on)) setHeart(btn, !on, tracks[i].title); }

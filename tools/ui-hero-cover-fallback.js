@@ -162,6 +162,15 @@ async function run(browser, width) {
     p = await portrait(page);
     check(p && !p.img && p.initials === 'S' && p.initialsShown && p.coloured && p.w === p.h, `${at} service artist, picture fails: its initials S, not an empty circle (${JSON.stringify(p)})`);
     await page.screenshot({ path: path.join(shots, `service-artist-broken-${width}.png`) });
+    if (width === 1280) {
+      await page.evaluate(() => { localStorage.setItem('pm.shell', 'phone'); document.documentElement.dataset.shell = 'phone'; });
+      await page.waitForTimeout(100);
+      const widePhone = await page.evaluate(() => {
+        const box = document.querySelector('#main .artist-hero .portrait');
+        return box ? { w: Math.round(box.getBoundingClientRect().width), fs: parseFloat(getComputedStyle(box).fontSize) } : null;
+      });
+      check(widePhone && widePhone.w >= 138 && widePhone.fs >= 34, `1280 Layout › Phone: 140 px portrait keeps display initials size (${JSON.stringify(widePhone)})`);
+    }
     await fx.cleanCopy(page);
     check(!state.errors.length, `${at} no page errors (${state.errors.join(' | ')})`);
   } finally { await context.close(); }

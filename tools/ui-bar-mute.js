@@ -500,6 +500,101 @@ const posts = (state) => state.hits.filter((h) => h.m === 'POST' && h.v === '/zo
       check(!state.errors.length, `1024 connecting #volpop: no page errors ${state.errors.join(' | ')}`);
       await context.close();
     }
+    // #volpopvol letGo keeps data-dragging until change or 100 ms so a waiting redraw doesn't eat the dragged level
+    {
+      const { context, page, state, sock } = await openKitchen(browser, 1024);
+      await page.click('#volbtn');
+      await page.waitForSelector('#volpop:not([hidden]) #volpopvol');
+      const sent0 = posts(state).length;
+      await page.evaluate(() => {
+        const v = document.querySelector('#volpopvol');
+        v.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 11, pointerType: 'mouse', isPrimary: true }));
+        v.value = '42';
+        v.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      sock.ws.send(JSON.stringify({ type: 'snapshot', seq: 2, boot: 'fixture-boot', library_rev: 0, zones: [kitchen({ name: 'Kitchen 2', volume: { percent: 20, muted: false } })] }));
+      await sleep(120);
+      await page.evaluate(() => new Promise((res) => {
+        const v = document.querySelector('#volpopvol');
+        v.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 11, pointerType: 'mouse', isPrimary: true }));
+        // A waiting redraw check right after pointerup must still see data-dragging until change fires
+        window.__heldAfterUp = !!document.querySelector('#volpopvol')?.dataset.dragging;
+        setTimeout(() => {
+          const cur = document.querySelector('#volpopvol');
+          if (cur) cur.dispatchEvent(new Event('change', { bubbles: true }));
+          res();
+        }, 30);
+      }));
+      const sentLevel = await until(async () => posts(state).slice(sent0).some((v) => v.percent === 42), 2000);
+      const redrewPop = await until(() => page.evaluate(() => /Kitchen 2/.test(document.querySelector('#volpop .pop-title')?.textContent || '')), 2000);
+      const heldAfterUp = await page.evaluate(() => window.__heldAfterUp);
+      check(heldAfterUp && sentLevel && redrewPop, `1024: #volpopvol keeps data-dragging between pointerup and change, sends 42, then redraws (${JSON.stringify({ heldAfterUp, sentLevel, redrewPop })})`);
+      check(!state.errors.length, `1024 #volpopvol letGo: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+    // #npvol pointermove calls maybeRedrawNp() immediately when the zone disappears during a drag
+    {
+      const { context, page, state, sock } = await openKitchen(browser, 390, { mobile: true, touch: true });
+      await page.click('#np');
+      await page.waitForSelector('#nowplaying:not([hidden]) #npvol');
+      await page.evaluate(() => {
+        const v = document.querySelector('#npvol');
+        const r = v.getBoundingClientRect();
+        const startX = r.left + r.width * 0.8; const y = r.top + r.height / 2;
+        v.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 12, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: y }));
+        v.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 12, pointerType: 'touch', isPrimary: true, clientX: startX + 20, clientY: y }));
+      });
+      sock.ws.send(JSON.stringify({ type: 'zone', seq: 2, state: kitchen({ now_playing: np(item(2, 'Next Song')) }) }));
+      await sleep(80);
+      sock.ws.send(JSON.stringify({ type: 'zone_removed', seq: 3, zone: 'kitchen' }));
+      await sleep(80);
+      const beforeMove = await page.evaluate(() => ({ title: document.querySelector('#nowplaying h1')?.textContent || '', dragging: !!document.querySelector('#npvol')?.dataset.dragging }));
+      await page.evaluate(() => {
+        const v = document.querySelector('#npvol');
+        const r = v.getBoundingClientRect();
+        v.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 12, pointerType: 'touch', isPrimary: true, clientX: r.left + r.width * 0.8 + 30, clientY: r.top + r.height / 2 }));
+      });
+      const redrewMidDrag = await page.evaluate(() => {
+        const t = document.querySelector('#nowplaying h1')?.textContent || '';
+        return { title: t, dragging: !!document.querySelector('#npvol')?.dataset.dragging, redrew: !/Journey/.test(t) };
+      });
+      await page.evaluate(() => {
+        const v = document.querySelector('#npvol');
+        if (v) v.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 12, pointerType: 'touch', isPrimary: true }));
+      });
+      check(/Journey/.test(beforeMove.title) && beforeMove.dragging && redrewMidDrag.redrew && !redrewMidDrag.dragging, `390 phone: #npvol pointermove redraws Now playing when zone disappears mid-drag without active touch (before=${say(beforeMove)}, after=${say(redrewMidDrag)})`);
+      check(!state.errors.length, `390 phone #npvol zone disappeared: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
+    // #volpopvol pointermove calls maybeRedrawVolPop() immediately when the zone disappears during a far touch drag
+    {
+      const { context, page, state, sock } = await openKitchen(browser, 1024, { touch: true });
+      await page.click('#volbtn');
+      await page.waitForSelector('#volpop:not([hidden]) #volpopvol');
+      await page.evaluate(() => {
+        const v = document.querySelector('#volpopvol');
+        const r = v.getBoundingClientRect();
+        const startX = r.left + r.width * 0.8; const y = r.top + r.height / 2;
+        v.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 13, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: y }));
+        v.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 13, pointerType: 'touch', isPrimary: true, clientX: startX + 20, clientY: y }));
+      });
+      sock.ws.send(JSON.stringify({ type: 'zone_removed', seq: 2, zone: 'kitchen' }));
+      await sleep(80);
+      const beforeMove = await page.evaluate(() => ({ title: document.querySelector('#volpop .pop-title')?.textContent || '', dragging: !!document.querySelector('#volpopvol')?.dataset.dragging }));
+      await page.evaluate(() => {
+        const v = document.querySelector('#volpopvol');
+        const r = v.getBoundingClientRect();
+        v.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 13, pointerType: 'touch', isPrimary: true, clientX: r.left + r.width * 0.8 + 30, clientY: r.top + r.height / 2 }));
+      });
+      const afterMove = await page.evaluate(() => ({ title: document.querySelector('#volpop .pop-title')?.textContent || '', dragging: !!document.querySelector('#volpopvol')?.dataset.dragging }));
+      await page.evaluate(() => {
+        const v = document.querySelector('#volpopvol');
+        if (v) v.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 13, pointerType: 'touch', isPrimary: true }));
+      });
+      check(/Kitchen/.test(beforeMove.title) && beforeMove.dragging && /This browser/.test(afterMove.title) && !afterMove.dragging, `1024: #volpopvol pointermove redraws #volpop immediately when zone disappears mid-drag (before=${say(beforeMove)}, after=${say(afterMove)})`);
+      check(!state.errors.length, `1024 #volpopvol zone disappeared: no page errors ${state.errors.join(' | ')}`);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

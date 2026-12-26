@@ -56,7 +56,7 @@ const colours = (page, sel) => page.evaluate((s) => { const el = document.queryS
   plain.push(...uasks.filter((m) => !m[2]).map((m) => m[1]));
   check(asks.length >= 6 && uasks.length >= 2 && plain.length === 0 && /danger: !!danger/.test(app), `each of the ${asks.length + uasks.length} confirmations whose title begins with Delete, Remove, Clear… has a destructive main choice (without: ${plain.join(' | ') || 'none'})`);
 
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
   for (const theme of ['dark', 'light']) {
     const { context, page, state } = await fx.create(browser, 1280, {});
     await page.addInitScript((t) => { localStorage.setItem('pm.theme', t); }, theme);
@@ -98,6 +98,33 @@ const colours = (page, sel) => page.evaluate((s) => { const el = document.queryS
     const save = await colours(page, 'dialog.dialog[open] .choice');
     check(!/\bdanger\b/.test(save.cls) && save.background === accent, `${theme}: Save in Rename keeps the accent colour (${save.background})`);
     check(state.errors.length === 0, `${theme}: no script errors (${state.errors.join(' | ')})`);
+    await context.close();
+  }
+  {
+    // A one-row choice button at 320 px and 200 % text wraps a long word without squeezing its spinner
+    const { context, page, state } = await fx.create(browser, 320, { mobile: true });
+    await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+    await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plmore');
+    await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }' });
+    await page.locator('#plmore').tap();
+    await page.locator('.popover.menu .pop-item', { hasText: 'Rename' }).tap();
+    await page.waitForSelector('dialog.dialog[open] .choice'); await frames(page);
+    const fit = await page.evaluate(() => {
+      const dlg = document.querySelector('dialog.dialog[open]');
+      const btn = dlg.querySelector('.choice');
+      const lbl = btn.querySelector('.choice-label');
+      lbl.textContent = 'Supercalifragilisticexpialidociouswordwithoutanyspaces';
+      btn.classList.add('is-spinning');
+      const dr = dlg.getBoundingClientRect(); const br = btn.getBoundingClientRect();
+      const spin = getComputedStyle(btn, '::after');
+      return {
+        lblScroll: Math.round(lbl.scrollWidth), lblClient: Math.round(lbl.clientWidth),
+        btnRight: Math.round(br.right), dlgRight: Math.round(dr.right),
+        spinW: parseFloat(spin.width), spinH: parseFloat(spin.height),
+      };
+    });
+    check(fit.lblScroll <= fit.lblClient + 1 && fit.btnRight <= fit.dlgRight + 1 && fit.spinW >= 13.5 && fit.spinH >= 13.5, `320px 200% single-row choice wraps long word and keeps spinner size (${JSON.stringify(fit)})`);
+    check(state.errors.length === 0, `320px 200% choice: no script errors (${state.errors.join(' | ')})`);
     await context.close();
   }
   await browser.close();

@@ -388,8 +388,9 @@
     const gen = navGen;
     await pubkyUser();
     if (offers('collections')) await readPlaylists();
-    if (gen !== navGen || signedOut() || accountForgotten) return;
+    if (gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(anchorEl); return; }
     anchorEl = liveMore(anchorEl);
+    if (!anchorEl || !anchorEl.isConnected) { clearMenuPick(anchorEl); return; }
     if (anchorEl && anchorEl._itemMenuOpts) o = anchorEl._itemMenuOpts();
     const col = collectionItems(o.songs, o.uri);
     const trackIds = (o.songs || []).filter((t) => t && t.track_id != null).map((t) => t.track_id); // (every library song of the list)
