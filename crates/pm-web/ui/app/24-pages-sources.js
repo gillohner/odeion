@@ -156,7 +156,10 @@
               if (state.view !== 'radio') return;
               if (radioGen === navGen && state.viewArg && state.viewArg.q && state.viewArg.q !== q) { state.viewArg = { q }; try { history.replaceState({ ...(history.state || {}), arg: { q } }, '', `/radio?q=${encodeURIComponent(q)}`); } catch { /* sandboxed */ } }
               render();
-            } catch (e) { if (!ask.signal.aborted && state.view === 'radio' && !staleRadio()) toast(e.message, 'error'); }
+            } catch (e) {
+              // (a /radio?q=… link opened after leaving leaves an earlier search running without aborting it)
+              if (!ask.signal.aborted && state.view === 'radio' && !staleRadio()) toast(e.message, 'error');
+            }
           };
           const rqEl = $('#rq');
           if (typedRq && typedRq.val !== results.q) rqEl.value = typedRq.val;
