@@ -780,6 +780,9 @@ async function connectEdges(browser, width) {
     let holdOld = true;
     let t1Calls = 0;
     let curTitle = 'Old Track Title';
+    // (the page has the change once it asks for /info: it forgets what it kept right before)
+    const changedNow = async (rev) => { const n = () => s3.hits.filter((h) => h.m === 'GET' && h.v === '/info').length; const was = n(); wsSend({ type: 'library_changed', library_rev: rev }); for (let i = 0; i < 250 && n() === was; i++) await p3.waitForTimeout(20); return n() > was; };
+    const firstIn = (k, name) => p3.waitForFunction(([i, t]) => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[i] || {}).title === t, [k, name], { timeout: 10000 }).then(() => true, () => false);
     const { context: c3, page: p3, state: s3 } = await fx.create(browser, width, {
       fixtures: {
         '/item/album/lib-7': { body: { ...edgeFixtures['/item/album/lib-7'].body, songs: [{ ...song, title: 'Row Title', track_id: 1, id: 'lib-1', page: 'lib-1', uri: null }] } },
@@ -803,16 +806,15 @@ async function connectEdges(browser, width) {
     await p3.click('#iplay');
     for (let i = 0; i < 60 && t1Calls < 1; i++) await p3.waitForTimeout(30);
     curTitle = 'Renamed Track Title';
-    wsSend({ type: 'library_changed', library_rev: 2 });
-    await p3.waitForTimeout(80);
+    const told = await changedNow(2);
     const callsBeforeRel = t1Calls;
     holdOld = false;
     relT1();
-    await p3.waitForFunction(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0] || {}).title === 'Old Track Title', null, { timeout: 5000 }).catch(() => {});
+    const first = await firstIn(0, 'Old Track Title');
     await p3.click('#iplay');
     await p3.waitForFunction(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0] || {}).title === 'Renamed Track Title', null, { timeout: 5000 }).catch(() => {});
     const finalTitle = await p3.evaluate(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0] || {}).title || '');
-    check(t1Calls > callsBeforeRel && finalTitle === 'Renamed Track Title', `${tag}: track asked before library_changed and answered after is not treated as fresh (calls=${t1Calls}, beforeRel=${callsBeforeRel}, finalTitle="${finalTitle}")`);
+    check(told && first && t1Calls > callsBeforeRel && finalTitle === 'Renamed Track Title', `${tag}: track asked before library_changed and answered after is not treated as fresh (told=${told}, first=${first}, calls=${t1Calls}, beforeRel=${callsBeforeRel}, finalTitle="${finalTitle}")`);
     // Mixed cached (track 1 from /tracks list) + uncached (track 2) readTracks when library_changed fires while track 2 loads
     let t2Calls = 0; let relT2; const holdT2 = new Promise((r) => { relT2 = r; }); let hold2 = true;
     await c3.route('**/v1/library/tracks/2', async (r) => {
@@ -835,20 +837,22 @@ async function connectEdges(browser, width) {
     await c3.route('**/v1/item/album/lib-77/extras', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ collections: [], related: [], concerts: [], similar: [] }) }));
     await fx.go(p3, '/tracks');
     await p3.waitForSelector('#tracklist .track');
-    await fx.go(p3, '/album/lib-77');
+    // (inside the app: a page load would forget the list's song)
+    await p3.evaluate(() => { history.pushState(null, '', '/album/lib-77'); dispatchEvent(new PopStateEvent('popstate')); });
+    await p3.waitForFunction(() => /Uncached Two/.test(document.querySelector('#main')?.textContent || ''), null, { timeout: 10000 });
+    const kept1 = t1Calls;
     await p3.waitForSelector('#iplay');
     await p3.click('#iplay');
     for (let i = 0; i < 60 && t2Calls < 1; i++) await p3.waitForTimeout(30);
     curTitle = 'Renamed After Mixed';
-    wsSend({ type: 'library_changed', library_rev: 3 });
-    await p3.waitForTimeout(80);
+    const cached = t1Calls === kept1; const told2 = await changedNow(3);
     const beforeMixRel = t1Calls;
     hold2 = false; relT2();
-    await p3.waitForFunction(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[1] || {}).title === 'Track Two', null, { timeout: 5000 }).catch(() => {});
+    const first2 = await firstIn(1, 'Track Two');
     await p3.click('#iplay');
     await p3.waitForFunction(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0] || {}).title === 'Renamed After Mixed', null, { timeout: 5000 }).catch(() => {});
     const mixedTitle = await p3.evaluate(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0] || {}).title || '');
-    check(t1Calls > beforeMixRel && mixedTitle === 'Renamed After Mixed', `${tag}: mixed cached+uncached readTracks stays old after library_changed (calls=${t1Calls}, before=${beforeMixRel}, title="${mixedTitle}")`);
+    check(cached && told2 && first2 && t1Calls > beforeMixRel && mixedTitle === 'Renamed After Mixed', `${tag}: mixed cached+uncached readTracks stays old after library_changed (cached=${cached}, told=${told2}, first=${first2}, calls=${t1Calls}, before=${beforeMixRel}, title="${mixedTitle}")`);
     check(!s3.errors.length, `${tag}: no page errors in rememberTracks check`);
     await c3.close();
   }

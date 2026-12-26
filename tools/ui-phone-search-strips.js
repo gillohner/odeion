@@ -69,7 +69,7 @@ const measure = (page) => page.evaluate(() => {
           check(s && s.firstLeft === s.headLeft, `${tag}: the first ${k} cover lines up with the heading (${s && `${s.firstLeft} vs ${s.headLeft}`})`);
           check(s && s.tileWidth >= 120 && s.third >= 24 && s.third < s.tileWidth / 2, `${tag}: two ${k} covers and part of a third show (${s && `covers ${s.tileWidth} px, ${s.third} px of the third`})`);
         }
-        check(await page.locator('#sresults [data-skind="album"] .tile > .sr-only').count() > 0, `${tag}: a service's cover says where it is from`);
+        check(await page.locator('#sresults [data-skind="album"] .tile > .sr-only', { hasText: 'from TIDAL' }).count() === 5, `${tag}: a service's cover says where it is from`);
         check(m.overflowX <= 0 && m.mainOverflowX <= 0, `${tag}: the page itself doesn't scroll sideways (document ${m.overflowX}, main ${m.mainOverflowX})`);
         // Before: the first song began 3.5 to 3.8 screens down
         check(m.songDown != null && m.songDown < 2 * m.screen, `${tag}: the first song is less than two screens down (${m.songDown} px, a screen is ${m.screen} px)`);

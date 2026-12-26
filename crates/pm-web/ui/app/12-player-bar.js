@@ -192,8 +192,11 @@
     const box = $('#dash'); if (!box || state.view !== 'dashboard') return;
     const z = currentZone(); const np = z && z.now_playing; const raw = np && np.item;
     // A library song queued by another app may come without its details: the library has them
-    const tid = trackIdOf(raw); const known = tid != null ? trackRead(tid) : null;
-    if (tid != null && !known && !state.dashAsked) { state.dashAsked = tid; const libGen = state.libGen || 0; api('GET', `/library/tracks/${tid}`).then((t) => { rememberTracks([t], libGen); state.dashKey = null; drawDashboard(); }).catch(() => {}).finally(() => { state.dashAsked = null; }); }
+    // (after a library change they are asked for again, the old ones stay up meanwhile; a song that is
+    // gone, 404, is asked for once per change: this draws four times a second)
+    const tid = trackIdOf(raw); const known = tid != null ? state.trackCache.get('track:' + tid) : null;
+    const libGen = state.libGen || 0; const asking = `${tid}|${libGen}`;
+    if (tid != null && !trackRead(tid) && !state.dashAsked && state.dashGone !== asking) { state.dashAsked = tid; api('GET', `/library/tracks/${tid}`).then((t) => { rememberTracks([t], libGen); state.dashKey = null; drawDashboard(); }).catch((e) => { if (e && e.status === 404) state.dashGone = asking; }).finally(() => { state.dashAsked = null; }); }
     const it = raw && known ? { ...raw, title: raw.title || known.title, artist: raw.artist || artists(known), album: raw.album || (known.album && known.album.title) } : raw;
     const key = it ? `${z.id}|${it.uri}|${it.title}` : `${z ? z.id : ''}|none`;
     if (key !== state.dashKey) {

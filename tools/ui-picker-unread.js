@@ -167,10 +167,12 @@ const gets = (state) => state.hits.filter((h) => h.m === 'GET' && h.v === '/play
     }
 
     // 6. Short and zoomed phone viewports (320x568 at 200% text size, 360x360 soft-keyboard):
-    // empty #pplist stays hidden and #ppfail fits with Cancel inside the viewport without outer dialog scroll
+    // empty #pplist stays hidden and #ppfail fits with Cancel inside the viewport without outer dialog scroll.
+    // Smaller still (360x360 at 200%), and once a name is typed, Try again can still be brought into view and pressed
     for (const cfg of [
       { label: '320x568-zoom200', width: 320, height: 568, zoom: 2 },
       { label: '360x360-kbd', width: 360, height: 360, zoom: 1 },
+      { label: '360x360-zoom200', width: 360, height: 360, zoom: 2, tight: true },
     ]) {
       const { context, page, state } = await fx.create(browser, cfg.width, { mobile: true, collections: [fx.summary], fixtures: { '/playlists': FAIL } });
       try {
@@ -197,11 +199,21 @@ const gets = (state) => state.hits.filter((h) => h.m === 'GET' && h.v === '/play
             cancelInView: cancel.bottom <= dr.bottom + 0.5 && cancel.bottom <= innerHeight + 0.5,
           };
         });
-        check(m.listHidden && m.failMb === 8 && !m.dlgScrolls && m.cancelInView, `${cfg.label} unread: empty #pplist hidden, #ppfail mb=${m.failMb}, Cancel inside without scroll (${JSON.stringify(m)})`);
+        if (cfg.zoom > 1) {
+          const grown = await page.evaluate(() => { const h = document.querySelector('dialog[open] h2'); const high = () => { const r = document.createRange(); r.selectNodeContents(h.firstChild); return r.getClientRects()[0].height; }; const at200 = high(); const st = document.documentElement.style; st.setProperty('-webkit-text-size-adjust', '100%'); st.setProperty('text-size-adjust', '100%'); const at100 = high(); st.removeProperty('-webkit-text-size-adjust'); st.removeProperty('text-size-adjust'); return at200 / at100; });
+          check(grown > 1.5, `${cfg.label}: the dialog's text really is larger (${grown.toFixed(2)} times)`);
+        }
+        const reachTry = () => page.evaluate(() => { const b = document.querySelector('dialog[open] [data-ppretry]'); b.scrollIntoView({ block: 'nearest', behavior: 'instant' }); const r = b.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { fail: Math.round(document.querySelector('dialog[open] #ppfail').getBoundingClientRect().height), hit: !!hit && b.contains(hit) }; });
+        const r0 = await reachTry();
+        check(r0.fail >= 44 && r0.hit, `${cfg.label} unread: Try again can be reached (message ${r0.fail} px, ${r0.hit ? 'pressable' : 'covered'})`);
+        if (cfg.tight) check(m.listHidden && m.failMb === 8, `${cfg.label} unread: empty #pplist hidden, #ppfail mb=${m.failMb}`);
+        else check(m.listHidden && m.failMb === 8 && !m.dlgScrolls && m.cancelInView, `${cfg.label} unread: empty #pplist hidden, #ppfail mb=${m.failMb}, Cancel inside without scroll (${JSON.stringify(m)})`);
         await page.screenshot({ path: path.join(SHOTS, `picker-unread-${cfg.label}.png`) });
         await page.fill('dialog[open] #ppq', 'Road');
         const typed = await read(page);
         check(!typed.listHidden && typed.row === 'New collection: “Road”', `${cfg.label} unread typed: #pplist shows New collection (${JSON.stringify(typed)})`);
+        const r1 = await reachTry();
+        check(r1.fail >= 44 && r1.hit, `${cfg.label} unread typed: Try again can still be reached (message ${r1.fail} px, ${r1.hit ? 'pressable' : 'covered'})`);
         await page.keyboard.press('Escape');
         check(!state.errors.length, `${cfg.label} unread: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }

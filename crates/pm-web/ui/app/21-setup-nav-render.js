@@ -767,7 +767,8 @@
     // (kept for the rest of the app only when no switch or sign-in was saved since it was asked for: a slow
     // answer from before that would show the old state there)
     try {
-      for (let k = 0; k < 3 && live(); k++) { if (await loadSources()) break; }
+      // (nothing kept yet: asked until an answer is as new as the last switch, never "none listed")
+      for (let k = 0; live() && (k < 3 || !state.sources); k++) { if (await loadSources()) break; }
     } catch (e) { listFailed = e; }
     if (!live()) return;
     const srcs = state.sources || [];

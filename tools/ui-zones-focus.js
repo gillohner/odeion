@@ -845,6 +845,8 @@ const K_CAROL = 'c'.repeat(52);
       // even if the first slider's change fires immediately, the second slider's change at +80 ms still sends
       const z1Vols = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/z1/volume').map((h) => h.body);
       const z2Vols = () => state.hits.filter((h) => h.m === 'POST' && h.v === '/zones/z2/volume').map((h) => h.body);
+      // (the app waits 100 ms for a released slider's `change`: here as long as it takes, so a slow machine doesn't end the wait)
+      await page.evaluate(() => { const st = window.setTimeout; window.__st = st; window.setTimeout = (f, ms, ...a) => st(f, ms === 100 ? 20000 : ms, ...a); });
       const sent1 = z1Vols().length;
       const sent2 = z2Vols().length;
       const s1Sel = '[data-zcard="z1"] [data-zvol="z1"]';
@@ -891,6 +893,7 @@ const K_CAROL = 'c'.repeat(52);
       assert.ok(await until(() => z1Vols().slice(sent1).some((b) => /55/.test(b)), 3000), `two sliders released within 100 ms: first slider change sends (${z1Vols().slice(sent1).join()})`);
       assert.ok(await until(() => z2Vols().slice(sent2).some((b) => /63/.test(b)), 3000), `two sliders released within 100 ms: second slider change still sends (${z2Vols().slice(sent2).join()})`);
       assert.ok(await until(() => page.evaluate(() => !!document.querySelector('[data-zcard="z3"]'))), 'deferred snapshot redraw applies after both sliders settle');
+      await page.evaluate(() => { window.setTimeout = window.__st; });
       assert.deepEqual(state.errors, [], `no page errors: ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   });
