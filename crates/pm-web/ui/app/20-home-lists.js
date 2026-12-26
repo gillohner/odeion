@@ -278,12 +278,25 @@
       // (nor does its picker open over what a later press started; a Spotify Connect play asks by itself: spotifyPlay)
       if (!(pf && pf.mode === 'connect') && stale()) return false;
       if (pf && pf.service === 'library') {
+        const add = o.how === 'next' || o.how === 'end';
+        const tell = () => add || (!stale() && !overtaken(o.ask));
         try {
-          const tracks = await Promise.all(plan.track_ids.map((id) => api('GET', `/library/tracks/${id}`, undefined, sig ? { signal: sig } : {}).then((t) => { if (rw) rw.read(); return t; })));
+          const tracks = (await readTracks(plan.track_ids, sig, rw ? rw.read : null)).filter((t) => t && t.id != null);
+          if (!tracks.length) {
+            if (tell()) toast(plan.track_ids.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
+            return false;
+          }
+          const missing = plan.track_ids.length - tracks.length;
+          const leftMsg = missing > 0 ? `${countOf(missing, 'songs')} no longer in the library left out` : '';
+          const callOpt = add && leftMsg ? { ...o, quiet: true } : o;
           if (rw && !stale()) rw.keep();
-          return await playTracks(tracks, replace, at, o);
+          const ok = await playTracks(tracks, replace, at, callOpt);
+          if (ok && leftMsg && tell()) {
+            toast(add ? `${tracks.length === 1 ? (o.how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(tracks.length, 'songs')} added`} (${leftMsg})` : leftMsg);
+          }
+          return ok;
         } catch (e) {
-          if ((!e || e.name !== 'AbortError') && !stale()) toast(e.message, 'error');
+          if ((!e || e.name !== 'AbortError') && tell()) toast(e.message, 'error');
           return false;
         }
       }

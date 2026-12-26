@@ -808,15 +808,15 @@
   // meanwhile (or left and opened again while the ask is still out) shows the same wait. Then the focus
   // goes to the song's tags; stopped, back to Match
   const sameItemPage = (pageKey) => () => state.view === 'item' && !!state.viewArg && `${state.viewArg.kind}:${state.viewArg.id}` === pageKey;
-  const runMatchTrack = (tid, fallback, pageKey, onDone) => {
+  const runMatchTrack = (tid, fallback, pageKey, onDone, opts = {}) => {
     const existing = pageKey ? heroMatching.get(pageKey) : null;
-    if (existing) return existing.p;
+    if (existing) return opts.saveOnly ? existing.save : existing.p;
     const gen = navGen;
     const still = pageKey ? sameItemPage(pageKey) : (() => navGen === gen);
     const slot = takeWhichSlot(tid, songTitle(fallback), still);
     if (!slot) return Promise.resolve(onDone ? onDone(null, gen) : null).then(() => null);
     const mark = { gen };
-    mark.p = (async () => {
+    mark.save = (async () => {
       let done = null;
       try {
         const tr = state.trackCache.get('track:' + tid) || await inAMinute('The node', 'GET', `/library/tracks/${encodeURIComponent(tid)}`, slot.ac.signal).catch(() => fallback);
@@ -826,11 +826,14 @@
         if (pageKey && heroMatching.get(pageKey) === mark) heroMatching.delete(pageKey);
         if (whichActive === slot) whichActive = null;
       }
-      if (onDone) await onDone(done, gen);
       return done;
     })();
+    mark.p = mark.save.then(async (done) => {
+      if (onDone) await onDone(done, gen);
+      return done;
+    });
     if (pageKey) heroMatching.set(pageKey, mark);
-    return mark.p;
+    return opts.saveOnly ? mark.save : mark.p;
   };
   const identifySongTrack = (tid, song) => {
     const fallback = { id: tid, title: song.title, artists: song.artist ? [{ name: song.artist }] : [], duration_ms: song.duration_ms || 0 };
@@ -840,7 +843,7 @@
     return runMatchTrack(tid, fallback, pageKey, (done, gen) => {
       if (!done) return;
       if (pageKey ? sameItemPage(pageKey)() : gen === navGen) render().catch(() => {});
-    });
+    }, { saveOnly: true });
   };
   const focusHeroMatchDone = () => {
     const nb = $('#htags'); const m = firstShown('[data-htag-match]', main);
@@ -867,9 +870,9 @@
           if (gen !== navGen) {
             // (left and opened again meanwhile: that page may have been read before the match)
             if (done && same()) {
-              if (lastDrawing && lastDrawing.on) await lastDrawing.done;
-              if (same()) {
-                const curGen = navGen;
+              const curGen = navGen;
+              await latestDraw(curGen);
+              if (curGen === navGen && same()) {
                 const hadMatch = keyedLast && !!document.activeElement && document.activeElement.matches('[data-htag-match]');
                 const reAct = watchAct(hadMatch, 'dialog, [data-htag-match]');
                 render().catch(() => {}); await latestDraw(curGen); reAct.stop();

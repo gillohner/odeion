@@ -291,6 +291,90 @@ async function runSpotifyPausedNext(browser, width, how) {
   } finally { await context.close(); }
 }
 
+async function runLibraryMissing(browser, width) {
+  for (const multi of [false, true]) {
+    const at = `${width} discoverPlay library ${multi ? 'album with 1 missing track' : 'single missing track'}`;
+    const found92 = { ...fx.track, id: 92, title: 'Found 92', mbid: null, canonical_uri: null };
+    const mFix = {
+      ...fixtures,
+      '/discover/play': { body: { uri: ELSE, plays_from: { service: 'library', label: 'Your library' }, items: [], track_ids: multi ? [92, 93] : [91], connect: [] } },
+      '/library/tracks/92': { body: found92 },
+    };
+    const { page, context, state } = await fx.create(browser, width, { fixtures: mFix, zone: 'browser', delay: () => 0 });
+    await page.route(/\/library\/tracks\/(91|93)(\?|$)/, (r) => r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'no track' }) }));
+    await logToasts(page);
+    try {
+      await fx.go(page, '/favourites');
+      const play = page.locator('#favother .list-row [data-dplay]').first();
+      await play.waitFor({ timeout: 15000 });
+      await page.waitForTimeout(200);
+      await play.click();
+      if (multi) {
+        const started = await page.waitForFunction(() => /\/library\/tracks\/92\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 6000 }).then(() => true, () => false);
+        const left = await page.waitForFunction(() => (window.__toasts || []).some((s) => /1 song no longer in the library left out/.test(s)), null, { timeout: 6000 }).then(() => true, () => false);
+        check(started && left, `${at}: plays remaining track and reports missing track (${JSON.stringify(await page.evaluate(() => window.__toasts))})`);
+      } else {
+        const msg = await page.waitForFunction(() => (window.__toasts || []).find((s) => /isn’t in the library any more/.test(s)), null, { timeout: 6000 }).then(() => true, () => false);
+        const all = await page.evaluate(() => window.__toasts);
+        check(msg && !all.some((s) => /no track/.test(s)), `${at}: shows plain removed-song message (${JSON.stringify(all)})`);
+      }
+      check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  }
+}
+
+async function runDiscoverReadWaitGuard(browser, width) {
+  const at = `${width} readAndPlay-pinned BROWSER discoverPlay after switching to Kitchen`;
+  let freeAlbum; const albumHeld = new Promise((r) => { freeAlbum = r; });
+  let freeDp; const dpHeld = new Promise((r) => { freeDp = r; });
+  const gFix = {
+    ...fixtures,
+    ...kitchenFixtures,
+    '/item/artist/tidal-1': {
+      body: {
+        kind: 'artist', id: 'tidal-1', title: 'Sefa', source: 'TIDAL', source_id: 'tidal', section: 'artists',
+        plays_from: { service: 'library', label: 'Your library' }, pending: false,
+        songs: [{ no: 1, title: saved[0].title, artist: 'Sefa', duration_ms: 200000, track_id: 21, id: 'lib-21', uri: null, page: null }],
+        albums: [{ id: 'tidal-77', title: 'Elsewhere Album', year: 2024, page: 'tidal-77' }],
+        versions: [], also_on: [], connect: [], open_on: [], about: [],
+      },
+    },
+    '/item/album/tidal-77': {
+      body: {
+        kind: 'album', id: 'tidal-77', title: 'Elsewhere Album', source: 'TIDAL', source_id: 'tidal', section: 'albums',
+        plays_from: { service: 'tidal', label: 'TIDAL' }, pending: false,
+        songs: [{ no: 1, title: 'Elsewhere', artist: 'Sefa', duration_ms: 200000, track_id: null, uri: null, page: ELSE }],
+        albums: [], versions: [], also_on: [], connect: [], open_on: [], about: [],
+      },
+    },
+    '/library/tracks/21': { body: saved[0] },
+  };
+  const { page, context, state } = await fx.create(browser, width, { fixtures: gFix, zone: 'browser', delay: () => 0 });
+  await kitchenEvents(context);
+  await page.route('**/v1/item/album/tidal-77*', async (r) => { await albumHeld; return r.fallback(); });
+  await page.route('**/v1/discover/play*', async (r) => { await dpHeld; return r.fallback(); });
+  await page.route('**/v1/library/tracks/21*', async (r) => { await dpHeld; return r.fallback(); });
+  try {
+    await fx.go(page, '/artist/tidal-1');
+    await page.locator('[data-tileplay="0"]').waitFor({ timeout: 8000 });
+    await page.locator('[data-tileplay="0"]').click();
+    await page.click('#zonebtn');
+    await page.waitForSelector('#zonepop:not([hidden]) [data-zone="kitchen"]');
+    await page.click('#zonepop [data-zone="kitchen"]');
+    await page.keyboard.press('Escape');
+    await page.locator('#iplay').click();
+    const kStarting = await page.waitForFunction(() => /Starting on Kitchen/.test(document.querySelector('.np-title')?.textContent || ''), null, { timeout: 5000 }).then(() => true, () => false);
+    const dpSent = page.waitForRequest((r) => /\/v1\/discover\/play/.test(r.url()), { timeout: 6000 });
+    freeAlbum();
+    await dpSent;
+    await page.waitForTimeout(200);
+    const stillKitchen = await page.evaluate(() => document.querySelector('.np-title')?.textContent || '');
+    check(kStarting && /Starting on Kitchen/.test(stillKitchen), `${at}: Kitchen's Starting spinner stays intact (${stillKitchen})`);
+    freeDp();
+    check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -299,6 +383,8 @@ async function runSpotifyPausedNext(browser, width, how) {
         try { await run(browser, width, later); } catch (e) { failed++; console.log(`FAIL ${width} ${later ? 'late' : 'alone'}: ${e.message}`); }
       }
       try { await runKitchen(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} kitchen: ${e.message}`); }
+      try { await runLibraryMissing(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} library missing: ${e.message}`); }
+      if (width === 1280) { try { await runDiscoverReadWaitGuard(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} readWait guard: ${e.message}`); } }
       for (const add of ['', 'found', 'devices']) { try { await runSpotifyStale(browser, width, add); } catch (e) { failed++; console.log(`FAIL ${width} spotify stale${add ? ' add' : ''}: ${e.message}`); } }
       for (const how of width === 1280 ? ['next', 'zones', 'back', 'zonesback', 'radio', 'past', 'zonespast', 'first', 'last', 'one', 'station', 'other'] : ['next', 'zones']) { try { await runSpotifyPausedNext(browser, width, how); } catch (e) { failed++; console.log(`FAIL ${width} spotify paused step ${how}: ${e.message}`); } }
       for (const how of ['slow', 'refused', 'youtube', 'add', 'deezer', 'switch']) {

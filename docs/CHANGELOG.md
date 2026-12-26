@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-26
+
+- **Playing a discovered album skips songs removed from your library, and playing a removed song version says so in plain words** instead of failing with a raw error. Switching to a speaker while a discovered item or library album opens also keeps that speaker's *Starting…* indicator, and pressing *⋯ › Which song is this?…* while *Match* on the song's page is saving clears its spinner as soon as the save finishes. Tests: `tools/ui-discover-late-toast.js`, `tools/ui-item-focus-versions.js`, `tools/ui-phone-song-match-and-tag-focus.js`.
+
 ### 2026-12-25
 
 - **Collections is a page of covers.** Your own collections, those you follow and your smart collections are there with a *Play* on each cover, and one *New* button makes one: empty, from tags, from the queue or from a file. It opens a shared link too. *Add to collection…* is in the menu of a song wherever it shows, in the queue and in *Now playing* too. *Share* is one button that says *Share* or *Public*. A public collection can have tags. *Follow* keeps someone else's collection theirs and up to date, *Duplicate* makes a copy that is yours. Test: `tools/ui-collections-main.js`.
