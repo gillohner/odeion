@@ -138,7 +138,7 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       ['412-android', 412, 915, true, true],
       ['1280-desktop', 1280, 900, false, false],
     ]) {
-      let describeKind = 'other'; // matches real /discover/describe until discover.rs parses pubky://
+      let describeKind = 'other'; // what /discover/describe returns while a post is unindexed or pending
       const { context, page, state } = await fx.create(browser, width, {
         mobile,
         touch: mobile,
@@ -296,7 +296,29 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
         describeKind = dk;
         await fx.go(page, '/favourites');
         await page.waitForSelector('#favother [data-ditem="0"]');
-        if (mobile && dk === 'other') await checkPhoneFitsAndTargets(page, `${label} /favourites`, ['#favother [data-ditem="0"]', '#favother [data-dplay="0"]', '#favother [data-dmore="0"]']);
+        if (dk === 'playlist') {
+          const kindWords = await page.evaluate(() => ({
+            rowkind: document.querySelector('#favother [data-ditem="0"] .rowkind')?.textContent?.trim() || '',
+            subkind: document.querySelector('#favother [data-ditem="0"] .subkind')?.textContent?.trim() || '',
+            badge: document.querySelector('#favother [data-ditem="0"] .src-badge')?.textContent?.trim() || '',
+            sub: document.querySelector('#favother [data-ditem="0"] .sub')?.textContent?.trim() || '',
+          }));
+          check(
+            kindWords.rowkind === 'collection'
+              && /collection$/.test(kindWords.subkind)
+              && kindWords.badge === 'PUBKY'
+              && kindWords.sub.includes('Ada'),
+            `${label} #favother (kind=playlist): labels shared collection as "collection" with Pubky badge and creator (${JSON.stringify(kindWords)})`,
+          );
+          await fx.cleanCopy(page);
+        }
+        if (mobile) {
+          await checkPhoneFitsAndTargets(
+            page,
+            `${label} /favourites (kind=${dk})`,
+            ['#favother [data-ditem="0"]', '#favother [data-dplay="0"]', '#favother [data-dmore="0"]'],
+          );
+        }
         if (dk === 'other') {
           await nothingYet(page, label);
           const sharedBeforeFavPlay = state.hits.filter((h) => h.v === `/shared/${PK}/playlists/${SH}`).length;
