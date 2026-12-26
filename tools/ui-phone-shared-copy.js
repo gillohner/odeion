@@ -189,6 +189,24 @@ async function runWidth(browser, width, android) {
     const unavailPlay = await page.locator('#shplay').evaluate((b) => ({ disabled: b.disabled, title: b.title }));
     check(unavailPlay.disabled && unavailPlay.title === 'None of these songs is on your services', `${tag}: unplayable shared collection #shplay title="${unavailPlay.title}"`);
 
+    // 4. Shared collection without summary.link omits #shtag ("Tag...") while one with a link keeps it
+    if (width === 1280) {
+      await page.route(/\/v1\/pubky(\?|$)/, (r) => json(r, { user: PK1 }));
+      await page.route(`**/v1/shared/${PK2}/playlists/0035WKVKQDHSL`, (r) => json(r, {
+        summary: { id: '0035WKVKQDHSL', name: 'No link collection', items: 1, link: null, description: '' },
+        entries: [{ kind: 'track', uri: SONG }],
+        play_from: { items: [{ index: 0, uri: SONG, title: 'Song', artist: 'Sefa', duration_ms: 180000, track_id: 1, plays_from: { service: 'library', label: 'Your library' } }] },
+      }));
+      await page.route(/\/v1\/tags\?uri=/, (r) => json(r, { tags: [] }));
+      await fx.go(page, `/shared/${PK2}/0035WKVKQDHSL`);
+      await page.waitForSelector('#shplay');
+      await page.waitForTimeout(150);
+      check((await page.locator('#shtag').count()) === 0, `${tag}: shared collection without link does not show Tag… button`);
+      await fx.go(page, `/shared/${PK2}/${SH1}`);
+      await page.waitForSelector('#shtag');
+      check((await page.locator('#shtag').count()) === 1, `${tag}: shared collection with link shows Tag… button`);
+    }
+
     await page.screenshot({ path: path.join(SHOTS, `shared-${tag}.png`) });
     check(!state.errors.length, `${tag}: no page errors (${state.errors.join(' | ')})`);
   } finally {

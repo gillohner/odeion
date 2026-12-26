@@ -260,6 +260,54 @@ const SHARED_CASES = [
         await page.locator('#shsongs').screenshot({ path: path.join(SHOTS, `${label}.png`) });
       } finally { await context.close(); }
     }
+
+    // A shared collection's unmatched MusicBrainz search link renders via searchRow (never asks /v1/cards)
+    for (const c of [{ width: 1280 }, { width: 1024, covers: true }, { width: 360, mobile: true, covers: true }]) {
+      const tag = `shared-search-${c.width}${c.covers ? '-covers' : ''}`;
+      const sharedSearch = {
+        summary: { id: SHARED_ID, name: 'Night drives', items: 3, link: `pubky://${KEY}/pub/social/v1/posts/${SHARED_ID}`, description: '' },
+        entries: [{ kind: 'track', uri: fx.SONG }, { kind: 'link', uri: fx.LINK }, { kind: 'link', uri: SEARCH }],
+        play_from: { order: { order: ['library'], services: [] }, own_order: false, items: [c.covers ? served : pf.items[0], pf.items[1], pf.items[2]] },
+      };
+      const askedCards = [];
+      const { page, context, state } = await fx.create(browser, c.width, {
+        mobile: c.mobile,
+        fixtures: { [`/shared/${KEY}/playlists/${SHARED_ID}`]: { body: sharedSearch } },
+      });
+      try {
+        await context.route(COVER, (r) => r.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
+        await context.route(/\/v1\/cards\?/, (r) => {
+          const uri = new URL(r.request().url()).searchParams.get('uri');
+          askedCards.push(uri);
+          return r.fulfill({ json: uri === fx.LINK ? card(false) : { uri, status: 'unknown' } });
+        });
+        await fx.go(page, `/shared/${KEY}/${SHARED_ID}`);
+        await page.locator('#shsongs .card-row .name', { hasText: 'Liner notes' }).waitFor();
+        await page.waitForFunction(() => ![...document.querySelectorAll('#shsongs .card-sub')].some((e) => /Reading the page/.test(e.textContent)));
+        const search = page.locator('#shsongs [data-search]');
+        check((await search.count()) === 1, `${tag}: shared collection renders MusicBrainz search link as [data-search]`);
+        if (await search.count()) {
+          check((await search.locator('.name').textContent()).trim() === 'Nobody Missing', `${tag}: shows query words as title`);
+          check(/Not matched to a song yet/.test(await search.locator('.card-sub').textContent()), `${tag}: shows Not matched to a song yet`);
+          check((await search.locator('a', { hasText: 'Find on MusicBrainz' }).getAttribute('href')) === SEARCH, `${tag}: keeps Find on MusicBrainz link`);
+          const [songRow, linkRow, searchRow] = await page.evaluate(rows, '#shsongs');
+          const growW = await search.locator('.grow').evaluate((el) => Math.round(el.getBoundingClientRect().width));
+          check(growW >= 150, `${tag}: search row text keeps readable width (${growW} px)`);
+          if (c.mobile) {
+            const btnBox = await search.locator('a.btn').evaluate((el) => { const r = el.getBoundingClientRect(); return { h: Math.round(r.height), x: Math.round(r.left) }; });
+            check(btnBox.h >= 44 && Math.abs(btnBox.x - searchRow.nameX) <= 1, `${tag}: Find on MusicBrainz aligns with title and reaches >= 44 px (${JSON.stringify(btnBox)})`);
+          }
+          check(Math.abs(searchRow.nameX - songRow.nameX) <= 1, `${tag}: search row title aligns with song (${searchRow.nameX} vs ${songRow.nameX})`);
+          if (!c.mobile && !songRow.wraps) check(Math.abs(searchRow.h - songRow.h) <= 2, `${tag}: search row height matches song (${searchRow.h} vs ${songRow.h})`);
+          check(!linkRow.img, `${tag}: link card uses icon fallback`);
+        }
+        check(!askedCards.includes(SEARCH), `${tag}: /v1/cards is not requested for MusicBrainz search link (${JSON.stringify(askedCards)})`);
+        const sw = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        check(sw <= 0, `${tag}: no horizontal overflow (${sw})`);
+        check(!state.errors.length, `${tag}: no page errors (${state.errors.join(' | ')})`);
+        await page.locator('#shsongs').screenshot({ path: path.join(SHOTS, `${tag}.png`) });
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');
   process.exit(failed ? 1 : 0);
