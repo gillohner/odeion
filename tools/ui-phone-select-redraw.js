@@ -402,8 +402,12 @@ async function selectZoneAndDiscover(browser) {
       fixtures: {
         ...fixtures,
         '/zones': { body: [kitchen] },
-        '/library/tracks/1': { body: tracks[0] },
-        '/library/tracks/2': { body: tracks[1] },
+        // (songs the page doesn't know: only its own source answer has them, and its one read of each, for the artists'
+        // names, finds none. A song it knew would be asked for by no press, so the check below could not fail)
+        '/playlists/c1': { body: { ...detail, tracks: tracks.map(() => null) } },
+        '/playlists/c1/play-from': { body: playFrom },
+        '/library/tracks/1': { status: 404, body: { error: 'no track 1' } },
+        '/library/tracks/2': { status: 404, body: { error: 'no track 2' } },
       },
       tracks,
       collections: [summary],
@@ -429,17 +433,19 @@ async function selectZoneAndDiscover(browser) {
       await page.waitForSelector('.selbar');
       await tick(page, 0);
       await tick(page, 1);
-      const hitsBefore = state.hits.filter((h) => h.v.startsWith('/library/tracks/')).length;
+      const reads = () => state.hits.filter((h) => /^\/library\/tracks\/[12]$/.test(h.v)).length;
+      for (let k = 0; k < 100 && reads() < 2; k++) await page.waitForTimeout(50);
+      const hitsBefore = reads();
       await page.click('.selbar [data-sel="play"]');
       const popOpen = await page.waitForFunction(() => {
         const p = document.querySelector('#zonepop');
         return !!p && !p.hidden;
       }, null, { timeout: 3000 }).then(() => true, () => false);
       const toastText = await page.evaluate(() => document.querySelector('#toast')?.textContent?.trim() || '');
-      const hitsAfter = state.hits.filter((h) => h.v.startsWith('/library/tracks/')).length;
+      const hitsAfter = reads();
       const selState = await look(page, '#plsongs');
       check(popOpen && toastText.includes(expToast), `${at}: Play refuses zone ("${toastText}") and opens zone picker`);
-      check(hitsAfter === hitsBefore, `${at}: needZone checked before reading /library/tracks (${hitsAfter - hitsBefore} track reads)`);
+      check(hitsBefore === 2 && hitsAfter === hitsBefore, `${at}: needZone checked before reading /library/tracks (${hitsAfter - hitsBefore} track reads, ${hitsBefore} by the page itself)`);
       check(selState.bar && selState.ticked.length === 2 && selState.count === '2 songs selected', `${at}: Select stays open with 2 ticks (${JSON.stringify(selState)})`);
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => document.querySelector('#zonepop')?.hidden === true, null, { timeout: 2000 }).catch(() => {});
@@ -454,7 +460,7 @@ async function selectZoneAndDiscover(browser) {
         const p = document.querySelector('#zonepop');
         return !!p && !p.hidden;
       }, null, { timeout: 3000 }).then(() => true, () => false);
-      const hitsAfter2 = state.hits.filter((h) => h.v.startsWith('/library/tracks/')).length;
+      const hitsAfter2 = reads();
       const selState2 = await look(page, '#plsongs');
       check(popOpen2 && hitsAfter2 === hitsBefore && selState2.bar && selState2.ticked.length === 2, `${at}: Add to queue also checks needZone first and keeps Select open`);
       check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
