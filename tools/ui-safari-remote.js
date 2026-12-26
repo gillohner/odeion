@@ -494,6 +494,9 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       check(burstPosts >= 1 && burstPosts <= 3, `A3 [${ENGINE}]: 15 rapid touch drag moves coalesced to <= 3 HTTP requests (sent ${burstPosts})`);
 
       // Switch to group zone in <= 2 taps (#npzone -> group) & verify group volume (no -/+ steps on group) + member sliders in #volpop
+      // (the group's queue is held until the level was read: its answer draws Now playing once more)
+      const grpQueue = /\/v1\/zones\/group[^/]*\/queue$/; let freeGrpQueue; const grpQueueGate = new Promise((res) => { freeGrpQueue = res; });
+      await context.route(grpQueue, async (r) => { await grpQueueGate; return r.fallback(); });
       await page.click('#npzone');
       await page.waitForSelector('#zonepop:not([hidden]) [data-zone="group:z1+z2"]');
       await page.click('#zonepop [data-zone="group:z1+z2"]');
@@ -503,6 +506,11 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
         steps: document.querySelectorAll('.np-vol [data-volstep]').length,
       }));
       check(grpVolState.val === 28 && grpVolState.steps === 0, `A3 [${ENGINE}]: group zone shows node level (${grpVolState.val}%) without -/+ steps (${grpVolState.steps})`);
+      // (that redraw first: a press on a button replaced meanwhile ends in "Element is not visible")
+      await page.evaluate(() => { document.querySelector('#npmute').dataset.before = '1'; });
+      freeGrpQueue();
+      await until(() => page.evaluate(() => { const b = document.querySelector('#npmute'); return !!b && !b.dataset.before; }), 4000);
+      await context.unroute(grpQueue);
       // Group Mute shows immediately and second tap unmutes even while the first request is in flight
       let npMuteReqs = 0; let freeNpMute; const npMuteGate = new Promise((res) => { freeNpMute = res; });
       await context.route('**/v1/zones/group%3Az1%2Bz2/volume', async (r) => {

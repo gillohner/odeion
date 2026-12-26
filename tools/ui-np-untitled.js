@@ -114,8 +114,8 @@ const texts = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(
           check(h === 'New name', `${w}: then the new name is there (${JSON.stringify(await text(p4, '#dash h1'))})`);
           gone = true; const [n0, e0] = [asks, ended];
           changed();
-          for (let i = 0; i < 6; i++) { await tick(); await until(() => asks > n0 && ended - e0 >= asks - n0, 3000); }
-          check(asks - n0 === 1 && (await text(p4, '#dash h1')) === 'New name', `${w}: a song gone from the library is asked for once, not at every tick (${asks - n0} asked in 6 ticks), and keeps its name (${JSON.stringify(await text(p4, '#dash h1'))})`);
+          let ticks = 0; for (let i = 0; i < 6; i++) { if (await tick() && await until(() => asks > n0 && ended - e0 >= asks - n0, 3000)) ticks++; }
+          check(ticks === 6 && asks - n0 === 1 && (await text(p4, '#dash h1')) === 'New name', `${w}: a song gone from the library is asked for once, not at every tick (${asks - n0} asked in ${ticks} ticks), and keeps its name (${JSON.stringify(await text(p4, '#dash h1'))})`);
         } finally { await c4.close(); }
       }
 
