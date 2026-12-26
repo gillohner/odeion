@@ -387,7 +387,7 @@ async function run(browser, width) {
 
 // Select Play/Queue with no/unavailable zone keeps selection open, opens #zonepop once, skips track reads,
 // and keeps #zonepop open if already open; stale readAndPlay after navigating away does not pop #zonepop;
-// Spotify Connect Select Play still closes selection.
+// Spotify Connect Select Play closes the selection once Spotify took it.
 async function runZoneRefusalChecks(browser) {
   const z1 = { id: 'grp:1', name: 'Living room', output: 'group:grp:1', members: ['upnp:k', 'upnp:l'], sync: 'group', transport: 'stopped', now_playing: null, queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 0, volume: { percent: 40 } };
   let zonesNow = [z1];
@@ -507,12 +507,14 @@ async function runZoneRefusalChecks(browser) {
     let devsSeen = null;
     let holdPlay = null;
     let playSeen = null;
+    let playBody = null;
     await context.route('**/v1/sources/spotify/devices', async (r) => {
       if (devsSeen) { devsSeen(); devsSeen = null; }
       if (holdDevs) await holdDevs;
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(spDevices) });
     });
     await context.route('**/v1/sources/spotify/play', async (r) => {
+      playBody = r.request().postData();
       if (playSeen) { playSeen(); playSeen = null; }
       if (holdPlay) await holdPlay;
       return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
@@ -582,6 +584,7 @@ async function runZoneRefusalChecks(browser) {
         busy: document.querySelector('.selbar [data-sel="play"]')?.getAttribute('aria-busy'),
       }));
       check(midPlay.bar && midPlay.busy === 'true', `Spotify Connect Select Play stays open and busy until /play answers (${JSON.stringify(midPlay)})`);
+      check(playBody === JSON.stringify({ uris: ['spotify:track:123'], device_id: 'sp-1' }), `Spotify Connect Select Play sends Spotify the songs picked and the device (${playBody})`);
       releasePlay();
       releasePlay = undefined;
       holdPlay = null;
@@ -641,7 +644,7 @@ async function runZoneRefusalChecks(browser) {
       await page.click('.selbar [data-sel="play"]');
       await page.waitForSelector('.popover.menu:not([hidden]) [role="menuitem"]', { timeout: 5000 });
       await page.locator('.popover.menu:not([hidden]) [role="menuitem"]').first().click();
-      await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+      await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 }).catch(() => {});
       check(!(await page.$('.selbar')), 'Spotify Connect Select Play closes selection after picking a device');
 
       // Discoverable link row in Select also awaits Spotify Connect when /discover/play resolves to connect
@@ -670,7 +673,7 @@ async function runZoneRefusalChecks(browser) {
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
       await page.click('.selbar [data-sel="play"]');
       await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
-      await page.waitForFunction(() => /Playing on Spotify \(1 song left out\)/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
+      await page.waitForFunction(() => /Playing on Spotify \(1 song left out\)/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
       const discMultiToast = await page.evaluate(() => document.querySelector('#toast')?.textContent || '');
       check(/Playing on Spotify \(1 song left out\)/.test(discMultiToast), `Discover Spotify Connect multi-select Play reports Spotify playback and left-out song (${JSON.stringify(discMultiToast)})`);
 

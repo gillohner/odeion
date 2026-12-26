@@ -467,7 +467,7 @@ async function selectZoneAndDiscover(browser) {
     } finally { await context.close(); }
   }
 
-  // 2. Spotify Connect Play via Select still closes Select once Connect starts
+  // 2. Spotify Connect Play via Select keeps Select open while Spotify is asked and closes it once Connect starts
   {
     const at = '360 Android Spotify Connect Select';
     const spFix = {
