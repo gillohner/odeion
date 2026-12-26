@@ -21,6 +21,8 @@
     { const t = toastBox; if (t.classList.contains('show')) placeToast(t); }
     if (open) return;
     endNpPress(false);
+    clearNpTouch();
+    npSwiping = false;
     flushNpPress();
     lyricsErr = null;
     state.npNeedsRedraw = false;
@@ -49,6 +51,8 @@
   const glide = () => (calmMotion() ? 'auto' : 'smooth');
   const swipeable = (el, o) => {
     let s = null;
+    let menuClosed = false;
+    const setActive = (v) => { if (o.onActive) o.onActive(v); };
     const seekVal = (rect, x) => String(Math.round(Math.max(0, Math.min(1, (x - rect.left) / (rect.width || 1))) * 1000));
     const reset = () => {
       const hadSeek = !!(s && s.seek);
@@ -62,23 +66,46 @@
       }
       if (s && s.move) { s.move.classList.remove('dragging'); s.move.style.transform = ''; s.move.style.opacity = ''; }
       s = null;
+      setActive(false);
       if (hadSeek && el === overlay && !overlay.hidden && state.npNeedsRedraw) npStale();
     };
     // (a second finger is not primary and is ignored; a new primary press replaces a gesture whose end
     // never came here)
   const isIOSUa = () => /iPhone|iPad|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const seekFromTouch = (e) => {
+      if (!o.seek) return null;
+      return o.seek(e) || [...(e.changedTouches || [])].map((t) => t.target && t.target.closest && o.seek({ target: t.target })).find(Boolean) || null;
+    };
     el.addEventListener('touchstart', (e) => {
       if (!o.seek || (o.when && !o.when(e))) return;
-      if (e.touches.length !== 1) { if (s && s.seek) reset(); return; }
-      if (o.seek(e)) e.preventDefault();
+      const hit = seekFromTouch(e);
+      if (e.touches.length !== 1) {
+        if (hit) e.preventDefault();
+        if (s && s.seek) reset();
+        return;
+      }
+      if (hit) {
+        e.preventDefault();
+        if (!menuEl.hidden) { menuClosed = true; closeMenu(); }
+      }
     }, { passive: false });
+    el.addEventListener('touchend', (e) => { if (e.touches.length === 0) setTimeout(() => { menuClosed = false; }, 0); }, { passive: true });
+    el.addEventListener('touchcancel', (e) => { if (e.touches.length === 0) setTimeout(() => { menuClosed = false; }, 0); }, { passive: true });
     el.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' || !e.isPrimary) return;
       reset();
       const seek = o.seek ? o.seek(e) : null;
+      if (seek && (menuClosed || !menuEl.hidden)) {
+        menuClosed = false;
+        if (!menuEl.hidden) closeMenu();
+        return;
+      }
+      menuClosed = false;
       if ((o.when && !o.when(e)) || (!seek && e.target.closest('input, textarea, select, [data-noswipe]'))) return;
       const edgeIOS = isIOSUa() && (e.clientX < 24 || e.clientX > window.innerWidth - 24);
-      s = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId, dir: null, from: o.origin ? o.origin(e) : null, move: o.move ? o.move(e) : null, xok: !seek && !edgeIOS && (o.x ? o.x(e) : true), seek, seekRect: seek ? seek.getBoundingClientRect() : null, seekStart: seek ? seek.value : null };
+      const scroll = seek && o.scroll ? o.scroll(e) : null;
+      s = { x: e.clientX, y: e.clientY, lastY: e.clientY, t: e.timeStamp, id: e.pointerId, dir: null, from: o.origin ? o.origin(e) : null, move: o.move ? o.move(e) : null, xok: !seek && !edgeIOS && (o.x ? o.x(e) : true), seek, scroll, seekRect: seek ? seek.getBoundingClientRect() : null, seekStart: seek ? seek.value : null };
+      setActive(true);
       // (held from the press on: a redraw would take the slider from under the finger, so renderNowPlaying waits. A pen
       // that sends no touch events would move the slider by its mouse events too. Its release comes here also when Now
       // playing was closed meanwhile)
@@ -90,10 +117,14 @@
       if (!s.dir && Math.hypot(dx, dy) > 10) {
         s.dir = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
         if (s.dir === 'y' && s.seek) delete s.seek.dataset.dragging;
+        if (s.dir === 'y' && s.scroll && s.scroll.isConnected) { s.scroll.scrollTop -= dy; s.lastY = e.clientY; }
         // The rest of the gesture comes here even when a redraw replaces what the finger pressed
         // (the mini player redraws several times a second while it plays); not on the press, or a
         // tap on a button in it would land here instead
         try { el.setPointerCapture(e.pointerId); } catch { /* not a live pointer (a test's) */ }
+      } else if (s.dir === 'y' && s.scroll && s.scroll.isConnected) {
+        s.scroll.scrollTop -= (e.clientY - s.lastY);
+        s.lastY = e.clientY;
       }
       if (s.dir === 'x' && s.seek) {
         if (s.seek.isConnected) { s.seek.value = seekVal(s.seekRect, e.clientX); s.seek.dispatchEvent(new Event('input', { bubbles: true })); }
@@ -102,7 +133,7 @@
     el.addEventListener('pointerup', (e) => {
       if (!s || e.pointerId !== s.id) return;
       const dx = e.clientX - s.x; const dy = e.clientY - s.y; const v = Math.abs(dx) / Math.max(1, e.timeStamp - s.t);
-      const g = s; s = null;
+      const g = s; s = null; setActive(false);
       if (g.seek && g.dir !== 'y') {
         delete g.seek.dataset.dragging;
         if (g.seek.isConnected && !el.hidden) { // (Now playing closed under the finger: no seek)
@@ -116,7 +147,7 @@
       }
       let run = null;
       if (g.dir === 'x' && g.xok && (Math.abs(dx) > 40 || (v > 0.5 && Math.abs(dx) > 20))) run = dx < 0 ? o.left : o.right;
-      else if (g.dir === 'y') run = dy < -40 ? o.up : dy > 60 ? o.down : null;
+      else if (g.dir === 'y' && !g.scroll) run = dy < -40 ? o.up : dy > 60 ? o.down : null;
       if (g.dir) el.dataset.swiped = String(Date.now());
       const m = g.move;
       if (m && g.dir === 'x' && g.xok && !calmMotion()) {
@@ -184,6 +215,14 @@
   // On a phone with enlarged text, Now playing's body may exceed its box above the dock: turn on
   // vertical touch scrolling only then so 100 % layouts keep zero overflow clipping and cover swipes.
   const npPanes = () => $$('.np2.compact, .np2.compact .np-body', overlay); // (what scrolls: the whole of it on a short screen, its body with large text)
+  const npScroller = () => {
+    const pg = !overlay.hidden && npCompact() && $('.np2.compact:not(.np-idle)', overlay);
+    if (!pg) return null;
+    if (/^(auto|scroll)$/.test(getComputedStyle(pg).overflowY) && pg.scrollHeight > pg.clientHeight + 1) return pg;
+    const body = $('.np-body', pg);
+    if (body && /^(auto|scroll)$/.test(getComputedStyle(body).overflowY) && body.scrollHeight > body.clientHeight + 1) return body;
+    return null;
+  };
   const syncNpBodyScroll = () => {
     const pg = !overlay.hidden && npCompact() && $('.np2.compact:not(.np-idle)', overlay);
     const body = pg && $('.np-body', pg);
@@ -352,6 +391,24 @@
   };
   let npPress = null;
   let npPressWait = [];
+  let npTouch = false;
+  let npTouchTimer = null;
+  let npSwiping = false;
+  const clearNpTouch = () => { clearTimeout(npTouchTimer); npTouchTimer = null; npTouch = false; };
+  const bumpNpTouch = () => {
+    npTouch = true;
+    clearTimeout(npTouchTimer);
+    npTouchTimer = setTimeout(() => { clearNpTouch(); if (!overlay.hidden && state.npNeedsRedraw) npStale(); }, 5000);
+  };
+  overlay.addEventListener('touchstart', () => { if (!overlay.hidden) bumpNpTouch(); }, { capture: true, passive: true });
+  document.addEventListener('touchmove', () => { if (npTouch && !overlay.hidden) bumpNpTouch(); }, { capture: true, passive: true });
+  const onNpTouchDone = (e) => {
+    if (!npTouch || (e.touches && e.touches.length > 0)) return;
+    clearNpTouch();
+    setTimeout(() => { if (!overlay.hidden && state.npNeedsRedraw) npStale(); }, 0);
+  };
+  document.addEventListener('touchend', onNpTouchDone, { capture: true, passive: true });
+  document.addEventListener('touchcancel', onNpTouchDone, { capture: true, passive: true });
   const flushNpPress = () => {
     if (!npPressWait.length) return;
     const fns = npPressWait; npPressWait = [];
@@ -393,10 +450,10 @@
     endNpPress(true);
   }, true);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) endNpPress(true);
+    if (document.hidden) { clearNpTouch(); npSwiping = false; endNpPress(true); }
   });
   const renderNowPlaying = () => {
-    if (!overlay.hidden && (npPress || $('#npseek[data-dragging], #npvol[data-dragging]', overlay))) { state.npNeedsRedraw = true; return; }
+    if (!overlay.hidden && (npPress || npTouch || npSwiping || $('#npseek[data-dragging], #npvol[data-dragging]', overlay))) { state.npNeedsRedraw = true; return; }
     state.npNeedsRedraw = false;
     const keep = npKeep(); npGen += 1; const gen = npGen;
     const wasIdle = overlay.dataset.npidle === '1'; // (the last draw was "Nothing playing")
@@ -604,13 +661,14 @@
     // (a tag's button, its Try again and a source's Play from here belong to their song: another song's don't take the focus)
     const ofSong = (sel0) => (overlay.dataset.npuri !== (it.uri || '') && /#nptagretry|\[data-(nptagrm|np-tag|tsugg|npswitch)=/.test(sel0 || '') ? null : sel0);
     keep.focus = ofSong(keep.focus); if (state.npWant) state.npWant.focus = ofSong(state.npWant.focus);
+    const sameZone = !npDrawn || npDrawn.zone === z.id;
     overlay.dataset.sheet = sheet || ''; overlay.dataset.npuri = it.uri || ''; npDrawn = { zone: z.id, id: it.id, uri: it.uri || '' }; overlay.dataset.layout = `${shellMode()}-${npCompact()}`; delete overlay.dataset.npidle;
     // (a song starting: a focus on a control only "Nothing playing" had (Queue, a phone's Sound) goes to Close, not to the page)
     const pendingWant = !wasIdle && !keep.focus && !keep.inside && (!document.activeElement || document.activeElement === document.body) && state.npWant && state.npWant.focus && state.npWant.song === songKey && Date.now() - state.npWant.at <= 3000 ? state.npWant : null;
     const focus = wasIdle && keep.focus && !$(keep.focus, overlay) ? '#npclose' : (keep.focus || (pendingWant && pendingWant.focus) || null);
     const sel = keep.focus ? (keep.sel || null) : (pendingWant && pendingWant.sel) || null;
-    state.npWant = { gen, song: songKey, at: pendingWant ? pendingWant.at : Date.now(), scroll: sheet && keep.sheet === sheet ? keep.scroll : null, lyric: sheet === 'lyrics' && keep.sheet === 'lyrics' ? keep.lyric : null, focus, sel, kept: !!keep.focus };
-    if (one) npPanes().forEach((el, i) => { if (keep.panes[i]) el.scrollTop = keep.panes[i]; }); // (its rows are as high as they get by now)
+    state.npWant = { gen, song: songKey, at: pendingWant ? pendingWant.at : Date.now(), scroll: sameZone && sheet && keep.sheet === sheet ? keep.scroll : null, lyric: sameZone && sheet === 'lyrics' && keep.sheet === 'lyrics' ? keep.lyric : null, focus, sel, kept: !!keep.focus };
+    if (one && sameZone) npPanes().forEach((el, i) => { if (keep.panes[i]) el.scrollTop = keep.panes[i]; }); // (its rows are as high as they get by now)
     npRestore();
     if ((sheet === 'sources' || (one && sheet === 'more')) && songPage) fillNpSources(songPage, gen);
     // Back closes an open sheet first: its layer is registered whenever one shows (a resize into the
@@ -637,14 +695,16 @@
     const inSheet = (o) => o === 'head' || o === 'sheet';
     swipeable(overlay, {
       when: () => npCompact() && !!$('.np2.compact:not(.np-idle)', overlay),
+      onActive: (v) => { npSwiping = v; },
       origin,
       seek: (e) => (!state.npSheet ? e.target.closest('#npseek') : null),
+      scroll: () => (!state.npSheet ? npScroller() : null),
       move: (e) => (!state.npSheet && (origin(e) === 'cover' || origin(e) === 'cover-scroll') ? $('.np-big', overlay) : null),
       x: (e) => (state.npSheet ? inSheet(origin(e)) : !!e.target.closest('.np-big')),
       left: (o) => { if (inSheet(o)) npStep(1); else if (o === 'cover' || o === 'cover-scroll') { $('#next').click(); setTimeout(renderNowPlaying, 400); } },
       right: (o) => { if (inSheet(o)) npStep(-1); else if (o === 'cover' || o === 'cover-scroll') { $('#prev').click(); setTimeout(renderNowPlaying, 400); } },
-      up: (o) => { if (!state.npSheet && !inSheet(o) && o !== 'cover-scroll' && o !== 'body-scroll') { state.npSheet = 'queue'; renderNowPlaying(); const f = $('.np-sheet-tabs [data-npsheet="queue"]', overlay); if (f) f.focus({ preventScroll: true }); } },
-      down: (o) => { if (o === 'head') closeNpSheet(); else if (!inSheet(o) && !state.npSheet && o !== 'cover-scroll' && o !== 'body-scroll') toggleNowPlaying(); },
+      up: (o) => { if (!state.npSheet && !inSheet(o) && o !== 'cover-scroll' && o !== 'body-scroll' && !npScroller()) { state.npSheet = 'queue'; renderNowPlaying(); const f = $('.np-sheet-tabs [data-npsheet="queue"]', overlay); if (f) f.focus({ preventScroll: true }); } },
+      down: (o) => { if (o === 'head') closeNpSheet(); else if (!inSheet(o) && !state.npSheet && o !== 'cover-scroll' && o !== 'body-scroll' && !npScroller()) toggleNowPlaying(); },
     });
   }
   // Put back what the last render had (scroll, focus) once the content it needs is there; for that
