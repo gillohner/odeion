@@ -85,6 +85,7 @@
   };
   window.addEventListener('resize', () => { if (shellFor(window.innerWidth, layoutPref()) !== shellMode()) applyShell(); });
   window.addEventListener('pm:kb', () => { if (shellFor(window.innerWidth, layoutPref()) !== shellMode()) applyShell(); else placeConnbar(); });
+  document.addEventListener('focusout', (e) => { if (isTextInput(e.target)) setTimeout(() => { if (shellFor(window.innerWidth, layoutPref()) !== shellMode()) applyShell(); }, 0); });
   // A scrolling chip row fades at an end only while more chips are off that way (touch layouts):
   // its right end until it is scrolled to the last chip, its left end once it is scrolled from the
   // first (a row drawn around the chosen chip, Songs or Bookmarks, starts part way along)

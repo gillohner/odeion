@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-26
+
+- **Volume panel scrolling, sideways *Report a problem*, *Search* chips in *Layout › Phone*, and service sign-ins work more reliably.** Swiping vertically on a group member's slider now scrolls the volume panel without changing the level, dragging a slider in the volume panel keeps it from resetting when the speaker updates until you let go, a hung volume change times out instead of freezing the slider, muting a speaker with no prior volume keeps your first mute when a second press fails, and quick repeated *Mute* presses on the player bar go through. *Report a problem* keeps clear of side notches on a phone held sideways, *Search* source chips stay on one scrolling row in *Layout › Phone* on wide windows, a small landscape screen switches back to the phone layout as soon as focus leaves a text field, and pasting a token holds background redraws while saving even if focus moves elsewhere. Tests: `tools/ui-safari-remote.js`, `tools/ui-feedback.js`, `tools/ui-phone-search-head.js`, `tools/ui-phone-keyboard.js`, `tools/ui-services-redraw.js`.
+
 ### 2026-12-25
 
 - **Collections is a page of covers.** Your own collections, those you follow and your smart collections are there with a *Play* on each cover, and one *New* button makes one: empty, from tags, from the queue or from a file. It opens a shared link too. *Add to collection…* is in the menu of a song wherever it shows, in the queue and in *Now playing* too. *Share* is one button that says *Share* or *Public*. A public collection can have tags. *Follow* keeps someone else's collection theirs and up to date, *Duplicate* makes a copy that is yours. Test: `tools/ui-collections-main.js`.
