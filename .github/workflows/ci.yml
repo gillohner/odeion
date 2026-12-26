@@ -6,13 +6,18 @@ permissions:
   contents: read
 jobs:
   exp:
-    name: exp (${{ matrix.jobs }} at a time)
+    name: exp (${{ matrix.jobs }} at a time, shard ${{ matrix.shard }}, try ${{ matrix.try }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 5
       matrix:
-        jobs: [3, 5, 7, 9]
+        jobs: [6, 7]
+        shard: [1, 2, 3]
+        try: [1, 2]
+        exclude:
+          - {jobs: 7, try: 2}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -32,7 +37,7 @@ jobs:
         run: |
           nproc; free -m
           vmstat -n -t 10 > /tmp/vmstat.txt 2>&1 &
-          cd /tmp/pw && node "$GITHUB_WORKSPACE/tools/ui-fixtures-run.js" --shard 2/3 --jobs "$JOBS" < /dev/null
+          cd /tmp/pw && node "$GITHUB_WORKSPACE/tools/ui-fixtures-run.js" --shard ${{ matrix.shard }}/3 --jobs "$JOBS" < /dev/null
       - if: always()
         run: |
           awk '$1 ~ /^[0-9]+$/ {n++; r+=$1; id+=$15; if ($15<10) b++; if (min==""||$4<min) min=$4} END {printf "CPU samples %d, mean run queue %.1f, mean idle %.0f%%, samples under 10%% idle %d, least free MB %.0f\n", n, r/n, id/n, b, min/1024}' /tmp/vmstat.txt
