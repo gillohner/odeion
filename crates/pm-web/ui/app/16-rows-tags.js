@@ -42,13 +42,14 @@
     try { return await api(method, path, undefined, { signal: ac.signal }); }
     finally { clearTimeout(cut); if (outerSignal) outerSignal.removeEventListener('abort', onOuter); }
   };
-  // One "Which song is this?" at a time: { tid, name, still, ac }, from its lookup until its dialog is closed. One
-  // asked for meanwhile is told which song is being looked up; the lookup of a page that was left is called off
+  // One "Which song is this?" at a time: { tid, name, still, ac, told }, from its lookup until its dialog is closed. One
+  // asked for meanwhile is told which song is being looked up (`told`: those words aren't replaced by the lookup's
+  // own, due a moment later); the lookup of a page that was left is called off
   let whichActive = null;
   const whichWait = (name) => `Still looking up “${name}”. One song at a time.`;
   const takeWhichSlot = (tid, name, still) => {
     if (whichActive) {
-      if (whichActive.still()) { toast(whichWait(whichActive.name)); return null; }
+      if (whichActive.still()) { whichActive.told = true; toast(whichWait(whichActive.name)); return null; }
       whichActive.ac.abort();
     }
     const slot = { tid, name, still, ac: new AbortController() };
@@ -94,7 +95,7 @@
       }
       const who = artists(t);
       // (said only when it takes a moment: a quick answer opens its dialog with no flash of words first)
-      const looking = `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => { if (still() && !slot.ac.signal.aborted) toast(looking, 'wait'); }, 400);
+      const looking = `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => { if (still() && !slot.ac.signal.aborted && !slot.told) toast(looking, 'wait'); }, 400);
       const page = navCtl.signal; const left = () => { if (!still()) toastDone(looking); }; page.addEventListener('abort', left, { once: true }); // (its words don't stay on the next page)
       let c; try { c = await inAMinute('MusicBrainz', 'GET', `/library/tracks/${t.id}/candidates`, slot.ac.signal); } catch (e) { if (still() && !(e && e.silent)) toast(e.message, 'error'); return null; } finally { clearTimeout(slow); page.removeEventListener('abort', left); toastDone(looking); toastDone(whichWait(slot.name)); }
       if (!still() || slot.ac.signal.aborted) return null;

@@ -231,7 +231,7 @@
                     if (navGen === plNavGen && state.view === 'playlists') renderFollowed(next, null, had && !act.acted() ? { link: (nextItem && nextItem.link) || null, kind: 'tile' } : null);
                   } catch (er) {
                     toast(er.message, 'error');
-                    if (had && !act.acted() && lostFocus()) {
+                    if (navGen === plNavGen && had && !act.acted() && lostFocus()) {
                       const nb = b.isConnected ? b : $(sel, main);
                       if (nb) nb.focus({ preventScroll: true });
                     }

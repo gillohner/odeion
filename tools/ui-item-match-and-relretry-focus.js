@@ -471,6 +471,26 @@ const artistPayload = (mode) => {
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 
+        // 4d-bis. The second song pressed at once, before the first lookup's own words are due (400 ms): the answer to that
+        // press stays. (Both presses in one step of the page, and its timer set after the app's: that one can't fire later)
+        candCalls = [];
+        candGate = new Promise((r) => { relCand = r; });
+        await hush(page);
+        const early = await page.evaluate(async () => {
+          const match = (tid) => document.querySelector(`.track[data-tid="${tid}"] [data-act="identify"]`).click();
+          match(77); match(78);
+          const words = () => document.querySelector('.toast').textContent;
+          const first = words(); await new Promise((r) => { setTimeout(r, 600); });
+          return { first, then: words() };
+        });
+        check(/Still looking up “Loose Song 1”/.test(early.first) && early.then === early.first, `row Match single-flight: a second row pressed at once is told, and those words stay (${JSON.stringify(early)})`);
+        check(candCalls.length === 1 && candCalls[0] === 77, `row Match single-flight: pressed at once, only the first is looked up (${JSON.stringify(candCalls)})`);
+        relCand(); candGate = null;
+        await page.waitForSelector('dialog[open] [data-ci="0"]');
+        check(await page.evaluate(() => !document.querySelector('.toast.show')), 'row Match single-flight: pressed at once, the words are gone once the dialog is there');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
         // 4e. Navigating to /song/lib-77 while list lookup is still pending aborts stale lookup and allows hero Match
         candCalls = [];
         await fx.go(page, '/album/lib-7');

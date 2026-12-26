@@ -124,11 +124,9 @@ const measure = (page) => page.evaluate(() => {
   const snoteRows = [...document.querySelectorAll('.snotes .snote')].map((n) => {
     const b = n.querySelector('button');
     const m = n.querySelector('.snote-main');
-    const t = n.querySelector('.snote-text');
     const nr = n.getBoundingClientRect();
     const br = b ? b.getBoundingClientRect() : null;
     const mr = m ? m.getBoundingClientRect() : null;
-    const tr = t ? t.getBoundingClientRect() : null;
     return {
       wrap: getComputedStyle(n).flexWrap,
       hasMain: !!m,
@@ -136,10 +134,7 @@ const measure = (page) => page.evaluate(() => {
       mW: mr ? Math.round(mr.width) : null,
       mB: mr ? Math.round(mr.bottom) : null,
       bT: br ? Math.round(br.top) : null,
-      bB: br ? Math.round(br.bottom) : null,
       bW: br ? Math.round(br.width) : null,
-      bL: br ? Math.round(br.left) : null,
-      tR: tr ? Math.round(tr.right) : null,
     };
   });
   return {
@@ -148,7 +143,6 @@ const measure = (page) => page.evaluate(() => {
     facetsRowGap: facetsEl ? Math.round(parseFloat(getComputedStyle(facetsEl).rowGap)) : null,
     facetRowGap: facetEl ? Math.round(parseFloat(getComputedStyle(facetEl).rowGap)) : null,
     snotesGap: snotes ? Math.round(parseFloat(getComputedStyle(snotes).gap)) : null,
-    snotesW: snotes ? Math.round(snotes.getBoundingClientRect().width) : null,
     badChips,
     smallChips,
     badNoteBtns,
@@ -223,8 +217,15 @@ const measure = (page) => page.evaluate(() => {
           } else if (c.w >= 360) {
             check(!!r.topLayout && r.topLayout.growT < r.topLayout.artB && r.topLayout.growW >= 180,
               `${c.name}: standard-size Top result keeps cover beside title (${JSON.stringify(r.topLayout)})`);
-            check(r.snoteRows.every((x) => !x.bW || x.bT >= x.mB || (x.nW < r.snotesW - 10 && x.bL - x.tR <= 24)),
-              `${c.name}: one-line source note keeps its button beside the message (${JSON.stringify({ snotesW: r.snotesW, snoteRows: r.snoteRows })})`);
+            // (two words, so the note is one line in any font)
+            const short = await page.evaluate(() => {
+              const n = [...document.querySelectorAll('.snotes .snote')].find((x) => x.querySelector('button')); const t = n.querySelector('.snote-text'); const was = t.innerHTML;
+              t.textContent = 'No answer';
+              const [nr, br, mr, tr, all] = [n, n.querySelector('button'), n.querySelector('.snote-main'), t, n.closest('.snotes')].map((x) => x.getBoundingClientRect());
+              t.innerHTML = was;
+              return { oneLine: br.top < mr.bottom && br.width > 0, note: Math.round(nr.width), all: Math.round(all.width), gap: Math.round(br.left - tr.right) };
+            });
+            check(short.oneLine && short.note < short.all - 10 && short.gap <= 24, `${c.name}: one-line source note keeps its button beside the message (${JSON.stringify(short)})`);
           }
 
           // Tapping the bottom edge of row-1 facet chip activates that chip, not row-2 below it

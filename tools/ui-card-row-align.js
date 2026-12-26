@@ -160,14 +160,10 @@ const SHARED_CASES = [
         await page.locator('#plsongs').screenshot({ path: path.join(SHOTS, `collection-${tag.replace(/ /g, '-')}.png`) });
         if (c.mobile && c.width === 360) {
           const libChip = page.locator('#plsongs [data-pfilter="library"]');
-          if (await libChip.count()) {
-            await libChip.click();
-            await page.waitForTimeout(100);
-            const hiddenAfterFilter = await page.locator('#plsongs [data-search]').evaluate((el) => el.classList.contains('filtered') && getComputedStyle(el).display === 'none' && !el.getClientRects().length);
-            check(hiddenAfterFilter, `${tag}: filtering by Library hides unmatched [data-search] line`);
-            await page.locator('#plsongs [data-pfilter=""]').click();
-            await page.waitForTimeout(100);
-          }
+          await libChip.click();
+          await page.waitForFunction(() => !!document.querySelector('#plsongs [data-search].filtered'), null, { timeout: 6000 }).catch(() => {});
+          const hiddenAfterFilter = await page.locator('#plsongs [data-search]').evaluate((el) => el.classList.contains('filtered') && getComputedStyle(el).display === 'none' && !el.getClientRects().length);
+          check(hiddenAfterFilter, `${tag}: filtering by Library hides unmatched [data-search] line`);
         }
       } finally { await context.close(); }
     }

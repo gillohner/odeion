@@ -524,11 +524,12 @@ async function runCase(browser, cfg) {
   await page.click('[data-htag-plus="song"]');
   await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
   const suggBox = await page.locator('[data-htag-sugg="song"]').boundingBox();
-  if (suggBox) await page.mouse.move(suggBox.x + suggBox.width / 2, suggBox.y + suggBox.height / 2);
+  await page.mouse.move(suggBox.x + suggBox.width / 2, suggBox.y + suggBox.height / 2);
   await page.focus('[data-htag-sugg="song"] [data-tsugg="chill"]');
+  const hovered = await page.evaluate(() => document.querySelector('[data-htag-sugg="song"]').matches(':hover'));
   await page.focus('#iplay');
-  await sleep(300);
-  check(!(await page.$('input[data-htag-add="song"]')), `${cfg.label}: moving focus out of suggestions while hovered closes empty tag box`);
+  await blurTimerOver();
+  check(hovered && !(await page.$('input[data-htag-add="song"]')), `${cfg.label}: moving focus out of suggestions while hovered closes empty tag box (hovered: ${hovered})`);
 
   failPut = true;
   if (await page.$('input[data-htag-add="song"]')) {
@@ -548,7 +549,7 @@ async function runCase(browser, cfg) {
   await page.click('[data-htag-sugg="song"] [data-tsugg="chill"]');
   await until(() => puts.length > putsBeforeAway, 4000);
   await page.click('.item-hero h1');
-  await sleep(280);
+  await blurTimerOver();
   releaseAwayFail();
   holdPut = null;
   await refused();

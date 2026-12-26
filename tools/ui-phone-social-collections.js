@@ -226,6 +226,10 @@ async function checkPerson(browser, width, opts, label) {
         const movedToNew = await page.evaluate(() => document.activeElement?.id === 'plnew');
         check(movedToNew, `${label}: repeating press on busy Unfollow keeps focus transition to #plnew`);
 
+        // (the page drawn again by an event: the button there before is marked, the one read after it is another)
+        const markUnfollow = () => page.evaluate(() => { document.querySelector('[data-funfollow="0"]').dataset.before = '1'; });
+        const drawnAgain = () => page.waitForFunction(() => { const b = document.querySelector('[data-funfollow="0"]'); return !!b && !b.dataset.before; }, null, { timeout: 6000 });
+        const listsIn = async (from) => { for (const q of folAsks.slice(from)) await (await q.response()).finished(); await page.evaluate(() => new Promise((res) => { setTimeout(() => requestAnimationFrame(() => setTimeout(res, 100)), 50); })); };
         // In-place Collections redraw while Unfollow is in flight still removes the unfollowed tile, and the list that
         // redraw asked for (before the Unfollow, so the tile is in it) doesn't bring it back when it comes after it
         let sendWs = null;
@@ -241,8 +245,9 @@ async function checkPerson(browser, width, opts, label) {
         await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
         let releaseFol; folGate = new Promise((res) => { releaseFol = res; });
         const asked = folAsks.length;
+        await markUnfollow();
         sendWs({ type: 'library_changed', library_rev: 99 });
-        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"]'), null, { timeout: 3000 });
+        await drawnAgain();
         check(await until(() => folAsks.length > asked), `${label}: the redraw asks for the followed collections again`);
         // The redrawn button keeps aria-busy and spins; tapping it again does not cancel focus return to #plnew
         const redrawnBusy = await page.evaluate(() => {
@@ -261,8 +266,7 @@ async function checkPerson(browser, width, opts, label) {
         releaseFol();
         // (that list is dropped and asked for once more; both have reached the page before the tiles are counted)
         check(await until(() => folAsks.length > asked + 1), `${label}: a list from before the Unfollow is asked for once more`);
-        for (const q of folAsks.slice(asked)) await (await q.response()).finished();
-        await page.evaluate(() => new Promise((res) => { setTimeout(() => requestAnimationFrame(() => setTimeout(res, 100)), 50); }));
+        await listsIn(asked);
         const afterRedrawFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
         check((await page.locator('[data-funfollow]').count()) === 0 && afterRedrawFocus === 'plnew', `${label}: tapping redrawn Unfollow after in-place redraw keeps focus transition to #plnew (active=${afterRedrawFocus})`);
 
@@ -273,9 +277,11 @@ async function checkPerson(browser, width, opts, label) {
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
         const asked2 = folAsks.length;
+        await markUnfollow();
         sendWs({ type: 'library_changed', library_rev: 100 });
+        await drawnAgain();
         check(await until(() => folAsks.length > asked2), `${label}: second in-place redraw asks for followed collections`);
-        for (const q of folAsks.slice(asked2)) await (await q.response()).finished();
+        await listsIn(asked2);
         await page.mouse.click(230, 5);
         releaseBm();
         bmGate = null;
@@ -290,15 +296,35 @@ async function checkPerson(browser, width, opts, label) {
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
         const asked3 = folAsks.length;
+        await markUnfollow();
         sendWs({ type: 'library_changed', library_rev: 101 });
+        await drawnAgain();
         check(await until(() => folAsks.length > asked3), `${label}: failure-case in-place redraw asks for followed collections`);
-        for (const q of folAsks.slice(asked3)) await (await q.response()).finished();
+        await listsIn(asked3);
         await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
         releaseBm();
         bmGate = null; bmFail = false;
         await page.waitForFunction(() => /Not removed/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 });
         const failRedrawFocus = await page.evaluate(() => document.activeElement?.dataset?.funfollow || null);
         check(failRedrawFocus === '0', `${label}: failed Unfollow after in-place redraw restores focus to redrawn button (funfollow=${failRedrawFocus})`);
+
+        // Collections left and opened again (no press: a click made by script, then Back) while an Unfollow runs that
+        // fails: its button on the new visit doesn't take the focus
+        await openFollowing();
+        bmFail = true; bmGate = new Promise((res) => { releaseBm = res; });
+        await page.locator('[data-funfollow="0"]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
+        await page.evaluate(() => { document.querySelector('#bottomnav [data-bnav="home"]').click(); });
+        await page.waitForFunction(() => location.pathname === '/' && !document.querySelector('[data-funfollow]'), null, { timeout: 6000 });
+        await page.goBack();
+        await page.waitForSelector('[data-funfollow="0"]');
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; if (document.activeElement) document.activeElement.blur(); });
+        releaseBm();
+        bmGate = null; bmFail = false;
+        await page.waitForFunction(() => /Not removed/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 });
+        const newVisit = await page.evaluate(() => ({ there: !!document.querySelector('[data-funfollow="0"]'), on: document.activeElement?.dataset?.funfollow ?? null }));
+        check(newVisit.there && newVisit.on === null, `${label}: an Unfollow that fails after Collections was left and opened again takes no focus there (${JSON.stringify(newVisit)})`);
         await context.unroute('**/v1/bookmarks*');
         await context.unroute('**/v1/shared/following*');
       }
