@@ -50,6 +50,18 @@ const MAX_BULK_BATCHES_PER_PASS: usize = 8;
 const MAX_RESOLVES_PER_PASS: usize = 25;
 const MAX_ISRC_MB_PER_PASS: usize = 25;
 
+/// The gap the filler leaves before its next MusicBrainz question. MusicBrainz counts the requests
+/// of the whole address, so at one a second it can refuse every question once, and each is then
+/// sent twice. After a refusal the filler waits between questions: twice the usual interval, and
+/// twice as long again after each further refusal, up to ten intervals.
+fn gap_after(gap: Duration, refused: bool, interval: Duration) -> Duration {
+    if refused {
+        (gap * 2).clamp(interval * 2, interval * 10)
+    } else {
+        gap
+    }
+}
+
 /// Signal a node's background suggested-tags filler that wanted items or settings changed.
 pub(crate) fn wake(s: &NodeState) {
     s.suggested_wake.notify_one();
@@ -643,14 +655,8 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
     let mut isrc_full = false;
     // Phase 0: Resolve ISRCs on wanted streaming songs via the node's shared MusicBrainz gate.
     if !s.is_scanning() && s.pinakes_epoch() == start_epoch {
-        if let Some(mb) = mb_client_for_isrc(
-            s,
-            if pace.is_zero() {
-                Duration::ZERO
-            } else {
-                Duration::from_secs(1)
-            },
-        ) {
+        let interval = pace.min(Duration::from_secs(1));
+        if let Some(mb) = mb_client_for_isrc(s, interval) {
             let (isrcs, planned_more) = on_library_epoch(s, start_epoch, move |lib| {
                 if !enabled(lib) {
                     return (Vec::new(), false);
@@ -662,7 +668,11 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
             .unwrap_or_default();
             isrc_full = planned_more;
             let mut consecutive_isrc_errors = 0u32;
+            let (mut gap, mut refusals) = (Duration::ZERO, 0);
             for isrc_str in isrcs {
+                gap = gap_after(gap, mb.refusals() > refusals, interval);
+                refusals = mb.refusals();
+                tokio::time::sleep(gap).await;
                 if s.is_scanning() || !on_library_epoch(s, start_epoch, enabled).await.unwrap_or(false) {
                     isrc_full = false;
                     break;

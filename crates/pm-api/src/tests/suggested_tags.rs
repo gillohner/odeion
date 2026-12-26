@@ -2536,3 +2536,51 @@ async fn node_with_pinakes(
     s.set_contact("test@example.org").unwrap();
     s
 }
+
+/// MusicBrainz refuses what comes sooner than its limit for the whole address allows. The filler
+/// then leaves longer gaps, so not every question is refused once and sent twice.
+#[tokio::test]
+async fn the_filler_leaves_longer_gaps_once_musicbrainz_is_busy() {
+    const PACE: Duration = Duration::from_millis(200);
+    #[derive(Default)]
+    struct Busy {
+        answered: Option<std::time::Instant>,
+        refused: usize,
+    }
+    let busy: Arc<Mutex<Busy>> = Default::default();
+    let mb = Router::new().route(
+        "/isrc/{code}",
+        axum::routing::get(|AxumState(b): AxumState<Arc<Mutex<Busy>>>| async move {
+            let mut b = b.lock().unwrap();
+            // Too soon at the filler's usual interval, not at twice that
+            if b.answered.is_some_and(|at| at.elapsed() < PACE * 3 / 2) {
+                b.refused += 1;
+                return (StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "0")]).into_response();
+            }
+            b.answered = Some(std::time::Instant::now());
+            Json(serde_json::json!({ "recordings": [] })).into_response()
+        }),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let s = node_with_pinakes(dir.path(), |_| None).await;
+    *s.mb_base.write().unwrap() = serve(mb.with_state(busy.clone())).await;
+    for n in 1..=4 {
+        let isrc = format!("GBXYZ220000{n}");
+        let link = format!("https://tidal.com/track/{n}");
+        let lib = s.library.lock().unwrap();
+        lib.mark_wanted_uri(&link, "", "track", "play", None, Some(&isrc), &[], n)
+            .unwrap();
+    }
+
+    crate::suggested_tags::pass(&s, PACE).await;
+    let left = s
+        .library
+        .lock()
+        .unwrap()
+        .plan_wanted_isrcs(pm_library::db::now_unix(), 10)
+        .unwrap()
+        .0;
+    assert!(left.is_empty(), "all four were answered: {left:?}");
+    let refused = busy.lock().unwrap().refused;
+    assert!(refused <= 1, "{refused} of 4 questions were refused");
+}

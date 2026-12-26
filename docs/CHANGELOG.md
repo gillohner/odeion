@@ -33,6 +33,7 @@ Newest first. Dates are when the change landed on `main`.
 - **Collections and selections that mix streaming songs with songs from your library now skip songs you removed from your library instead of queueing dead entries,** and tapping a removed song's own row says it isn't in the library any more without starting another song. An *Add to queue* or *Play next* in *This browser* whose songs never answer ends after 20 seconds and says so. Tests: `tools/ui-playlist-said-once.js`, `tools/ui-late-start.js`.
 - **A tag search and a tag page also find songs of your library by the tags Pinakes suggests for them,** after what people tagged. The node asks Pinakes and MusicBrainz for these tags in the background, slowly, and keeps them for itself: they are never written to your homeserver. `PUT /v1/node/settings` with `suggested_tags: false` turns them off. Tests: `crates/pm-api/src/tests/suggested_tags.rs`, `crates/pm-api/tests/suggested_tags_homeserver.rs`.
 - **Songs whose files carry no MusicBrainz ID get suggested tags of their own,** once identification is sure which recording they are. Before, they had only those of their album and artist. Tests: `crates/pm-library/src/suggested_tags.rs`, `crates/pm-api/src/tests/suggested_tags.rs`.
+- **The search for suggested tags asks a busy MusicBrainz less often.** After a refusal it leaves longer gaps, instead of sending nearly every question twice. Test: `the_filler_leaves_longer_gaps_once_musicbrainz_is_busy`.
 
 ### 2026-12-25
 

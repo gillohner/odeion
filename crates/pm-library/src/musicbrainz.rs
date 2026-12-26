@@ -211,6 +211,8 @@ impl MusicBrainzConfig {
 pub struct MusicBrainzClient {
     http: reqwest::Client,
     config: MusicBrainzConfig,
+    /// How often MusicBrainz asked this client to slow down (503/429).
+    refusals: Arc<AtomicUsize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -243,7 +245,17 @@ impl MusicBrainzClient {
             .timeout(config.timeout)
             .build()
             .map_err(|e| LibraryError::MusicBrainz(e.to_string()))?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            config,
+            refusals: Arc::default(),
+        })
+    }
+
+    /// How often MusicBrainz refused this client's requests as too many (503/429) so far. A
+    /// background job leaves longer gaps when this grows.
+    pub fn refusals(&self) -> usize {
+        self.refusals.load(Ordering::Relaxed)
     }
 
     /// GET a ws/2 path with query pairs. `Ok(None)` on 404.
@@ -279,6 +291,7 @@ impl MusicBrainzClient {
             if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
                 || status == reqwest::StatusCode::TOO_MANY_REQUESTS
             {
+                self.refusals.fetch_add(1, Ordering::Relaxed);
                 // Everyone in the process waits, not only this caller
                 let wait = retry_after(resp.headers(), Duration::from_secs(2 * attempt as u64));
                 turn.back_off(wait);
