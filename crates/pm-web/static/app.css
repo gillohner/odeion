@@ -2884,6 +2884,7 @@ html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
 html[data-shell="phone"] :is(.chip.tag-sugg, .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn, .np-pubky .btn.sm) { min-height: 44px; }
 html[data-shell="phone"] .np-tagform .btn { min-width: 44px; justify-content: center; }
 html[data-shell="phone"] .yourtag-sel { min-width: 44px; }
+#hsnote { overflow-wrap: anywhere; }
 html[data-shell="phone"] #ytagain { min-height: 44px; }
 html[data-shell="phone"] .yourtag-open { position: relative; min-height: 44px; justify-content: center; }
 @media (max-width: 720px) {
