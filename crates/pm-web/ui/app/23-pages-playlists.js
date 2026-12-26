@@ -1217,23 +1217,36 @@
               }
             } catch (e) { toast(e.message, 'error'); } finally { if (ctl) ctl.abort(); }
           };
+          const askPubkyAccount = async (forTag = false, needShare = false) => {
+            const gen = navGen;
+            if (!mine && state.pubkyUser === undefined) {
+              toast(`Couldn’t check your Pubky sign-in: ${phoneMode() ? 'this phone' : 'the node'} didn’t answer. Try again in a moment.`, 'error');
+              return false;
+            }
+            const go = await choiceDialog({
+              title: needShare ? (forTag ? `Share “${d.summary.name}” to tag it?` : `Share “${d.summary.name}”?`) : `Sign in to tag “${d.summary.name}”?`,
+              text: `${needShare ? 'You aren’t signed in to Pubky yet, so there is nowhere to share it from.' : 'You aren’t signed in to Pubky yet, so you can’t add public tags yet.'} Sign in with Pubky Ring first (Settings › Account); the collection stays on this ${phoneMode() ? 'phone' : 'node'} until then.`,
+              choices: [{ label: 'Open Account', value: 'accounts', primary: true }],
+            });
+            if (gen === navGen && state.view === 'playlist' && state.viewArg === plId && go === 'accounts') {
+              setView('settings', 'accounts');
+              return true;
+            }
+            return false;
+          };
           const askShare = async (forTag = false) => {
             const gen = navGen;
             const who = mine ? sharer : await pubkyUser();
             if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return null;
-            // (no answer in 15 s: whether you're signed in isn't known, so it doesn't say you aren't)
-            if (!mine && state.pubkyUser === undefined) { toast(`Couldn’t check your Pubky sign-in: ${phoneMode() ? 'this phone' : 'the node'} didn’t answer. Try again in a moment.`, 'error'); return null; }
+            if (!who) { await askPubkyAccount(forTag, true); return null; }
             const go = await choiceDialog({
               title: forTag ? `Share “${d.summary.name}” to tag it?` : `Share “${d.summary.name}”?`,
-              text: who
-                ? (forTag
-                  ? 'Tags on Pubky are public, so this collection must be public first. You can make it private again at any time.'
-                  : (mine ? 'A public copy goes to your homeserver' : 'A public copy goes to your homeserver with the next sync (in a few minutes)') + ': the songs and their order, never audio. Anyone with the link can open it, and people on Pubky can find it. You can make it private again at any time.')
-                : `You aren't signed in to Pubky yet, so there is nowhere to share it from. Sign in with Pubky Ring first (Settings › Account); the collection stays on this ${phoneMode() ? 'phone' : 'node'} until then.`,
-              choices: who ? [{ label: forTag ? 'Share & tag' : 'Share', value: 'share', primary: true }] : [{ label: 'Open Account', value: 'accounts', primary: true }],
+              text: forTag
+                ? 'Tags on Pubky are public, so this collection must be public first. You can make it private again at any time.'
+                : (mine ? 'A public copy goes to your homeserver' : 'A public copy goes to your homeserver with the next sync (in a few minutes)') + ': the songs and their order, never audio. Anyone with the link can open it, and people on Pubky can find it. You can make it private again at any time.',
+              choices: [{ label: forTag ? 'Share & tag' : 'Share', value: 'share', primary: true }],
             });
             if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return null;
-            if (go === 'accounts') { setView('settings', 'accounts'); return null; }
             return go === 'share' ? who : null;
           };
           // One Share button with a plain Private / Public state
@@ -1271,7 +1284,7 @@
                     if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
                     if (who) targetUri = `pubky://${who.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
                   }
-                  if (!targetUri) { toast('Sign in with Pubky Ring first (Settings › Account) to tag collections.', 'error'); return; }
+                  if (!targetUri) { await askPubkyAccount(true, false); return; }
                   await openTagDialog({ uri: targetUri }, d.summary.name, { onDone: (ch) => { if (ch && gen === navGen && state.view === 'playlist' && state.viewArg === plId) render(); } });
                   return;
                 }

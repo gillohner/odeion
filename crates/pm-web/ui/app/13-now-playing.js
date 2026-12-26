@@ -3,9 +3,11 @@
   // Back closes it like a menu; opening a page from it takes its history entry (setView)
   const npTr = { open: () => !overlay.hidden, close: (fromBack) => toggleNowPlaying(false, fromBack) };
   let npReturn = null; // (what had the focus when it opened: it gets it back on close)
+  let npOpenGen = 0; // bumped on each open/close so an in-flight Add to collection… doesn't land after closing Now playing
   const toggleNowPlaying = (force, fromBack) => {
     const open = force === true ? true : force === false ? false : overlay.hidden;
     const was = !overlay.hidden;
+    if (open !== was) npOpenGen += 1;
     if (open && !was) { const a = document.activeElement; npReturn = a && a !== document.body && !overlay.contains(a) ? a : null; }
     overlay.hidden = !open;
     document.body.classList.toggle('np-open', open);
@@ -328,7 +330,8 @@
     if (tid != null) return pickTrackCollection(tid, it.title);
     const uri = npSongUri(it, songPage);
     if (!uri) return toast('This song has no link to add yet');
-    return uriMenu($('#npmore') || $('#np'), [uri], it.title);
+    const og = npOpenGen;
+    return uriMenu($('#npmore') || $('#np'), [uri], it.title, () => !overlay.hidden && npOpenGen === og);
   };
   const npMoreItems = (b, songPage, it = npMoreItem) => [
     ...(offers('collections') && it && (trackIdOf(it) != null || !!npSongUri(it, songPage)) ? [{ say: 'add to collection', label: 'Add to collection…', icon: 'playlist', run: () => npAddCollection(it, songPage) }] : []),

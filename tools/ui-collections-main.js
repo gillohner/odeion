@@ -1398,6 +1398,46 @@ const ZONES = [{
       check(uState.errors.length === 0, `From the queue… unified save: no page errors (${JSON.stringify(uState.errors)})`);
       await context.close();
     }
+
+    // Public collection "+ Tag…" when signed out of Pubky opens a 1-tap Open Account dialog
+    {
+      const pubCol = {
+        summary: { ...fx.summary, id: 'cpub', name: 'Public Untaggable', visibility: 'public', synced: true },
+        playlist: { ...fx.detail.playlist, id: 'cpub', name: 'Public Untaggable', visibility: 'public', synced: true },
+        tracks: [fx.track],
+        entries: [{ kind: 'track', uri: fx.SONG }],
+        local_tracks: [],
+      };
+      const { page, context, state: pState } = await fx.create(browser, 360, {
+        mobile: true,
+        touch: true,
+        role: 'owner',
+        tracks: [fx.track],
+        collections: [pubCol.summary],
+        fixtures: {
+          '/pubky': { body: { user: null } },
+          '/playlists/cpub': { body: pubCol },
+          '/playlists/cpub/play-from': { body: fx.pf },
+        },
+      });
+      await fx.go(page, '/playlist/cpub');
+      await page.locator('#pltag').focus();
+      await page.keyboard.press('Enter');
+      const dlgOpen = await page.locator('dialog.dialog[open] button', { hasText: 'Open Account' }).waitFor({ timeout: 2500 }).then(() => true, () => false);
+      const toastShown = await page.locator('#toast.show').count();
+      check(dlgOpen && toastShown === 0, `360px public collection + Tag… when signed out opens Open Account dialog without error toast (dlgOpen=${dlgOpen}, toastShown=${toastShown})`);
+      if (dlgOpen) {
+        await page.locator('dialog.dialog[open] button', { hasText: 'Cancel' }).click();
+        await page.waitForFunction(() => !document.querySelector('dialog.dialog[open]'), null, { timeout: 3000 });
+        check((await page.evaluate(() => document.activeElement?.id)) === 'pltag', '360px public collection + Tag… Cancel restores focus to #pltag');
+        await page.locator('#pltag').click();
+        await page.locator('dialog.dialog[open] button', { hasText: 'Open Account' }).click();
+        await page.waitForFunction(() => location.pathname.startsWith('/settings/accounts'), null, { timeout: 5000 });
+        check(await page.evaluate(() => location.pathname.startsWith('/settings/accounts')), '360px public collection + Tag… Open Account navigates to Settings › Account in 1 tap');
+      }
+      check(pState.errors.length === 0, `360px public collection + Tag… signed out: no page errors (${JSON.stringify(pState.errors)})`);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

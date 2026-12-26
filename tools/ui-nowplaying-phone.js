@@ -482,6 +482,46 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       await context.close();
     }
   }
+
+  // Closing Now playing while "Add to collection…" loads playlists for a stream/URI song must not open the picker over the page behind it
+  {
+    const streamUri = 'https://tidal.com/track/42';
+    const streamNp = { ...np, item: { id: 'tidal-42', uri: streamUri, title: 'Stream Song', artist: 'Kiasmos', duration_ms: 190000 } };
+    const streamZone = { ...zone, queue: [{ uri: streamUri, title: 'Stream Song', artist: 'Kiasmos' }], now_playing: streamNp };
+    let holdPl = fx.held();
+    let plAsked = null;
+    const plAskedP = new Promise((res) => { plAsked = res; });
+    const { page, context, state } = await fx.create(browser, 360, {
+      mobile: true,
+      fixtures: { ...fixtures, '/zones': { body: [streamZone] }, '/zones/linn/queue': { body: streamZone.queue } },
+    });
+    await page.setViewportSize({ width: 360, height: 800 });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [streamZone] }));
+    });
+    await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); localStorage.setItem('pm.theme', 'dark'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+    await context.route('**/v1/playlists', async (r) => {
+      if (plAsked) { plAsked(); plAsked = null; }
+      if (holdPl) await holdPl.wait;
+      return r.fulfill({ json: [fx.summary] });
+    });
+    await fx.go(page, '/albums');
+    await page.click('#np');
+    await page.waitForSelector('#nowplaying:not([hidden]) #npmore');
+    await page.click('#npmore');
+    await page.locator('.sheet .menu-item, .popover.menu .menu-item, button:has-text("Add to collection")', { hasText: 'Add to collection' }).first().click();
+    await Promise.race([plAskedP, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /playlists did not start')), 10000))]);
+    await page.click('#npclose');
+    await page.waitForFunction(() => document.querySelector('#nowplaying')?.hidden === true, null, { timeout: 5000 });
+    holdPl.go();
+    await sleep(300);
+    const leakedPicker = await page.locator('dialog.dialog[open] .picker').count();
+    check(leakedPicker === 0, `Closing Now playing while Add to collection… loads keeps collection picker closed (count=${leakedPicker})`);
+    check(!state.errors.length, `Now playing close during uriMenu: no page errors (${state.errors.join(' | ')})`);
+    await context.close();
+  }
+
   await browser.close();
   console.log(failed ? `${failed} failed` : 'all passed'); console.log(`screenshots: ${SHOTS}`);
   process.exit(failed ? 1 : 0);
