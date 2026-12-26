@@ -90,6 +90,80 @@ const searchFromBox = async (page) => {
         check(!state.errors.length, `${at} Sources: no page error (${state.errors.join(' | ') || 'none'})`);
         await context.close();
       }
+      // ---- Slow connect() or Home /sources answer must not undo a service switched off meanwhile ----
+      if (width === 1280) {
+        {
+          let releaseConnect; const connectHeld = new Promise((r) => { releaseConnect = r; });
+          let getCount = 0; let tidalOn = true;
+          const { context, page, state } = await fx.create(browser, width, { fixtures: {} });
+          await context.route('**/v1/sources', async (r) => {
+            if (r.request().method() !== 'GET') return r.fallback();
+            getCount += 1;
+            const body = SOURCES.map((s) => (s.id === 'tidal' ? { ...s, enabled: tidalOn } : s));
+            if (getCount === 1) await connectHeld;
+            return r.fulfill({ contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
+          });
+          await context.route('**/v1/sources/*/enabled', async (r) => {
+            const id = r.request().url().split('/').at(-2);
+            if (id === 'tidal') tidalOn = r.request().postDataJSON().enabled;
+            return r.fulfill({ contentType: 'application/json', body: '{}' });
+          });
+          await fx.go(page, '/sources/tidal');
+          await page.waitForSelector('[data-src-on="tidal"]:checked', { timeout: 5000 });
+          await page.click('[data-src-on="tidal"]');
+          await page.waitForSelector('[data-src-on="tidal"]:not(:checked)', { timeout: 5000 });
+          await searchFromBox(page);
+          await until(async () => { const c = await chips(page); return c.includes('qobuz') && !c.includes('tidal') && c; });
+          releaseConnect();
+          await sleep(150);
+          await page.locator('#search').fill('Journey 2');
+          await page.locator('#search').press('Enter');
+          await page.waitForFunction(() => window.pmLastSearch && window.pmLastSearch.q === 'Journey 2', null, { timeout: 5000 }).catch(() => {});
+          const ids = await until(async () => { const c = await chips(page); return c.includes('qobuz') && c; });
+          check(!!ids && !ids.includes('tidal'), `${at} slow connect() /sources: TIDAL stays switched off after delayed answer (${ids ? ids.join(',') : 'no chips'})`);
+          check(!state.errors.length, `${at} slow connect() /sources: no page error (${state.errors.join(' | ') || 'none'})`);
+          await context.close();
+        }
+        {
+          let releaseHome; const homeHeld = new Promise((r) => { releaseHome = r; });
+          let getCount = 0; let tidalOn = true;
+          const { context, page, state } = await fx.create(browser, width, { fixtures: { ...SETUP } });
+          await context.route('**/v1/sources', async (r) => {
+            if (r.request().method() !== 'GET') return r.fallback();
+            getCount += 1;
+            if (getCount <= 2) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'the node is busy' }) });
+            const body = SOURCES.map((s) => (s.id === 'tidal' ? { ...s, enabled: tidalOn } : s));
+            if (getCount === 3) await homeHeld;
+            return r.fulfill({ contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
+          });
+          await context.route('**/v1/sources/*/enabled', async (r) => {
+            const id = r.request().url().split('/').at(-2);
+            if (id === 'tidal') tidalOn = r.request().postDataJSON().enabled;
+            return r.fulfill({ contentType: 'application/json', body: '{}' });
+          });
+          await fx.go(page, '/');
+          await until(async () => getCount >= 3);
+          await page.click('.nav-item[data-view="settings"]');
+          await page.waitForSelector('[data-stab="services"]', { timeout: 5000 });
+          await page.click('[data-stab="services"]');
+          await page.waitForSelector('[data-svc="tidal"]', { timeout: 5000 });
+          await page.click('[data-svc="tidal"] > summary');
+          await page.waitForSelector('[data-src-on="tidal"]:checked', { timeout: 5000 });
+          await page.click('[data-src-on="tidal"]');
+          await page.waitForSelector('[data-src-on="tidal"]:not(:checked)', { timeout: 5000 });
+          await searchFromBox(page);
+          await until(async () => { const c = await chips(page); return c.includes('qobuz') && !c.includes('tidal') && c; });
+          releaseHome();
+          await sleep(150);
+          await page.locator('#search').fill('Journey 2');
+          await page.locator('#search').press('Enter');
+          await page.waitForFunction(() => window.pmLastSearch && window.pmLastSearch.q === 'Journey 2', null, { timeout: 5000 }).catch(() => {});
+          const ids = await until(async () => { const c = await chips(page); return c.includes('qobuz') && c; });
+          check(!!ids && !ids.includes('tidal'), `${at} slow Home /sources: TIDAL stays switched off after delayed answer (${ids ? ids.join(',') : 'no chips'})`);
+          check(!state.errors.length, `${at} slow Home /sources: no page error (${state.errors.join(' | ') || 'none'})`);
+          await context.close();
+        }
+      }
     }
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');

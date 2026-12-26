@@ -235,10 +235,28 @@ const shotFull = async (page, filePath) => {
       await page.locator('.toast.error').waitFor();
       check((await homeFollowAfter.getAttribute('aria-pressed')) === 'false' && (await homeFollowAfter.innerText()).includes('Follow'), `${tag}: failed Follow stays Follow with toast error`);
 
-      // Opening a collection tile from New collections
-      await page.locator('#h-new-collections [data-hcol]').first().click();
-      await page.locator('#main h1').filter({ hasText: 'Late Night Dub' }).waitFor();
-      check(new URL(page.url()).pathname === `/shared/${BEN}/0000000000002`, `${tag}: collection tile opens Shared collection`);
+      // Pointer-focused collection tile ignores Space; keyboard-focused opens Shared collection
+      {
+        const tile = page.locator('#h-new-collections [data-hcol]').first();
+        const box = await tile.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await tile.focus();
+        await page.mouse.move(2, 2);
+        await page.mouse.up();
+        await page.keyboard.press('Space');
+        await page.waitForTimeout(150);
+        check(new URL(page.url()).pathname === '/', `${tag}: pointer-focused collection tile ignores Space (${new URL(page.url()).pathname})`);
+        if (new URL(page.url()).pathname !== '/') {
+          await page.goBack();
+          await page.locator('#h-new-collections [data-hcol]').first().waitFor();
+        }
+        await page.locator('#h-new-collections [data-hcol]').first().evaluate((el) => el.blur());
+        await page.locator('#h-new-collections [data-hcol]').first().focus();
+        await page.keyboard.press('Space');
+        await page.locator('#main h1').filter({ hasText: 'Late Night Dub' }).waitFor();
+        check(new URL(page.url()).pathname === `/shared/${BEN}/0000000000002`, `${tag}: keyboard Space on collection tile opens Shared collection`);
+      }
 
       // Person page #pfollow clears Home cache & sets aria-pressed cleanly
       await fx.go(page, `/person/${ANA}`);

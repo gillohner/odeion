@@ -129,13 +129,6 @@
             };
           };
           $$('[data-pl]', main).forEach((el) => { const open = () => setView('playlist', el.dataset.pl); el.onclick = (e) => { if (!e.target.closest('[data-plplay]')) open(); }; keyOpen(el, open); });
-          const keyAct = (el, fn) => {
-            el.onkeydown = (e) => {
-              if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
-              if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (fn) fn(e); else el.click(); }
-              else if (e.key === ' ' && !(focusByPointer && document.activeElement === el)) { e.preventDefault(); e.stopPropagation(); if (fn) fn(e); else el.click(); }
-            };
-          };
           $$('[data-plplay]', main).forEach((b) => { b.onclick = (e) => { e.stopPropagation(); return playPlaylist(b.dataset.plplay); }; keyAct(b); });
           const followedFocusOf = (box) => {
             const a = box && document.activeElement;
@@ -462,9 +455,8 @@
             for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
             return { acted: () => acted, stop: () => ctl.abort() };
           };
-          const personKeyAct = (el, fn) => { el.onkeydown = (e) => { if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); fn(e); } }; };
           const bindShared = (sec) => {
-            $$('[data-pshared]', sec).forEach((r) => { const open = () => setView('shared', { user: pid, id: r.dataset.pshared }); r.onclick = open; personKeyAct(r, open); });
+            $$('[data-pshared]', sec).forEach((r) => { const open = () => setView('shared', { user: pid, id: r.dataset.pshared }); r.onclick = open; keyAct(r, open); });
             const retry = $('#pshretry', sec);
             if (retry) retry.onclick = async () => {
               const had = sec.contains(document.activeElement);

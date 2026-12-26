@@ -574,6 +574,13 @@
     $$('.nav-item[data-view]').forEach((b) => { if (b.dataset.view !== 'sources') b.hidden = off.has(b.dataset.view); });
     if (state.searchScope && off.has(state.searchScope)) state.searchScope = 'everywhere';
   };
+  // Keep a /sources answer only when no source toggle or play-order write happened since it started.
+  const loadSources = async () => {
+    const gen = state.svcRankGen || 0;
+    const list = await api('GET', '/sources');
+    if (gen === (state.svcRankGen || 0)) { state.sources = list; applySourcesOff(); return true; }
+    return false;
+  };
   const FEATURE_WORDS = { search: 'Search', play: 'Plays on your zones', connect: 'Plays on its own devices', artists: 'Artist pages', library: 'Your library', playlists: 'Your playlists', downloads: 'Downloads what you bought', lyrics: 'Lyrics', scrobble: 'Reports your plays' };
   const SERVICE_NAMES = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', deezer: 'Deezer', spotify: 'Spotify', jamendo: 'Jamendo', subsonic: 'your server', jellyfin: 'Jellyfin', plex: 'Plex', podcasts: 'Podcasts', radio: 'Internet radio', audiobookshelf: 'Audiobookshelf', youtube: 'YouTube', library: 'your library', audius: 'Audius', archive: 'Internet Archive', musicbrainz: 'MusicBrainz', pubky: 'Pubky', applemusic: 'Apple Music' };
   // "Connect TIDAL" for music none of your services has: with one service named it opens that

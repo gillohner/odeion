@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-26
+
+- **A music service you switch off while the page is still connecting or Home's *Get started* card is loading stays off,** a song removed from your library is no longer kept in memory and replayed after the library updates, and pressing Space after clicking a collection tile on Home no longer opens it by mistake. Tests: `tools/ui-sources-read-heal.js`, `tools/ui-search-library-change.js`, `tools/ui-phase4-discover-home.js`.
+
 ### 2026-12-25
 
 - **Collections is a page of covers.** Your own collections, those you follow and your smart collections are there with a *Play* on each cover, and one *New* button makes one: empty, from tags, from the queue or from a file. It opens a shared link too. *Add to collection…* is in the menu of a song wherever it shows, in the queue and in *Now playing* too. *Share* is one button that says *Share* or *Public*. A public collection can have tags. *Follow* keeps someone else's collection theirs and up to date, *Duplicate* makes a copy that is yours. Test: `tools/ui-collections-main.js`.

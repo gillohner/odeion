@@ -1,7 +1,16 @@
   // ---- Home (STEWARD-UX-HOME.md): everything Pinakes knows about music, one section per call ----
   const HOME_TITLES = { 'trending-songs': 'Trending songs', 'trending-albums': 'Trending albums', 'trending-artists': 'Trending artists', following: 'From people you follow', 'new-collections': 'New collections', tags: 'Tags to explore', 'similar-people': 'People with similar taste', concerts: 'Concerts near you', podcasts: 'Podcasts', yours: 'Yours on Pubky', new: 'New on Pubky' };
   const WINDOWS = [['24h', 'Today'], ['7d', 'This week'], ['30d', 'This month']];
-  const keyAct = (el, fn) => { el.onkeydown = (e) => { if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return; if (e.key === 'Enter' || e.key === ' ') { if (e.target !== el && e.target.closest('button, a, input, [role="button"]')) return; e.preventDefault(); e.stopPropagation(); fn(e); } }; };
+  const keyAct = (el, fn) => {
+    el.onkeydown = (e) => {
+      if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.target !== el && e.target.closest('button, a, input, [role="button"]')) return;
+      if (e.key === 'Enter' || (e.key === ' ' && !(focusByPointer && document.activeElement === el))) {
+        e.preventDefault(); e.stopPropagation();
+        if (fn) fn(e); else el.click();
+      }
+    };
+  };
   const homeKind = (it) => (it.kind === 'track' ? 'song' : it.kind);
   // A Discover item as a shared song row or tile.
   const asRow = (it) => ({ title: itemName(it), artist: it.artist, album: it.versions ? `${it.versions + 1} versions` : null, id: idOf(it.page || it.uri), page: it.page || it.uri, uri: it.in_library ? null : it.playable, track_id: it.in_library ? it.in_library.id : null, image: it.image, reason: it.reason || null, actor: it.actor || null });
