@@ -105,8 +105,9 @@ function buildNodeFixtures({ role = 'owner', prefs = null } = {}) {
         source: 'tidal',
         kind: 'new',
         items: [
-          { id: 'album:101', title: 'Saved TIDAL Album', creator: 'Saved Band', kind: 'album', image: IMG(3), url: OWNED_ALBUM_URI },
-          { id: 'album:401', title: 'Brand New TIDAL LP', creator: 'Saved Band', kind: 'album', image: IMG(4), url: NEW_ALBUM_URI },
+          { id: 'album:101', title: 'Saved TIDAL Album', creator: 'Saved Band', year: 2025, kind: 'album', image: IMG(3), url: OWNED_ALBUM_URI },
+          { id: 'album:401', title: 'Brand New TIDAL LP', creator: 'Saved Band', year: 2026, kind: 'album', image: IMG(4), url: NEW_ALBUM_URI },
+          { id: 'album:402', title: 'Another Fresh EP', creator: 'Other Band', kind: 'album', image: IMG(6), url: 'https://tidal.com/browse/album/402' },
         ],
         total: 2,
       },
@@ -192,6 +193,33 @@ async function stubArt(context) {
   await context.route((u) => u.hostname === 'resources.tidal.com', (r) => r.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
 }
 
+async function measureRowGaps(page, sel) {
+  await page.waitForFunction(() => [...document.querySelectorAll('#sexplore .section, #main .section')].every((s) => {
+    const t = getComputedStyle(s).transform;
+    return !t || t === 'none';
+  }), { timeout: 2000 }).catch(() => {});
+  return page.evaluate((selector) => {
+    const sp5 = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sp-5')) || 24;
+    const els = [...document.querySelectorAll(selector)].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.height > 0 && r.width > 0;
+    });
+    const gaps = [];
+    for (let i = 1; i < els.length; i++) {
+      const prev = els[i - 1];
+      const next = els[i];
+      const gap = Math.round(next.getBoundingClientRect().top - prev.getBoundingClientRect().bottom);
+      gaps.push({ prev: prev.id || prev.className, next: next.id || next.className, gap });
+    }
+    return { sp5, count: els.length, gaps };
+  }, sel);
+}
+
+function checkRowGaps(res, label) {
+  const bad = res.gaps.filter((g) => g.gap < res.sp5 || g.gap > res.sp5 * 1.5);
+  check(res.count >= 2 && bad.length === 0, `${label}: all ${res.count} visible rows spaced cleanly >= ${res.sp5}px (${bad.map((b) => `${b.prev}->${b.next}:${b.gap}px`).join(', ') || 'ok'})`);
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -212,6 +240,12 @@ async function stubArt(context) {
         const homeIds = await page.evaluate(() => [...document.querySelectorAll('#main section.section:not([hidden]), #h-discover-link')].map((s) => s.id));
         const wantHome = ['h-listening', 'h-played', 'h-collections', 'h-added', 'h-svc-lists', 'h-svc-albums', 'h-forgotten', 'h-yours', 'h-svc-new', 'h-discover-link'];
         check(JSON.stringify(homeIds) === JSON.stringify(wantHome), `${at}: Home exact section order (${homeIds.join(' > ')})`);
+        checkRowGaps(await measureRowGaps(page, '#main section.section:not([hidden]), #h-discover-link'), `${at} Home`);
+
+        const homeNewSub = await page.locator('#h-svc-new [data-tile]', { hasText: 'Brand New TIDAL LP' }).locator('.a').innerText();
+        const homeNewNoYear = await page.locator('#h-svc-new [data-tile]', { hasText: 'Another Fresh EP' }).locator('.a').innerText();
+        check(homeNewSub === 'Saved Band · 2026', `${at}: Home #h-svc-new tile shows artist · year (${JSON.stringify(homeNewSub)})`);
+        check(homeNewNoYear === 'Other Band', `${at}: Home #h-svc-new tile shows artist when year is absent (${JSON.stringify(homeNewNoYear)})`);
 
         const addedText = await page.locator('#h-added').innerText();
         check(addedText.includes('Local Added LP') && addedText.includes('Bookmarked TIDAL Song'), `${at}: #h-added mixes local additions + service bookmarks`);
@@ -223,12 +257,29 @@ async function stubArt(context) {
         // Click #h-discover-link -> opens Discover
         await page.locator('#h-discover-link').click();
         await page.waitForSelector('#ex-svc-new .tile', { timeout: 6000 });
+        await page.waitForSelector('#ex-svc-discover .srow', { timeout: 6000 });
+        await page.waitForSelector('#ex-lb .srow', { timeout: 6000 });
         await page.waitForSelector('#ex-new .srow', { timeout: 6000 });
         await sleep(200);
 
         const discIds = await page.evaluate(() => [...document.querySelectorAll('#sexplore section.section:not([hidden])')].map((s) => s.id));
         const wantDisc = ['ex-svc-new', 'ex-svc-discover', 'ex-lb', 'ex-following', 'ex-new-collections', 'ex-tags', 'ex-trending-songs', 'ex-trending-albums', 'ex-trending-artists', 'ex-similar-people', 'ex-concerts', 'ex-podcasts', 'ex-new'];
         check(JSON.stringify(discIds) === JSON.stringify(wantDisc), `${at}: Discover exact section order (${discIds.join(' > ')})`);
+        checkRowGaps(await measureRowGaps(page, '#sexplore section.section:not([hidden])'), `${at} Discover (TIDAL+LB on)`);
+
+        const discNewSub = await page.locator('#ex-svc-new [data-tile]', { hasText: 'Brand New TIDAL LP' }).locator('.a').innerText();
+        const discMbSub = await page.locator('#ex-svc-new [data-tile]', { hasText: 'Node Artist Release' }).locator('.a').innerText();
+        check(discNewSub === 'Saved Band · 2026', `${at}: Discover #ex-svc-new tile shows artist · year (${JSON.stringify(discNewSub)})`);
+        check(discMbSub === 'Sefa · 2026', `${at}: Discover #ex-svc-new MusicBrainz tile shows artist · year (${JSON.stringify(discMbSub)})`);
+
+        await page.click('#dedit');
+        await page.waitForSelector('#ex-edit');
+        await page.waitForSelector('#ex-new .srow', { timeout: 6000 });
+        checkRowGaps(await measureRowGaps(page, '#sexplore section.section:not([hidden])'), `${at} Discover (Edit Discover open)`);
+        await page.click('#ddone');
+        await page.waitForSelector('#ex-new .srow', { timeout: 6000 });
+        await page.waitForSelector('#ex-lb .srow', { timeout: 6000 });
+        await page.waitForSelector('#ex-svc-discover .srow', { timeout: 6000 });
 
         const discText = await page.locator('#sexplore').innerText();
         check(!discText.includes('Owned Duplicate Track') && !discText.includes('Owned Trending Song') && !discText.includes('Bookmarked Trending Song') && !discText.includes('Owned New Song') && !discText.includes('Owned LB Track') && !discText.includes('Bookmarked TIDAL Song'), `${at}: Discover dedups owned & bookmarked tracks across all new-music rows`);
@@ -274,7 +325,7 @@ async function stubArt(context) {
         '/library/home': {
           body: {
             recently_played_items: [{ id: null, uri: 'https://tidal.com/browse/track/77', page: 'https://tidal.com/browse/track/77', playable: 'tidal:track:77', title: 'Recent Phone Song', artist: 'Phone Artist', album: 'Phone Album', kind: 'track', image: IMG(9) }],
-            added_items: [{ id: 'lib-1', title: 'Phone Local Track', artist: 'Sefa', album: 'Journey', kind: 'track' }],
+            added_items: [{ id: 'lib-1', title: 'Phone Local Track', artist: 'Sefa', album: 'Journey', kind: 'track' }, { id: 'lib-8', title: 'Phone Local LP', artist: 'Four Tet', year: 2024, kind: 'album' }],
             forgotten: [fx.track],
           },
         },
@@ -295,6 +346,10 @@ async function stubArt(context) {
       await page.waitForSelector('#h-svc-new .tile', { timeout: 6000 });
       const phoneHomeIds = await page.evaluate(() => [...document.querySelectorAll('#main section.section:not([hidden]), #h-discover-link')].map((s) => s.id));
       check(phoneHomeIds.includes('h-played') && phoneHomeIds.includes('h-added') && phoneHomeIds.includes('h-svc-lists') && phoneHomeIds.includes('h-svc-albums') && phoneHomeIds.includes('h-svc-new') && phoneHomeIds.includes('h-discover-link'), `phone Home shows mine + svc-new + discover link (${phoneHomeIds.join(', ')})`);
+      const phoneAddedSub = await page.locator('#h-added [data-tile]', { hasText: 'Phone Local LP' }).locator('.a').innerText();
+      check(phoneAddedSub === 'Four Tet · 2024', `phone Home #h-added album tile shows artist · year (${JSON.stringify(phoneAddedSub)})`);
+      const phoneHomeNewSub = await page.locator('#h-svc-new [data-tile]', { hasText: 'Brand New TIDAL LP' }).locator('.a').innerText();
+      check(phoneHomeNewSub === 'Saved Band · 2026', `phone Home #h-svc-new tile shows artist · year (${JSON.stringify(phoneHomeNewSub)})`);
       check(state.hits.filter((h) => h.v.startsWith('/discover/explore')).length === 0, 'phone Home sends zero /discover/explore requests');
 
       // Clicking an albumless local track in phone #h-added opens /item/song/... (never /item/track/... or /item/album/...)
@@ -307,6 +362,12 @@ async function stubArt(context) {
       // Go to Discover -> verify no concerts / lb rows on phone mode (or in Edit Discover), and tap song sends metadata in /library/history
       await fx.go(page, '/search');
       await page.waitForSelector('#ex-trending-songs .srow', { timeout: 6000 });
+      await page.waitForSelector('#ex-svc-new .tile', { timeout: 6000 });
+      await page.waitForSelector('#ex-svc-discover .srow', { timeout: 6000 });
+      await sleep(250);
+      const phoneDiscSub = await page.locator('#ex-svc-new [data-tile]', { hasText: 'Brand New TIDAL LP' }).locator('.a').innerText();
+      check(phoneDiscSub === 'Saved Band · 2026', `phone Discover #ex-svc-new tile shows artist · year (${JSON.stringify(phoneDiscSub)})`);
+      checkRowGaps(await measureRowGaps(page, '#sexplore section.section:not([hidden])'), 'phone Discover (TIDAL on)');
       check(await page.locator('#ex-concerts').count() === 0 && await page.locator('#ex-lb').count() === 0, 'phone Discover omits concerts and lb rows');
       await page.click('#dedit');
       await page.waitForSelector('#ex-edit');
@@ -424,6 +485,116 @@ async function stubArt(context) {
       await page.waitForSelector('#h-svc-albums .tile', { timeout: 6000 });
       check(await page.locator('#h-none').isHidden() && await page.locator('#h-added').isVisible() && await page.locator('#h-svc-lists').isVisible(), 'new account with service bookmarks shows them at once even when svc-new 500s');
       check(state.errors.length === 0, 'new account partial failure: zero page errors');
+      await context.close();
+    }
+
+    // 6. Discover row spacing matrix: Suggested on TIDAL on/off x ListenBrainz on/off (412 & 1280 node, 412 phone) + cold Home dedup
+    for (const [w, mobile, phone] of [[1280, false, false], [412, true, false], [412, true, true]]) {
+      const combos = phone ? [[true, false], [false, false]] : [[true, false], [false, true], [false, false]];
+      for (const [tidalDisc, lbOn] of combos) {
+        const fixtures = buildNodeFixtures({ role: 'owner' });
+        if (phone) fixtures['/info'] = { body: { name: 'This phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'listens', 'songs', 'add-songs', 'homeserver-files', 'service-library', 'home', 'suggested-tags'] } };
+        if (!tidalDisc) fixtures['/sources/tidal/discover'] = { body: { source: 'tidal', items: [], reasons: [] } };
+        if (!lbOn) fixtures['/listenbrainz'] = { body: { connected: false } };
+        const { context, page, state } = await fx.create(browser, w, { mobile, tracks: [fx.track], albums: [fx.track.album], fixtures });
+        await stubArt(context);
+        await fx.go(page, '/search');
+        await page.waitForSelector('#ex-following .srow', { timeout: 6000 });
+        if (lbOn) await page.waitForSelector('#ex-lb .srow', { timeout: 6000 });
+        if (tidalDisc) await page.waitForSelector('#ex-svc-discover .srow', { timeout: 6000 });
+        await sleep(200);
+        checkRowGaps(await measureRowGaps(page, '#sexplore section.section:not([hidden])'), `${w}px ${phone ? 'phone' : 'node'} Discover (tidalDisc=${tidalDisc}, lb=${lbOn})`);
+        check(state.errors.length === 0, `${w}px ${phone ? 'phone' : 'node'} Discover (tidalDisc=${tidalDisc}, lb=${lbOn}): zero errors`);
+        await context.close();
+      }
+    }
+
+    // Cold Home load (empty localStorage, slow /sources/tidal/library/albums, /library/home, /favourites):
+    // #h-svc-new still filters saved TIDAL album, local album, and bookmarked album, even when svc-albums is hidden
+    for (const hideAlbums of [false, true]) {
+      const fixtures = buildNodeFixtures({ role: 'owner' });
+      fixtures['/favourites'].body.uris.push('https://tidal.com/browse/album/888');
+      fixtures['/sources/tidal/library/new'].body.items.push(
+        {
+          id: 'album:999',
+          title: 'Local Added LP',
+          creator: 'Local Artist',
+          year: 2024,
+          kind: 'album',
+          image: IMG(7),
+          url: 'https://tidal.com/browse/album/999',
+        },
+        {
+          id: 'album:888',
+          title: 'Bookmarked LP',
+          creator: 'BM Band',
+          year: 2025,
+          kind: 'album',
+          image: IMG(8),
+          url: 'https://tidal.com/browse/album/888',
+        },
+      );
+      if (hideAlbums) {
+        fixtures['/me/prefs'] = {
+          body: {
+            home_layout: { applies: 'yours', value: { order: ['played', 'added', 'svc-new'], hidden: ['svc-albums'] } },
+            discover_layout: { applies: 'default', value: null },
+            quality: {},
+          },
+        };
+      }
+      const { context, page, state } = await fx.create(browser, 1280, {
+        tracks: [fx.track],
+        albums: [fx.track.album],
+        fixtures,
+        delay: (v) => (['/sources/tidal/library/albums', '/library/home', '/favourites'].includes(v) ? 150 : 0),
+      });
+      await stubArt(context);
+      await fx.go(page, '/');
+      if (!hideAlbums) await page.waitForSelector('#h-svc-albums .tile', { timeout: 6000 });
+      await page.waitForSelector('#h-svc-new .tile', { timeout: 6000 });
+      await sleep(250);
+      const hNewText = await page.locator('#h-svc-new').innerText();
+      check(!hNewText.includes('Saved TIDAL Album') && !hNewText.includes('Local Added LP') && !hNewText.includes('Bookmarked LP') && hNewText.includes('Brand New TIDAL LP'), `cold Home (hideAlbums=${hideAlbums}) #h-svc-new filters saved, local & bookmarked albums (${hNewText.replace(/\s+/g, ' ').trim()})`);
+      check(state.errors.length === 0, `cold Home (hideAlbums=${hideAlbums}) dedup: zero page errors`);
+      await context.close();
+    }
+
+    // Cold Discover when /favourites is slow: ensureFavourites waits for in-flight favLoad so bookmarked song does not leak
+    {
+      const fixtures = buildNodeFixtures({ role: 'owner' });
+      const { context, page, state } = await fx.create(browser, 1280, {
+        tracks: [fx.track],
+        albums: [fx.track.album],
+        fixtures,
+        delay: (v) => (v === '/favourites' ? 200 : 0),
+      });
+      await stubArt(context);
+      await fx.go(page, '/discover');
+      await page.waitForSelector('#ex-trending-songs .srow', { timeout: 6000 });
+      await page.waitForSelector('#ex-lb .srow', { timeout: 6000 });
+      await sleep(250);
+      const discText = await page.locator('#sexplore').innerText();
+      check(!discText.includes('Owned Trending Song') && !discText.includes('Owned LB Track') && discText.includes('Fresh Trending Song'), 'cold Discover waits for slow /favourites before rendering deduped rows');
+      check(state.errors.length === 0, 'cold Discover slow /favourites: zero page errors');
+      await context.close();
+    }
+
+    // Discover row spacing when #ex-needcontact is shown and Pubky rows collapse on failure
+    {
+      const fixtures = buildNodeFixtures({ role: 'owner' });
+      fixtures['/discover/explore/following'] = { body: { section: 'following', needs: 'contact', items: [], note: 'Set contact' } };
+      fixtures['/discover/explore/tags'] = { body: { section: 'tags', needs: 'contact', items: [], note: 'Set contact' } };
+      fixtures['/discover/explore/trending-songs'] = { status: 500, body: { error: 'Pubky down' } };
+      fixtures['/discover/explore/trending-albums'] = { status: 500, body: { error: 'Pubky down' } };
+      const { context, page, state } = await fx.create(browser, 412, { mobile: true, tracks: [fx.track], fixtures });
+      await stubArt(context);
+      await fx.go(page, '/discover');
+      await page.waitForSelector('#ex-needcontact', { timeout: 6000 });
+      await page.waitForSelector('#ex-trending-songs [data-hretry]', { timeout: 6000 });
+      await sleep(250);
+      checkRowGaps(await measureRowGaps(page, '#sexplore section.section:not([hidden])'), '412px node Discover (needcontact + collapsed failLine)');
+      check(state.errors.length === 0, '412px node Discover needcontact + failLine: zero page errors');
       await context.close();
     }
   } finally {

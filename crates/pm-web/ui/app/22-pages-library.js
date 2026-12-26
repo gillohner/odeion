@@ -20,7 +20,7 @@
           const yoursSec = `<section class="section" id="h-yours" ${homeCount('f:yours', undefined, 1) ? 'hidden' : ''}><div class="section-head"><h3>Yours on Pubky</h3><button class="link" data-seeall="yours" ${homeCount('s:yours', undefined, 1) ? '' : 'hidden'}>See all</button></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:yours', undefined, 120)}px"></div></div></section>`;
           const rowHtml = (k) => {
             const [, title] = rowOf(k);
-            if (k.startsWith('svc-')) return svcHomeSec(k, svcHomeKept(k, 'h-'), 'h-');
+            if (k.startsWith('svc-')) return svcHomeSec(k, filterNewSvcItems(k, svcHomeKept(k, 'h-') || []), 'h-');
             if (k === 'listening') return '<div id="h-listenwrap"></div>';
             if (k === 'collections') return colSec;
             if (k === 'yours') return yoursSec;
@@ -44,7 +44,26 @@
           $$('[data-seeall]', main).forEach((b) => b.onclick = () => setView('home-section', { section: b.dataset.seeall, from: 'home' }));
 
           const rowChecks = [];
-          const svcWait = new Promise((res) => loadSvcHome(main, 'home', visible.filter((k) => k.startsWith('svc-')), res, 'h-'));
+          let resolveLocal = null;
+          const localWant = ['played', 'added', 'forgotten'].some((k) => visible.includes(k));
+          const localReady = localWant ? new Promise((res) => { resolveLocal = res; }) : Promise.resolve();
+          const homeDedupReady = (() => {
+            if (!visible.includes('svc-new')) return Promise.resolve();
+            const ps = [localReady];
+            const hasSvcLib = !state.sources || state.sources.some((s) => s.enabled && SVC_LIB.some(([id]) => id === s.id));
+            const f = offers('bookmarks') && can('collections') && ensureFavourites();
+            if (f) ps.push(f);
+            if (svcAllowed && hasSvcLib && !isOffline() && !visible.includes('svc-albums') && !(svcHomeKept('svc-albums') || []).length) {
+              const albKey = svcHomeKey('svc-albums');
+              ps.push(Promise.all(SVC_LIB.map(([svc]) => svcHomeAsk(svc, 'albums').catch(() => null))).then((lists) => {
+                if (albKey !== svcHomeKey('svc-albums')) return;
+                const items = interleave(lists.filter(Boolean)).slice(0, 12);
+                try { if (items.length) localStorage.setItem(albKey, JSON.stringify(items)); } catch { /* blocked store */ }
+              }).catch(() => {}));
+            }
+            return Promise.all(ps);
+          })();
+          const svcWait = new Promise((res) => loadSvcHome(main, 'home', visible.filter((k) => k.startsWith('svc-')), res, 'h-', homeDedupReady));
           rowChecks.push(svcWait);
 
           // Collections row
@@ -68,13 +87,13 @@
           }
 
           // Local + phone library/history rows (played, added, forgotten) + service bookmarks in added
-          const svcBookmarkItems = () => (svcHomeKept('svc-tracks') || []).slice(0, 12).map((t) => ({ ...t, _svc: t._svc || t.source, kind: 'track', year: [t.creator || t.artist, t._svc ? srcName(t._svc) : ''].filter(Boolean).join(' · ') }));
+          const svcBookmarkItems = () => (svcHomeKept('svc-tracks') || []).slice(0, 12).map((t) => ({ ...t, _svc: t._svc || t.source, kind: 'track' }));
           const drawMixedRow = (k, items) => {
             const el = $(`#h-${k} .hbody`, main); if (!el || !here()) return;
             const list = items.slice(0, 12);
             homeCount(k, list.length);
             if (!list.length) { el.parentElement.hidden = true; return; }
-            const tiles = list.map((x) => ({ id: x.id || '', title: x.title || x.name || '', image: x.image || (x.album_id != null ? `/v1/library/albums/${x.album_id}/cover` : null), year: x.year || [x.artist || x.creator || x.album_artist, x._svc ? srcName(x._svc) : ''].filter(Boolean).join(' · ') }));
+            const tiles = list.map((x) => ({ id: x.id || '', title: x.title || x.name || '', image: x.image || (x.album_id != null ? `/v1/library/albums/${x.album_id}/cover` : null), year: [x.artist || x.creator || x.album_artist, x._svc ? srcName(x._svc) : x.year].filter(Boolean).join(' · ') }));
             el.innerHTML = itemTileGrid(tiles, 'album');
             el.parentElement.hidden = false; el.parentElement.classList.add('fadein');
             bindMixedHomeTiles(el, list, 'album');
@@ -85,11 +104,10 @@
             if (cachedSvcBms.length) drawMixedRow('added', cachedSvcBms);
           }
 
-          const localWant = ['played', 'added', 'forgotten'].some((k) => visible.includes(k));
           let libHomeCache = null; let libHomeDone = !localWant; let svcBmsLive = svcBookmarkItems();
           const refreshAdded = () => {
             if (!visible.includes('added') || !here()) return;
-            const libAdded = (libHomeCache && (libHomeCache.added_items || (libHomeCache.recently_added || []).filter((a) => a.id != null).map((a) => ({ kind: 'album', id: 'lib-' + a.id, album_id: a.id, title: a.title, artist: a.album_artist, year: [a.album_artist, a.year].filter(Boolean).join(' · '), image: `/v1/library/albums/${a.id}/cover` })))) || [];
+            const libAdded = (libHomeCache && (libHomeCache.added_items || (libHomeCache.recently_added || []).filter((a) => a.id != null).map((a) => ({ kind: 'album', id: 'lib-' + a.id, album_id: a.id, title: a.title, artist: a.album_artist, year: a.year, image: `/v1/library/albums/${a.id}/cover` })))) || [];
             const mixed = interleave([libAdded, svcBmsLive]);
             if (mixed.length) { drawMixedRow('added', mixed); return; }
             if (libHomeDone && libHomeCache !== null) {
@@ -99,15 +117,19 @@
           };
           if (visible.includes('added')) {
             rowChecks.push(loadSvcRecentBookmarks((live) => {
-              svcBmsLive = (live || []).map((t) => ({ ...t, _svc: t._svc || t.source, kind: 'track', year: [t.creator || t.artist, t._svc ? srcName(t._svc) : ''].filter(Boolean).join(' · ') }));
+              svcBmsLive = (live || []).map((t) => ({ ...t, _svc: t._svc || t.source, kind: 'track' }));
               refreshAdded();
             }));
           }
           const loadLocal = (kept) => api('GET', '/library/home?limit=12').then((h) => {
             if (!here()) return;
             libHomeCache = h || {}; libHomeDone = true;
+            state.libAlbumKeys = [
+              ...(libHomeCache.recently_added || []).filter((a) => a.id != null).map((a) => normAlbumKey(a.title, a.album_artist)),
+              ...(libHomeCache.added_items || []).filter((a) => !a.kind || a.kind === 'album').map((a) => normAlbumKey(a.title, a.artist || a.album_artist)),
+            ].filter(Boolean);
             if (visible.includes('played')) {
-              const pList = h.recently_played_items || (h.recently_played || []).filter((a) => a.id != null).map((a) => ({ kind: 'album', id: 'lib-' + a.id, album_id: a.id, title: a.title, artist: a.album_artist, year: [a.album_artist, a.year].filter(Boolean).join(' · '), image: `/v1/library/albums/${a.id}/cover` }));
+              const pList = h.recently_played_items || (h.recently_played || []).filter((a) => a.id != null).map((a) => ({ kind: 'album', id: 'lib-' + a.id, album_id: a.id, title: a.title, artist: a.album_artist, year: a.year, image: `/v1/library/albums/${a.id}/cover` }));
               if (!pList.length) { const s = $('#h-played', main); if (s) s.remove(); homeCount('played', 0); }
               else drawMixedRow('played', pList);
             }
@@ -133,7 +155,7 @@
               el.innerHTML = '<p class="muted small hfail">The library did not answer. <button class="btn sm again" type="button" data-hretry>Try again</button></p>'; sect.hidden = false;
               retryOn(el, (k2) => { holdRow(el); loadLocal(k2 ? { ...k2, k } : null); });
             }
-          }).then(() => { if (kept && here()) focusRetry($(`#h-${kept.k || kept} .hbody`, main) || $('#h-played .hbody', main), kept); });
+          }).finally(() => { if (resolveLocal) resolveLocal(); }).then(() => { if (kept && here()) focusRetry($(`#h-${kept.k || kept} .hbody`, main) || $('#h-played .hbody', main), kept); });
           if (localWant) rowChecks.push(loadLocal(null));
 
           // Yours on Pubky (only when signed in with Pubky AND non-empty, or failed)

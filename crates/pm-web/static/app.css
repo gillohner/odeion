@@ -4215,7 +4215,9 @@ html[data-shell="phone"] body.kb-open .player { display: none; }
 .tile-unfollow { margin-top: var(--sp-1h); align-self: flex-start; }
 
 /* ---- Phase 4: Home and Discover people / reason lines ---- */
-#sexplore > .section + .section { margin-top: var(--sp-5); }
+#sexplore { display: flex; flex-direction: column; gap: var(--sp-5); }
+#sexplore > * { min-width: 0; }
+#ex-lbwrap:empty { display: none; }
 .hbody > * + * { margin-top: var(--sp-4); }
 .hcols { margin-top: var(--sp-3); }
 .hpeople { gap: var(--sp-2); }

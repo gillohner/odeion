@@ -15,7 +15,14 @@
   const svcLibAny = () => offers('service-library') && !isOffline() && SVC_LIB.some(([svc]) => svcLibHas(svcLibKept(svc)));
   // (a song's link is its service page's, as a played song's: track:<id> is no page id)
   const svcSong = (h) => ({ ...h, artist: h.creator || '', id: npPageId(h.uri) || undefined });
-  const svcTile = (h) => ({ ...h, year: h.kind === 'playlist' ? (h.downloads ? countOf(h.downloads, 'songs') : h.creator || '') : (h.year || h.creator || '') });
+  const svcTile = (h) => ({
+    ...h,
+    year: h.kind === 'playlist'
+      ? (h.downloads ? countOf(h.downloads, 'songs') : h.creator || '')
+      : h.kind === 'artist'
+        ? (h.creator || h.year || '')
+        : [h.creator || h.artist, h.year].filter(Boolean).join(' · '),
+  });
   const svcLibSection = (svc, name, lib) => {
     if (!svcLibHas(lib)) return `<div data-svclib="${svc}" hidden></div>`;
     const parts = SVC_KINDS.filter(([k]) => Array.isArray(lib[k]) && lib[k].length).map(([k, label]) => {
@@ -285,15 +292,20 @@
       return;
     }
     const all = [];
+    let resolveAlbums = null;
+    const albumsDone = rows.includes('svc-albums') ? new Promise((res) => { resolveAlbums = res; }) : Promise.resolve();
     for (const [k, , kind] of SVC_HOME_ROWS) {
       if (!rows.includes(k)) continue;
       const el = $(`#${svcSecId(k, prefix)}`, main);
-      if (!el) continue;
+      if (!el) { if (k === 'svc-albums' && resolveAlbums) resolveAlbums(); continue; }
       const kept = filterNewSvcItems(k, svcHomeKept(k, prefix) || []);
       if (kept.length) bindSvcHome(el, kept);
       const key = svcHomeKey(k, prefix);
       const nrAsk = (k === 'svc-new' && prefix === 'ex-' && !phoneMode() && offers('library')) ? api('GET', '/library/new-releases').catch(() => null) : Promise.resolve(null);
-      all.push(Promise.all([Promise.all(SVC_LIB.map(([svc]) => svcHomeAsk(svc, kind).catch(() => null))), nrAsk, waitFor || Promise.resolve()]).then(([lists, nr]) => {
+      const wait = (k === 'svc-new' || k === 'svc-discover')
+        ? Promise.all([waitFor || Promise.resolve(), k === 'svc-new' ? albumsDone : Promise.resolve()])
+        : Promise.resolve();
+      all.push(Promise.all([Promise.all(SVC_LIB.map(([svc]) => svcHomeAsk(svc, kind).catch(() => null))), nrAsk, wait]).then(([lists, nr]) => {
         // (an answer after a logout, or another person's login, is not kept for them)
         if (key !== svcHomeKey(k, prefix)) return;
         let items = filterNewSvcItems(k, interleave(lists.filter(Boolean)));
@@ -317,7 +329,7 @@
         $('.hbody', box).innerHTML = svcHomeBody(k, items);
         bindSvcHome(box, items);
         if (snap && !restoreSvcFocus(box, snap)) focusSvcFallback(main, box);
-      }));
+      }).finally(() => { if (k === 'svc-albums' && resolveAlbums) resolveAlbums(); }));
     }
     if (done) Promise.all(all).then(done);
   };

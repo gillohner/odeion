@@ -283,9 +283,20 @@
     if (!set.size) return false;
     return itemAllIds(it).some((x) => set.has(x));
   };
+  const normAlbumKey = (title, artist) => {
+    const t = String(title || '').trim().toLowerCase();
+    const a = String(artist || '').trim().toLowerCase();
+    return t && a ? `${a}\0${t}` : '';
+  };
   const isKnownOrSavedAlbum = (it) => {
     if (!it) return false;
     if (it.in_library != null || it.library_album_id != null) return true;
+    const key = normAlbumKey(it.title || it.name, it.creator || it.artist);
+    if (key) {
+      if ((state.libAlbumKeys || []).includes(key)) return true;
+      if (Array.isArray(state.albums) && state.albums.some((a) => normAlbumKey(a.title, a.album_artist || a.artist) === key)) return true;
+      if ((svcHomeKept('svc-albums') || []).some((a) => normAlbumKey(a.title || a.name, a.creator || a.artist) === key)) return true;
+    }
     const set = savedSetFor('svc-albums');
     if (!set.size) return false;
     return itemAllIds(it).some((x) => set.has(x));
@@ -346,7 +357,7 @@
     const secHtml = (k) => {
       const [, title, opts = {}] = rowOf(k);
       if (k.startsWith('svc-')) return svcHomeSec(k, filterNewSvcItems(k, svcHomeKept(k, 'ex-') || []), 'ex-');
-      if (k === 'lb') return '<div id="ex-lbwrap"></div>';
+      if (k === 'lb') return '<div id="ex-lbwrap" hidden></div>';
       return `<section class="section" id="ex-${k}" ${homeCount('f:ex:' + k, undefined, 0) ? 'hidden' : ''}><div class="section-head"><h3>${esc(title)}</h3>${opts.windows ? `<span class="chips win" ${win !== '7d' || homeCount('w:ex:' + k, undefined, 1) ? '' : 'hidden'}>${WINDOWS.map(([w, l]) => `<button class="chip ${w === win ? 'on' : ''}" data-win="${w}">${l}</button>`).join('')}</span>` : ''}<button class="link" data-seeall="${k}" ${homeCount('s:ex:' + k, undefined, 1) ? '' : 'hidden'}>See all</button></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:ex:' + k, undefined, opts.h || 140)}px"></div></div></section>`;
     };
     const editHtml = editOpen ? renderLayoutEditor('ex-edit', 'Rows on Discover', ordered, defs, lay, 'd') : '';
@@ -357,8 +368,10 @@
 
     const warmDedup = () => {
       const ps = [];
-      if (offers('bookmarks') && can('collections') && (!state.favUris || !state.favUris.size)) ps.push(loadFavourites().catch(() => {}));
-      if (svcAllowed() && !isOffline()) {
+      const hasSvcLib = !state.sources || state.sources.some((s) => s.enabled && SVC_LIB.some(([id]) => id === s.id));
+      const f = offers('bookmarks') && can('collections') && ensureFavourites();
+      if (f) ps.push(f);
+      if (svcAllowed() && hasSvcLib && !isOffline()) {
         if (!(svcHomeKept('svc-tracks') || []).length) ps.push(loadSvcRecentBookmarks().catch(() => {}));
         if (!(svcHomeKept('svc-albums') || []).length) {
           const albKey = svcHomeKey('svc-albums');
@@ -377,15 +390,18 @@
 
     if (visible.includes('lb') && !phoneMode() && can('owner_music')) {
       Promise.all([api('GET', '/listenbrainz'), dedupReady]).then(async ([lb]) => {
-        if (!lb || !lb.connected || !here()) return;
-        const recs = await api('GET', '/listenbrainz/recommendations?limit=25');
         const wrap = $('#ex-lbwrap', box);
+        if (!here()) return;
+        if (!lb || !lb.connected) { if (wrap) wrap.remove(); return; }
+        const recs = await api('GET', '/listenbrainz/recommendations?limit=25');
         const filtered = (recs || []).filter((x) => !isKnownOrBookmarkedTrack(x)).slice(0, 10);
-        if (!wrap || !here() || !filtered.length) return;
+        if (!wrap || !here()) return;
+        if (!filtered.length) { wrap.remove(); return; }
         const songs = filtered.map((x, k) => ({ no: k + 1, title: itemName(x), artist: x.artist, image: x.image, page: x.page || x.uri, uri: x.playable || null, id: idOf(x.uri) }));
         wrap.innerHTML = `<section class="section fadein" id="ex-lb"><div class="section-head"><h3>Recommended for you</h3><span class="muted small">from your ListenBrainz listens</span></div>${songRows(songs, { numbers: 'index' })}</section>`;
+        wrap.hidden = false;
         bindSongRows($('#ex-lb', box), songs, {});
-      }).catch(() => {});
+      }).catch(() => { const wrap = $('#ex-lbwrap', box); if (wrap && here()) wrap.remove(); });
     }
 
     const pubkyFail = new Map();
@@ -916,6 +932,11 @@
     p.then(() => { p.done = true; }, (e) => { p.done = true; p.error = e; });
     return p;
   };
+  const ensureFavourites = () => {
+    if (favLoad && !favLoad.done) return favLoad.catch(() => {});
+    if (!favLoad) return loadFavourites().catch(() => {});
+    return null;
+  };
   // The song hearts on screen (song rows, Library › Songs rows, Now Playing) painted again from the
   // favourites just in, and only the hearts, so nothing moves under you: a song saved from one row
   // turns over in its other rows and in Now Playing, and bookmarks that arrive after the page (a
@@ -1146,7 +1167,7 @@
   // (a load started before a newer one, or before the albums were let go (the library changed),
   // doesn't keep its answer: forgetAlbums)
   let albumsLoad = null;
-  const forgetAlbums = () => { state.albums = null; albumsLoad = null; };
+  const forgetAlbums = () => { state.albums = null; albumsLoad = null; state.libAlbumKeys = null; };
   const albumsAll = async () => {
     if (!state.albums) {
       const load = albumsLoad = Promise.all([pageAll('/library/albums', (a) => a.id), api('GET', '/library/albums/formats').catch(() => [])]);
