@@ -465,6 +465,35 @@ async function broughtBack(browser, width, other = 'known') {
   } finally { releaseLookup(); releaseOwn(); await context.close(); }
 }
 
+async function trackCacheClearedOnLibraryChange(browser, width) {
+  const { page, context, state, changed } = await setup(browser, width);
+  let trackGets = 0; let trackGone = false;
+  await context.route(/\/v1\/library\/tracks\/1$/, (route) => {
+    trackGets += 1;
+    if (trackGone) return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'no track 1' }) });
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify(fx.track) });
+  });
+  try {
+    await fx.go(page, '/album/lib-7');
+    await until(page, () => !!document.querySelector('#iplay'), 'album Play ready');
+    await page.click('#iplay');
+    await until(page, () => { try { return (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).length === 1; } catch { return false; } }, 'album played once');
+    assert.equal(trackGets, 1, 'initial Play caches track 1 via GET /library/tracks/1');
+    trackGone = true;
+    await page.evaluate(() => localStorage.removeItem('pm.browserQueue'));
+    const infoReadsBefore = state.hits.filter((h) => h.v === '/info').length;
+    changed();
+    for (const end = Date.now() + 7000; state.hits.filter((h) => h.v === '/info').length <= infoReadsBefore; await sleep(40)) {
+      if (Date.now() > end) throw new Error('Timed out: library_changed did not reach libraryForget/libraryRedraw');
+    }
+    await page.click('#iplay');
+    await until(page, () => /isn’t in the library any more/i.test((document.querySelector('#toast') || {}).textContent || ''), 'toast reports removed song instead of replaying cached track');
+    assert.ok(trackGets >= 2, `track cache cleared so GET /library/tracks/1 was requested again (${trackGets})`);
+    assert.equal(await page.evaluate(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).length), 0, 'removed song was not queued');
+    assert.deepEqual(state.errors, []);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -485,6 +514,7 @@ async function broughtBack(browser, width, other = 'known') {
       await broughtBack(browser, width, 'pending');
       await broughtBack(browser, width, 'own-pending');
       if (width === 360) await hung(browser, width);
+      if (width === 1280) await trackCacheClearedOnLibraryChange(browser, width);
       console.log(`ok ${width}px: a collection write or library change makes the same search ask again; the one on screen stays; a change during the ask asks once more; a hung ask is given up; same answer not redrawn; errored asks the library only (and its error goes when that was the one missing, or when the stream broke after every answer); an offline one starts afresh; a song removed during the ask stays out, unless brought back meanwhile (only the song whose file was brought back, not one whose file lookup failed or is still on its way; also when its own file lookup answers after Bring back)`);
     }
   } finally { await browser.close(); }

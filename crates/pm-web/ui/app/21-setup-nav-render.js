@@ -61,7 +61,7 @@
     if (!state.setupShown) { box.innerHTML = ''; return; }
     // (only the card's Play from line needs them, not drawn while a scan runs: the card drawn again
     // every 1.5 s then doesn't ask; a failed read leaves them unread, so Search asks again)
-    if (!state.sources && !info.scanning) { try { state.sources = await api('GET', '/sources'); } catch { /* still unread */ } }
+    if (!state.sources && !info.scanning) { try { await loadSources(); } catch { /* still unread */ } }
     if (state.view !== 'home' || !box.isConnected) return;
     // A service someone signed in to, or a server of their own (the node's own rule: streams_from_an_account)
     const svcSigned = (state.sources || []).some((x) => !['archive', 'audius', 'jamendo', 'podcasts', 'radio', 'library'].includes(x.id) && srcHealthy(x) && !/^(previews|browser)/.test(String(x.status || '')));

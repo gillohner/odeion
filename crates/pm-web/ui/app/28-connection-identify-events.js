@@ -327,7 +327,7 @@
   // The library changed. What was kept from it goes at once (libraryForget); the page on screen is
   // drawn again (libraryRedraw)
   const libraryForget = () => {
-    forgetAlbums(); forgetLibrarySearches();
+    forgetAlbums(); forgetLibrarySearches(); state.trackCache.clear();
     // (a playlist change cut after 30 s: the node changed something, so the next read ends its hold, plHolds)
     plHolds.forEach((h) => { if (h.cut) { h.cut = false; h.after = Math.min(h.after, plDraws + 1); } });
   };
@@ -662,7 +662,7 @@
         search.placeholder = 'Search your music services'; search.setAttribute('aria-label', search.placeholder);
         try { state.me = await api('GET', '/me'); } catch { state.me = { role: 'owner' }; }
         state.zones = {}; markZonesSeen(); state.zone = BROWSER; state.pubkyUser = (state.me && state.me.pubky) || null; state.favUris = new Set();
-        if (offers('sources')) api('GET', '/sources').then((l) => { state.sources = l; applySourcesOff(); }).catch(() => {}); else state.sources = [];
+        if (offers('sources')) loadSources().catch(() => {}); else state.sources = [];
         if (offers('bookmarks')) loadFavourites().catch(() => {});
         dlLoad(); renderZoneName(); renderBar(); refreshQueue(false);
         link.loaded = true;
@@ -701,7 +701,7 @@
       if (window.PM_USAGE) PM_USAGE.mount({ token: () => state.token, view: () => state.view, shell: shellMode, offline: isOffline, open: () => setView('settings', { tab: 'accounts', adv: true, jump: 'privacy' }), ask: (title, text, label, danger) => choiceDialog({ title, text, choices: [{ label, value: true, primary: true, danger: !!danger }] }).then((v) => v === true) });
       if (isOwner()) {
         loadFavourites().catch(() => {});
-        api('GET', '/sources').then((l) => { state.sources = l; applySourcesOff(); }).catch(() => {});
+        loadSources().catch(() => {});
         // The outputs, so the bar names a zone's device (a phone's USB DAC) without the picker first
         refreshOutputs();
       } else {
