@@ -199,6 +199,7 @@
                 const link = f && f.link;
                 if (!link) return;
                 const had = document.activeElement === b;
+                const act = watchAct(had, b);
                 try {
                   await api('DELETE', `/bookmarks?uri=${encodeURIComponent(link)}`);
                   state.followedGen = (state.followedGen || 0) + 1;
@@ -209,10 +210,12 @@
                   homeCache.clear();
                   toast(`Unfollowed “${f.name || 'collection'}”`);
                   const nextItem = next[Math.min(idx, Math.max(0, next.length - 1))];
-                  renderFollowed(next, null, had ? { link: (nextItem && nextItem.link) || null, kind: 'tile' } : null);
+                  renderFollowed(next, null, had && !act.acted() ? { link: (nextItem && nextItem.link) || null, kind: 'tile' } : null);
                 } catch (er) {
                   toast(er.message, 'error');
-                  if (b.isConnected && had && lostFocus()) b.focus({ preventScroll: true });
+                  if (b.isConnected && had && !act.acted() && lostFocus()) b.focus({ preventScroll: true });
+                } finally {
+                  act.stop();
                 }
               };
             });
