@@ -389,7 +389,7 @@
           }
         }, 350);
       };
-      main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit') && e.target.id !== 'smtagq' && e.target.id !== 'smname') preview(); };
+      main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit') && e.target.id !== 'smtagq' && e.target.id !== 'smname' && e.target.id !== 'smseedq') preview(); };
       main.onchange = (e) => {
         if (state.view !== 'smart-edit') { main.onchange = null; return; }
         if (e.target.id === 'smtagmatch') { sync(); overTags(); }

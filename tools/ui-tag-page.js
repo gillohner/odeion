@@ -208,8 +208,9 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       check(!state.errors.length, `${w}: no page errors with Try again${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
       await context.close();
     }
-    // ---- mixed tag results (songs, tiles, events) keep spacing and Also tagged alignment ----
+    // ---- mixed tag results (songs, tiles, collections, people, events) keep spacing and Also tagged alignment ----
     {
+      const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       const { page, context, state } = await open(browser, w, '/tag/electronic', () => ({
         body: {
           items: [
@@ -217,42 +218,60 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
             { kind: 'album', title: 'Album One', artist: 'Artist', uri: 'https://musicbrainz.org/release-group/b1a9c0e9-d987-4042-ae91-78d6a3267d69' },
             { kind: 'concert', title: 'Live set', description: 'Sat 20:00', site: 'ra.co', uri: 'https://ra.co/events/1' },
           ],
+          collections: [{ id: '0035WKVKQDHSP', user: PK, name: 'Dawn Drone', items: 2, covers: [] }],
+          people: [{ id: PK, name: 'Alice', reason: 'Tagged #electronic', tags: ['electronic'], following: false, follow_known: true }],
           tags: [['electronic', 4], ['live', 3], ['ambient', 2]],
         },
       }));
-      await until(page, () => !!document.querySelector('#tagbody [data-hopen]') && !!document.querySelector('#tagcotags .ptag'));
+      await until(page, () => !!document.querySelector('#tagbody [data-hopen]') && !!document.querySelector('#tagbody .hpeople') && !!document.querySelector('#tagcotags .ptag'));
       const g = await page.evaluate(() => {
-        const list1 = document.querySelector('#tagbody > .list');
-        const grid = document.querySelector('#tagbody > [data-hgrid]');
-        const list2 = grid && grid.nextElementSibling;
+        const kids = [...document.querySelectorAll('#tagbody > *')];
+        const gaps = kids.slice(1).map((el, i) => Math.round(el.getBoundingClientRect().top - kids[i].getBoundingClientRect().bottom));
         const chips = document.querySelector('#tagcotags .chips');
         const lbl = chips && chips.querySelector('span');
         const chip = chips && chips.querySelector('.ptag');
         const lr = lbl && lbl.getBoundingClientRect();
         const cr = chip && chip.getBoundingClientRect();
         return {
-          gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
-          gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
+          gaps,
           align: chips ? getComputedStyle(chips).alignItems : '',
           lblH: lr ? Math.round(lr.height) : 0,
           chipH: cr ? Math.round(cr.height) : 0,
           midDiff: lr && cr ? Math.abs((lr.top + lr.height / 2) - (cr.top + cr.height / 2)) : 99,
         };
       });
-      check(g.gap1 >= 16 && g.gap2 >= 16, `${w}: tag page songs, tiles and events keep vertical gaps (${g.gap1} px, ${g.gap2} px)`);
+      check(g.gaps.length === 4 && g.gaps.every((px) => px >= 16), `${w}: tag page songs, tiles, collections, people and events keep vertical gaps (${JSON.stringify(g.gaps)})`);
       check(g.align === 'center' && g.lblH > 0 && g.lblH < g.chipH - 4 && g.midDiff <= 2, `${w}: Also tagged label centers beside tag chips (align ${g.align}, ${g.lblH} vs ${g.chipH} px, diff ${g.midDiff.toFixed(1)})`);
       check(!state.errors.length, `${w}: no page errors on mixed tag page`);
       await page.screenshot({ path: path.join(SHOTS, `mixed-tags-${w}.png`) });
       await context.close();
     }
+    // ---- collections-first tag page keeps 0 px top margin on .hcols ----
+    {
+      const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
+      const { page, context } = await open(browser, w, '/tag/collections-only', () => ({
+        body: {
+          items: [],
+          collections: [{ id: '0035WKVKQDHSP', user: PK, name: 'Dawn Drone', items: 2, covers: [] }],
+          tags: [],
+        },
+      }));
+      await until(page, () => !!document.querySelector('#tagbody .hcols'));
+      const firstMt = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('#tagbody .hcols')).marginTop) || 0);
+      check(firstMt === 0, `${w}: collections-first #tagbody has 0 px top margin on .hcols (${firstMt} px)`);
+      await context.close();
+    }
     // ---- same spacing inside Home section card (.hbody) and full Home section page (#hsfull) ----
     {
+      const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       const mixedHome = {
         items: [
           { kind: 'track', title: 'Song One', artist: 'Artist', uri: fx.SONG },
           { kind: 'album', title: 'Album One', artist: 'Artist', uri: 'https://musicbrainz.org/release-group/b1a9c0e9-d987-4042-ae91-78d6a3267d69' },
           { kind: 'concert', title: 'Live set', description: 'Sat 20:00', site: 'ra.co', uri: 'https://ra.co/events/1' },
         ],
+        collections: [{ id: '0035WKVKQDHSP', user: PK, name: 'Dawn Drone', items: 2, covers: [] }],
+        people: [{ id: PK, name: 'Alice', reason: 'Tagged #electronic', tags: ['electronic'], following: false, follow_known: true }],
         tags: [],
       };
       const { page, context, state } = await fx.create(browser, w, {
@@ -271,29 +290,19 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       });
       await page.setViewportSize({ width: w, height: 900 });
       await fx.go(page, '/home/following');
-      await until(page, () => !!document.querySelector('#hsfull [data-hopen]'));
+      await until(page, () => !!document.querySelector('#hsfull [data-hopen]') && !!document.querySelector('#hsfull .hpeople'));
       const hg = await page.evaluate(() => {
-        const list1 = document.querySelector('#hsfull > .list');
-        const grid = document.querySelector('#hsfull > [data-hgrid]');
-        const list2 = grid && grid.nextElementSibling;
-        return {
-          gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
-          gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
-        };
+        const kids = [...document.querySelectorAll('#hsfull > *')];
+        return kids.slice(1).map((el, i) => Math.round(el.getBoundingClientRect().top - kids[i].getBoundingClientRect().bottom));
       });
-      check(hg.gap1 >= 16 && hg.gap2 >= 16, `${w}: full Home section keeps vertical gaps (${hg.gap1} px, ${hg.gap2} px)`);
+      check(hg.length === 4 && hg.every((px) => px >= 16), `${w}: full Home section keeps vertical gaps (${JSON.stringify(hg)})`);
       await fx.go(page, '/');
-      await until(page, () => !!document.querySelector('#h-following .hbody [data-hopen]'));
+      await until(page, () => !!document.querySelector('#h-following .hbody [data-hopen]') && !!document.querySelector('#h-following .hbody .hpeople'));
       const cg = await page.evaluate(() => {
-        const list1 = document.querySelector('#h-following .hbody > .list');
-        const grid = document.querySelector('#h-following .hbody > [data-hgrid]');
-        const list2 = grid && grid.nextElementSibling;
-        return {
-          gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
-          gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
-        };
+        const kids = [...document.querySelectorAll('#h-following .hbody > *')];
+        return kids.slice(1).map((el, i) => Math.round(el.getBoundingClientRect().top - kids[i].getBoundingClientRect().bottom));
       });
-      check(cg.gap1 >= 16 && cg.gap2 >= 16, `${w}: Home card (.hbody) keeps vertical gaps (${cg.gap1} px, ${cg.gap2} px)`);
+      check(cg.length === 4 && cg.every((px) => px >= 16), `${w}: Home card (.hbody) keeps vertical gaps (${JSON.stringify(cg)})`);
       check(!state.errors.length, `${w}: no page errors on mixed Home pages`);
       await context.close();
     }
