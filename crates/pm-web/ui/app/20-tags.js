@@ -640,7 +640,7 @@
         try {
           await inAMinute('Pubky sync', 'POST', '/pubky/sync'); // (an answer that never comes would keep the button busy and the page's own checks off)
         } catch (er) {
-          toast(er.message, 'error');
+          if (here() && navGen === pressGen) toast(er.message, 'error'); // (another page by now: this one says it when it is opened again)
         }
         const stillHere = here() && navGen === pressGen;
         if (stillHere && had && !pressAct.acted()) ytPendingFocus = { gen: pressGen, focus: ['syncretry', ''] };

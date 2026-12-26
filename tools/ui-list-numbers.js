@@ -320,14 +320,20 @@ async function runCase(browser, width, { mobile, android }) {
     const pod = await openSource('podcasts', 'show-1');
     check(pod && pod.album === 'Night Talks' && pod.album_id === null, `${tag} a podcast episode keeps the show's name without an album link (${JSON.stringify(pod)})`);
 
-    // 3d. Songs › Play here, then the page loaded again: the saved queue still knows the album and its cover
+    // 3d. A library song added to an empty queue, then the page loaded again: the saved queue still knows the album and its cover
+    await page.evaluate(() => localStorage.removeItem('pm.browserQueue'));
     await fx.go(page, '/tracks');
     await page.waitForSelector('.track[data-tid="1"]');
-    await page.evaluate(() => localStorage.removeItem('pm.browserQueue'));
     await press(page.locator('.track[data-tid="1"] [data-act="more"]'));
     await press(page.locator('.menu .pop-item', { hasText: 'Add to queue' }));
     const libQ = await page.waitForFunction(() => { const q = JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').find((x) => x.track_id === 1); return q ? { album_id: q.album_id || null } : null; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
     check(libQ && libQ.album_id === 'lib-7', `${tag} a library song in the saved queue keeps its album (${JSON.stringify(libQ)})`);
+    // (the song in the bar when the page was closed: an added song alone isn't in the bar yet)
+    await page.evaluate(() => localStorage.setItem('pm.browserAt', JSON.stringify({ index: 0, id: 1, pos: 0 })));
+    const coverAsked = page.waitForRequest((r) => new URL(r.url()).pathname === '/v1/library/albums/7/cover', { timeout: 8000 }).then(() => true, () => false);
+    await fx.go(page, '/queue');
+    await page.waitForSelector('[data-qrow="0"]');
+    check(await coverAsked, `${tag} the player bar asks for the saved song's cover after the page is loaded again`);
 
     // 4. TIDAL Mix omits track 6 and shows own cover + own album link
     await fx.go(page, '/home');

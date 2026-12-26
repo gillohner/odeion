@@ -464,7 +464,7 @@ const reachMetrics = (el) => {
       await page.route('**/v1/pubky/sync', async (r) => {
         syncPosts++;
         if (syncGate) await syncGate;
-        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) }).catch(() => {}); // (the page may have ended this request)
       });
       try {
         await fx.go(page, '/tags');
@@ -548,7 +548,7 @@ const reachMetrics = (el) => {
             return b && b !== window.__oldRetryBtn2 && document.activeElement === b;
           }, null, { timeout: 5000 });
           check(syncPosts === 2, `${cfg.label}: second #ytsyncretry survives slow flight + stale poll and focuses redrawn button (${syncPosts})`);
-          // Third retry: an answer that never comes ends after a minute (here 800 ms) with its words, and the button can be pressed again
+          // Third retry: an answer that never comes ends after a minute (here 800 ms) with its words, and the button is free and has the focus
           let releaseThird;
           syncGate = new Promise((res) => { releaseThird = res; });
           await page.evaluate(() => { const st = window.setTimeout; window.setTimeout = (f, ms, ...a) => st(f, ms === 60000 ? 800 : ms, ...a); });
