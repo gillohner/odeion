@@ -66,7 +66,7 @@ const qobuzMocks = async (p, log) => {
     return r.fulfill({ json: U });
   });
   await p.route(/\/v1\/sources\/qobuz\/unofficial\/login$/, (r) => {
-    if (r.request().method() === 'DELETE') { U.signed_in = false; delete U.user; delete U.plan; U.enabled = false; U.browser_pending = false; return r.fulfill({ json: U }); }
+    if (r.request().method() === 'DELETE') { U.signed_in = false; delete U.user; delete U.plan; delete U.health; U.enabled = false; U.browser_pending = false; return r.fulfill({ json: U }); }
     return r.fulfill({ status: 410, json: { error: 'retired' } });
   });
   return U;
