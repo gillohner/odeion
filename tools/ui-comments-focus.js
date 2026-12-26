@@ -1431,6 +1431,120 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
         await context.close();
       }
     }
+
+    // 10. Deleting the last listed reply while a reply read is in flight does not draw an open box when the read answers
+    {
+      const { page, context, state } = await fx.create(browser, 1280, {
+        mobile: false,
+        fixtures: { '/tags': { body: { uri: fx.SONG, tags: [] } } },
+      });
+      try {
+        const REPLY_ID = post(ME, '0034R_LAST');
+        const ANN_POST = post(THEM, '0034C');
+        let parentCount = 1;
+        let holdReply = null;
+        let delayReply = false;
+        const repliesData = [{ post: REPLY_ID, id: '0034R_LAST', author: ME, name: 'Me', content: 'Only reply', at: Date.now() - 10000, replies: 0, mine: true, parent: ANN_POST }];
+        await page.route('**/v1/comments*', async (r) => {
+          const req = r.request(); const u = new URL(req.url());
+          if (req.method() === 'GET') {
+            const p = u.searchParams.get('post');
+            if (p) {
+              if (delayReply) await new Promise((res) => { holdReply = res; });
+              return r.fulfill({ json: { parent: p, indexed: true, comments: repliesData } });
+            }
+            return r.fulfill({ json: { parent: fx.SONG, indexed: true, comments: [{ post: ANN_POST, id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: parentCount, mine: false, parent: fx.SONG }] } });
+          }
+          if (req.method() === 'DELETE') {
+            parentCount = 1;
+            return r.fulfill({ json: { deleted: 1 } });
+          }
+          return r.fallback();
+        });
+        await fx.go(page, '/song/lib-1');
+        const annRow = page.locator('#icomments li.comment', { hasText: 'Ann' });
+        const annBtn = annRow.locator(':scope > .toolbar [data-creplies]');
+        await annBtn.waitFor();
+        // Open indexed thread (no [data-runread]), redraw while open with higher count so collapsing and reopening sets sub.stale without [data-runread]
+        await annBtn.click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Only reply' }).waitFor();
+        parentCount = 2;
+        await page.evaluate(() => { window.__oldSec = document.querySelector('#icomments'); document.querySelector('#ifav').click(); });
+        await until(page, () => { const s = document.querySelector('#icomments'); return !!s && s !== window.__oldSec && s.querySelector('[data-creplies]')?.textContent.trim() === '2 replies'; }, '10 redrawn with 2 replies');
+        await annBtn.click();
+        delayReply = true;
+        await annBtn.click();
+        await until(page, () => document.querySelector('#icomments .comment-sub[data-rloading]'), '10 reply read in flight');
+        // Delete the last listed reply while that read is in flight (parent still counts 1 unlisted reply -> box detaches)
+        await annRow.locator('.comment-replies li.comment [data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await annRow.locator('.comment-replies').waitFor({ state: 'detached' });
+        check((await annBtn.textContent()).trim() === '1 reply', '1280: deleting the last listed reply detaches .comment-replies');
+        // Now the in-flight GET /comments?post= resolves
+        holdReply(); holdReply = null;
+        await until(page, () => !document.querySelector('#icomments .comment-sub[data-rloading]'), '10 reply read settled');
+        await sleep(150);
+        const boxCount = await annRow.locator('.comment-replies').count();
+        check(boxCount === 0, `1280: late reply read after deleting last listed reply does not draw an open .comment-replies box (boxes=${boxCount})`);
+        check(state.errors.length === 0, `1280 deleted-last-reply race: no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 11. Posting a reply to an already-loaded thread and collapsing it before GET /comments?post= settles still updates the hidden box for reopen
+    {
+      const { page, context, state } = await fx.create(browser, 1280, {
+        mobile: false,
+        fixtures: { '/tags': { body: { uri: fx.SONG, tags: [] } } },
+      });
+      try {
+        const ANN_POST = post(THEM, '0034C');
+        const repliesData = [{ post: post(ME, '0034R1'), id: '0034R1', author: ME, name: 'Me', content: 'Initial reply', at: Date.now() - 10000, replies: 0, mine: true, parent: ANN_POST }];
+        let delayReply = false;
+        let holdReply = null;
+        await page.route('**/v1/comments*', async (r) => {
+          const req = r.request(); const u = new URL(req.url());
+          if (req.method() === 'GET') {
+            const p = u.searchParams.get('post');
+            if (p) {
+              if (delayReply) await new Promise((res) => { holdReply = res; });
+              return r.fulfill({ json: { parent: p, indexed: true, comments: repliesData } });
+            }
+            return r.fulfill({ json: { parent: fx.SONG, indexed: true, comments: [{ post: ANN_POST, id: '0034C', author: THEM, name: 'Ann', content: 'First comment', at: Date.now() - 60000, replies: repliesData.length, mine: false, parent: fx.SONG }] } });
+          }
+          if (req.method() === 'POST') {
+            const b = req.postDataJSON();
+            const c = { post: post(ME, '0034R2'), id: '0034R2', author: ME, name: 'Me', content: b.content, at: Date.now(), replies: 0, mine: true, parent: b.reply_to };
+            repliesData.push(c);
+            return r.fulfill({ json: c });
+          }
+          return r.fallback();
+        });
+        await fx.go(page, '/song/lib-1');
+        const annRow = page.locator('#icomments li.comment', { hasText: 'Ann' });
+        const annBtn = annRow.locator(':scope > .toolbar [data-creplies]');
+        await annBtn.click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Initial reply' }).waitFor();
+        await annRow.locator(':scope > .toolbar [data-creply]').click();
+        await annRow.locator(':scope > .comment-sub > form.comment-form textarea').fill('Posted then collapsed');
+        delayReply = true;
+        await annRow.locator(':scope > .comment-sub > form.comment-form button').click();
+        await until(page, () => document.querySelector('#icomments .comment-sub[data-rloading]'), '11 post reply read in flight');
+        // Collapse thread while GET /comments?post= is in flight
+        await annBtn.click();
+        check(await annRow.locator('.comment-replies').evaluate((el) => el.hidden), '1280: thread collapsed while reply read is in flight');
+        holdReply(); holdReply = null;
+        await until(page, () => !document.querySelector('#icomments .comment-sub[data-rloading]'), '11 post reply read settled');
+        // Reopen thread: newly posted reply must be visible inside the box
+        await annBtn.click();
+        const visibleNew = await annRow.locator('.comment-replies li.comment', { hasText: 'Posted then collapsed' }).isVisible();
+        check(visibleNew, '1280: reopening thread collapsed during post-reply read shows the new reply');
+        check(state.errors.length === 0, `1280 collapsed-during-reply-read: no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
   } finally {
     await browser.close();
   }

@@ -302,7 +302,12 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
       let meMode = '503';
       let meHold = null;
       let lateMeHold = null;
+      let hold401 = null;
       await page.route(/\/v1\/me$/, async (r) => {
+        if (r.request().headers().authorization === 'Bearer token-a') {
+          await new Promise((res) => { hold401 = res; });
+          return r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'unauthorized' }) });
+        }
         if (r.request().headers().authorization === 'Bearer late-token') {
           await new Promise((res) => { lateMeHold = res; });
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ role: 'owner', name: 'Owner' }) });
@@ -353,9 +358,24 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         await page.fill('#tok', 'wrong-token');
         await page.click('#tokform button[type="submit"]');
         await page.waitForFunction(() => /doesn.t take that token/i.test(document.querySelector('#tokerr')?.textContent || ''), null, { timeout: 5000 });
-        check(/doesn.t take that token/i.test(await page.textContent('#tokerr')), `${at}: 401 sets #tokerr`);
+        const sameSel = await page.evaluate(() => { const el = document.querySelector('#tok'); return { text: document.querySelector('#tokerr')?.textContent || '', start: el.selectionStart, end: el.selectionEnd, len: el.value.length }; });
+        check(/doesn.t take that token/i.test(sameSel.text) && sameSel.start === 0 && sameSel.end === sameSel.len, `${at}: 401 sets #tokerr and selects unchanged token (${JSON.stringify(sameSel)})`);
 
-        // Token check timing out after 15 s shows a message and unlocks Submit
+        // 401 for token A while user is already typing token B must not select token B
+        hold401 = null;
+        await page.fill('#tok', 'token-a');
+        await page.click('#tokform button[type="submit"]');
+        await until(() => !!hold401);
+        await page.fill('#tok', 'typing-token-b');
+        await page.focus('#tok');
+        await page.evaluate(() => { const el = document.querySelector('#tok'); el.setSelectionRange(el.value.length, el.value.length); document.querySelector('#tokerr').textContent = ''; });
+        hold401(); hold401 = null;
+        await page.waitForFunction(() => /doesn.t take that token/i.test(document.querySelector('#tokerr')?.textContent || ''), null, { timeout: 5000 });
+        await page.keyboard.type('c');
+        const typedB = await page.evaluate(() => document.querySelector('#tok')?.value || '');
+        check(typedB === 'typing-token-bc', `${at}: 401 for token A while typing token B keeps B unselected (${JSON.stringify(typedB)})`);
+
+        // Token check timing out after 15 s (both before headers and mid-body) shows timeout message and unlocks Submit
         await page.clock.install();
         meMode = 'hang'; meHold = null;
         await page.fill('#tok', 'slow-token');
@@ -370,6 +390,39 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         check(!!tokTimedOut && await page.isVisible('#loginpage'), `${at}: /v1/me timeout after 15 s reports error and unlocks Submit (${tokTimedOut})`);
         await page.clock.resume();
         if (meHold) { meHold(); meHold = null; }
+
+        // 200 OK whose JSON body is cut off by the 15 s limit says it didn't answer in time (not "didn't come from an Odeion node")
+        await page.evaluate(() => {
+          window.__hangMeBody = true;
+          const prevFetch = window.fetch;
+          window.fetch = function (url, opts) {
+            if (window.__hangMeBody && /\/v1\/me$/.test(String(url))) {
+              window.__hangMeBody = false;
+              const stream = new ReadableStream({
+                start(controller) {
+                  if (opts && opts.signal) {
+                    const abort = () => controller.error(new DOMException('The user aborted a request.', 'AbortError'));
+                    if (opts.signal.aborted) abort(); else opts.signal.addEventListener('abort', abort, { once: true });
+                  }
+                },
+              });
+              return Promise.resolve(new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } }));
+            }
+            return prevFetch.apply(this, arguments);
+          };
+          document.querySelector('#tokerr').textContent = '';
+        });
+        await page.clock.install();
+        await page.fill('#tok', 'body-cut-token');
+        await page.click('#tokform button[type="submit"]');
+        await page.clock.fastForward(15500);
+        const bodyCutErr = await page.waitForFunction(() => {
+          const err = document.querySelector('#tokerr')?.textContent || '';
+          const btn = document.querySelector('#tokform button[type="submit"]');
+          return err.length > 0 && btn && !btn.disabled && btn.getAttribute('aria-busy') !== 'true' && btn.getAttribute('aria-disabled') !== 'true' ? err : null;
+        }, null, { timeout: 5000 }).then((h) => h.jsonValue()).catch(() => '');
+        check(/didn’t answer in time/.test(bodyCutErr) && !/Odeion node/.test(bodyCutErr), `${at}: 200 /v1/me body cut off at 15 s says didn't answer in time (${JSON.stringify(bodyCutErr)})`);
+        await page.clock.resume();
 
         // Token check resolving after Ring/storage login already signed in does not connect a second time
         let tokInfoCalls = 0;
