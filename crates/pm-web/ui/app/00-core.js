@@ -82,6 +82,7 @@
     ws: null,
     favUris: new Set(),
     trackCache: new Map(),
+    tracksOld: new Set(), // songs of trackCache read before the library's last change: shown, but asked for again to play
     browserQueue: (() => { try { const q = JSON.parse(localStorage.getItem('pm.browserQueue') || '[]'); return Array.isArray(q) ? q.filter((it) => it && it.uri) : []; } catch { return []; } })(),
     browserIndex: -1,
     history: [],

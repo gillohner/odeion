@@ -353,7 +353,8 @@ const tidalSong = () => ({
       await page.waitForSelector('#htags [data-htag-plus="song"]', { timeout: 3000 });
 
       // 3c. Duplicate suggestion chips (same label across groups, differing case): clicking one marks
-      //     every matching chip busy and clicking/activating the duplicate joins the in-flight request
+      //     every matching chip busy and clicking/activating the duplicate joins the in-flight request;
+      //     another chip stays free, and its press is saved too
       await page.route('**/v1/tags/suggestions*', (r) => r.fulfill({
         json: {
           mine: [],
@@ -375,13 +376,16 @@ const tidalSong = () => ({
       });
       const houseChips = dupBusy.filter((c) => c.label.toLowerCase() === 'house');
       const otherChip = dupBusy.find((c) => c.label === 'techno');
-      check(houseChips.length === 2 && houseChips.every((c) => c.busy === 'true' && c.ariaDisabled === 'true') && !!otherChip && otherChip.disabled === true, `${at}: duplicate hero suggestion chips mark busy and other chips disable (${JSON.stringify(dupBusy)})`);
+      check(houseChips.length === 2 && houseChips.every((c) => c.busy === 'true' && c.ariaDisabled === 'true') && !!otherChip && !otherChip.disabled && otherChip.busy !== 'true', `${at}: duplicate hero suggestion chips mark busy, another chip stays free (${JSON.stringify(dupBusy)})`);
       await page.click('[data-htag-sugg="song"] [data-tsugg="House"]', { force: true });
-      await page.click('[data-htag-sugg="song"] [data-tsugg="techno"]', { force: true });
       await page.waitForTimeout(80);
-      check(puts === putsBeforeDup + 1, `${at}: clicking duplicate or other hero suggestion chip while in flight sends only 1 PUT /tags (${puts - putsBeforeDup})`);
+      check(puts === putsBeforeDup + 1, `${at}: clicking the duplicate hero suggestion chip while in flight sends only 1 PUT /tags (${puts - putsBeforeDup})`);
+      await page.click('[data-htag-sugg="song"] [data-tsugg="techno"]');
+      check(await page.evaluate(() => document.querySelector('[data-htag-sugg="song"] [data-tsugg="techno"]')?.getAttribute('aria-busy') === 'true'), `${at}: another suggestion pressed meanwhile is busy too`);
       putGate.go(); putGate = null;
       await page.waitForSelector('#htags [data-htag-del="song"][data-label="house"]', { state: 'attached' });
+      await page.waitForSelector('#htags [data-htag-del="song"][data-label="techno"]', { state: 'attached' });
+      check(puts === putsBeforeDup + 2, `${at}: both tags were sent, each once (${puts - putsBeforeDup})`);
       await page.unroute('**/v1/tags/suggestions*');
 
       // 4. Review notes: saving with keyboard returns focus to #notesbtn

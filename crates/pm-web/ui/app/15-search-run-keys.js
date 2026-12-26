@@ -233,7 +233,7 @@
     // without a node that has no page for it (Spotify, YouTube, Deezer, an album or artist of MusicBrainz, any other site).
     if (!pk && isLink(q)) {
       if (noPageHere(q) || (phoneMode() && !offers('discover') && !svcLink(q) && discoverLinkKind(q) !== 'track')) {
-        if (!how) { openWebOrTell(q); search.value = ''; return; }
+        if (!how) { openWebOrTell(q); search.value = (state.view === 'search' && state.viewArg && state.viewArg.q) || ''; return; }
         if (how === 'input') return;
         setView('search', undefined, how); return; // (a reload or Back: the link stays in the field, Enter opens it)
       } else { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }

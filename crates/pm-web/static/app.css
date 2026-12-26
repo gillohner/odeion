@@ -3824,7 +3824,7 @@ html[data-shell="phone"] .srow .name { white-space: nowrap; overflow: hidden; te
   html[data-shell="phone"] #shsongs .card-row[data-search]:not(:has(> .selbox)) > .grow { grid-column: 1; grid-row: 1; }
   html[data-shell="phone"] #shsongs .card-row[data-search]:not(:has(> .selbox)):has(> .playslot + .thumb) > .grow { grid-column: 2; }
   html[data-shell="phone"] #shsongs .card-row[data-search]:not(:has(> .selbox)) > [data-cmore] { grid-column: -2 / -1; grid-row: 1; }
-  html[data-shell="phone"] #shsongs .card-row[data-search]:not(:has(> .selbox)) > a.btn.sm { grid-column: 1 / -1; grid-row: 2; justify-self: start; min-height: 44px; max-width: 100%; }
+  html[data-shell="phone"] #shsongs .card-row[data-search]:not(:has(> .selbox)) > a.btn.sm { grid-column: 1 / -1; grid-row: 2; justify-self: start; min-height: 44px; max-width: 100%; white-space: normal; }
   html[data-shell="phone"] #shsongs .card-row[data-search]:not(:has(> .selbox)):has(> .playslot + .thumb) > a.btn.sm { grid-column: 2 / -1; }
 }
 .srow.cur .name, .srow.cur .name .lnk { color: var(--accent-strong); }

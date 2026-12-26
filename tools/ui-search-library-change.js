@@ -479,16 +479,33 @@ async function trackCacheClearedOnLibraryChange(browser, width) {
     await page.click('#iplay');
     await until(page, () => { try { return (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).length === 1; } catch { return false; } }, 'album played once');
     assert.equal(trackGets, 1, 'initial Play caches track 1 via GET /library/tracks/1');
+    // (the change has reached the page when it asks for /info again)
+    const change = async () => {
+      const before = state.hits.filter((h) => h.v === '/info').length;
+      changed();
+      for (const end = Date.now() + 7000; state.hits.filter((h) => h.v === '/info').length <= before; await sleep(40)) {
+        if (Date.now() > end) throw new Error('Timed out: library_changed did not reach libraryForget/libraryRedraw');
+      }
+    };
+    // (the same queue is not saved again, so a Play is seen by the start of the sound)
+    await page.evaluate(() => { const play = HTMLMediaElement.prototype.play; window.__plays = 0; HTMLMediaElement.prototype.play = function () { window.__plays += 1; return play.apply(this, arguments); }; });
+    const playAgain = async (label) => {
+      const n = await page.evaluate(() => window.__plays);
+      await page.click('#iplay');
+      await until(page, (k) => window.__plays > k, label, n);
+    };
+    // The song is still there: the first Play after the change asks for it again, the next one knows it
+    await change();
+    await playAgain('album played after a library change');
+    assert.equal(trackGets, 2, 'after a library change Play asks for the song again');
+    await playAgain('album played once more');
+    assert.equal(trackGets, 2, 'a song read since the change is not asked for at every Play');
     trackGone = true;
     await page.evaluate(() => localStorage.removeItem('pm.browserQueue'));
-    const infoReadsBefore = state.hits.filter((h) => h.v === '/info').length;
-    changed();
-    for (const end = Date.now() + 7000; state.hits.filter((h) => h.v === '/info').length <= infoReadsBefore; await sleep(40)) {
-      if (Date.now() > end) throw new Error('Timed out: library_changed did not reach libraryForget/libraryRedraw');
-    }
+    await change();
     await page.click('#iplay');
     await until(page, () => /isn’t in the library any more/i.test((document.querySelector('#toast') || {}).textContent || ''), 'toast reports removed song instead of replaying cached track');
-    assert.ok(trackGets >= 2, `track cache cleared so GET /library/tracks/1 was requested again (${trackGets})`);
+    assert.ok(trackGets >= 3, `after the change GET /library/tracks/1 was requested again (${trackGets})`);
     assert.equal(await page.evaluate(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).length), 0, 'removed song was not queued');
     assert.deepEqual(state.errors, []);
   } finally { await context.close(); }

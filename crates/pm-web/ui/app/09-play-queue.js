@@ -458,7 +458,7 @@
   window.addEventListener('pmdesktop:resumed', checkStall);
   window.addEventListener('pmdesktop:suspended', () => { clearTimeout(stallCheck); stallCheck = null; });
 
-  const rememberTracks = (tracks) => { for (const t of tracks || []) if (t && t.id != null) state.trackCache.set('track:' + t.id, t); };
+  const rememberTracks = (tracks) => { for (const t of tracks || []) if (t && t.id != null) { state.trackCache.set('track:' + t.id, t); state.tracksOld.delete('track:' + t.id); } };
   // A node zone's new queue with a mode, in one call: the items in their order, shuffle on or off
   // (on: a random song first, the rest shuffled after it; the node keeps the order for shuffle off);
   // the zone's repeat and radio stay

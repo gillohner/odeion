@@ -1078,8 +1078,8 @@ const ZONES = [{
       await context.close();
     }
 
-    // Queue ⋯ › Add to collection… on a removed library song (404, even after caching on /tracks) says it isn't in the library and opens no picker,
-    // and navigating away while Add to collection… reads leaves no picker or menu over the next page
+    // Queue ⋯ › Add to collection… on a removed library song (404, also when the page has kept it from an earlier press) says it
+    // isn't in the library and opens no picker, and navigating away while Add to collection… reads leaves no picker or menu over the next page
     {
       const { page, context, state: gState } = await fx.create(browser, 1280, {
         role: 'owner',
@@ -1096,14 +1096,23 @@ const ZONES = [{
         ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch { /* not for us */ } });
         ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: ZONES }));
       });
-      // Populate state.trackCache via /tracks before the song is removed on the node
-      await fx.go(page, '/tracks');
-      await page.locator('#tracklist .track').first().waitFor();
-      gState.fixtures['/library/tracks/1'] = { status: 404, body: { error: 'no track 1' } };
+      // The song is still there: Add to collection… in Now playing reads it (trackCheck, which a queue row's ⋯ only runs for a
+      // song it can't read), keeps it in state.trackCache and then opens the picker. No page load from here on (fx.go is one):
+      // it would empty that, and no kept song could be trusted by mistake
       await fx.go(page, '/queue');
       await page.locator('#main [data-qmore="0"]').waitFor();
+      await page.locator('#np .np-art').click();
+      await page.locator('#nowplaying:not([hidden])').waitFor();
+      await page.locator('#npmore').click();
+      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).click();
+      await page.locator('dialog[open] #pplist [data-ppi]').first().waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('dialog[open]').waitFor({ state: 'detached' });
+      await page.locator('#npclose').click();
+      await page.locator('#nowplaying').waitFor({ state: 'hidden' });
+      // Removed on the node: no library_changed is sent, as when it hasn't reached the page yet
+      gState.fixtures['/library/tracks/1'] = { status: 404, body: { error: 'no track 1' } };
       await page.locator('#main [data-qmore="0"]').click();
-      await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).waitFor();
       await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).click();
       await page.waitForFunction(() => /isn’t in the library any more/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
       const goneState = await page.evaluate(() => ({ toast: document.querySelector('#toast')?.textContent || '', dialogs: document.querySelectorAll('dialog[open]').length }));

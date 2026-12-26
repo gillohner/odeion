@@ -327,7 +327,7 @@
   // The library changed. What was kept from it goes at once (libraryForget); the page on screen is
   // drawn again (libraryRedraw)
   const libraryForget = () => {
-    forgetAlbums(); forgetLibrarySearches(); state.trackCache.clear();
+    forgetAlbums(); forgetLibrarySearches(); state.tracksOld = new Set(state.trackCache.keys());
     // (a playlist change cut after 30 s: the node changed something, so the next read ends its hold, plHolds)
     plHolds.forEach((h) => { if (h.cut) { h.cut = false; h.after = Math.min(h.after, plDraws + 1); } });
   };

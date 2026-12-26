@@ -330,6 +330,8 @@ const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blin
   for (const cfg of [
     { label: '320x568-zoom200', width: 320, height: 568, zoom: 2 },
     { label: '360x360-kbd', width: 360, height: 360, zoom: 1 },
+    // (so short that the list is at its least height: the text above it and the path give way and scroll, the dialog doesn't)
+    { label: '360x480-zoom200', width: 360, height: 480, zoom: 2 },
   ]) {
     await check(`Drive folder picker keeps #dfbox scrolling and buttons visible at ${cfg.label}`, async () => {
       const { page, context, state } = await fx.create(browser, cfg.width, { mobile: true, fixtures });

@@ -39,8 +39,9 @@
   // from the track cache, the rest are read four at a time (not one request per song at once).
   // (`onRead`: after each song read; null in place of one that is no longer in the library, 404. Any other error ends the read.
   // `fresh`: every one is asked for, as a song a page loaded can be gone from the library since)
+  const trackRead = (id) => !state.tracksOld.has('track:' + id) && state.trackCache.get('track:' + id);
   const readTracks = async (ids, signal, onRead, fresh = false) => {
-    const out = fresh ? ids.map(() => null) : ids.map((id) => state.trackCache.get('track:' + id) || null);
+    const out = fresh ? ids.map(() => null) : ids.map((id) => trackRead(id) || null);
     const need = [...new Set(ids.filter((id, k) => !out[k]))]; const got = new Map();
     const worker = async () => { while (need.length) { const id = need.shift(); got.set(id, await api('GET', `/library/tracks/${id}`, undefined, { signal }).catch((e) => (e && e.status === 404 ? null : Promise.reject(e)))); if (onRead) onRead(); } };
     await Promise.all(Array.from({ length: Math.min(4, need.length) }, worker));
@@ -109,7 +110,7 @@
     if (list.every((t) => t.track_id != null)) {
       // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
       // no song under "Starting on…": a random one starts, not the first)
-      const reads = how === 'replace' && list.some((t) => !state.trackCache.has('track:' + t.track_id));
+      const reads = how === 'replace' && list.some((t) => !trackRead(t.track_id));
       // (This browser's too are read in its own turn, so a switch of zone while they are read can't
       // send them to the zone switched to; before, they went there)
       if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
@@ -312,7 +313,7 @@
     const cut = new AbortController(); const limit = setTimeout(() => cut.abort(), PL_READ_MS);
     try {
       const t = await api('GET', `/library/tracks/${encodeURIComponent(tid)}`, undefined, { signal: cut.signal });
-      if (t) state.trackCache.set('track:' + tid, t);
+      if (t) rememberTracks([t]);
       return { local: !!(t && !trackHasId(t)), gone: false };
     } catch (e) {
       if (e && e.status === 404) {

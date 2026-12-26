@@ -59,6 +59,11 @@ const genreBody = (ts, suffix = '') => ({
           if (a.fail) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'the library is busy' }) });
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(genreBody(a.songs, a.name)) });
         });
+        // (after a library change a Play or Add asks for its songs again, whatever this page still shows)
+        await context.route(/\/v1\/library\/tracks\/\d+$/, (r) => {
+          const t = tracks.find((x) => String(x.id) === r.request().url().split('/').pop());
+          return r.fulfill({ status: t ? 200 : 404, contentType: 'application/json', body: JSON.stringify(t || { error: 'no such track' }) });
+        });
         await context.route('**/v1/playlists/c1/items', (r) => {
           addedToCol = JSON.parse(r.request().postData() || '{}');
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });

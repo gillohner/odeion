@@ -11,26 +11,11 @@ Newest first. Dates are when the change landed on `main`.
 - **Pasting a person’s `pubky.app` profile link, a `pk:` key or a `PUBKY://` collection link into *Collections › New › Open shared link…* (or `PUBKY://` into Search) now opens it, and `Tag:` / `TAG:` in Search works the same as `tag:`.** Before, mobile keyboards that capitalised `Tag:` searched for it as plain words instead of a tag, and *Open shared link…* only accepted `pubky://`, `pubky<key>` or bare keys. Tests: `tools/ui-search-shared-link.js`, `crates/pm-api/src/shared.rs`, `crates/pm-api/src/search.rs`, `crates/pm-offline/tests/phone_mode.rs`.
 - **Opening *Your tags* from *Collections* on a phone keeps *Collections* highlighted in the tabs below instead of jumping to *Library*,** and opening a tag page from there keeps it on *Collections* too. On a phone without a *Home* page, a tag page opened directly now offers *Discover* as its back button instead of *Home*. Test: `tools/ui-tag-page.js`.
 - **Playing a discovered album skips songs removed from your library, and playing a removed song version says so in plain words** instead of failing with a raw error. Switching to a speaker while a discovered item or library album opens also keeps that speaker's *Starting…* indicator, and pressing *⋯ › Which song is this?…* while *Match* on the song's page is saving clears its spinner as soon as the save finishes. Tests: `tools/ui-discover-late-toast.js`, `tools/ui-item-focus-versions.js`, `tools/ui-phone-song-match-and-tag-focus.js`.
-
-### 2026-12-26
-
-- **A music service you switch off while the page is still connecting or Home's *Get started* card is loading stays off,** a song removed from your library is no longer kept in memory and replayed after the library updates, and pressing Space after clicking a collection tile on Home no longer opens it by mistake. Tests: `tools/ui-sources-read-heal.js`, `tools/ui-search-library-change.js`, `tools/ui-phase4-discover-home.js`.
-
-### 2026-12-26
-
-- **Shared collections show unmatched MusicBrainz search links with their song name and *Find on MusicBrainz*, hide *Tag…* when a collection has no link, and stay quiet when a newer *Play* overtakes them on a speaker.** Tests: `tools/ui-card-row-align.js`, `tools/ui-phone-shared-copy.js`, `tools/ui-late-start.js`.
-
-### 2026-12-26
-
-- **On a phone without a node, pasting a Spotify, YouTube, Deezer or other external link into Search opens its own site** instead of a page the phone cannot open. Test: `tools/ui-phone-shared-discovery.js`.
-
-### 2026-12-26
-
-- **Tagging a song, album or artist from its header keeps all matching suggestion chips busy and drops duplicate presses,** leaves what you were typing editable, and keeps focus on a refused suggestion instead of popping open the keyboard. Test: `tools/ui-phone-hero-tags-and-zone.js`.
-
-### 2026-12-26
-
-- **Retrying a failed tag page or Home section cleans up cleanly once the page updates.** Test: `tools/ui-tag-retry-focus.js`.
+- **A music service you switch off while the page is still connecting, or while Home's *Get started* card loads, stays off.** A song that was removed from your library is no longer played from the page's memory: after the library changed, *Play* asks for it again and says that it is gone. *Space* right after a click on a collection's tile on Home no longer opens it. Tests: `tools/ui-sources-read-heal.js`, `tools/ui-search-library-change.js`, `tools/ui-phase4-discover-home.js`.
+- **In a shared collection, a song that is only a MusicBrainz search shows its name and *Find on MusicBrainz*.** *Tag…* is hidden when the collection has no link, and a *Play* on a speaker says nothing more once a newer *Play* there took over. Tests: `tools/ui-card-row-align.js`, `tools/ui-phone-shared-copy.js`, `tools/ui-late-start.js`.
+- **On a phone without a node, a link of any other site, or of an album or artist on MusicBrainz, pasted into *Search* opens there** when you press *Enter*. The box is empty again after that, or has the words of the search on screen. Test: `tools/ui-phone-shared-discovery.js`.
+- **While a suggested tag is being saved on a song, album or artist page, you can go on typing and press other suggestions.** The pressed tag shows that it is busy wherever it stands and is sent once. A tag that is refused keeps the focus, so a phone's keyboard stays closed. Tests: `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-hero-tags-picker-focus.js`.
+- ***Try again* on a tag page or a Home section leaves nothing behind that listens to your next presses.** Test: `tools/ui-tag-retry-focus.js`.
 
 ### 2026-12-25
 

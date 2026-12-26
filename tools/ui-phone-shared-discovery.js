@@ -709,13 +709,27 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), SPOTIFY))) && await page.evaluate(() => location.pathname === '/favourites' && document.querySelector('#search').value === ''), `${label} pasting Spotify link in Search opens its site and clears the box (${await page.evaluate(() => location.pathname)})`);
       await page.locator('[data-bnav="search"]').tap();
       check(!!(await until(() => page.evaluate(() => location.pathname === '/search' && location.search === ''))), `${label} tapping Discover afterwards opens empty Search instead of searching the URL (${await page.evaluate(() => location.pathname + location.search)})`);
+      await fx.go(page, '/favourites');
+      await page.waitForSelector('#search');
       await page.locator('#search').fill(SPOTIFY_PL);
       await page.locator('#search').press('Enter');
       check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), SPOTIFY_PL))) && await page.evaluate(() => location.pathname === '/favourites'), `${label} pasting Spotify playlist link in Search opens its site (${await page.evaluate(() => location.pathname)})`);
-      await page.locator('#search').fill(MB_ARTIST);
+      // (typing or pasting alone opens nothing: the app waits 250 ms after the last letter, so look after a timer set later)
+      const typedOnly = async (u) => { const n = await page.evaluate(() => window.__opened.length); await page.locator('#search').fill(u); await page.evaluate(() => new Promise((res) => setTimeout(res, 400))); return (await page.evaluate(() => window.__opened.length)) === n && await page.evaluate((x) => location.pathname === '/favourites' && document.querySelector('#search').value === x, u); };
+      check(await typedOnly(MB_ARTIST), `${label} a MusicBrainz artist link in Search opens nothing before Enter`);
       await page.locator('#search').press('Enter');
       check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), MB_ARTIST))) && await page.evaluate(() => location.pathname === '/favourites'), `${label} pasting MusicBrainz artist link in Search opens its site (${await page.evaluate(() => location.pathname)})`);
+      check(await typedOnly(POD_URL), `${label} any other site's link in Search opens nothing before Enter`);
+      await page.locator('#search').press('Enter');
+      check(!!(await until(() => page.evaluate((u) => window.__opened.filter((x) => x === u).length === 1, POD_URL))) && await page.evaluate(() => location.pathname === '/favourites' && document.querySelector('#search').value === ''), `${label} any other site's link opens there once on Enter (${await page.evaluate(() => location.pathname + ' ' + window.__opened.length)})`);
       await page.screenshot({ path: path.join(SHOTS, 'phone-alone-search-paste.png') });
+      // Over a search on screen: its words come back into the box, the results stay its own
+      await fx.go(page, '/search?q=dub');
+      await until(() => page.evaluate(() => location.pathname === '/search' && document.querySelector('#search').value === 'dub'));
+      await page.locator('#search').fill(SPOTIFY);
+      await page.locator('#search').press('Enter');
+      const over = await until(() => page.evaluate((u) => (window.__opened.includes(u) ? { q: new URLSearchParams(location.search).get('q'), box: document.querySelector('#search').value } : null), SPOTIFY));
+      check(!!over && over.q === 'dub' && over.box === 'dub', `${label} a link opened over a search leaves that search and its words (${JSON.stringify(over)})`);
       // Such a link in the address (a reload): it stays in the field, no search for its text, nothing opens by itself
       await page.evaluate(() => { window.__opened = []; });
       await fx.go(page, `/search?q=${encodeURIComponent(SPOTIFY_Q)}`);

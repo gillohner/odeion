@@ -161,9 +161,38 @@ const enterWhile = async (page, how) => {
   await page.keyboard.press('Enter');
 };
 
+// A library change (an import: one per file) leaves the bar's song as it was: its cover, its album's link and its
+// artists come from what the page has read of the song. The next draw (paused on the speaker) still has them, and
+// the song isn't read again for that (from the change on, the fake node no longer has it)
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const keepsOnLibraryChange = async (browser) => {
+  const { context, page } = await fx.create(browser, 1280, { zone: 'kitchen', tracks: [fx.track], fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue } } });
+  let gone = false; let reads = 0; let sock; let open; const opened = new Promise((res) => { open = res; });
+  const snap = (seq, transport, rev) => sock.send(JSON.stringify({ type: 'snapshot', seq, boot: 'fixture-boot', library_rev: rev, zones: [{ ...zones[0], transport }] }));
+  await context.route(/\/v1\/library\/albums\/7\/cover/, (r) => r.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
+  await context.route(/\/v1\/library\/tracks\/1$/, (r) => { if (!gone) return r.fallback(); reads++; return r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'no track 1' }) }); });
+  await context.routeWebSocket(/\/v1\/events/, (ws) => { sock = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); snap(0, 'playing', 0); open(); });
+  try {
+    await toLibrary(page);
+    // (a page that doesn't read the library's songs again)
+    await page.click('.nav-item[data-view="settings"]');
+    await page.waitForFunction(() => location.pathname.startsWith('/settings'), null, { timeout: 5000 }).catch(() => {});
+    await Promise.race([opened, page.waitForTimeout(8000)]);
+    const bar = () => page.evaluate(() => ({ paused: document.querySelector('#toggle').getAttribute('aria-label') === 'Play', album: !!document.querySelector('#np [data-np-album]'), cover: !!document.querySelector('#npart img[src*="/albums/7/cover"]'), artists: document.querySelectorAll('#np [data-artist-credit]').length }));
+    const before = await bar();
+    // (one socket: the snapshot is applied after the library change, and turns the button in the draw looked at)
+    gone = true; sock.send(JSON.stringify({ type: 'library_changed' })); snap(1, 'paused', 1);
+    await page.waitForFunction(() => document.querySelector('#toggle').getAttribute('aria-label') === 'Play', null, { timeout: 5000 }).catch(() => {});
+    const after = await bar();
+    check(!before.paused && before.album && before.cover && before.artists === 2, `1280px: before a library change the bar has the cover, the album link and both artists (${JSON.stringify(before)})`);
+    check(after.paused && after.album && after.cover && after.artists === 2 && reads === 0, `1280px: after a library change it still has them, without reading the song again (${JSON.stringify(after)}, ${reads} read)`);
+  } finally { await context.close(); }
+};
+
 (async () => {
   const browser = await chromium.launch();
   try {
+    await keepsOnLibraryChange(browser);
     for (const w of WIDTHS) {
       const at = `${w}px`;
       const { context, page, state } = await open(browser, w);
