@@ -405,6 +405,9 @@ pub(crate) async fn delete(
 async fn change(s: &Arc<NodeState>, c: &Caller, r: &ItemRef, on: bool) -> Result<Response, ApiError> {
     if let Some(key) = listener(c) {
         let uri = listener_uri(&s.library.lock().expect("library poisoned"), r)?;
+        if on {
+            crate::suggested_tags::mark_wanted_uri(s, &uri, key, "track", "bookmark", None, &[]);
+        }
         return crate::personal::set_bookmark(s, key, uri, on, r.at).await;
     }
     let (uri, on) = {
@@ -417,6 +420,13 @@ async fn change(s: &Arc<NodeState>, c: &Caller, r: &ItemRef, on: bool) -> Result
         }
         res
     };
+    if on {
+        if let Some(tid) = r.track_id {
+            crate::suggested_tags::mark_wanted_track_id(s, tid, "", "bookmark");
+        } else {
+            crate::suggested_tags::mark_wanted_uri(s, &uri, "", "track", "bookmark", None, &[]);
+        }
+    }
     crate::shared::invalidate_following_cache(s, None);
     crate::home::invalidate_caller(s, None, &["following"]);
     s.notify_library();

@@ -112,7 +112,7 @@ const IMPORTED = { ...fx.summary, id: 'imp1', name: 'Road trip', items: 1 };
         const made = await until(() => page.evaluate(() => location.pathname === '/playlist/new1'), 3000);
         check(made, `${width}: New -> Empty collection creates & opens the new collection`);
 
-        // 4b. Share on Pubky: #plshare stays busy until PUT /visibility finishes (no duplicate Share? dialog)
+        // 4b. Share on Pubky: dialog Share button stays open & busy until PUT /visibility finishes (no duplicate dialog or PUT)
         let releaseVis; let visCalls = 0;
         await page.route('**/v1/pubky', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: 'pk-user-1' }) }));
         await page.route('**/v1/playlists/c1/visibility', async (r) => { visCalls++; await new Promise((res) => { releaseVis = res; }); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: { ...fx.summary, visibility: 'public', synced: false } }) }); });
@@ -121,12 +121,13 @@ const IMPORTED = { ...fx.summary, id: 'imp1', name: 'Road trip', items: 1 };
         await page.click('#plshare');
         await page.locator('dialog[open] .choice.primary').click();
         await sleep(100);
-        const visBusy = await page.evaluate(() => { const b = document.querySelector('#plshare'); return b ? { busy: b.getAttribute('aria-busy'), off: b.getAttribute('aria-disabled') } : null; });
+        const visBusy = await page.evaluate(() => { const b = document.querySelector('dialog[open] .choice.primary'); return b ? { busy: b.getAttribute('aria-busy'), off: b.getAttribute('aria-disabled') } : null; });
         await page.locator('#plshare').click({ force: true });
         await sleep(100);
-        const secondDlg = await page.locator('dialog[open]').count();
-        check(visCalls === 1 && visBusy?.busy === 'true' && visBusy?.off === 'true' && secondDlg === 0, `${width}: Share stays busy until PUT /visibility settles (${JSON.stringify(visBusy)}, calls=${visCalls}, dialogs=${secondDlg})`);
+        const dlgCount = await page.locator('dialog[open]').count();
+        check(visCalls === 1 && visBusy?.busy === 'true' && visBusy?.off === 'true' && dlgCount === 1, `${width}: Share dialog stays open & busy until PUT /visibility settles (${JSON.stringify(visBusy)}, calls=${visCalls}, dialogs=${dlgCount})`);
         if (releaseVis) releaseVis();
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 4000 }).catch(() => {});
         await sleep(150);
         while (await page.locator('dialog[open]').count()) await page.keyboard.press('Escape');
         await page.unroute('**/v1/pubky'); await page.unroute('**/v1/playlists/c1/visibility');

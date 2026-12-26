@@ -408,7 +408,9 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       await page.mouse.move(1, 1); await page.mouse.up();
       check(pressed, `${who}: a press on the box's button while a redraw is held keeps the focus in the field`);
       await page.evaluate(() => document.activeElement?.blur());
+      let freePastePoll; signGate = new Promise((res) => { freePastePoll = res; });
       const flushedPaste = await page.waitForFunction(() => { const f = document.querySelector('[data-sg="paste"]'); return !!f && !f.dataset.before; }, null, { timeout: 1500 }).then(() => true, () => false);
+      signGate = null; freePastePoll();
       check(flushedPaste, `${who}: held Paste redraw runs once focus leaves the box`);
       // Held async GET /sources/tidal/signin resolving while typing in Paste holds until focus leaves
       pending = null; await fx.go(page, '/settings/services?source=tidal'); await page.locator('#tfin').waitFor();
@@ -466,7 +468,9 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       const addrKept = await page.evaluate(() => { const f = document.querySelector('#tbfinish'); const inp = f?.querySelector('input[name="text"]'); return !!f && f.dataset.before === '1' && inp?.value === 'https://tidal.com/android/login/auth?code=half' && document.activeElement === inp; });
       check(addrPollArrived && addrKept, `${who}: 3 s poll holds redraw while TIDAL address field (#tbfinish) has focus and text`);
       await page.evaluate(() => document.activeElement?.blur());
+      let freeAddrPoll; signGate = new Promise((res) => { freeAddrPoll = res; });
       const addrFlushed = await page.waitForFunction(() => { const f = document.querySelector('#tbfinish'); return !!f && !f.dataset.before; }, null, { timeout: 1500 }).then(() => true, () => false);
+      signGate = null; freeAddrPoll();
       check(addrFlushed, `${who}: held TIDAL address redraw runs once focus leaves #tbfinish`);
       // Submitting #tbfinish via Enter while focus stays on input replaces the form with signed-in view immediately
       await page.route('**/v1/sources/tidal/unofficial/browser/finish', (r) => {
@@ -508,6 +512,63 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       const signedInRecovered = await page.locator(`${svc('tidal')} [data-sg="signed-in"]`).waitFor({ timeout: 6000 }).then(() => true, () => false);
       check(errPollSent && signedInRecovered && signReads >= readsBeforeErr + 2, `${who}: TIDAL 3 s poll keeps polling after transient read failure and completes sign-in (${signReads - readsBeforeErr} polls)`);
       inUse = null; uSignedIn = false;
+
+      if (!asListener) {
+        // The Paste form is sent once and its box stays while it is saved; the Last.fm form is sent once
+        pending = { ...goodCode, user_code: 'ABCDE' };
+        let pastePosts = 0; let freePastePost; const pastePostGate = new Promise((res) => { freePastePost = res; });
+        await context.route('**/v1/sources/tidal/signin/import', async (r) => {
+          pastePosts++;
+          await pastePostGate;
+          return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Bad token' }) });
+        });
+        await fx.go(page, '/settings/services?source=tidal');
+        await page.locator('[data-sg="other"] > summary').click();
+        await page.locator('[data-sg-way="paste"]').click();
+        await page.locator('[data-sg="paste"] textarea').fill('tok-double');
+        const readsBeforePasteSave = signReads;
+        await page.evaluate(() => { document.querySelector('[data-sg="paste"]').dataset.before = '1'; });
+        await page.locator('[data-sg="paste"] button[type="submit"]').click();
+        await page.locator('[data-sg="paste"] button[type="submit"]').click({ force: true });
+        await page.evaluate(() => document.activeElement?.blur());
+        await within(new Promise((res) => { const t = setInterval(() => { if (signReads > readsBeforePasteSave) { clearInterval(t); res(); } }, 50); }), 6000);
+        await page.waitForTimeout(150);
+        const pasteBusy = await page.evaluate(() => {
+          const f = document.querySelector('[data-sg="paste"]');
+          const b = f?.querySelector('button[type="submit"]');
+          return !!f && f.dataset.before === '1' && !!b && b.getAttribute('aria-busy') === 'true' && b.getAttribute('aria-disabled') === 'true';
+        });
+        freePastePost();
+        await page.waitForSelector('[data-sg="error"]:not([hidden])', { timeout: 4000 });
+        await context.unroute('**/v1/sources/tidal/signin/import');
+        check(pastePosts === 1 && pasteBusy, `${who}: Paste form cannot be submitted twice and holds redraw while saving even after blur (posts=${pastePosts}, busy=${pasteBusy})`);
+        pending = null;
+
+        let lfPosts = 0; let freeLfPost; const lfPostGate = new Promise((res) => { freeLfPost = res; });
+        await context.route('**/v1/sources/lastfm/signin', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ chosen: 'own', ways: [{ id: 'own', label: 'Own app', note: 'Create app', available: true, recommended: true }], details: { lastfm: { configured: false, connected: false } } }) }));
+        await context.route('**/v1/lastfm', async (r) => {
+          if (r.request().method() === 'PUT') {
+            lfPosts++;
+            await lfPostGate;
+            return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Bad key' }) });
+          }
+          return r.fallback();
+        });
+        await fx.go(page, '/settings/accounts');
+        await page.locator('[data-lf="app"] input[name="key"]').waitFor();
+        await page.locator('[data-lf="app"] input[name="key"]').fill('a'.repeat(32));
+        await page.locator('[data-lf="app"] input[name="secret"]').fill('sec');
+        await page.locator('[data-lf="app"] button[type="submit"]').click();
+        await page.locator('[data-lf="app"] button[type="submit"]').click({ force: true });
+        await page.evaluate(() => document.activeElement?.blur());
+        await page.waitForTimeout(100);
+        const lfBusy = await page.evaluate(() => { const b = document.querySelector('[data-lf="app"] button[type="submit"]'); return !!b && b.getAttribute('aria-busy') === 'true' && b.getAttribute('aria-disabled') === 'true'; });
+        freeLfPost();
+        await page.waitForFunction(() => /Bad key/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 4000 });
+        await context.unroute('**/v1/lastfm');
+        await context.unroute('**/v1/sources/lastfm/signin');
+        check(lfPosts === 1 && lfBusy, `${who}: Last.fm form cannot be submitted twice while in flight (posts=${lfPosts}, busy=${lfBusy})`);
+      }
       check(!state.errors.length, `${at} (${asListener ? 'listener' : 'owner'}): code-refill: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
@@ -672,6 +733,39 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       const keptPass = await page.locator('#bkpass').inputValue();
       check(keptPass === 'second', `${at}: passphrase typed during backup is kept (${keptPass})`);
       check(!state.errors.length, `${at}: async settings forms: no page errors (${state.errors.join('; ')})`);
+      await context.close();
+    }
+    // 12. Last.fm's form: its sign-in, read again while the form is sent, waits for that and is drawn once the send has failed
+    {
+      const { context, page, state } = await open({ '/info': info(true) });
+      const reads = []; // (one per read of the sign-in, in the order asked, each held until let go)
+      await context.route('**/v1/sources/lastfm/signin', async (r) => {
+        await new Promise((go) => { reads.push({ go, req: r.request() }); });
+        await r.fulfill({ contentType: 'application/json', body: JSON.stringify({ source: 'lastfm', chosen: 'own', in_use: null, ways: [{ id: 'own', label: 'Own app', note: 'Create app', available: true, recommended: true }], details: { lastfm: { configured: false, connected: false } }, imports: [], places: [] }) }).catch(() => {});
+      });
+      let puts = 0; let refuse; const refused = new Promise((res) => { refuse = res; });
+      await context.route('**/v1/lastfm', async (r) => { if (r.request().method() !== 'PUT') return r.fallback(); puts++; await refused; return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Bad key' }) }).catch(() => {}); });
+      const until = async (fn, ms = 8000) => { for (const end = Date.now() + ms; !fn() && Date.now() < end;) await new Promise((res) => setTimeout(res, 20)); return !!fn(); };
+      const landed = async (x) => { x.go(); const a = await x.req.response(); if (a) await a.finished(); await page.evaluate(() => new Promise((res) => setTimeout(res, 50))); };
+      const lfForm = '#lfbody [data-lf="app"]';
+      await fx.go(page, '/settings/accounts');
+      const one = await until(() => reads.length === 1);
+      // (the scan's end draws the page again: a second read, while the first is still on its way)
+      state.fixtures['/info'] = info(false);
+      const two = await until(() => reads.length === 2);
+      if (one && two) {
+        await landed(reads[0]); await page.locator(lfForm).waitFor({ timeout: 6000 });
+        await page.locator(`${lfForm} input[name="key"]`).fill('a'.repeat(32)); await page.locator(`${lfForm} input[name="secret"]`).fill('sec');
+        await page.evaluate((q) => { document.querySelector(q).dataset.before = '1'; }, lfForm);
+        await page.locator(`${lfForm} button[type="submit"]`).click(); await until(() => puts === 1);
+        // (nothing is typed and nothing in the box has the focus any more: only the send holds the second answer back)
+        await page.evaluate((q) => { document.querySelectorAll(`${q} input`).forEach((i) => { i.value = ''; }); document.activeElement?.blur(); }, lfForm);
+        await landed(reads[1]);
+      }
+      const held = await page.locator(`${lfForm}[data-before]`).count() === 1; refuse();
+      const drawn = await page.locator(`${lfForm}:not([data-before])`).waitFor({ timeout: 4000 }).then(() => true, () => false);
+      check(one && two && puts === 1 && held && drawn && reads.length === 2, `${at}: Last.fm's sign-in read again while its form is sent waits, and is drawn once the send failed (${reads.length} reads, ${puts} sent, held ${held}, drawn ${drawn})`);
+      check(!state.errors.length, `${at}: Last.fm held: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
   }

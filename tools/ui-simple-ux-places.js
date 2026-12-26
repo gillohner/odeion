@@ -482,6 +482,14 @@ const visibleNav = (page, width) => page.evaluate((w) => {
             check(logFallbackOk.toast === 'Playback log copied' && logFallbackOk.copied[0] === 'Odeion playback log', `${at} ${who}: Copy playback log falls back to execCommand (${JSON.stringify(logFallbackOk)})`);
             await page.evaluate(() => {
               const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; }
+              document.execCommand = () => false;
+            });
+            await page.click('#pmdlogcopy');
+            await page.waitForFunction(() => document.querySelector('#toast')?.classList.contains('show'), null, { timeout: 3000 });
+            const logFallbackFail = await page.evaluate(() => ({ toast: document.querySelector('#toast')?.textContent?.trim() || '', err: document.querySelector('#toast')?.classList.contains('error') || false }));
+            check(logFallbackFail.err && logFallbackFail.toast === 'Couldn’t copy to clipboard', `${at} ${who}: refused clipboard shows error toast (${JSON.stringify(logFallbackFail)})`);
+            await page.evaluate(() => {
+              const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; }
               Object.defineProperty(navigator, 'clipboard', { configurable: true, value: window.__origClip });
               document.execCommand = window.__origExec;
             });

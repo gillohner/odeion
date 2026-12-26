@@ -266,6 +266,7 @@ pub(crate) fn item_page(kind: &str, id: &str, svc: &str, skind: &str, sid: &str,
         "blurb": it.description,
         "unavailable": it.tracks.is_empty().then(|| format!("{} lists nothing playable here", label(svc))),
         "section": "home",
+        "suggested_tags": [],
     })
 }
 
@@ -302,7 +303,62 @@ pub(crate) fn artist_page(id: &str, svc: &str, a: &SourceArtist) -> Value {
         "link": a.url,
         "about": [],
         "section": "home",
+        "suggested_tags": [],
     })
+}
+
+fn attach_suggested(p: &Arc<Phone>, mut v: Value, kind: &str) -> Value {
+    let uri = v["uri"].as_str().map(str::to_string);
+    if let Some(ref u) = uri {
+        let want_kind = match kind {
+            "artist" => "artist",
+            "album" => "album",
+            _ => "track",
+        };
+        let mut artist_names: Vec<String> = Vec::new();
+        if let Some(name) = v["artist"]["name"]
+            .as_str()
+            .or_else(|| v["artist"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            artist_names.push(name.to_string());
+        }
+        if let Some(arr) = v["artists"].as_array() {
+            for a in arr {
+                if let Some(name) = a["name"]
+                    .as_str()
+                    .or_else(|| a.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !artist_names.iter().any(|x| x == name) {
+                        artist_names.push(name.to_string());
+                    }
+                }
+            }
+        }
+        if kind == "artist" {
+            if let Some(title) = v["title"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if !artist_names.iter().any(|x| x == title) {
+                    artist_names.push(title.to_string());
+                }
+            }
+        }
+        super::suggested::mark_wanted(p, u, want_kind);
+        if let Ok(l) = super::data::load(p) {
+            let st_kind = match kind {
+                "artist" => "artist",
+                "album" => "album",
+                _ => "song",
+            };
+            let artist_refs: Vec<&str> = artist_names.iter().map(String::as_str).collect();
+            let tags =
+                super::suggested::tags_for_sources_excluding(&l, &[(st_kind, u.as_str())], &artist_refs);
+            v["suggested_tags"] = serde_json::to_value(tags).unwrap_or_else(|_| json!([]));
+        }
+    }
+    v
 }
 
 /// `GET /v1/item/{kind}/{id}`.
@@ -311,7 +367,7 @@ pub(crate) async fn item(State(p): State<Arc<Phone>>, Path((kind, id)): Path<(St
         return err(StatusCode::BAD_REQUEST, "kind is song, album or artist");
     }
     if let Some(page) = own_page(&p, &kind, &id) {
-        return Json(page).into_response();
+        return Json(attach_suggested(&p, page, &kind)).into_response();
     }
     let Some((svc, skind, sid)) = service_item(&kind, &id) else {
         return err(
@@ -329,7 +385,7 @@ pub(crate) async fn item(State(p): State<Arc<Phone>>, Path((kind, id)): Path<(St
             .map(|it| item_page(&kind, &id, svc, skind, &sid, &it))
     };
     match page {
-        Ok(v) => Json(v).into_response(),
+        Ok(v) => Json(attach_suggested(&p, v, &kind)).into_response(),
         Err(e) => source_err(e),
     }
 }
@@ -410,6 +466,7 @@ fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
         "open_on": [],
         "about": [],
         "section": "home",
+        "suggested_tags": [],
     }))
 }
 
