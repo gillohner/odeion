@@ -765,7 +765,8 @@ html[data-shell="phone"] .snote .btn.sm.lineact { flex: none; white-space: nowra
 .strip, html[data-shell="phone"] #sresults [data-skind]:has(~ [data-skind="song"]) > :is(.grid, .sk-grid) { display: flex; gap: 18px; overflow-x: auto; padding: var(--sp-1) var(--sp-1) var(--sp-2h); margin: -4px -4px 0; scroll-snap-type: x proximity; scroll-padding: 0 var(--sp-1); overscroll-behavior-x: contain; scrollbar-width: thin; }
 .strip .tile { flex: 0 0 160px; scroll-snap-align: start; }
 html[data-shell="phone"] #sresults [data-skind]:has(~ [data-skind="song"]) > :is(.grid, .sk-grid) > :is(.tile, .skeleton) { flex: 0 0 min(40%, 168px); scroll-snap-align: start; }
-.tile { cursor: pointer; border-radius: var(--radius); padding: 0; background: none; border: 0; text-align: left; color: inherit; display: block; width: 100%; min-width: 0; }
+/* (positioned: the words only read out, ", from TIDAL", stay with their cover. Placed from .main they made the page scroll sideways) */
+.tile { position: relative; cursor: pointer; border-radius: var(--radius); padding: 0; background: none; border: 0; text-align: left; color: inherit; display: block; width: 100%; min-width: 0; }
 .tile .art { position: relative; transition: transform var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease); }
 .tile:hover .art { transform: translateY(-2px); box-shadow: var(--shadow); }
 .tile .t { margin-top: 9px; font-weight: var(--fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
