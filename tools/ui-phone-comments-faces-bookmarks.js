@@ -42,7 +42,7 @@ const baseFixtures = {
       concerts: [{ title: 'Song Concert', description: 'Fri Jun 1', site: 'example.com', page: 'https://example.com/concert' }],
     },
   },
-  '/home/concerts': {
+  '/discover/explore/concerts': {
     body: {
       section: 'concerts',
       items: [{ kind: 'concert', uri: 'https://example.com/home-concert', title: 'Home Concert', description: 'Sat Jun 2', site: 'example.com' }],
@@ -339,18 +339,18 @@ async function testPhone(browser, label, width, { android = false, zoom = 1 } = 
       `${label}: Tag page [data-hopen] has tabindex="0" role="link", opens on Enter, and has no overflow (${JSON.stringify({ ...hopenTag, tagOpened })})`);
     await page.screenshot({ path: path.join(SHOTS, `after-tag-${label}.png`) });
 
-    await fx.go(page, '/');
+    await fx.go(page, '/discover');
     if (zoom > 1) await textZoom(page, zoom);
-    await page.waitForSelector('#main [data-hopen="0"]');
+    await page.waitForSelector('#sexplore [data-hopen="0"]');
     const hopenHome = await page.evaluate(() => {
-      const el = document.querySelector('#main [data-hopen="0"]');
+      const el = document.querySelector('#sexplore [data-hopen="0"]');
       return { tabindex: el.getAttribute('tabindex'), role: el.getAttribute('role') };
     });
-    await page.locator('#main [data-hopen="0"]').focus();
+    await page.locator('#sexplore [data-hopen="0"]').focus();
     await page.keyboard.press('Enter');
     const homeOpened = await page.evaluate(() => window.__openedUrls.slice());
     check(hopenHome.tabindex === '0' && hopenHome.role === 'link' && homeOpened.includes('https://example.com/home-concert'),
-      `${label}: Home [data-hopen] has tabindex="0" role="link" and opens on Enter (${JSON.stringify({ ...hopenHome, homeOpened })})`);
+      `${label}: Discover [data-hopen] has tabindex="0" role="link" and opens on Enter (${JSON.stringify({ ...hopenHome, homeOpened })})`);
 
     check(!state.errors.length, `${label}: no page errors (${state.errors.join('; ')})`);
   } finally {

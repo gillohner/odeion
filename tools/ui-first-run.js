@@ -74,16 +74,17 @@ const stepDone = (p, n) => p.evaluate((i) => { const s = document.querySelectorA
   await p.goto(BASE + '/library/node'); await p.waitForSelector('#folderadd', { timeout: 15000 }).catch(() => null);
   check(/Music folders/.test(await p.textContent('#main')), 'Your library › Node library has the music folders');
 
-  // Contact: saved from the card; Pubky's sections come back, and with that the card is done
+  // Contact: saved from the card; Pubky's sections come back on Discover, and with that the card is done
   await p.goto(BASE + '/');
   await p.waitForSelector('#setupcontact', { timeout: 20000 });
   await p.fill('#setupcontact', 'https://example.org/pm-first-run-check');
   await p.click('#setupcontactsave');
-  await p.waitForSelector('#h-trending-songs', { timeout: 15000 }).catch(() => null);
-  check(!!(await p.$('#h-trending-songs')), 'Pubky sections show once the contact is saved');
   check(await p.locator('#h-setup .setup-card').waitFor({ state: 'detached', timeout: 15000 }).then(() => true).catch(() => false), 'the card goes by itself once only optional steps are left');
   await p.reload(); await p.waitForTimeout(2500);
   check(!(await p.$('#h-setup .setup-card')), 'and stays gone after a reload');
+  await p.goto(BASE + '/discover');
+  await p.waitForSelector('#ex-trending-songs', { timeout: 15000 }).catch(() => null);
+  check(!!(await p.$('#ex-trending-songs')) && !(await p.$('#ex-needcontact')), 'Pubky sections show on Discover once the contact is saved');
 
   check(errors.length === 0, `no script errors${errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''}`);
   await browser.close();
