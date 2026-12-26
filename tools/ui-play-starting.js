@@ -185,20 +185,22 @@ async function runPhoneTagSlow(browser) {
       check(!state.errors.length, `390 Browser phone Tag page album tile: no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   }
-  // 2) Phone mode (/v1/info mode: 'phone') -> Home album tile uses playItemPage
+  // 2) Phone mode (/v1/info mode: 'phone') -> Home album tile uses playItemPage (a TIDAL/Qobuz album, as phone home returns)
+  const phoneAlbumId = 'tidal-11111';
+  const phoneAlbumUri = 'https://tidal.com/browse/album/11111';
   {
     let relItem; const itemHeld = new Promise((r) => { relItem = r; });
     const { context, page, state } = await fx.create(browser, 390, {
       mobile: true,
       fixtures: {
         '/info': { body: { name: 'Fixture phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'home', 'tags'], library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } },
-        '/home/trending-albums': { body: { section: 'trending-albums', items: [{ kind: 'album', title: 'Phone Home Album', artist: 'Sefa', uri: albumUri, page: albumUri }], tags: [] } },
-        [`/item/album/${albumId}`]: { body: { kind: 'album', id: albumId, title: 'Phone Home Album', artist: { name: 'Sefa' }, plays_from: { service: 'library', label: 'Your library' }, songs: [{ no: 1, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000 }] } },
+        '/home/trending-albums': { body: { section: 'trending-albums', items: [{ kind: 'album', title: 'Phone Home Album', artist: 'Sefa', uri: phoneAlbumUri, page: phoneAlbumUri }], tags: [] } },
+        [`/item/album/${phoneAlbumId}`]: { body: { kind: 'album', id: phoneAlbumId, title: 'Phone Home Album', artist: { name: 'Sefa' }, plays_from: { service: 'library', label: 'Your library' }, songs: [{ no: 1, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000 }] } },
       },
     });
     try {
       let answered = false;
-      await page.route(`**/v1/item/album/${albumId}*`, async (r) => { await itemHeld; answered = true; return r.fallback(); });
+      await page.route(`**/v1/item/album/${phoneAlbumId}*`, async (r) => { await itemHeld; answered = true; return r.fallback(); });
       await fx.go(page, '/');
       const b = page.locator('#h-trending-albums [data-hgrid] [data-tileplay]').first();
       await b.waitFor({ state: 'attached', timeout: 15000 });
@@ -236,12 +238,12 @@ async function runPhoneTagSlow(browser) {
             section: 'trending-albums',
             items: [
               { kind: 'album', title: 'Slow Empty Album', artist: 'Sefa', uri: emptyUri, page: emptyUri },
-              { kind: 'album', title: 'Good Album', artist: 'Sefa', uri: albumUri, page: albumUri },
+              { kind: 'album', title: 'Good Album', artist: 'Sefa', uri: phoneAlbumUri, page: phoneAlbumUri },
             ],
             tags: [],
           },
         },
-        [`/item/album/${albumId}`]: { body: { kind: 'album', id: albumId, title: 'Good Album', artist: { name: 'Sefa' }, plays_from: { service: 'library', label: 'Your library' }, songs: [{ no: 1, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000 }] } },
+        [`/item/album/${phoneAlbumId}`]: { body: { kind: 'album', id: phoneAlbumId, title: 'Good Album', artist: { name: 'Sefa' }, plays_from: { service: 'library', label: 'Your library' }, songs: [{ no: 1, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000 }] } },
       },
     });
     await page.route(`**/v1/item/album/${emptyId}`, async (r) => {
