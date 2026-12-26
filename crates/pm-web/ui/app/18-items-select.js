@@ -304,19 +304,36 @@
     await collectionMade(d && d.summary);
     toast(`Created “${fromAnswer && d && d.summary && d.summary.name ? d.summary.name : name}”${col.note}`);
   };
-  // Check whether a library track lacks a canonical identity (`state.trackCache`, else GET);
-  // unreadable tracks stay silent so no "stays on this node" note is added.
-  const trackIsLocal = async (tid) => {
-    const cached = state.trackCache.get('track:' + tid);
-    const t = cached || await api('GET', `/library/tracks/${encodeURIComponent(tid)}`).then((tr) => { if (tr) state.trackCache.set('track:' + tid, tr); return tr; }).catch(() => null);
-    return !!(t && !trackHasId(t));
+  // Check whether a library track lacks a canonical identity, asking the node so a track removed
+  // since it was cached (404) is reported as gone; other read failures stay silent.
+  const trackCheck = async (tid) => {
+    try {
+      const t = await api('GET', `/library/tracks/${encodeURIComponent(tid)}`);
+      if (t) state.trackCache.set('track:' + tid, t);
+      return { local: !!(t && !trackHasId(t)), gone: false };
+    } catch (e) {
+      if (e && e.status === 404) {
+        state.trackCache.delete('track:' + tid);
+        return { local: false, gone: true };
+      }
+      const cached = state.trackCache.get('track:' + tid);
+      return { local: !!(cached && !trackHasId(cached)), gone: false };
+    }
   };
   // Open the collection picker for one library song, using createCollectionWith so New collection
   // shares the kept list (collectionMade) and the track identity check.
   const pickTrackCollection = async (tid, title) => {
-    await readPlaylists();
-    if (signedOut() || accountForgotten) return;
-    const tracks = [{ id: tid, local: await trackIsLocal(tid), title }];
+    const gen = navGen;
+    const npEl = $('#nowplaying');
+    const npWasOpen = !!(npEl && !npEl.hidden);
+    const stale = () => gen !== navGen || signedOut() || accountForgotten || (npWasOpen && npEl.hidden);
+    const playlistsP = readPlaylists();
+    const info = await trackCheck(tid);
+    if (stale()) return;
+    if (info.gone) { toast('This song isn’t in the library any more', 'error'); return; }
+    await playlistsP;
+    if (stale()) return;
+    const tracks = [{ id: tid, local: info.local, title }];
     const col = { trackIds: [tid], uris: [], note: stayNote(tracks) };
     return playlistPicker((pl) => addToPlaylist(pl, tracks), title || 'New collection', async (name) => {
       try { await createCollectionWith(name, col, true); } catch (e) { toast(e.message, 'error'); }
@@ -325,9 +342,10 @@
   // (a collection's links and posts can't be tagged; an album among them, a listener's, can)
   const canBeTagged = (rows) => (rows || []).filter((t) => !t.card || t.canTag);
   const itemMenu = async (anchorEl, o) => {
+    const gen = navGen;
     await pubkyUser();
     if (offers('collections')) await readPlaylists();
-    if (signedOut() || accountForgotten) return;
+    if (gen !== navGen || !anchorEl || !anchorEl.isConnected || signedOut() || accountForgotten) return;
     const col = collectionItems(o.songs, o.uri);
     const trackIds = (o.songs || []).filter((t) => t && t.track_id != null).map((t) => t.track_id); // (every library song of the list)
     const single = (o.songs || []).length === 1 ? o.songs[0] : null;
