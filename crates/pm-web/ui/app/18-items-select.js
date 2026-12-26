@@ -38,8 +38,8 @@
   // Library tracks by id, in order and with duplicates: the ones a page already loaded come
   // from the track cache, the rest are read four at a time (not one request per song at once).
   // (`onRead`: after each song read; null in place of one that is no longer in the library, 404. Any other error ends the read)
-  const readTracks = async (ids, signal, onRead) => {
-    const out = ids.map((id) => state.trackCache.get('track:' + id) || null);
+  const readTracks = async (ids, signal, onRead, fresh = false) => {
+    const out = fresh ? ids.map(() => null) : ids.map((id) => state.trackCache.get('track:' + id) || null);
     const need = [...new Set(ids.filter((id, k) => !out[k]))]; const got = new Map();
     const worker = async () => { while (need.length) { const id = need.shift(); got.set(id, await api('GET', `/library/tracks/${id}`, undefined, { signal }).catch((e) => (e && e.status === 404 ? null : Promise.reject(e)))); if (onRead) onRead(); } };
     await Promise.all(Array.from({ length: Math.min(4, need.length) }, worker));

@@ -132,6 +132,11 @@ async function runWidth(browser, w) {
       if (v === '/zones') return json(zones);
       if (v === '/outputs') return json([{ id: 'z1', name: 'Kitchen' }]);
       if (v === '/library/tracks/2') {
+        if (track2Mode === 'gone') return json({ error: 'no track 2' }, 404);
+        if (track2Mode === 'slow-gone') {
+          await new Promise((res) => { releaseTrack2 = res; });
+          return json({ error: 'no track 2' }, 404);
+        }
         if (track2Mode === 'fail') return json({ error: 'Track 2 disappeared' }, 500);
         if (track2Mode === 'slow-fail-stale') {
           await new Promise((res) => { releaseTrack2 = res; });
@@ -159,7 +164,20 @@ async function runWidth(browser, w) {
       await fx.go(page, '/song/lib-1');
       await page.waitForSelector('[data-vplay="0"]');
 
+      // 404 on version read -> plain removed-song toast, .starting cleared
+      track2Mode = 'gone';
+      await page.evaluate(() => { const t = document.getElementById('toast'); if (t) { t.classList.remove('show'); t.textContent = ''; } });
+      await page.click('[data-vplay="0"]');
+      const goneToast = await until(() => page.evaluate(() => {
+        const t = document.querySelector('#toast.show');
+        return t ? t.textContent.trim() : null;
+      }));
+      const spinAfterGone = await page.evaluate(() => document.querySelector('[data-vplay="0"]')?.classList.contains('starting'));
+      check(/This song isn’t in the library any more/.test(goneToast || '') && !/no track/.test(goneToast || '') && !spinAfterGone, `${w}: 404 version fetch shows plain removed-song toast and clears .starting (${goneToast})`);
+
       // Failed version read -> toast shown, .starting cleared, no unhandled rejection
+      track2Mode = 'fail';
+      await page.evaluate(() => { const t = document.getElementById('toast'); if (t) { t.classList.remove('show'); t.textContent = ''; } });
       await page.click('[data-vplay="0"]');
       const toastText = await until(() => page.evaluate(() => {
         const t = document.querySelector('#toast.show');
@@ -231,6 +249,24 @@ async function runWidth(browser, w) {
       const tailTwo = zoneQueueTrackIds.slice(zMid);
       const audioAfter = await page.evaluate(() => document.querySelector('audio')?.getAttribute('src') || '');
       check(tailTwo[0] === 2 && tailTwo[1] === 1 && audioAfter === audioBefore, `${w}: speaker version Play keeps speaker turn and newer #iplay finishes last (${tailTwo.join(' -> ')})`);
+
+      // Overtaken 404 version fetch on speaker zone stays quiet over newer #iplay
+      track2Mode = 'slow-gone';
+      releaseTrack2 = null;
+      await page.click('#zonebtn');
+      await page.waitForSelector('#zonepop:not([hidden]) [data-zone="z1"]');
+      await page.click('#zonepop [data-zone="z1"]');
+      await page.keyboard.press('Escape');
+      await page.evaluate(() => { const t = document.getElementById('toast'); if (t) { t.classList.remove('show'); t.textContent = ''; } });
+      await page.click('[data-vplay="0"]');
+      await until(() => Promise.resolve(!!releaseTrack2));
+      await page.click('#iplay');
+      await until(() => Promise.resolve(zoneQueueTrackIds.length > zMid + 2));
+      releaseTrack2();
+      await sleep(200);
+      const overtakenGoneToast = await page.evaluate(() => document.querySelector('#toast.show')?.textContent.trim() || '');
+      check(!overtakenGoneToast, `${w}: overtaken 404 version fetch on speaker stays quiet (${overtakenGoneToast || 'quiet'})`);
+
       check(state.errors.length === 0, `${w}: no page errors during version play checks (${state.errors.join('; ')})`);
     } finally {
       await context.close();

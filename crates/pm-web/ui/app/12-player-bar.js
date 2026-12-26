@@ -443,14 +443,17 @@
   // nothing when they started); a Play pressed meanwhile still takes over
   // (`secs`: how long without an answer; a collection's songs are looked up on the node in one read, so its Play has longer)
   const readWait = (zoneId, title, turnSignal, secs = 20) => {
-    startWait('play', zoneId, title, true, true); const s = state.starting; s.reads = true; const p = s.anchor ? state.startAnchor : null;
+    // (a readAndPlay-pinned This browser start after switching to a speaker keeps its 20 s abort without overwriting the speaker's spinner)
+    const quiet = zoneId === BROWSER && !isBrowser();
+    let s = null; let p = null;
+    if (!quiet) { startWait('play', zoneId, title, true, true); s = state.starting; s.reads = true; p = s.anchor ? state.startAnchor : null; }
     let signal = turnSignal || null; let cut = null; let read = () => {};
     if (zoneId === BROWSER) {
       const ac = new AbortController(); ac.signal.why = new Error(`The songs did not load in ${secs < 60 ? `${secs} seconds` : `${secs / 60} minutes`}`); signal = ac.signal;
       read = () => { clearTimeout(cut); if (!ac.signal.aborted) cut = setTimeout(() => ac.abort(ac.signal.why), secs * 1000); }; read();
       if (turnSignal) { if (turnSignal.aborted) ac.abort(turnSignal.why); else turnSignal.addEventListener('abort', () => { ac.signal.why = turnSignal.why || ac.signal.why; ac.abort(ac.signal.why); }, { once: true }); }
     }
-    return { signal, read: () => read(), keep: () => { if (p && state.starting === s && state.startAnchor === p) state.startAnchor = { ...p, at: Date.now() }; }, drop: () => { clearTimeout(cut); read = () => {}; if (state.starting === s) startDone(); } };
+    return { signal, read: () => read(), keep: () => { if (s && p && state.starting === s && state.startAnchor === p) state.startAnchor = { ...p, at: Date.now() }; }, drop: () => { clearTimeout(cut); read = () => {}; if (s && state.starting === s) startDone(); } };
   };
   // Wrap a pre-play fetch (album tracks, item page) so Play spins and the bar shows "Starting…"
   // right away, while letting a press on a node zone follow a switch to This browser mid-fetch.

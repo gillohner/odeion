@@ -17,6 +17,10 @@ Newest first. Dates are when the change landed on `main`.
 
 - **Opening *Your tags* from *Collections* on a phone keeps *Collections* highlighted in the tabs below instead of jumping to *Library*,** and opening a tag page from there keeps it on *Collections* too. On a phone without a *Home* page, a tag page opened directly now offers *Discover* as its back button instead of *Home*. Test: `tools/ui-tag-page.js`.
 
+### 2026-12-26
+
+- **Playing a discovered album skips songs removed from your library, and playing a removed song version says so in plain words** instead of failing with a raw error. Switching to a speaker while a discovered item or library album opens also keeps that speaker's *Starting…* indicator, and pressing *⋯ › Which song is this?…* while *Match* on the song's page is saving clears its spinner as soon as the save finishes. Tests: `tools/ui-discover-late-toast.js`, `tools/ui-item-focus-versions.js`, `tools/ui-phone-song-match-and-tag-focus.js`.
+
 ### 2026-12-25
 
 - ***Bring files here* keeps your folder path on a blank or failed submit** so you can fix it without re-opening the dialog and re-typing it, and still tracks a started job if you close the dialog while it starts. Submitting a blank API token on the Log in screen asks you to paste a token and puts focus in the box, and other node errors stay on the Log in screen instead of signing you in. Tests: `tools/ui-copy-jobs-retry.js`, `tools/ui-logout-limit.js`.

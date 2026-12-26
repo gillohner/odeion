@@ -415,11 +415,15 @@
                 if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playVersion(v, b, name, o2)); o = { ...o, turn: hereTurn() }; }
                 const rw = readWait(zoneOf(o), name || pg.title || '', o.turn && o.turn.signal);
                 try {
-                  const t = await api('GET', `/library/tracks/${v.uri.slice(6)}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
-                  if (!passedOver(o)) rw.keep();
+                  const [t] = await readTracks([v.uri.slice(6)], rw.signal || (o.turn && o.turn.signal), rw.read, true);
+                  if (!t || t.id == null) {
+                    if (!overtaken(o.ask)) toast('This song isn’t in the library any more', 'error');
+                    return false;
+                  }
+                  if (!overtaken(o.ask)) rw.keep();
                   return await playTracks([t], true, 'end', o);
                 } catch (er) {
-                  if ((!er || er.name !== 'AbortError') && !passedOver(o)) toast(er.message, 'error');
+                  if ((!er || er.name !== 'AbortError') && !overtaken(o.ask)) toast(er.message, 'error');
                   return false;
                 } finally {
                   rw.drop();

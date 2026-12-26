@@ -60,6 +60,8 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       let tagsAfterPutFail = false;
       let itemFail = false;
       let itemGate = null; // (the page's own read, held)
+      let acceptGate = null; // (the match save, held)
+      let itemCalls = 0;
       let linkOnly = false; // (the page has the song's link, its tags none to go on)
       let ownTags = [{ label: 'pendingtag', synced: false, pending: true }];
       let pubExtra = [];
@@ -92,13 +94,15 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
           },
         });
       });
-      await page.route(/\/v1\/library\/suggestions\/10\/accept(\?.*)?$/, (r) => {
+      await page.route(/\/v1\/library\/suggestions\/10\/accept(\?.*)?$/, async (r) => {
+        if (acceptGate) { const g = acceptGate; await g; }
         matched = true;
         ownTags = [];
         return r.fulfill({ json: matchedTrack });
       });
       await page.route(/\/v1\/item\/song\/lib-1(\?.*)?$/, async (r) => {
-        if (itemGate) await itemGate;
+        itemCalls++;
+        if (itemGate) { const g = itemGate; await g; }
         if (itemFail) return r.fulfill({ status: 500, json: { error: 'item read failed' } });
         return r.fulfill({
           json: {
@@ -363,6 +367,60 @@ const reach = (page, sel) => page.locator(sel).first().evaluate((el) => {
       check(wasBusy === 'true' && itemAsked && moreFree && await page.locator('#hmatch [data-htag-match]').count() === 1, `${cfg.name}: a match made from ⋯ gives ⋯ back while the page is still read again (${wasBusy}, ${itemAsked}, ${moreFree})`);
       itemGate = null; freeItem();
       await page.locator('[data-htag-match]').waitFor({ state: 'detached', timeout: 8000 });
+
+      // 9e. Pressing ⋯ › Which song is this?… while hero Match save is in flight joins its save promise and frees ⋯ at save, before redraw
+      matched = false;
+      await fx.go(page, '/tracks');
+      await open();
+      await page.locator('#hmatch [data-htag-match]').waitFor({ timeout: 8000 });
+      await page.locator('#hmatch [data-htag-match]').click();
+      await page.locator('dialog[open] .choice.primary').waitFor({ timeout: 8000 });
+      let freeAccept9e; acceptGate = new Promise((r) => { freeAccept9e = r; });
+      let freeItem9e; let itemAsked9e = false; const heldItem9e = new Promise((r) => { freeItem9e = r; });
+      itemGate = { then: (...a) => { itemAsked9e = true; return heldItem9e.then(...a); } };
+      await page.locator('dialog[open] .choice.primary').click({ timeout: 8000 });
+      await page.locator('dialog[open]').waitFor({ state: 'detached', timeout: 8000 });
+      await page.locator('#imore').click();
+      await page.locator('.popover.menu:not([hidden]) .pop-item').filter({ hasText: 'Which song is this?' }).click();
+      const moreBusy9e = await page.locator('#imore').getAttribute('aria-busy');
+      acceptGate = null; freeAccept9e();
+      for (let k = 0; k < 160 && !itemAsked9e; k++) await sleep(50);
+      const moreFree9e = await page.waitForFunction(() => document.querySelector('#imore')?.getAttribute('aria-busy') !== 'true', null, { timeout: 4000 }).then(() => true, () => false);
+      const matchStillBusy9e = await page.locator('#hmatch [data-htag-match]').getAttribute('aria-busy');
+      check(moreBusy9e === 'true' && itemAsked9e && moreFree9e && matchStillBusy9e === 'true', `${cfg.name}: ⋯ joined onto hero Match frees ⋯ at save while Match waits for redraw (${moreBusy9e}, ${itemAsked9e}, ${moreFree9e}, ${matchStillBusy9e})`);
+      itemGate = null; freeItem9e();
+      await page.locator('[data-htag-match]').waitFor({ state: 'detached', timeout: 8000 });
+
+      // 9f. Leaving a reopened song page whose initial draw is still pending while a match finishes stops waiting immediately
+      if (cfg.name === '1280-desktop') {
+        matched = false;
+        await fx.go(page, '/tracks');
+        await open();
+        await page.locator('#hmatch [data-htag-match]').waitFor({ timeout: 8000 });
+        const calls9f = candCalls; let freeCand9f; candGate = new Promise((r) => { freeCand9f = r; });
+        await page.locator('#hmatch [data-htag-match]').click();
+        await asked(calls9f + 1);
+        await page.goBack();
+        await page.locator('#hmatch').waitFor({ state: 'detached', timeout: 8000 });
+        let freeItem9f; itemGate = new Promise((r) => { freeItem9f = r; });
+        await page.goForward();
+        await sleep(100);
+        candGate = null; freeCand9f();
+        await page.locator('dialog[open] .choice.primary').waitFor({ timeout: 8000 });
+        await page.locator('dialog[open] .choice.primary').click({ timeout: 8000 });
+        await page.locator('dialog[open]').waitFor({ state: 'detached', timeout: 8000 });
+        await page.evaluate(() => { history.pushState(null, '', '/albums'); dispatchEvent(new PopStateEvent('popstate')); });
+        await page.waitForFunction(() => location.pathname === '/albums', null, { timeout: 8000 });
+        await sleep(200);
+        itemGate = null;
+        const c0 = itemCalls;
+        await open();
+        await page.locator('#htags [data-htag-plus="song"]').waitFor({ timeout: 8000 });
+        const c1 = itemCalls;
+        freeItem9f();
+        await sleep(250);
+        check(c1 === c0 + 1 && itemCalls === c1, `${cfg.name}: abandoned reopen draw does not trigger extra /item redraw when settling late (${c0} -> ${c1} -> ${itemCalls})`);
+      }
 
       // 10. Left while MusicBrainz is asked and stayed on another page: dialog does not open over the other page
       matched = false;
