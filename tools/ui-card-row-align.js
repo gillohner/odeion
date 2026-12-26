@@ -120,9 +120,17 @@ const SHARED_CASES = [
           const what = `${tag}: ${r.kind === 'card' ? 'the link' : 'the unmatched line'}`;
           check(Math.abs(r.nameX - song.nameX) <= 1, `${what}'s title starts where the song's does (${r.nameX} vs ${song.nameX})`);
           // (if the song's artist and album ever take two lines, its row is taller for that, so
-          // only the titles' start is compared then)
-          if (!song.wraps) check(Math.abs(r.h - song.h) <= 2, `${what}'s row is as tall as the song's (${r.h} vs ${song.h})`);
+          // only the titles' start is compared then; on <= 600 px phone collections, unmatched
+          // [data-search] rows wrap Find on MusicBrainz onto row 2 like #shsongs)
+          if (!song.wraps && !(c.mobile && r.kind === 'search')) check(Math.abs(r.h - song.h) <= 2, `${what}'s row is as tall as the song's (${r.h} vs ${song.h})`);
           if (phoneLayout) {
+            if (c.mobile && r.kind === 'search') {
+              const sr = page.locator('#plsongs [data-search]');
+              const growW = await sr.locator('.grow').evaluate((el) => Math.round(el.getBoundingClientRect().width));
+              check(growW >= 150, `${tag}: unmatched line text keeps readable width (${growW} px)`);
+              const btnBox = await sr.locator('a.btn').evaluate((el) => { const b = el.getBoundingClientRect(); return { h: Math.round(b.height), x: Math.round(b.left) }; });
+              check(btnBox.h >= 44 && Math.abs(btnBox.x - r.nameX) <= 1, `${tag}: Find on MusicBrainz aligns with title and reaches >= 44 px (${JSON.stringify(btnBox)})`);
+            }
             // No Play and no Play-sized picture; on a wide window the songs' covers stay, and the
             // card's picture with them
             const pics = c.covers && !noPic(c);
@@ -150,7 +158,41 @@ const SHARED_CASES = [
         check(sw <= 0, `${tag}: nothing wider than the screen (${sw})`);
         check(!state.errors.length, `${tag}: no page errors ${state.errors.join(' | ')}`);
         await page.locator('#plsongs').screenshot({ path: path.join(SHOTS, `collection-${tag.replace(/ /g, '-')}.png`) });
+        if (c.mobile && c.width === 360) {
+          const libChip = page.locator('#plsongs [data-pfilter="library"]');
+          if (await libChip.count()) {
+            await libChip.click();
+            await page.waitForTimeout(100);
+            const hiddenAfterFilter = await page.locator('#plsongs [data-search]').evaluate((el) => el.classList.contains('filtered') && getComputedStyle(el).display === 'none' && !el.getClientRects().length);
+            check(hiddenAfterFilter, `${tag}: filtering by Library hides unmatched [data-search] line`);
+            await page.locator('#plsongs [data-pfilter=""]').click();
+            await page.waitForTimeout(100);
+          }
+        }
       } finally { await context.close(); }
+    }
+
+    // At 200 % text size on a 360 px phone, an unmatched MusicBrainz line in #plsongs keeps readable title width
+    {
+      const zoomed = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
+      const { page, context, state } = await fx.create(zoomed, 360, { mobile: true, fixtures: { '/playlists/c1': { body: detail }, '/playlists/c1/play-from': { body: pf }, '/cards': { body: card(false) } } });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }' });
+        await page.locator('#plsongs [data-search] a.btn').waitFor();
+        await page.waitForFunction(() => ![...document.querySelectorAll('#plsongs .card-sub')].some((e) => /Reading the page/.test(e.textContent)));
+        const [songRow, , searchRow] = await page.evaluate(rows, '#plsongs');
+        const sr = page.locator('#plsongs [data-search]');
+        const growW = await sr.locator('.grow').evaluate((el) => Math.round(el.getBoundingClientRect().width));
+        const btnBox = await sr.locator('a.btn').evaluate((el) => { const b = el.getBoundingClientRect(); return { h: Math.round(b.height), x: Math.round(b.left) }; });
+        const sw = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        check(growW >= 150, `360 phone z200: unmatched line text keeps readable width (${growW} px)`);
+        check(Math.abs(searchRow.nameX - songRow.nameX) <= 1, `360 phone z200: unmatched line title aligns with song (${searchRow.nameX} vs ${songRow.nameX})`);
+        check(btnBox.h >= 44 && Math.abs(btnBox.x - searchRow.nameX) <= 1, `360 phone z200: Find on MusicBrainz aligns with title and reaches >= 44 px (${JSON.stringify(btnBox)})`);
+        check(sw <= 0, `360 phone z200: no horizontal overflow (${sw})`);
+        check(!state.errors.length, `360 phone z200: no page errors (${state.errors.join(' | ')})`);
+        await page.locator('#plsongs').screenshot({ path: path.join(SHOTS, 'collection-360-phone-z200.png') });
+      } finally { await context.close(); await zoomed.close(); }
     }
 
     // A shared collection: a song and a link, on desktop, tablet and phone widths and in both chosen layouts
