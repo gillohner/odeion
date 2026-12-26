@@ -144,11 +144,11 @@ pub fn url_of_page(kind: &str, id: &str) -> Option<String> {
 
 /// The service a URL belongs to, as people say it.
 pub fn site_of(u: &str) -> Option<String> {
-    let host = url::Url::parse(u)
-        .ok()?
-        .host_str()?
-        .trim_start_matches("www.")
-        .to_string();
+    let parsed = url::Url::parse(u).ok()?;
+    if parsed.scheme() == "pubky" {
+        return Some("Pubky".to_string());
+    }
+    let host = parsed.host_str()?.trim_start_matches("www.").to_string();
     Some(
         match host.as_str() {
             "tidal.com" | "listen.tidal.com" => "TIDAL",
@@ -231,6 +231,9 @@ mod tests {
             page_of_queue_uri("qobuz:track:551").as_deref(),
             Some("https://open.qobuz.com/track/551")
         );
+        let post =
+            "pubky://o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy/pub/social/v1/posts/0035WKVKQDHSM";
+        assert_eq!(site_of(post).as_deref(), Some("Pubky"));
     }
 
     /// One table for the web UI, the node and the phone.

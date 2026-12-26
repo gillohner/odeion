@@ -64,7 +64,7 @@ pub(crate) fn card_item(acc: &ServiceAccess, lib: &Library, c: &pm_pubky::pinake
         taggers: None,
         in_library: None,
         kind: kind_of(c),
-        site: c.site.clone(),
+        site: c.site.clone().or_else(|| site_of(&c.uri)),
         pinakes_id: Some(c.id.clone()),
         group_size: c.group.as_ref().map(|g| g.size),
         group_id: c.group.as_ref().map(|g| g.id.clone()),
@@ -795,6 +795,7 @@ async fn pinakes_cached_lookup(
         .collect();
     let mut fresh: Vec<(String, DiscoverItem)> = Vec::new();
     let mut answered = false;
+    let lookup_started = std::time::Instant::now();
     if !missing.is_empty() {
         if let Some(d) = s.discovery() {
             let fut = d.pinakes().lookup(&missing);
@@ -836,25 +837,29 @@ async fn pinakes_cached_lookup(
                     let u_norm = norm(u);
                     let u_svc = service_link(u, false);
                     let Some(card) = cards.iter().find(|c| {
-                        norm(&c.uri) == u_norm
-                            || u_svc
-                                .as_ref()
-                                .zip(service_link(&c.uri, false).as_ref())
-                                .is_some_and(|(a, b)| {
-                                    a.service == b.service && a.kind == b.kind && a.id == b.id
-                                })
+                        c.is_ok()
+                            && (norm(&c.uri) == u_norm
+                                || u_svc
+                                    .as_ref()
+                                    .zip(service_link(&c.uri, false).as_ref())
+                                    .is_some_and(|(a, b)| {
+                                        a.service == b.service && a.kind == b.kind && a.id == b.id
+                                    }))
                     }) else {
                         continue;
                     };
-                    let Ok(uri) = MusicUri::parse(u).or_else(|_| MusicUri::parse(&card.uri)) else {
-                        continue;
+                    let it = match MusicUri::parse(u).or_else(|_| MusicUri::parse(&card.uri)) {
+                        Ok(uri) => {
+                            let di = DiscoveredItem {
+                                uri,
+                                card: card.clone(),
+                                taggers: None,
+                            };
+                            item(&acc, &lib, &di)
+                        }
+                        Err(_) => card_item(&acc, &lib, card),
                     };
-                    let di = DiscoveredItem {
-                        uri,
-                        card: card.clone(),
-                        taggers: None,
-                    };
-                    fresh.push((u.clone(), item(&acc, &lib, &di)));
+                    fresh.push((u.clone(), it));
                 }
             }
         }
@@ -869,8 +874,68 @@ async fn pinakes_cached_lookup(
         }
     }
     if !fresh.is_empty() {
+        // Pinakes MusicPlaylist cards may omit artist; resolve the Pubky post author via Nexus
+        // (respecting any caller budget) so shared collections display their creator before caching.
+        let post_author = |u: &str, it: &DiscoverItem| {
+            crate::shared::parse_social_post(&it.uri)
+                .or_else(|| crate::shared::parse_social_post(u))
+                .map(|(author, _)| author)
+        };
+        let mut author_ids: Vec<String> = fresh
+            .iter()
+            .filter(|(_, it)| it.artist.is_none() && it.kind == "playlist")
+            .filter_map(|(u, it)| post_author(u, it))
+            .collect();
+        author_ids.sort();
+        author_ids.dedup();
+        let mut author_lookup_failed = false;
+        if !author_ids.is_empty() {
+            let viewer = s
+                .sync_handle()
+                .map(|h| h.z32().to_string())
+                .or_else(|| s.test_owner_z32());
+            let fut = crate::profiles::cards_for_viewer_checked(s, &author_ids, viewer.as_deref());
+            let lookup = match budget {
+                Some(b) => {
+                    let rem = b.saturating_sub(lookup_started.elapsed());
+                    if rem.is_zero() {
+                        None
+                    } else {
+                        tokio::time::timeout(rem, fut).await.ok()
+                    }
+                }
+                None => Some(fut.await),
+            };
+            if let Some(lookup) = lookup {
+                if lookup.error.is_some() {
+                    author_lookup_failed = true;
+                }
+                for (u, it) in &mut fresh {
+                    if it.artist.is_some() || it.kind != "playlist" {
+                        continue;
+                    }
+                    if let Some(author) = post_author(u, it) {
+                        if let Some(card) = lookup.cards.get(&author) {
+                            if card.known || lookup.error.is_none() {
+                                it.artist = Some(card.name.clone());
+                            }
+                        }
+                    }
+                }
+            } else {
+                author_lookup_failed = true;
+            }
+        }
         let lib = s.library.lock().expect("library poisoned");
         for (u, it) in &fresh {
+            // Do not cache an incomplete shared-collection card for 24 h when Nexus failed or timed out.
+            if author_lookup_failed
+                && it.artist.is_none()
+                && it.kind == "playlist"
+                && post_author(u, it).is_some()
+            {
+                continue;
+            }
             if let Ok(j) = serde_json::to_string(&(now, it)) {
                 let _ = lib.set_setting(&cache_key(u), &j);
             }
