@@ -567,7 +567,7 @@ const ZONES = [{
       await page.locator('[data-ytrow="mixedtag"] [data-ytdel="mixedtag"]').click();
       await page.locator('dialog.dialog p').waitFor();
       const mixText = await page.locator('dialog.dialog p').innerText();
-      check(/^Deletes the public tag #mixedtag from 1 item[;.]/.test(mixText) && /1 .*not in your collections stay/.test(mixText), `${at}: Remove dialog counts removable (1) vs stays (1) (${mixText})`);
+      check(/^Deletes the public tag #mixedtag from 1 item[;.]/.test(mixText) && /; 1 item on posts not in your collections stay\.$/.test(mixText), `${at}: Remove dialog counts removable (1) vs stays (1) (${mixText})`);
       await page.locator('dialog.dialog button', { hasText: 'Remove' }).click();
       await page.locator('#toast').waitFor();
       const delToast = await page.locator('#toast').innerText();

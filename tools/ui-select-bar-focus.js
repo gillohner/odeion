@@ -394,6 +394,11 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
         await Promise.race([seenWait, sleep(10000).then(() => { throw new Error('GET /playlists was not sent'); })]);
         await page.click('.nav-item[data-view="playlists"]');
         await page.waitForFunction(() => location.pathname === '/playlists' && !document.querySelector('.selbar'), null, { timeout: 10000 });
+        // Return and start Select again (selOn(), page and where all match again): only gen !== navGen stops the old read
+        await page.goBack();
+        await page.waitForFunction(() => location.pathname === '/album/lib-7' && !!document.querySelector('#isongs [data-selstart]'), null, { timeout: 10000 });
+        await page.click('#isongs [data-selstart]');
+        await page.waitForSelector('.selbar');
         await fx.landed(page, /\/v1\/playlists$/, relPlaylists);
         const dialogs = await page.locator('dialog[open]').count();
         // (Select closed on the same page while the list is read: no picker either)
