@@ -81,6 +81,9 @@
       && !['checkbox', 'radio', 'range', 'file', 'submit', 'button', 'hidden'].includes(f.type)
       && f.value !== f.defaultValue && f.value !== '');
   };
+  const boxBusy = (el, withFocus = false) => boxEditing(el)
+    || (withFocus && el.contains(document.activeElement))
+    || !!el.querySelector('button[type="submit"][disabled], #qbfinisherr:not([hidden]), #tbfinisherr:not([hidden]), [data-sg="error"]:not([hidden])');
   // (a held answer dropped for a newer draw was still the newest one known: an older one that comes later is no longer drawn)
   const dropHeld = (mem) => { mem.held = null; mem.drawn = Math.max(mem.drawn || 0, mem.heldNo || 0); mem.heldNo = 0; };
   const holdBoxRedraw = (el, mem, src, draw) => {
@@ -90,7 +93,7 @@
     const flush = () => {
       const cur = liveBox(el, src);
       if (!cur || !cur.isConnected) { dropHeld(mem); return; }
-      if (boxEditing(cur) || cur.contains(document.activeElement) || cur.querySelector('button[type="submit"][disabled], #qbfinisherr:not([hidden]), #tbfinisherr:not([hidden]), [data-sg="error"]:not([hidden])')) return;
+      if (boxBusy(cur, true)) return;
       const fn = mem.held; mem.held = null;
       if (fn) fn();
     };
@@ -372,6 +375,8 @@
     if (!el || !el.isConnected) return;
     if ('seq' in opts && opts.seq !== state.qobuzSeq) return;
     const m = signinMem('qobuzSetup');
+    const stopListen = () => { if (m.unlisten) { m.unlisten(); m.unlisten = null; } };
+    stopListen();
     const seq = opts.seq || (state.qobuzSeq = (state.qobuzSeq || 0) + 1);
     let u = opts.u; let err = opts.err;
     if (!('u' in opts) && !('err' in opts)) {
@@ -379,7 +384,7 @@
       el = liveBox(el, 'qobuz');
       if (seq !== state.qobuzSeq || !el || !el.isConnected) return;
     }
-    if (!opts.force && boxEditing(el)) {
+    if (!opts.force && boxBusy(el)) {
       holdBoxRedraw(el, m, 'qobuz', () => { if (seq === state.qobuzSeq) qobuzSetup(el, { force: true, seq, u, err }); });
       return;
     }
@@ -422,11 +427,12 @@
     const put = async (body, ok) => { try { await api('PUT', '/sources/qobuz/unofficial', body); if (ok) toast(ok); } catch (e) { toast(e.message, 'error'); } state.sources = null; refill(); };
     const on = $('#qbon'); if (on) on.onchange = (e) => put({ enabled: e.target.checked }, e.target.checked ? 'Qobuz full tracks are on' : 'Qobuz full tracks are off');
     const retry = $('#qbretry'); if (retry) retry.onclick = () => put({ enabled: true }, 'Trying Qobuz again');
-    const signOut = async () => { clearTimeout(state.qobuzPoll); m.browserUrl = null; try { await api('DELETE', '/sources/qobuz/unofficial/login'); toast('Signed out of Qobuz'); } catch (e) { toast(e.message, 'error'); } state.sources = null; render(); };
+    const signOut = async () => { clearTimeout(state.qobuzPoll); stopListen(); m.browserUrl = null; try { await api('DELETE', '/sources/qobuz/unofficial/login'); toast('Signed out of Qobuz'); } catch (e) { toast(e.message, 'error'); } state.sources = null; render(); };
     const so = $('#qbout'); if (so) so.onclick = signOut;
     const qi = $('#qbin'); if (qi) {
       qi.onclick = async () => {
         clearTimeout(state.qobuzPoll);
+        stopListen();
         qi.disabled = true;
         const inApp = !!window.pmDesktop;
         const tab = inApp ? null : window.open('about:blank', '_blank');
@@ -447,29 +453,41 @@
         }
       };
     }
+    let armPoll = null;
     const qf = $('#qbfinish'); if (qf) {
       qf.onsubmit = async (e) => {
-        e.preventDefault(); const b = qf.querySelector('button[type="submit"]'); const errEl = $('#qbfinisherr'); b.disabled = true; errEl.hidden = true;
-        try { await api('POST', '/sources/qobuz/unofficial/browser/finish', { text: String(new FormData(qf).get('text') || '').trim() }); qf.reset(); m.held = null; m.browserUrl = null; toast('Signed in to Qobuz'); state.sources = null; render(); } catch (er) { errEl.textContent = er.message; errEl.hidden = false; b.disabled = false; }
+        e.preventDefault(); clearTimeout(state.qobuzPoll); m.held = null;
+        const b = qf.querySelector('button[type="submit"]'); const errEl = $('#qbfinisherr'); b.disabled = true; errEl.hidden = true;
+        try { await api('POST', '/sources/qobuz/unofficial/browser/finish', { text: String(new FormData(qf).get('text') || '').trim() }); qf.reset(); stopListen(); m.held = null; m.browserUrl = null; toast('Signed in to Qobuz'); state.sources = null; render(); } catch (er) { errEl.textContent = er.message; errEl.hidden = false; b.disabled = false; if (armPoll) armPoll(); }
       };
     }
     const qq = $('#qbq'); if (qq) qq.onchange = () => put({ quality: qq.value }, 'Quality saved');
     if (!u.signed_in && waiting) {
-      let pollFails = 0;
-      const armPoll = () => {
+      let pollFails = 0; let polling = false;
+      const pollNow = async () => {
+        if (polling) return;
+        const cur = liveBox(el, 'qobuz');
+        if (!cur || !cur.isConnected || seq !== state.qobuzSeq) { stopListen(); return; }
+        if (cur.querySelector('#qbfinish button[type="submit"][disabled]')) return;
         clearTimeout(state.qobuzPoll);
-        state.qobuzPoll = setTimeout(async () => {
-          const cur = liveBox(el, 'qobuz');
-          if (!cur || !cur.isConnected || seq !== state.qobuzSeq) return;
-          let nu;
-          try { nu = await api('GET', '/sources/qobuz/unofficial'); pollFails = 0; }
-          catch { if (++pollFails < 20) armPoll(); return; }
-          if (seq !== state.qobuzSeq) return;
-          if (nu.signed_in) { m.browserUrl = null; toast('Signed in to Qobuz'); state.sources = null; render(); return; }
-          if (!nu.browser_pending) { m.browserUrl = null; qobuzSetup(cur, { seq, u: nu }); return; }
-          armPoll();
-        }, 3000);
+        polling = true;
+        let nu;
+        try { nu = await api('GET', '/sources/qobuz/unofficial'); pollFails = 0; }
+        catch { polling = false; if (++pollFails < 20) armPoll(); return; }
+        polling = false;
+        if (seq !== state.qobuzSeq) return;
+        if (nu.signed_in) { stopListen(); m.browserUrl = null; toast('Signed in to Qobuz'); state.sources = null; render(); return; }
+        if (!nu.browser_pending) { stopListen(); m.browserUrl = null; qobuzSetup(cur, { seq, u: nu }); return; }
+        armPoll();
       };
+      armPoll = () => {
+        clearTimeout(state.qobuzPoll);
+        state.qobuzPoll = setTimeout(pollNow, 3000);
+      };
+      const onVis = () => { if (document.visibilityState === 'visible') pollNow(); };
+      window.addEventListener('pmdesktop:resumed', pollNow);
+      document.addEventListener('visibilitychange', onVis);
+      m.unlisten = () => { window.removeEventListener('pmdesktop:resumed', pollNow); document.removeEventListener('visibilitychange', onVis); };
       armPoll();
     }
   };

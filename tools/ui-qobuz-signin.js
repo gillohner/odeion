@@ -288,6 +288,37 @@ const PHONE_INFO = {
       check(!state.errors.length, 'callback error return: no page error');
       await context.close();
     }
+
+    // 8. Paste submit keeps #qbfinish alive and preserves #qbfinisherr across 3s background polls
+    {
+      let current = { signed_in: false, user: null, plan: null, hires: false, enabled: false, quality: 'max', health: null, browser_pending: true };
+      const { context, page, state } = await fx.create(browser, 412, {
+        mobile: true,
+        fixtures: {
+          '/sources': { body: [qobuzRow('needs sign-in', 'Not signed in')] },
+        },
+      });
+      await page.route('**/v1/sources/qobuz/unofficial', (r) => r.fulfill({ json: { warning: WARN, ...current } }));
+      await page.route('**/v1/sources/qobuz/unofficial/browser/finish', async (r) => {
+        // Server consumes the pending nonce immediately, then replies slowly so the 3s poll fires mid-flight.
+        current = { ...current, browser_pending: false };
+        await new Promise((res) => setTimeout(res, 3300));
+        return r.fulfill({ status: 410, json: { error: 'The sign-in waited too long' } });
+      });
+      await fx.go(page, '/sources/qobuz');
+      await until(() => page.locator('#qbpastedet > summary').count().then((n) => n === 1));
+      await page.locator('#qbpastedet > summary').click();
+      await page.locator('#qbfinish input[name="text"]').fill('http://127.0.0.1:7788/qobuz/callback/abc?code_autorisation=expired');
+      await page.locator('#qbfinish button[type="submit"]').click();
+      const errShown = await until(() => page.locator('#qbfinisherr:not([hidden])').innerText().then((t) => t.includes('waited too long')), 6000);
+      check(!!errShown, 'paste poll race: #qbfinisherr stays intact when 3s poll overlaps submit');
+      await page.waitForTimeout(3300);
+      const stillShown = await page.locator('#qbfinisherr:not([hidden])').isVisible();
+      check(stillShown, 'paste poll race: #qbfinisherr is not wiped by later polls');
+      await fx.cleanCopy(page);
+      check(!state.errors.length, 'paste poll race: no page error');
+      await context.close();
+    }
   } finally {
     await browser.close();
   }
