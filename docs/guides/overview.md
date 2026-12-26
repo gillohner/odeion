@@ -89,6 +89,12 @@ pinakes_base = "https://pinakes.example.org"   # without /v1
 Names and pictures of people, comments and who tagged what come from Nexus, Pubky's public index
 (`https://nexus.staging.pubky.app` by default; `nexus_base` in the same section).
 
+After you follow someone, share a collection, tag something or comment, Odeion asks Nexus once to read your
+account (`PUT /v0/ingest/<your public key>`); not for signing in or private use, and on a node only when a
+contact is set. Nexus shows your collections, tags and comments only when you also have a public Pubky
+profile, which Odeion doesn't create. Make it first, on pubky.app for example: Nexus doesn't go back to
+what was shared before it. Whom you follow is read without a profile.
+
 The Log in screen also offers **Log in with Pubky Passport** (sign in with Google, no app needed) at
 `https://passport.pubky.app`; `passport_base` in the same section points it elsewhere (for testing:
 `https://passport.staging.pubky.app`).

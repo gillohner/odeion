@@ -486,6 +486,7 @@ async fn serve(
             Err(e) => tracing::warn!("remote access off: no listener for it: {e}"),
         }
     }
+    state.enable_nexus_notice();
     let secret_file = session_secret_path(cfg);
     if secret_file.exists() {
         let file = &secret_file;

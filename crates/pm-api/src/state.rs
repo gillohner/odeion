@@ -74,6 +74,8 @@ pub struct NodeState {
     config_file: Mutex<Option<PathBuf>>,
     /// The node's one Pubky client, built on first use and shared by every Pubky call.
     pubky_client: std::sync::OnceLock<pm_pubky::homeserver::NodeHomeserver>,
+    /// See [`Self::enable_nexus_notice`].
+    nexus_notice_enabled: std::sync::atomic::AtomicBool,
     /// The homeserver bundled with the node (deploy/bundle), managed through its admin API.
     bundled_homeserver: std::sync::OnceLock<crate::bundled::AdminEndpoint>,
     /// The folder shared with cloudflared and the homeserver config wrapper (deploy/bundle).
@@ -675,6 +677,7 @@ impl NodeState {
             public_url_guessed: Default::default(),
             config_file: Mutex::new(None),
             pubky_client: std::sync::OnceLock::new(),
+            nexus_notice_enabled: std::sync::atomic::AtomicBool::new(false),
             bundled_homeserver: std::sync::OnceLock::new(),
             tunnel_dir: std::sync::OnceLock::new(),
             homeserver_files_dir: std::sync::OnceLock::new(),
@@ -1176,6 +1179,8 @@ impl NodeState {
         *self.contact.write().expect("contact lock") = contact;
         *self.discovery.write().expect("discovery lock") = discovery;
         *self.nexus_failed_at.lock().expect("nexus_failed_at") = None;
+        drop(lib);
+        self.refresh_nexus_notice();
         Ok(())
     }
 
@@ -2617,6 +2622,39 @@ impl NodeState {
         }
     }
 
+    /// Tell Nexus about people of this node who write something public ([`pm_pubky::NexusNotice`]),
+    /// as soon as a contact is set. Only `pm-node` asks for it: a test's node never reaches a real Nexus.
+    pub fn enable_nexus_notice(&self) {
+        self.nexus_notice_enabled
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.refresh_nexus_notice();
+    }
+
+    /// Give the Pubky client its notice, or the new contact's client to the one it has. Without a
+    /// contact the node asks no outside service, so there is none.
+    fn refresh_nexus_notice(&self) {
+        let on = self
+            .nexus_notice_enabled
+            .load(std::sync::atomic::Ordering::Acquire);
+        let Some(hs) = self.pubky_client.get().filter(|_| on) else {
+            return;
+        };
+        if self.discovery().is_none() {
+            return;
+        }
+        let mut cfg = self.pubky.clone();
+        cfg.user_agent_contact = self.contact();
+        match pm_pubky::NexusNotice::from_config(&cfg) {
+            Ok(Some(new)) => match hs.nexus_notice() {
+                // (the same Nexus: its address comes from the config file)
+                Some(kept) => kept.take_client_of(&new),
+                None => hs.set_nexus_notice(Some(new)),
+            },
+            Ok(None) => {}
+            Err(e) => tracing::warn!("Nexus isn't told about public writes: {e}"),
+        }
+    }
+
     /// The node's Pubky client: one for its lifetime (one DHT node, one homeserver cache), shared by
     /// sign-in, session restore, sync, uploads and reads of other people's data.
     pub fn homeserver(
@@ -2626,12 +2664,15 @@ impl NodeState {
             return Ok(h.clone());
         }
         let h = pm_pubky::homeserver::NodeHomeserver::new(self.pubky.network)?;
-        Ok(self.pubky_client.get_or_init(|| h).clone())
+        let stored = self.pubky_client.get_or_init(|| h);
+        self.refresh_nexus_notice();
+        Ok(stored.clone())
     }
 
     /// Use this client (tests on the testnet bring their own).
     pub fn set_homeserver(&self, h: pm_pubky::homeserver::NodeHomeserver) {
         let _ = self.pubky_client.set(h);
+        self.refresh_nexus_notice();
     }
 
     #[cfg(test)]

@@ -50,6 +50,8 @@ behaves on screen is in [DESIGN.md](DESIGN.md); what works today is in the
 
 - **Nothing becomes public by itself.** A collection is private until its owner shares it, and a tag is
   written only when someone adds it ([ADR 0011](adr/0011-tags-are-public.md)).
+- **Nobody is put into the public index before they did something public.** Nexus is asked to read a person
+  only after their own public share, tag, comment or follow, never at sign-in or for private use.
 - **Tags are public**, because a private tag helps nobody find music. The UI must make that clear.
 - **A tag belongs to one address.** Tags on the song and tags on one service's link are shown together as two
   groups, never merged. When the song isn't identified, no identity is made up for it.
