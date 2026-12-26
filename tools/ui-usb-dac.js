@@ -238,7 +238,7 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
 
     // An Android 13 phone: the note says why not bit-perfect
     await plug(run, { ...KA17, note: 'Bit-perfect playback needs Android 14 or later; this phone has Android 13.' });
-    await fx.go(page, '/settings/dac'); await page.evaluate(appScript([OUT])); await page.waitForSelector('#set-device'); await sleep(300);
+    await fx.go(page, '/settings/dac'); await page.evaluate(appScript([OUT])); await page.waitForSelector('#set-device'); await page.waitForSelector('#set-device .notice').catch(() => {}); await sleep(300);
     const note = await page.evaluate(() => { const n = document.querySelector('#set-device .notice'); return n ? n.textContent : null; });
     check(note === 'Bit-perfect playback needs Android 14 or later; this phone has Android 13.', `${at}: the note is shown ("${note}")`);
 
@@ -368,7 +368,7 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
       for (let i = 0; i < 100 && fetches(state) <= n1; i++) await sleep(50); // Settings has its outputs
       await sleep(300);
       run.state.fixtures['/outputs'] = { body: [phoneOut(null)] }; run.nodeEvent({ type: 'outputs_changed', output: OUT });
-      await sleep(2500); run.slowSettings = 0;
+      await sleep(2500); run.slowSettings = 0; await page.waitForSelector('[data-stab="device"]', { state: 'attached' });
       check(await page.evaluate(() => !!document.querySelector('[data-stab="device"]') && !/FiiO KA17/i.test(document.querySelector('#set-device')?.innerText || '')), `${at}: unplugged while Settings loaded: no DAC section (it did not write back its older outputs)`);
       check(!/FiiO/.test(await pill(page)), `${at}: nor in the pill ("${await pill(page)}")`);
       await nodePlug(run, KA17);
@@ -380,7 +380,7 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     check(!/FiiO/.test(await pill(page)), `${at}: unplugged, the pill names no DAC ("${await pill(page)}")`);
     const gone = await pickerLine(page); await closePicker(page);
     check(!/FiiO/.test(gone || ''), `${at}: nor the picker ("${gone}")`);
-    await fx.go(page, '/settings/device'); await page.evaluate(appScript([OUT])); await sleep(800);
+    await fx.go(page, '/settings/device'); await page.evaluate(appScript([OUT])); await page.waitForSelector('[data-stab="device"]', { state: 'attached' }); await sleep(800);
     check(await page.evaluate(() => !!document.querySelector('[data-stab="device"]') && !/FiiO KA17/i.test(document.querySelector('#set-device')?.innerText || '')), `${at}: and Settings has no DAC section`);
     check(state.errors.length === 0, `${at}: no page errors ${JSON.stringify(state.errors)}`);
     await run.context.close();
@@ -424,7 +424,8 @@ const dacTab = (page) => page.evaluate(() => { const p = document.querySelector(
     const sub = await page.evaluate(() => (document.querySelector('#np .np-sub') || {}).textContent || '');
     check(sub === 'FiiO KA17 was unplugged: paused', `web UI: a zone paused because its DAC went says so in the bar ("${sub}")`);
     await setZone(run, zone);
-    await fx.go(page, '/settings/device'); await sleep(800);
+    // (Settings is drawn once its reads are in, whatever the machine's speed)
+    await fx.go(page, '/settings/device'); await page.waitForSelector('[data-stab="device"]', { state: 'attached' }); await sleep(800);
     check(await page.evaluate(() => !!document.querySelector('[data-stab="device"]') && !/FiiO KA17/i.test(document.querySelector('#set-device')?.innerText || '')), 'web UI: no DAC section in This device');
     check(run.state.errors.length === 0, `web UI: no page errors ${JSON.stringify(run.state.errors)}`);
     await run.context.close();
