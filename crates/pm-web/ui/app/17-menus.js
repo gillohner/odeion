@@ -309,9 +309,10 @@
     return out;
   };
   const trackMenu = async (anchor, tracks, { head, live = () => true, guard = (f) => f, qkey } = {}) => {
+    const gen = navGen;
     if (offers('collections')) await readPlaylists();
     await pubkyUser();
-    if (signedOut() || accountForgotten) return;
+    if (gen !== navGen || signedOut() || accountForgotten) return;
     const single = tracks.length === 1 ? tracks[0] : null;
     if (!head) head = single ? [{ title: songTitle(single) }] : [];
     let menuTarget = anchor;
@@ -325,6 +326,7 @@
     let versionItems = [];
     if (single && single.id != null && single.isrc) {
       try { const vs = await api('GET', `/library/tracks/${single.id}/versions`); versionItems = vs.filter((v) => v.uri).map((v) => ({ label: `Stream from ${v.source.toUpperCase()} (${v.label.replace(/^TIDAL · /, '')})`, icon: 'zone', run: () => playSourceItems([{ uri: v.uri, title: single.title, artist: artists(single), album: single.album ? single.album.title : '', duration_ms: single.duration_ms }], true) })); const tv = vs.find((v) => v.source === 'tidal' && /^track:/.test(v.id)); if (tv) versionItems.push({ label: 'Full length in TIDAL\'s player (here)', icon: 'external', run: () => tidalEmbed('tracks', tv.id.replace(/^track:/, ''), single.title) }); } catch { /* no versions */ }
+      if (gen !== navGen || signedOut() || accountForgotten) return;
     }
     const radioItem = seeds.length && !isBrowser() ? [{ label: 'Start radio', icon: 'radio', run: () => keepRowFocus(async () => { const seed = single || seeds[Math.floor(Math.random() * seeds.length)]; const zid = state.zone; try { if (await playTracks([seed], true) === false) return; await api('PUT', `/zones/${encodeURIComponent(zid)}/radio`, { on: true }); const zs = await api('GET', `/zones/${encodeURIComponent(zid)}`); state.zones[zs.id] = zs; const away = state.zone !== zid; toast(`Radio from “${seed.title}”${away ? ` on ${zs.name || 'the other device'}` : ''}: similar music follows`); if (state.view === 'queue' && !away) render(); } catch (e) { toast(e.message, 'error'); } }) }] : [];
     const nav = single ? [
@@ -340,6 +342,7 @@
       { label: 'Play next', icon: 'playnext', run: () => playTracks(tracks, false, 'next') },
       { label: 'Add to queue', icon: 'plus', run: () => playTracks(tracks, false, 'end') },
       ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepRowFocus(() => {
+        if (single && single.id != null) return pickTrackCollection(single.id, single.title, { skipRead: true });
         const col = collectionItems(tracks.map((t) => (t && typeof t.id === 'number' && t.track_id == null ? { ...t, track_id: t.id, id: trackPageId(t) } : t)));
         if (!col.added) { toast('None of these songs has a link to add yet'); return; }
         const defName = (tracks.length === 1 && tracks[0] ? tracks[0].title : (tracks[0] && tracks[0].album ? tracks[0].album.title : 'New collection')) || 'New collection';
@@ -362,7 +365,7 @@
       // What takes the song out ends the menu, as Clear queue ends Queue's own ⋯
       ...(single && single.id != null && isOwner() && offers('library-admin') ? [{ label: 'Remove from library', icon: 'trash', run: () => keepRowFocus(() => removeFromLibrary(single.id, single.title)) }] : []),
     ];
-    const at = live(); if (!at || signedOut() || accountForgotten) return;
+    const at = live(); if (!at || gen !== navGen || signedOut() || accountForgotten) return;
     menuTarget = at instanceof Element ? at : anchor;
     showMenu(menuTarget, [...head, ...items.map((it) => (it.run ? { ...it, run: guard(it.run) } : it))]);
   };
