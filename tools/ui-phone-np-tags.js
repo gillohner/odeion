@@ -54,6 +54,7 @@ const CONFIGS = [
       let releaseDel = null;
       let holdSugg = false;
       let releaseSugg = null;
+      let dupSugg = false;
       let suggAsked = 0;
       let holdGet = false;
       const releaseGets = [];
@@ -127,11 +128,17 @@ const CONFIGS = [
         if (u.pathname === '/v1/tags/suggestions') {
           suggAsked++;
           if (holdSugg) await new Promise((res) => { releaseSugg = res; });
-          return json(r, {
-            mine: [{ label: 'electronic', count: 4 }, { label: 'ambient', count: 2 }],
-            following: [{ label: 'live', by: [PERSON] }],
-            genres: [{ label: 'Hardstyle' }],
-          });
+          return json(r, dupSugg
+            ? {
+                mine: [{ label: 'ambient', count: 2 }],
+                following: [{ label: 'live', by: [PERSON] }],
+                genres: [{ label: 'Ambient' }, { label: 'Live' }],
+              }
+            : {
+                mine: [{ label: 'electronic', count: 4 }, { label: 'ambient', count: 2 }],
+                following: [{ label: 'live', by: [PERSON] }],
+                genres: [{ label: 'Hardstyle' }],
+              });
         }
         if (m === 'GET' && u.search) {
           if (holdGet) await new Promise((res) => { releaseGets.push(res); });
@@ -623,29 +630,39 @@ const CONFIGS = [
       const carriedAcrossStream = await page.evaluate(() => document.activeElement?.id || null);
       check(carriedAcrossStream !== 'nptagadd', `${at}: #nptagadd focus is not carried over a stream song to the next song (${carriedAcrossStream || 'none'})`);
 
-      // !keep.inside in pendingWant: focus on an untracked element inside overlay (keep.focus === null, keep.inside === true)
-      // while GET /tags is pending must not get pulled back to #nptagretry
+      // !keep.inside in pendingWant: activate #nptagretry so npTagWait is armed, then move focus
+      // to an untracked element inside overlay (keep.focus === null, keep.inside === true) while
+      // GET /tags is pending and verify focus stays on untrackedSel
       getFail = true;
       await redraw(29, { ...second });
       await page.waitForSelector('#nptagretry');
       await page.focus('#nptagretry');
       holdGet = true;
+      await page.keyboard.press('Enter');
+      const goInsideTry = await until(nextGet);
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 30, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second } }] }));
       const goInsideGet1 = await until(nextGet);
       const untrackedSel = cfg.phoneShell ? '#npsources a.icon-btn' : '#nowplaying [data-np-song]';
-      await page.focus(untrackedSel);
+      await page.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        if (el) {
+          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+          el.focus();
+        }
+      }, untrackedSel);
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 31, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second } }] }));
       const goInsideGet2 = await until(nextGet);
       openGets();
+      if (goInsideTry) goInsideTry();
       if (goInsideGet1) goInsideGet1();
       if (goInsideGet2) goInsideGet2();
       await page.waitForSelector('#nptagretry');
       const stayedInside = await page.evaluate(() => document.activeElement?.id !== 'nptagretry');
-      check(stayedInside, `${at}: pendingWant respects !keep.inside when focus moved to untracked element inside overlay (${untrackedSel})`);
+      check(stayedInside, `${at}: pendingWant respects !keep.inside when npTagWait active and focus moved inside overlay (${untrackedSel})`);
       await settled();
 
-      // 3 s limit on #nptagretry waiting focus (trigger #nptagretry so npTagWait is created, detach via redraw, advance clock > 3 s, then resolve GET /tags)
+      // 3 s limit on #nptagretry waiting focus: within 3 s restores #nptagretry across seq 32; past 3 s does not steal focus
       await page.evaluate(() => {
         window.__npOrigNow = Date.now;
         window.__npClock = window.__npOrigNow();
@@ -654,9 +671,24 @@ const CONFIGS = [
       await page.focus('#nptagretry');
       holdGet = true;
       await page.keyboard.press('Enter');
+      const goRetryWithin = await until(nextGet);
+      await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 32, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Retry 1.5s' } }] }));
+      const goWithinGet = await until(nextGet);
+      await page.evaluate(() => { window.__npClock += 1500; });
+      openGets();
+      if (goRetryWithin) goRetryWithin();
+      if (goWithinGet) goWithinGet();
+      await page.waitForFunction(() => { const b = document.querySelector('#nppubky'); return b && !b.dataset.before && !!b.querySelector('#nptagretry'); }, null, { timeout: 5000 });
+      const withinRetryFocus = await page.evaluate(() => document.activeElement?.id || null);
+      check(withinRetryFocus === 'nptagretry', `${at}: within 3 s #nptagretry waiting focus restores #nptagretry across redraw (${withinRetryFocus || 'none'})`);
+
+      await page.focus('#nptagretry');
+      holdGet = true;
+      await page.keyboard.press('Enter');
       const goRetryTry = await until(nextGet);
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
-      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 32, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Retry 3s' } }] }));
+      wsRef.send(JSON.stringify({ type: 'snapshot', seq: 320, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Retry 3s' } }] }));
       const goLateGet = await until(nextGet);
       await page.evaluate(() => { window.__npClock += 3500; });
       openGets();
@@ -737,6 +769,8 @@ const CONFIGS = [
           const flushed = await until(() => page.evaluate(() => !document.querySelector('#nppubky [data-np-tag="ambient"]')), 2500);
           check(!!flushed, `${at}: swiping off a pressed button flushes waitNpPress so tags finish painting`);
         }
+        // Let the 400 ms post-swipe click guard expire before starting real clicks below.
+        await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying')?.dataset?.swiped || 0) >= 420, null, { timeout: 2000 });
         holdGet = false;
         tags = [{ label: 'ambient', synced: true }];
         await redraw(36, { ...second, stream_title: 'After swipe flush' });
@@ -754,6 +788,64 @@ const CONFIGS = [
         await page.click('.np-sheet-tabs [data-npsheet="tags"]');
         await page.waitForSelector('#nppubky #nptagadd');
       }
+      // 13. Duplicate/case-variant suggestion chips mark busy together immediately on chip tap and typed form submit, and duplicate typed submit says it is saving
+      tags = [];
+      dupSugg = true;
+      await redraw(38, { ...second, stream_title: 'Dup suggs' });
+      await page.waitForSelector('#nptagsugg [data-tsugg="Ambient"]');
+      const putsBeforeCaseDup = putCalls;
+      holdPut = true; putMode = 'ok';
+      await page.locator('#nptagsugg [data-tsugg="ambient"]').scrollIntoViewIfNeeded();
+      await page.locator('#nptagsugg [data-tsugg="ambient"]').click();
+      const goDup1 = await until(() => releasePut); releasePut = null;
+      const dupImmediate = await page.evaluate(() => [...document.querySelectorAll('#nptagsugg [data-tsugg="ambient" i]')].map((b) => ({
+        lbl: b.dataset.tsugg,
+        ad: b.getAttribute('aria-disabled'),
+        ab: b.getAttribute('aria-busy'),
+        busy: b.classList.contains('is-busy'),
+      })));
+      check(dupImmediate.length === 2 && dupImmediate.every((x) => x.ad === 'true' && x.ab === 'true' && x.busy), `${at}: tapping #ambient immediately marks case-variant suggestion chips busy (${JSON.stringify(dupImmediate)})`);
+      await page.locator('#nptagsugg [data-tsugg="Ambient"]').click({ force: true });
+      await sleep(40);
+      check(putCalls === putsBeforeCaseDup + 1, `${at}: tapping busy case-variant #Ambient does not send a second PUT (${putCalls - putsBeforeCaseDup})`);
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.fill('#nptagadd', 'Ambient');
+      await page.locator('#nptagbtn').click();
+      const dupTypedToast = await until(() => page.evaluate(() => {
+        const t = document.querySelector('#toast')?.textContent || '';
+        return /#ambient is being saved/.test(t) ? t : null;
+      }), 2000);
+      check(!!dupTypedToast && putCalls === putsBeforeCaseDup + 1, `${at}: typing in-flight #ambient says it is being saved without a second PUT (${dupTypedToast}, puts=${putCalls - putsBeforeCaseDup})`);
+      await page.fill('#nptagadd', '');
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      holdPut = false;
+      if (goDup1) goDup1();
+      await page.waitForFunction(() => !!document.querySelector('#nppubky [data-np-tag="ambient"]') && !document.querySelector('#nptagsugg [data-tsugg="ambient" i]'), null, { timeout: 5000 });
+
+      holdPut = true;
+      await page.fill('#nptagadd', 'live');
+      await page.locator('#nptagbtn').click();
+      const goDup2 = await until(() => releasePut); releasePut = null;
+      const formImmediate = await page.evaluate(() => [...document.querySelectorAll('#nptagsugg [data-tsugg="live" i]')].map((b) => ({
+        lbl: b.dataset.tsugg,
+        ad: b.getAttribute('aria-disabled'),
+        ab: b.getAttribute('aria-busy'),
+        busy: b.classList.contains('is-busy'),
+      })));
+      check(formImmediate.length === 2 && formImmediate.every((x) => x.ad === 'true' && x.ab === 'true' && x.busy), `${at}: submitting typed #live immediately marks matching suggestion chips busy (${JSON.stringify(formImmediate)})`);
+      await redraw(39, { ...second, stream_title: 'Dup typed redraw' });
+      const formAcrossRedraw = await page.evaluate(() => [...document.querySelectorAll('#nptagsugg [data-tsugg="live" i]')].map((b) => ({
+        lbl: b.dataset.tsugg,
+        ad: b.getAttribute('aria-disabled'),
+        ab: b.getAttribute('aria-busy'),
+        busy: b.classList.contains('is-busy'),
+      })));
+      check(formAcrossRedraw.length === 2 && formAcrossRedraw.every((x) => x.ad === 'true' && x.ab === 'true' && x.busy), `${at}: matching suggestion chips stay busy across redraw while typed #live saves (${JSON.stringify(formAcrossRedraw)})`);
+      holdPut = false;
+      if (goDup2) goDup2();
+      await page.waitForFunction(() => !!document.querySelector('#nppubky [data-np-tag="live"]') && !document.querySelector('#nptagsugg [data-tsugg="live" i]'), null, { timeout: 5000 });
+      dupSugg = false;
+
       if (cfg.phoneShell) {
         await page.locator('#nptagadd').scrollIntoViewIfNeeded();
         await page.screenshot({ path: path.join(SHOTS, `after-${at}-np-tags.png`) });

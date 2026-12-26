@@ -375,12 +375,12 @@ async function nowPlaying(browser) {
     await page.click('#npart');
     await page.waitForSelector('#nowplaying:not([hidden]) #npfav');
     await page.waitForTimeout(500);
-    const np = () => page.evaluate(() => { const b = document.querySelector('#npfav'); return b && { on: b.classList.contains('on'), pressed: b.getAttribute('aria-pressed'), label: b.getAttribute('aria-label') }; });
+    const np = () => page.evaluate(() => { const b = document.querySelector('#npfav'); return b && { on: b.classList.contains('on'), pressed: b.getAttribute('aria-pressed'), label: b.getAttribute('aria-label'), title: b.getAttribute('title') }; });
     assert.equal((await np()).on, false, 'the bookmarks are still on their way');
     node.release();
     await page.waitForFunction(() => document.querySelector('#npfav')?.classList.contains('on'), null, { timeout: 4000 }).catch(() => {});
     let h = await np();
-    assert.deepEqual([h.on, h.pressed, h.label], [true, 'true', 'In Bookmarks'], `Now Playing's heart fills in once they are in (${JSON.stringify(h)})`);
+    assert.deepEqual([h.on, h.pressed, h.label, h.title], [true, 'true', `Remove ${fx.track.title} from Bookmarks`, 'Remove from Bookmarks'], `Now Playing's heart fills in once they are in (${JSON.stringify(h)})`);
     // Its own press: out, then in again, one request each
     await page.click('#npfav');
     await page.waitForFunction(() => !document.querySelector('#npfav')?.classList.contains('on'), null, { timeout: 4000 });
