@@ -33,6 +33,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (17, include_str!("migrations/0017_library_edits.sql")),
     (18, include_str!("migrations/0018_identify_review.sql")),
     (19, include_str!("migrations/0019_identify_recheck.sql")),
+    (20, include_str!("migrations/0020_suggested_tags.sql")),
 ];
 
 /// The setting that keeps how often songs were skipped by hand (a map of queue URI to count).
@@ -6331,7 +6332,7 @@ mod tests {
     #[test]
     fn migrate_and_roundtrip() {
         let lib = Library::open_in_memory().unwrap();
-        assert_eq!(lib.schema_version().unwrap(), 19);
+        assert_eq!(lib.schema_version().unwrap(), 20);
         let t = sample_track("/music/a.flac", "Get Lucky");
         let id = lib.upsert_track(&t).unwrap();
         let back = lib.get_track(id).unwrap().unwrap();
@@ -8722,7 +8723,7 @@ mod keep_copy_tests {
     /// only way back; when none did, the next start replaces it with a new one.
     #[test]
     fn a_failed_upgrade_keeps_the_copy_once_the_library_changed() {
-        assert_eq!(MIGRATIONS.last().unwrap().0, 19, "the test breaks migration 19");
+        assert_eq!(MIGRATIONS.last().unwrap().0, 20, "the test breaks migration 19");
         let dir = tempfile::tempdir().unwrap();
         // 17 -> 18 goes in, 19 fails
         let path = dir.path().join("two.db");
@@ -8788,7 +8789,7 @@ mod keep_copy_tests {
     /// migration in and fail at a later one, and then the copy is the only way back.
     #[test]
     fn a_failed_open_keeps_the_copy_for_the_next_try() {
-        assert_eq!(MIGRATIONS.last().unwrap().0, 19, "the test breaks migration 19");
+        assert_eq!(MIGRATIONS.last().unwrap().0, 20, "the test breaks migration 19");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.db");
         let copy = Library::before_upgrade_path(&path);

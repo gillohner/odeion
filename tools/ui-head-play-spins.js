@@ -21,8 +21,9 @@
 //   * on This browser, the old queue's next song starting by itself while the songs are read (its
 //     song ended) leaves Play spinning and the bar "Starting", and the press carries over to the
 //     start (before, that song's start ended the wait: nothing spun from then on);
-//   * Shuffle on a collection whose songs are read names no song under "Starting on…" (a random one
-//     starts; before, the first song's name).
+//   * Shuffle on a page whose songs are read first (an album's) names no song under "Starting on…" (a
+//     random one starts; before, the first song's name), then the one that starts. A collection's page
+//     knows its library songs: Shuffle asks for none of them and names the one that starts at once.
 // At 1280, 1024 and 768 px, and the phone shell at 412 and 360 px. Isolated API fixtures; no node needed.
 //   node tools/ui-head-play-spins.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -273,30 +274,64 @@ const watchSpins = () => {
         if (!again) break;
       }
     }
-    // Shuffle on your collection whose songs are read first (This browser, 900 ms each): the bar names
-    // no song under "Starting on This browser…", a random one starts
-    for (const [where, zone] of [['This browser', 'browser'], ['a node zone', 'kitchen']]) {
-      const at = `1280 Shuffle while the songs are read, ${where}`;
-      const fixtures = { ...fx.twoSongs };
-      if (zone === 'kitchen') Object.assign(fixtures, { '/zones': { body: [kitchen] }, '/outputs': { body: kitchenOut }, '/zones/kitchen/queue': { body: { items: [], index: 0, version: 1 } } });
-      const { page, context, state } = await fx.create(browser, 1280, { tracks: [fx.track, fx.track2], zone, fixtures, delay: (v) => (/^\/library\/tracks\/\d+$/.test(v) ? 900 : 0) });
-      if (zone === 'kitchen') await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] })); });
-      try {
-        await fx.go(page, '/playlist/c1');
-        const found = await page.locator('#plshuffle').waitFor({ timeout: 5000 }).then(() => true, () => false);
-        check(found, `${at}: Shuffle is there`);
-        if (!found) continue;
-        if (zone === 'kitchen') check(await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).then(() => true, () => false), `${at}: the player bar is on Kitchen before Shuffle`);
-        const t0 = Date.now(); const reads = () => state.hits.filter((h) => /^\/library\/tracks\/\d+$/.test(h.v) && h.at >= t0).length;
-        await page.click('#plshuffle');
-        const shown = await page.locator('.player .np-wait').waitFor({ timeout: 700 }).then(() => true, () => false);
-        const b = await page.evaluate(() => ({ wait: document.querySelector('#np .np-wait')?.textContent.trim() || null, sub: document.querySelector('#np .np-sub')?.textContent.trim() || '' }));
-        check(shown && reads() > 0, `${at}: the songs are read first and the bar says it is starting (${reads()} read, ${JSON.stringify(b)})`);
-        check(b.sub === '', `${at}: no song named under it while they are read (${JSON.stringify(b)})`);
-        // (the start is on the zone the shuffle was pressed for)
-        check((zone === 'kitchen' ? /^Starting on Kitchen/ : /^Starting on This browser/).test(b.wait || ''), `${at}: the bar says where it starts (${JSON.stringify(b.wait)})`);
-        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
-      } finally { await context.close(); }
+    // Shuffle on an album's page whose songs are read before they play (its rows carry no artists, so the page
+    // doesn't know its songs yet; the answers wait for the checks): the bar names no song under "Starting on…",
+    // then the one that starts. A collection's page knows its library songs: Shuffle asks for none of them, and the
+    // bar names the song that starts at once. (The random number is set so that the second song starts: the first
+    // of the list named in its place shows)
+    const songRead = /\/v1\/library\/tracks\/\d+(\?|$)/;
+    for (const known of [false, true]) {
+      for (const [where, zone] of [['This browser', 'browser'], ['a node zone', 'kitchen']]) {
+        const at = `1280 Shuffle, the songs ${known ? 'known' : 'read first'}, ${where}`;
+        const load = fx.held(); const answers = fx.held(); const button = known ? '#plshuffle' : '#ishuffle';
+        const fixtures = { ...fx.twoSongs };
+        if (zone === 'kitchen') Object.assign(fixtures, { '/zones': { body: [kitchen] }, '/outputs': { body: kitchenOut }, '/zones/kitchen/queue': { body: { items: [], index: 0, version: 1 } }, '/zones/kitchen/load': { body: kitchen } });
+        const { page, context, state } = await fx.create(browser, 1280, { tracks: [fx.track, fx.track2], zone, fixtures, delay: (v) => (v === '/zones/kitchen/load' ? load.wait : 0) });
+        if (zone === 'kitchen') await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] })); });
+        // (an album's page asks once for each song by itself, for its artists' names: a 404 ends that, and the song stays unknown)
+        let pressed = false; let own = 0; const asked = [];
+        await context.route(songRead, async (r) => {
+          const id = Number(/tracks\/(\d+)/.exec(r.request().url())[1]);
+          if (!pressed) return r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: `no track ${id}` }) });
+          asked.push(id); if (!known) await answers.wait;
+          return r.fulfill({ contentType: 'application/json', body: JSON.stringify(id === 2 ? fx.track2 : fx.track) }).catch(() => {});
+        });
+        page.on('requestfinished', (q) => { if (songRead.test(q.url())) own++; });
+        const until = async (f) => { for (let k = 0; k < 100; k++) { if (await f()) return true; await page.waitForTimeout(50); } return false; };
+        const bar = () => page.evaluate(() => ({ wait: document.querySelector('#np .np-wait')?.textContent.trim() || null, sub: document.querySelector('#np .np-sub')?.textContent.trim() || '' }));
+        // The song that starts, once the start went: the first of This browser's queue, or the one the zone is told
+        const starts = async () => {
+          if (zone === 'browser') return page.evaluate(() => (pmPlayer.queue().length === 2 ? pmPlayer.queue()[0].title : null));
+          const sent = state.hits.find((h) => h.m === 'POST' && h.v === '/zones/kitchen/load'); if (!sent) return null;
+          const q = JSON.parse(sent.body); return q.items.length === 2 && q.shuffle === true ? q.items[q.index].title : null;
+        };
+        try {
+          await fx.go(page, known ? '/playlist/c1' : '/album/lib-7');
+          const found = await page.locator(button).waitFor({ timeout: 5000 }).then(() => true, () => false);
+          check(found, `${at}: Shuffle is there`);
+          if (!found) continue;
+          if (zone === 'kitchen') check(await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).then(() => true, () => false), `${at}: the player bar is on Kitchen before Shuffle`);
+          if (!known) await until(async () => own >= 2);
+          await page.evaluate((n) => { Math.random = () => n; }, zone === 'browser' ? 0.1 : 0.9);
+          pressed = true;
+          await page.click(button);
+          if (!known) {
+            const reading = await until(async () => asked.length >= 2 && (await bar()).wait);
+            const b = await bar();
+            check(reading && !(await starts()), `${at}: the songs are read first and the bar says it is starting (${asked.length} asked, ${JSON.stringify(b)})`);
+            check(b.wait && b.sub === '', `${at}: no song named under it while they are read (${JSON.stringify(b)})`);
+            // (the start is on the zone the shuffle was pressed for)
+            check((zone === 'kitchen' ? /^Starting on Kitchen/ : /^Starting on This browser/).test(b.wait || ''), `${at}: the bar says where it starts (${JSON.stringify(b.wait)})`);
+            answers.go();
+          }
+          const went = await until(starts); const song = await starts();
+          await until(async () => (await bar()).sub);
+          const b = await bar();
+          if (known) check(went && !asked.length, `${at}: it starts and asks for none of the page's songs (${asked.length} asked)`);
+          check(went && song === fx.track2.title && b.sub === song && (zone === 'kitchen' ? /^Starting on Kitchen/ : /^Starting on This browser/).test(b.wait || ''), `${at}: the bar says where it starts and names the song that does (${song}; ${JSON.stringify(b)})`);
+          check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+        } finally { answers.go(); load.go(); await context.close(); }
+      }
     }
   } finally { await browser.close(); }
   console.log(failed ? `${passed} ok, ${failed} FAIL` : `${passed} ok, all ok`);

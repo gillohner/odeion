@@ -2821,12 +2821,32 @@ pub(crate) fn is_backed_up(key: &str) -> bool {
     BACKED_UP_SETTING_PREFIXES.iter().any(|p| key.starts_with(p)) && !is_credential(key)
 }
 
+/// Smart collections with `reach == "suggested"` stay local to the node/phone (`F`) and are
+/// never backed up or restored through `settings.json`.
+/// `SmartPlaylist` flattens `Rules` so `reach` lives at the top level (`{"reach":"suggested"}`),
+/// while nested `{"rules":{"reach":"suggested"}}` is also matched defensively.
+fn is_local_only_smart_setting(key: &str, val: &str) -> bool {
+    key.starts_with(crate::smart::KEY_PREFIX)
+        && serde_json::from_str::<serde_json::Value>(val)
+            .ok()
+            .and_then(|v| {
+                v.get("reach")
+                    .or_else(|| v.get("rules")?.get("reach"))?
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .is_some_and(|r| r == "suggested")
+}
+
 /// The settings the copy holds, as they are on this node now.
 pub(crate) fn backed_up_settings(lib: &Library) -> std::collections::BTreeMap<String, String> {
     let mut settings = std::collections::BTreeMap::new();
     for prefix in BACKED_UP_SETTING_PREFIXES {
         if let Ok(rows) = lib.settings_with_prefix(prefix) {
-            settings.extend(rows.into_iter().filter(|(k, _)| is_backed_up(k)));
+            settings.extend(
+                rows.into_iter()
+                    .filter(|(k, v)| is_backed_up(k) && !is_local_only_smart_setting(k, v)),
+            );
         }
     }
     settings
@@ -3168,7 +3188,10 @@ fn note_copy_taken_in(lib: &Library, z32: &str) -> pm_library::Result<()> {
 /// is later than this node's. Returns how many changed.
 fn take_in_settings(lib: &Library, settings: &std::collections::BTreeMap<String, String>) -> u32 {
     let mut n = 0;
-    for (k, val) in settings.iter().filter(|(k, _)| is_backed_up(k)) {
+    for (k, val) in settings
+        .iter()
+        .filter(|(k, v)| is_backed_up(k) && !is_local_only_smart_setting(k, v))
+    {
         // A history delete: the later one counts, and the listens here written before it go, as
         // on the node that deleted them
         if k == crate::listens::CLEARED {

@@ -238,6 +238,17 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
           const h = r.height - (has ? parseFloat(b.top || 0) + parseFloat(b.bottom || 0) : 0);
           return { w: Math.round(w * 10) / 10, h: Math.round(h * 10) / 10 };
         };
+        const hit = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          el.scrollIntoView({ block: 'center', behavior: 'instant' });
+          const b = el.getBoundingClientRect();
+          const cx = b.left + b.width / 2;
+          const cy = b.top + b.height / 2;
+          const on = (x, y) => { const t = document.elementFromPoint(x, y); return !!t && (t === el || el.contains(t)); };
+          const out = (dx, dy) => { let d = 0; while (d < 40 && on(cx + dx * (d + 0.5), cy + dy * (d + 0.5))) d += 0.5; return d; };
+          return { w: Math.round((out(-1, 0) + out(1, 0)) * 10) / 10, h: Math.round((out(0, -1) + out(0, 1)) * 10) / 10 };
+        };
         return {
           sw: document.documentElement.scrollWidth,
           vw: document.documentElement.clientWidth,
@@ -254,6 +265,10 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
             smsort: reach('#smsort'),
             smsave: reach('#smsave'),
           },
+          hits: {
+            rulerm: hit('[data-smrm="0"]'),
+            smadd: hit('#smadd'),
+          },
         };
       });
       check(phone.sw <= phone.vw && phone.msw <= phone.mcw && phone.over.length === 0,
@@ -261,8 +276,43 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       for (const [k, box] of Object.entries(phone.targets)) {
         check(box && box.w >= 43.5 && box.h >= 43.5, `${cfg.label} smart-edit ${k}: reach >= 44 px (${JSON.stringify(box)})`);
       }
+      for (const [k, box] of Object.entries(phone.hits)) {
+        check(box && box.w >= 43.5 && box.h >= 43.5, `${cfg.label} smart-edit ${k}: unoccluded hit >= 44 px (${JSON.stringify(box)})`);
+      }
       await page.screenshot({ path: path.join(SHOTS, `after-smart-edit-${cfg.label}.png`) });
       check(!state.errors.length, `${cfg.label} smart-edit: no page error (${state.errors.join(' | ') || 'none'})`);
+      await context.close();
+    }
+    // ---- smart-edit preview failure offers Try again and restores focus cleanly -----------------
+    {
+      let prevMode = 'fail1';
+      let prevCalls = 0;
+      const { context, page, state } = await fx.create(browser, 360, { mobile: true, touch: true, tracks: [fx.track, fx.track2], fixtures: FIXTURES });
+      await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+      await page.route('**/v1/smart/preview', (route) => {
+        prevCalls++;
+        if (prevMode === 'fail1' || prevMode === 'fail2') return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Preview failed' }) });
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ matched: 1, tracks: [fx.track], items: [{ uri: fx.SONG, title: fx.track.title, artist: 'Sefa', track_id: 1, plays_from: { service: 'library', label: 'Your library' } }] }) });
+      });
+      await fx.go(page, '/smart/s4');
+      await page.waitForSelector('#smedit');
+      await page.click('#smedit');
+      await page.waitForSelector('#smprevretry', { timeout: 5000 }).catch(() => {});
+      const retryBox = (await page.$('#smprevretry')) ? await page.locator('#smprevretry').boundingBox() : null;
+      check(!!retryBox && retryBox.height >= 44, `360-phone smart-edit: preview failure shows >= 44 px Try again (${JSON.stringify(retryBox)})`);
+      prevMode = 'fail2';
+      prevCalls = 0;
+      await page.focus('#smprevretry').catch(() => {});
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => !!document.querySelector('#smprevretry') && document.activeElement?.id === 'smprevretry', null, { timeout: 4000 }).catch(() => {});
+      const keptOnRetry = await page.evaluate(() => ({ calls: 1, id: document.activeElement?.id }));
+      check(prevCalls === 1 && keptOnRetry.id === 'smprevretry', `360-phone smart-edit: failed preview retry keeps focus on Try again (calls=${prevCalls}, on=${keptOnRetry.id})`);
+      prevMode = 'ok';
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('#smprev [data-srow]', { timeout: 4000 }).catch(() => {});
+      const afterOk = await page.evaluate(() => ({ rows: document.querySelectorAll('#smprev [data-srow]').length, on: document.activeElement?.closest('#smprev') ? 'smprev' : document.activeElement?.id }));
+      check(afterOk.rows === 1 && afterOk.on === 'smprev', `360-phone smart-edit: successful preview retry focuses preview (${JSON.stringify(afterOk)})`);
+      check(!state.errors.length, `360-phone smart-edit preview retry: no page error (${state.errors.join(' | ') || 'none'})`);
       await context.close();
     }
   } finally { await browser.close(); }

@@ -195,6 +195,7 @@ async function run(browser, width, android) {
     // (both presses in one go: on a slow machine more than the 3 s can pass between two calls)
     const askDelete = async () => {
       if (wide) { await page.evaluate(async () => { const b = document.querySelector('#pldel'); b.click(); await new Promise((r) => setTimeout(r, 0)); b.click(); }); return; }
+      if (await page.locator('dialog[open] .choice.primary').count()) { await page.locator('dialog[open] .choice.primary').click(); return; }
       await page.locator('#plmore').click();
       await page.locator('.popover.menu .pop-item', { hasText: 'Delete collection' }).click();
       await page.locator('dialog[open] .choice.primary').click();
@@ -212,6 +213,7 @@ async function run(browser, width, android) {
     let releaseDel; delHold = new Promise((res) => { releaseDel = res; });
     await askDelete();
     check(await until(async () => delCalls === 1, 5000), `${tag}: Delete sent once more (${delCalls})`);
+    if (await page.locator('dialog[open]').count()) await page.keyboard.press('Escape');
     await goTo('tracks'); await page.waitForSelector('#main .track [data-act="more"]');
     releaseDel(); delHold = null;
     check(await toastSays('Collection deleted'), `${tag}: deleted while Songs is open`);
@@ -229,6 +231,7 @@ async function run(browser, width, android) {
     delCalls = 0; delHold = new Promise((res) => { releaseDel = res; });
     await askDelete();
     await until(async () => delCalls === 1, 5000);
+    if (await page.locator('dialog[open]').count()) await page.keyboard.press('Escape');
     await goTo('playlists'); await page.waitForSelector('#main [data-pl="h2"]');
     releaseDel(); delHold = null;
     check(await until(async () => (await page.locator('#main [data-pl="h2"]').count()) === 0 && (await page.locator('#main [data-pl="h1"]').count()) === 1, 5000), `${tag}: Collections, opened meanwhile, drops it from its list`);

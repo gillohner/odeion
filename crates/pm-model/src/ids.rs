@@ -336,6 +336,27 @@ impl MusicUri {
             .map(MusicUri::Service)
             .ok_or(IdError::UnknownHost(host))
     }
+
+    /// Whether this URI is a MusicBrainz entity (`recording`, `release`, `release-group`,
+    /// `artist`) or ISRC URI (i.e. answered by the local/remote MusicBrainz catalogue rather than
+    /// service page resolve).
+    pub fn is_musicbrainz_or_isrc(&self) -> bool {
+        !matches!(self, MusicUri::Service(_))
+    }
+}
+
+/// Canonical music URL safe to send to Pinakes (`http`/`https`, allowlisted host/path via
+/// [`MusicUri::parse`], and free of URL userinfo such as `user:pass@host`).
+pub fn parse_pinakes_uri(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let parsed = Url::parse(s).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    MusicUri::parse(s).ok().map(|u| u.to_url())
 }
 
 impl fmt::Display for MusicUri {

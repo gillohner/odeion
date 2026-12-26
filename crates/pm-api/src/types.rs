@@ -528,6 +528,8 @@ fn is_zero_usize(n: &usize) -> bool {
 pub struct TagSuggestions {
     pub mine: Vec<TagSuggestion>,
     pub following: Vec<TagSuggestion>,
+    #[serde(default)]
+    pub suggested: Vec<TagSuggestion>,
     pub genres: Vec<TagSuggestion>,
 }
 
@@ -643,6 +645,12 @@ pub struct NodeSettingsView {
     /// About this node or `PM_DEV_OUTPUTS=1`.
     #[serde(default)]
     pub dev_outputs: bool,
+    /// Match and show suggested tags from Pinakes (genres and public labels; off stops asking and hides them).
+    #[serde(default)]
+    pub suggested_tags: bool,
+    /// Pinakes API base URL (without `/v1`).
+    #[serde(default)]
+    pub pinakes_base: String,
     /// Publish the files' genres as Pubky tags on matched songs (off by default; public).
     #[serde(default)]
     pub genre_tags: bool,
@@ -681,6 +689,10 @@ pub struct NodeSettingsUpdate {
     pub copy_rate: Option<u64>,
     #[serde(default)]
     pub dev_outputs: Option<bool>,
+    #[serde(default)]
+    pub suggested_tags: Option<bool>,
+    #[serde(default)]
+    pub pinakes_base: Option<String>,
     #[serde(default)]
     pub genre_tags: Option<bool>,
     #[serde(default)]
@@ -1520,6 +1532,9 @@ pub struct DiscoverQuery {
     /// One card (`/discover/item`): its canonical or service URL.
     #[serde(default)]
     pub uri: Option<String>,
+    /// Include Pinakes suggested tags on `/discover/tag/{label}` (`true` by default).
+    #[serde(default)]
+    pub suggested: Option<bool>,
 }
 
 // `POST /v1/discover/describe` and `DiscoverItem` live in `pm_sources::types` (re-exported above).
@@ -1672,6 +1687,9 @@ pub struct ItemPage {
     /// from: the tags, or the node's lookup. None while unmatched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mb_match: Option<pm_library::matching::MbMatch>,
+    /// Pinakes suggested tags (`labels` and `genre` facts), ordered song -> album -> artist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_tags: Vec<pm_library::suggested_tags::SuggestedTag>,
 }
 
 /// One song on an item page (an album's tracks, an artist's top songs).

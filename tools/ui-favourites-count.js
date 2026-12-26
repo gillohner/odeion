@@ -143,6 +143,24 @@ const cases = [
         check(!state.errors.length, `1280 other + album focus: no page errors ${state.errors.join('; ')}`);
       } catch (e) { failed++; console.log(`FAIL 1280 other + album focus: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
     }
+    // Phone (360 px): 1,000+ other-service bookmarks format with fmtCount ("1,000 from other services")
+    {
+      const manyOther = Array.from({ length: 1000 }, (_, i) => `https://audius.co/sefa/track-${i + 1}`);
+      const { page, context, state } = await fx.create(browser, 360, {
+        mobile: true,
+        fixtures: {
+          '/favourites': { body: fav({ other: manyOther }) },
+          '/discover/describe': { body: manyOther.slice(0, 50).map((u, i) => ({ uri: u, page: u, title: `Other ${i + 1}`, site: 'audius.co', also_on: [], kind: 'track' })) },
+        },
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForFunction(() => /Bookmarks/.test((document.querySelector('#main .page-head h2') || {}).textContent || ''));
+        const count = await page.evaluate(() => document.querySelector('#main .page-head h2 .count')?.textContent || null);
+        check(count === '1,000 from other services', `360 phone 1000-other: count ${JSON.stringify(count)} (want "1,000 from other services")`);
+        check(!state.errors.length, `360 phone 1000-other: no page errors ${state.errors.join('; ')}`);
+      } catch (e) { failed++; console.log(`FAIL 360 phone 1000-other: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);

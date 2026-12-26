@@ -541,6 +541,8 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/discover/contents"),
             (Get, "/search"),
             (Get, "/search/tags"),
+            (Get, "/tags/suggested"),
+            (Get, "/tags/suggested/status"),
             (Get, "/item/{kind}/{id}"),
             (Get, "/item/{kind}/{id}/extras"),
             (Get, "/discover/uri"),
@@ -1489,7 +1491,9 @@ mod tests {
                                         (Verb::Delete, "/sources/tidal/unofficial/login")
                                             | (Verb::Delete, "/sources/qobuz/unofficial/login")
                                     );
-                                // Listeners have their own tags on their own homeserver (personal_tags.rs).
+                                // Listeners have their own tags on their own homeserver (personal_tags.rs)
+                                // and may read library suggested tags (`status` hides owner-only service
+                                // counts when called by non-owners).
                                 let opened_tags = matches!(
                                     *route,
                                     "/tags"
@@ -1498,6 +1502,8 @@ mod tests {
                                         | "/tags/suggestions"
                                         | "/tags/rename"
                                         | "/tags/merge"
+                                        | "/tags/suggested"
+                                        | "/tags/suggested/status"
                                         | "/home/tag"
                                 );
                                 if closed {

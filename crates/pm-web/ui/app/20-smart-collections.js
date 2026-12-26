@@ -350,44 +350,60 @@
       };
       $$('[data-smseedrm]', main).forEach((b) => b.onclick = () => { const i = Number(b.dataset.smseedrm); sync(); cur.seeds.splice(i, 1); draw(cur.seeds.length ? `[data-smseedrm="${Math.min(i, cur.seeds.length - 1)}"]` : '#smseedq'); preview(); });
 
-      const preview = () => {
-        clearTimeout(t);
-        if (prevAbort) { prevAbort.abort(); prevAbort = null; }
-        t = setTimeout(async () => {
-          if (state.view !== 'smart-edit' || !$('#smname')) return;
-          sync();
-          const box = $('#smprev'); const notes = $('#smnotes'); const cnt = $('#smcount');
-          if (!box) return;
-          const pg = ++prevGen;
-          if (!(cur.tags || []).length && !filled().length && !(cur.seeds || []).length) {
-            box.innerHTML = '<p class="muted small">Add a tag, rule, or seed to see which songs match.</p>';
-            if (notes) notes.innerHTML = '';
-            if (cnt) cnt.textContent = '';
-            return;
+      const runPreview = async (refocus = false) => {
+        if (state.view !== 'smart-edit' || !$('#smname')) return;
+        sync();
+        const box = $('#smprev'); const notes = $('#smnotes'); const cnt = $('#smcount');
+        if (!box) return;
+        const pg = ++prevGen;
+        if (!(cur.tags || []).length && !filled().length && !(cur.seeds || []).length) {
+          box.innerHTML = '<p class="muted small">Add a tag, rule, or seed to see which songs match.</p>';
+          if (notes) notes.innerHTML = '';
+          if (cnt) cnt.textContent = '';
+          return;
+        }
+        const had = refocus && box.contains(document.activeElement);
+        const act = had ? watchAct(true) : null;
+        const ac = prevAbort = new AbortController();
+        if (cnt) cnt.textContent = '';
+        if (notes) notes.innerHTML = '';
+        box.innerHTML = '<p class="muted small">Looking for matching songs…</p>';
+        try {
+          const r = await api('POST', '/smart/preview', { ...body(), limit: Math.min(cur.limit, 20) }, { signal: ac.signal });
+          if (pg !== prevGen || state.view !== 'smart-edit' || !$('#smname')) return;
+          const noteBits = [];
+          if (r.unchecked) noteBits.push(`<p class="muted small" id="smuncheck">${countOf(r.unchecked, 'songs')} left out because a rule cannot be checked on them.</p>`);
+          if (r.network_note) noteBits.push(`<p class="muted small">${esc(r.network_note)}</p>`);
+          if (notes) notes.innerHTML = noteBits.join('');
+          if (cnt) cnt.textContent = `${countOf(r.matched, 'songs')} match${r.unchecked ? ` · ${countOf(r.unchecked, 'songs')} left out` : ''}`;
+          const songs = smartSongsOf(r);
+          box.innerHTML = songs.length ? songRows(songs, { numbers: 'index', under: smartRowUnder }) : '<p class="muted small">No song matches yet.</p>';
+          if (songs.length) bindSongRows(box, songs, {});
+          if (had && !(act && act.acted()) && lostFocus()) {
+            const to = $('[data-srow] [data-smore], [data-srow] [data-cmore]', box) || $('#smsave', main);
+            if (to) to.focus({ preventScroll: true });
           }
-          const ac = prevAbort = new AbortController();
+        } catch (e) {
+          if (e && e.name === 'AbortError') return;
+          if (ac.signal.aborted || pg !== prevGen || state.view !== 'smart-edit' || !$('#smname')) return;
           if (cnt) cnt.textContent = '';
           if (notes) notes.innerHTML = '';
-          box.innerHTML = '<p class="muted small">Looking for matching songs…</p>';
-          try {
-            const r = await api('POST', '/smart/preview', { ...body(), limit: Math.min(cur.limit, 20) }, { signal: ac.signal });
-            if (pg !== prevGen || state.view !== 'smart-edit' || !$('#smname')) return;
-            const noteBits = [];
-            if (r.unchecked) noteBits.push(`<p class="muted small" id="smuncheck">${countOf(r.unchecked, 'songs')} left out because a rule cannot be checked on them.</p>`);
-            if (r.network_note) noteBits.push(`<p class="muted small">${esc(r.network_note)}</p>`);
-            if (notes) notes.innerHTML = noteBits.join('');
-            if (cnt) cnt.textContent = `${countOf(r.matched, 'songs')} match${r.unchecked ? ` · ${countOf(r.unchecked, 'songs')} left out` : ''}`;
-            const songs = smartSongsOf(r);
-            box.innerHTML = songs.length ? songRows(songs, { numbers: 'index', under: smartRowUnder }) : '<p class="muted small">No song matches yet.</p>';
-            if (songs.length) bindSongRows(box, songs, {});
-          } catch (e) {
-            if (e && e.name === 'AbortError') return;
-            if (ac.signal.aborted || pg !== prevGen || state.view !== 'smart-edit' || !$('#smname')) return;
-            if (cnt) cnt.textContent = '';
-            if (notes) notes.innerHTML = '';
-            box.innerHTML = `<p class="muted small">${esc(e.message)}</p>`;
+          box.innerHTML = failedHtml(e, 'smprevretry');
+          const rb = $('#smprevretry', box);
+          if (rb) {
+            rb.onkeydown = noRepeat;
+            rb.onclick = () => preview(true);
+            if (had && !(act && act.acted()) && lostFocus()) rb.focus({ preventScroll: true });
           }
-        }, 350);
+        } finally {
+          if (act) act.stop();
+        }
+      };
+      const preview = (now = false) => {
+        clearTimeout(t);
+        if (prevAbort) { prevAbort.abort(); prevAbort = null; }
+        if (now) { runPreview(true); return; }
+        t = setTimeout(() => runPreview(false), 350);
       };
       main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit') && e.target.id !== 'smtagq' && e.target.id !== 'smname') preview(); };
       main.onchange = (e) => {

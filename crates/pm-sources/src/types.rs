@@ -357,6 +357,9 @@ pub struct DiscoverItem {
     /// Person who tagged or shared it, when attributed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<PersonCard>,
+    /// Label when this item appears only via a Pinakes suggested tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested: Option<String>,
     /// Why naming this link failed (`None` when named or not looked up).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

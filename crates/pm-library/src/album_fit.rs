@@ -179,6 +179,20 @@ pub fn compact_answer(v: &Value) -> Value {
             &["id", "title", "primary-type", "secondary-types"],
         )
     };
+    let credits = |v: &Value| -> Option<Value> {
+        let list = v["artist-credit"].as_array()?;
+        let out: Vec<Value> = list
+            .iter()
+            .map(|c| {
+                let mut x = pick(c, &["name", "joinphrase"]);
+                if c["artist"].is_object() {
+                    x["artist"] = pick(&c["artist"], &["id", "name"]);
+                }
+                x
+            })
+            .collect();
+        Some(Value::Array(out))
+    };
     if v.get("media").is_some() {
         let media: Vec<Value> = v["media"]
             .as_array()
@@ -201,6 +215,9 @@ pub fn compact_answer(v: &Value) -> Value {
             })
             .collect();
         let mut out = pick(v, &["id", "title"]);
+        if let Some(c) = credits(v) {
+            out["artist-credit"] = c;
+        }
         out["release-group"] = group(v);
         out["media"] = Value::Array(media);
         return out;
@@ -213,9 +230,8 @@ pub fn compact_answer(v: &Value) -> Value {
                 if let Some(m) = r["media"].as_array() {
                     x["media"] = Value::Array(m.iter().map(|m| pick(m, &["track-count"])).collect());
                 }
-                if let Some(c) = r["artist-credit"].as_array() {
-                    x["artist-credit"] =
-                        Value::Array(c.iter().map(|c| pick(c, &["name", "joinphrase"])).collect());
+                if let Some(c) = credits(r) {
+                    x["artist-credit"] = c;
                 }
                 x["release-group"] = group(r);
                 x
@@ -1259,6 +1275,48 @@ mod tests {
         assert_eq!(
             release_candidates(&b, 12, &answer, 3),
             vec![Mbid::parse(REL).unwrap()]
+        );
+    }
+
+    #[test]
+    fn compact_answer_keeps_artist_ids_on_release_and_search() {
+        let lookup = json!({
+            "id": REL,
+            "title": "Album",
+            "artist-credit": [{
+                "name": "Band",
+                "joinphrase": "",
+                "artist": {"id": "11111111-1111-1111-1111-111111111111", "name": "Band", "sort-name": "Band"}
+            }],
+            "release-group": {"id": "22222222-2222-2222-2222-222222222222", "title": "Album"},
+            "media": [{"position": 1, "track-count": 1, "tracks": [{"position": 1, "title": "One", "recording": {"id": "33333333-3333-3333-3333-333333333333", "title": "One"}}]}],
+            "text-representation": {"language": "eng"}
+        });
+        let compacted = compact_answer(&lookup);
+        assert_eq!(
+            compacted["artist-credit"][0]["artist"]["id"],
+            "11111111-1111-1111-1111-111111111111"
+        );
+        assert!(compacted["artist-credit"][0]["artist"].get("sort-name").is_none());
+        assert!(compacted.get("text-representation").is_none());
+
+        let search = json!({
+            "releases": [{
+                "id": REL,
+                "score": 100,
+                "title": "Album",
+                "track-count": 1,
+                "artist-credit": [{
+                    "name": "Band",
+                    "artist": {"id": "11111111-1111-1111-1111-111111111111", "name": "Band"}
+                }],
+                "release-group": {"id": "22222222-2222-2222-2222-222222222222", "primary-type": "Album"}
+            }]
+        });
+        let compacted_search = compact_answer(&search);
+        assert_eq!(
+            compacted_search["releases"][0]["artist-credit"][0]["artist"]["id"],
+            "11111111-1111-1111-1111-111111111111"
         );
     }
 }

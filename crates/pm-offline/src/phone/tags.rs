@@ -193,6 +193,7 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
         Ok(x) => x,
         Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
+    let mut need_suggested = false;
     if let Err(e) = data::change(&p, |l| {
         l.tags.insert(
             id.clone(),
@@ -213,10 +214,14 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
             tag.created_at,
             None,
         );
+        need_suggested = super::suggested::record_wanted_in_local(l, &url, "track");
     }) {
         return data::not_kept(e);
     }
     p.data_soon();
+    if need_suggested {
+        super::suggested::spawn_if_idle(&p);
+    }
     let tags = data::load(&p).map(|l| entries_for(&l, &url)).unwrap_or_default();
     Json(json!({ "uri": url, "tags": tags, "synced": false })).into_response()
 }
@@ -513,8 +518,9 @@ pub(crate) async fn suggestions(State(p): State<Arc<Phone>>, Query(q): Query<Tag
         Ok(l) => l,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
-    let on_target: HashSet<String> = data::item_url(&p, q.uri.as_deref(), q.track_id)
-        .ok()
+    let target_url = data::item_url(&p, q.uri.as_deref(), q.track_id).ok();
+    let on_target: HashSet<String> = target_url
+        .as_deref()
         .map(|u| {
             l.tags
                 .values()
@@ -529,7 +535,40 @@ pub(crate) async fn suggestions(State(p): State<Arc<Phone>>, Query(q): Query<Tag
         .take(12)
         .map(|s| json!({ "label": s.label, "count": s.count }))
         .collect();
-    Json(json!({ "mine": mine, "following": [], "genres": [] })).into_response()
+    let mut seen: HashSet<String> = on_target;
+    for m in &mine {
+        if let Some(lb) = m["label"].as_str() {
+            seen.insert(lb.to_string());
+        }
+    }
+    let suggested: Vec<Value> = target_url
+        .as_deref()
+        .map(|u| {
+            let from = match pm_pubky::tags_util::kind_of_music_uri(u, "track") {
+                "artist" => "artist",
+                "album" => "album",
+                _ => match super::item::service_item_of_url(u).map(|(_, k, _)| k) {
+                    Some("album") => "album",
+                    Some("artist") => "artist",
+                    _ => "song",
+                },
+            };
+            let artist_names: Vec<String> = p
+                .songs
+                .list()
+                .into_iter()
+                .filter(|s| q.track_id == Some(s.id) || s.canonical.as_deref() == Some(u))
+                .flat_map(|s| s.artists)
+                .collect();
+            let artist_refs: Vec<&str> = artist_names.iter().map(String::as_str).collect();
+            super::suggested::tags_for_sources_excluding(&l, &[(from, u)], &artist_refs)
+                .into_iter()
+                .filter(|s| seen.insert(s.label.clone()))
+                .map(|s| json!({ "label": s.label, "origin": format!("suggested:{}", s.from), "count": 0, "by": [] }))
+                .collect()
+        })
+        .unwrap_or_default();
+    Json(json!({ "mine": mine, "following": [], "suggested": suggested, "genres": [] })).into_response()
 }
 
 /// `GET /v1/search/tags?prefix=`.

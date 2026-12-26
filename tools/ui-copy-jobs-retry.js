@@ -422,11 +422,11 @@ async function runWidth(browser, width) {
       await bringDlg.waitFor();
       await bringDlg.locator('[data-field]').fill('   ');
       await bringDlg.locator('.choice.primary').click();
-      await sleep(150);
+      await until(async () => /Enter a folder path/.test(await page.textContent('#toast').catch(() => '')));
       check(await bringDlg.isVisible() && mirrorCalls.length === 0 && await page.evaluate(() => document.activeElement === document.querySelector('dialog.dialog[open] [data-field]')), `${tag} bringFiles: blank Folder keeps dialog open, sends nothing, and focuses Folder (${mirrorCalls.length})`);
       await bringDlg.locator('[data-field]').fill('/bad/dir');
       await bringDlg.locator('.choice.primary').click();
-      await sleep(200);
+      await until(async () => mirrorCalls.length === 1 && /Cannot write to \/bad\/dir/.test(await page.textContent('#toast').catch(() => '')));
       check(await bringDlg.isVisible() && mirrorCalls.length === 1 && await bringDlg.locator('[data-field]').inputValue() === '/bad/dir', `${tag} bringFiles: error keeps dialog open with typed Folder (${mirrorCalls.length})`);
       await bringDlg.locator('[data-field]').fill('/good/dir');
       await bringDlg.locator('.choice.primary').click();

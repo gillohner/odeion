@@ -34,10 +34,16 @@ pub enum Card {
 
 type Inflight = Shared<BoxFuture<'static, Card>>;
 
+#[derive(Default)]
+struct ReaderCache {
+    epoch: u64,
+    map: HashMap<String, (Instant, Card)>,
+}
+
 pub struct PinakesReader {
     /// How long a pending or unknown answer stands (tests shorten it).
     pub retry_after: Mutex<Duration>,
-    cache: Mutex<HashMap<String, (Instant, Card)>>,
+    cache: Mutex<ReaderCache>,
     inflight: Mutex<HashMap<String, Inflight>>,
     last_resolve: tokio::sync::Mutex<Option<Instant>>,
 }
@@ -54,9 +60,12 @@ impl Default for PinakesReader {
 }
 
 impl PinakesReader {
-    fn cached(&self, uri: &str) -> Option<Card> {
+    pub(crate) fn cached(&self, uri: &str, current_epoch: u64) -> Option<Card> {
         let c = self.cache.lock().expect("reader cache");
-        let (at, card) = c.get(uri)?;
+        if c.epoch != current_epoch {
+            return None;
+        }
+        let (at, card) = c.map.get(uri)?;
         let ttl = if matches!(card, Card::Found(_)) {
             FOUND_TTL
         } else {
@@ -65,11 +74,18 @@ impl PinakesReader {
         (at.elapsed() < ttl).then(|| card.clone())
     }
 
-    fn remember(&self, uri: &str, card: &Card) {
-        self.cache
-            .lock()
-            .expect("reader cache")
-            .insert(uri.to_string(), (Instant::now(), card.clone()));
+    pub(crate) fn remember(&self, uri: &str, card: &Card, start_epoch: u64) {
+        let mut c = self.cache.lock().expect("reader cache");
+        if c.epoch != start_epoch {
+            return;
+        }
+        c.map.insert(uri.to_string(), (Instant::now(), card.clone()));
+    }
+
+    pub fn clear(&self, new_epoch: u64) {
+        let mut c = self.cache.lock().expect("reader cache");
+        c.epoch = new_epoch;
+        c.map.clear();
     }
 
     /// Wait for the next resolve slot.
@@ -92,19 +108,28 @@ pub async fn card(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     if crate::activity::is_search_link(&uri) {
         return Card::Unknown;
     }
-    if let Some(c) = s.pinakes_reader.cached(&uri) {
+    let (start_epoch, maybe_d) = s.discovery_snapshot();
+    if let Some(c) = s.pinakes_reader.cached(&uri, start_epoch) {
         return c;
     }
-    let Some(d) = s.discovery() else {
+    let Some(d) = maybe_d else {
         return Card::Unknown;
     };
     match d.resource_for(&uri).await {
         Ok(Some(r)) => {
+            if s.pinakes_epoch() != start_epoch {
+                return Card::Unknown;
+            }
             let c = Card::Found(Box::new(r));
-            s.pinakes_reader.remember(&uri, &c);
+            s.pinakes_reader.remember(&uri, &c, start_epoch);
+            crate::suggested_tags::ingest_reader_card(s, &uri, &c, start_epoch);
             return c;
         }
-        Ok(None) => {}
+        Ok(None) => {
+            if s.pinakes_epoch() != start_epoch {
+                return Card::Unknown;
+            }
+        }
         Err(e) => {
             tracing::debug!(%uri, "pinakes by-uri: {e}");
             return Card::Unknown;
@@ -122,16 +147,21 @@ pub async fn card_now(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     if crate::activity::is_search_link(&uri) {
         return Card::Unknown;
     }
-    if let Some(c) = s.pinakes_reader.cached(&uri) {
+    let (start_epoch, maybe_d) = s.discovery_snapshot();
+    if let Some(c) = s.pinakes_reader.cached(&uri, start_epoch) {
         return c;
     }
-    let Some(d) = s.discovery() else {
+    let Some(d) = maybe_d else {
         return Card::Unknown;
     };
     match d.resource_for(&uri).await {
         Ok(Some(r)) => {
+            if s.pinakes_epoch() != start_epoch {
+                return Card::Unknown;
+            }
             let c = Card::Found(Box::new(r));
-            s.pinakes_reader.remember(&uri, &c);
+            s.pinakes_reader.remember(&uri, &c, start_epoch);
+            crate::suggested_tags::ingest_reader_card(s, &uri, &c, start_epoch);
             c
         }
         Ok(None) => {
@@ -175,10 +205,14 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
             let read = tokio::spawn(async move {
                 // (its place is given up when the read ends, however it ends)
                 let _place = Place(st.clone(), u.clone());
-                let card = match st.discovery() {
+                let (start_epoch, maybe_d) = st.discovery_snapshot();
+                let card = match maybe_d {
                     None => Card::Unknown,
                     Some(d) => {
                         st.pinakes_reader.pace().await;
+                        if st.pinakes_epoch() != start_epoch {
+                            return Card::Unknown;
+                        }
                         match d.pinakes().resolve(&u).await {
                             Ok(r) if r.card.is_ok() => Card::Found(Box::new(r)),
                             Ok(r) => Card::Reading(Some(Box::new(r))),
@@ -190,7 +224,10 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
                         }
                     }
                 };
-                st.pinakes_reader.remember(&u, &card);
+                if st.pinakes_epoch() == start_epoch {
+                    st.pinakes_reader.remember(&u, &card, start_epoch);
+                    crate::suggested_tags::ingest_reader_card(&st, &u, &card, start_epoch);
+                }
                 card
             });
             let f: Inflight = async move { read.await.unwrap_or(Card::Unknown) }
@@ -212,7 +249,8 @@ pub fn resolve_later(s: &std::sync::Arc<NodeState>, uris: Vec<String>) {
     let st = s.clone();
     tokio::spawn(async move {
         for u in uris {
-            if st.pinakes_reader.cached(&u).is_none() {
+            let epoch = st.pinakes_epoch();
+            if st.pinakes_reader.cached(&u, epoch).is_none() {
                 resolve(&st, &u).await;
             }
         }

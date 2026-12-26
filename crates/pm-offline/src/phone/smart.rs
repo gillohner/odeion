@@ -83,15 +83,20 @@ pub(crate) async fn create(State(p): State<Arc<Phone>>, Json(b): Json<CreateSmar
         rules,
         updated_at: now,
     };
+    let is_local_only = item.rules.reach == "suggested";
     let resp = smart_json(&item);
     if let Err(e) = data::change(&p, |l| {
         l.smart_synced = true;
         l.smart.insert(id.clone(), item);
-        data::queue_smart_op(l, id.clone(), now);
+        if !is_local_only {
+            data::queue_smart_op(l, id.clone(), now);
+        }
     }) {
         return data::not_kept(e);
     }
-    p.data_soon();
+    if !is_local_only {
+        p.data_soon();
+    }
     (StatusCode::CREATED, Json(resp)).into_response()
 }
 
@@ -110,10 +115,16 @@ pub(crate) async fn update(
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
     let mut updated = None;
+    let mut rejected_switch = false;
+    let mut should_sync = false;
     if let Err(e) = data::change(&p, |l| {
-        let Some(cur) = l.smart.get_mut(&id) else {
+        let Some(mut cur) = l.smart.get(&id).cloned() else {
             return;
         };
+        if (cur.rules.reach == "suggested") != (rules.reach == "suggested") {
+            rejected_switch = true;
+            return;
+        }
         l.smart_synced = true;
         let now = pm_pubky::ids::now_micros();
         if let Some(n) = validated_name {
@@ -121,28 +132,44 @@ pub(crate) async fn update(
         }
         cur.rules = rules;
         cur.updated_at = now;
+        should_sync = cur.rules.reach != "suggested";
         updated = Some(cur.clone());
-        data::queue_smart_op(l, id.clone(), now);
+        l.smart.insert(id.clone(), cur);
+        if should_sync {
+            data::queue_smart_op(l, id.clone(), now);
+        }
     }) {
         return data::not_kept(e);
+    }
+    if rejected_switch {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "You can\u{2019}t switch a saved collection between Suggested and other choices; make a new collection instead.",
+        );
     }
     let Some(s) = updated else {
         return err(StatusCode::NOT_FOUND, "Smart collection not found");
     };
-    p.data_soon();
+    if should_sync {
+        p.data_soon();
+    }
     Json(smart_json(&s)).into_response()
 }
 
 /// `DELETE /v1/smart/{id}`.
 pub(crate) async fn delete(State(p): State<Arc<Phone>>, Path(id): Path<String>) -> Response {
     let mut removed = false;
+    let mut should_sync = false;
     if let Err(e) = data::change(&p, |l| {
-        if l.smart.remove(&id).is_some() {
+        if let Some(old) = l.smart.remove(&id) {
             removed = true;
             l.smart_synced = true;
-            let now = pm_pubky::ids::now_micros();
-            l.smart_deleted.insert(id.clone(), now);
-            data::queue_smart_op(l, id.clone(), now);
+            should_sync = old.rules.reach != "suggested";
+            if should_sync {
+                let now = pm_pubky::ids::now_micros();
+                l.smart_deleted.insert(id.clone(), now);
+                data::queue_smart_op(l, id.clone(), now);
+            }
         }
     }) {
         return data::not_kept(e);
@@ -150,7 +177,9 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Path(id): Path<String>) 
     if !removed {
         return err(StatusCode::NOT_FOUND, "Smart collection not found");
     }
-    p.data_soon();
+    if should_sync {
+        p.data_soon();
+    }
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -201,6 +230,7 @@ struct Cand {
     reason: Option<String>,
     sites: Vec<String>,
     tags: HashSet<String>,
+    suggested_tags: Vec<String>,
     network_tags: HashSet<String>,
     from_network: bool,
     bookmarked: bool,
@@ -328,111 +358,201 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     let bm_urls: HashMap<String, String> = l.bookmarks.keys().map(|u| (norm_url(u), u.clone())).collect();
 
     let mut by_key: HashMap<String, Cand> = HashMap::new();
+    let mut extra_cands: Vec<Cand> = Vec::new();
 
-    // 1. Local phone songs + own tags
-    for s in &local_songs {
-        let uri = s.canonical.clone().unwrap_or_else(|| format!("track:{}", s.id));
-        let k = norm_url(&uri);
-        let ut: HashSet<String> = user_tags.get(&k).map(|(_, set)| set.clone()).unwrap_or_default();
-        by_key.entry(k.clone()).or_insert(Cand {
-            uri,
-            title: Some(s.title.clone()),
-            artist: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
-            year: s.year,
-            image: s
-                .cover
-                .is_some()
-                .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
-                .flatten(),
-            duration_ms: s.duration_ms.filter(|&d| d > 0),
-            song: Some(s.clone()),
-            stream_uri: None,
-            plays_from: Some(json!({ "service": "library", "label": "This phone" })),
-            reason: None,
-            sites: vec!["This phone".into()],
-            tags: ut,
-            network_tags: HashSet::new(),
-            from_network: false,
-            bookmarked: bm_urls.contains_key(&k),
-            service_lookup: None,
-        });
-    }
-
-    // 2. Tagged & bookmarked music URIs not on this phone (service links AND MBID/ISRC links, `c5`/`b5`)
-    let non_local_uris: Vec<(String, String, HashSet<String>)> = user_tags
-        .iter()
-        .map(|(k, (orig, set))| (k.clone(), orig.clone(), set.clone()))
-        .chain(
-            bm_urls
-                .iter()
-                .filter(|(k, _)| !user_tags.contains_key(*k))
-                .map(|(k, orig)| (k.clone(), orig.clone(), HashSet::new())),
-        )
-        .collect();
-    for (k_url, orig_uri, tags) in non_local_uris {
-        if by_key.contains_key(&k_url) || pm_pubky::schemas::post_uri(&orig_uri).is_some() {
-            continue;
-        }
-        if let Some((svc, kind, sid)) = item::service_item_of_url(&orig_uri) {
-            if kind != "track" {
-                continue;
-            }
-            let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
-            by_key.insert(
-                k_url.clone(),
-                Cand {
-                    uri: orig_uri,
-                    title: None,
-                    artist: None,
-                    year: None,
-                    image: None,
-                    duration_ms: None,
-                    song: None,
-                    stream_uri: on.then(|| format!("{svc}:track:{sid}")),
-                    plays_from: on.then(|| json!({ "service": svc, "label": service_label(svc) })),
-                    reason: (!on).then(|| format!("Connect {} in Sources to play", service_label(svc))),
-                    sites: vec![service_label(svc)],
-                    tags,
+    if rules.reach == "suggested" {
+        if super::suggested::enabled(l) {
+            for m in super::suggested::merged_songs(p, l) {
+                let (stream_uri, plays_from, reason, sites, service_lookup) = if m.song.is_some() {
+                    (
+                        None,
+                        Some(json!({ "service": "library", "label": "This phone" })),
+                        None,
+                        vec!["This phone".into()],
+                        None,
+                    )
+                } else {
+                    match item::service_item_of_url(&m.primary_uri) {
+                        Some((svc, "track", sid)) => {
+                            let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
+                            (
+                                on.then(|| format!("{svc}:track:{sid}")),
+                                on.then(|| json!({ "service": svc, "label": service_label(svc) })),
+                                (!on).then(|| format!("Connect {} in Sources to play", service_label(svc))),
+                                vec![service_label(svc)],
+                                on.then_some((svc, sid)),
+                            )
+                        }
+                        _ => (
+                            None,
+                            None,
+                            Some("Keep it on a node or open it in a connected service to play".into()),
+                            Vec::new(),
+                            None,
+                        ),
+                    }
+                };
+                extra_cands.push(Cand {
+                    uri: m.primary_uri,
+                    title: m.song.as_ref().map(|s| s.title.clone()),
+                    artist: if let Some(s) = &m.song {
+                        (!s.artists.is_empty()).then(|| s.artists.join(", "))
+                    } else {
+                        (!m.artist_names.is_empty()).then(|| m.artist_names.join(", "))
+                    },
+                    year: m.song.as_ref().and_then(|s| s.year),
+                    image: m.song.as_ref().and_then(|s| {
+                        s.cover
+                            .is_some()
+                            .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
+                            .flatten()
+                    }),
+                    duration_ms: m.song.as_ref().and_then(|s| s.duration_ms).filter(|&d| d > 0),
+                    song: m.song,
+                    stream_uri,
+                    plays_from,
+                    reason,
+                    sites,
+                    tags: m.user_tags,
+                    suggested_tags: m.suggested_tags,
                     network_tags: HashSet::new(),
                     from_network: false,
-                    bookmarked: bm_urls.contains_key(&k_url),
-                    service_lookup: on.then_some((svc, sid)),
-                },
-            );
-        } else if let Ok(mu) = pm_model::MusicUri::parse(&orig_uri) {
-            if !matches!(
-                mu,
-                pm_model::MusicUri::Recording { .. } | pm_model::MusicUri::Isrc { .. }
-            ) {
+                    bookmarked: m.bookmarked,
+                    service_lookup,
+                });
+            }
+        }
+    } else {
+        // 1. Local phone songs + own tags (`me` / `following` / `all` keep files and links apart)
+        for s in &local_songs {
+            let uri = s.canonical.clone().unwrap_or_else(|| format!("track:{}", s.id));
+            let k = norm_url(&uri);
+            let ut: HashSet<String> = user_tags.get(&k).map(|(_, set)| set.clone()).unwrap_or_default();
+            let artist_refs: Vec<&str> = s.artists.iter().map(String::as_str).collect();
+            by_key.entry(k.clone()).or_insert(Cand {
+                uri: uri.clone(),
+                title: Some(s.title.clone()),
+                artist: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+                year: s.year,
+                image: s
+                    .cover
+                    .is_some()
+                    .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
+                    .flatten(),
+                duration_ms: s.duration_ms.filter(|&d| d > 0),
+                song: Some(s.clone()),
+                stream_uri: None,
+                plays_from: Some(json!({ "service": "library", "label": "This phone" })),
+                reason: None,
+                sites: vec!["This phone".into()],
+                tags: ut,
+                suggested_tags: super::suggested::tags_for_sources_excluding(
+                    l,
+                    &[("song", &uri)],
+                    &artist_refs,
+                )
+                .into_iter()
+                .map(|t| t.label)
+                .collect(),
+                network_tags: HashSet::new(),
+                from_network: false,
+                bookmarked: bm_urls.contains_key(&k),
+                service_lookup: None,
+            });
+        }
+
+        // 2. Tagged & bookmarked music URIs not on this phone (service links AND MBID/ISRC links, `c5`/`b5`)
+        let non_local_uris: Vec<(String, String, HashSet<String>)> = user_tags
+            .iter()
+            .map(|(k, (orig, set))| (k.clone(), orig.clone(), set.clone()))
+            .chain(
+                bm_urls
+                    .iter()
+                    .filter(|(k, _)| !user_tags.contains_key(*k))
+                    .map(|(k, orig)| (k.clone(), orig.clone(), HashSet::new())),
+            )
+            .collect();
+        for (k_url, orig_uri, tags) in non_local_uris {
+            if by_key.contains_key(&k_url) || pm_pubky::schemas::post_uri(&orig_uri).is_some() {
                 continue;
             }
-            by_key.insert(
-                k_url.clone(),
-                Cand {
-                    uri: orig_uri,
-                    title: None,
-                    artist: None,
-                    year: None,
-                    image: None,
-                    duration_ms: None,
-                    song: None,
-                    stream_uri: None,
-                    plays_from: None,
-                    reason: Some("Keep it on a node or open it in a connected service to play".into()),
-                    sites: Vec::new(),
-                    tags,
-                    network_tags: HashSet::new(),
-                    from_network: false,
-                    bookmarked: bm_urls.contains_key(&k_url),
-                    service_lookup: None,
-                },
-            );
+            let suggested_for_uri = || -> Vec<String> {
+                let cached_artists = l
+                    .suggested_cache
+                    .get(&orig_uri)
+                    .map(|c| c.artist_names.as_slice())
+                    .unwrap_or(&[]);
+                let artist_refs: Vec<&str> = cached_artists.iter().map(String::as_str).collect();
+                super::suggested::tags_for_sources_excluding(l, &[("song", &orig_uri)], &artist_refs)
+                    .into_iter()
+                    .map(|t| t.label)
+                    .collect()
+            };
+            if let Some((svc, kind, sid)) = item::service_item_of_url(&orig_uri) {
+                if kind != "track" {
+                    continue;
+                }
+                let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
+                let suggested_tags = suggested_for_uri();
+                by_key.insert(
+                    k_url.clone(),
+                    Cand {
+                        uri: orig_uri,
+                        title: None,
+                        artist: None,
+                        year: None,
+                        image: None,
+                        duration_ms: None,
+                        song: None,
+                        stream_uri: on.then(|| format!("{svc}:track:{sid}")),
+                        plays_from: on.then(|| json!({ "service": svc, "label": service_label(svc) })),
+                        reason: (!on).then(|| format!("Connect {} in Sources to play", service_label(svc))),
+                        sites: vec![service_label(svc)],
+                        tags,
+                        suggested_tags,
+                        network_tags: HashSet::new(),
+                        from_network: false,
+                        bookmarked: bm_urls.contains_key(&k_url),
+                        service_lookup: on.then_some((svc, sid)),
+                    },
+                );
+            } else if let Ok(mu) = pm_model::MusicUri::parse(&orig_uri) {
+                if !matches!(
+                    mu,
+                    pm_model::MusicUri::Recording { .. } | pm_model::MusicUri::Isrc { .. }
+                ) {
+                    continue;
+                }
+                let suggested_tags = suggested_for_uri();
+                by_key.insert(
+                    k_url.clone(),
+                    Cand {
+                        uri: orig_uri,
+                        title: None,
+                        artist: None,
+                        year: None,
+                        image: None,
+                        duration_ms: None,
+                        song: None,
+                        stream_uri: None,
+                        plays_from: None,
+                        reason: Some("Keep it on a node or open it in a connected service to play".into()),
+                        sites: Vec::new(),
+                        tags,
+                        suggested_tags,
+                        network_tags: HashSet::new(),
+                        from_network: false,
+                        bookmarked: bm_urls.contains_key(&k_url),
+                        service_lookup: None,
+                    },
+                );
+            }
         }
     }
 
-    // 3. Network Pinakes tags when reach != "me" (`smart_network.rs` alignment, `c3`)
+    // 3. Network Pinakes tags when reach != "me" and != "suggested" (`smart_network.rs` alignment, `c3`)
     let mut network_note: Option<String> = None;
-    if rules.reach != "me" && !rules.tags.is_empty() {
+    if !matches!(rules.reach.as_str(), "me" | "suggested") && !rules.tags.is_empty() {
         let viewer = match rules.reach.as_str() {
             "all" => None,
             _ => match p.pubky.clone() {
@@ -547,6 +667,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                             reason,
                                             sites,
                                             tags: ut,
+                                            suggested_tags: Vec::new(),
                                             network_tags: net_tags,
                                             from_network: true,
                                             bookmarked: bm_urls.contains_key(&k),
@@ -581,7 +702,23 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
 
     let mut tag_matched: Vec<Cand> = by_key
         .into_values()
-        .filter(|c| reach_matches_tags(rules, &want_tags, c.from_network, &c.tags, &c.network_tags))
+        .chain(extra_cands)
+        .filter(|c| {
+            if rules.reach == "suggested" {
+                !want_tags.is_empty()
+                    && if rules.tags_match == "all" {
+                        want_tags
+                            .iter()
+                            .all(|w| c.suggested_tags.iter().any(|s| norm_tag(s) == *w))
+                    } else {
+                        want_tags
+                            .iter()
+                            .any(|w| c.suggested_tags.iter().any(|s| norm_tag(s) == *w))
+                    }
+            } else {
+                reach_matches_tags(rules, &want_tags, c.from_network, &c.tags, &c.network_tags)
+            }
+        })
         .collect();
 
     // Fill cached metadata synchronously for all tag-matched candidates first.
@@ -751,6 +888,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 "sources": [],
                 "sites": c.sites,
                 "tags": tags,
+                "suggested": c.suggested_tags,
                 "page": c.uri,
             })
         })

@@ -442,9 +442,10 @@
   // is (before, they ended it, so Play stopped spinning while the songs were still read and spun
   // nothing when they started); a Play pressed meanwhile still takes over
   // (`secs`: how long without an answer; a collection's songs are looked up on the node in one read, so its Play has longer)
-  const readWait = (zoneId, title, turnSignal, secs = 20) => {
+  // (`limitOnly`: an add: only the time limit, nothing says it is starting)
+  const readWait = (zoneId, title, turnSignal, secs = 20, limitOnly = false) => {
     // (a readAndPlay-pinned This browser start after switching to a speaker keeps its 20 s abort without overwriting the speaker's spinner)
-    const quiet = zoneId === BROWSER && !isBrowser();
+    const quiet = limitOnly || (zoneId === BROWSER && !isBrowser());
     let s = null; let p = null;
     if (!quiet) { startWait('play', zoneId, title, true, true); s = state.starting; s.reads = true; p = s.anchor ? state.startAnchor : null; }
     let signal = turnSignal || null; let cut = null; let read = () => {};
