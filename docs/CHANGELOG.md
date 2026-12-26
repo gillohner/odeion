@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-26
 
+- **Signing in with a pasted API token keeps a newer token you are typing if the previous check is refused, and reports a timeout if the node’s answer is cut off after 15 s; importing a Spotify, TIDAL, or SoundCloud playlist while signed out or switched off tells you to sign in or turn it back on; and deleting the last listed reply while replies are still loading keeps the thread closed.** Tests: `tools/ui-logout-limit.js`, `tools/ui-service-library-focus.js`, `tools/ui-comments-focus.js`.
 - **Volume in *Now playing* and the volume panel now uses Mute and the slider without *−* and *+* buttons,** giving the slider the full width while keeping touch targets and safe first-touch behaviour. Tests: `tools/ui-nowplaying-phone.js`, `tools/ui-safari-remote.js`, `tools/ui-sound-pill-idle.js`, `tools/ui-zone-card-mute.js`.
 - **On a phone, song, album and artist initials fit inside their cover at 200 % text size,** instead of being clipped at the edges. Test: `tools/ui-hero-cover-fallback.js`.
 - **In *Edit smart collection* on a phone, *Add a rule* leaves room below a rule's remove button,** and a preview that fails to load offers *Try again* in place. Test: `tools/ui-smart-summary.js`.

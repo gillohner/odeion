@@ -650,7 +650,9 @@ const armGate = (sim, kind) => {
         { id: 'soundcloud', name: 'SoundCloud', btnAttr: 'data-scpl', plId: 'sc1', plName: 'Late Set', then: 'failed' },
         { id: 'spotify', name: 'Spotify', btnAttr: 'data-spl', plId: 'sp1', plName: 'Road Trip', then: 'goneWithDeviceFail' },
         { id: 'spotify', name: 'Spotify', btnAttr: 'data-spl', plId: 'sp1', plName: 'Road Trip', then: 'signedOut' },
+        { id: 'spotify', name: 'Spotify', btnAttr: 'data-spl', plId: 'sp1', plName: 'Road Trip', then: 'disabled' },
         { id: 'tidal', name: 'TIDAL', btnAttr: 'data-tpl', plId: 'tp1', plName: 'Night Drive', then: 'signedOut' },
+        { id: 'soundcloud', name: 'SoundCloud', btnAttr: 'data-scpl', plId: 'sc1', plName: 'Late Set', then: 'signedOut' },
       ]) {
         const im = await setup(browser, w, { live: true });
         let relOrder = null; let onOrderAsked = null; let holdOrder = false; let heldOrder = null;
@@ -661,6 +663,7 @@ const armGate = (sim, kind) => {
         let importedCount = 0;
         let scanning = true;
         let signedInNow = true;
+        let enabledNow = true;
         let failSourcesNow = false;
         await im.context.addInitScript(() => {
           const orig = window.setTimeout;
@@ -669,7 +672,7 @@ const armGate = (sim, kind) => {
         await im.page.route(/\/v1\/info$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...nodeInfo(), scanning }) }));
         await im.page.route(/\/v1\/sources$/, (r) => (failSourcesNow
           ? r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Sources unavailable' }) })
-          : r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.id, name: svc.name, enabled: true, healthy: signedInNow, status: signedInNow ? 'signed in' : 'not signed in', features: ['search'] }]) })));
+          : r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: svc.id, name: svc.name, enabled: enabledNow, healthy: signedInNow, status: signedInNow ? 'signed in' : 'not signed in', features: ['search'] }]) })));
         await im.page.route(/\/v1\/sources\/apps$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) }));
         if (svc.id === 'spotify') {
           await im.page.route(/\/v1\/sources\/spotify\/signin$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ source: 'spotify', ways: [], details: { status: { signed_in: signedInNow } } }) }));
@@ -721,8 +724,8 @@ const armGate = (sim, kind) => {
         // (TIDAL keeps its last list in this browser and shows it at once: without it, it loads as the others do)
         await im.page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('pm.srcmine.')) localStorage.removeItem(k); });
         const orderIn = async () => { const a = await heldOrder.response(); if (a) await a.finished(); return !!a; };
-        if (svc.then === 'signedOut') {
-          signedInNow = false;
+        if (svc.then === 'signedOut' || svc.then === 'disabled') {
+          if (svc.then === 'signedOut') signedInNow = false; else enabledNow = false;
           holdPlaylists = false;
           await im.page.evaluate(() => { const t = document.querySelector('#toast'); if (t) { t.classList.remove('show'); t.textContent = ''; } });
           scanning = false;
@@ -733,8 +736,9 @@ const armGate = (sim, kind) => {
           relOrder();
           const cameOut = await orderIn();
           await sleep(150);
-          const outToast = await im.page.evaluate(() => (document.querySelector('#toast')?.classList.contains('show') ? document.querySelector('#toast').textContent.trim() : ''));
-          check(!!outDrawn && cameOut && !(await im.page.$('dialog[open]')) && !/isn’t on .* any more/i.test(outToast), `${at} importPlaylist (${svc.id} signed out during play-order): does not claim playlist is gone (${JSON.stringify(outToast)})`);
+          const outToast = await until(() => im.page.evaluate(() => (document.querySelector('#toast')?.classList.contains('show') ? document.querySelector('#toast').textContent.trim() : '')), 1500) || '';
+          const wantToast = svc.then === 'disabled' ? `Turn ${svc.name} back on to import this playlist.` : `Sign in to ${svc.name} again to import this playlist.`;
+          check(!!outDrawn && cameOut && !(await im.page.$('dialog[open]')) && outToast === wantToast, `${at} importPlaylist (${svc.id} ${svc.then} during play-order): says ${svc.then === 'disabled' ? 'turn back on' : 'sign in again'} (${JSON.stringify(outToast)})`);
           await im.context.close(); continue;
         }
         scanning = false;

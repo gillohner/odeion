@@ -255,9 +255,16 @@
   // A node that never answers would keep Log out busy for good: 15 s in all, of them at most 5
   // for the renewal code (then skipped); the session end that gets no answer asks Try again
   const LOGOUT_MS = 15000; const RENEWAL_MS = 5000;
-  const timedFetch = async (url, opts, ms) => {
+  const timedFetch = async (url, opts, ms, abortBody = false) => {
     const c = new AbortController(); const t = setTimeout(() => c.abort(), Math.max(0, ms));
-    try { const r = await fetch(url, { ...opts, signal: c.signal }); return { r, body: await r.json().catch(() => null) }; } finally { clearTimeout(t); }
+    try {
+      const r = await fetch(url, { ...opts, signal: c.signal });
+      const body = await r.json().catch((e) => {
+        if (abortBody && c.signal.aborted) throw (e && e.name === 'AbortError' ? e : new DOMException('Aborted', 'AbortError'));
+        return null;
+      });
+      return { r, body };
+    } finally { clearTimeout(t); }
   };
   // One Log out at a time: a second press while one waits (the account menu's again, or Settings'
   // while the menu's runs) joins it instead of asking the node a second time
@@ -308,7 +315,7 @@
     const t = $('#tok').value.trim();
     if (!t) { out.textContent = 'Paste the node’s API token.'; $('#tok').focus(); return; }
     let res;
-    try { res = await timedFetch('/v1/me', { headers: { authorization: 'Bearer ' + t } }, LOGOUT_MS); }
+    try { res = await timedFetch('/v1/me', { headers: { authorization: 'Bearer ' + t } }, LOGOUT_MS, true); }
     catch (err) {
       if (!signedOut()) return;
       out.textContent = err && err.name === 'AbortError' ? 'The node didn’t answer in time. Try again.' : 'Can’t reach the node. Try again.';
@@ -316,7 +323,7 @@
     }
     if (!signedOut()) return;
     const { r, body } = res;
-    if (r.status === 401) { out.textContent = 'The node doesn’t take that token.'; $('#tok').select(); return; }
+    if (r.status === 401) { out.textContent = 'The node doesn’t take that token.'; if ($('#tok').value.trim() === t) $('#tok').select(); return; }
     if (!r.ok) { out.textContent = errText(body) || `The node answered HTTP ${r.status}. Try again.`; return; }
     if (!body || typeof body.role !== 'string') { out.textContent = 'That didn’t come from an Odeion node. Try again.'; return; }
     clearPending(); state.token = t; try { localStorage.setItem('pm.token', t); } catch { /* this tab keeps it */ }

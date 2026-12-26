@@ -606,6 +606,7 @@
         }
         li = at; sub = atSub; list = () => $(':scope > .comment-replies', sub);
       }
+      if (t && !openReplies.has(rkey) && !list()) return;
       sub.stale = !t || t.indexed === false;
       if (!t) { const kept = replyCache.get(rkey); if (kept) kept.again = true; else if (!list()) openReplies.delete(rkey); shownReplies(li); toast(why.message, 'error'); return; }
       const raw = t.comments || [];
@@ -836,6 +837,8 @@
       if (!cur && !svcLoading()) {
         const listBox = service === 'tidal' ? $('#tidalpls', openHost) : $(`#${service === 'spotify' ? 'spotmine' : 'scmine'}`, openHost);
         if (!listBox) {
+          const sw = $('[data-src-on]', openHost);
+          toast(sw && !sw.checked ? `Turn ${name} back on to import this playlist.` : `Sign in to ${name} again to import this playlist.`, 'error');
           if (had && lostFocus()) { const to = $('summary', openHost); if (to) to.focus({ preventScroll: true }); }
           return false;
         }
