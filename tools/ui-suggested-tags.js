@@ -681,7 +681,7 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       const phoneHomeBefore = phoneHomeTagsFetches;
       const phoneSearchBefore = phoneSearchFetches;
 
-      await fx.go(page, '/settings');
+      await page.click('#me');
       await page.waitForSelector('#settab-accounts');
       await page.click('#settab-accounts');
       await page.waitForSelector('#phonesugtags:visible');
@@ -704,32 +704,29 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       await page.click('#phonesugtags');
       await page.waitForTimeout(100);
       check(await page.inputValue('#phonepinakesbase') === 'https://typed-keep.invalid', 'P1 phone 412px: typed Pinakes URL stays across failed save, failed reset, and paintPhoneSug');
-
-      await page.fill('#phonepinakesbase', 'https://pinakes.staging.pubky.app');
-      await page.click('#phonepinakessave');
-      await page.waitForTimeout(100);
-      check(phonePuts.some((b) => b.pinakes_base === 'https://pinakes.staging.pubky.app'), 'phone 412px: saving Pinakes URL inside Advanced updates phone settings');
       check(phonePuts.some((b) => b.enabled === false), 'phone 412px: Suggested tags switch calls PUT /tags/suggested/settings');
 
-      // Phone P4 (switch off -> Home & Search invalidated; refill -> pinakes_base save -> Home & Search invalidated)
+      // Phone P4 (1): switching #phonesugtags off alone invalidates Home & Search caches (in-app nav, no reload)
       await page.click('[data-bnav="home"]');
       await page.waitForFunction(() => document.querySelector('#h-trending-songs')?.dataset?.pubkyReady === '1');
-      check(phoneHomeTagsFetches > phoneHomeBefore, `P4 phone 412px: settings change invalidates Home kept cache (${phoneHomeBefore} -> ${phoneHomeTagsFetches})`);
+      check(phoneHomeTagsFetches > phoneHomeBefore, `P4 phone 412px: switching #phonesugtags off invalidates Home kept cache (${phoneHomeBefore} -> ${phoneHomeTagsFetches})`);
       await phoneSearchBox.fill('#dub-techno');
       await phoneSearchBox.press('Enter');
       await page.waitForSelector('[data-skind="song"] .srow');
-      check(phoneSearchFetches > phoneSearchBefore, `P4 phone 412px: settings change invalidates kept Search answers (${phoneSearchBefore} -> ${phoneSearchFetches})`);
+      check(phoneSearchFetches > phoneSearchBefore, `P4 phone 412px: switching #phonesugtags off invalidates kept Search answers (${phoneSearchBefore} -> ${phoneSearchFetches})`);
 
+      // Phone P4 (2): changing #phonepinakesbase alone invalidates refilled Home & Search caches
       const phoneHomeMid = phoneHomeTagsFetches;
       const phoneSearchMid = phoneSearchFetches;
-      await fx.go(page, '/settings');
+      await page.click('#me');
       await page.waitForSelector('#settab-accounts');
       await page.click('#settab-accounts');
       await page.waitForSelector('#phonesugadv');
       await page.click('#phonesugadv summary');
-      await page.fill('#phonepinakesbase', 'https://pinakes.two.pubky.app');
+      await page.fill('#phonepinakesbase', 'https://pinakes.staging.pubky.app');
       await page.click('#phonepinakessave');
       await page.waitForTimeout(100);
+      check(phonePuts.some((b) => b.pinakes_base === 'https://pinakes.staging.pubky.app'), 'phone 412px: saving Pinakes URL inside Advanced updates phone settings');
       await page.click('[data-bnav="home"]');
       await page.waitForFunction(() => document.querySelector('#h-trending-songs')?.dataset?.pubkyReady === '1');
       check(phoneHomeTagsFetches > phoneHomeMid, `P4 phone 412px: changing phone pinakes_base alone invalidates refilled Home cache (${phoneHomeMid} -> ${phoneHomeTagsFetches})`);
