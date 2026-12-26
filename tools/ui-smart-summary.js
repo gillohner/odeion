@@ -88,14 +88,25 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
         contentType: 'application/json',
         body: JSON.stringify({ artists: [{ id: 11, name: 'Sefa' }, { id: 22, name: 'Dr. Peacock' }], albums: [], genres: [], tracks: [] }),
       }));
+      let previewReqs = 0;
+      await page.route('**/v1/smart/preview', (route) => {
+        previewReqs++;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ matched: 2, tracks: [fx.track, fx.track2] }) });
+      });
       await fx.go(page, '/smart/s2');
       await page.waitForSelector('#smedit');
       await page.click('#smedit');
       await page.waitForSelector('#smname');
-      // Add/remove seeds keeps focus on #smseedq or remaining seed chip remove button
+      await page.waitForTimeout(450);
+      const prevBeforeSeed = previewReqs;
+      // Typing in #smseedq searches seeds without firing POST /smart/preview until a seed is picked
       await page.locator('#smseedq').fill('Se');
       await page.waitForSelector('[data-smseed="0"]');
+      await page.waitForTimeout(450);
+      check(previewReqs === prevBeforeSeed, `${at}: typing in #smseedq does not trigger POST /smart/preview (${prevBeforeSeed} -> ${previewReqs})`);
       await page.click('[data-smseed="0"]');
+      await page.waitForTimeout(450);
+      check(previewReqs > prevBeforeSeed, `${at}: picking a seed triggers POST /smart/preview (${prevBeforeSeed} -> ${previewReqs})`);
       check(await page.evaluate(() => document.activeElement?.id === 'smseedq' && !!document.querySelector('[data-smseedrm="0"]')), `${at}: adding first seed keeps focus on seed search`);
       await page.locator('#smseedq').fill('Dr');
       await page.waitForSelector('[data-smseed="1"]');
