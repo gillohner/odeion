@@ -156,10 +156,8 @@ pub struct Phone {
     pub(crate) tidal_unsaved: std::sync::Mutex<Option<tidal::Unsaved>>,
     /// How long one TIDAL renewal request may take ([`tidal::RENEW_FOR`]; tests shorten it).
     pub(crate) tidal_renew_for_ms: std::sync::atomic::AtomicU64,
-    /// Pinakes base URL (`"https://pinakes.pubky.org"`; tests override).
-    pinakes_base: std::sync::RwLock<String>,
-    /// Incremented whenever Pinakes server changes so in-flight suggested-tags passes abort cleanly.
-    pinakes_epoch: std::sync::atomic::AtomicU64,
+    /// Pinakes base URL (`"https://pinakes.pubky.org"`; tests override) and epoch behind ONE lock.
+    pinakes: std::sync::RwLock<PinakesState>,
     /// Prevents concurrent background suggested-tag passes.
     pub(crate) suggested_busy: std::sync::atomic::AtomicBool,
     /// Whether phone mode was left, and whether its sync runs.
@@ -169,6 +167,12 @@ pub struct Phone {
     /// Capabilities missing from the restored Pubky session relative to `PHONE_CAPABILITIES`.
     pub(crate) missing_caps: std::sync::Mutex<Vec<String>>,
     hs_override: std::sync::OnceLock<pm_pubky::homeserver::NodeHomeserver>,
+}
+
+#[derive(Clone)]
+struct PinakesState {
+    epoch: u64,
+    base: String,
 }
 
 #[derive(Default)]
@@ -245,8 +249,10 @@ impl Phone {
             copier: Default::default(),
             tidal_unsaved: Default::default(),
             tidal_renew_for_ms: (tidal::RENEW_FOR.as_millis() as u64).into(),
-            pinakes_base: std::sync::RwLock::new("https://pinakes.pubky.org".into()),
-            pinakes_epoch: std::sync::atomic::AtomicU64::new(0),
+            pinakes: std::sync::RwLock::new(PinakesState {
+                epoch: 0,
+                base: "https://pinakes.pubky.org".into(),
+            }),
             suggested_busy: std::sync::atomic::AtomicBool::new(false),
             life: Default::default(),
             sync_error: Default::default(),
@@ -270,30 +276,42 @@ impl Phone {
                 p.songs.repair_missing_durations(&|| false);
             }
         }
+        if let Ok(l) = data::load(&p) {
+            if let Some(saved) = l
+                .suggested_pinakes_base
+                .as_deref()
+                .map(|s| s.trim().trim_end_matches('/'))
+                .filter(|s| !s.is_empty())
+            {
+                p.pinakes.write().unwrap().base = saved.to_string();
+            }
+        }
         Ok(p)
     }
 
+    pub(crate) fn pinakes_snapshot(&self) -> (u64, String) {
+        let g = self.pinakes.read().unwrap();
+        (g.epoch, g.base.clone())
+    }
+
     pub(crate) fn pinakes_epoch(&self) -> u64 {
-        self.pinakes_epoch.load(std::sync::atomic::Ordering::SeqCst)
+        self.pinakes.read().unwrap().epoch
     }
 
-    pub(crate) fn bump_pinakes_epoch(&self) -> u64 {
-        self.pinakes_epoch
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            + 1
+    pub(crate) fn switch_pinakes_base(&self, base: &str) {
+        let next = base.trim().trim_end_matches('/').to_string();
+        let mut g = self.pinakes.write().unwrap();
+        g.epoch = g.epoch.saturating_add(1);
+        g.base = next;
     }
 
-    /// Override Pinakes base URL (used in tests with a local mock server).
+    /// Override Pinakes base URL (used in tests and settings switches).
     pub fn set_pinakes_base(&self, base: &str) {
         let next = base.trim().trim_end_matches('/').to_string();
-        let changed = {
-            let mut g = self.pinakes_base.write().unwrap();
-            let c = *g != next;
-            *g = next;
-            c
-        };
-        if changed {
-            self.bump_pinakes_epoch();
+        let mut g = self.pinakes.write().unwrap();
+        if g.base != next {
+            g.epoch = g.epoch.saturating_add(1);
+            g.base = next;
         }
     }
 

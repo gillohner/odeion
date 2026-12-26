@@ -269,6 +269,7 @@ fn plan_tagged_bookmarked_uris(
         let due = match cache_state.get(&canon) {
             None => true,
             Some((st, retry)) if for_resolve => st == "lookup_empty" || *retry <= now,
+            Some((_, retry)) if catalogue_on && is_musicbrainz_or_isrc_uri(&canon) => *retry <= now,
             Some((st, retry)) => st == "ok" && *retry <= now,
         };
         if due {
@@ -545,7 +546,7 @@ impl Library {
     }
 
     /// Cache an ISRC -> MusicBrainz recording + artist IDs mapping resolved through the shared gate.
-    pub fn upsert_isrc_mb(&self, row: &IsrcMbRow, now: i64) -> Result<()> {
+    pub fn upsert_isrc_mb(&self, row: &IsrcMbRow, now: i64, next_retry_at: i64) -> Result<()> {
         let isrc = row.isrc.trim().to_ascii_uppercase();
         if isrc.is_empty() {
             return Ok(());
@@ -553,23 +554,31 @@ impl Library {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO pinakes_isrc_mb(isrc, recording_mbid, artist_mbids_json, artist_names_json, checked_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO pinakes_isrc_mb(isrc, recording_mbid, artist_mbids_json, artist_names_json, checked_at, next_retry_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(isrc) DO UPDATE SET
-               recording_mbid = excluded.recording_mbid,
-               artist_mbids_json = excluded.artist_mbids_json,
-               artist_names_json = excluded.artist_names_json,
-               checked_at = excluded.checked_at",
+               recording_mbid = COALESCE(excluded.recording_mbid, pinakes_isrc_mb.recording_mbid),
+               artist_mbids_json = CASE
+                 WHEN excluded.artist_mbids_json != '[]' THEN excluded.artist_mbids_json
+                 ELSE pinakes_isrc_mb.artist_mbids_json
+               END,
+               artist_names_json = CASE
+                 WHEN excluded.artist_names_json != '[]' THEN excluded.artist_names_json
+                 ELSE pinakes_isrc_mb.artist_names_json
+               END,
+               checked_at = excluded.checked_at,
+               next_retry_at = excluded.next_retry_at",
             params![
                 isrc,
                 row.recording_mbid,
                 serde_json::to_string(&row.artist_mbids).unwrap_or_else(|_| "[]".into()),
                 serde_json::to_string(&row.artist_names).unwrap_or_else(|_| "[]".into()),
                 now,
+                next_retry_at,
             ],
         )?;
-        tx.execute("DELETE FROM pinakes_isrc_artists WHERE isrc = ?1", params![isrc])?;
-        {
+        if !row.artist_mbids.is_empty() {
+            tx.execute("DELETE FROM pinakes_isrc_artists WHERE isrc = ?1", params![isrc])?;
             let mut ins = tx.prepare_cached(
                 "INSERT OR IGNORE INTO pinakes_isrc_artists(isrc, artist_mbid) VALUES (?1, ?2)",
             )?;
@@ -605,12 +614,13 @@ impl Library {
         }))
     }
 
-    /// Wanted ISRCs (from service songs or bookmarks) not yet resolved via MusicBrainz gate.
-    pub fn plan_wanted_isrcs(&self, limit: usize) -> Result<Vec<String>> {
+    /// Wanted ISRCs (from service songs or bookmarks) due for MusicBrainz gate resolution.
+    pub fn plan_wanted_isrcs(&self, now: i64, limit: usize) -> Result<(Vec<String>, bool)> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
         let conn = self.lock();
+        let cap = limit.saturating_add(1);
         let mut stmt = conn.prepare(
             "SELECT DISTINCT src.isrc FROM (
                 SELECT UPPER(TRIM(w.isrc)) AS isrc FROM pinakes_wanted_uris w
@@ -628,90 +638,120 @@ impl Library {
                 FROM tags t
                 WHERE t.deleted = 0 AND t.uri LIKE 'https://musicbrainz.org/isrc/%'
              ) src
-             WHERE NOT EXISTS (SELECT 1 FROM pinakes_isrc_mb m WHERE m.isrc = src.isrc)
-             LIMIT ?1",
+             LEFT JOIN pinakes_isrc_mb m ON m.isrc = src.isrc
+             WHERE m.isrc IS NULL OR m.next_retry_at <= ?1
+             LIMIT ?2",
         )?;
-        let out: Vec<String> = stmt
-            .query_map(params![limit as i64], |r| r.get(0))?
+        let mut out: Vec<String> = stmt
+            .query_map(params![now, cap as i64], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?;
-        Ok(out)
+        let has_more = out.len() > limit;
+        out.truncate(limit);
+        Ok((out, has_more))
     }
 
     /// Unseen (or due) URIs for `POST /v1/resources/lookup` in priority order:
     /// wanted -> ISRC-mapped MBIDs -> artists -> albums -> tagged/bookmarked -> library tracks.
-    /// Uses set joins and allowlist validation so 20k tracks plan in milliseconds and non-music URLs never leak.
-    pub fn plan_bulk_lookup(&self, now: i64, limit: usize) -> Result<Vec<(String, String)>> {
+    /// Returns `(uris, has_more)` using `limit + 1` after deduplication so duplicates never trigger
+    /// an artificial 15-minute idle sleep.
+    pub fn plan_bulk_lookup(
+        &self,
+        now: i64,
+        limit: usize,
+        catalogue_on: bool,
+    ) -> Result<(Vec<(String, String)>, bool)> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
         let conn = self.lock();
+        let cap = limit.saturating_add(1);
         let mut out: Vec<(String, String)> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
+        let mb_due = if catalogue_on {
+            "(c.uri IS NULL OR c.next_retry_at <= ?1)"
+        } else {
+            "(c.uri IS NULL OR (c.status = 'ok' AND c.next_retry_at <= ?1))"
+        };
+        let lib_rec_due = if catalogue_on {
+            "(c.uri IS NULL OR c.next_retry_at <= ?1)"
+        } else {
+            "(c.uri IS NULL OR (c.status IN ('ok', 'error') AND c.next_retry_at <= ?1))"
+        };
+        let wanted_due = if catalogue_on {
+            "(c.uri IS NULL OR (c.next_retry_at <= ?1 AND (w.uri LIKE 'https://musicbrainz.org/%' OR w.uri LIKE 'https://beta.musicbrainz.org/%' OR w.uri LIKE 'http://musicbrainz.org/%' OR w.uri LIKE 'http://beta.musicbrainz.org/%')))"
+        } else {
+            "c.uri IS NULL"
+        };
 
         // 1. Wanted URIs not in cache (or due), owner prioritized ahead of guest
         {
-            let sql_lim = (limit.saturating_mul(2)).max(limit) as i64;
-            let mut stmt = conn.prepare(
+            let sql_lim = (cap.saturating_sub(out.len()).saturating_add(seen.len()))
+                .saturating_mul(2)
+                .max(cap) as i64;
+            let mut stmt = conn.prepare(&format!(
                 "SELECT w.uri, w.kind FROM pinakes_wanted_uris w
                  LEFT JOIN pinakes_tag_cache c ON c.uri = w.uri
                  WHERE (w.uri LIKE 'https://%' OR w.uri LIKE 'http://%')
-                   AND (c.uri IS NULL OR (c.status = 'ok' AND c.next_retry_at <= ?1))
-                 ORDER BY (w.who = '') DESC, w.wanted_at DESC
-                 LIMIT ?2",
-            )?;
+                   AND {wanted_due}
+                 GROUP BY w.uri
+                 ORDER BY MAX(w.who = '') DESC, MAX(w.wanted_at) DESC
+                 LIMIT ?2"
+            ))?;
             for row in stmt.query_map(params![now, sql_lim], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })? {
                 let (u, k) = row?;
                 if let Some(canon) = parse_pinakes_uri(&u) {
-                    push_unique_uri(&mut out, &mut seen, limit, canon, &k);
+                    push_unique_uri(&mut out, &mut seen, cap, canon, &k);
                 }
             }
         }
-        if out.len() >= limit {
-            return Ok(out);
+        if out.len() >= cap {
+            out.truncate(limit);
+            return Ok((out, true));
         }
 
         // 2. Resolved service ISRCs -> MusicBrainz recording & artist URIs (indexed, no JSON scan)
         {
-            let rem = (limit - out.len()) as i64;
-            let mut stmt = conn.prepare(
+            let rem = (cap - out.len() + seen.len()) as i64;
+            let mut stmt = conn.prepare(&format!(
                 "SELECT DISTINCT 'https://musicbrainz.org/recording/' || m.recording_mbid AS uri
                  FROM pinakes_isrc_mb m
                  LEFT JOIN pinakes_tag_cache c ON c.uri = ('https://musicbrainz.org/recording/' || m.recording_mbid)
                  WHERE m.recording_mbid IS NOT NULL
-                   AND (c.uri IS NULL OR (c.status = 'ok' AND c.next_retry_at <= ?1))
-                 LIMIT ?2",
-            )?;
+                   AND {lib_rec_due}
+                 LIMIT ?2"
+            ))?;
             for row in stmt.query_map(params![now, rem], |r| r.get::<_, String>(0))? {
                 if let Some(canon) = parse_pinakes_uri(&row?) {
-                    push_unique_uri(&mut out, &mut seen, limit, canon, "track");
+                    push_unique_uri(&mut out, &mut seen, cap, canon, "track");
                 }
             }
-            if out.len() < limit {
-                let rem = (limit - out.len()) as i64;
-                let mut astmt = conn.prepare(
+            if out.len() < cap {
+                let rem = (cap - out.len() + seen.len()) as i64;
+                let mut astmt = conn.prepare(&format!(
                     "SELECT DISTINCT 'https://musicbrainz.org/artist/' || ia.artist_mbid AS uri
                      FROM pinakes_isrc_artists ia
                      LEFT JOIN pinakes_tag_cache c ON c.uri = ('https://musicbrainz.org/artist/' || ia.artist_mbid)
-                     WHERE c.uri IS NULL OR (c.status = 'ok' AND c.next_retry_at <= ?1)
-                     LIMIT ?2",
-                )?;
+                     WHERE {mb_due}
+                     LIMIT ?2"
+                ))?;
                 for row in astmt.query_map(params![now, rem], |r| r.get::<_, String>(0))? {
                     if let Some(canon) = parse_pinakes_uri(&row?) {
-                        push_unique_uri(&mut out, &mut seen, limit, canon, "artist");
+                        push_unique_uri(&mut out, &mut seen, cap, canon, "artist");
                     }
                 }
             }
         }
-        if out.len() >= limit {
-            return Ok(out);
+        if out.len() >= cap {
+            out.truncate(limit);
+            return Ok((out, true));
         }
 
         // 3. Artists (LEFT JOIN pinakes_tag_cache)
         {
-            let rem = (limit - out.len()) as i64;
-            let mut stmt = conn.prepare(
+            let rem = (cap - out.len() + seen.len()) as i64;
+            let mut stmt = conn.prepare(&format!(
                 "SELECT 'https://musicbrainz.org/artist/' || src.mbid AS uri
                  FROM (
                     SELECT mbid FROM artists WHERE mbid IS NOT NULL
@@ -719,23 +759,24 @@ impl Library {
                     SELECT mbid FROM mb_matches WHERE kind = 'artist' AND mbid IS NOT NULL
                  ) src
                  LEFT JOIN pinakes_tag_cache c ON c.uri = ('https://musicbrainz.org/artist/' || src.mbid)
-                 WHERE c.uri IS NULL OR (c.status = 'ok' AND c.next_retry_at <= ?1)
-                 LIMIT ?2",
-            )?;
+                 WHERE {mb_due}
+                 LIMIT ?2"
+            ))?;
             for row in stmt.query_map(params![now, rem], |r| r.get::<_, String>(0))? {
                 if let Some(canon) = parse_pinakes_uri(&row?) {
-                    push_unique_uri(&mut out, &mut seen, limit, canon, "artist");
+                    push_unique_uri(&mut out, &mut seen, cap, canon, "artist");
                 }
             }
         }
-        if out.len() >= limit {
-            return Ok(out);
+        if out.len() >= cap {
+            out.truncate(limit);
+            return Ok((out, true));
         }
 
         // 4. Albums (release-group MBIDs, LEFT JOIN)
         {
-            let rem = (limit - out.len()) as i64;
-            let mut stmt = conn.prepare(
+            let rem = (cap - out.len() + seen.len()) as i64;
+            let mut stmt = conn.prepare(&format!(
                 "SELECT 'https://musicbrainz.org/release-group/' || src.mbid AS uri
                  FROM (
                     SELECT release_group_mbid AS mbid FROM albums WHERE release_group_mbid IS NOT NULL
@@ -743,45 +784,49 @@ impl Library {
                     SELECT mbid FROM mb_matches WHERE kind = 'album' AND mbid IS NOT NULL
                  ) src
                  LEFT JOIN pinakes_tag_cache c ON c.uri = ('https://musicbrainz.org/release-group/' || src.mbid)
-                 WHERE c.uri IS NULL OR (c.status = 'ok' AND c.next_retry_at <= ?1)
-                 LIMIT ?2",
-            )?;
+                 WHERE {mb_due}
+                 LIMIT ?2"
+            ))?;
             for row in stmt.query_map(params![now, rem], |r| r.get::<_, String>(0))? {
                 if let Some(canon) = parse_pinakes_uri(&row?) {
-                    push_unique_uri(&mut out, &mut seen, limit, canon, "album");
+                    push_unique_uri(&mut out, &mut seen, cap, canon, "album");
                 }
             }
         }
-        if out.len() >= limit {
-            return Ok(out);
+        if out.len() >= cap {
+            out.truncate(limit);
+            return Ok((out, true));
         }
 
         // 5. Tagged and bookmarked music URIs (canonicalized in Rust before checking cache)
-        plan_tagged_bookmarked_uris(&conn, now, limit, false, false, &mut seen, &mut out)?;
-        if out.len() >= limit {
-            return Ok(out);
+        plan_tagged_bookmarked_uris(&conn, now, cap, false, catalogue_on, &mut seen, &mut out)?;
+        if out.len() >= cap {
+            out.truncate(limit);
+            return Ok((out, true));
         }
 
         // 6. Library recordings (`recording_mbid`)
         {
-            let rem = (limit - out.len()) as i64;
-            let mut stmt = conn.prepare(
+            let rem = (cap - out.len() + seen.len()) as i64;
+            let mut stmt = conn.prepare(&format!(
                 "SELECT 'https://musicbrainz.org/recording/' || t.recording_mbid AS uri
                  FROM tracks t
                  LEFT JOIN pinakes_tag_cache c ON c.uri = ('https://musicbrainz.org/recording/' || t.recording_mbid)
                  WHERE t.recording_mbid IS NOT NULL
-                   AND (c.uri IS NULL OR (c.status = 'ok' AND c.next_retry_at <= ?1))
+                   AND {lib_rec_due}
                  GROUP BY t.recording_mbid
-                 LIMIT ?2",
-            )?;
+                 LIMIT ?2"
+            ))?;
             for row in stmt.query_map(params![now, rem], |r| r.get::<_, String>(0))? {
                 if let Some(canon) = parse_pinakes_uri(&row?) {
-                    push_unique_uri(&mut out, &mut seen, limit, canon, "track");
+                    push_unique_uri(&mut out, &mut seen, cap, canon, "track");
                 }
             }
         }
 
-        Ok(out)
+        let has_more = out.len() > limit;
+        out.truncate(limit);
+        Ok((out, has_more))
     }
 
     /// URIs eligible for slow `POST /v1/resolve` (stopgap when MusicBrainz catalogue is off,
@@ -1894,11 +1939,7 @@ impl Library {
 
         let lib_songs: u64 =
             conn.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get::<_, i64>(0))? as u64;
-        let cached_ok: u64 = conn.query_row(
-            "SELECT COUNT(*) FROM pinakes_tag_cache WHERE status = 'ok'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )? as u64;
+        let mut cached_ok_uris: HashSet<String> = HashSet::new();
 
         let waiting_artists: u64 = if catalogue_on {
             conn.query_row(
@@ -1907,8 +1948,8 @@ impl Library {
                     UNION
                     SELECT mbid FROM mb_matches WHERE kind = 'artist' AND mbid IS NOT NULL
                  ) src LEFT JOIN pinakes_tag_cache c ON c.uri = ('https://musicbrainz.org/artist/' || src.mbid)
-                 WHERE c.uri IS NULL",
-                [],
+                 WHERE c.uri IS NULL OR c.next_retry_at <= ?1",
+                params![now],
                 |r| r.get::<_, i64>(0),
             )? as u64
         } else {
@@ -1930,8 +1971,8 @@ impl Library {
                     UNION
                     SELECT mbid FROM mb_matches WHERE kind = 'album' AND mbid IS NOT NULL
                  ) src LEFT JOIN pinakes_tag_cache c ON c.uri = ('https://musicbrainz.org/release-group/' || src.mbid)
-                 WHERE c.uri IS NULL",
-                [],
+                 WHERE c.uri IS NULL OR c.next_retry_at <= ?1",
+                params![now],
                 |r| r.get::<_, i64>(0),
             )? as u64
         } else {
@@ -2075,6 +2116,58 @@ impl Library {
             }
             let total = svc_map.len() as u64;
             let ok = svc_map.into_values().filter(|v| *v).count() as u64;
+            // Scope owner's `cached_ok` to owner-wanted, tagged, and bookmarked URIs (plus their
+            // resolved ISRC recording/artist URIs), excluding other listeners' wanted service URIs.
+            let mut owner_ok_stmt = conn.prepare(
+                "SELECT c.uri FROM pinakes_tag_cache c
+                 WHERE c.status = 'ok' AND (
+                   c.uri IN (SELECT uri FROM pinakes_wanted_uris WHERE who = '')
+                   OR c.uri IN (
+                     SELECT 'https://musicbrainz.org/recording/' || m.recording_mbid
+                     FROM pinakes_isrc_mb m
+                     WHERE m.recording_mbid IS NOT NULL
+                       AND (
+                         m.isrc IN (SELECT UPPER(TRIM(isrc)) FROM pinakes_wanted_uris WHERE who = '' AND isrc IS NOT NULL)
+                         OR m.isrc IN (SELECT UPPER(REPLACE(uri, 'https://musicbrainz.org/isrc/', '')) FROM pinakes_wanted_uris WHERE who = '' AND uri LIKE 'https://musicbrainz.org/isrc/%')
+                         OR m.isrc IN (SELECT UPPER(REPLACE(uri, 'https://musicbrainz.org/isrc/', '')) FROM bookmarks WHERE deleted = 0 AND uri LIKE 'https://musicbrainz.org/isrc/%')
+                         OR m.isrc IN (SELECT UPPER(REPLACE(uri, 'https://musicbrainz.org/isrc/', '')) FROM tags WHERE deleted = 0 AND uri LIKE 'https://musicbrainz.org/isrc/%')
+                       )
+                   )
+                   OR c.uri IN (
+                     SELECT 'https://musicbrainz.org/artist/' || ia.artist_mbid
+                     FROM pinakes_isrc_artists ia
+                     WHERE ia.isrc IN (SELECT UPPER(TRIM(isrc)) FROM pinakes_wanted_uris WHERE who = '' AND isrc IS NOT NULL)
+                        OR ia.isrc IN (SELECT UPPER(REPLACE(uri, 'https://musicbrainz.org/isrc/', '')) FROM pinakes_wanted_uris WHERE who = '' AND uri LIKE 'https://musicbrainz.org/isrc/%')
+                        OR ia.isrc IN (SELECT UPPER(REPLACE(uri, 'https://musicbrainz.org/isrc/', '')) FROM bookmarks WHERE deleted = 0 AND uri LIKE 'https://musicbrainz.org/isrc/%')
+                        OR ia.isrc IN (SELECT UPPER(REPLACE(uri, 'https://musicbrainz.org/isrc/', '')) FROM tags WHERE deleted = 0 AND uri LIKE 'https://musicbrainz.org/isrc/%')
+                   )
+                 )",
+            )?;
+            for r in owner_ok_stmt.query_map([], |row| row.get::<_, String>(0))? {
+                cached_ok_uris.insert(r?);
+            }
+            let mut tb_stmt = conn.prepare(
+                "SELECT uri FROM tags WHERE deleted = 0 AND (uri LIKE 'https://%' OR uri LIKE 'http://%')
+                 UNION
+                 SELECT uri FROM bookmarks WHERE deleted = 0 AND (uri LIKE 'https://%' OR uri LIKE 'http://%')",
+            )?;
+            let tb_canons: Vec<String> = tb_stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .filter_map(|r| r.ok().and_then(|u| parse_pinakes_uri(&u)))
+                .collect();
+            for chunk in tb_canons.chunks(500) {
+                let ph = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let mut q = conn.prepare(&format!(
+                    "SELECT uri FROM pinakes_tag_cache WHERE status = 'ok' AND uri IN ({ph})"
+                ))?;
+                for r in q.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
+                    row.get::<_, String>(0)
+                })? {
+                    cached_ok_uris.insert(r?);
+                }
+            }
             (ok, total, waiting_w)
         } else {
             (0, 0, 0)
@@ -2092,23 +2185,27 @@ impl Library {
         let mut mb_album_ok: HashSet<String> = HashSet::new();
         {
             let mut stmt = conn.prepare(
-                "SELECT m.key FROM mb_matches m
+                "SELECT m.key, c.uri FROM mb_matches m
                  JOIN pinakes_tag_cache c ON c.uri = ('https://musicbrainz.org/release-group/' || m.mbid)
                  WHERE m.kind = 'album' AND m.mbid IS NOT NULL AND c.status = 'ok'",
             )?;
-            for r in stmt.query_map([], |r| r.get::<_, String>(0))? {
-                mb_album_ok.insert(r?);
+            for r in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+                let (k, u) = r?;
+                mb_album_ok.insert(k);
+                cached_ok_uris.insert(u);
             }
         }
         let mut mb_artist_ok: HashSet<String> = HashSet::new();
         {
             let mut stmt = conn.prepare(
-                "SELECT m.key FROM mb_matches m
+                "SELECT m.key, c.uri FROM mb_matches m
                  JOIN pinakes_tag_cache c ON c.uri = ('https://musicbrainz.org/artist/' || m.mbid)
                  WHERE m.kind = 'artist' AND m.mbid IS NOT NULL AND c.status = 'ok'",
             )?;
-            for r in stmt.query_map([], |r| r.get::<_, String>(0))? {
-                mb_artist_ok.insert(r?);
+            for r in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+                let (k, u) = r?;
+                mb_artist_ok.insert(k);
+                cached_ok_uris.insert(u);
             }
         }
 
@@ -2140,11 +2237,15 @@ impl Library {
             let ph = std::iter::repeat_n("?", chunk.len())
                 .collect::<Vec<_>>()
                 .join(",");
-            let mut q = conn.prepare(&format!("SELECT id FROM tracks WHERE recording_mbid IN ({ph})"))?;
+            let mut q = conn.prepare(&format!(
+                "SELECT id, recording_mbid FROM tracks WHERE recording_mbid IN ({ph})"
+            ))?;
             for r in q.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
-                row.get::<_, i64>(0)
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })? {
-                covered.insert(r?);
+                let (tid, mbid) = r?;
+                covered.insert(tid);
+                cached_ok_uris.insert(recording_uri(&mbid));
             }
         }
         for chunk in ok_isrcs.chunks(500) {
@@ -2152,12 +2253,16 @@ impl Library {
                 .collect::<Vec<_>>()
                 .join(",");
             let mut q = conn.prepare(&format!(
-                "SELECT id FROM tracks WHERE isrc IS NOT NULL AND UPPER(TRIM(isrc)) IN ({ph})"
+                "SELECT id, UPPER(TRIM(isrc)) FROM tracks WHERE isrc IS NOT NULL AND UPPER(TRIM(isrc)) IN ({ph})"
             ))?;
             for r in q.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
-                row.get::<_, i64>(0)
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })? {
-                covered.insert(r?);
+                let (tid, isrc) = r?;
+                covered.insert(tid);
+                if let Some(u) = isrc_uri(&isrc) {
+                    cached_ok_uris.insert(u);
+                }
             }
         }
         for chunk in ok_rgs.chunks(500) {
@@ -2165,14 +2270,16 @@ impl Library {
                 .collect::<Vec<_>>()
                 .join(",");
             let mut q = conn.prepare(&format!(
-                "SELECT t.id FROM tracks t
+                "SELECT t.id, al.release_group_mbid FROM tracks t
                  JOIN albums al ON al.id = t.album_id
                  WHERE al.release_group_mbid IN ({ph})"
             ))?;
             for r in q.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
-                row.get::<_, i64>(0)
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })? {
-                covered.insert(r?);
+                let (tid, rg) = r?;
+                covered.insert(tid);
+                cached_ok_uris.insert(release_group_uri(&rg));
             }
         }
         for chunk in ok_artists.chunks(500) {
@@ -2180,14 +2287,16 @@ impl Library {
                 .collect::<Vec<_>>()
                 .join(",");
             let mut q = conn.prepare(&format!(
-                "SELECT ta.track_id FROM track_artists ta
+                "SELECT ta.track_id, a.mbid FROM track_artists ta
                  JOIN artists a ON a.id = ta.artist_id
                  WHERE a.mbid IN ({ph})"
             ))?;
             for r in q.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
-                row.get::<_, i64>(0)
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })? {
-                covered.insert(r?);
+                let (tid, ambid) = r?;
+                covered.insert(tid);
+                cached_ok_uris.insert(artist_uri(&ambid));
             }
         }
         if !mb_album_ok.is_empty() {
@@ -2247,6 +2356,8 @@ impl Library {
             0
         };
         let waiting = still_waiting_lib.max(unseen_bulk_tracks) + service_total.saturating_sub(service_ok);
+
+        let cached_ok = cached_ok_uris.len() as u64;
 
         Ok(SuggestedStatus {
             total_songs,
@@ -2513,8 +2624,8 @@ mod tests {
                 )
                 .unwrap();
                 tx.execute(
-                    "INSERT INTO pinakes_isrc_mb(isrc, recording_mbid, artist_mbids_json, artist_names_json, checked_at)
-                     VALUES (?1, ?2, ?3, '[\"Wanted Artist\"]', 100)",
+                    "INSERT INTO pinakes_isrc_mb(isrc, recording_mbid, artist_mbids_json, artist_names_json, checked_at, next_retry_at)
+                     VALUES (?1, ?2, ?3, '[\"Wanted Artist\"]', 100, 999)",
                     params![isrc, rec, format!("[\"{a_mbid}\"]")],
                 )
                 .unwrap();
@@ -2540,14 +2651,16 @@ mod tests {
             tx.commit().unwrap();
         }
         let bulk_plan_t = Instant::now();
-        let bulk_plan = lib.plan_bulk_lookup(100, 32).unwrap();
+        let (bulk_plan, bulk_has_more) = lib.plan_bulk_lookup(100, 32, true).unwrap();
         let bulk_plan_ms = bulk_plan_t.elapsed();
         assert!(!bulk_plan.is_empty());
+        assert!(bulk_has_more);
 
         let isrc_plan_t = Instant::now();
-        let isrc_plan = lib.plan_wanted_isrcs(32).unwrap();
+        let (isrc_plan, isrc_has_more) = lib.plan_wanted_isrcs(100, 32).unwrap();
         let isrc_plan_ms = isrc_plan_t.elapsed();
         assert!(isrc_plan.is_empty(), "all 2k wanted ISRCs are already mapped");
+        assert!(!isrc_has_more);
 
         let resolve_plan_t = Instant::now();
         let resolve_plan = lib.next_resolve_candidates(100, 32, false).unwrap();
@@ -2623,7 +2736,7 @@ mod tests {
         })
         .unwrap();
         lib.invalidate_catalogue_cache().unwrap();
-        assert_eq!(lib.plan_bulk_lookup(100, 10).unwrap().len(), 1);
+        assert_eq!(lib.plan_bulk_lookup(100, 10, true).unwrap().0.len(), 1);
         lib.upsert_pinakes_card(&PinakesCardWrite {
             uri: wanted.clone(),
             kind: "track".into(),
@@ -2638,7 +2751,7 @@ mod tests {
         })
         .unwrap();
         assert!(
-            lib.plan_bulk_lookup(101, 10).unwrap().is_empty(),
+            lib.plan_bulk_lookup(101, 10, true).unwrap().0.is_empty(),
             "lookup_empty on missing catalogue item must not starve bulk lookup loop"
         );
         let preserved = lib
@@ -2690,12 +2803,13 @@ mod tests {
             .unwrap();
         }
         assert!(lib
-            .plan_bulk_lookup(300, 20)
+            .plan_bulk_lookup(300, 20, true)
             .unwrap()
+            .0
             .into_iter()
             .all(|(u, _)| !u.contains("evil.invalid")));
 
-        let isrcs = lib.plan_wanted_isrcs(10).unwrap();
+        let (isrcs, _) = lib.plan_wanted_isrcs(300, 10).unwrap();
         assert!(isrcs.contains(&"GBZZZ2200011".to_string()), "{isrcs:?}");
         assert!(isrcs.contains(&"FRZZZ2200022".to_string()), "{isrcs:?}");
 
@@ -2714,6 +2828,7 @@ mod tests {
                 artist_names: vec!["The Artist".into()],
             },
             200,
+            200 + OK_REFRESH_SECS,
         )
         .unwrap();
         lib.upsert_pinakes_card(&PinakesCardWrite {
@@ -2826,8 +2941,9 @@ mod tests {
 
         // Neither bulk planner nor resolve planner should re-queue the already-cached canonical URIs!
         assert!(
-            !lib.plan_bulk_lookup(200, 10)
+            !lib.plan_bulk_lookup(200, 10, true)
                 .unwrap()
+                .0
                 .iter()
                 .any(|(u, _)| u.contains("555") || u.contains("556")),
             "uncanonicalized bookmark/tag must match canonical cache"

@@ -1187,17 +1187,22 @@ async fn album_lane(
         };
         let mut left = Vec::new();
         if let Some(f) = fit.as_ref() {
-            if let Some(Some(rel)) = releases.get(&f.release) {
+            if let Some(Some(rel)) = releases.get(&f.release).cloned() {
                 if !s.is_scanning() {
                     let track_ids: Vec<i64> = w.tracks.iter().filter_map(|t| t.id.map(|id| id.0)).collect();
+                    let lib_lock = s.library.clone();
                     let now = pm_library::db::now_unix();
-                    if let Err(e) = s
-                        .library
-                        .lock()
-                        .expect("library poisoned")
-                        .save_matches_from_identify_release(&track_ids, rel, now)
+                    match tokio::task::spawn_blocking(move || {
+                        lib_lock
+                            .lock()
+                            .expect("library poisoned")
+                            .save_matches_from_identify_release(&track_ids, &rel, now)
+                    })
+                    .await
                     {
-                        tracing::debug!("identify: saving release matches failed: {e}");
+                        Ok(Err(e)) => tracing::debug!("identify: saving release matches failed: {e}"),
+                        Err(e) => tracing::debug!("identify: release matches task failed: {e}"),
+                        Ok(Ok(_)) => {}
                     }
                 }
             }

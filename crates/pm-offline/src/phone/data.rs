@@ -1358,6 +1358,13 @@ fn merge_smart_map(l: &mut Local, prefs: &Value) -> bool {
                     continue;
                 }
                 if l.smart.get(id).is_some_and(|loc| loc.rules.reach == "suggested") {
+                    if let Some(&del_at) = l.smart_deleted.get(id) {
+                        if del_at >= rem.updated_at {
+                            to_queue.push((id.clone(), del_at));
+                        } else {
+                            l.smart_deleted.remove(id);
+                        }
+                    }
                     continue;
                 }
                 if let Some(&del_at) = l.smart_deleted.get(id) {

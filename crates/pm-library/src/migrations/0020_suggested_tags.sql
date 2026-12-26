@@ -49,9 +49,11 @@ CREATE TABLE pinakes_isrc_mb (
     recording_mbid    TEXT,
     artist_mbids_json TEXT NOT NULL DEFAULT '[]',
     artist_names_json TEXT NOT NULL DEFAULT '[]',
-    checked_at        INTEGER NOT NULL
+    checked_at        INTEGER NOT NULL,
+    next_retry_at     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX pinakes_isrc_mb_rec ON pinakes_isrc_mb(recording_mbid);
+CREATE INDEX pinakes_isrc_mb_retry ON pinakes_isrc_mb(next_retry_at);
 
 -- Normalized ISRC -> artist MBID join table for indexed bulk lookup planning & search.
 CREATE TABLE pinakes_isrc_artists (

@@ -39,13 +39,54 @@ pub(crate) fn enabled(l: &data::Local) -> bool {
     l.suggested_enabled.unwrap_or(true)
 }
 
-pub(crate) fn effective_pinakes_base(p: &Phone, l: &data::Local) -> String {
+pub(crate) fn effective_pinakes_base_from(mem_base: &str, l: &data::Local) -> String {
     l.suggested_pinakes_base
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.trim_end_matches('/').to_string())
-        .unwrap_or_else(|| p.pinakes_base.read().unwrap().clone())
+        .unwrap_or_else(|| mem_base.to_string())
+}
+
+pub(crate) fn effective_pinakes_base(p: &Phone, l: &data::Local) -> String {
+    let (_, mem_base) = p.pinakes_snapshot();
+    effective_pinakes_base_from(&mem_base, l)
+}
+
+/// Canonical identity keys (`mb:<uuid>`, `isrc:<ISRC>`, `uri:<url>`) for a phone song or service
+/// link so status counts, `#tag` search, and `Suggested` collections deduplicate uniformly.
+pub(crate) fn song_keys(l: &data::Local, uri: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let canon = parse_pinakes_uri(uri).unwrap_or_else(|| uri.trim().trim_end_matches('/').to_string());
+    if canon.is_empty() {
+        return keys;
+    }
+    if let Ok(mu) = MusicUri::parse(&canon) {
+        match mu {
+            MusicUri::Recording { mbid } => keys.push(format!("mb:{mbid}")),
+            MusicUri::Isrc { isrc } => keys.push(format!("isrc:{}", isrc.as_str().to_ascii_uppercase())),
+            _ => {}
+        }
+    }
+    if let Some(r) = l.suggested_cache.get(&canon) {
+        if let Some(m) = r.mbid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let k = format!("mb:{m}");
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+        for i in &r.isrcs {
+            let up = i.trim().to_ascii_uppercase();
+            if !up.is_empty() {
+                let k = format!("isrc:{up}");
+                if !keys.contains(&k) {
+                    keys.push(k);
+                }
+            }
+        }
+    }
+    keys.push(format!("uri:{}", canon.trim_end_matches('/')));
+    keys
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,15 +232,8 @@ fn upsert_local_entry(l: &mut data::Local, mut incoming: data::StoredSuggested) 
     evict_cache_if_needed(l);
 }
 
-fn pinakes_client(p: &Phone, l: Option<&data::Local>) -> Option<PinakesClient> {
-    let base = match l {
-        Some(local) => effective_pinakes_base(p, local),
-        None => data::load(p)
-            .ok()
-            .map(|local| effective_pinakes_base(p, &local))
-            .unwrap_or_else(|| p.pinakes_base.read().unwrap().clone()),
-    };
-    PinakesClient::with_user_agent(&base, "Odeion app").ok()
+fn pinakes_client_for_base(base: &str) -> Option<PinakesClient> {
+    PinakesClient::with_user_agent(base, "Odeion app").ok()
 }
 
 fn invalidate_local_cache(l: &mut data::Local, catalogue_on: bool) {
@@ -360,17 +394,21 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
         }
     }
     let _reset = Reset(p);
-    let start_epoch = p.pinakes_epoch();
-
-    let local_snap = match data::load(p) {
-        Ok(l) => l,
-        Err(_) => return (0, 0, false),
+    let (local_snap, start_epoch, mem_base) = {
+        let _g = p.data_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let snap = match data::load(p) {
+            Ok(l) => l,
+            Err(_) => return (0, 0, false),
+        };
+        let (ep, base) = p.pinakes_snapshot();
+        (snap, ep, base)
     };
     let now = now_unix();
     if !enabled(&local_snap) || local_snap.suggested_cooldown_until > now {
         return (0, 0, false);
     }
-    let Some(client) = pinakes_client(p, Some(&local_snap)) else {
+    let active_base = effective_pinakes_base_from(&mem_base, &local_snap);
+    let Some(client) = pinakes_client_for_base(&active_base) else {
         return (0, 0, false);
     };
 
@@ -381,13 +419,15 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
                 return (0, 0, false);
             }
             let on = info.has_musicbrainz_catalogue();
-            let _ = data::try_change(p, |l| {
-                if !enabled(l) || p.pinakes_epoch() != start_epoch {
-                    return Err(());
-                }
-                l.suggested_catalogue_on = Some(on);
-                Ok(())
-            });
+            if local_snap.suggested_catalogue_on != Some(on) {
+                let _ = data::try_change(p, |l| {
+                    if !enabled(l) || p.pinakes_epoch() != start_epoch {
+                        return Err(());
+                    }
+                    l.suggested_catalogue_on = Some(on);
+                    Ok(())
+                });
+            }
             on
         }
         Err(PinakesError::RateLimited { retry_after })
@@ -403,6 +443,9 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
                 l.suggested_cooldown_until = now_unix() + secs;
                 Ok(())
             });
+            return (0, 0, false);
+        }
+        Err(PinakesError::Transport(e)) if !e.is_timeout() => {
             return (0, 0, false);
         }
         Err(_) => prev_cat,
@@ -430,6 +473,8 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
             if base_changed {
                 l.suggested_cache.clear();
                 l.suggested_cooldown_until = 0;
+                l.suggested_hour_window = 0;
+                l.suggested_hour_used = 0;
             } else if had_prev {
                 invalidate_local_cache(l, catalogue_on);
             }
@@ -441,11 +486,11 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
     let mut updated = 0usize;
     let mut pending_count = 0usize;
 
-    // Gather unseen or fallback-due URIs sorted newest wanted_at DESC, capped per pass.
+    // Gather unseen or due URIs sorted newest wanted_at DESC, capped per pass.
     let bulk_cap = CATALOGUE_LOOKUP_CHUNK * MAX_BULK_CHUNKS_PER_PASS;
     let mut unseen: Vec<(String, String)> = match data::load(p) {
         Ok(l) => {
-            if !enabled(&l) || l.suggested_cooldown_until > now_unix() {
+            if !enabled(&l) || l.suggested_cooldown_until > now_unix() || p.pinakes_epoch() != start_epoch {
                 return (0, 0, false);
             }
             let ts = now_unix();
@@ -453,15 +498,16 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
             let mut seen = HashSet::new();
             let mut wanted_sorted: Vec<(&String, &(String, i64))> = l.suggested_wanted.iter().collect();
             wanted_sorted.sort_by(|a, b| b.1 .1.cmp(&a.1 .1).then_with(|| a.0.cmp(b.0)));
+            let is_due_for_lookup = |canon: &str, c: Option<&data::StoredSuggested>| match c {
+                None => true,
+                Some(c) if catalogue_on && is_musicbrainz_entity_uri(canon) => c.next_retry_at <= ts,
+                Some(_) => false,
+            };
             for (u, (k, _)) in wanted_sorted {
                 let Some(canon) = parse_pinakes_uri(u) else {
                     continue;
                 };
-                let needs = match l.suggested_cache.get(&canon) {
-                    None => true,
-                    Some(c) => c.status == "ok" && c.next_retry_at <= ts,
-                };
-                if needs && seen.insert(canon.clone()) {
+                if is_due_for_lookup(&canon, l.suggested_cache.get(&canon)) && seen.insert(canon.clone()) {
                     out.push((canon, k.clone()));
                 }
             }
@@ -469,11 +515,7 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
                 let Some(canon) = parse_pinakes_uri(u) else {
                     continue;
                 };
-                let needs = match l.suggested_cache.get(&canon) {
-                    None => true,
-                    Some(c) => c.status == "ok" && c.next_retry_at <= ts,
-                };
-                if needs && seen.insert(canon.clone()) {
+                if is_due_for_lookup(&canon, l.suggested_cache.get(&canon)) && seen.insert(canon.clone()) {
                     out.push((canon.clone(), kind_of_music_uri(&canon, "track").to_string()));
                 }
             }
@@ -486,6 +528,7 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
 
     let mut cooled_down = false;
     let mut transport_aborted = false;
+    let mut consecutive_lookup_errors = 0u32;
 
     for (chunk_idx, chunk) in unseen.chunks(CATALOGUE_LOOKUP_CHUNK).enumerate() {
         if p.closed() || p.pinakes_epoch() != start_epoch || data::load(p).is_ok_and(|l| !enabled(&l)) {
@@ -504,6 +547,7 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
                 if p.pinakes_epoch() != start_epoch || p.closed() {
                     return (updated, pending_count, false);
                 }
+                consecutive_lookup_errors = 0;
                 let mut by_uri: HashMap<String, Card> = HashMap::new();
                 for c in cards {
                     by_uri.insert(c.uri.trim_end_matches('/').to_string(), c);
@@ -565,60 +609,97 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
                 });
                 return (updated, pending_count, false);
             }
-            Err(_) => {
+            Err(PinakesError::Transport(e)) if !e.is_timeout() => {
+                transport_aborted = true;
                 bulk_has_more = false;
                 break;
+            }
+            Err(_) => {
+                if p.pinakes_epoch() != start_epoch || p.closed() {
+                    return (updated, pending_count, false);
+                }
+                let ts = now_unix();
+                let _ = data::try_change(p, |l| {
+                    if !enabled(l) || p.pinakes_epoch() != start_epoch {
+                        return Err(());
+                    }
+                    for u in &uris {
+                        let kind = kind_map.get(u.as_str()).copied().unwrap_or("track");
+                        upsert_local_entry(
+                            l,
+                            data::StoredSuggested {
+                                uri: u.clone(),
+                                kind: kind.into(),
+                                status: "error".into(),
+                                fetched_at: ts,
+                                next_retry_at: ts + ERROR_RETRY_SECS,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    Ok(())
+                });
+                consecutive_lookup_errors += 1;
+                if consecutive_lookup_errors >= 3 {
+                    bulk_has_more = false;
+                    break;
+                }
             }
         }
     }
 
     // Slow resolve on wanted/tagged/bookmarked items that are due (skip MB URIs when catalogue_on)
-    let mut due: Vec<(String, String)> = match data::load(p) {
-        Ok(l) => {
-            if !enabled(&l) || l.suggested_cooldown_until > now_unix() || p.pinakes_epoch() != start_epoch {
-                return (updated, pending_count, false);
-            }
-            let ts = now_unix();
-            let mut list = Vec::new();
-            let mut seen = HashSet::new();
-            let mut wanted_sorted: Vec<(&String, &(String, i64))> = l.suggested_wanted.iter().collect();
-            wanted_sorted.sort_by(|a, b| b.1 .1.cmp(&a.1 .1).then_with(|| a.0.cmp(b.0)));
-            for (u, (k, _)) in wanted_sorted {
-                let Some(canon) = parse_pinakes_uri(u) else {
-                    continue;
-                };
-                if catalogue_on && is_musicbrainz_entity_uri(&canon) {
-                    continue;
+    let mut due: Vec<(String, String)> = if transport_aborted {
+        Vec::new()
+    } else {
+        match data::load(p) {
+            Ok(l) => {
+                if !enabled(&l) || l.suggested_cooldown_until > now_unix() || p.pinakes_epoch() != start_epoch
+                {
+                    return (updated, pending_count, false);
                 }
-                if seen.insert(canon.clone()) {
-                    let is_due = match l.suggested_cache.get(&canon) {
-                        None => true,
-                        Some(c) if c.status == "lookup_empty" => true,
-                        Some(c) => c.next_retry_at <= ts,
+                let ts = now_unix();
+                let mut list = Vec::new();
+                let mut seen = HashSet::new();
+                let mut wanted_sorted: Vec<(&String, &(String, i64))> = l.suggested_wanted.iter().collect();
+                wanted_sorted.sort_by(|a, b| b.1 .1.cmp(&a.1 .1).then_with(|| a.0.cmp(b.0)));
+                for (u, (k, _)) in wanted_sorted {
+                    let Some(canon) = parse_pinakes_uri(u) else {
+                        continue;
                     };
-                    if is_due {
-                        list.push((canon, k.clone()));
+                    if catalogue_on && is_musicbrainz_entity_uri(&canon) {
+                        continue;
+                    }
+                    if seen.insert(canon.clone()) {
+                        let is_due = match l.suggested_cache.get(&canon) {
+                            None => true,
+                            Some(c) if c.status == "lookup_empty" => true,
+                            Some(c) => c.next_retry_at <= ts,
+                        };
+                        if is_due {
+                            list.push((canon, k.clone()));
+                        }
                     }
                 }
-            }
-            for u in l.tags.values().map(|t| &t.uri).chain(l.bookmarks.keys()) {
-                let Some(canon) = parse_pinakes_uri(u) else {
-                    continue;
-                };
-                if !(catalogue_on && is_musicbrainz_entity_uri(&canon)) && seen.insert(canon.clone()) {
-                    let is_due = match l.suggested_cache.get(&canon) {
-                        None => true,
-                        Some(c) if c.status == "lookup_empty" => true,
-                        Some(c) => c.next_retry_at <= ts,
+                for u in l.tags.values().map(|t| &t.uri).chain(l.bookmarks.keys()) {
+                    let Some(canon) = parse_pinakes_uri(u) else {
+                        continue;
                     };
-                    if is_due {
-                        list.push((canon.clone(), kind_of_music_uri(&canon, "track").to_string()));
+                    if !(catalogue_on && is_musicbrainz_entity_uri(&canon)) && seen.insert(canon.clone()) {
+                        let is_due = match l.suggested_cache.get(&canon) {
+                            None => true,
+                            Some(c) if c.status == "lookup_empty" => true,
+                            Some(c) => c.next_retry_at <= ts,
+                        };
+                        if is_due {
+                            list.push((canon.clone(), kind_of_music_uri(&canon, "track").to_string()));
+                        }
                     }
                 }
+                list
             }
-            list
+            Err(_) => return (updated, pending_count, false),
         }
-        Err(_) => return (updated, pending_count, false),
     };
 
     let mut resolve_has_more = due.len() > MAX_RESOLVES_PER_PASS;
@@ -946,31 +1027,50 @@ pub(crate) async fn status(State(p): State<Arc<Phone>>) -> Response {
     };
     let cat_on = l.suggested_catalogue_on.unwrap_or(false);
     let songs = p.songs.list();
-    let local_canonicals: HashSet<String> = songs
-        .iter()
-        .filter_map(|s| s.canonical.as_deref().and_then(parse_pinakes_uri))
-        .collect();
-    let wanted_service: Vec<&String> = l
-        .suggested_wanted
-        .iter()
-        .filter(|(u, (k, _))| k == "track" && !local_canonicals.contains(*u))
-        .map(|(u, _)| u)
-        .collect();
-    let service_ok = wanted_service
-        .iter()
-        .filter(|u| l.suggested_cache.get(**u).is_some_and(|c| c.status == "ok"))
-        .count() as u64;
-    let local_ok = songs
-        .iter()
-        .filter(|s| {
-            s.canonical
-                .as_deref()
-                .and_then(parse_pinakes_uri)
-                .and_then(|u| l.suggested_cache.get(&u))
-                .is_some_and(|c| c.status == "ok")
-        })
-        .count() as u64;
-    let total_songs = songs.len() as u64 + wanted_service.len() as u64;
+    let mut ok_keys: HashSet<String> = HashSet::new();
+    for (uri, c) in &l.suggested_cache {
+        if c.status == "ok" {
+            ok_keys.extend(song_keys(&l, uri));
+        }
+    }
+    let mut local_keys: HashSet<String> = HashSet::new();
+    let mut local_ok = 0u64;
+    for s in &songs {
+        if let Some(u) = s.canonical.as_deref() {
+            let keys = song_keys(&l, u);
+            if keys.iter().any(|k| ok_keys.contains(k)) {
+                local_ok += 1;
+            }
+            local_keys.extend(keys);
+        }
+    }
+    let mut svc_key_to_idx: HashMap<String, usize> = HashMap::new();
+    let mut svc_ok: Vec<bool> = Vec::new();
+    for (u, (k, _)) in &l.suggested_wanted {
+        if k != "track" {
+            continue;
+        }
+        let keys = song_keys(&l, u);
+        if keys.iter().any(|key| local_keys.contains(key)) {
+            continue;
+        }
+        let is_ok = keys.iter().any(|key| ok_keys.contains(key));
+        if let Some(idx) = keys.iter().find_map(|key| svc_key_to_idx.get(key).copied()) {
+            svc_ok[idx] |= is_ok;
+            for key in keys {
+                svc_key_to_idx.insert(key, idx);
+            }
+        } else {
+            let idx = svc_ok.len();
+            svc_ok.push(is_ok);
+            for key in keys {
+                svc_key_to_idx.insert(key, idx);
+            }
+        }
+    }
+    let service_total = svc_ok.len() as u64;
+    let service_ok = svc_ok.into_iter().filter(|v| *v).count() as u64;
+    let total_songs = songs.len() as u64 + service_total;
     let with_tags = local_ok + service_ok;
     let cached_ok = l.suggested_cache.values().filter(|c| c.status == "ok").count() as u64;
     let wanted_waiting = l
@@ -1020,49 +1120,35 @@ pub(crate) async fn set_enabled(State(p): State<Arc<Phone>>, Json(b): Json<Toggl
             );
         }
     }
-    let prev_base = data::load(&p)
-        .ok()
-        .map(|l| effective_pinakes_base(&p, &l))
-        .unwrap_or_else(|| p.pinakes_base.read().unwrap().clone());
-    // Compute next effective base and bump epoch BEFORE mutating `data.json` so any worker running
-    // across a base switch (including resetting after restart) immediately sees the new epoch.
-    if let Some(ref base) = b.pinakes_base {
-        let trimmed = base.trim().trim_end_matches('/');
-        let next = if trimmed.is_empty() {
-            DEFAULT_PHONE_PINAKES_BASE
-        } else {
-            trimmed
-        };
-        if next != prev_base {
-            p.bump_pinakes_epoch();
-        }
-    }
+    let mut now_enabled = false;
     if let Err(e) = data::change(&p, |l| {
         if let Some(en) = b.enabled {
             l.suggested_enabled = Some(en);
         }
         if let Some(ref base) = b.pinakes_base {
+            let prev_base = effective_pinakes_base(&p, l);
             let trimmed = base.trim().trim_end_matches('/');
+            let next_base = if trimmed.is_empty() {
+                DEFAULT_PHONE_PINAKES_BASE
+            } else {
+                trimmed
+            };
             l.suggested_pinakes_base = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            if next_base != prev_base {
+                p.switch_pinakes_base(next_base);
+                l.suggested_cooldown_until = 0;
+                l.suggested_catalogue_on = None;
+                l.suggested_hour_window = 0;
+                l.suggested_hour_used = 0;
+                l.suggested_cache.clear();
+                l.suggested_source_sig = None;
+            }
         }
-        let next_base = effective_pinakes_base(&p, l);
-        if next_base != prev_base {
-            l.suggested_cooldown_until = 0;
-            l.suggested_cache.clear();
-            l.suggested_source_sig = None;
-        }
+        now_enabled = enabled(l);
     }) {
         return data::not_kept(e);
     }
-    if let Some(ref base) = b.pinakes_base {
-        let trimmed = base.trim().trim_end_matches('/');
-        if trimmed.is_empty() {
-            p.set_pinakes_base(DEFAULT_PHONE_PINAKES_BASE);
-        } else {
-            p.set_pinakes_base(trimmed);
-        }
-    }
-    if data::load(&p).ok().is_some_and(|l| enabled(&l)) {
+    if now_enabled {
         spawn_if_idle(&p);
     }
     status(State(p)).await
@@ -2148,5 +2234,595 @@ mod tests {
         assert_eq!(smart_off["matched"], 0, "{smart_off}");
 
         server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn phone_reset_pinakes_base_empty_clears_cache_cooldown_and_inflight_write() {
+        let hold_hit = Arc::new(tokio::sync::Notify::new());
+        let hold_rel = Arc::new(tokio::sync::Notify::new());
+        let hh = hold_hit.clone();
+        let hr = hold_rel.clone();
+        let pk1 = Router::new()
+            .route("/v1/info", get(|| async { Json(json!({ "catalogues": [] })) }))
+            .route("/v1/resources/lookup", post(|| async { Json(json!([])) }))
+            .route(
+                "/v1/resolve",
+                post(move |Json(b): Json<serde_json::Value>| {
+                    let hit = hh.clone();
+                    let rel = hr.clone();
+                    async move {
+                        hit.notify_one();
+                        rel.notified().await;
+                        Json(json!({
+                            "id": "old-ph",
+                            "uri": b["uri"],
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "labels": ["stale-phone"]
+                        }))
+                    }
+                }),
+            );
+        let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p1 = l1.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l1, pk1).await.unwrap() });
+        let pk1_url = format!("http://127.0.0.1:{p1}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let phone = open_test_phone(&dir);
+
+        // N7: set custom pinakes_base, populate cache & 503 cooldown, then reset via `pinakes_base: ""`
+        let r_set = set_enabled(
+            State(phone.clone()),
+            Json(ToggleBody {
+                enabled: Some(true),
+                pinakes_base: Some(pk1_url.clone()),
+            }),
+        )
+        .await;
+        assert_eq!(r_set.status(), StatusCode::OK);
+        let _ = data::change(&phone, |l| {
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://tidal.com/track/42".into(),
+                    kind: "track".into(),
+                    labels: vec!["dub".into()],
+                    status: "ok".into(),
+                    fetched_at: 100,
+                    next_retry_at: 9_999_999_999,
+                    ..Default::default()
+                },
+            );
+            l.suggested_cooldown_until = now_unix() + 3600;
+        });
+
+        let r_reset = set_enabled(
+            State(phone.clone()),
+            Json(ToggleBody {
+                enabled: Some(true),
+                pinakes_base: Some(String::new()),
+            }),
+        )
+        .await;
+        assert_eq!(r_reset.status(), StatusCode::OK);
+        let body_bytes = axum::body::to_bytes(r_reset.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let st_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(st_json["pinakes_base"], DEFAULT_PHONE_PINAKES_BASE);
+        assert!(st_json.get("cooldown_until").is_none() || st_json["cooldown_until"].is_null());
+        let l_after = data::load(&phone).unwrap();
+        assert!(
+            l_after.suggested_cache.is_empty(),
+            "pinakes_base='' must clear old cache: {l_after:?}"
+        );
+        assert_eq!(
+            l_after.suggested_cooldown_until, 0,
+            "pinakes_base='' must clear old cooldown"
+        );
+
+        // Phone address changed while request is held open: stale answer must be dropped
+        let _ = set_enabled(
+            State(phone.clone()),
+            Json(ToggleBody {
+                enabled: Some(true),
+                pinakes_base: Some(pk1_url.clone()),
+            }),
+        )
+        .await;
+        let _ = data::change(&phone, |l| {
+            l.suggested_wanted
+                .insert("https://tidal.com/track/909".into(), ("track".into(), 100));
+        });
+        let phone_task = phone.clone();
+        let pass_fut = tokio::spawn(async move { pass(&phone_task).await });
+        tokio::time::timeout(Duration::from_secs(3), hold_hit.notified())
+            .await
+            .unwrap();
+        let _ = set_enabled(
+            State(phone.clone()),
+            Json(ToggleBody {
+                enabled: Some(true),
+                pinakes_base: Some("http://127.0.0.1:9998".into()),
+            }),
+        )
+        .await;
+        hold_rel.notify_one();
+        let _ = pass_fut.await.unwrap();
+        let l_race = data::load(&phone).unwrap();
+        assert!(
+            l_race.suggested_cache.is_empty(),
+            "stale phone resolve after base switch must not be stored: {:?}",
+            l_race.suggested_cache
+        );
+
+        // Restart Phone with saved custom `pk1_url`, then reset via `pinakes_base: ""` while resolve is held open
+        let dir2 = tempfile::tempdir().unwrap();
+        let phone_pre = open_test_phone(&dir2);
+        let _ = data::change(&phone_pre, |l| {
+            l.suggested_enabled = Some(true);
+            l.suggested_pinakes_base = Some(pk1_url);
+            l.suggested_wanted
+                .insert("https://tidal.com/track/910".into(), ("track".into(), 100));
+        });
+        drop(phone_pre);
+        let phone2 = open_test_phone(&dir2);
+        let phone2_task = phone2.clone();
+        let pass2_fut = tokio::spawn(async move { pass(&phone2_task).await });
+        tokio::time::timeout(Duration::from_secs(3), hold_hit.notified())
+            .await
+            .unwrap();
+        let _ = set_enabled(
+            State(phone2.clone()),
+            Json(ToggleBody {
+                enabled: Some(true),
+                pinakes_base: Some(String::new()),
+            }),
+        )
+        .await;
+        hold_rel.notify_one();
+        let _ = pass2_fut.await.unwrap();
+        let l_race2 = data::load(&phone2).unwrap();
+        assert!(
+            l_race2.suggested_cache.is_empty(),
+            "stale phone resolve after restart + pinakes_base='' reset must not be stored: {:?}",
+            l_race2.suggested_cache
+        );
+    }
+
+    #[tokio::test]
+    #[allow(deprecated)]
+    async fn phone_two_devices_suggested_rename_revert_leaves_one_collection() {
+        use axum::body::Body;
+        use axum::extract::Request;
+        use axum::http::Method;
+        use axum::response::IntoResponse;
+        use pm_pubky::homeserver::{NodeHomeserver, PHONE_CAPABILITIES, PREFS_PATH};
+        use pubky::pkarr::dns::rdata::SVCB;
+        use pubky::pkarr::{Cache, InMemoryCache, SignedPacket};
+        use pubky::{Keypair, Pubky, PubkyHttpClient};
+        use std::num::NonZeroUsize;
+
+        struct Hs {
+            owner: String,
+            session: Vec<u8>,
+            files: Mutex<HashMap<String, Vec<u8>>>,
+        }
+        async fn hs_fn(AxumState(hs): AxumState<Arc<Hs>>, req: Request<Body>) -> Response {
+            let path = req.uri().path().to_string();
+            let query = req.uri().query().unwrap_or("").to_string();
+            if path == "/info" {
+                return Json(json!({"features": []})).into_response();
+            }
+            let expected = format!("{}=phone-hs-cookie", hs.owner);
+            if req.headers().get("cookie").and_then(|h| h.to_str().ok()) != Some(&expected) {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            if path == "/session" {
+                return hs.session.clone().into_response();
+            }
+            match req.method().clone() {
+                Method::GET => {
+                    if query.contains("limit=") || path.ends_with('/') {
+                        let files = hs.files.lock().unwrap();
+                        let mut keys: Vec<String> = files
+                            .keys()
+                            .filter(|k| k.starts_with(&path))
+                            .map(|k| format!("pubky://{}{k}", hs.owner))
+                            .collect();
+                        keys.sort();
+                        return keys.join("\n").into_response();
+                    }
+                    hs.files
+                        .lock()
+                        .unwrap()
+                        .get(&path)
+                        .cloned()
+                        .map(|b| b.into_response())
+                        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
+                }
+                Method::PUT | Method::POST => {
+                    let body = axum::body::to_bytes(req.into_body(), usize::MAX)
+                        .await
+                        .unwrap()
+                        .to_vec();
+                    hs.files.lock().unwrap().insert(path, body);
+                    StatusCode::CREATED.into_response()
+                }
+                Method::DELETE => {
+                    hs.files.lock().unwrap().remove(&path);
+                    StatusCode::NO_CONTENT.into_response()
+                }
+                _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+            }
+        }
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let owner = Keypair::random();
+        let hs_key = Keypair::random();
+        let hs = Arc::new(Hs {
+            owner: owner.public_key().z32(),
+            session: pubky::CookieSessionRecord::new(
+                &owner.public_key(),
+                PHONE_CAPABILITIES.parse().unwrap(),
+                None,
+            )
+            .serialize(),
+            files: Default::default(),
+        });
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
+            cert.cert.pem().into_bytes(),
+            cert.signing_key.serialize_pem().into_bytes(),
+        )
+        .await
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = axum_server::Handle::new();
+        let handle = server.clone();
+        let hs_srv = hs.clone();
+        tokio::spawn(async move {
+            axum_server::from_tcp_rustls(listener, tls)
+                .unwrap()
+                .handle(handle)
+                .serve(
+                    Router::new()
+                        .fallback(hs_fn)
+                        .with_state(hs_srv)
+                        .into_make_service(),
+                )
+                .await
+                .unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(5), server.listening())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let cache = Arc::new(InMemoryCache::new(NonZeroUsize::new(2).unwrap()));
+        let mut target = SVCB::new(1, "localhost".try_into().unwrap());
+        target.set_port(port);
+        let hs_packet = SignedPacket::builder()
+            .https(".".try_into().unwrap(), target, 3600)
+            .sign(&hs_key)
+            .unwrap();
+        let user_packet = SignedPacket::builder()
+            .https(
+                "_pubky".try_into().unwrap(),
+                SVCB::new(0, hs_key.public_key().z32().as_str().try_into().unwrap()),
+                3600,
+            )
+            .sign(&owner)
+            .unwrap();
+        cache.put(&hs_packet.public_key().into(), &hs_packet);
+        cache.put(&user_packet.public_key().into(), &user_packet);
+        let mut builder = PubkyHttpClient::builder();
+        builder.pkarr(|b| b.no_default_network().bootstrap(&["127.0.0.1:1"]).cache(cache));
+        builder
+            .add_root_certificates_pem(cert.cert.pem().as_bytes())
+            .unwrap();
+        let pubky = Pubky::with_client(builder.build().unwrap());
+        let session = pubky
+            .restore_session(&format!("{}:phone-hs-cookie", hs.owner))
+            .await
+            .unwrap();
+        let acct = super::super::account::Account::of(
+            NodeHomeserver::from_pubky_on(pubky, pm_pubky::Network::Testnet),
+            session,
+        );
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let phone_a = open_test_phone(&dir_a);
+        let phone_b = open_test_phone(&dir_b);
+        let id1 = "0000000000001";
+
+        // Step 1: Both phones hold synced `"me"` collection ID1
+        let _ = data::change(&phone_a, |l| {
+            l.smart.insert(
+                id1.into(),
+                data::StoredSmart {
+                    id: id1.into(),
+                    name: "Original".into(),
+                    rules: serde_json::from_value(json!({ "reach": "me", "tags": ["dub"] })).unwrap(),
+                    updated_at: 100,
+                },
+            );
+            l.pending.push(data::Pending::Smart {
+                id: Some(id1.into()),
+                at: 100,
+            });
+        });
+        let _ = data::sync(&phone_a, &acct).await;
+        let _ = data::sync(&phone_b, &acct).await;
+        assert!(data::load(&phone_b).unwrap().smart.contains_key(id1));
+
+        // Step 2: Phone A edits ID1 `me -> suggested` (offline)
+        let r_a1 = super::super::smart::update(
+            State(phone_a.clone()),
+            axum::extract::Path(id1.into()),
+            Json(
+                serde_json::from_value(json!({
+                    "name": "Original",
+                    "reach": "suggested",
+                    "tags": ["dub"],
+                    "matches": "all",
+                    "sort": "title",
+                    "limit": 10
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(r_a1.status(), StatusCode::OK);
+
+        // Step 3: Phone B renames ID1 later (newer timestamp) and syncs to homeserver
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let r_b = super::super::smart::update(
+            State(phone_b.clone()),
+            axum::extract::Path(id1.into()),
+            Json(
+                serde_json::from_value(json!({
+                    "name": "Renamed On B",
+                    "reach": "me",
+                    "tags": ["dub"],
+                    "matches": "all",
+                    "sort": "title",
+                    "limit": 10
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(r_b.status(), StatusCode::OK);
+        let _ = data::sync(&phone_b, &acct).await;
+
+        // Step 4: Phone A syncs, then edits ID1 back `suggested -> me`, then both sync
+        let _ = data::sync(&phone_a, &acct).await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let r_a2 = super::super::smart::update(
+            State(phone_a.clone()),
+            axum::extract::Path(id1.into()),
+            Json(
+                serde_json::from_value(json!({
+                    "name": "Back To Me",
+                    "reach": "me",
+                    "tags": ["dub"],
+                    "matches": "all",
+                    "sort": "title",
+                    "limit": 10
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(r_a2.status(), StatusCode::OK);
+        let _ = data::sync(&phone_a, &acct).await;
+        let _ = data::sync(&phone_b, &acct).await;
+
+        let la = data::load(&phone_a).unwrap();
+        let lb = data::load(&phone_b).unwrap();
+        assert_eq!(
+            la.smart.len(),
+            1,
+            "Phone A must have 1 collection: {:?}",
+            la.smart
+        );
+        assert_eq!(
+            lb.smart.len(),
+            1,
+            "Phone B must have 1 collection: {:?}",
+            lb.smart
+        );
+        assert!(la.smart.contains_key(id1) && lb.smart.contains_key(id1));
+        let prefs: serde_json::Value =
+            serde_json::from_slice(hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
+        let live_remote: Vec<_> = prefs["smart_collections"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|v| v.get("deleted_at").is_none())
+            .collect();
+        assert_eq!(
+            live_remote.len(),
+            1,
+            "homeserver must have 1 live collection: {prefs}"
+        );
+        server.shutdown();
+    }
+
+    #[tokio::test]
+    async fn phone_dedups_local_and_service_song_in_status_search_and_smart() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec_mbid = "77771111-1111-4111-8111-111111111111";
+        let local_canon = format!("https://musicbrainz.org/recording/{rec_mbid}");
+        let service_uri = "https://tidal.com/track/42";
+        std::fs::create_dir_all(dir.path().join("music")).unwrap();
+        std::fs::write(
+            dir.path().join("music/songs.json"),
+            serde_json::to_vec(&vec![super::super::songs::Song {
+                id: 1,
+                file: "0001-dedup.flac".into(),
+                title: "Same Track".into(),
+                artists: vec!["Act".into()],
+                album: Some("LP".into()),
+                album_artist: None,
+                year: Some(2024),
+                track_no: Some(1),
+                disc_no: Some(1),
+                duration_ms: Some(180_000),
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                bytes: 1000,
+                cover: None,
+                canonical: Some(local_canon.clone()),
+            }])
+            .unwrap(),
+        )
+        .unwrap();
+        let phone = open_test_phone(&dir);
+        let _ = data::change(&phone, |l| {
+            l.suggested_wanted
+                .insert(service_uri.into(), ("track".into(), 100));
+            l.suggested_wanted
+                .insert("https://open.spotify.com/track/99".into(), ("track".into(), 90));
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: local_canon.clone(),
+                    kind: "track".into(),
+                    mbid: Some(rec_mbid.into()),
+                    labels: vec!["dub".into()],
+                    status: "ok".into(),
+                    fetched_at: 100,
+                    next_retry_at: 9_999_999_999,
+                    ..Default::default()
+                },
+            );
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: service_uri.into(),
+                    kind: "track".into(),
+                    mbid: Some(rec_mbid.into()),
+                    labels: vec!["dub".into()],
+                    status: "ok".into(),
+                    fetched_at: 100,
+                    next_retry_at: 9_999_999_999,
+                    ..Default::default()
+                },
+            );
+            upsert_local_entry(
+                l,
+                data::StoredSuggested {
+                    uri: "https://open.spotify.com/track/99".into(),
+                    kind: "track".into(),
+                    mbid: Some(rec_mbid.into()),
+                    labels: vec!["dub".into()],
+                    status: "ok".into(),
+                    fetched_at: 100,
+                    next_retry_at: 9_999_999_999,
+                    ..Default::default()
+                },
+            );
+        });
+
+        // 1. Status counts: 1 song, 1 with_tags
+        let st_resp = status(State(phone.clone())).await;
+        let st_bytes = axum::body::to_bytes(st_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let st_json: serde_json::Value = serde_json::from_slice(&st_bytes).unwrap();
+        assert_eq!(st_json["total_songs"], 1, "{st_json}");
+        assert_eq!(st_json["with_tags"], 1, "{st_json}");
+
+        // 2. `#dub` search: 1 hit (the local `lib-1` song)
+        let app = super::super::router(phone.clone());
+        let app_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app_port = app_listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(app_listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let base_url = format!("http://127.0.0.1:{app_port}");
+        let search_txt = client
+            .get(format!("{base_url}/v1/search?q=%23dub"))
+            .bearer_auth(phone.key())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let hits: Vec<serde_json::Value> = search_txt
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .flat_map(|v| v["hits"].as_array().cloned().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            hits.len(),
+            1,
+            "must not duplicate song in #dub search: {search_txt}"
+        );
+        assert_eq!(hits[0]["id"], "lib-1");
+
+        // 3. Suggested collection preview: 1 item
+        let sm_json: serde_json::Value = client
+            .post(format!("{base_url}/v1/smart/preview"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "reach": "suggested", "tags": ["dub"] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sm_json["matched"], 1, "{sm_json}");
+
+        // 4. Even when the service URL is human-tagged `#dub`, `#dub` search and Suggested
+        // collection still deduplicate it against the local song!
+        let _ = data::change(&phone, |l| {
+            l.tags.insert(
+                "ht1".into(),
+                data::StoredTag {
+                    uri: service_uri.into(),
+                    label: "dub".into(),
+                    created_at: 200,
+                    synced: false,
+                    path: None,
+                },
+            );
+        });
+        let search_txt2 = client
+            .get(format!("{base_url}/v1/search?q=%23dub"))
+            .bearer_auth(phone.key())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let hits2: Vec<serde_json::Value> = search_txt2
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .flat_map(|v| v["hits"].as_array().cloned().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            hits2.len(),
+            1,
+            "human-tagged service URL must deduplicate against local song: {search_txt2}"
+        );
+        let sm_json2: serde_json::Value = client
+            .post(format!("{base_url}/v1/smart/preview"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "reach": "suggested", "tags": ["dub"] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sm_json2["matched"], 1, "{sm_json2}");
     }
 }

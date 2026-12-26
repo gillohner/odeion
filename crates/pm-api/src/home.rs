@@ -511,7 +511,13 @@ async fn build_for(
 ) -> HomeSection {
     let limit = q.limit.unwrap_or(12).clamp(1, 60);
     if name == "tag" && s.discovery().is_none() {
-        let suggested_on = crate::suggested_tags::enabled(&s.library.lock().expect("library poisoned"));
+        let lib_lock = s.library.clone();
+        let suggested_on = tokio::task::spawn_blocking(move || {
+            let lib = lib_lock.lock().expect("library poisoned");
+            crate::suggested_tags::enabled(&lib)
+        })
+        .await
+        .unwrap_or(false);
         if q.suggested == Some(false) || !suggested_on {
             return HomeSection {
                 needs: Some("contact".into()),
@@ -527,7 +533,7 @@ async fn build_for(
             .map(|l| l.trim().trim_start_matches('#').to_lowercase())
             .filter(|l| !l.is_empty())
             .collect();
-        let items = crate::discover::suggested_discover_items(s, &labels, limit, &Default::default());
+        let items = crate::discover::append_suggested_discover_items(s, Vec::new(), labels, limit).await;
         return HomeSection {
             note: items
                 .is_empty()
@@ -724,15 +730,7 @@ async fn build_for(
             .map(|l| l.trim().trim_start_matches('#').to_lowercase())
             .filter(|l| !l.is_empty())
             .collect();
-        let existing = {
-            let lib = s.library.lock().expect("library poisoned");
-            crate::discover::existing_track_ids_for_items(&lib, &items)
-        };
-        let rem = limit.saturating_sub(items.len());
-        if rem > 0 {
-            let extra = crate::discover::suggested_discover_items(s, &labels, rem, &existing);
-            items.extend(extra);
-        }
+        items = crate::discover::append_suggested_discover_items(s, items, labels, limit).await;
     }
     HomeSection {
         note: items.is_empty().then(|| empty_line.to_string()),

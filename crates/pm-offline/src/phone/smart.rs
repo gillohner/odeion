@@ -378,6 +378,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     let bm_urls: HashMap<String, String> = l.bookmarks.keys().map(|u| (norm_url(u), u.clone())).collect();
 
     let mut by_key: HashMap<String, Cand> = HashMap::new();
+    let mut seen_key_to_cand: HashMap<String, String> = HashMap::new();
 
     // 1. Local phone songs + own tags
     for s in &local_songs {
@@ -385,6 +386,10 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         let k = norm_url(&uri);
         let ut: HashSet<String> = user_tags.get(&k).map(|(_, set)| set.clone()).unwrap_or_default();
         let artist_refs: Vec<&str> = s.artists.iter().map(String::as_str).collect();
+        let skeys = super::suggested::song_keys(l, &uri);
+        for sk in &skeys {
+            seen_key_to_cand.entry(sk.clone()).or_insert_with(|| k.clone());
+        }
         by_key.entry(k.clone()).or_insert(Cand {
             uri: uri.clone(),
             title: Some(s.title.clone()),
@@ -425,7 +430,22 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         )
         .collect();
     for (k_url, orig_uri, tags) in non_local_uris {
-        if by_key.contains_key(&k_url) || pm_pubky::schemas::post_uri(&orig_uri).is_some() {
+        if pm_pubky::schemas::post_uri(&orig_uri).is_some() {
+            continue;
+        }
+        let skeys = super::suggested::song_keys(l, &orig_uri);
+        if let Some(existing_k) = by_key
+            .contains_key(&k_url)
+            .then_some(k_url.clone())
+            .or_else(|| skeys.iter().find_map(|sk| seen_key_to_cand.get(sk).cloned()))
+        {
+            if let Some(cand) = by_key.get_mut(&existing_k) {
+                cand.tags.extend(tags);
+                cand.bookmarked |= bm_urls.contains_key(&k_url);
+            }
+            for sk in skeys {
+                seen_key_to_cand.entry(sk).or_insert_with(|| existing_k.clone());
+            }
             continue;
         }
         let suggested_for_uri = || -> Vec<String> {
@@ -446,6 +466,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             }
             let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
             let suggested_tags = suggested_for_uri();
+            for sk in skeys {
+                seen_key_to_cand.entry(sk).or_insert_with(|| k_url.clone());
+            }
             by_key.insert(
                 k_url.clone(),
                 Cand {
@@ -476,6 +499,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 continue;
             }
             let suggested_tags = suggested_for_uri();
+            for sk in skeys {
+                seen_key_to_cand.entry(sk).or_insert_with(|| k_url.clone());
+            }
             by_key.insert(
                 k_url.clone(),
                 Cand {
@@ -502,22 +528,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     }
 
     // 1b. Suggested-tagged track URIs in suggested_cache (wanted/opened/bookmarked service tracks),
-    // deduplicated by URI, MBID, and ISRC and filtered against stored artist names.
+    // deduplicated by URI, MBID, and ISRC via `song_keys` and filtered against stored artist names.
     if rules.reach == "suggested" && super::suggested::enabled(l) {
-        let mut seen_mbids: HashSet<String> = HashSet::new();
-        let mut seen_isrcs: HashSet<String> = HashSet::new();
-        for c in by_key.values() {
-            if let Ok(pm_model::MusicUri::Recording { mbid }) = pm_model::MusicUri::parse(&c.uri) {
-                seen_mbids.insert(mbid.to_string());
-            }
-            if let Some(s) = &c.song {
-                if let Some(Ok(pm_model::MusicUri::Isrc { isrc })) =
-                    s.canonical.as_deref().map(pm_model::MusicUri::parse)
-                {
-                    seen_isrcs.insert(isrc.as_str().to_ascii_uppercase());
-                }
-            }
-        }
         let mut cache_entries: Vec<(&String, &super::data::StoredSuggested)> = l
             .suggested_cache
             .iter()
@@ -527,15 +539,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
 
         for (uri, row) in cache_entries {
             let k_url = norm_url(uri);
-            if by_key.contains_key(&k_url) {
-                continue;
-            }
-            if row.mbid.as_ref().is_some_and(|m| seen_mbids.contains(m))
-                || row
-                    .isrcs
-                    .iter()
-                    .any(|i| seen_isrcs.contains(&i.to_ascii_uppercase()))
-            {
+            let skeys = super::suggested::song_keys(l, uri);
+            if by_key.contains_key(&k_url) || skeys.iter().any(|sk| seen_key_to_cand.contains_key(sk)) {
                 continue;
             }
             let artist_refs: Vec<&str> = row.artist_names.iter().map(String::as_str).collect();
@@ -547,11 +552,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             if stags.is_empty() {
                 continue;
             }
-            if let Some(m) = &row.mbid {
-                seen_mbids.insert(m.clone());
-            }
-            for i in &row.isrcs {
-                seen_isrcs.insert(i.to_ascii_uppercase());
+            for sk in skeys {
+                seen_key_to_cand.entry(sk).or_insert_with(|| k_url.clone());
             }
             let (stream_uri, plays_from, reason, sites, service_lookup) = match item::service_item_of_url(uri)
             {

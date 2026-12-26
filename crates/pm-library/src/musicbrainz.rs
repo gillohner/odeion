@@ -265,12 +265,13 @@ impl MusicBrainzClient {
         loop {
             attempt += 1;
             let mut turn = take_turn(url.as_str(), self.config.min_interval).await;
-            let resp = self
-                .http
-                .get(url.clone())
-                .send()
-                .await
-                .map_err(|e| LibraryError::MusicBrainz(e.to_string()))?;
+            let resp = self.http.get(url.clone()).send().await.map_err(|e| {
+                if e.is_timeout() {
+                    LibraryError::MusicBrainz(e.to_string())
+                } else {
+                    LibraryError::MusicBrainzNetwork(e.to_string())
+                }
+            })?;
             let status = resp.status();
             if status == reqwest::StatusCode::NOT_FOUND {
                 return Ok(None);

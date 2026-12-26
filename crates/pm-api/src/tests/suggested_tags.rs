@@ -885,9 +885,9 @@ async fn pending_preserves_ok_tags_and_cooldown_survives_restart() {
         )
         .route(
             "/v1/resources/lookup",
-            // Return 500 so Phase 1 aborts before wiping track/99's retry timestamp, letting Phase 2
-            // actually exercise `202 Accepted` on track/99 (higher wanted_at) before track/100's 503!
-            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "lookup down") }),
+            // Catalogue is off, so lookup answers empty and Phase 2 resolves track/99 (202 Pending)
+            // before track/100 (503 Retry-After).
+            post(|| async { Json(serde_json::json!([])) }),
         )
         .route(
             "/v1/resolve",
@@ -1535,7 +1535,7 @@ async fn pinakes_base_switch_and_listener_isolation_and_http_error_backoff() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    *s.discovery.write().unwrap() = None;
+    s.clear_discovery_for_test();
     let (st, ht) = call_auth(&app, "GET", "/v1/home/tag?labels=electro&limit=5", "s3cret").await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ht["needs"], "contact", "{ht}");
@@ -1633,6 +1633,22 @@ async fn pinakes_base_switch_and_listener_isolation_and_http_error_backoff() {
         bob_st["total_songs"], 0,
         "listener Bob must not see owner/Ann counts: {bob_st}"
     );
+    assert_eq!(
+        bob_st["cached_ok"], 0,
+        "listener Bob must not see owner/Ann cached_ok: {bob_st}"
+    );
+    let (st, ann_st2) = call_auth(&app, "GET", "/v1/tags/suggested/status", &ann_tok).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        ann_st2["cached_ok"], 0,
+        "listener Ann must not see owner/listener service cached_ok: {ann_st2}"
+    );
+    let (st, owner_st2) = call_auth(&app, "GET", "/v1/tags/suggested/status", "s3cret").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        owner_st2["cached_ok"], 2,
+        "owner cached_ok must count only owner's 2 tracks, never Ann's 321: {owner_st2}"
+    );
     let bob_sr = lib_search_hits(&app, "/v1/search?q=%23breakbeat&in=library", &bob_tok).await;
     assert!(
         bob_sr.is_empty(),
@@ -1647,5 +1663,689 @@ async fn pinakes_base_switch_and_listener_isolation_and_http_error_backoff() {
     assert!(
         bob_sr2.is_empty(),
         "listener Bob must not see owner's service track via #electro: {bob_sr2:?}"
+    );
+}
+
+#[tokio::test]
+async fn home_kept_answer_cleared_when_suggested_tags_switched_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let rec = "99990000-0000-4000-8000-000000000001";
+    let pk = Router::new().route(
+        "/v1/search",
+        axum::routing::get(|| async { Json(serde_json::json!({ "items": [] })) }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(l, pk).await.unwrap() });
+
+    let pubky = pm_pubky::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{port}"),
+        user_agent_contact: "test@example.com".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), Some("s3cret"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    let tid = {
+        let lib = s.library.lock().unwrap();
+        let tid = lib
+            .upsert_track(&mk_track(
+                "/music/homecache.flac",
+                "Cached Home Song",
+                ("Act H", "aaaa0000-0000-4000-8000-000000000001"),
+                ("Album H", "bbbb0000-0000-4000-8000-000000000001"),
+                Some(rec),
+                None,
+            ))
+            .unwrap()
+            .0;
+        lib.upsert_pinakes_card(&pm_library::suggested_tags::PinakesCardWrite {
+            uri: pm_library::suggested_tags::recording_uri(rec),
+            kind: "track".into(),
+            mbid: Some(rec.into()),
+            isrcs: Vec::new(),
+            labels: vec!["electro".into()],
+            genres: Vec::new(),
+            credits: Vec::new(),
+            status: "ok".into(),
+            fetched_at: pm_library::db::now_unix(),
+            next_retry_at: pm_library::db::now_unix() + 86_400,
+        })
+        .unwrap();
+        tid
+    };
+    let app = router(s.clone());
+
+    // Warm Home's 60s tag cache while suggested_tags is ON and discovery is present
+    let (st, ht_on) = call_auth(&app, "GET", "/v1/home/tag?labels=electro&limit=5", "s3cret").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        ht_on["items"].as_array().unwrap().len(),
+        1,
+        "home/tag must warm cache with suggested item: {ht_on}"
+    );
+
+    // Switch suggested_tags OFF while keeping `s.discovery()` active
+    let (st, _) = as_who(
+        &app,
+        "PUT",
+        "/v1/node/settings".into(),
+        "s3cret",
+        Some(serde_json::json!({ "suggested_tags": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, ht_off) = call_auth(&app, "GET", "/v1/home/tag?labels=electro&limit=5", "s3cret").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        ht_off["items"].as_array().unwrap().is_empty(),
+        "home/tag must evict kept answer on switch-off: {ht_off}"
+    );
+    let (st, dt_off) = call_auth(&app, "GET", "/v1/discover/tag/electro", "s3cret").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(dt_off["items"].as_array().unwrap().is_empty(), "{dt_off}");
+    let (st, sg_off) = call_auth(
+        &app,
+        "GET",
+        &format!("/v1/tags/suggestions?track_id={tid}"),
+        "s3cret",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(sg_off["suggested"].as_array().unwrap().is_empty(), "{sg_off}");
+    let (st, it_off) = call_auth(&app, "GET", &format!("/v1/item/song/lib-{tid}"), "s3cret").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        it_off["suggested_tags"].as_array().is_none_or(|a| a.is_empty()),
+        "{it_off}"
+    );
+}
+
+#[tokio::test]
+async fn phase1_bad_batch_first_due_lookup_empty_double_has_more_and_no_network() {
+    use axum::response::IntoResponse;
+
+    let fail_batch_ids: std::collections::HashSet<String> = (0..8usize)
+        .map(|i| format!("10000000-0000-0000-0000-{i:012}"))
+        .collect();
+    let asked_uris: Arc<Mutex<Vec<String>>> = Default::default();
+    let asked_c = asked_uris.clone();
+    let pk = Router::new()
+        .route(
+            "/v1/info",
+            axum::routing::get(|| async {
+                Json(serde_json::json!({
+                    "catalogues": [{ "name": "musicbrainz", "enabled": true }]
+                }))
+            }),
+        )
+        .route(
+            "/v1/resources/lookup",
+            post(move |Json(body): Json<serde_json::Value>| {
+                let asked = asked_c.clone();
+                let fail_ids = fail_batch_ids.clone();
+                async move {
+                    let uris: Vec<String> = body["uris"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect();
+                    asked.lock().unwrap().extend(uris.clone());
+                    if uris.iter().any(|u| fail_ids.iter().any(|id| u.ends_with(id))) {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(serde_json::json!({ "error": "bad batch" })),
+                        )
+                            .into_response();
+                    }
+                    let cards: Vec<serde_json::Value> = uris
+                        .into_iter()
+                        .map(|u| {
+                            serde_json::json!({
+                                "id": "ok-id",
+                                "uri": u,
+                                "status": "ok",
+                                "type": "MusicGroup",
+                                "labels": ["electronic"]
+                            })
+                        })
+                        .collect();
+                    Json(serde_json::Value::Array(cards)).into_response()
+                }
+            }),
+        );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(l, pk).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{port}"),
+        user_agent_contact: "test@example.com".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), Some("s3cret"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+
+    // 72 artists: first 8 (0..8) trigger HTTP 400; 64 good artists (8..72) sit behind them.
+    {
+        let lib = s.library.lock().unwrap();
+        for i in 0..72usize {
+            let am = format!("10000000-0000-0000-0000-{i:012}");
+            let rg = format!("20000000-0000-0000-0000-{i:012}");
+            let tr = mk_track(
+                &format!("/music/batch/{i}.flac"),
+                &format!("Song {i}"),
+                (&format!("Artist {i}"), &am),
+                (&format!("Album {i}"), &rg),
+                None,
+                None,
+            );
+            lib.upsert_track(&tr).unwrap();
+            // Pre-cache album so Phase 1 only plans the 72 artists first
+            lib.upsert_pinakes_card(&pm_library::suggested_tags::PinakesCardWrite {
+                uri: pm_library::suggested_tags::release_group_uri(&rg),
+                kind: "album".into(),
+                mbid: Some(rg),
+                isrcs: Vec::new(),
+                labels: vec!["synth".into()],
+                genres: Vec::new(),
+                credits: Vec::new(),
+                status: "ok".into(),
+                fetched_at: pm_library::db::now_unix(),
+                next_retry_at: pm_library::db::now_unix() + 86_400,
+            })
+            .unwrap();
+        }
+    }
+
+    // Pass 1 handles 64 artists (batch 0 fails -> marked error backoff; batches 1..7 = 56 succeed)
+    let r1 = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert_eq!(r1.bulk_asked, 64);
+    assert_eq!(r1.bulk_found, 56);
+    assert!(r1.has_more);
+    // Pass 2 skips backed-off batch 0 and reaches the remaining 8 good artists (64..72)!
+    let r2 = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert_eq!(
+        r2.bulk_asked, 8,
+        "all 64 good artists must get their turn: {r2:?}"
+    );
+    assert_eq!(r2.bulk_found, 8);
+
+    // Due `lookup_empty` asked again with catalogue_on == true; not-due skipped;
+    // catalogue_on == false never re-asks `lookup_empty` in Phase 1 before Phase 2.
+    let due_ar = "30000000-0000-0000-0000-000000000001";
+    let fresh_ar = "30000000-0000-0000-0000-000000000002";
+    {
+        let lib = s.library.lock().unwrap();
+        let now = pm_library::db::now_unix();
+        for (idx, am) in [(80, due_ar), (81, fresh_ar)] {
+            let rg = format!("40000000-0000-0000-0000-{idx:012}");
+            lib.upsert_track(&mk_track(
+                &format!("/music/le/{idx}.flac"),
+                &format!("LE {idx}"),
+                (&format!("LE Artist {idx}"), am),
+                (&format!("LE Album {idx}"), &rg),
+                None,
+                None,
+            ))
+            .unwrap();
+            lib.upsert_pinakes_card(&pm_library::suggested_tags::PinakesCardWrite {
+                uri: pm_library::suggested_tags::release_group_uri(&rg),
+                kind: "album".into(),
+                mbid: Some(rg),
+                isrcs: Vec::new(),
+                labels: vec!["synth".into()],
+                genres: Vec::new(),
+                credits: Vec::new(),
+                status: "ok".into(),
+                fetched_at: now,
+                next_retry_at: now + 86_400,
+            })
+            .unwrap();
+        }
+        lib.upsert_pinakes_card(&pm_library::suggested_tags::PinakesCardWrite {
+            uri: pm_library::suggested_tags::artist_uri(due_ar),
+            kind: "artist".into(),
+            mbid: None,
+            isrcs: Vec::new(),
+            labels: Vec::new(),
+            genres: Vec::new(),
+            credits: Vec::new(),
+            status: "lookup_empty".into(),
+            fetched_at: now - pm_library::suggested_tags::NONE_RETRY_SECS - 10,
+            next_retry_at: now - 10,
+        })
+        .unwrap();
+        lib.upsert_pinakes_card(&pm_library::suggested_tags::PinakesCardWrite {
+            uri: pm_library::suggested_tags::artist_uri(fresh_ar),
+            kind: "artist".into(),
+            mbid: None,
+            isrcs: Vec::new(),
+            labels: Vec::new(),
+            genres: Vec::new(),
+            credits: Vec::new(),
+            status: "lookup_empty".into(),
+            fetched_at: now,
+            next_retry_at: now + 86_400,
+        })
+        .unwrap();
+        // With catalogue off, due `lookup_empty` must NOT be returned in Phase 1 before Phase 2
+        let (off_plan, _) = lib.plan_bulk_lookup(now, 64, false).unwrap();
+        assert!(
+            !off_plan
+                .iter()
+                .any(|(u, _)| u.contains(due_ar) || u.contains(fresh_ar)),
+            "lookup_empty must not re-enter Phase 1 when catalogue is off: {off_plan:?}"
+        );
+    }
+    asked_uris.lock().unwrap().clear();
+    let r_le = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert_eq!(r_le.bulk_asked, 1, "only due lookup_empty asked: {r_le:?}");
+    let asked_now = asked_uris.lock().unwrap().clone();
+    assert_eq!(asked_now, vec![pm_library::suggested_tags::artist_uri(due_ar)]);
+
+    // One duplicate between wanted & tracks across 65 unique recordings -> `has_more` stays true
+    {
+        let lib = s.library.lock().unwrap();
+        let now = pm_library::db::now_unix();
+        for i in 0..65usize {
+            let rm = format!("50000000-0000-0000-0000-{i:012}");
+            let am = "10000000-0000-0000-0000-000000000010";
+            let rg = "20000000-0000-0000-0000-000000000010";
+            lib.upsert_track(&mk_track(
+                &format!("/music/dup/{i}.flac"),
+                &format!("Dup Song {i}"),
+                ("Artist 10", am),
+                ("Album 10", rg),
+                Some(&rm),
+                None,
+            ))
+            .unwrap();
+        }
+        let dup_uri = pm_library::suggested_tags::recording_uri("50000000-0000-0000-0000-000000000000");
+        lib.mark_wanted_uri(&dup_uri, "", "track", "open", None, None, &[], now)
+            .unwrap();
+    }
+    let r_dup = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert_eq!(r_dup.bulk_asked, 64);
+    assert!(
+        r_dup.has_more,
+        "one duplicate in plan must not clear has_more into a 15m sleep: {r_dup:?}"
+    );
+
+    // No network at all -> stops pass and marks nothing (neither pinakes_tag_cache nor pinakes_isrc_mb)
+    let closed_l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_port = closed_l.local_addr().unwrap().port();
+    drop(closed_l);
+    s.set_pinakes_base(&format!("http://127.0.0.1:{closed_port}"))
+        .unwrap();
+    *s.mb_base.write().unwrap() = format!("http://127.0.0.1:{closed_port}");
+    let offline_uri = "https://tidal.com/track/919191";
+    {
+        let lib = s.library.lock().unwrap();
+        lib.mark_wanted_uri(
+            offline_uri,
+            "",
+            "track",
+            "open",
+            None,
+            Some("USOFF2500001"),
+            &[],
+            pm_library::db::now_unix(),
+        )
+        .unwrap();
+    }
+    let r_off = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert!(!r_off.has_more);
+    assert_eq!(r_off.resolved, 0);
+    {
+        let lib = s.library.lock().unwrap();
+        let now = pm_library::db::now_unix();
+        assert!(
+            lib.plan_bulk_lookup(now + 10, 10, true)
+                .unwrap()
+                .0
+                .iter()
+                .any(|(u, _)| u == offline_uri),
+            "offline outage must mark nothing in cache (URI stays uncached)"
+        );
+        assert!(
+            lib.next_resolve_candidates(now + 10, 10, true)
+                .unwrap()
+                .iter()
+                .any(|(u, _)| u == offline_uri),
+            "offline outage must leave wanted URI uncached"
+        );
+        assert_eq!(lib.get_isrc_mb("USOFF2500001").unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn address_changed_while_request_held_open_drops_old_node_pass_and_reader_writes() {
+    let lookup_hit = Arc::new(tokio::sync::Notify::new());
+    let lookup_release = Arc::new(tokio::sync::Notify::new());
+    let byuri_hit = Arc::new(tokio::sync::Notify::new());
+    let byuri_release = Arc::new(tokio::sync::Notify::new());
+
+    let l_hit = lookup_hit.clone();
+    let l_rel = lookup_release.clone();
+    let b_hit = byuri_hit.clone();
+    let b_rel = byuri_release.clone();
+    let pk1 = Router::new()
+        .route(
+            "/v1/info",
+            axum::routing::get(|| async {
+                Json(serde_json::json!({
+                    "catalogues": [{ "name": "musicbrainz", "enabled": true }]
+                }))
+            }),
+        )
+        .route(
+            "/v1/resources/lookup",
+            post(move |Json(body): Json<serde_json::Value>| {
+                let hit = l_hit.clone();
+                let rel = l_rel.clone();
+                async move {
+                    hit.notify_one();
+                    rel.notified().await;
+                    let uri = body["uris"][0].as_str().unwrap_or("").to_string();
+                    Json(serde_json::json!([{
+                        "id": "old-1",
+                        "uri": uri,
+                        "status": "ok",
+                        "type": "MusicGroup",
+                        "labels": ["stale-p1"]
+                    }]))
+                }
+            }),
+        )
+        .route(
+            "/v1/resources/by-uri",
+            axum::routing::get(
+                move |axum::extract::Query(q): axum::extract::Query<
+                    std::collections::HashMap<String, String>,
+                >| {
+                    let hit = b_hit.clone();
+                    let rel = b_rel.clone();
+                    async move {
+                        hit.notify_one();
+                        rel.notified().await;
+                        let uri = q.get("uri").cloned().unwrap_or_default();
+                        Json(serde_json::json!({
+                            "id": "old-card",
+                            "uri": uri,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "labels": ["stale-card"]
+                        }))
+                    }
+                },
+            ),
+        );
+    let pk2 =
+        Router::new()
+            .route(
+                "/v1/info",
+                axum::routing::get(|| async {
+                    Json(serde_json::json!({
+                        "catalogues": [{ "name": "musicbrainz", "enabled": true }]
+                    }))
+                }),
+            )
+            .route(
+                "/v1/resources/lookup",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    let uri = body["uris"][0].as_str().unwrap_or("").to_string();
+                    Json(serde_json::json!([{
+                        "id": "new-1",
+                        "uri": uri,
+                        "status": "ok",
+                        "type": "MusicGroup",
+                        "labels": ["fresh-p2"]
+                    }]))
+                }),
+            )
+            .route(
+                "/v1/resources/by-uri",
+                axum::routing::get(
+                    |axum::extract::Query(q): axum::extract::Query<
+                        std::collections::HashMap<String, String>,
+                    >| async move {
+                        let uri = q.get("uri").cloned().unwrap_or_default();
+                        Json(serde_json::json!({
+                            "id": "new-card",
+                            "uri": uri,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "labels": ["fresh-p2"]
+                        }))
+                    },
+                ),
+            );
+    let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p1 = l1.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(l1, pk1).await.unwrap() });
+    let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p2 = l2.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(l2, pk2).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{p1}"),
+        user_agent_contact: "test@example.com".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), Some("s3cret"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    let ar = "60000000-0000-4000-8000-000000000001";
+    let rg = "70000000-0000-4000-8000-000000000001";
+    {
+        let lib = s.library.lock().unwrap();
+        lib.upsert_track(&mk_track(
+            "/music/race/1.flac",
+            "Race Song",
+            ("Race Act", ar),
+            ("Race LP", rg),
+            None,
+            None,
+        ))
+        .unwrap();
+        lib.upsert_pinakes_card(&pm_library::suggested_tags::PinakesCardWrite {
+            uri: pm_library::suggested_tags::release_group_uri(rg),
+            kind: "album".into(),
+            mbid: Some(rg.into()),
+            isrcs: Vec::new(),
+            labels: vec!["ok-album".into()],
+            genres: Vec::new(),
+            credits: Vec::new(),
+            status: "ok".into(),
+            fetched_at: pm_library::db::now_unix(),
+            next_retry_at: pm_library::db::now_unix() + 86_400,
+        })
+        .unwrap();
+    }
+
+    // 1. Node pass: change pinakes_base while lookup is held open
+    let s_pass = s.clone();
+    let pass_fut = tokio::spawn(async move { crate::suggested_tags::pass(&s_pass, Duration::ZERO).await });
+    tokio::time::timeout(Duration::from_secs(3), lookup_hit.notified())
+        .await
+        .unwrap();
+    s.set_pinakes_base(&format!("http://127.0.0.1:{p2}")).unwrap();
+    lookup_release.notify_one();
+    let _ = pass_fut.await.unwrap();
+    {
+        let lib = s.library.lock().unwrap();
+        let tags = lib
+            .suggested_tags_for_sources(&[("artist", pm_library::suggested_tags::artist_uri(ar))], &[])
+            .unwrap();
+        assert!(
+            tags.iter().all(|t| t.label != "stale-p1"),
+            "old server tag leaked after base change during pass: {tags:?}"
+        );
+    }
+
+    // 2. Node pinakes_reader: switch back to p1, hold by-uri open, switch to p2, release
+    s.set_pinakes_base(&format!("http://127.0.0.1:{p1}")).unwrap();
+    let card_uri = "https://tidal.com/track/8080";
+    let s_card = s.clone();
+    let card_fut = tokio::spawn(async move { crate::pinakes_reader::card(&s_card, card_uri).await });
+    tokio::time::timeout(Duration::from_secs(3), byuri_hit.notified())
+        .await
+        .unwrap();
+    s.set_pinakes_base(&format!("http://127.0.0.1:{p2}")).unwrap();
+    byuri_release.notify_one();
+    let got_card = card_fut.await.unwrap();
+    assert_eq!(got_card, crate::pinakes_reader::Card::Unknown);
+    {
+        let lib = s.library.lock().unwrap();
+        assert!(
+            lib.suggested_tags_for_sources(&[("song", card_uri.into())], &[])
+                .unwrap()
+                .is_empty(),
+            "stale reader card must not write into new server cache"
+        );
+    }
+    let current_ep = s.pinakes_epoch();
+    s.pinakes_reader.remember(
+        "https://tidal.com/track/stale-remember",
+        &crate::pinakes_reader::Card::Unknown,
+        current_ep.saturating_sub(1),
+    );
+    assert!(
+        s.pinakes_reader
+            .cached("https://tidal.com/track/stale-remember", current_ep)
+            .is_none(),
+        "reader remember must drop writes carrying an old epoch inside the cache lock"
+    );
+    let fresh = crate::pinakes_reader::card(&s, card_uri).await;
+    match fresh {
+        crate::pinakes_reader::Card::Found(d) => {
+            assert_eq!(d.card.labels.as_deref(), Some(&["fresh-p2".to_string()][..]));
+        }
+        other => panic!("expected fresh card from p2, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn real_zone_track_started_records_wanted_and_filters_artist_name() {
+    let flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+    let dz_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dz_port = dz_l.local_addr().unwrap().port();
+    let dz_base = format!("http://127.0.0.1:{dz_port}");
+    let dz_base_c = dz_base.clone();
+    let dz_mock = Router::new()
+        .route(
+            "/track/777888",
+            axum::routing::get(move || {
+                let preview = format!("{dz_base_c}/preview.flac");
+                async move { Json(serde_json::json!({ "preview": preview })) }
+            }),
+        )
+        .route(
+            "/preview.flac",
+            axum::routing::get(move || {
+                let flac = flac.clone();
+                async move { ([(header::CONTENT_TYPE, "audio/flac")], flac) }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(dz_l, dz_mock).await.unwrap() });
+
+    let pk = Router::new()
+        .route(
+            "/v1/info",
+            axum::routing::get(|| async { Json(serde_json::json!({ "catalogues": [] })) }),
+        )
+        .route(
+            "/v1/resources/lookup",
+            post(|| async { Json(serde_json::json!([])) }),
+        )
+        .route(
+            "/v1/resolve",
+            post(|Json(body): Json<serde_json::Value>| async move {
+                Json(serde_json::json!({
+                    "id": "dz-1",
+                    "uri": body["uri"],
+                    "status": "ok",
+                    "type": "MusicRecording",
+                    "labels": ["boardwalk", "synthpop"]
+                }))
+            }),
+        );
+    let pk_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pk_port = pk_l.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(pk_l, pk).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{pk_port}"),
+        user_agent_contact: "test@example.com".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), Some("s3cret"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    *s.deezer_base.write().unwrap() = dz_base;
+    let app = router(s.clone());
+    let (_, zones) = call_auth(&app, "GET", "/v1/zones", "s3cret").await;
+    let zid = zones[0]["id"].as_str().unwrap().to_string();
+
+    let (st, q) = as_who(
+        &app,
+        "POST",
+        format!("/v1/zones/{zid}/queue"),
+        "s3cret",
+        Some(serde_json::json!({
+            "items": [{
+                "uri": "deezer:track:777888",
+                "title": "Lagoon",
+                "artist": "Boardwalk"
+            }],
+            "replace": true,
+            "play": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{q}");
+    let zone = s.zones.get(&pm_zones::ZoneId::new(&zid)).unwrap();
+    let _ = zone.wait_stopped().await;
+
+    let wanted_uri = "https://www.deezer.com/track/777888";
+    let mut recorded = false;
+    for _ in 0..40 {
+        let found = s
+            .library
+            .lock()
+            .unwrap()
+            .next_resolve_candidates(pm_library::db::now_unix(), 10, false)
+            .unwrap()
+            .into_iter()
+            .any(|(u, _)| u == wanted_uri);
+        if found {
+            recorded = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(recorded, "real ZoneEvent::TrackStarted must record wanted URI");
+
+    let rep = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert_eq!(rep.resolved, 1);
+    let tags = s
+        .library
+        .lock()
+        .unwrap()
+        .suggested_tags_for_sources(&[("song", wanted_uri.into())], &[])
+        .unwrap();
+    let labels: Vec<&str> = tags.iter().map(|t| t.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec!["synthpop"],
+        "artist name label must be filtered: {tags:?}"
     );
 }

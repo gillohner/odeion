@@ -873,49 +873,56 @@ pub(crate) async fn suggestions(
     let has_target = r.uri.is_some() || r.track_id.is_some() || r.album_id.is_some() || r.artist_id.is_some();
 
     let (canonical_url, file_genres, owner_mine, owner_applied) = {
-        let lib = s.library.lock().expect("library poisoned");
-        let canonical_url = if has_target {
-            target_url(&lib, &target(&r)).ok()
-        } else {
-            None
-        };
-        let mut raw_genres: Vec<String> = Vec::new();
-        if let Some(tid) = r.track_id {
-            if let Ok(Some(t)) = lib.get_track(pm_model::TrackId(tid)) {
-                raw_genres.extend(t.genres);
-            }
-        } else if let Some(aid) = r.album_id {
-            if let Ok(ts) = lib.album_tracks(aid) {
-                for t in ts {
+        let lib_lock = s.library.clone();
+        let r_clone = r.clone();
+        let is_listener = listener_key.is_some();
+        tokio::task::spawn_blocking(move || {
+            let lib = lib_lock.lock().expect("library poisoned");
+            let canonical_url = if has_target {
+                target_url(&lib, &target(&r_clone)).ok()
+            } else {
+                None
+            };
+            let mut raw_genres: Vec<String> = Vec::new();
+            if let Some(tid) = r_clone.track_id {
+                if let Ok(Some(t)) = lib.get_track(pm_model::TrackId(tid)) {
                     raw_genres.extend(t.genres);
                 }
-            }
-        } else if let Some(arid) = r.artist_id {
-            if let Ok(ts) = lib.artist_tracks(arid) {
-                for t in ts {
-                    raw_genres.extend(t.genres);
+            } else if let Some(aid) = r_clone.album_id {
+                if let Ok(ts) = lib.album_tracks(aid) {
+                    for t in ts {
+                        raw_genres.extend(t.genres);
+                    }
                 }
-            }
-        }
-
-        let mut owner_counts: HashMap<String, usize> = HashMap::new();
-        let mut owner_applied: HashSet<String> = HashSet::new();
-        if listener_key.is_none() {
-            for row in lib.list_tags(None)? {
-                *owner_counts.entry(row.label.clone()).or_default() += 1;
-                if canonical_url.as_deref() == Some(row.uri.as_str()) {
-                    owner_applied.insert(row.label);
-                }
-            }
-            if let Some(tid) = r.track_id {
-                if let Some(list) = pending(&lib).get(&tid) {
-                    for (l, _) in list {
-                        owner_applied.insert(l.clone());
+            } else if let Some(arid) = r_clone.artist_id {
+                if let Ok(ts) = lib.artist_tracks(arid) {
+                    for t in ts {
+                        raw_genres.extend(t.genres);
                     }
                 }
             }
-        }
-        (canonical_url, raw_genres, owner_counts, owner_applied)
+
+            let mut owner_counts: HashMap<String, usize> = HashMap::new();
+            let mut owner_applied: HashSet<String> = HashSet::new();
+            if !is_listener {
+                for row in lib.list_tags(None)? {
+                    *owner_counts.entry(row.label.clone()).or_default() += 1;
+                    if canonical_url.as_deref() == Some(row.uri.as_str()) {
+                        owner_applied.insert(row.label);
+                    }
+                }
+                if let Some(tid) = r_clone.track_id {
+                    if let Some(list) = pending(&lib).get(&tid) {
+                        for (l, _) in list {
+                            owner_applied.insert(l.clone());
+                        }
+                    }
+                }
+            }
+            Ok::<_, pm_library::LibraryError>((canonical_url, raw_genres, owner_counts, owner_applied))
+        })
+        .await
+        .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??
     };
 
     let (mine_counts, applied) = if let Some(key) = listener_key.as_deref() {
@@ -967,8 +974,14 @@ pub(crate) async fn suggestions(
     }
 
     let raw_suggested = {
-        let lib = s.library.lock().expect("library poisoned");
-        crate::suggested_tags::suggested_for_ref(&lib, &r).unwrap_or_default()
+        let lib_lock = s.library.clone();
+        let r_clone = r.clone();
+        tokio::task::spawn_blocking(move || {
+            let lib = lib_lock.lock().expect("library poisoned");
+            crate::suggested_tags::suggested_for_ref(&lib, &r_clone).unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default()
     };
     let mut suggested: Vec<TagSuggestion> = Vec::new();
     for st in raw_suggested {

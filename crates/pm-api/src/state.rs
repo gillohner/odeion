@@ -161,9 +161,9 @@ pub struct NodeState {
     pub slimproto_port: u16,
     pub session_secret_path: Option<PathBuf>,
     pub pubky: pm_pubky::PmPubkyConfig,
-    /// Pinakes/Nexus discovery; `None` until a valid contact is known. Rebuilt
-    /// when the contact is set at runtime.
-    pub discovery: std::sync::RwLock<Option<Arc<pm_pubky::Discovery>>>,
+    /// Pinakes/Nexus discovery, active Pinakes base URL, and monotonic epoch behind ONE lock so
+    /// every reader snapshots `(epoch, client)` atomically without stale-address races.
+    discovery_slot: std::sync::RwLock<DiscoverySlot>,
     /// The contact for outbound User-Agent strings: from the config, else the
     /// one saved through the API (`node.contact`), else empty.
     pub contact: std::sync::RwLock<String>,
@@ -337,10 +337,8 @@ pub struct NodeState {
     pub(crate) scan_read_hook: Mutex<Option<pm_library::scan::AfterRead>>,
     /// Default Pinakes base URL from node configuration (preserved so clearing runtime override resets cleanly).
     pub default_pinakes_base: String,
-    /// Pinakes base URL (runtime override from settings or config default).
-    pub pinakes_base: std::sync::RwLock<String>,
-    /// Incremented whenever [`Self::set_pinakes_base`] switches Pinakes servers so in-flight
-    /// readers and suggested-tags workers drop stale writes from the old server.
+    /// Incremented atomically inside `discovery_slot` whenever [`Self::set_pinakes_base`] switches
+    /// Pinakes servers so in-flight readers and suggested-tags workers drop stale writes.
     pub(crate) pinakes_epoch: Arc<std::sync::atomic::AtomicU64>,
     /// Cooldown/wake coordination for the Pinakes suggested-tags background filler.
     pub(crate) suggested_running: std::sync::atomic::AtomicBool,
@@ -391,6 +389,13 @@ pub struct NodeState {
     /// `public_url` was not configured: the binary picked this machine's network address for
     /// speakers. Browser-facing addresses (sign-in callbacks) then follow the request instead.
     public_url_guessed: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Clone)]
+pub(crate) struct DiscoverySlot {
+    pub epoch: u64,
+    pub base: String,
+    pub discovery: Option<Arc<pm_pubky::Discovery>>,
 }
 
 /// Library setting: JSON list of the source ids switched off.
@@ -608,10 +613,13 @@ impl NodeState {
             slimproto_port: settings.slimproto_port,
             session_secret_path: settings.session_secret_path,
             pubky,
-            discovery: std::sync::RwLock::new(discovery),
+            discovery_slot: std::sync::RwLock::new(DiscoverySlot {
+                epoch: 0,
+                base: pinakes_base,
+                discovery,
+            }),
             contact: std::sync::RwLock::new(contact),
             default_pinakes_base,
-            pinakes_base: std::sync::RwLock::new(pinakes_base),
             pinakes_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             suggested_running: Default::default(),
             suggested_wake: Arc::new(tokio::sync::Notify::new()),
@@ -1177,16 +1185,37 @@ impl NodeState {
         c
     }
 
+    pub(crate) fn discovery_snapshot(&self) -> (u64, Option<Arc<pm_pubky::Discovery>>) {
+        let slot = self.discovery_slot.read().expect("discovery slot lock");
+        (slot.epoch, slot.discovery.clone())
+    }
+
     pub fn discovery(&self) -> Option<Arc<pm_pubky::Discovery>> {
-        self.discovery.read().expect("discovery lock").clone()
+        self.discovery_slot
+            .read()
+            .expect("discovery slot lock")
+            .discovery
+            .clone()
     }
 
     pub fn pinakes_base(&self) -> String {
-        self.pinakes_base.read().expect("pinakes_base lock").clone()
+        self.discovery_slot
+            .read()
+            .expect("discovery slot lock")
+            .base
+            .clone()
     }
 
     pub fn pinakes_epoch(&self) -> u64 {
         self.pinakes_epoch.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_discovery_for_test(&self) {
+        self.discovery_slot
+            .write()
+            .expect("discovery slot lock")
+            .discovery = None;
     }
 
     pub(crate) fn mark_suggested_backfill_dirty(&self) {
@@ -1205,7 +1234,6 @@ impl NodeState {
             }
             (trimmed.to_string(), trimmed.to_string())
         };
-        let prev_base = self.pinakes_base();
         let mut cfg = self.pubky.clone();
         cfg.pinakes_base = effective.clone();
         cfg.user_agent_contact = self.contact();
@@ -1221,25 +1249,31 @@ impl NodeState {
         } else {
             None
         };
-        if effective != prev_base {
-            // Bump epoch BEFORE clearing cache or updating discovery so any worker acquiring
-            // `self.library` or `self.discovery` sees the new epoch inside its write lock.
-            self.pinakes_epoch
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.pinakes_reader.clear();
-            crate::home::forget_tag_cache();
-        }
         {
             let lib = self.library.lock().expect("library poisoned");
             lib.set_setting(PINAKES_BASE_KEY, &store)
                 .map_err(|e| e.to_string())?;
-            if effective != prev_base {
+            let mut slot = self.discovery_slot.write().expect("discovery slot lock");
+            let changed = slot.base != effective;
+            if changed {
+                let new_epoch = slot.epoch.saturating_add(1);
+                slot.epoch = new_epoch;
+                slot.base = effective;
+                slot.discovery = discovery;
+                self.pinakes_epoch
+                    .store(new_epoch, std::sync::atomic::Ordering::SeqCst);
+                drop(slot);
                 let _ = lib.delete_setting(crate::suggested_tags::COOLDOWN_KEY);
+                let _ = lib.delete_setting(crate::suggested_tags::CATALOGUE_ON_KEY);
+                let _ = lib.delete_setting(crate::suggested_tags::HOUR_BUDGET_KEY);
+                let _ = lib.delete_setting(crate::suggested_tags::SOURCE_SIG_KEY);
                 let _ = lib.clear_pinakes_cache();
+                self.pinakes_reader.clear(new_epoch);
+                crate::home::forget_tag_cache();
+            } else {
+                slot.discovery = discovery;
             }
         }
-        *self.pinakes_base.write().expect("pinakes_base lock") = effective.clone();
-        *self.discovery.write().expect("discovery lock") = discovery;
         *self.pinakes_caps.lock().expect("pinakes caps lock") = None;
         self.notify_library();
         self.suggested_wake.notify_one();
@@ -1255,25 +1289,36 @@ impl NodeState {
     pub(crate) fn set_contact_if(&self, contact: &str, still: &dyn Fn() -> bool) -> Result<(), String> {
         let contact = contact.trim().to_string();
         pm_pubky::config::validate_contact(&contact)?;
-        let mut cfg = self.pubky.clone();
-        cfg.pinakes_base = self.pinakes_base();
-        cfg.user_agent_contact = contact.clone();
-        let discovery = match (
-            pm_pubky::PinakesClient::new(&cfg),
-            pm_pubky::NexusClient::new(&cfg),
-        ) {
-            (Ok(p), Ok(n)) => Some(Arc::new(pm_pubky::Discovery::new(p, n))),
-            (Err(e), _) => return Err(format!("pinakes client: {e}")),
-            (_, Err(e)) => return Err(format!("nexus client: {e}")),
+        let built_base = self.pinakes_base();
+        let build_discovery = |base: &str| -> Result<Arc<pm_pubky::Discovery>, String> {
+            let mut cfg = self.pubky.clone();
+            cfg.pinakes_base = base.to_string();
+            cfg.user_agent_contact = contact.clone();
+            match (
+                pm_pubky::PinakesClient::new(&cfg),
+                pm_pubky::NexusClient::new(&cfg),
+            ) {
+                (Ok(p), Ok(n)) => Ok(Arc::new(pm_pubky::Discovery::new(p, n))),
+                (Err(e), _) => Err(format!("pinakes client: {e}")),
+                (_, Err(e)) => Err(format!("nexus client: {e}")),
+            }
         };
+        let mut discovery = build_discovery(&built_base)?;
         let lib = self.library.lock().expect("library poisoned");
         if !still() {
             return Err("another sign-in replaced this session".into());
         }
+        let current_base = self.pinakes_base();
+        if current_base != built_base {
+            discovery = build_discovery(&current_base)?;
+        }
         lib.set_setting(CONTACT_KEY, &contact)
             .map_err(|e| e.to_string())?;
         *self.contact.write().expect("contact lock") = contact;
-        *self.discovery.write().expect("discovery lock") = discovery;
+        self.discovery_slot
+            .write()
+            .expect("discovery slot lock")
+            .discovery = Some(discovery);
         *self.nexus_failed_at.lock().expect("nexus_failed_at") = None;
         Ok(())
     }
@@ -3112,7 +3157,14 @@ pub(crate) fn on_zone_track_started(n: &NodeState, zone_id: &str, item: &pm_zone
                 .ok()
                 .and_then(|lib| lib.get_setting(&k).ok().flatten())
         });
-        crate::suggested_tags::mark_wanted_uri(n, &url, &who, "track", "play", isrc.as_deref(), &[]);
+        let artist_refs: Vec<&str> = item
+            .artist
+            .as_deref()
+            .into_iter()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .collect();
+        crate::suggested_tags::mark_wanted_uri(n, &url, &who, "track", "play", isrc.as_deref(), &artist_refs);
     }
 }
 

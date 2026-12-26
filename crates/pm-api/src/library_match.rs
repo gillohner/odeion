@@ -132,19 +132,22 @@ pub(crate) async fn pass(s: &NodeState, interval: Duration) -> PassReport {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return report;
     }
-    if !s.is_scanning() {
+    if !s.is_scanning() && s.suggested_backfill_dirty.swap(false, Ordering::SeqCst) {
         let lib_lock = s.library.clone();
         let now = pm_library::db::now_unix();
         match tokio::task::spawn_blocking(move || {
-            lib_lock
-                .lock()
-                .expect("library poisoned")
-                .backfill_matches_from_identify(now)
+            pm_library::Library::backfill_matches_from_identify_with_lock(&lib_lock, now)
         })
         .await
         {
-            Ok(Err(e)) => tracing::debug!("backfill matches from identify: {e}"),
-            Err(e) => tracing::debug!("backfill join error: {e}"),
+            Ok(Err(e)) => {
+                s.suggested_backfill_dirty.store(true, Ordering::SeqCst);
+                tracing::debug!("backfill matches from identify: {e}");
+            }
+            Err(e) => {
+                s.suggested_backfill_dirty.store(true, Ordering::SeqCst);
+                tracing::debug!("backfill join error: {e}");
+            }
             Ok(Ok(_)) => {}
         }
     }

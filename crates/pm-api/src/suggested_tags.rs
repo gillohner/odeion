@@ -35,9 +35,9 @@ use std::time::Duration;
 
 pub(crate) const SUGGESTED_TAGS_KEY: &str = "discover.suggested_tags";
 pub(crate) const COOLDOWN_KEY: &str = "suggested_tags.cooldown_until";
-const HOUR_BUDGET_KEY: &str = "suggested_tags.hour_budget";
-const SOURCE_SIG_KEY: &str = "suggested_tags.source_sig";
-const CATALOGUE_ON_KEY: &str = "suggested_tags.catalogue_on";
+pub(crate) const HOUR_BUDGET_KEY: &str = "suggested_tags.hour_budget";
+pub(crate) const SOURCE_SIG_KEY: &str = "suggested_tags.source_sig";
+pub(crate) const CATALOGUE_ON_KEY: &str = "suggested_tags.catalogue_on";
 
 /// Paced background resolve rate: 200/hr (well under 300/hr shared cap; 1 every 18s).
 pub const RESOLVES_PER_HOUR: u32 = 200;
@@ -522,7 +522,7 @@ where
 /// Tests pass `Duration::ZERO`.
 pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
     let mut report = PassReport::default();
-    let Some(d) = s.discovery() else {
+    let (start_epoch, Some(d)) = s.discovery_snapshot() else {
         return report;
     };
     if s.suggested_running.swap(true, Ordering::SeqCst) {
@@ -536,7 +536,6 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
     }
     let _reset = ResetRunning(&s.suggested_running);
 
-    let start_epoch = s.pinakes_epoch();
     let now = now_unix();
     let (en, cooled, prev_cat, prev_sig) = on_library(s, move |lib| {
         (
@@ -588,6 +587,11 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
             report.catalogue_on = prev_cat;
             return report;
         }
+        Err(PinakesError::Transport(e)) if !e.is_timeout() => {
+            tracing::debug!("suggested_tags /v1/info transport error: {e}");
+            report.catalogue_on = prev_cat;
+            return report;
+        }
         Err(e) => {
             if s.pinakes_epoch() != start_epoch {
                 return report;
@@ -621,11 +625,16 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
         report.invalidated = did_invalidate;
     }
 
-    // Backfill MBIDs discovered by song identification only when library/identify changed.
+    // Backfill MBIDs discovered by song identification only when library/identify changed,
+    // releasing `s.library.lock()` during JSON parsing.
     if !s.is_scanning() && s.suggested_backfill_dirty.swap(false, Ordering::SeqCst) {
-        let ok = on_library(s, move |lib| lib.backfill_matches_from_identify(now))
-            .await
-            .is_some_and(|r| r.is_ok());
+        let lib_lock = s.library.clone();
+        let ok = tokio::task::spawn_blocking(move || {
+            Library::backfill_matches_from_identify_with_lock(&lib_lock, now)
+        })
+        .await
+        .ok()
+        .is_some_and(|r| r.is_ok());
         if !ok {
             s.suggested_backfill_dirty.store(true, Ordering::SeqCst);
         }
@@ -642,15 +651,17 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
                 Duration::from_secs(1)
             },
         ) {
-            let isrcs = on_library_epoch(s, start_epoch, move |lib| {
+            let (isrcs, planned_more) = on_library_epoch(s, start_epoch, move |lib| {
                 if !enabled(lib) {
-                    return Vec::new();
+                    return (Vec::new(), false);
                 }
-                lib.plan_wanted_isrcs(MAX_ISRC_MB_PER_PASS).unwrap_or_default()
+                lib.plan_wanted_isrcs(now_unix(), MAX_ISRC_MB_PER_PASS)
+                    .unwrap_or_default()
             })
             .await
             .unwrap_or_default();
-            isrc_full = isrcs.len() == MAX_ISRC_MB_PER_PASS;
+            isrc_full = planned_more;
+            let mut consecutive_isrc_errors = 0u32;
             for isrc_str in isrcs {
                 if s.is_scanning() || !on_library_epoch(s, start_epoch, enabled).await.unwrap_or(false) {
                     isrc_full = false;
@@ -664,7 +675,10 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
                         artist_names: Vec::new(),
                     };
                     let _ = on_library_epoch(s, start_epoch, move |lib| {
-                        let _ = lib.upsert_isrc_mb(&row, now_unix());
+                        if enabled(lib) {
+                            let ts = now_unix();
+                            let _ = lib.upsert_isrc_mb(&row, ts, ts + NONE_RETRY_SECS);
+                        }
                     })
                     .await;
                     continue;
@@ -674,6 +688,7 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
                         if s.pinakes_epoch() != start_epoch {
                             return report;
                         }
+                        consecutive_isrc_errors = 0;
                         let artist_mbids: Vec<String> =
                             artists.iter().map(|(id, _)| id.to_string()).collect();
                         let artist_names: Vec<String> = artists
@@ -689,13 +704,15 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
                         };
                         let _ = on_library_epoch(s, start_epoch, move |lib| {
                             if enabled(lib) {
-                                let _ = lib.upsert_isrc_mb(&row, now_unix());
+                                let ts = now_unix();
+                                let _ = lib.upsert_isrc_mb(&row, ts, ts + OK_REFRESH_SECS);
                             }
                         })
                         .await;
                         report.isrc_resolved += 1;
                     }
                     Ok(None) => {
+                        consecutive_isrc_errors = 0;
                         let row = IsrcMbRow {
                             isrc: isrc_str,
                             recording_mbid: None,
@@ -704,15 +721,37 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
                         };
                         let _ = on_library_epoch(s, start_epoch, move |lib| {
                             if enabled(lib) {
-                                let _ = lib.upsert_isrc_mb(&row, now_unix());
+                                let ts = now_unix();
+                                let _ = lib.upsert_isrc_mb(&row, ts, ts + NONE_RETRY_SECS);
                             }
                         })
                         .await;
                     }
-                    Err(e) => {
-                        tracing::debug!(%isrc_str, "suggested_tags MB ISRC lookup failed: {e}");
+                    Err(pm_library::LibraryError::MusicBrainzNetwork(e)) => {
+                        tracing::debug!(%isrc_str, "suggested_tags MB ISRC network unreachable: {e}");
                         isrc_full = false;
                         break;
+                    }
+                    Err(e) => {
+                        tracing::debug!(%isrc_str, "suggested_tags MB ISRC lookup failed: {e}");
+                        let row = IsrcMbRow {
+                            isrc: isrc_str,
+                            recording_mbid: None,
+                            artist_mbids: Vec::new(),
+                            artist_names: Vec::new(),
+                        };
+                        let _ = on_library_epoch(s, start_epoch, move |lib| {
+                            if enabled(lib) {
+                                let ts = now_unix();
+                                let _ = lib.upsert_isrc_mb(&row, ts, ts + ERROR_RETRY_SECS);
+                            }
+                        })
+                        .await;
+                        consecutive_isrc_errors += 1;
+                        if consecutive_isrc_errors >= 3 {
+                            isrc_full = false;
+                            break;
+                        }
                     }
                 }
             }
@@ -721,16 +760,18 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
 
     // Phase 1: Catalogue lookup in chunks of <= 8 URIs (never silently skipped past 8).
     let bulk_cap = CATALOGUE_LOOKUP_CHUNK * MAX_BULK_BATCHES_PER_PASS;
-    let planned = on_library_epoch(s, start_epoch, move |lib| {
+    let (planned, mut bulk_full) = on_library_epoch(s, start_epoch, move |lib| {
         if !enabled(lib) {
-            return Vec::new();
+            return (Vec::new(), false);
         }
-        lib.plan_bulk_lookup(now_unix(), bulk_cap).unwrap_or_default()
+        lib.plan_bulk_lookup(now_unix(), bulk_cap, catalogue_on)
+            .unwrap_or_default()
     })
     .await
     .unwrap_or_default();
-    let mut bulk_full = planned.len() == bulk_cap;
 
+    let mut transport_aborted = false;
+    let mut consecutive_lookup_errors = 0u32;
     for (chunk_idx, batch) in planned.chunks(CATALOGUE_LOOKUP_CHUNK).enumerate() {
         if s.is_scanning() || !on_library_epoch(s, start_epoch, enabled).await.unwrap_or(false) {
             return report;
@@ -749,6 +790,7 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
                 if s.pinakes_epoch() != start_epoch {
                     return report;
                 }
+                consecutive_lookup_errors = 0;
                 let mut by_uri: HashMap<String, PinakesCard> = HashMap::new();
                 for card in cards {
                     by_uri.insert(card.uri.trim_end_matches('/').to_string(), card);
@@ -817,203 +859,254 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
                 report.cooled_down = true;
                 return report;
             }
-            Err(e) => {
-                tracing::debug!("suggested_tags catalogue lookup failed: {e}");
+            Err(PinakesError::Transport(e)) if !e.is_timeout() => {
+                tracing::debug!("suggested_tags catalogue lookup transport error: {e}");
+                transport_aborted = true;
                 bulk_full = false;
                 break;
             }
-        }
-    }
-
-    // Phase 2: Slow resolve for wanted items (skips MB entities when `catalogue_on` is true).
-    let mut consecutive_errors = 0u32;
-    let mut transport_aborted = false;
-    let mut resolves_attempted = 0usize;
-    for i in 0..MAX_RESOLVES_PER_PASS {
-        if s.is_scanning() || s.pinakes_epoch() != start_epoch {
-            break;
-        }
-        let check_now = now_unix();
-        let cand_and_budget = on_library_epoch(s, start_epoch, move |lib| {
-            if !enabled(lib) || read_cooldown(lib) > check_now {
-                return None;
-            }
-            let budget = read_budget(lib, check_now);
-            if budget.used >= RESOLVES_PER_HOUR {
-                return None;
-            }
-            lib.next_resolve_candidates(check_now, 1, catalogue_on)
-                .ok()
-                .and_then(|v| v.into_iter().next())
-                .map(|c| (c, budget))
-        })
-        .await
-        .flatten();
-        let Some(((uri, kind), mut budget)) = cand_and_budget else {
-            break;
-        };
-        if i > 0 && !pace.is_zero() {
-            tokio::time::sleep(pace).await;
-            if s.is_scanning() || !on_library_epoch(s, start_epoch, enabled).await.unwrap_or(false) {
-                break;
-            }
-        }
-        resolves_attempted += 1;
-
-        match pinakes.resolve_once(&uri).await {
-            Ok(detail) => {
-                if s.pinakes_epoch() != start_epoch {
-                    return report;
-                }
-                consecutive_errors = 0;
-                budget.used += 1;
-                let uri_c = uri.clone();
-                let kind_c = kind_of_music_uri(&uri, &kind).to_string();
-                let detail_pending = detail.card.status == "pending";
-                let got_tags = on_library_epoch(s, start_epoch, move |lib| {
-                    write_budget(lib, &budget);
-                    let ts = now_unix();
-                    if enabled(lib) {
-                        let genres = detail.facts().genres();
-                        let empty_retry = if detail_pending {
-                            ts + PENDING_RETRY_SECS
-                        } else {
-                            ts + NONE_RETRY_SECS
-                        };
-                        let write = build_card_write(
-                            &uri_c,
-                            &kind_c,
-                            &detail.card,
-                            detail.mbid(),
-                            detail.isrcs(),
-                            &genres,
-                            (if detail_pending { "pending" } else { "none" }, ts, empty_retry),
-                        );
-                        let is_ok = write.status == "ok";
-                        let _ = lib.upsert_pinakes_card(&write);
-                        return is_ok;
-                    }
-                    false
-                })
-                .await
-                .unwrap_or(false);
-                if detail_pending && !got_tags {
-                    report.pending += 1;
-                } else {
-                    report.resolved += 1;
-                }
-            }
-            Err(PinakesError::Pending(detail)) => {
-                if s.pinakes_epoch() != start_epoch {
-                    return report;
-                }
-                consecutive_errors = 0;
-                budget.used += 1;
-                let uri_c = uri.clone();
-                let kind_c = kind_of_music_uri(&uri, &kind).to_string();
-                let _ = on_library_epoch(s, start_epoch, move |lib| {
-                    write_budget(lib, &budget);
-                    let ts = now_unix();
-                    if enabled(lib) {
-                        let genres = detail.facts().genres();
-                        let write = build_card_write(
-                            &uri_c,
-                            &kind_c,
-                            &detail.card,
-                            detail.mbid(),
-                            detail.isrcs(),
-                            &genres,
-                            ("pending", ts, ts + PENDING_RETRY_SECS),
-                        );
-                        let _ = lib.upsert_pinakes_card(&write);
-                    }
-                })
-                .await;
-                report.pending += 1;
-            }
-            Err(PinakesError::NotFound) => {
-                if s.pinakes_epoch() != start_epoch {
-                    return report;
-                }
-                consecutive_errors = 0;
-                budget.used += 1;
-                let uri_c = uri.clone();
-                let kind_c = kind_of_music_uri(&uri, &kind).to_string();
-                let _ = on_library_epoch(s, start_epoch, move |lib| {
-                    write_budget(lib, &budget);
-                    let ts = now_unix();
-                    if enabled(lib) {
-                        let _ = lib.upsert_pinakes_card(&PinakesCardWrite {
-                            uri: uri_c,
-                            kind: kind_c,
-                            mbid: None,
-                            isrcs: Vec::new(),
-                            labels: Vec::new(),
-                            genres: Vec::new(),
-                            credits: Vec::new(),
-                            status: "none".into(),
-                            fetched_at: ts,
-                            next_retry_at: ts + NONE_RETRY_SECS,
-                        });
-                    }
-                })
-                .await;
-                report.resolved += 1;
-            }
-            Err(PinakesError::RateLimited { retry_after })
-            | Err(PinakesError::ServiceUnavailable { retry_after }) => {
-                if s.pinakes_epoch() != start_epoch {
-                    return report;
-                }
-                let sec = retry_secs(retry_after);
-                let _ = on_library_epoch(s, start_epoch, move |lib| {
-                    if enabled(lib) {
-                        write_cooldown(lib, now_unix() + sec);
-                    }
-                })
-                .await;
-                report.cooled_down = true;
-                break;
-            }
-            Err(PinakesError::Transport(e)) if !e.is_timeout() => {
-                tracing::debug!(%uri, "suggested_tags resolve transport error: {e}");
-                transport_aborted = true;
-                break;
-            }
             Err(e) => {
                 if s.pinakes_epoch() != start_epoch {
                     return report;
                 }
-                tracing::debug!(%uri, "suggested_tags resolve failed: {e}");
-                let uri_c = uri.clone();
-                let kind_c = kind_of_music_uri(&uri, &kind).to_string();
+                tracing::debug!("suggested_tags catalogue lookup failed: {e}");
                 let _ = on_library_epoch(s, start_epoch, move |lib| {
                     if enabled(lib) {
                         let ts = now_unix();
-                        let _ = lib.upsert_pinakes_card(&PinakesCardWrite {
-                            uri: uri_c,
-                            kind: kind_c,
-                            mbid: None,
-                            isrcs: Vec::new(),
-                            labels: Vec::new(),
-                            genres: Vec::new(),
-                            credits: Vec::new(),
-                            status: "error".into(),
-                            fetched_at: ts,
-                            next_retry_at: ts + ERROR_RETRY_SECS,
-                        });
+                        for uri in &uris {
+                            let kind = kind_by_uri.get(uri).map(String::as_str).unwrap_or("track");
+                            let _ = lib.upsert_pinakes_card(&PinakesCardWrite {
+                                uri: uri.clone(),
+                                kind: kind.into(),
+                                mbid: None,
+                                isrcs: Vec::new(),
+                                labels: Vec::new(),
+                                genres: Vec::new(),
+                                credits: Vec::new(),
+                                status: "error".into(),
+                                fetched_at: ts,
+                                next_retry_at: ts + ERROR_RETRY_SECS,
+                            });
+                        }
                     }
                 })
                 .await;
-                consecutive_errors += 1;
-                if consecutive_errors >= 3 {
+                consecutive_lookup_errors += 1;
+                if consecutive_lookup_errors >= 3 {
+                    bulk_full = false;
                     break;
                 }
             }
         }
     }
 
-    report.has_more = (bulk_full || isrc_full || resolves_attempted == MAX_RESOLVES_PER_PASS)
+    // Phase 2: Slow resolve for wanted items (skips MB entities when `catalogue_on` is true).
+    let mut consecutive_errors = 0u32;
+    let mut resolves_attempted = 0usize;
+    if !transport_aborted {
+        for i in 0..MAX_RESOLVES_PER_PASS {
+            if s.is_scanning() || s.pinakes_epoch() != start_epoch {
+                break;
+            }
+            let check_now = now_unix();
+            let cand_and_budget = on_library_epoch(s, start_epoch, move |lib| {
+                if !enabled(lib) || read_cooldown(lib) > check_now {
+                    return None;
+                }
+                let budget = read_budget(lib, check_now);
+                if budget.used >= RESOLVES_PER_HOUR {
+                    return None;
+                }
+                lib.next_resolve_candidates(check_now, 1, catalogue_on)
+                    .ok()
+                    .and_then(|v| v.into_iter().next())
+                    .map(|c| (c, budget))
+            })
+            .await
+            .flatten();
+            let Some(((uri, kind), mut budget)) = cand_and_budget else {
+                break;
+            };
+            if i > 0 && !pace.is_zero() {
+                tokio::time::sleep(pace).await;
+                if s.is_scanning() || !on_library_epoch(s, start_epoch, enabled).await.unwrap_or(false) {
+                    break;
+                }
+            }
+            resolves_attempted += 1;
+
+            match pinakes.resolve_once(&uri).await {
+                Ok(detail) => {
+                    if s.pinakes_epoch() != start_epoch {
+                        return report;
+                    }
+                    consecutive_errors = 0;
+                    budget.used += 1;
+                    let uri_c = uri.clone();
+                    let kind_c = kind_of_music_uri(&uri, &kind).to_string();
+                    let detail_pending = detail.card.status == "pending";
+                    let got_tags = on_library_epoch(s, start_epoch, move |lib| {
+                        write_budget(lib, &budget);
+                        let ts = now_unix();
+                        if enabled(lib) {
+                            let genres = detail.facts().genres();
+                            let empty_retry = if detail_pending {
+                                ts + PENDING_RETRY_SECS
+                            } else {
+                                ts + NONE_RETRY_SECS
+                            };
+                            let write = build_card_write(
+                                &uri_c,
+                                &kind_c,
+                                &detail.card,
+                                detail.mbid(),
+                                detail.isrcs(),
+                                &genres,
+                                (if detail_pending { "pending" } else { "none" }, ts, empty_retry),
+                            );
+                            let is_ok = write.status == "ok";
+                            let _ = lib.upsert_pinakes_card(&write);
+                            return is_ok;
+                        }
+                        false
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if detail_pending && !got_tags {
+                        report.pending += 1;
+                    } else {
+                        report.resolved += 1;
+                    }
+                }
+                Err(PinakesError::Pending(detail)) => {
+                    if s.pinakes_epoch() != start_epoch {
+                        return report;
+                    }
+                    consecutive_errors = 0;
+                    budget.used += 1;
+                    let uri_c = uri.clone();
+                    let kind_c = kind_of_music_uri(&uri, &kind).to_string();
+                    let _ = on_library_epoch(s, start_epoch, move |lib| {
+                        write_budget(lib, &budget);
+                        let ts = now_unix();
+                        if enabled(lib) {
+                            let genres = detail.facts().genres();
+                            let write = build_card_write(
+                                &uri_c,
+                                &kind_c,
+                                &detail.card,
+                                detail.mbid(),
+                                detail.isrcs(),
+                                &genres,
+                                ("pending", ts, ts + PENDING_RETRY_SECS),
+                            );
+                            let _ = lib.upsert_pinakes_card(&write);
+                        }
+                    })
+                    .await;
+                    report.pending += 1;
+                }
+                Err(PinakesError::NotFound) => {
+                    if s.pinakes_epoch() != start_epoch {
+                        return report;
+                    }
+                    consecutive_errors = 0;
+                    budget.used += 1;
+                    let uri_c = uri.clone();
+                    let kind_c = kind_of_music_uri(&uri, &kind).to_string();
+                    let _ = on_library_epoch(s, start_epoch, move |lib| {
+                        write_budget(lib, &budget);
+                        let ts = now_unix();
+                        if enabled(lib) {
+                            let _ = lib.upsert_pinakes_card(&PinakesCardWrite {
+                                uri: uri_c,
+                                kind: kind_c,
+                                mbid: None,
+                                isrcs: Vec::new(),
+                                labels: Vec::new(),
+                                genres: Vec::new(),
+                                credits: Vec::new(),
+                                status: "none".into(),
+                                fetched_at: ts,
+                                next_retry_at: ts + NONE_RETRY_SECS,
+                            });
+                        }
+                    })
+                    .await;
+                    report.resolved += 1;
+                }
+                Err(PinakesError::RateLimited { retry_after })
+                | Err(PinakesError::ServiceUnavailable { retry_after }) => {
+                    if s.pinakes_epoch() != start_epoch {
+                        return report;
+                    }
+                    let sec = retry_secs(retry_after);
+                    let _ = on_library_epoch(s, start_epoch, move |lib| {
+                        if enabled(lib) {
+                            write_cooldown(lib, now_unix() + sec);
+                        }
+                    })
+                    .await;
+                    report.cooled_down = true;
+                    break;
+                }
+                Err(PinakesError::Transport(e)) if !e.is_timeout() => {
+                    tracing::debug!(%uri, "suggested_tags resolve transport error: {e}");
+                    transport_aborted = true;
+                    break;
+                }
+                Err(e) => {
+                    if s.pinakes_epoch() != start_epoch {
+                        return report;
+                    }
+                    tracing::debug!(%uri, "suggested_tags resolve failed: {e}");
+                    let uri_c = uri.clone();
+                    let kind_c = kind_of_music_uri(&uri, &kind).to_string();
+                    let _ = on_library_epoch(s, start_epoch, move |lib| {
+                        if enabled(lib) {
+                            let ts = now_unix();
+                            let _ = lib.upsert_pinakes_card(&PinakesCardWrite {
+                                uri: uri_c,
+                                kind: kind_c,
+                                mbid: None,
+                                isrcs: Vec::new(),
+                                labels: Vec::new(),
+                                genres: Vec::new(),
+                                credits: Vec::new(),
+                                status: "error".into(),
+                                fetched_at: ts,
+                                next_retry_at: ts + ERROR_RETRY_SECS,
+                            });
+                        }
+                    })
+                    .await;
+                    consecutive_errors += 1;
+                    if consecutive_errors >= 3 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let resolve_has_more = if resolves_attempted == MAX_RESOLVES_PER_PASS
+        && !report.cooled_down
+        && !transport_aborted
+        && s.pinakes_epoch() == start_epoch
+        && !s.is_scanning()
+    {
+        on_library_epoch(s, start_epoch, move |lib| {
+            enabled(lib)
+                && lib
+                    .next_resolve_candidates(now_unix(), 1, catalogue_on)
+                    .is_ok_and(|v| !v.is_empty())
+        })
+        .await
+        .unwrap_or(false)
+    } else {
+        false
+    };
+    report.has_more = (bulk_full || isrc_full || resolve_has_more)
         && !report.cooled_down
         && !transport_aborted
         && s.pinakes_epoch() == start_epoch

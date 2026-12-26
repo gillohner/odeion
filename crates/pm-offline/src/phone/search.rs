@@ -148,34 +148,15 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
     }
 
     if include_suggested && super::suggested::enabled(&l) {
-        let mut seen_mbids: HashSet<String> = HashSet::new();
-        let mut seen_isrcs: HashSet<String> = HashSet::new();
+        let mut seen_keys: HashSet<String> = HashSet::new();
         for hit in &out {
-            for k in &hit.keys {
-                if let Some(m) = k.strip_prefix("mb:") {
-                    seen_mbids.insert(m.to_string());
-                } else if let Some(i) = k.strip_prefix("isrc:") {
-                    seen_isrcs.insert(i.to_ascii_uppercase());
-                }
-            }
+            seen_keys.extend(hit.keys.iter().cloned());
         }
-        for s in &songs {
-            if s.canonical.as_deref().is_some_and(|u| seen_uris.contains(u)) {
-                if let Some(u) = s.canonical.as_deref() {
-                    match pm_model::MusicUri::parse(u) {
-                        Ok(pm_model::MusicUri::Recording { mbid }) => {
-                            seen_mbids.insert(mbid.to_string());
-                        }
-                        Ok(pm_model::MusicUri::Isrc { isrc }) => {
-                            seen_isrcs.insert(isrc.as_str().to_ascii_uppercase());
-                        }
-                        _ => {}
-                    }
-                }
-            }
+        for u in &seen_uris {
+            seen_keys.extend(super::suggested::song_keys(&l, u));
         }
         // Match local phone songs FIRST so untagged local tracks keep their playable `lib-` hit
-        // ahead of cached service/ISRC URIs that share the same MBID or ISRC.
+        // ahead of cached service/ISRC URIs that share the same MBID, ISRC, or address.
         for s in &songs {
             if out.len() >= limit as usize {
                 break;
@@ -186,28 +167,8 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
             if seen_uris.contains(u) {
                 continue;
             }
-            let row = l.suggested_cache.get(u);
-            let mut local_mbid = row.and_then(|r| r.mbid.clone());
-            let mut local_isrc = None;
-            match pm_model::MusicUri::parse(u) {
-                Ok(pm_model::MusicUri::Recording { mbid }) => {
-                    if local_mbid.is_none() {
-                        local_mbid = Some(mbid.to_string());
-                    }
-                }
-                Ok(pm_model::MusicUri::Isrc { isrc }) => {
-                    local_isrc = Some(isrc.as_str().to_ascii_uppercase());
-                }
-                _ => {}
-            }
-            if local_mbid.as_ref().is_some_and(|m| seen_mbids.contains(m))
-                || local_isrc.as_ref().is_some_and(|i| seen_isrcs.contains(i))
-                || row.is_some_and(|r| {
-                    r.isrcs
-                        .iter()
-                        .any(|i| seen_isrcs.contains(&i.to_ascii_uppercase()))
-                })
-            {
+            let song_k = super::suggested::song_keys(&l, u);
+            if song_k.iter().any(|k| seen_keys.contains(k)) {
                 continue;
             }
             let artist_refs: Vec<&str> = s.artists.iter().map(String::as_str).collect();
@@ -216,27 +177,12 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
                 continue;
             }
             seen_uris.insert(u.to_string());
-            let mut keys = Vec::new();
-            if let Some(m) = &local_mbid {
-                seen_mbids.insert(m.clone());
-                keys.push(format!("mb:{m}"));
-            }
-            if let Some(i) = &local_isrc {
-                seen_isrcs.insert(i.clone());
-                keys.push(format!("isrc:{i}"));
-            }
-            if let Some(r) = row {
-                for i in &r.isrcs {
-                    let up = i.to_ascii_uppercase();
-                    if !up.is_empty() {
-                        seen_isrcs.insert(up.clone());
-                        let k = format!("isrc:{up}");
-                        if !keys.contains(&k) {
-                            keys.push(k);
-                        }
-                    }
-                }
-            }
+            let keys: Vec<String> = song_k
+                .iter()
+                .filter(|k| k.starts_with("mb:") || k.starts_with("isrc:"))
+                .cloned()
+                .collect();
+            seen_keys.extend(song_k);
             out.push(SearchHit {
                 kind: "song".into(),
                 title: s.title.clone(),
@@ -270,12 +216,8 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
             if !seen_uris.insert(uri.clone()) {
                 continue;
             }
-            if row.mbid.as_ref().is_some_and(|m| seen_mbids.contains(m))
-                || row
-                    .isrcs
-                    .iter()
-                    .any(|i| seen_isrcs.contains(&i.to_ascii_uppercase()))
-            {
+            let song_k = super::suggested::song_keys(&l, uri);
+            if song_k.iter().any(|k| seen_keys.contains(k)) {
                 continue;
             }
             let artist_refs: Vec<&str> = row.artist_names.iter().map(String::as_str).collect();
@@ -284,22 +226,12 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
             if !labels.iter().all(|lb| stags.iter().any(|t| t.label == *lb)) {
                 continue;
             }
-            if let Some(m) = &row.mbid {
-                seen_mbids.insert(m.clone());
-            }
-            for i in &row.isrcs {
-                seen_isrcs.insert(i.to_ascii_uppercase());
-            }
-            let mut keys = Vec::new();
-            if let Some(m) = &row.mbid {
-                keys.push(format!("mb:{m}"));
-            }
-            for i in &row.isrcs {
-                let up = i.to_ascii_uppercase();
-                if !up.is_empty() {
-                    keys.push(format!("isrc:{up}"));
-                }
-            }
+            let keys: Vec<String> = song_k
+                .iter()
+                .filter(|k| k.starts_with("mb:") || k.starts_with("isrc:"))
+                .cloned()
+                .collect();
+            seen_keys.extend(song_k);
             out.push(SearchHit {
                 kind: "song".into(),
                 title: uri.clone(),

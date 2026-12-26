@@ -2491,20 +2491,63 @@ pub(crate) fn suggested_discover_items(
     out
 }
 
+/// Append local library songs carrying all `labels` as Pinakes suggested tags inside
+/// `spawn_blocking` (deduplicating against tracks already in `items`).
+pub(crate) async fn append_suggested_discover_items(
+    s: &Arc<NodeState>,
+    items: Vec<DiscoverItem>,
+    labels: Vec<String>,
+    limit: usize,
+) -> Vec<DiscoverItem> {
+    let rem = limit.saturating_sub(items.len());
+    if rem == 0 || labels.is_empty() {
+        return items;
+    }
+    let st = s.clone();
+    let existing = items;
+    tokio::task::spawn_blocking(move || {
+        let mut items = existing;
+        let known = {
+            let lib = st.library.lock().expect("library poisoned");
+            existing_track_ids_for_items(&lib, &items)
+        };
+        items.extend(suggested_discover_items(&st, &labels, rem, &known));
+        items
+    })
+    .await
+    .unwrap_or_default()
+}
+
 pub(crate) async fn by_tag(
     State(s): State<Arc<NodeState>>,
     Path(label): Path<String>,
     Query(q): Query<DiscoverQuery>,
 ) -> ApiResult<DiscoverPage> {
     let limit = q.limit.unwrap_or(30).min(200);
-    let allow_suggested = q.suggested != Some(false)
-        && crate::suggested_tags::enabled(&s.library.lock().expect("library poisoned"));
+    let suggested_on = {
+        let lib_lock = s.library.clone();
+        tokio::task::spawn_blocking(move || {
+            let lib = lib_lock.lock().expect("library poisoned");
+            crate::suggested_tags::enabled(&lib)
+        })
+        .await
+        .unwrap_or(false)
+    };
+    let allow_suggested = q.suggested != Some(false) && suggested_on;
     let mut out = match discovery(&s) {
         Ok(d) => match d.by_tag(&label, limit, q.cursor.clone()).await {
             Ok(p) => {
+                let st = s.clone();
                 let acc = service_access(&s);
-                let lib = s.library.lock().expect("library poisoned");
-                page(&acc, &lib, Vec::new(), &p.items)
+                tokio::task::spawn_blocking(move || {
+                    let lib = st.library.lock().expect("library poisoned");
+                    page(&acc, &lib, Vec::new(), &p.items)
+                })
+                .await
+                .unwrap_or_else(|_| DiscoverPage {
+                    facets: Vec::new(),
+                    items: Vec::new(),
+                })
             }
             Err(e) if !allow_suggested => return Err(upstream(e)),
             Err(_) => DiscoverPage {
@@ -2519,16 +2562,7 @@ pub(crate) async fn by_tag(
         },
     };
     if allow_suggested && q.cursor.is_none() {
-        let existing = {
-            let lib = s.library.lock().expect("library poisoned");
-            existing_track_ids_for_items(&lib, &out.items)
-        };
-        let labels = vec![label];
-        let rem = limit.saturating_sub(out.items.len());
-        if rem > 0 {
-            out.items
-                .extend(suggested_discover_items(&s, &labels, rem, &existing));
-        }
+        out.items = append_suggested_discover_items(&s, out.items, vec![label], limit).await;
     }
     Ok(Json(out))
 }
