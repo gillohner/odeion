@@ -30,6 +30,10 @@
   const trackHomeAct = () => {
     let acted = false; const ctl = new AbortController();
     const mark = (e) => { if (e.repeat) return; acted = true; ctl.abort(); };
+    if (navCtl) {
+      if (navCtl.signal.aborted) ctl.abort();
+      else navCtl.signal.addEventListener('abort', () => ctl.abort(), { once: true, signal: ctl.signal });
+    }
     for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
     return { acted: () => acted, stop: () => ctl.abort() };
   };
