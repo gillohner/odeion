@@ -86,6 +86,7 @@ pub mod personal_collections;
 pub mod personal_tags;
 pub mod pinakes_reader;
 pub mod play_from;
+pub mod playlist_suggestions;
 pub mod playlists;
 pub mod plex;
 pub mod podcasts;
@@ -440,6 +441,22 @@ fn v1_routes() -> access::Routes {
             axum::routing::delete(personal_collections::remove_item),
         )
         .route("/playlists/{id}/play", post(personal_collections::play))
+        .route(
+            "/collections/{id}/suggestions",
+            get(playlist_suggestions::playlist_suggestions),
+        )
+        .route(
+            "/playlists/{id}/suggestions",
+            get(playlist_suggestions::playlist_suggestions),
+        )
+        .route(
+            "/collections/{id}/suggestions/dismiss",
+            post(playlist_suggestions::dismiss_playlist_suggestion),
+        )
+        .route(
+            "/playlists/{id}/suggestions/dismiss",
+            post(playlist_suggestions::dismiss_playlist_suggestion),
+        )
         .route("/playlists/{id}/play-from", get(play_from::playlist_play_from))
         .route("/playlists/{id}/order", put(playlists::set_order))
         .route(
@@ -479,6 +496,15 @@ fn v1_routes() -> access::Routes {
         )
         .route("/smart/{id}/tracks", get(smart::tracks))
         .route("/smart/{id}/play", post(smart::play))
+        .route(
+            "/smart/{id}/suggestions",
+            get(playlist_suggestions::smart_suggestions),
+        )
+        .route(
+            "/smart/{id}/suggestions/dismiss",
+            post(playlist_suggestions::dismiss_smart_suggestion),
+        )
+        .route("/smart/{id}/pin", post(smart::pin))
         .route("/home/tag", get(home::tag_section))
         .route("/home/{section}", get(home::section))
         .route("/item/{kind}/{id}", get(item::page))

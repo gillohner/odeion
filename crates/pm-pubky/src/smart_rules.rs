@@ -92,6 +92,9 @@ pub struct Rules {
     /// Also include songs from tagged artists (`false` by default).
     #[serde(default, skip_serializing_if = "is_false")]
     pub tag_artists: bool,
+    /// Songs pinned directly to this smart collection by URI (local or service/MBID URL).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<String>,
     /// Unknown future fields, kept on rewrite.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -228,7 +231,13 @@ pub fn check_rules(r: &Rules) -> Result<(), String> {
     if r.exclude.artists.len() > 100 || r.exclude.genres.len() > 100 || r.exclude.tracks.len() > 500 {
         return Err("Too many exclusions".into());
     }
-    if r.rules.is_empty() && r.seeds.is_empty() && r.tags.is_empty() {
+    if r.pinned.len() > 500 {
+        return Err("Up to 500 pinned songs".into());
+    }
+    if r.pinned.iter().any(|u| u.trim().is_empty()) {
+        return Err("A pinned song reference can\u{2019}t be empty".into());
+    }
+    if r.rules.is_empty() && r.seeds.is_empty() && r.tags.is_empty() && r.pinned.is_empty() {
         return Err("A smart playlist needs at least one tag, rule, or seed".into());
     }
     if r.rules.len() > 20 {
@@ -256,7 +265,15 @@ pub fn normalize_rules(mut r: Rules) -> Result<Rules, String> {
         .collect();
     r.tags.sort();
     r.tags.dedup();
-    if r.reach == "me" && r.tags.is_empty() && r.rules.is_empty() && r.seeds.is_empty() {
+    let mut seen_pins = std::collections::HashSet::new();
+    r.pinned = r
+        .pinned
+        .into_iter()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty() && seen_pins.insert(norm_url(u)))
+        .collect();
+    if r.reach == "me" && r.tags.is_empty() && r.rules.is_empty() && r.seeds.is_empty() && r.pinned.is_empty()
+    {
         return Err("A smart collection needs at least one tag or rule".into());
     }
     r.limit = r.limit.clamp(1, MAX_LIMIT);

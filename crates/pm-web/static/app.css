@@ -4228,3 +4228,17 @@ html[data-shell="phone"] body.kb-open .player { display: none; }
 .hperson-row .avatar { position: relative; overflow: hidden; }
 .hperson-av img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 .hperson-tags { margin-top: var(--sp-1h); margin-bottom: 0; }
+.sg-actions { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; }
+.sg-no { white-space: nowrap; }
+@media (max-width: 600px) {
+  .suggest-list .srow .thumb,
+  .suggest-list .srow .thumbwrap,
+  .suggest-list .srow > .muted.small { display: none; }
+  .suggest-list .srow { gap: var(--sp-1h); }
+}
+@media (max-width: 720px), (hover: none) and (pointer: coarse) {
+  .sg-actions .sg-add, .sg-actions .sg-no, #sgsothers { min-height: 44px; min-width: 44px; }
+}
+html[data-shell="phone"] .sg-actions .icon-btn.sg-add,
+html[data-shell="phone"] .sg-actions .btn.sg-no,
+html[data-shell="phone"] #sgsothers { min-height: 44px; min-width: 44px; }

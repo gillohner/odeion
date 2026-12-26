@@ -236,6 +236,9 @@ pub struct Local {
     /// Private on-phone learning from tag picker takes/passes (never synced to Vault).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tag_feedback: BTreeMap<String, pm_pubky::tag_ranking::AffinityStats>,
+    /// Private on-phone dismissed suggested songs per collection id (never synced to Vault).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub song_suggestions_dismissed: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub suggested_cooldown_until: i64,
     #[serde(default)]

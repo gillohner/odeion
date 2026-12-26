@@ -103,9 +103,179 @@
     return bits.join('');
   };
 
+  const renderSuggestedSongs = ({ box, kind, id, onAdded, isCurrent }) => {
+    if (!box) return;
+    state.colSugg = state.colSugg || {};
+    const key = `${kind}:${id}`;
+    const entry = state.colSugg[key] || (state.colSugg[key] = { offset: 0, page: null, err: null, loading: false, reqSeq: 0 });
+    const toRow = (s, k) => ({
+      no: k + 1,
+      title: s.title || 'Unknown track',
+      artist: s.artist || '',
+      album: s.album || null,
+      image: safeImg(s.image),
+      duration_ms: s.duration_ms || null,
+      track_id: s.track_id != null ? s.track_id : null,
+      id: s.track_id != null ? 'lib-' + s.track_id : idOf(s.uri),
+      uri: s.stream_uri || (s.track_id == null ? s.uri : null),
+      page: s.uri || null,
+      rawUri: s.uri,
+      plays: s.plays_from ? { service: s.plays_from } : null,
+      reason: s.reason || '',
+    });
+
+    const captureFocus = () => {
+      const a = document.activeElement;
+      if (!a || !box.contains(a)) return null;
+      if (a.id === 'sgsothers') return { kind: 'others' };
+      const row = a.closest('[data-srow]');
+      const idx = row ? Number(row.dataset.srow) : -1;
+      const uri = row && entry.page && entry.page.items && entry.page.items[idx] ? entry.page.items[idx].uri : null;
+      if (a.matches('[data-sgadd]')) return { kind: 'add', uri, idx };
+      if (a.matches('[data-sgno]')) return { kind: 'no', uri, idx };
+      return null;
+    };
+
+    const restoreFocus = (had, rows) => {
+      if (!had || !lostFocus()) return;
+      let el = null;
+      if (had.kind === 'others') {
+        el = $('#sgsothers', box);
+      } else if (rows.length) {
+        const matchIdx = had.uri ? rows.findIndex((r) => r.rawUri === had.uri) : -1;
+        const idx = matchIdx >= 0 ? matchIdx : Math.min(Math.max(0, had.idx), rows.length - 1);
+        el = $(`[data-${had.kind === 'add' ? 'sgadd' : 'sgno'}="${idx}"]`, box);
+      }
+      if (!el) el = $('#sgsothers', box) || $('[data-sgadd="0"]', box);
+      if (el && !el.hidden) el.focus({ preventScroll: true });
+    };
+
+    const paint = () => {
+      if (!box.isConnected || !isCurrent()) return;
+      const had = captureFocus();
+      const items = (entry.page && entry.page.items) || [];
+      const more = !!(entry.page && entry.page.has_more);
+      const head = `<div class="section-head"><h3>Suggested songs</h3><button type="button" class="btn sm" id="sgsothers"${more ? '' : ' hidden'}>Show others</button></div>`;
+      const errBanner = entry.err
+        ? `<div class="notice warn small retry" role="status">${esc(entry.err.message)} <button type="button" class="btn sm again" id="sgsretry">Try again</button></div>`
+        : '';
+      if (entry.err && !entry.page) {
+        box.innerHTML = head + errBanner;
+        const rt = $('#sgsretry', box);
+        if (rt) rt.onclick = () => fetchPage(entry.offset, rt);
+        return;
+      }
+      if (entry.loading && !entry.page) {
+        box.innerHTML = head + '<p class="muted small">Finding songs for this collection…</p>';
+        return;
+      }
+      if (!items.length) {
+        box.innerHTML = head + errBanner + '<p class="muted small">No suggested songs right now.</p>';
+        const ob = $('#sgsothers', box);
+        if (ob) ob.onclick = () => fetchPage(0, ob);
+        const rt = $('#sgsretry', box);
+        if (rt) rt.onclick = () => fetchPage(entry.offset, rt);
+        return;
+      }
+      const rows = items.map(toRow);
+      box.innerHTML = head + errBanner + songRows(rows, {
+        covers: true,
+        numbers: 'index',
+        listClass: 'suggest-list',
+        under: (t) => (t.reason ? `<div class="sub">${esc(t.reason)}</div>` : ''),
+        extra: (t, k) => `<span class="sg-actions"><button type="button" class="icon-btn sg-add" data-sgadd="${k}" title="${kind === 'smart' ? 'Pin to collection' : 'Add to collection'}" aria-label="${esc((kind === 'smart' ? 'Pin ' : 'Add ') + t.title)}">${icon('plus')}</button><button type="button" class="btn sm ghost sg-no" data-sgno="${k}" aria-label="Not this: ${esc(t.title)}">Not this</button></span>`,
+      });
+      const rt = $('#sgsretry', box);
+      if (rt) rt.onclick = () => fetchPage(entry.offset, rt);
+      bindSongRows(box, rows, {});
+      $$('[data-sgadd]', box).forEach((btn) => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const idx = Number(btn.dataset.sgadd);
+          const r = rows[idx];
+          if (!r || !r.rawUri) return;
+          try {
+            const p = busy(btn, async () => {
+              if (kind === 'smart') {
+                await api('POST', `/smart/${encodeURIComponent(id)}/pin`, { uri: r.rawUri });
+              } else {
+                const payload = r.track_id != null && (r.rawUri.startsWith('track:') || r.rawUri.startsWith('library:'))
+                  ? { track_ids: [r.track_id] }
+                  : { uris: [r.rawUri] };
+                await api('POST', `/playlists/${encodeURIComponent(id)}/items`, payload);
+              }
+            });
+            await p;
+            if (!isCurrent()) return;
+            if (entry.page && Array.isArray(entry.page.items)) {
+              entry.page.items = entry.page.items.filter((x) => x.uri !== r.rawUri);
+            }
+            toast(kind === 'smart' ? `Pinned “${r.title}”` : `Added “${r.title}”`);
+            if (onAdded) onAdded(r);
+            else {
+              paint();
+              fetchPage(entry.offset);
+            }
+          } catch {}
+        };
+      });
+      $$('[data-sgno]', box).forEach((btn) => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const idx = Number(btn.dataset.sgno);
+          const r = rows[idx];
+          if (!r || !r.rawUri) return;
+          try {
+            await busy(btn, () => api('POST', `/${kind}/${encodeURIComponent(id)}/suggestions/dismiss`, { uri: r.rawUri }));
+            if (!isCurrent()) return;
+            if (entry.page && Array.isArray(entry.page.items)) {
+              entry.page.items = entry.page.items.filter((x) => x.uri !== r.rawUri);
+            }
+            paint();
+            fetchPage(entry.offset);
+          } catch {}
+        };
+      });
+      const ob = $('#sgsothers', box);
+      if (ob) {
+        ob.onclick = () => {
+          const next = entry.page && entry.page.next_offset != null ? entry.page.next_offset : 0;
+          fetchPage(next, ob);
+        };
+      }
+      restoreFocus(had, rows);
+    };
+
+    const fetchPage = async (offset, anchorBtn = null) => {
+      const seq = ++entry.reqSeq;
+      entry.offset = offset;
+      entry.loading = true;
+      entry.err = null;
+      if (!anchorBtn) paint();
+      const load = () => api('GET', `/${kind}/${encodeURIComponent(id)}/suggestions?offset=${offset}`);
+      try {
+        const res = anchorBtn ? await busy(anchorBtn, load) : await load();
+        if (seq !== entry.reqSeq || !isCurrent()) return;
+        entry.loading = false;
+        entry.page = res;
+        entry.err = null;
+        paint();
+      } catch (er) {
+        if (seq !== entry.reqSeq || !isCurrent()) return;
+        entry.loading = false;
+        entry.err = er;
+        paint();
+      }
+    };
+
+    paint();
+    fetchPage(entry.offset);
+  };
+
   const renderSmartPage = async (api) => {
     loading();
     const sid = state.viewArg;
+    const navAt = navGen;
     let d;
     try { d = await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`); }
     catch (e) { main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); return; }
@@ -121,7 +291,8 @@
     const smartWhat = smartSummary(d.playlist);
     main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}
         <div class="actions" style="margin-top:12px"><button class="btn primary" id="smplay" ${playable.length ? '' : `disabled title="${esc(songs.length ? 'None of these songs is on your services' : 'Nothing to play yet')}"`}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="smshuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn ghost" id="smedit">${icon('settings')} Edit</button></div></div></div>`
-      + `<section class="section" id="smsongs"><div class="section-head"><h3>Songs</h3></div>${songs.length ? songRows(songs, { numbers: 'index', under: smartRowUnder }) : '<p class="muted small">No song matches these rules right now.</p>'}</section>`;
+      + `<section class="section" id="smsongs"><div class="section-head"><h3>Songs</h3></div>${songs.length ? songRows(songs, { numbers: 'index', under: smartRowUnder }) : '<p class="muted small">No song matches these rules right now.</p>'}</section>`
+      + '<section class="section" id="smsuggest"></section>';
     $('[data-back]', main).onclick = () => goBack('playlists');
     $$('[data-smtaggo]', main).forEach((b) => b.onclick = () => setView('tag', b.dataset.smtaggo));
     if (songs.length) { bindSongRows($('#smsongs'), songs, {}); enableSelect($('#smsongs'), songs); }
@@ -130,6 +301,13 @@
     const smsh = $('#smshuffle');
     if (smsh) smsh.onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: true });
     $('#smedit').onclick = () => setView('smart-edit', sid);
+    renderSuggestedSongs({
+      box: $('#smsuggest', main),
+      kind: 'smart',
+      id: sid,
+      isCurrent: () => navGen === navAt && state.view === 'smart' && state.viewArg === sid,
+      onAdded: () => render(),
+    });
   };
 
   const renderSmartEdit = async (api) => {
@@ -265,6 +443,7 @@
         seeds: cur.seeds || [],
         ...(cur.minutes ? { minutes: cur.minutes } : {}),
         ...(cur.network_limit ? { network_limit: cur.network_limit } : {}),
+        ...(Array.isArray(cur.pinned) && cur.pinned.length ? { pinned: cur.pinned } : {}),
         exclude: cur.exclude || {},
       });
 
@@ -384,7 +563,7 @@
           const box = $('#smprev'); const notes = $('#smnotes'); const cnt = $('#smcount');
           if (!box) return;
           const pg = ++prevGen;
-          if (!(cur.tags || []).length && !filled().length && !(cur.seeds || []).length) {
+          if (!(cur.tags || []).length && !filled().length && !(cur.seeds || []).length && !(cur.pinned || []).length) {
             box.innerHTML = '<p class="muted small">Add a tag, rule, or seed to see which songs match.</p>';
             if (notes) notes.innerHTML = '';
             if (cnt) cnt.textContent = '';

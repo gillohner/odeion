@@ -40,7 +40,7 @@ fn after(last: &QueueItem) -> String {
 }
 
 /// TIDAL's radio for track `id`, for whoever is asking.
-async fn tidal_radio(s: &NodeState, id: &str) -> Vec<SourceHit> {
+pub(crate) async fn tidal_radio(s: &NodeState, id: &str) -> Vec<SourceHit> {
     let who = crate::accounts::asking();
     if crate::tidal::load_user(s, &who).is_some() {
         let cc = crate::tidal::country(s);
@@ -80,7 +80,7 @@ async fn tidal_radio(s: &NodeState, id: &str) -> Vec<SourceHit> {
 }
 
 /// More by `artist` from the person's Qobuz.
-async fn qobuz_more_by(s: &NodeState, artist: &str) -> Vec<SourceHit> {
+pub(crate) async fn qobuz_more_by(s: &NodeState, artist: &str) -> Vec<SourceHit> {
     let Ok((app, sess)) = crate::qobuz::ready(s, &crate::accounts::asking()) else {
         return Vec::new();
     };

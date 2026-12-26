@@ -89,6 +89,11 @@ pub(crate) fn load_playlist(s: &NodeState, id: &str) -> Result<Playlist, ApiErro
     Ok(load(&lib, id)?.1)
 }
 
+/// A stored playlist by id with the library lock already held.
+pub(crate) fn load_playlist_locked(lib: &Library, id: &str) -> Result<Playlist, ApiError> {
+    Ok(load(lib, id)?.1)
+}
+
 fn summary(row: &MusicPostRow, p: &Playlist) -> PlaylistSummary {
     summary_of(
         &row.id,
@@ -361,7 +366,7 @@ pub(crate) fn checked_layout(layout: &str) -> Result<Option<String>, ApiError> {
 }
 
 /// The library track for a playlist item, if any.
-fn resolve(lib: &Library, item: &PlaylistItem) -> Option<Track> {
+pub(crate) fn resolve(lib: &Library, item: &PlaylistItem) -> Option<Track> {
     let uri = MusicUri::parse(&item.uri).ok()?;
     lib.tracks_by_canonical(&uri).ok()?.into_iter().next()
 }

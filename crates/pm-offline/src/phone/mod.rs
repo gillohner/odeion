@@ -20,6 +20,7 @@ pub mod lyrics;
 pub mod qobuz;
 pub mod search;
 pub mod smart;
+pub mod song_suggestions;
 pub mod songs;
 pub mod store;
 pub mod stream;
@@ -534,6 +535,22 @@ pub fn router(phone: Arc<Phone>) -> Router {
         )
         .route("/v1/playlists/{id}/play-from", get(collections::play_from))
         .route("/v1/collections/{id}/play-from", get(collections::play_from))
+        .route(
+            "/v1/playlists/{id}/suggestions",
+            get(song_suggestions::playlist_suggestions),
+        )
+        .route(
+            "/v1/collections/{id}/suggestions",
+            get(song_suggestions::playlist_suggestions),
+        )
+        .route(
+            "/v1/playlists/{id}/suggestions/dismiss",
+            post(song_suggestions::dismiss_playlist_suggestion),
+        )
+        .route(
+            "/v1/collections/{id}/suggestions/dismiss",
+            post(song_suggestions::dismiss_playlist_suggestion),
+        )
         .route("/v1/shared/following", get(collections::following))
         .route("/v1/shared/resolve", get(collections::resolve_shared))
         .route("/v1/shared/{user}/playlists", get(collections::list_shared))
@@ -569,6 +586,15 @@ pub fn router(phone: Arc<Phone>) -> Router {
             get(smart::get).put(smart::update).delete(smart::delete),
         )
         .route("/v1/smart/{id}/tracks", get(smart::tracks))
+        .route(
+            "/v1/smart/{id}/suggestions",
+            get(song_suggestions::smart_suggestions),
+        )
+        .route(
+            "/v1/smart/{id}/suggestions/dismiss",
+            post(song_suggestions::dismiss_smart_suggestion),
+        )
+        .route("/v1/smart/{id}/pin", post(smart::pin))
         .route("/v1/tags", get(tags::list).put(tags::put).delete(tags::delete))
         .route("/v1/tags/tracks", post(tags::tracks))
         .route("/v1/tags/bulk", post(tags::bulk))

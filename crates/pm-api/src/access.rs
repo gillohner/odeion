@@ -606,6 +606,10 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Post, "/playlists/{id}/items"),
             (Delete, "/playlists/{id}/items/{index}"),
             (Post, "/playlists/{id}/play"),
+            (Get, "/collections/{id}/suggestions"),
+            (Post, "/collections/{id}/suggestions/dismiss"),
+            (Get, "/playlists/{id}/suggestions"),
+            (Post, "/playlists/{id}/suggestions/dismiss"),
             (Get, "/play-order"),
             (Put, "/play-order"),
         ],
@@ -748,6 +752,9 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Delete, "/smart/{id}"),
             (Get, "/smart/{id}/tracks"),
             (Post, "/smart/{id}/play"),
+            (Get, "/smart/{id}/suggestions"),
+            (Post, "/smart/{id}/suggestions/dismiss"),
+            (Post, "/smart/{id}/pin"),
             (Get, "/home/{section}"),
             (Get, "/sources"),
             (Get, "/sources/{source}/search"),
@@ -1485,9 +1492,10 @@ mod tests {
                                         (Verb::Delete, "/sources/tidal/unofficial/login")
                                             | (Verb::Delete, "/sources/qobuz/unofficial/login")
                                     );
-                                // Listeners have their own tags on their own homeserver (personal_tags.rs)
-                                // and may read library suggested tags (`status` hides owner-only service
-                                // counts when called by non-owners).
+                                // Listeners have their own tags and collections on their own homeserver
+                                // (`personal_tags.rs`, `personal_collections.rs`), may read library
+                                // suggested tags (`status` hides owner-only service counts when called
+                                // by non-owners), and get collection suggestions scoped to their own data.
                                 let opened_tags = matches!(
                                     *route,
                                     "/tags"
@@ -1499,6 +1507,10 @@ mod tests {
                                         | "/tags/suggested"
                                         | "/tags/suggested/status"
                                         | "/home/tag"
+                                        | "/collections/{id}/suggestions"
+                                        | "/collections/{id}/suggestions/dismiss"
+                                        | "/playlists/{id}/suggestions"
+                                        | "/playlists/{id}/suggestions/dismiss"
                                 );
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");

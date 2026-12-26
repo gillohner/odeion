@@ -33,6 +33,11 @@ pub(crate) struct UpdateSmart {
     rules: Rules,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct PinSong {
+    pub(crate) uri: String,
+}
+
 fn smart_json(s: &data::StoredSmart) -> Value {
     let mut v = serde_json::to_value(s).unwrap_or_else(|_| json!({}));
     if let Some(obj) = v.as_object_mut() {
@@ -181,6 +186,52 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Path(id): Path<String>) 
         p.data_soon();
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// `POST /v1/smart/{id}/pin { uri }`: pin one song into a smart collection locally.
+pub(crate) async fn pin(
+    State(p): State<Arc<Phone>>,
+    Path(id): Path<String>,
+    Json(b): Json<PinSong>,
+) -> Response {
+    let uri = b.uri.trim();
+    if uri.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "uri is required");
+    }
+    let key = norm_url(uri);
+    let mut updated = None;
+    let mut bad_rules = None;
+    if let Err(e) = data::change(&p, |l| {
+        let Some(mut cur) = l.smart.get(&id).cloned() else {
+            return;
+        };
+        if !cur.rules.pinned.iter().any(|u| norm_url(u) == key) {
+            cur.rules.pinned.push(uri.to_string());
+        }
+        match normalize_rules(cur.rules) {
+            Ok(nr) => cur.rules = nr,
+            Err(msg) => {
+                bad_rules = Some(msg);
+                return;
+            }
+        }
+        cur.updated_at = pm_pubky::ids::now_micros();
+        updated = Some(cur.clone());
+        l.smart.insert(id.clone(), cur);
+    }) {
+        return data::not_kept(e);
+    }
+    if let Some(msg) = bad_rules {
+        return err(StatusCode::BAD_REQUEST, &msg);
+    }
+    let Some(s) = updated else {
+        return err(StatusCode::NOT_FOUND, "Smart collection not found");
+    };
+    Json(smart_json(&s)).into_response()
+}
+
+pub(crate) async fn evaluate_for_suggestions(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
+    evaluate(p, l, rules).await
 }
 
 /// `GET /v1/smart/{id}/tracks`.
@@ -1626,8 +1677,179 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         .await;
     }
 
-    // 4. Filter candidates by tag/reach first; hydrate TIDAL/Qobuz metadata BEFORE rules,
-    // exclusions, or sort when any of them needs title/artist/duration (`b6`, `c M7`).
+    // 4. Merge any pinned songs (`rules.pinned`), filter by tag/reach first; hydrate TIDAL/Qobuz
+    // metadata BEFORE rules, exclusions, or sort when any of them needs title/artist/duration.
+    let mut pinned_norms: HashSet<String> = HashSet::new();
+    let mut pinned_tids: HashSet<i64> = HashSet::new();
+    for raw in &rules.pinned {
+        let u = raw.trim();
+        if u.is_empty() {
+            continue;
+        }
+        let nu = norm_url(u);
+        pinned_norms.insert(nu.clone());
+        if let Some(tid) = u
+            .strip_prefix("track:")
+            .or_else(|| u.strip_prefix("library:track:"))
+            .and_then(|n| n.parse::<i64>().ok())
+        {
+            pinned_tids.insert(tid);
+            if !by_key
+                .values()
+                .any(|c| c.song.as_ref().is_some_and(|s| s.id == tid))
+            {
+                if let Some(s) = local_songs.iter().find(|s| s.id == tid) {
+                    let suri = s.canonical.clone().unwrap_or_else(|| format!("track:{}", s.id));
+                    by_key.entry(norm_url(&suri)).or_insert(Cand {
+                        uri: suri,
+                        title: Some(s.title.clone()),
+                        artist: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+                        year: s.year,
+                        image: s
+                            .cover
+                            .is_some()
+                            .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
+                            .flatten(),
+                        duration_ms: s.duration_ms.filter(|&d| d > 0),
+                        song: Some(s.clone()),
+                        stream_uri: None,
+                        plays_from: Some(json!({ "service": "library", "label": "This phone" })),
+                        reason: None,
+                        sites: vec!["This phone".into()],
+                        tags: HashSet::new(),
+                        suggested_tags: Vec::new(),
+                        network_tags: HashSet::new(),
+                        from_network: false,
+                        bookmarked: false,
+                        why: Some("Pinned to this collection".into()),
+                        direct_tag_match: true,
+                        tagged_by: Vec::new(),
+                        service_lookup: None,
+                    });
+                }
+            }
+            continue;
+        }
+        if !by_key.contains_key(&nu) {
+            if let Some(s) = by_url.get(&nu) {
+                by_key.insert(
+                    nu.clone(),
+                    Cand {
+                        uri: u.to_string(),
+                        title: Some(s.title.clone()),
+                        artist: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+                        year: s.year,
+                        image: s
+                            .cover
+                            .is_some()
+                            .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
+                            .flatten(),
+                        duration_ms: s.duration_ms.filter(|&d| d > 0),
+                        song: Some((*s).clone()),
+                        stream_uri: None,
+                        plays_from: Some(json!({ "service": "library", "label": "This phone" })),
+                        reason: None,
+                        sites: vec!["This phone".into()],
+                        tags: HashSet::new(),
+                        suggested_tags: Vec::new(),
+                        network_tags: HashSet::new(),
+                        from_network: false,
+                        bookmarked: false,
+                        why: Some("Pinned to this collection".into()),
+                        direct_tag_match: true,
+                        tagged_by: Vec::new(),
+                        service_lookup: None,
+                    },
+                );
+            } else if let Some((svc, "track", sid)) = item::service_item_of_url(u) {
+                let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
+                by_key.insert(
+                    nu,
+                    Cand {
+                        uri: u.to_string(),
+                        title: None,
+                        artist: None,
+                        year: None,
+                        image: None,
+                        duration_ms: None,
+                        song: None,
+                        stream_uri: on.then(|| format!("{svc}:track:{sid}")),
+                        plays_from: on.then(|| json!({ "service": svc, "label": service_label(svc) })),
+                        reason: (!on).then(|| format!("Connect {} in Sources to play", service_label(svc))),
+                        sites: vec![service_label(svc)],
+                        tags: HashSet::new(),
+                        suggested_tags: Vec::new(),
+                        network_tags: HashSet::new(),
+                        from_network: false,
+                        bookmarked: false,
+                        why: Some("Pinned to this collection".into()),
+                        direct_tag_match: true,
+                        tagged_by: Vec::new(),
+                        service_lookup: on.then_some((svc, sid)),
+                    },
+                );
+            } else if u.starts_with("http") {
+                let mut title = None;
+                let mut artist = None;
+                let mut image = None;
+                let mut stream_uri = None;
+                let mut plays_from = None;
+                let mut sites = Vec::new();
+                let mut service_lookup = None;
+                if let Some(d) = data::discovery() {
+                    if let Ok(Ok(Some(res))) =
+                        tokio::time::timeout(std::time::Duration::from_secs(2), d.resource_for(u)).await
+                    {
+                        let card = res.card;
+                        title = card.name.clone();
+                        artist = card.artist_hint();
+                        image = card.image.clone();
+                        if let Some((svc, "track", sid)) = card.also_on.iter().find_map(|a| {
+                            item::service_item_of_url(&a.uri).filter(|(s, k, _)| {
+                                *k == "track" && ((*s == "tidal" && tidal_on) || (*s == "qobuz" && qobuz_on))
+                            })
+                        }) {
+                            stream_uri = Some(format!("{svc}:track:{sid}"));
+                            plays_from = Some(json!({ "service": svc, "label": service_label(svc) }));
+                            sites.push(service_label(svc));
+                            service_lookup = Some((svc, sid));
+                        }
+                    }
+                }
+                by_key.insert(
+                    nu,
+                    Cand {
+                        uri: u.to_string(),
+                        title,
+                        artist,
+                        year: None,
+                        image,
+                        duration_ms: None,
+                        song: None,
+                        stream_uri,
+                        plays_from,
+                        reason: None,
+                        sites,
+                        tags: HashSet::new(),
+                        suggested_tags: Vec::new(),
+                        network_tags: HashSet::new(),
+                        from_network: false,
+                        bookmarked: false,
+                        why: Some("Pinned to this collection".into()),
+                        direct_tag_match: true,
+                        tagged_by: Vec::new(),
+                        service_lookup,
+                    },
+                );
+            }
+        }
+    }
+
+    let is_pinned = |c: &Cand| -> bool {
+        c.song.as_ref().is_some_and(|s| pinned_tids.contains(&s.id))
+            || pinned_norms.contains(&norm_url(&c.uri))
+    };
+
     let excl_artists: HashSet<String> = rules
         .exclude
         .artists
@@ -1642,6 +1864,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         .into_values()
         .chain(extra_cands)
         .filter(|c| {
+            if is_pinned(c) {
+                return true;
+            }
             if rules.reach == "suggested" {
                 !want_tags.is_empty()
                     && if rules.tags_match == "all" {
@@ -1715,7 +1940,16 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     }
 
     let mut kept: Vec<Cand> = Vec::new();
-    for c in tag_matched {
+    for mut c in tag_matched {
+        if is_pinned(&c) {
+            if c.why.is_none() {
+                c.why = Some("Pinned to this collection".into());
+            }
+            if !pm_pubky::smart_rules::entry_excluded(&rules.exclude, &excl_artists, &c, now_unix) {
+                kept.push(c);
+            }
+            continue;
+        }
         match entry_keeps(rules, &excl_artists, &c, now_unix) {
             Check::Yes => kept.push(c),
             Check::Unknown => unchecked += 1,

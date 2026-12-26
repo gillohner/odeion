@@ -382,6 +382,15 @@ pub(crate) fn sibling_uris_in_collections(
     out
 }
 
+/// Stored collection copy for `key`, if present.
+pub(crate) fn get_playlist(s: &NodeState, key: &str, id: &str) -> Result<Option<Playlist>, ApiError> {
+    Ok(load(s, key)?
+        .items
+        .into_iter()
+        .find(|k| k.id == id)
+        .map(|k| k.playlist))
+}
+
 /// Whether the node's last read of their collections was incomplete (`GET /v1/me/homeserver`).
 pub(crate) fn behind(s: &NodeState, key: &str) -> Result<bool, ApiError> {
     Ok(load(s, key)?.behind)

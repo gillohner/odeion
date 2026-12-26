@@ -27,9 +27,9 @@ pub const KEY_PREFIX: &str = "smart.";
 pub const GONE_FEEDS_KEY: &str = "smart_feeds.gone";
 
 use pm_pubky::smart_rules::{
-    check_rules, entry_keeps as shared_entry_keeps, format_group_reason, norm_isrc, norm_tag, norm_url,
-    reach_matches_tags as shared_reach_matches_tags, service_label, text_val as text, Check, RuleTarget,
-    GROUP_TRACK_CAP,
+    check_rules, entry_excluded, entry_keeps as shared_entry_keeps, format_group_reason, norm_isrc, norm_tag,
+    norm_url, normalize_rules, reach_matches_tags as shared_reach_matches_tags, service_label,
+    text_val as text, Check, RuleTarget, GROUP_TRACK_CAP,
 };
 pub use pm_pubky::smart_rules::{Exclude, Rule, Rules, Seed};
 
@@ -820,6 +820,40 @@ pub(crate) async fn delete(
         .expect("library poisoned")
         .delete_setting(&format!("{KEY_PREFIX}{id}"))?;
     Ok(Json(serde_json::json!({ "deleted": id })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PinSong {
+    pub uri: String,
+}
+
+pub(crate) fn load_playlist(s: &NodeState, id: &str) -> Result<SmartPlaylist, ApiError> {
+    load(s, id)
+}
+
+pub(crate) async fn evaluate_playlist_pool(s: &Arc<NodeState>, r: &Rules) -> Result<SmartResult, ApiError> {
+    Ok(evaluate_pool(s, r).await?.0)
+}
+
+/// `POST /v1/smart/{id}/pin { uri }`: pin one song into a smart collection locally (never
+/// adds to or publishes any homeserver feed on its own).
+pub(crate) async fn pin(
+    State(s): State<Arc<NodeState>>,
+    Path(id): Path<String>,
+    Json(body): Json<PinSong>,
+) -> ApiResult<SmartPlaylist> {
+    let uri = body.uri.trim();
+    if uri.is_empty() {
+        return Err(ApiError::bad_request("uri is required"));
+    }
+    let mut p = load(&s, &id)?;
+    let key = norm_url(uri);
+    if !p.rules.pinned.iter().any(|u| norm_url(u) == key) {
+        p.rules.pinned.push(uri.to_string());
+    }
+    p.rules = normalize_rules(p.rules).map_err(ApiError::bad_request)?;
+    store(&s, &p)?;
+    Ok(Json(p))
 }
 
 /// `GET /v1/smart/{id}/tracks`: its songs right now.
@@ -2005,7 +2039,7 @@ async fn evaluate_pool(
         Err(no) => (no.last_known, Some(no.note)),
     };
 
-    if r.rules.is_empty() && r.seeds.is_empty() && r.tags.is_empty() {
+    if r.rules.is_empty() && r.seeds.is_empty() && r.tags.is_empty() && r.pinned.is_empty() {
         return Ok((
             SmartResult {
                 matched: 0,
@@ -2458,9 +2492,127 @@ async fn evaluate_pool(
         }
     }
 
+    // Merge songs explicitly pinned into this smart collection (`r.pinned`).
+    let mut pinned_track_ids: HashSet<i64> = HashSet::new();
+    let mut pinned_norms: HashSet<String> = HashSet::new();
+    let mut pin_unmatched_urls: Vec<String> = Vec::new();
+    if !r.pinned.is_empty() {
+        let pin_lib_tracks = {
+            let lib = s.library.lock().expect("library poisoned");
+            let mut found = Vec::new();
+            for raw in &r.pinned {
+                let u = raw.trim();
+                if u.is_empty() {
+                    continue;
+                }
+                pinned_norms.insert(norm_url(u));
+                if let Some(tid) = u
+                    .strip_prefix("track:")
+                    .or_else(|| u.strip_prefix("library:track:"))
+                    .and_then(|n| n.parse::<i64>().ok())
+                {
+                    pinned_track_ids.insert(tid);
+                    if let Ok(Some(t)) = lib.get_track(pm_model::TrackId(tid)) {
+                        found.push(t);
+                        continue;
+                    }
+                }
+                if let Ok(mu) = MusicUri::parse(u) {
+                    if let Ok(ts) = lib.tracks_by_canonical(&mu) {
+                        if !ts.is_empty() {
+                            for t in ts {
+                                if let Some(id) = t.id.map(|i| i.0) {
+                                    pinned_track_ids.insert(id);
+                                }
+                                found.push(t);
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if u.starts_with("http") {
+                    pin_unmatched_urls.push(u.to_string());
+                }
+            }
+            found
+        };
+        for t in pin_lib_tracks {
+            let (entry, keys) = make_lib_entry(t, &described);
+            pool.insert(entry, keys);
+        }
+        if !pin_unmatched_urls.is_empty() {
+            let pin_desc = crate::discover::describe_uris(s, &pin_unmatched_urls).await;
+            let mut by_u: HashMap<String, DiscoverItem> = HashMap::new();
+            for d in pin_desc {
+                by_u.insert(norm_url(&d.uri), d);
+            }
+            for u in pin_unmatched_urls {
+                let d = by_u.get(&norm_url(&u));
+                let link = crate::discover::service_link(&u, true);
+                let svc_label = d
+                    .and_then(|x| x.site.clone())
+                    .or_else(|| link.as_ref().map(|l| service_label(l.service)));
+                let mut keys = Vec::new();
+                keys_for_uri(&u, &mut keys);
+                if keys.iter().any(|k| pool.keys.contains_key(k)) {
+                    continue;
+                }
+                let entry = PoolEntry {
+                    track: None,
+                    uri: u.clone(),
+                    sites: svc_label.clone().into_iter().collect(),
+                    title: d
+                        .and_then(|x| x.title.clone())
+                        .or_else(|| link.as_ref().map(|l| format!("{} · {}", l.service, l.id))),
+                    artist: d.and_then(|x| x.artist.clone()),
+                    album: None,
+                    year: None,
+                    image: d.and_then(|x| x.image.clone()),
+                    duration_ms: None,
+                    user_tags: HashSet::new(),
+                    network_tags: HashSet::new(),
+                    suggested_tags: HashSet::new(),
+                    from_network: false,
+                    bookmarked: false,
+                    tagged_by: Vec::new(),
+                    why: Some("Pinned to this collection".into()),
+                    direct_tag_match: true,
+                    plays: (0, 0),
+                    site: svc_label,
+                    page: Some(u.clone()),
+                    playable: crate::discover::playable_uri(&u),
+                    also_on: d
+                        .map(|x| x.also_on.clone())
+                        .unwrap_or_else(|| service_version(&u).into_iter().collect()),
+                };
+                pool.insert(entry, keys);
+            }
+        }
+    }
+
     let mut unchecked = 0usize;
     let mut picked: Vec<PoolEntry> = Vec::new();
-    for entry in pool.finish() {
+    for mut entry in pool.finish() {
+        let is_pinned = entry
+            .track
+            .as_ref()
+            .and_then(|t| t.id.map(|i| i.0))
+            .is_some_and(|id| pinned_track_ids.contains(&id))
+            || pinned_norms.contains(&norm_url(&entry.uri))
+            || entry
+                .page
+                .as_deref()
+                .is_some_and(|p| pinned_norms.contains(&norm_url(p)));
+        if is_pinned {
+            if entry.why.is_none() {
+                entry.why = Some("Pinned to this collection".into());
+            }
+            let target = PoolTarget::new(&entry, &pool_facts);
+            if !entry_excluded(&r.exclude, &excl_artists, &target, pool_facts.now) {
+                picked.push(entry);
+            }
+            continue;
+        }
         if !reach_matches_tags(r, &want_tags, &entry) {
             continue;
         }
