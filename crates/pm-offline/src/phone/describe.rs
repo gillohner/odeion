@@ -19,7 +19,7 @@ use futures_util::future::join_all;
 use pm_sources::pages::site_of;
 use pm_sources::types::{DescribeMeta, DescribeRequest, DiscoverItem, PlaysFrom};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -294,7 +294,7 @@ fn base_item(uri: &str, tidal_on: bool, qobuz_on: bool) -> DiscoverItem {
     }
 }
 
-fn local_song_item(p: &Phone, uri: &str, s: &super::songs::Song) -> DiscoverItem {
+fn local_song_item(p: &Phone, uri: &str, key: &str, s: &super::songs::Song) -> DiscoverItem {
     let artist = (!s.artists.is_empty()).then(|| s.artists.join(", "));
     let image = s
         .album_id()
@@ -307,7 +307,7 @@ fn local_song_item(p: &Phone, uri: &str, s: &super::songs::Song) -> DiscoverItem
         image,
         kind: "track".into(),
         playable: Some(format!("track:{}", s.id)),
-        page: Some(uri.to_string()),
+        page: Some(key.to_string()),
         plays_from: Some(PlaysFrom {
             service: "library".into(),
             kind: "track".into(),
@@ -674,29 +674,34 @@ pub(crate) async fn describe(
         .take(MAX_URIS_PER_CALL)
         .map(|u| u.trim().to_string())
         .collect();
-    let (tidal_on, qobuz_on) = (tidal::streams(&p), qobuz::ready(&p).is_ok());
-    let local_songs: HashMap<String, super::songs::Song> = p
-        .songs
-        .list()
-        .into_iter()
-        .filter_map(|s| s.canonical.clone().map(|u| (cache_key(&u), s)))
+    let keys: Vec<String> = uris
+        .iter()
+        .map(|u| if u.is_empty() { String::new() } else { cache_key(u) })
         .collect();
+    let (tidal_on, qobuz_on) = (tidal::streams(&p), qobuz::ready(&p).is_ok());
+    // Local phone songs only carry MusicBrainz recording or ISRC canonical URLs, so batches of
+    // streaming links skip locking or scanning the local library altogether.
+    let mb_keys: HashSet<String> = keys
+        .iter()
+        .filter(|k| k.starts_with("https://musicbrainz.org/"))
+        .cloned()
+        .collect();
+    let local_songs = p.songs.find_by_canonical(&mb_keys);
 
     let mut out: Vec<Option<DiscoverItem>> = vec![None; uris.len()];
     let mut tidal_jobs = Vec::new();
     let mut qobuz_jobs = Vec::new();
 
-    for (idx, u) in uris.iter().enumerate() {
+    for (idx, (u, key)) in uris.iter().zip(&keys).enumerate() {
         if u.is_empty() {
             out[idx] = Some(base_item("", tidal_on, qobuz_on));
             continue;
         }
-        let key = cache_key(u);
-        if let Some(s) = local_songs.get(&key) {
-            out[idx] = Some(local_song_item(&p, u, s));
+        if let Some(s) = local_songs.get(key) {
+            out[idx] = Some(local_song_item(&p, u, key, s));
             continue;
         }
-        if let Some(c) = p.names.get(&key) {
+        if let Some(c) = p.names.get(key) {
             out[idx] = Some(cached_item(u, &c, tidal_on, qobuz_on));
             continue;
         }
@@ -704,7 +709,7 @@ pub(crate) async fn describe(
             out[idx] = Some(base_item(u, tidal_on, qobuz_on));
             continue;
         }
-        match service_item_of_url(&key).or_else(|| service_item_of_url(u)) {
+        match service_item_of_url(key).or_else(|| service_item_of_url(u)) {
             Some(("tidal", kind, id)) => tidal_jobs.push(Job {
                 idx,
                 uri: u.clone(),

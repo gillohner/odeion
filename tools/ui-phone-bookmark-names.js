@@ -641,7 +641,10 @@ function makeMeta(uri, idx) {
       const MB_URI = 'https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111';
       const MB2_URI = 'https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222';
       const MB_LOCAL_URI = 'https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333';
-      const uris = [MB_URI, 'https://tidal.com/track/14001', MB_LOCAL_URI, 'tidal:track:14002'];
+      const ISRC_LOCAL_URI = 'https://musicbrainz.org/isrc/US-RC1-76-07839';
+      const ISRC_NORM_URI = 'https://musicbrainz.org/isrc/USRC17607839';
+      const MB_WWW_LOCAL_URI = 'http://www.musicbrainz.org/recording/33333333-3333-4333-8333-333333333333';
+      const uris = [MB_URI, 'https://tidal.com/track/14001', MB_LOCAL_URI, 'tidal:track:14002', ISRC_LOCAL_URI, MB_WWW_LOCAL_URI];
       const { context, page, state } = await fx.create(browser, 412, {
         mobile: true,
         fixtures: {
@@ -678,6 +681,15 @@ function makeMeta(uri, idx) {
               albums: [], versions: [], also_on: [], open_on: [], about: [], section: 'home',
             },
           },
+          '/item/song/isrc-USRC17607839': {
+            body: {
+              kind: 'song', id: 'isrc-USRC17607839', uri: ISRC_NORM_URI, target: { uri: ISRC_NORM_URI },
+              title: 'Local ISRC Track', artist: { name: 'Local Artist' }, source: 'This phone',
+              plays_from: { service: 'library', label: 'This phone' },
+              songs: [{ no: 1, title: 'Local ISRC Track', artist: 'Local Artist', track_id: 1, id: 'lib-1', page: ISRC_NORM_URI }],
+              albums: [], versions: [], also_on: [], open_on: [], about: [], section: 'home',
+            },
+          },
         },
       });
       await page.route('**/v1/discover/describe', (r) => {
@@ -689,9 +701,13 @@ function makeMeta(uri, idx) {
             ? { uri: MB_URI, page: MB_URI, title: 'MB Track', artist: 'MB Artist', kind: 'track', site: 'MusicBrainz', also_on: [] }
             : u === MB_LOCAL_URI
               ? { uri: MB_LOCAL_URI, page: MB_LOCAL_URI, title: 'Local MB Track', artist: 'Local Artist', kind: 'track', playable: 'track:1', plays_from: { service: 'library', kind: 'track', id: 'track:1', label: 'This phone', mode: 'full' }, also_on: [] }
-              : u === 'tidal:track:14002'
-                ? { uri: u, page: 'https://tidal.com/track/14002', title: 'Short URI Track', artist: 'T Artist', kind: 'track', site: 'TIDAL', also_on: [] }
-                : { uri: u, page: u, title: null, kind: 'track', site: 'This phone', error: 'Not found', also_on: [] }))),
+              : u === ISRC_LOCAL_URI
+                ? { uri: ISRC_LOCAL_URI, page: ISRC_NORM_URI, title: 'Local ISRC Track', artist: 'Local Artist', kind: 'track', playable: 'track:1', plays_from: { service: 'library', kind: 'track', id: 'track:1', label: 'This phone', mode: 'full' }, also_on: [] }
+                : u === MB_WWW_LOCAL_URI
+                  ? { uri: MB_WWW_LOCAL_URI, page: MB_LOCAL_URI, title: 'Local WWW MB Track', artist: 'Local Artist', kind: 'other', playable: 'track:1', plays_from: { service: 'library', kind: 'track', id: 'track:1', label: 'This phone', mode: 'full' }, also_on: [] }
+                  : u === 'tidal:track:14002'
+                  ? { uri: u, page: 'https://tidal.com/track/14002', title: 'Short URI Track', artist: 'T Artist', kind: 'track', site: 'TIDAL', also_on: [] }
+                  : { uri: u, page: u, title: null, kind: 'track', site: 'This phone', error: 'Not found', also_on: [] }))),
         });
       });
       try {
@@ -737,6 +753,20 @@ function makeMeta(uri, idx) {
         await page.locator('#favother [data-ditem="3"]').click({ position: { x: 12, y: 12 } });
         const openedShort = await until(() => page.evaluate(() => (location.pathname.endsWith('/song/tidal-14002') ? location.pathname : null)));
         check(!!openedShort, `412 short URI bookmark: opens ${openedShort} instead of /song/u-…`);
+
+        // Hyphenated ISRC bookmark of a local phone song opens /song/isrc-USRC17607839 instead of /song/u-…
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-ditem="4"]');
+        await page.locator('#favother [data-ditem="4"]').click({ position: { x: 12, y: 12 } });
+        const openedIsrc = await until(() => page.evaluate(() => (location.pathname !== '/favourites' ? location.pathname : null)));
+        check(!!openedIsrc && openedIsrc.endsWith('/song/isrc-USRC17607839'), `412 hyphenated ISRC local bookmark: opens ${openedIsrc} instead of /song/u-…`);
+
+        // http://www.musicbrainz.org bookmark of a local phone song (even with kind: 'other') opens /song/mb-33333333-… in app
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-ditem="5"]');
+        await page.locator('#favother [data-ditem="5"]').click({ position: { x: 12, y: 12 } });
+        const openedWwwMb = await until(() => page.evaluate(() => (location.pathname !== '/favourites' ? location.pathname : null)));
+        check(!!openedWwwMb && openedWwwMb.endsWith('/song/mb-33333333-3333-4333-8333-333333333333'), `412 http://www.musicbrainz.org local bookmark: opens ${openedWwwMb} instead of /song/u-…`);
 
         // Bookmarking a local phone page omits "This phone"; bookmarking MB sends "MusicBrainz"
         await fx.go(page, '/song/lib-1');
