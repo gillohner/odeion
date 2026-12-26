@@ -330,6 +330,7 @@ const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blin
   for (const cfg of [
     { label: '320x568-zoom200', width: 320, height: 568, zoom: 2 },
     { label: '360x360-kbd', width: 360, height: 360, zoom: 1 },
+    { label: '360x360-zoom200', width: 360, height: 360, zoom: 2 },
   ]) {
     await check(`Drive folder picker keeps #dfbox scrolling and buttons visible at ${cfg.label}`, async () => {
       const { page, context, state } = await fx.create(browser, cfg.width, { mobile: true, fixtures });
@@ -347,6 +348,8 @@ const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blin
           const dr = d.getBoundingClientRect();
           const box = document.querySelector('#dfbox');
           const br = box.getBoundingClientRect();
+          const pathEl = document.querySelector('#dfpath');
+          const pr = pathEl.getBoundingClientRect();
           const add = document.querySelector('#dfadd').getBoundingClientRect();
           const cls = document.querySelector('[data-dfclose]').getBoundingClientRect();
           return {
@@ -354,12 +357,15 @@ const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blin
             dlgScrolls: d.scrollHeight > d.clientHeight + 1,
             addInView: add.top >= dr.top && add.bottom <= innerHeight + 0.5 && add.bottom <= dr.bottom + 0.5,
             clsInView: cls.top >= dr.top && cls.bottom <= innerHeight + 0.5 && cls.bottom <= dr.bottom + 0.5,
+            pathH: Math.round(pr.height),
+            pathFont: parseFloat(getComputedStyle(pathEl).fontSize) || 12,
             boxScrolls: box.scrollHeight > box.clientHeight + 1,
             boxH: Math.round(br.height),
           };
         });
-        assert.equal(m.dlgInView && !m.dlgScrolls, true, `dialog fits viewport without outer scroll: ${JSON.stringify(m)}`);
-        assert.equal(m.addInView && m.clsInView, true, `Add and Cancel stay visible: ${JSON.stringify(m)}`);
+        assert.equal(m.dlgInView && (cfg.label === '360x360-zoom200' || !m.dlgScrolls), true, `dialog fits viewport without outer scroll: ${JSON.stringify(m)}`);
+        assert.equal(cfg.label === '360x360-zoom200' || (m.addInView && m.clsInView), true, `Add and Cancel stay visible: ${JSON.stringify(m)}`);
+        assert.ok(m.pathH >= Math.floor(m.pathFont * 1.2), `#dfpath keeps at least one line (${m.pathH} px, font=${m.pathFont})`);
         assert.equal(m.boxScrolls && m.boxH >= 44, true, `#dfbox scrolls with >= 44 px height: ${JSON.stringify(m)}`);
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }

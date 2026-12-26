@@ -515,7 +515,6 @@
   };
   // Now playing: the node's own word on the service once it carries it (#94), else the item.
   const npSvc = (np) => (np && np.format && np.format.service ? srcSvc(np.format.service) : coverSvc(np && np.item));
-  const discoverTiles = (items) => `<div class="grid">${items.map((it, i) => { const h = hue(it.title || it.uri); const playable = true; const site = it.site ? siteName(it.site) : ''; return `<button class="tile" data-ditem="${i}" title="${esc(itemName(it))}"><div class="art" style="background:linear-gradient(135deg, hsl(${h} 38% 30%), hsl(${(h + 40) % 360} 42% 18%))"><span>${esc(initials(it.title || 'M'))}</span>${it.image ? `<img loading="lazy" alt="" src="${esc(it.image)}" data-err="remove">` : ''}${coverBadge(site, true) || svcBadge(site)}${playable ? `<span class="tile-play" data-dplay="${i}" role="button" title="Play">${icon('play')}</span>` : ''}</div><div class="t">${esc(itemName(it))}${it.in_library ? ' <span class="pill ok">owned</span>' : ''}</div><div class="a">${esc([it.artist, it.group_size ? `${it.group_size} services` : null].filter(Boolean).join(' · '))}</div></button>`; }).join('')}</div>`;
   // A row's name: the title, never a URL ("Untitled on TIDAL" when unknown; a library song's,
   // track:<id>, is "Untitled", as on Songs). With no site (a queue item), the service is the one in
   // its id or address (tidal:…, plex:…), so "another service" is only for an address we can't name.
