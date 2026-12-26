@@ -162,10 +162,10 @@ async function setup(browser, w, opts = {}) {
       if (sim.itemFail) return json({ error: 'TIDAL item unavailable' }, 500);
       return json({ source: 'tidal', id: 'album:5', title: 'Brand New', creator: 'Band', image: IMG(6), tracks: [{ title: 'Track 1', duration_ms: 60000, url: 'tidal:track:2', artist: 'Band' }] });
     }
-    if (v === '/home/trending-albums' && phone) {
+    if (v === '/discover/explore/trending-albums' && phone) {
       return json({ section: 'trending-albums', items: [{ uri: 'https://tidal.com/browse/album/9', page: 'https://tidal.com/browse/album/9', title: 'Trend Album', artist: 'Someone', kind: 'album', image: IMG(6), also_on: [] }] });
     }
-    if (v.startsWith('/home/')) return json({ section: v.slice(6), items: [] });
+    if (v.startsWith('/home/') || v.startsWith('/discover/explore/')) return json({ section: v.split('/').pop(), items: [] });
     if (v.startsWith('/item/album/')) {
       if (sim.itemDelay) await sleep(sim.itemDelay);
       if (sim.itemFail) return json({ error: 'Item page failed' }, 500);
@@ -431,7 +431,6 @@ const armGate = (sim, kind) => {
     sim.svcVer = 1;
     await fx.go(p, homePath);
     await p.waitForSelector('#h-svc-new [data-tile="0"]', { timeout: 5000 });
-    await p.waitForSelector('#h-svc-discover [data-smore="0"]', { timeout: 5000 });
     await p.screenshot({ path: path.join(SHOTS, `after-home-${w}.png`), fullPage: true });
     await fx.cleanCopy(p);
 
@@ -450,15 +449,15 @@ const armGate = (sim, kind) => {
     }));
     check(keptHomeTile.count === 2 && keptHomeTile.svcid === 'tidal:album:5', `${at} loadSvcHome(!same): keeps focus on original Home tile (${JSON.stringify(keptHomeTile)})`);
 
-    const discSel = phone ? '#h-svc-discover [data-smore="0"]' : '#h-svc-discover [data-sfav="0"]';
+    const discSel = phone ? '#ex-svc-discover [data-smore="0"]' : '#ex-svc-discover [data-sfav="0"]';
     sim.svcVer = 1;
-    await fx.go(p, homePath);
+    await fx.go(p, '/search');
     await p.waitForSelector(discSel, { timeout: 5000 });
     sim.svcVer = 2;
     release = armGate(sim, 'discover');
     await fx.go(p, '/queue');
     await sleep(80);
-    await fx.go(p, homePath);
+    await fx.go(p, '/search');
     await p.waitForSelector(discSel, { timeout: 5000 });
     await p.focus(discSel);
     release();
@@ -466,7 +465,7 @@ const armGate = (sim, kind) => {
     const keptDiscover = await p.evaluate((expectRole) => ({
       np: document.activeElement?.closest('[data-srow]')?.dataset?.np || null,
       roleMatch: document.activeElement?.matches(expectRole) || false,
-      count: document.querySelectorAll('#h-svc-discover [data-srow]').length,
+      count: document.querySelectorAll('#ex-svc-discover [data-srow]').length,
     }), phone ? '[data-smore]' : '[data-sfav]');
     check(keptDiscover.count === 2 && keptDiscover.np === 'tidal:track:7' && keptDiscover.roleMatch, `${at} loadSvcHome(!same): keeps focus on original Discover control (${JSON.stringify(keptDiscover)})`);
 
@@ -509,8 +508,9 @@ const armGate = (sim, kind) => {
     check(!!clearedBar && !/Starting/.test(clearedBar.text) && !clearedBar.spin, `${at} playSvcItem: clears Starting on item fetch failure (${JSON.stringify(clearedBar)})`);
 
     if (phone) {
-      await p.waitForSelector('#h-trending-albums [data-tileplay="0"]', { timeout: 5000 });
-      await p.click('#h-trending-albums [data-tileplay="0"]');
+      await fx.go(p, '/search');
+      await p.waitForSelector('#ex-trending-albums [data-tileplay="0"]', { timeout: 5000 });
+      await p.click('#ex-trending-albums [data-tileplay="0"]');
       const phoneStarting = await until(() => p.evaluate(() => /Starting/.test(document.querySelector('.np-title')?.textContent || '')));
       check(!!phoneStarting, `${at} playItemPage: shows Starting immediately on trending album tile play`);
       const phoneCleared = await until(() => p.evaluate(() => !/Starting/.test(document.querySelector('.np-title')?.textContent || '')));
@@ -599,12 +599,12 @@ const armGate = (sim, kind) => {
           await emptyGate;
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ source: 'tidal', id: 'album:5', title: 'Empty Album', tracks: [] }) });
         });
-        await fx.go(st.page, homePath);
-        await st.page.waitForSelector('#h-svc-new [data-tileplay="0"]', { timeout: 5000 });
-        await st.page.waitForSelector('#h-svc-discover [data-splay="0"]', { timeout: 5000 });
-        await st.page.click('#h-svc-new [data-tileplay="0"]');
+        await fx.go(st.page, '/search');
+        await st.page.waitForSelector('#ex-svc-new [data-tileplay="0"]', { timeout: 5000 });
+        await st.page.waitForSelector('#ex-svc-discover [data-splay="0"]', { timeout: 5000 });
+        await st.page.click('#ex-svc-new [data-tileplay="0"]');
         await Promise.race([emptyAsked, new Promise((_, rej) => setTimeout(() => rej(new Error('timed out waiting for album:5')), 10000))]);
-        await st.page.click('#h-svc-discover [data-splay="0"]');
+        await st.page.click('#ex-svc-discover [data-splay="0"]');
         const playedSong = await until(() => st.page.evaluate(() => window.__audioPlays.find((u) => /\/v1\/sources\/tidal\/stream\//.test(u))));
         await st.page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
         await fx.landed(st.page, /\/sources\/tidal\/items\/album(:|%3A)5$/, relEmpty);
@@ -617,17 +617,17 @@ const armGate = (sim, kind) => {
         let relTracks = () => {};
         const tracksGate = new Promise((res) => { relTracks = res; });
         let onTracksAsked = () => {}; const tracksAsked = new Promise((res) => { onTracksAsked = res; });
-        await sh.page.route('**/v1/sources/tidal/library/tracks**', async (r) => {
+        await sh.page.route((u) => u.pathname === '/v1/sources/tidal/library/tracks' && u.searchParams.get('limit') === '50', async (r) => {
           onTracksAsked();
           await tracksGate;
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [] }) });
         });
         await fx.go(sh.page, homePath);
         await sh.page.waitForSelector('#hshufmine', { timeout: 5000 });
-        await sh.page.waitForSelector('#h-svc-discover [data-splay="0"]', { timeout: 5000 });
+        await sh.page.waitForSelector('#h-svc-new [data-tileplay="0"]', { timeout: 5000 });
         await sh.page.click('#hshufmine');
         await Promise.race([tracksAsked, new Promise((_, rej) => setTimeout(() => rej(new Error('timed out waiting for the saved songs')), 10000))]);
-        await sh.page.click('#h-svc-discover [data-splay="0"]');
+        await sh.page.click('#h-svc-new [data-tileplay="0"]');
         const playedSong = await until(() => sh.page.evaluate(() => window.__audioPlays.find((u) => /\/v1\/sources\/tidal\/stream\//.test(u))));
         await sh.page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
         await fx.landed(sh.page, /\/sources\/tidal\/library\/tracks$/, relTracks);

@@ -78,21 +78,17 @@ const quietSec = (section, note) => ({ body: { section, note } });
 function homeAndExploreFixtures() {
   return {
     '/library/home': { body: { recently_played: [genreTrack], recently_added: [genreTrack], forgotten: [] } },
-    '/home/tags': { body: secTags },
-    '/home/following': { body: secFollowing },
-    '/home/new-collections': { body: secNewCols },
-    '/home/similar-people': { body: secPeople },
-    '/home/trending-songs': quietSec('trending-songs', 'Nothing trending this week.'),
-    '/home/trending-albums': quietSec('trending-albums', 'Nothing trending this week.'),
-    '/home/trending-artists': quietSec('trending-artists', 'Nothing trending this week.'),
-    '/home/concerts': quietSec('concerts', 'No concerts near you.'),
-    '/home/podcasts': quietSec('podcasts', 'No podcasts yet.'),
-    '/home/yours': quietSec('yours', 'Nothing tagged yet.'),
-    '/home/new': quietSec('new', 'Nothing new yet.'),
     '/discover/explore/tags': { body: secTags },
     '/discover/explore/following': { body: secFollowing },
     '/discover/explore/new-collections': { body: secNewCols },
     '/discover/explore/similar-people': { body: secPeople },
+    '/discover/explore/trending-songs': quietSec('trending-songs', 'Nothing trending this week.'),
+    '/discover/explore/trending-albums': quietSec('trending-albums', 'Nothing trending this week.'),
+    '/discover/explore/trending-artists': quietSec('trending-artists', 'Nothing trending this week.'),
+    '/discover/explore/concerts': quietSec('concerts', 'No concerts near you.'),
+    '/discover/explore/podcasts': quietSec('podcasts', 'No podcasts yet.'),
+    '/home/yours': quietSec('yours', 'Nothing tagged yet.'),
+    '/discover/explore/new': quietSec('new', 'Nothing new yet.'),
     [`/profiles/${ANA}`]: {
       body: {
         id: ANA, name: 'Ana', known: true, following: true, followers: 3, following_count: 2,
@@ -161,58 +157,58 @@ const shotFull = async (page, filePath) => {
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: BEN, following: m === 'PUT' }) });
       });
 
-      await fx.go(page, '/');
-      await page.locator('#h-similar-people .hperson-row').first().waitFor();
-      await page.locator('#h-following [data-hcol]').first().waitFor();
-      await page.locator('#h-new-collections [data-hcol]').first().waitFor();
+      await fx.go(page, '/search');
+      await page.locator('#ex-similar-people .hperson-row').first().waitFor();
+      await page.locator('#ex-following [data-hcol]').first().waitFor();
+      await page.locator('#ex-new-collections [data-hcol]').first().waitFor();
 
-      const tagsHead = await page.locator('#h-tags .section-head h3').innerText();
+      const tagsHead = await page.locator('#ex-tags .section-head h3').innerText();
       check(tagsHead === 'Tags to explore', `${tag}: Tags row titled "Tags to explore" (${tagsHead})`);
-      check(await page.locator('#h-following .hreason').innerText() === 'tagged #dub by Ana', `${tag}: From people you follow shows song reason`);
-      check((await page.locator('#h-following [data-hcol]').innerText()).includes('Sunday Dub') && (await page.locator('#h-following [data-hcol]').innerText()).includes('shared by Ana'), `${tag}: From people you follow shows followed collection + author`);
-      check((await page.locator('#h-new-collections [data-hcol]').innerText()).includes('Late Night Dub') && (await page.locator('#h-new-collections [data-hcol]').innerText()).includes('shared by Ben'), `${tag}: New collections shows public collection + author`);
-      const followBtn = page.locator(`#h-similar-people [data-hfollow="${BEN}"]`);
-      const rowLabel = await page.locator(`#h-similar-people [data-hperson="${BEN}"]`).getAttribute('aria-label');
+      check(await page.locator('#ex-following .hreason').innerText() === 'tagged #dub by Ana', `${tag}: From people you follow shows song reason`);
+      check((await page.locator('#ex-following [data-hcol]').innerText()).includes('Sunday Dub') && (await page.locator('#ex-following [data-hcol]').innerText()).includes('shared by Ana'), `${tag}: From people you follow shows followed collection + author`);
+      check((await page.locator('#ex-new-collections [data-hcol]').innerText()).includes('Late Night Dub') && (await page.locator('#ex-new-collections [data-hcol]').innerText()).includes('shared by Ben'), `${tag}: New collections shows public collection + author`);
+      const followBtn = page.locator(`#ex-similar-people [data-hfollow="${BEN}"]`);
+      const rowLabel = await page.locator(`#ex-similar-people [data-hperson="${BEN}"]`).getAttribute('aria-label');
       const btnLabel = await followBtn.getAttribute('aria-label');
       check(rowLabel && rowLabel.includes('Ben') && rowLabel.includes('Tagged #dub too'), `${tag}: person row aria-label includes reason (${rowLabel})`);
       check(btnLabel === 'Follow Ben', `${tag}: Follow button aria-label names person (${btnLabel})`);
-      check((await overflowX(page)) <= 0, `${tag}: Home has no horizontal overflow`);
-      await shotFull(page, path.join(shots, '1280-home-social.png'));
+      check((await overflowX(page)) <= 0, `${tag}: Discover has no horizontal overflow`);
+      await shotFull(page, path.join(shots, '1280-discover-social.png'));
 
-      // Partial Home row (`partial: true`) is NOT kept in homeCache (`g N2`)
-      state.fixtures['/home/similar-people'] = { body: { section: 'similar-people', partial: true, people: [{ ...benPerson, follow_known: false }] } };
-      await fx.go(page, '/');
-      await page.locator(`#h-similar-people [data-hperson="${BEN}"]`).waitFor();
-      check((await page.locator(`#h-similar-people [data-hfollow="${BEN}"]`).count()) === 0, `${tag}: follow_known === false omits Follow button`);
-      state.fixtures['/home/similar-people'] = { body: secPeople };
+      // Partial Discover row (`partial: true`) is NOT kept in homeCache (`g N2`)
+      state.fixtures['/discover/explore/similar-people'] = { body: { section: 'similar-people', partial: true, people: [{ ...benPerson, follow_known: false }] } };
+      await fx.go(page, '/search');
+      await page.locator(`#ex-similar-people [data-hperson="${BEN}"]`).waitFor();
+      check((await page.locator(`#ex-similar-people [data-hfollow="${BEN}"]`).count()) === 0, `${tag}: follow_known === false omits Follow button`);
+      state.fixtures['/discover/explore/similar-people'] = { body: secPeople };
       await page.locator('.sidebar .nav-item[data-view="library"]').click();
       await page.locator('#main').waitFor();
-      await page.locator('.sidebar .nav-item[data-view="home"]').click();
-      await page.locator(`#h-similar-people [data-hfollow="${BEN}"]`).waitFor();
+      await page.locator('.sidebar .nav-item[data-view="search"]').click();
+      await page.locator(`#ex-similar-people [data-hfollow="${BEN}"]`).waitFor();
       check(true, `${tag}: partial row is not kept in homeCache across menu round trip`);
 
-      // Fresh Home load -> open Ben -> follow on Person page -> return via Home menu -> cache cleared! (`t 3`)
-      await fx.go(page, '/');
-      await page.locator(`#h-similar-people [data-hfollow="${BEN}"]`).waitFor();
-      await page.locator('#h-similar-people .hperson-row .name').first().click();
+      // Fresh Discover load -> open Ben -> follow on Person page -> return via Discover menu -> cache cleared! (`t 3`)
+      await fx.go(page, '/search');
+      await page.locator(`#ex-similar-people [data-hfollow="${BEN}"]`).waitFor();
+      await page.locator('#ex-similar-people .hperson-row .name').first().click();
       await page.locator('#main h1').filter({ hasText: 'Ben' }).waitFor();
-      state.fixtures['/home/similar-people'] = { body: { section: 'similar-people', people: [{ ...benPerson, following: true }] } };
+      state.fixtures['/discover/explore/similar-people'] = { body: { section: 'similar-people', people: [{ ...benPerson, following: true }] } };
       await page.locator('#pfollow').click();
       await page.waitForFunction(() => document.querySelector('#pfollow')?.getAttribute('aria-pressed') === 'true');
-      await page.locator('.sidebar .nav-item[data-view="home"]').click();
-      await page.locator(`#h-similar-people [data-hfollow="${BEN}"][aria-pressed="true"]`).waitFor();
-      check(true, `${tag}: fresh Home -> Person #pfollow clears Home cache so returning by menu shows Following without reload`);
+      await page.locator('.sidebar .nav-item[data-view="search"]').click();
+      await page.locator(`#ex-similar-people [data-hfollow="${BEN}"][aria-pressed="true"]`).waitFor();
+      check(true, `${tag}: fresh Discover -> Person #pfollow clears Home cache so returning by menu shows Following without reload`);
 
-      // Separate round trip testing Home's own Follow/Unfollow button (`t 3`, `t 5`): Enter unfollows, Space refollows, menu round trip proves homeCache cleared, failed Follow keeps Follow
-      state.fixtures['/home/similar-people'] = { body: secPeople };
-      const homeFollowBtn = page.locator(`#h-similar-people [data-hfollow="${BEN}"]`);
+      // Separate round trip testing Discover's own Follow/Unfollow button (`t 3`, `t 5`): Enter unfollows, Space refollows, menu round trip proves homeCache cleared, failed Follow keeps Follow
+      state.fixtures['/discover/explore/similar-people'] = { body: secPeople };
+      const homeFollowBtn = page.locator(`#ex-similar-people [data-hfollow="${BEN}"]`);
       await homeFollowBtn.focus();
       await page.keyboard.press('Enter');
       await page.waitForFunction((id) => {
         const b = document.querySelector(`[data-hfollow="${id}"]`);
         return b && b.getAttribute('aria-pressed') === 'false';
       }, BEN);
-      check(await page.evaluate((id) => document.activeElement?.dataset?.hfollow === id, BEN), `${tag}: Unfollow via Enter on Home keeps keyboard focus`);
+      check(await page.evaluate((id) => document.activeElement?.dataset?.hfollow === id, BEN), `${tag}: Unfollow via Enter on Discover keeps keyboard focus`);
       check((await homeFollowBtn.getAttribute('aria-label')) === 'Follow Ben', `${tag}: aria-label switches to Follow Ben`);
       await page.keyboard.press('Space');
       await page.waitForFunction((id) => {
@@ -220,15 +216,15 @@ const shotFull = async (page, filePath) => {
         return b && b.getAttribute('aria-pressed') === 'true';
       }, BEN);
       // Update fixture to the OPPOSITE state (`following: false`) and navigate away & back via sidebar menu: must NOT serve stale `homeCache`
-      state.fixtures['/home/similar-people'] = { body: { section: 'similar-people', people: [{ ...benPerson, following: false }] } };
+      state.fixtures['/discover/explore/similar-people'] = { body: { section: 'similar-people', people: [{ ...benPerson, following: false }] } };
       await page.locator('.sidebar .nav-item[data-view="library"]').click();
       await page.locator('#main h1, #main h2').first().waitFor();
-      await page.locator('.sidebar .nav-item[data-view="home"]').click();
-      await page.locator(`#h-similar-people [data-hfollow="${BEN}"][aria-pressed="false"]`).waitFor();
-      check(true, `${tag}: Home Follow clears homeCache across menu round trip (Albums -> Home)`);
-      // Re-follow on Home -> unfollow -> failed Follow keeps Follow
-      state.fixtures['/home/similar-people'] = { body: secPeople };
-      const homeFollowAfter = page.locator(`#h-similar-people [data-hfollow="${BEN}"]`);
+      await page.locator('.sidebar .nav-item[data-view="search"]').click();
+      await page.locator(`#ex-similar-people [data-hfollow="${BEN}"][aria-pressed="false"]`).waitFor();
+      check(true, `${tag}: Discover Follow clears homeCache across menu round trip (Albums -> Discover)`);
+      // Re-follow on Discover -> unfollow -> failed Follow keeps Follow
+      state.fixtures['/discover/explore/similar-people'] = { body: secPeople };
+      const homeFollowAfter = page.locator(`#ex-similar-people [data-hfollow="${BEN}"]`);
       await homeFollowAfter.focus();
       failFollowOnce = true;
       await page.keyboard.press('Enter');
@@ -236,7 +232,7 @@ const shotFull = async (page, filePath) => {
       check((await homeFollowAfter.getAttribute('aria-pressed')) === 'false' && (await homeFollowAfter.innerText()).includes('Follow'), `${tag}: failed Follow stays Follow with toast error`);
 
       // Opening a collection tile from New collections
-      await page.locator('#h-new-collections [data-hcol]').first().click();
+      await page.locator('#ex-new-collections [data-hcol]').first().click();
       await page.locator('#main h1').filter({ hasText: 'Late Night Dub' }).waitFor();
       check(new URL(page.url()).pathname === `/shared/${BEN}/0000000000002`, `${tag}: collection tile opens Shared collection`);
 
@@ -400,20 +396,20 @@ const shotFull = async (page, filePath) => {
       state.fixtures[`/profiles/${ANA}`] = homeAndExploreFixtures()[`/profiles/${ANA}`];
 
       // Change 5 + r8 Change 4: one partial line ("Some of this could not be loaded."), including on empty partial rows
-      state.fixtures['/home/new-collections'] = { body: { ...secNewCols, partial: true } };
-      state.fixtures['/home/similar-people'] = { body: { ...secPeople, partial: true } };
-      state.fixtures['/home/following'] = { body: { section: 'following', items: [], collections: [], note: 'Nobody you follow has tagged music lately.', partial: true } };
-      await fx.go(page, '/');
-      await page.locator('#h-new-collections .hfail', { hasText: 'Some of this could not be loaded.' }).waitFor();
-      await page.locator('#h-similar-people .hfail', { hasText: 'Some of this could not be loaded.' }).waitFor();
-      await page.locator('#h-following .hfail', { hasText: 'Some of this could not be loaded.' }).waitFor();
-      check(await page.locator('#h-following [data-hretry]').isVisible(), `${tag}: an empty partial row offers Try again`);
-      state.fixtures['/home/new-collections'] = { body: secNewCols };
-      await page.locator('#h-new-collections [data-hretry]').click();
-      await page.locator('#h-new-collections .hfail').waitFor({ state: 'detached' });
+      state.fixtures['/discover/explore/new-collections'] = { body: { ...secNewCols, partial: true } };
+      state.fixtures['/discover/explore/similar-people'] = { body: { ...secPeople, partial: true } };
+      state.fixtures['/discover/explore/following'] = { body: { section: 'following', items: [], collections: [], note: 'Nobody you follow has tagged music lately.', partial: true } };
+      await fx.go(page, '/search');
+      await page.locator('#ex-new-collections .hfail', { hasText: 'Some of this could not be loaded.' }).waitFor();
+      await page.locator('#ex-similar-people .hfail', { hasText: 'Some of this could not be loaded.' }).waitFor();
+      await page.locator('#ex-following .hfail', { hasText: 'Some of this could not be loaded.' }).waitFor();
+      check(await page.locator('#ex-following [data-hretry]').isVisible(), `${tag}: an empty partial row offers Try again`);
+      state.fixtures['/discover/explore/new-collections'] = { body: secNewCols };
+      await page.locator('#ex-new-collections [data-hretry]').click();
+      await page.locator('#ex-new-collections .hfail').waitFor({ state: 'detached' });
       check(true, `${tag}: a partial row says that something is missing, with Try again`);
-      state.fixtures['/home/similar-people'] = { body: secPeople };
-      state.fixtures['/home/following'] = homeAndExploreFixtures()['/home/following'];
+      state.fixtures['/discover/explore/similar-people'] = { body: secPeople };
+      state.fixtures['/discover/explore/following'] = homeAndExploreFixtures()['/discover/explore/following'];
 
       // Desktop Search Discover Explore: checks all 4 populated sections, then partial failure single-row retry
       await fx.go(page, '/search');
@@ -467,19 +463,19 @@ const shotFull = async (page, filePath) => {
       await context.close();
     }
 
-    // 3. Phone (360px): social Home spacing, long 40-letter name wraps inside reason without overlapping ⋯ button,
-    //    tapping .hactor opens Person without queuing/playing, Search tab skips Explore in phoneMode.
+    // 3. Phone (360px): social Discover spacing, long 40-letter name wraps inside reason without overlapping ⋯ button,
+    //    tapping .hactor opens Person without queuing/playing.
     {
       const tag = '360 phone';
       const fixtures = homeAndExploreFixtures();
       const { context, page, state } = await fx.create(browser, 360, { mobile: true, tracks: [genreTrack], fixtures });
-      await fx.go(page, '/');
-      await page.locator('#h-similar-people .hperson-row').first().waitFor();
-      await page.locator('#h-following .hactor').first().waitFor();
-      const actorBox = await page.locator('#h-following .hactor').first().boundingBox();
+      await fx.go(page, '/search');
+      await page.locator('#ex-similar-people .hperson-row').first().waitFor();
+      await page.locator('#ex-following .hactor').first().waitFor();
+      const actorBox = await page.locator('#ex-following .hactor').first().boundingBox();
       check(actorBox && actorBox.height >= 44 && actorBox.width >= 44, `${tag}: reason actor .hactor has 44x44 tap box (${actorBox && Math.round(actorBox.width)}x${actorBox && Math.round(actorBox.height)})`);
       const reasonGap = await page.evaluate(() => {
-        const row = document.querySelector('#h-following .srow');
+        const row = document.querySelector('#ex-following .srow');
         const sub = row && row.querySelector('.sub:not(.hreason)');
         const rs = row && row.querySelector('.sub.hreason');
         if (!sub || !rs) return null;
@@ -488,8 +484,8 @@ const shotFull = async (page, filePath) => {
         return { artistToReason: Math.round(rr.top - sr.bottom), reasonHeight: Math.round(rr.height), rowBottomGap: Math.round(row.getBoundingClientRect().bottom - rr.bottom) };
       });
       check(reasonGap && reasonGap.reasonHeight <= 24 && reasonGap.artistToReason >= 0 && reasonGap.artistToReason <= 6 && reasonGap.rowBottomGap <= 18, `${tag}: reason row keeps normal line distance without empty strip (${JSON.stringify(reasonGap)})`);
-      check((await overflowX(page)) <= 0, `${tag}: phone Home has no horizontal overflow`);
-      await shotFull(page, path.join(shots, '360-home-social.png'));
+      check((await overflowX(page)) <= 0, `${tag}: phone Discover has no horizontal overflow`);
+      await shotFull(page, path.join(shots, '360-discover-social.png'));
 
       // Tap near top edge of .hactor: opens Ana without hitting /queue, /play, /discover/play, or /zones/*/load, and keeps #np idle
       const playReqCount = () => state.hits.filter((h) => h.v.startsWith('/queue') || h.v.startsWith('/play') || h.v === '/discover/play' || /^\/zones\/[^/]+\/(queue|load)/.test(h.v)).length;
@@ -509,32 +505,29 @@ const shotFull = async (page, filePath) => {
 
       // 40-letter name in reason wraps inside row column and never overlaps row ⋯ menu button at 360px
       const longActor = 'W'.repeat(40);
-      state.fixtures['/home/following'] = {
+      state.fixtures['/discover/explore/following'] = {
         body: {
           section: 'following',
           items: [{ ...folItem, reason: `tagged #dub by ${longActor}`, actor: { id: ANA, name: longActor, following: true, known: true } }],
         },
       };
       await fx.go(page, '/tracks'); await page.locator('.tracks').waitFor();
-      await fx.go(page, '/');
-      await page.locator('#h-following .hactor').first().waitFor();
+      await fx.go(page, '/search');
+      await page.locator('#ex-following .hactor').first().waitFor();
       const longBoxes = await page.evaluate(() => {
-        const a = document.querySelector('#h-following .hactor')?.getBoundingClientRect();
-        const m = document.querySelector('#h-following [data-smore]')?.getBoundingClientRect();
+        const a = document.querySelector('#ex-following .hactor')?.getBoundingClientRect();
+        const m = document.querySelector('#ex-following [data-smore]')?.getBoundingClientRect();
         return a && m ? { actorRight: a.right, moreLeft: m.left, overlap: a.right > m.left } : null;
       });
       check(longBoxes && !longBoxes.overlap && (await overflowX(page)) <= 0, `${tag}: 40-char reason actor does not overlap ⋯ menu at 360px (${JSON.stringify(longBoxes)})`);
 
-      await page.locator('[data-bnav="search"]').tap();
-      await page.locator('#ex-tags [data-tag-open="dub"]').waitFor();
-      check(await page.locator('#ex-similar-people .hperson-row').first().isVisible(), `${tag}: responsive phone connected to node sees Discover Explore`);
+      check(await page.locator('#ex-tags [data-tag-open="dub"]').isVisible() && await page.locator('#ex-similar-people .hperson-row').first().isVisible(), `${tag}: responsive phone connected to node sees Discover Explore`);
       await shotFull(page, path.join(shots, '360-discover.png'));
       check(state.errors.length === 0, `${tag}: zero page errors (${state.errors.join(' | ')})`);
       await context.close();
     }
 
-    // 4. Standalone phone mode without a node (`mode: 'phone'`): Search skips #sexplore, sends zero
-    //    /discover/explore requests, and shows a clean empty state without a 503 error.
+    // 4. Standalone phone mode without a node (`mode: 'phone'`): Search now shows Discover Explore rows cleanly
     {
       const tag = 'standalone phoneMode';
       const fixtures = {
@@ -545,8 +538,8 @@ const shotFull = async (page, filePath) => {
       await fx.go(page, '/');
       await page.locator('[data-bnav="search"]').tap();
       await page.locator('#main p').filter({ hasText: 'your music services at once' }).waitFor();
-      check((await page.locator('#sexplore').count()) === 0, `${tag}: phoneMode Search skips #sexplore`);
-      check(state.hits.filter((h) => h.v.startsWith('/discover/explore')).length === 0, `${tag}: phoneMode Search sends zero /discover/explore requests`);
+      check((await page.locator('#sexplore').count()) === 1, `${tag}: phoneMode Search shows #sexplore Discover page`);
+      await page.locator('#ex-tags [data-tag-open="dub"]').waitFor();
       check(!(await page.locator('#main').innerText()).includes('Odeion node'), `${tag}: phoneMode Search has no 503 node error`);
       await page.screenshot({ path: path.join(shots, '360-search-phone.png') });
       check(state.errors.length === 0, `${tag}: zero page errors (${state.errors.join(' | ')})`);

@@ -258,15 +258,15 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       const { page, context, state } = await fx.create(browser, w, {
         touch: w < 1025,
         fixtures: {
-          '/home/following': { body: mixedHome },
-          '/home/tags': { body: { tags: [], items: [] } },
-          '/home/trending-songs': { body: { items: [] } },
-          '/home/trending-albums': { body: { items: [] } },
-          '/home/trending-artists': { body: { items: [] } },
-          '/home/concerts': { body: { items: [] } },
-          '/home/podcasts': { body: { items: [] } },
+          '/discover/explore/following': { body: mixedHome },
+          '/discover/explore/tags': { body: { tags: [], items: [] } },
+          '/discover/explore/trending-songs': { body: { items: [] } },
+          '/discover/explore/trending-albums': { body: { items: [] } },
+          '/discover/explore/trending-artists': { body: { items: [] } },
+          '/discover/explore/concerts': { body: { items: [] } },
+          '/discover/explore/podcasts': { body: { items: [] } },
           '/home/yours': { body: { items: [] } },
-          '/home/new': { body: { items: [] } },
+          '/discover/explore/new': { body: { items: [] } },
         },
       });
       await page.setViewportSize({ width: w, height: 900 });
@@ -282,18 +282,18 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
         };
       });
       check(hg.gap1 >= 16 && hg.gap2 >= 16, `${w}: full Home section keeps vertical gaps (${hg.gap1} px, ${hg.gap2} px)`);
-      await fx.go(page, '/');
-      await until(page, () => !!document.querySelector('#h-following .hbody [data-hopen]'));
+      await fx.go(page, '/search');
+      await until(page, () => !!document.querySelector('#ex-following .hbody [data-hopen]'));
       const cg = await page.evaluate(() => {
-        const list1 = document.querySelector('#h-following .hbody > .list');
-        const grid = document.querySelector('#h-following .hbody > [data-hgrid]');
+        const list1 = document.querySelector('#ex-following .hbody > .list');
+        const grid = document.querySelector('#ex-following .hbody > [data-hgrid]');
         const list2 = grid && grid.nextElementSibling;
         return {
           gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
           gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
         };
       });
-      check(cg.gap1 >= 16 && cg.gap2 >= 16, `${w}: Home card (.hbody) keeps vertical gaps (${cg.gap1} px, ${cg.gap2} px)`);
+      check(cg.gap1 >= 16 && cg.gap2 >= 16, `${w}: Discover card (.hbody) keeps vertical gaps (${cg.gap1} px, ${cg.gap2} px)`);
       check(!state.errors.length, `${w}: no page errors on mixed Home pages`);
       await context.close();
     }

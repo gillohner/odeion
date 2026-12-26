@@ -5984,6 +5984,263 @@ async fn home_people_rows_and_discover_explore_work_for_owner_and_listener() {
 }
 
 #[tokio::test]
+async fn discover_explore_serves_trending_concerts_podcasts_new_and_dedups_owned() {
+    use axum::{extract::Query, routing::get, Json, Router};
+    use std::collections::HashMap;
+
+    const MBID_LIB: &str = "11111111-1111-4111-8111-111111111111";
+    const MBID_BM: &str = "22222222-2222-4222-8222-222222222222";
+    const MBID_FRESH: &str = "33333333-3333-4333-8333-333333333333";
+    const MBID_ALB: &str = "44444444-4444-4444-8444-444444444444";
+    const MBID_ART: &str = "55555555-5555-4555-8555-555555555555";
+    const LISTENER: &str = "pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy";
+
+    let pinakes_mock = Router::new().route(
+        "/v1/search",
+        get(|Query(q): Query<HashMap<String, String>>| async move {
+            let t = q.get("type").map(String::as_str).unwrap_or("");
+            let w = q.get("window").map(String::as_str).unwrap_or("");
+            let author = q.get("author").map(String::as_str).unwrap_or("");
+            let items = if !author.is_empty() || t == "MusicRecording" || t.is_empty() {
+                if !author.is_empty() {
+                    vec![serde_json::json!({
+                        "id": "card-yours",
+                        "uri": format!("https://musicbrainz.org/recording/{MBID_LIB}"),
+                        "type": "MusicRecording",
+                        "name": if w == "24h" { "Owned Song 24h" } else { "Owned Song" },
+                        "mbid": MBID_LIB,
+                        "status": "ok"
+                    })]
+                } else {
+                    vec![
+                        serde_json::json!({
+                            "id": "card-lib",
+                            "uri": format!("https://musicbrainz.org/recording/{MBID_LIB}"),
+                            "type": "MusicRecording",
+                            "name": "Owned Song",
+                            "mbid": MBID_LIB,
+                            "status": "ok"
+                        }),
+                        serde_json::json!({
+                            "id": "card-bm",
+                            "uri": format!("https://musicbrainz.org/recording/{MBID_BM}"),
+                            "type": "MusicRecording",
+                            "name": "Bookmarked Song",
+                            "mbid": MBID_BM,
+                            "status": "ok"
+                        }),
+                        serde_json::json!({
+                            "id": "card-bm-2",
+                            "uri": format!("https://musicbrainz.org/recording/{MBID_BM}"),
+                            "type": "MusicRecording",
+                            "name": "Bookmarked Song Repeat",
+                            "mbid": MBID_BM,
+                            "status": "ok"
+                        }),
+                        serde_json::json!({
+                            "id": "card-fresh",
+                            "uri": format!("https://musicbrainz.org/recording/{MBID_FRESH}"),
+                            "type": "MusicRecording",
+                            "name": if w == "24h" { "Fresh 24h Song" } else { "Fresh 7d Song" },
+                            "mbid": MBID_FRESH,
+                            "status": "ok"
+                        }),
+                        serde_json::json!({
+                            "id": "card-fresh-2",
+                            "uri": "https://musicbrainz.org/recording/66666666-6666-4666-8666-666666666666",
+                            "type": "MusicRecording",
+                            "name": "Fresh Second Song",
+                            "mbid": "66666666-6666-4666-8666-666666666666",
+                            "status": "ok"
+                        }),
+                    ]
+                }
+            } else if t == "MusicAlbum" {
+                vec![serde_json::json!({
+                    "id": "card-alb",
+                    "uri": format!("https://musicbrainz.org/release-group/{MBID_ALB}"),
+                    "type": "MusicAlbum",
+                    "name": "Fresh Album",
+                    "status": "ok"
+                })]
+            } else if t == "MusicGroup" {
+                vec![serde_json::json!({
+                    "id": "card-art",
+                    "uri": format!("https://musicbrainz.org/artist/{MBID_ART}"),
+                    "type": "MusicGroup",
+                    "name": "Fresh Artist",
+                    "status": "ok"
+                })]
+            } else if t == "PodcastSeries" {
+                vec![serde_json::json!({
+                    "id": "card-pod",
+                    "uri": "https://example.com/pod/1",
+                    "type": "PodcastSeries",
+                    "name": "Tape Notes",
+                    "status": "ok"
+                })]
+            } else {
+                vec![]
+            };
+            Json(serde_json::json!({"items": items, "total": items.len()}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, pinakes_mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = crate::tests::state_with(
+        dir.path(),
+        Some("owner-secret"),
+        pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        },
+    )
+    .await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_test_owner(Some("zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o"));
+    {
+        let lib = s.library.lock().unwrap();
+        let rec_mbid = pm_model::Mbid::parse(MBID_LIB).unwrap();
+        let track = pm_model::Track {
+            id: None,
+            title: "Owned Song".into(),
+            artists: vec![pm_model::Artist {
+                id: None,
+                name: "Artist".into(),
+                mbid: Some(pm_model::Mbid::parse(MBID_ART).unwrap()),
+            }],
+            album: Some(pm_model::Album {
+                id: None,
+                title: "Owned Album".into(),
+                album_artist: Some("Artist".into()),
+                release_mbid: None,
+                release_group_mbid: None,
+                year: Some(2024),
+                upc: None,
+                total_discs: None,
+            }),
+            track_no: Some(1),
+            disc_no: Some(1),
+            duration_ms: Some(180_000),
+            file: pm_model::AudioFile {
+                path: dir.path().join("owned.flac"),
+                size_bytes: 1000,
+                mtime_unix: 1,
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                duration_ms: Some(180_000),
+            },
+            recording_mbid: Some(rec_mbid),
+            isrc: None,
+            acoustid: None,
+            canonical: Some((
+                pm_model::MusicUri::Recording { mbid: rec_mbid },
+                pm_model::Confidence::TaggedMbid,
+            )),
+            replaygain_track_gain_db: None,
+            replaygain_album_gain_db: None,
+            genres: vec![],
+        };
+        lib.upsert_track(&track).unwrap();
+        let bm_uri = format!("https://musicbrainz.org/recording/{MBID_BM}");
+        lib.add_bookmark(&pm_pubky::schemas::Bookmark::id_of(&bm_uri), &bm_uri, 1)
+            .unwrap();
+        lib.set_setting(
+            "people",
+            &serde_json::json!({"people": [{"key": LISTENER, "access": "music", "music_enabled": true, "added_at": 1}]}).to_string(),
+        )
+        .unwrap();
+    }
+
+    let app = crate::router(s.clone());
+    let get = |uri: &str, tok: &str| {
+        let app = app.clone();
+        let uri = uri.to_string();
+        let tok = tok.to_string();
+        async move {
+            let r = app
+                .oneshot(
+                    Request::builder()
+                        .uri(&uri)
+                        .header("authorization", format!("Bearer {tok}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let st = r.status();
+            let v: serde_json::Value =
+                serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+            (st, v)
+        }
+    };
+
+    // Trending songs via /v1/discover/explore filters out owned + bookmarked tracks and passes window
+    let (st, ts24) = get("/v1/discover/explore/trending-songs?window=24h", "owner-secret").await;
+    assert_eq!(st, StatusCode::OK, "{ts24}");
+    let titles: Vec<&str> = ts24["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["title"].as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        vec!["Fresh 24h Song", "Fresh Second Song"],
+        "library & bookmarked songs excluded: {ts24}"
+    );
+
+    // New row excludes owned + bookmarked tracks (and fetches deep enough that leading owned items don't starve limit); Yours keeps them
+    let (st, news) = get("/v1/discover/explore/new?limit=2", "owner-secret").await;
+    assert_eq!(st, StatusCode::OK, "{news}");
+    assert_eq!(
+        news["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["title"].as_str())
+            .collect::<Vec<_>>(),
+        vec!["Fresh 7d Song", "Fresh Second Song"],
+        "{news}"
+    );
+    assert!(
+        crate::sync::is_backed_up("discover.layout"),
+        "discover.layout must be included in backed-up settings"
+    );
+
+    let (st, yours) = get("/v1/home/yours", "owner-secret").await;
+    assert_eq!(st, StatusCode::OK, "{yours}");
+    assert_eq!(
+        yours["items"][0]["title"], "Owned Song",
+        "yours never hides owner's songs"
+    );
+
+    // Listener reaches trending-albums, trending-artists, podcasts, new, and concerts (no location prompt)
+    let l_tok = crate::accounts::mint(&s, LISTENER).unwrap();
+    for path in [
+        "/v1/discover/explore/trending-albums",
+        "/v1/discover/explore/trending-artists",
+        "/v1/discover/explore/podcasts",
+        "/v1/discover/explore/new",
+    ] {
+        let (st, v) = get(path, &l_tok).await;
+        assert_eq!(st, StatusCode::OK, "{path}: {v}");
+        assert!(!v["items"].as_array().unwrap().is_empty(), "{path}: {v}");
+    }
+    let (st, oc) = get("/v1/discover/explore/concerts", "owner-secret").await;
+    assert_eq!(st, StatusCode::OK, "{oc}");
+    assert_eq!(oc["needs"], "location");
+    let (st, lc) = get("/v1/discover/explore/concerts", &l_tok).await;
+    assert_eq!(st, StatusCode::OK, "{lc}");
+    assert!(lc["needs"].is_null(), "listener has no Set city prompt: {lc}");
+}
+
+#[tokio::test]
 async fn shared_following_isolates_owner_and_listener_and_tracks_unchecked_bookmarks() {
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), Some("owner-secret")).await;

@@ -50,7 +50,7 @@ pub(crate) async fn index(State(s): State<Arc<NodeState>>) -> ApiResult<Value> {
                 {"id": "zones", "title": "Zones and outputs", "routes": ["/v1/zones", "/v1/outputs"]},
                 // The iroh link is set in node.toml (`[remote]`); no route yet
                 {"id": "remote", "title": "Remote access", "routes": []},
-                {"id": "home", "title": "Home for everyone (the default)", "routes": ["/v1/home/layout"]},
+                {"id": "home", "title": "Home for everyone (the default)", "routes": ["/v1/home/layout", "/v1/discover/layout"]},
                 {"id": "backup", "title": "Backup", "routes": ["/v1/backup", "/v1/node/settings/backup"]},
             ],
         }),

@@ -17,7 +17,7 @@ Two layers, two namespaces (STEWARD-SPEC-SPLIT.md):
 | `/priv/pubky.music/` | the person's Odeion clients | the app's private folder | — |
 | `/priv/pubky.music/node.json` | the node | the node record (ADR 0008): `{name, api_url, version, updated_at, iroh?, bundled_homeserver?}`, so the person's own devices find their node. `bundled_homeserver` is the public key of the homeserver installed with the node, when it has one: phone mode keeps added songs on the homeserver by default only when it is the person's own; never a token (each device signs in to the node itself) | unversioned; readers ignore unknown members |
 | `/priv/pubky.music/settings.json` | the node, after every sync and change | the settings backup: `{version, saved_at, node, contact, folders, settings: {key: value}}`, restored after one Ring sign-in on a new or reinstalled node. Never a sign-in or a token: it is plain JSON, and sign-ins travel in the vault or the encrypted backup file | `version: 1` |
-| `/priv/pubky.music/prefs.json` | every node the person uses (`PUT /v1/me/prefs`) | "You" in Settings: `{version, updated_at, home_layout?, quality?, appearance?}`; the newer copy (`updated_at`) wins between nodes | `version: 1` |
+| `/priv/pubky.music/prefs.json` | every node the person uses (`PUT /v1/me/prefs`) | "You" in Settings: `{version, updated_at, home_layout?, discover_layout?, quality?, appearance?}`; the newer copy (`updated_at`) wins between nodes | `version: 1` |
 | `/priv/pubky.music/home.json` | phone mode | `{version, id}` (a timestamp id written once both Bookmarks and tags listings are whole, or taken from an existing file after bringing things together): lets phone mode tell a homeserver it already knows apart from an emptied or new one; the node does not use it | `version: 1` |
 | `/priv/pubky.music/files/` | the node (uploads, copies, imports), phone mode (songs added on the phone and songs downloaded there from TIDAL and Qobuz, with Keep added songs on my homeserver on) and the person | the person's own music files, any audio format; the node names them `<16 hex digits of the BLAKE3 hash>-<name>` | — |
 | `/priv/pubky.music/files/.pubky-music-layout-check` | the node, once | an empty probe that shows how the homeserver lays out its files | — |
@@ -68,7 +68,7 @@ so follows made on a phone are indexed by today's Nexus without asking for all o
 
 ## Settings groups
 Settings is in four groups, the same in the app, the API and this page (`GET /v1/node` lists them):
-- **You** (saved on the person's homeserver, follows them): `/priv/pubky.music/prefs.json` (Home layout,
+- **You** (saved on the person's homeserver, follows them): `/priv/pubky.music/prefs.json` (Home and Discover layouts,
   quality, appearance) and the sources vault (`/priv/pubky.music/vault/`).
 - **This device** (only on that device, never on the node or the homeserver): in the web app's
   localStorage `pm.theme`, `pm.layout`, `pm.dense`, `pm.sidebar`, `pm.zone`, `pm.repeat`, `pm.browserQueue`,
@@ -79,7 +79,7 @@ Settings is in four groups, the same in the app, the API and this page (`GET /v1
   Phone mode keeps `phone.json` (whose phone mode it is) in the app's config folder, and one folder per
   person in the app's own storage, `phone/<pubky>/`: `pubky-session` (the Ring session), `sign-ins.json`
   (streaming sign-ins and the `phone.files_on_homeserver` choice; both files readable only by the app; Android's Auto Backup may copy the app's storage),
-  `data.json` (Bookmarks as last known and the writes still to make), `vault/` (the vault key, the vault
+  `data.json` (Bookmarks as last known and the writes still to make), `play-history.json` (private local play history for Home › Recently played; never synced and cleared with the phone's storage), `vault/` (the vault key, the vault
   client's records and `synced.json`, hashes of what the last sync saw), `music/` (added songs and songs
   downloaded from TIDAL and Qobuz, `songs.json`, `covers/`), `port` (the port phone mode serves the page on, kept so the page keeps its
   origin) and `files.json` (which songs in `music/`, added or downloaded, were copied to the

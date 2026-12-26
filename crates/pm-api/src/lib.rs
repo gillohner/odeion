@@ -471,6 +471,10 @@ fn v1_routes() -> access::Routes {
         .route("/search/tags", get(search::tag_suggestions))
         .route("/home/location", get(home::get_location).put(home::set_location))
         .route("/home/layout", get(home::get_layout).put(home::set_layout))
+        .route(
+            "/discover/layout",
+            get(home::get_discover_layout).put(home::set_discover_layout),
+        )
         .route("/smart", get(smart::list).post(smart::create))
         .route("/smart/preview", post(smart::preview))
         .route(

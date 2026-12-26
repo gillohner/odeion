@@ -2771,7 +2771,7 @@ impl std::fmt::Debug for PubkySync {
 /// `pinakes.version.*`) are not backed up. Neither is any sign-in ([`is_credential`]):
 /// `settings.json` is plain JSON in the private folder, which the homeserver's operator can read.
 /// Sign-ins travel in the encrypted backup file (`backup.rs`) or the sources vault.
-const BACKED_UP_SETTING_PREFIXES: [&str; 9] = [
+const BACKED_UP_SETTING_PREFIXES: [&str; 10] = [
     // The listen history setting, and when the history was deleted (listens.rs)
     "listens.",
     "tidal.playback_limit",
@@ -2781,6 +2781,7 @@ const BACKED_UP_SETTING_PREFIXES: [&str; 9] = [
     "dsp/",
     "library.",
     "home.layout",
+    "discover.layout",
     "smart.",
 ];
 

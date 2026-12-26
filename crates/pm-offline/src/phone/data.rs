@@ -181,6 +181,58 @@ pub enum Pending {
         id: String,
         on: bool,
     },
+    /// Home or Discover row order/visibility changed here.
+    Layout {
+        rev: u64,
+        #[serde(default)]
+        home: bool,
+        #[serde(default)]
+        discover: bool,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayoutPref {
+    #[serde(default)]
+    pub order: Vec<String>,
+    #[serde(default)]
+    pub hidden: Vec<String>,
+}
+
+pub(crate) fn check_layout(l: &LayoutPref) -> Result<(), &'static str> {
+    let ok = |v: &Vec<String>| {
+        v.len() <= 40
+            && v.iter()
+                .all(|x| x.len() <= 40 && x.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))
+    };
+    if !ok(&l.order) || !ok(&l.hidden) {
+        return Err("a Home layout is a list of row ids");
+    }
+    Ok(())
+}
+
+/// Private local play history entry kept on the phone (`play-history.json`), never uploaded or
+/// synced.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalPlay {
+    pub key: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub played_at: i64,
 }
 
 /// What the phone keeps of the person's data.
@@ -194,6 +246,12 @@ pub struct Local {
     /// The `updated_at` of the newest prefs.json the phone took or wrote.
     #[serde(default)]
     pub prefs_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_layout: Option<LayoutPref>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discover_layout: Option<LayoutPref>,
+    #[serde(default)]
+    pub layout_rev: u64,
     /// The Bookmarks as last read, by file: only new files are read again.
     #[serde(default)]
     pub known: HashMap<String, (String, i64)>,
@@ -493,6 +551,43 @@ pub(crate) fn homeserver() -> Option<&'static NodeHomeserver> {
         .as_ref()
 }
 
+fn play_history_path(phone: &Phone) -> PathBuf {
+    phone.dir().join("play-history.json")
+}
+
+/// Private local play history (`phone/<pubky>/play-history.json`, never synced). A file that
+/// can't be read is left untouched and never treated as empty.
+pub(crate) fn load_play_history(phone: &Phone) -> std::io::Result<Vec<LocalPlay>> {
+    let p = play_history_path(phone);
+    match std::fs::read(&p) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map_err(|e| std::io::Error::other(format!("play history can't be read ({e})"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn record_local_play(phone: &Phone, entry: LocalPlay) -> std::io::Result<()> {
+    use std::io::Write;
+    let _g = phone.data_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut items = load_play_history(phone)?;
+    items.retain(|x| x.key != entry.key);
+    items.insert(0, entry);
+    items.truncate(100);
+    let p = play_history_path(phone);
+    let tmp = p.with_extension("json.tmp");
+    let b = serde_json::to_vec(&items).map_err(std::io::Error::other)?;
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&b)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &p)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 fn path(phone: &Phone) -> PathBuf {
     phone.dir().join("data.json")
 }
@@ -722,16 +817,93 @@ pub(crate) async fn remove(State(p): State<Arc<Phone>>, Query(it): Query<Item>) 
     bookmark(&p, &it, false).await
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(crate) struct Played {
     uri: Option<String>,
     track_id: Option<i64>,
     duration_ms: Option<u64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    album: Option<String>,
+    #[serde(default)]
+    image: Option<String>,
 }
 
-/// `POST /v1/library/history {uri, duration_ms?}`: a song started on the phone, a listen (private,
-/// as the node keeps them by default).
+/// `POST /v1/library/history {uri?, track_id?, ...}`: keeps private local play history in
+/// `play-history.json` (never synced) and queues a listen when the song has a canonical link.
 pub(crate) async fn played(State(p): State<Arc<Phone>>, Json(b): Json<Played>) -> Response {
+    let now_s = pm_pubky::ids::now_micros() / 1_000_000;
+    let local_entry = if let Some(tid) = b.track_id {
+        p.songs.get(tid).map(|s| {
+            if let (Some(aid), Some(al)) = (s.album_id(), s.album.as_ref()) {
+                let artist = s
+                    .album_artist
+                    .clone()
+                    .or_else(|| (!s.artists.is_empty()).then(|| s.artists.join(", ")));
+                LocalPlay {
+                    key: format!("album:{aid}"),
+                    kind: "album".into(),
+                    track_id: Some(s.id),
+                    album_id: Some(aid),
+                    uri: s.canonical.clone(),
+                    title: al.clone(),
+                    artist,
+                    album: Some(al.clone()),
+                    image: s
+                        .cover
+                        .as_ref()
+                        .map(|_| format!("/v1/library/albums/{aid}/cover")),
+                    duration_ms: s.duration_ms.or(b.duration_ms),
+                    played_at: now_s,
+                }
+            } else {
+                LocalPlay {
+                    key: format!("track:{}", s.id),
+                    kind: "track".into(),
+                    track_id: Some(s.id),
+                    album_id: None,
+                    uri: s.canonical.clone(),
+                    title: s.title.clone(),
+                    artist: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+                    album: s.album.clone(),
+                    image: None,
+                    duration_ms: s.duration_ms.or(b.duration_ms),
+                    played_at: now_s,
+                }
+            }
+        })
+    } else {
+        b.uri.as_ref().filter(|u| !u.trim().is_empty()).map(|raw| {
+            let key = canonical(raw).map(|u| u.to_url()).unwrap_or_else(|_| raw.clone());
+            LocalPlay {
+                key: key.clone(),
+                kind: "track".into(),
+                track_id: None,
+                album_id: None,
+                uri: Some(raw.clone()),
+                title: b
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or(key),
+                artist: b.artist.clone(),
+                album: b.album.clone(),
+                image: b.image.clone(),
+                duration_ms: b.duration_ms,
+                played_at: now_s,
+            }
+        })
+    };
+    if let Some(entry) = local_entry {
+        if let Err(e) = record_local_play(&p, entry) {
+            tracing::warn!("phone mode: local play history not updated: {e}");
+        }
+    }
     let it = Item {
         uri: b.uri,
         track_id: b.track_id,
@@ -962,6 +1134,7 @@ async fn write(
         Pending::Collection { id, kind } => write_collection(acct, p, id, kind).await,
         Pending::Smart { .. } => write_smart_prefs(acct, p).await,
         Pending::Follow { id, on } => write_follow(acct, p, id, *on).await,
+        Pending::Layout { .. } => write_layout_prefs(acct, p).await,
     }
 }
 
@@ -1646,6 +1819,7 @@ fn took_prefs(p: &Phone, prefs: &Value) -> Result<bool, String> {
     change(p, |l| {
         if let Some(at) = applied_at {
             l.prefs_at = at;
+            merge_layouts(l, prefs);
         }
         if applied_at.is_some() || !l.smart_synced {
             queued_any = merge_smart_map(l, prefs);
@@ -1658,6 +1832,194 @@ fn took_prefs(p: &Phone, prefs: &Value) -> Result<bool, String> {
         p.data_soon();
     }
     Ok(applied_at.is_some() || merged)
+}
+
+fn merge_layouts(l: &mut Local, prefs: &Value) {
+    let mut dirty_home = false;
+    let mut dirty_disc = false;
+    for op in &l.pending {
+        if let Pending::Layout { home, discover, .. } = op {
+            if !*home && !*discover {
+                dirty_home = true;
+                dirty_disc = true;
+            } else {
+                dirty_home |= *home;
+                dirty_disc |= *discover;
+            }
+        }
+    }
+    if !dirty_home {
+        if let Some(v) = prefs.get("home_layout") {
+            l.home_layout = if v.is_null() {
+                None
+            } else {
+                serde_json::from_value::<LayoutPref>(v.clone())
+                    .ok()
+                    .filter(|x| check_layout(x).is_ok())
+            };
+        }
+    }
+    if !dirty_disc {
+        if let Some(v) = prefs.get("discover_layout") {
+            l.discover_layout = if v.is_null() {
+                None
+            } else {
+                serde_json::from_value::<LayoutPref>(v.clone())
+                    .ok()
+                    .filter(|x| check_layout(x).is_ok())
+            };
+        }
+    }
+}
+
+async fn write_layout_prefs(acct: &Account, p: &Phone) -> Result<WriteOutcome, WriteFailure> {
+    let mut prefs = acct
+        .hs
+        .read_prefs(&acct.session)
+        .await
+        .map_err(WriteFailure::from_hs)?
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({ "version": 1 }));
+    let (start_rev, dirty_home, dirty_disc, home_layout, discover_layout) = load(p)
+        .map(|l| {
+            let mut dh = false;
+            let mut dd = false;
+            for op in &l.pending {
+                if let Pending::Layout { home, discover, .. } = op {
+                    if !*home && !*discover {
+                        dh = true;
+                        dd = true;
+                    } else {
+                        dh |= *home;
+                        dd |= *discover;
+                    }
+                }
+            }
+            (l.layout_rev, dh, dd, l.home_layout, l.discover_layout)
+        })
+        .map_err(|e| WriteFailure::permanent(e.to_string()))?;
+    let _ = apply_if_newer(p, &prefs).map_err(WriteFailure::permanent)?;
+    let now = (pm_pubky::ids::now_micros() / 1000) as u64;
+    let at = (prefs["updated_at"].as_u64().unwrap_or(0) + 1).max(now);
+    if let Some(obj) = prefs.as_object_mut() {
+        if dirty_home {
+            match &home_layout {
+                Some(l) => {
+                    obj.insert("home_layout".into(), json!(l));
+                }
+                None => {
+                    obj.remove("home_layout");
+                }
+            }
+        }
+        if dirty_disc {
+            match &discover_layout {
+                Some(l) => {
+                    obj.insert("discover_layout".into(), json!(l));
+                }
+                None => {
+                    obj.remove("discover_layout");
+                }
+            }
+        }
+    }
+    prefs["updated_at"] = json!(at);
+    acct.hs
+        .write_prefs(&acct.session, &prefs)
+        .await
+        .map_err(WriteFailure::from_hs)?;
+    change(p, |l| {
+        l.prefs_at = at;
+        let _ = merge_smart_map(l, &prefs);
+        if l.layout_rev == start_rev {
+            l.pending.retain(|op| !matches!(op, Pending::Layout { .. }));
+        }
+    })
+    .map_err(|e| WriteFailure::permanent(e.to_string()))?;
+    Ok(WriteOutcome::AlreadyHandled)
+}
+
+fn prefs_view(p: &Phone, l: &Local) -> Value {
+    let applied = |v: &Option<LayoutPref>| match v {
+        Some(x) => json!({ "value": x, "applies": "yours" }),
+        None => json!({ "value": { "order": [], "hidden": [] }, "applies": "node default" }),
+    };
+    json!({
+        "saved_on": if p.pubky.is_some() { "homeserver" } else { "node" },
+        "home_layout": applied(&l.home_layout),
+        "discover_layout": applied(&l.discover_layout),
+        "play_order": { "value": super::stored_play_order(p.store.as_ref()), "applies": "yours" },
+        "quality": {},
+        "appearance": { "colour_from": { "value": "source", "applies": "node default" } },
+    })
+}
+
+pub(crate) async fn get_prefs(State(p): State<Arc<Phone>>) -> Response {
+    match load(&p) {
+        Ok(l) => Json(prefs_view(&p, &l)).into_response(),
+        Err(e) => super::err(axum::http::StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+fn parse_layout_update(v: &Value, key: &str) -> Result<Option<Option<LayoutPref>>, String> {
+    let Some(raw) = v.get(key) else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(Some(None));
+    }
+    let parsed: LayoutPref = serde_json::from_value(raw.clone()).map_err(|e| format!("{key}: {e}"))?;
+    check_layout(&parsed).map_err(str::to_string)?;
+    Ok(Some(Some(parsed)))
+}
+
+pub(crate) async fn put_prefs(State(p): State<Arc<Phone>>, Json(raw): Json<Value>) -> Response {
+    let hl = match parse_layout_update(&raw, "home_layout") {
+        Ok(v) => v,
+        Err(msg) => return super::err(axum::http::StatusCode::BAD_REQUEST, &msg),
+    };
+    let dl = match parse_layout_update(&raw, "discover_layout") {
+        Ok(v) => v,
+        Err(msg) => return super::err(axum::http::StatusCode::BAD_REQUEST, &msg),
+    };
+    let home_changed = hl.is_some();
+    let disc_changed = dl.is_some();
+    let mut updated = None;
+    let res = change(&p, |l| {
+        if let Some(ref v) = hl {
+            l.home_layout = v.clone();
+        }
+        if let Some(ref v) = dl {
+            l.discover_layout = v.clone();
+        }
+        if home_changed || disc_changed {
+            let (prev_home, prev_disc) = l.pending.iter().fold((false, false), |acc, op| {
+                if let Pending::Layout { home, discover, .. } = op {
+                    if !*home && !*discover {
+                        (true, true)
+                    } else {
+                        (acc.0 || *home, acc.1 || *discover)
+                    }
+                } else {
+                    acc
+                }
+            });
+            l.layout_rev = l.layout_rev.wrapping_add(1);
+            let rev = l.layout_rev;
+            l.pending.retain(|op| !matches!(op, Pending::Layout { .. }));
+            l.pending.push(Pending::Layout {
+                rev,
+                home: prev_home || home_changed,
+                discover: prev_disc || disc_changed,
+            });
+        }
+        updated = Some(prefs_view(&p, l));
+    });
+    if let Err(e) = res {
+        return not_kept(e);
+    }
+    p.data_soon();
+    Json(updated.unwrap_or_else(|| json!({}))).into_response()
 }
 
 /// The qualities in `prefs` applied here when it is newer than what the phone last took or wrote
@@ -2594,6 +2956,7 @@ enum ThingKey {
     Collection(String),
     Smart,
     Follow(String),
+    Layout,
 }
 
 fn thing_key(op: &Pending) -> ThingKey {
@@ -2605,6 +2968,7 @@ fn thing_key(op: &Pending) -> ThingKey {
         Pending::Collection { id, .. } => ThingKey::Collection(id.clone()),
         Pending::Smart { .. } => ThingKey::Smart,
         Pending::Follow { id, .. } => ThingKey::Follow(id.clone()),
+        Pending::Layout { .. } => ThingKey::Layout,
     }
 }
 
@@ -2894,6 +3258,7 @@ mod tests {
                 uri: Some("tidal:track:1".into()),
                 track_id: None,
                 duration_ms: Some(1000),
+                ..Default::default()
             }),
         )
         .await;
@@ -3080,5 +3445,166 @@ mod tests {
         let l2 = load(&p).unwrap();
         assert_eq!(l2.prefs_at, 99);
         assert!(l2.smart.contains_key("0035WKVKQDHSM"));
+    }
+
+    #[tokio::test]
+    async fn private_play_history_library_home_and_layout_prefs() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: None,
+            tidal: Default::default(),
+        })
+        .unwrap();
+        let (_addr, task) = super::super::serve(p.clone()).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = super::super::router(p.clone());
+        let srv = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{port}");
+
+        // Store a phone song with no canonical URI, and record plays for both it and a streaming URI
+        let part = dir.path().join("song.part");
+        std::fs::copy(
+            format!(
+                "{}/../pm-audio/tests/fixtures/14_wasted_bits.flac",
+                env!("CARGO_MANIFEST_DIR")
+            ),
+            &part,
+        )
+        .unwrap();
+        let song = p
+            .songs
+            .store_with_duration(&part, "Local.flac", Some(120_000))
+            .unwrap();
+
+        let r = client
+            .post(format!("{base}/v1/library/history"))
+            .json(&json!({ "track_id": song.id }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), reqwest::StatusCode::OK);
+        // Non-canonical local play stays in play-history.json only, never queued for homeserver sync
+        assert!(dir.path().join("play-history.json").is_file());
+        assert!(
+            load(&p).unwrap().pending.is_empty(),
+            "local play without canonical URL is never synced"
+        );
+
+        let r = client
+            .post(format!("{base}/v1/library/history"))
+            .json(&json!({
+                "uri": "tidal:track:555",
+                "title": "Horizon",
+                "artist": "Sefa",
+                "album": "Horizon EP",
+                "image": "https://img/horizon.jpg",
+                "duration_ms": 210000
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), reqwest::StatusCode::OK);
+
+        // GET /v1/library/home returns recently_played_items (newest first) + added_items
+        let lh: Value = client
+            .get(format!("{base}/v1/library/home?limit=12"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let played = lh["recently_played_items"]
+            .as_array()
+            .expect("recently_played_items");
+        assert_eq!(played.len(), 2, "{lh}");
+        assert_eq!(played[0]["title"], "Horizon");
+        assert_eq!(played[0]["page"], "https://tidal.com/browse/track/555", "{lh}");
+        assert!(!lh["added_items"].as_array().unwrap().is_empty(), "{lh}");
+
+        // GET / PUT /v1/me/prefs manages home_layout and discover_layout locally + queues sync
+        let pr: Value = client
+            .get(format!("{base}/v1/me/prefs"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(pr["home_layout"]["applies"], "node default", "{pr}");
+        let put: Value = client
+            .put(format!("{base}/v1/me/prefs"))
+            .json(&json!({
+                "home_layout": { "order": ["played", "collections"], "hidden": ["yours"] },
+                "discover_layout": { "order": ["svc-new", "tags"], "hidden": ["podcasts"] }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(put["home_layout"]["applies"], "yours", "{put}");
+        assert_eq!(
+            put["discover_layout"]["value"]["hidden"],
+            json!(["podcasts"]),
+            "{put}"
+        );
+
+        // Updating ONLY discover_layout keeps home_layout dirty=false so remote home_layout survives merge
+        let dir2 = tempfile::tempdir().unwrap();
+        let p2 = Phone::open(super::super::Config {
+            dir: dir2.path().to_path_buf(),
+            cache: dir2.path().join("streams"),
+            version: "test".into(),
+            pubky: None,
+            tidal: Default::default(),
+        })
+        .unwrap();
+        let resp = put_prefs(
+            axum::extract::State(p2.clone()),
+            axum::Json(json!({ "discover_layout": { "order": ["tags"], "hidden": [] } })),
+        )
+        .await;
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let view: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(view["discover_layout"]["applies"], "yours");
+        let mut loc2 = load(&p2).unwrap();
+        assert!(loc2.pending.iter().any(|op| matches!(
+            op,
+            Pending::Layout {
+                home: false,
+                discover: true,
+                ..
+            }
+        )));
+        merge_layouts(
+            &mut loc2,
+            &json!({
+                "home_layout": { "order": ["played"], "hidden": ["yours"] },
+                "discover_layout": { "order": ["podcasts"], "hidden": ["tags"] }
+            }),
+        );
+        assert_eq!(
+            loc2.home_layout.as_ref().unwrap().order,
+            vec!["played".to_string()],
+            "remote home_layout must not be wiped when only discover_layout is dirty"
+        );
+        assert_eq!(
+            loc2.discover_layout.as_ref().unwrap().order,
+            vec!["tags".to_string()],
+            "local dirty discover_layout wins during merge"
+        );
+        p2.close();
+
+        task.abort();
+        srv.abort();
+        p.close();
     }
 }

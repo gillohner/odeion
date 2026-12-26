@@ -17,9 +17,9 @@ const SECTIONS = ['trending-songs', 'trending-albums', 'trending-artists'];
 // Eight of each, so See all shows, as it does with real trending data
 const items = (kind) => Array.from({ length: 8 }, (_, i) => ({ kind, uri: `https://musicbrainz.org/${kind === 'track' ? 'recording' : kind === 'album' ? 'release-group' : 'artist'}/00000000-0000-4000-8000-00000000000${i}`, title: `${kind} ${i + 1}`, artist: 'Sefa' }));
 const trending = (n) => ({
-  '/home/trending-songs': { body: { section: 'trending-songs', items: items('track').slice(0, n), tags: [] } },
-  '/home/trending-albums': { body: { section: 'trending-albums', items: items('album').slice(0, n), tags: [] } },
-  '/home/trending-artists': { body: { section: 'trending-artists', items: items('artist').slice(0, n), tags: [] } },
+  '/discover/explore/trending-songs': { body: { section: 'trending-songs', items: items('track').slice(0, n), tags: [] } },
+  '/discover/explore/trending-albums': { body: { section: 'trending-albums', items: items('album').slice(0, n), tags: [] } },
+  '/discover/explore/trending-artists': { body: { section: 'trending-artists', items: items('artist').slice(0, n), tags: [] } },
 });
 const fixtures = trending(8);
 // Android's font size as the app's WebView applies it (text zoom)
@@ -27,7 +27,7 @@ const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blin
 const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
 
 const heads = (page) => page.evaluate((ids) => ids.map((id) => {
-  const h = document.querySelector(`#h-${id} .section-head`);
+  const h = document.querySelector(`#ex-${id} .section-head`);
   if (!h) return { id, missing: true };
   h.scrollIntoView({ block: 'center', behavior: 'instant' });
   const box = (el) => { const b = el.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, w: b.width, h: b.height }; };
@@ -43,7 +43,7 @@ const heads = (page) => page.evaluate((ids) => ids.map((id) => {
   };
 }), SECTIONS);
 
-const drawn = (page, seeAll) => page.waitForFunction(([ids, seeAll]) => ids.every((id) => { const s = document.querySelector(`#h-${id} [data-seeall]`); return s && document.querySelector(`#h-${id} .hbody .list, #h-${id} .hbody [data-hgrid]`) && s.hidden === !seeAll; }), [SECTIONS, seeAll]);
+const drawn = (page, seeAll) => page.waitForFunction(([ids, seeAll]) => ids.every((id) => { const s = document.querySelector(`#ex-${id} [data-seeall]`); return s && document.querySelector(`#ex-${id} .hbody .list, #ex-${id} .hbody [data-hgrid]`) && s.hidden === !seeAll; }), [SECTIONS, seeAll]);
 
 async function phone(browser, width, android, k = 1, n = 8) {
   const seeAll = n > 6;
@@ -51,11 +51,11 @@ async function phone(browser, width, android, k = 1, n = 8) {
   const { page, context, state } = await fx.create(browser, width, { mobile: true, fixtures: trending(n) });
   try {
     if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
-    await fx.go(page, '/');
+    await fx.go(page, '/search');
     await drawn(page, seeAll);
     if (k !== 1) { await textZoom(page, k); await page.waitForTimeout(100); }
     for (const o of await heads(page)) {
-      if (o.missing) { check(false, `${at} ${o.id}: the section is on Home`); continue; }
+      if (o.missing) { check(false, `${at} ${o.id}: the section is on Discover`); continue; }
       const [c0] = o.chips; const last = o.chips[o.chips.length - 1];
       check(o.titleLines === 1, `${at} ${o.id}: the title is on one line (${o.titleLines} lines, ${o.title.h.toFixed(0)} px)`);
       check(o.chips.length === 3 && o.chips.every((c) => Math.abs(c.top - c0.top) < 1), `${at} ${o.id}: Today, This week and This month share one row (tops ${o.chips.map((c) => c.top.toFixed(0)).join('/')})`);
@@ -66,13 +66,13 @@ async function phone(browser, width, android, k = 1, n = 8) {
       check(last && o.head.bottom >= last.bottom - 0.5, `${at} ${o.id}: the head holds its chips (${o.head.h.toFixed(0)} px tall)`);
       check(o.fits, `${at}: no sideways overflow`);
     }
-    await page.locator('#h-trending-songs').scrollIntoViewIfNeeded();
+    await page.locator('#ex-trending-songs').scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(SHOTS, `home-trending-${at.replace(/ /g, '-')}.png`) });
     // One tap on Today picks it, and the heads keep their shape after the redraw
-    const today = page.waitForRequest((r) => /\/v1\/home\/trending-songs\?.*window=24h/.test(r.url()), { timeout: 3000 }).catch(() => null);
-    await page.locator('#h-trending-songs [data-win="24h"]').tap();
+    const today = page.waitForRequest((r) => /\/v1\/discover\/explore\/trending-songs\?.*window=24h/.test(r.url()), { timeout: 3000 }).catch(() => null);
+    await page.locator('#ex-trending-songs [data-win="24h"]').tap();
     check(!!(await today), `${at}: one tap on Today asks for today's trending songs`);
-    await page.waitForFunction(() => document.querySelector('#h-trending-songs [data-win="24h"]')?.classList.contains('on'));
+    await page.waitForFunction(() => document.querySelector('#ex-trending-songs [data-win="24h"]')?.classList.contains('on'));
     await drawn(page, seeAll);
     const after = (await heads(page))[0];
     check(after.titleLines === 1 && after.chips.every((c) => Math.abs(c.top - after.chips[0].top) < 1 && c.top >= after.title.bottom - 1), `${at}: after Today the head keeps its title line and chip row`);
@@ -84,7 +84,7 @@ async function phone(browser, width, android, k = 1, n = 8) {
 async function wide(browser, width) {
   const { page, context, state } = await fx.create(browser, width, { fixtures });
   try {
-    await fx.go(page, '/');
+    await fx.go(page, '/search');
     await drawn(page, true);
     for (const o of await heads(page)) {
       const mid = (b) => (b.top + b.bottom) / 2;

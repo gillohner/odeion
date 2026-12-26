@@ -14,7 +14,7 @@ fs.mkdirSync(shots, { recursive: true });
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 
-const PUBKY = ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'new-collections', 'tags', 'similar-people', 'concerts', 'podcasts', 'yours', 'new'];
+const PUBKY = ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'new-collections', 'tags', 'similar-people', 'concerts', 'podcasts', 'new'];
 const needs = (name) => ({ section: name, items: [], tags: [], needs: 'contact', note: 'Set the upstream contact in Settings to see what Pubky knows.' });
 const steps = (contact) => ({ show: true, hidden: false, steps: [{ id: 'play', done: !!contact, optional: false }, ...(contact ? [{ id: 'contact', done: false, optional: false }] : [])] });
 const hidden = { show: false, hidden: true, steps: [{ id: 'play', done: false, optional: false }, { id: 'contact', done: false, optional: false }] };
@@ -23,23 +23,21 @@ const fixtures = (fsAnswer) => ({
   '/library/home': { body: { recently_played: [], recently_added: [], forgotten: [] } },
   '/listenbrainz': { body: { connected: false } },
   '/library/folders/suggest': { body: [] },
-  ...Object.fromEntries(PUBKY.map((n) => [`/home/${n}`, { body: needs(n) }])),
+  ...Object.fromEntries(PUBKY.map((n) => [`/discover/explore/${n}`, { body: needs(n) }])),
 });
-// Home has drawn: no Pubky row is left waiting
-const settled = (page) => page.waitForFunction((names) => document.getElementById('h-setup') && names.every((n) => { const s = document.getElementById('h-' + n); return !s || !s.querySelector('.skeleton'); }), PUBKY);
+// Discover has drawn: no Pubky row is left waiting
+const settled = (page) => page.waitForFunction((names) => document.getElementById('sexplore') && names.every((n) => { const s = document.getElementById('ex-' + n); return !s || !s.querySelector('.skeleton'); }), PUBKY);
 const note = (page) => page.evaluate((names) => {
-  // (the line counts once it is on screen: it waits hidden while Get started may say how)
-  const all = [...document.querySelectorAll('#h-needcontact')].filter((x) => x.getClientRects().length);
+  const all = [...document.querySelectorAll('#ex-needcontact')].filter((x) => x.getClientRects().length);
   const n = all[0];
-  const order = [...document.querySelectorAll('.main section[id^="h-"], .main #h-setup')].map((s) => s.id);
+  const order = [...document.querySelectorAll('#sexplore section[id^="ex-"]')].map((s) => s.id);
   return {
     count: all.length,
     text: n ? n.textContent.trim() : '',
     buttons: n ? [...n.querySelectorAll('button')].map((b) => b.textContent.trim()) : [],
-    pubkyLeft: names.filter((x) => document.getElementById('h-' + x)).length,
-    at: n ? order.indexOf('h-needcontact') : -1,
+    pubkyLeft: names.filter((x) => document.getElementById('ex-' + x)).length,
+    at: n ? order.indexOf('ex-needcontact') : -1,
     order,
-    setupContact: !!document.querySelector('#h-setup [data-step="contact"]:not(.done)'),
   };
 }, PUBKY);
 
@@ -47,12 +45,12 @@ const note = (page) => page.evaluate((names) => {
   const browser = await chromium.launch();
   try {
     for (const width of [1280, 1024, 768, 360]) {
-      // The owner, Get started hidden: one line in the Pubky rows' place, with Add it
+      // Discover without contact: one line in the Pubky rows' place, with Add it
       {
-        const T = `${width} owner, Get started hidden:`;
+        const T = `${width} owner, Discover without contact:`;
         const { page, context, state } = await fx.create(browser, width, { fixtures: fixtures(hidden) });
         try {
-          await fx.go(page, '/');
+          await fx.go(page, '/search');
           await settled(page);
           await page.waitForTimeout(300);
           const n = await note(page);
@@ -61,13 +59,11 @@ const note = (page) => page.evaluate((names) => {
           check(n.count === 1, `${T} one line says why (${n.count})`);
           check(/email or website/.test(n.text) && /Pubky/.test(n.text), `${T} it says Pubky needs an email or website ("${n.text}")`);
           check(n.buttons.length === 1 && n.buttons[0] === 'Add it', `${T} its one button is Add it (${JSON.stringify(n.buttons)})`);
-          // In the Pubky rows' place: after the library's rows, where Trending songs was
-          check(n.at > n.order.indexOf('h-added'), `${T} it sits where the Pubky rows were (${n.order.join(' ')})`);
+          check(n.at === 0, `${T} it sits in the Pubky rows' place (${n.order.join(' ')})`);
           if (n.count === 1) {
-            const b = page.locator('#h-needcontact button');
+            const b = page.locator('#ex-needcontact button');
             const box = await b.boundingBox();
-          // (the phone shell's small buttons: 40 px, their touch area reaching past it, app.css)
-          check(box && box.height >= (width < 600 ? 40 : 28), `${T} Add it is a full-size button (${box && box.height})`);
+            check(box && box.height >= (width < 600 ? 40 : 28), `${T} Add it is a full-size button (${box && box.height})`);
             await b.click();
             const ok = await page.waitForFunction(() => location.pathname === '/settings/discover' && document.activeElement && document.activeElement.id === 'contact').then(() => true, () => false);
             check(ok, `${T} Add it opens Settings › Discover with the field ready to type (1 click)`);
@@ -76,87 +72,41 @@ const note = (page) => page.evaluate((names) => {
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }
       }
-      // The owner, Get started showing its contact step: it says how, so no second line
+      // Home, Get started showing its contact step: no Pubky needcontact line on Home
       {
-        const T = `${width} owner, Get started shows the step:`;
-        // Get started answers after the Pubky rows (the order that would show and then drop the line)
-        const { page, context, state } = await fx.create(browser, width, { fixtures: fixtures(steps(true)), delay: (v) => (v === '/me/first-steps' ? 600 : 0) });
+        const T = `${width} owner, Home Get started shows the step:`;
+        const { page, context, state } = await fx.create(browser, width, { fixtures: fixtures(steps(true)) });
         try {
           await fx.go(page, '/');
-          await settled(page);
           await page.waitForSelector('#h-setup [data-step="contact"]');
-          await page.waitForTimeout(300);
-          const n = await note(page);
-          check(n.setupContact, `${T} Get started has the contact step`);
-          check(n.count === 0, `${T} no second line (${n.count})`);
-          check(n.pubkyLeft === 0, `${T} the empty Pubky rows are gone (${n.pubkyLeft} left)`);
+          await page.waitForTimeout(200);
+          check(await page.locator('#h-needcontact, #ex-needcontact').count() === 0, `${T} no contact line on Home while Get started shows the contact step`);
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }
       }
-      // The other order: Get started answers first, the Pubky rows after; still no second line
+      // Discover drawn again while the Pubky rows are on their way (Edit Discover): one line cleanly
       {
-        const T = `${width} owner, the step drawn first:`;
-        const { page, context, state } = await fx.create(browser, width, { fixtures: fixtures(steps(true)), delay: (v) => (PUBKY.some((n) => v === `/home/${n}`) ? 600 : 0) });
+        const T = `${width} owner, Discover drawn again mid-load:`;
+        const { page, context, state } = await fx.create(browser, width, { fixtures: fixtures(hidden), delay: (v) => (PUBKY.some((n) => v === `/discover/explore/${n}`) ? 500 : 0) });
         try {
-          await fx.go(page, '/');
+          await fx.go(page, '/search');
+          await page.waitForSelector('#dedit');
+          await page.click('#dedit');
+          await page.waitForSelector('#ex-edit');
           await settled(page);
-          await page.waitForTimeout(300);
+          await page.waitForTimeout(800);
           const n = await note(page);
-          check(n.setupContact && n.count === 0 && n.pubkyLeft === 0, `${T} the step, no line, no empty rows (${n.setupContact}, ${n.count}, ${n.pubkyLeft})`);
-          // Hide these steps: the step goes, so the line says it now (no dead end until the next visit)
-          await page.click('#setuphide');
-          await page.waitForFunction(() => !document.querySelector('#h-setup [data-step]'));
-          const h = await note(page);
-          check(h.count === 1 && h.buttons[0] === 'Add it', `${T} after Hide these steps the line shows, with Add it (${h.count}, ${JSON.stringify(h.buttons)})`);
-          check(h.at > h.order.indexOf('h-added'), `${T} in the Pubky rows' place (${h.order.join(' ')})`);
+          check(n.count === 1 && n.pubkyLeft === 0, `${T} one line, no empty rows (${n.count}, ${n.pubkyLeft})`);
           check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
         } finally { await context.close(); }
       }
-      // A slow Get started (its reads can take seconds): the empty Pubky rows still go at once, and
-      // the line waits for it rather than showing and going again
-      {
-        const T = `${width} owner, Get started slow:`;
-        const { page, context, state } = await fx.create(browser, width, { fixtures: fixtures(steps(true)), delay: (v) => (v === '/me/first-steps' ? 2500 : 0) });
-        try {
-          await fx.go(page, '/');
-          await page.waitForSelector('#h-setup');
-          // (well before Get started answers)
-          const early = await page.waitForFunction((names) => names.every((x) => !document.getElementById('h-' + x)), PUBKY, { timeout: 1500 }).then(() => true, () => false);
-          check(early, `${T} the empty Pubky rows go before Get started answers`);
-          const mid = await note(page);
-          check(mid.count === 0, `${T} no line yet (${mid.count})`);
-          await page.waitForSelector('#h-setup [data-step="contact"]');
-          await page.waitForTimeout(300);
-          const n = await note(page);
-          check(n.setupContact && n.count === 0, `${T} then the step, still no line (${n.count})`);
-          check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
-        } finally { await context.close(); }
-      }
-      // Home drawn again while the Pubky rows are on their way (Edit Home): the first drawing's
-      // answers don't put the line next to the second drawing's step
-      {
-        const T = `${width} owner, Home drawn again mid-load:`;
-        const { page, context, state } = await fx.create(browser, width, { fixtures: fixtures(steps(true)), delay: (v) => (PUBKY.some((n) => v === `/home/${n}`) ? 800 : v === '/me/first-steps' ? 1200 : 0) });
-        try {
-          await fx.go(page, '/');
-          await page.waitForSelector('#h-setup');
-          await page.click('#hedit');
-          await page.waitForSelector('#h-edit');
-          await page.waitForSelector('#h-setup [data-step="contact"]');
-          await settled(page);
-          await page.waitForTimeout(1500);
-          const n = await note(page);
-          check(n.setupContact && n.count === 0 && n.pubkyLeft === 0, `${T} the step, no line, no empty rows (${n.setupContact}, ${n.count}, ${n.pubkyLeft})`);
-          check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
-        } finally { await context.close(); }
-      }
-      // With a contact the rows draw as before and there is no line
+      // With a contact the non-empty rows draw as before and there is no line
       {
         const T = `${width} with a contact:`;
-        const ok = { ...fixtures(hidden), ...Object.fromEntries(PUBKY.map((n) => [`/home/${n}`, { body: { section: n, items: [], tags: [], note: 'Nothing yet.' } }])) };
+        const ok = { ...fixtures(hidden), ...Object.fromEntries(PUBKY.map((n) => [`/discover/explore/${n}`, { body: n === 'tags' ? { section: n, items: [], tags: [['dub', 5]] } : { section: n, items: [{ kind: 'track', uri: `https://musicbrainz.org/recording/00000000-0000-4000-8000-000000000001`, title: `Sample ${n}`, artist: 'Sefa' }], tags: [] } }])) };
         const { page, context } = await fx.create(browser, width, { fixtures: ok });
         try {
-          await fx.go(page, '/');
+          await fx.go(page, '/search');
           await settled(page);
           await page.waitForTimeout(300);
           const n = await note(page);

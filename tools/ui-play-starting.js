@@ -192,30 +192,30 @@ async function runPhoneTagSlow(browser) {
       mobile: true,
       fixtures: {
         '/info': { body: { name: 'Fixture phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'home', 'tags'], library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } },
-        '/home/trending-albums': { body: { section: 'trending-albums', items: [{ kind: 'album', title: 'Phone Home Album', artist: 'Sefa', uri: albumUri, page: albumUri }], tags: [] } },
+        '/discover/explore/trending-albums': { body: { section: 'trending-albums', items: [{ kind: 'album', title: 'Phone Home Album', artist: 'Sefa', uri: albumUri, page: albumUri }], tags: [] } },
         [`/item/album/${albumId}`]: { body: { kind: 'album', id: albumId, title: 'Phone Home Album', artist: { name: 'Sefa' }, plays_from: { service: 'library', label: 'Your library' }, songs: [{ no: 1, title: fx.track.title, artist: 'Sefa', track_id: 1, duration_ms: 240000 }] } },
       },
     });
     try {
       let answered = false;
       await page.route(`**/v1/item/album/${albumId}*`, async (r) => { await itemHeld; answered = true; return r.fallback(); });
-      await fx.go(page, '/');
-      const b = page.locator('#h-trending-albums [data-hgrid] [data-tileplay]').first();
+      await fx.go(page, '/search');
+      const b = page.locator('#ex-trending-albums [data-hgrid] [data-tileplay]').first();
       await b.waitFor({ state: 'attached', timeout: 15000 });
       await page.waitForTimeout(200);
       await b.click({ force: true }); const pressed = Date.now();
-      const spunEarly = await page.waitForFunction(() => !!document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay].starting'), null, { timeout: 4000 }).then(() => true, () => false);
+      const spunEarly = await page.waitForFunction(() => !!document.querySelector('#ex-trending-albums [data-hgrid] [data-tileplay].starting'), null, { timeout: 4000 }).then(() => true, () => false);
       // (answered 1.7 s after the press at the earliest: a start looks for its button for 1.5 s, so a slower read has to keep it)
       await page.waitForTimeout(Math.max(0, 1700 - (Date.now() - pressed)));
-      const beforeRelease = !answered && await page.evaluate(() => !!document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay].starting'));
+      const beforeRelease = !answered && await page.evaluate(() => !!document.querySelector('#ex-trending-albums [data-hgrid] [data-tileplay].starting'));
       relItem();
       const playedAfter = await page.waitForFunction(() => {
-        const el = document.querySelector('#h-trending-albums [data-hgrid] [data-tileplay]');
+        const el = document.querySelector('#ex-trending-albums [data-hgrid] [data-tileplay]');
         const src = (document.querySelector('audio') || {}).getAttribute?.('src') || '';
         return !!el && el.classList.contains('starting') && /\/library\/tracks\/1\//.test(src);
       }, null, { timeout: 8000 }).then(() => true, () => false);
-      check(spunEarly && beforeRelease && playedAfter, `390 Phone-mode Home album tile: spins during held fetch and until playback starts (early=${spunEarly}, before=${beforeRelease}, after=${playedAfter})`);
-      check(!state.errors.length, `390 Phone-mode Home album tile: no page errors ${state.errors.join(' | ')}`);
+      check(spunEarly && beforeRelease && playedAfter, `390 Phone-mode Discover album tile: spins during held fetch and until playback starts (early=${spunEarly}, before=${beforeRelease}, after=${playedAfter})`);
+      check(!state.errors.length, `390 Phone-mode Discover album tile: no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   }
   // 3) Phone mode: an older /item/... that answers empty after a newer Play on This browser must not
@@ -231,7 +231,7 @@ async function runPhoneTagSlow(browser) {
       mobile: true,
       fixtures: {
         '/info': { body: { name: 'Fixture phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'home', 'tags'], library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } },
-        '/home/trending-albums': {
+        '/discover/explore/trending-albums': {
           body: {
             section: 'trending-albums',
             items: [
@@ -250,8 +250,8 @@ async function runPhoneTagSlow(browser) {
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ kind: 'album', id: emptyId, title: 'Slow Empty Album', songs: [] }) });
     });
     try {
-      await fx.go(page, '/');
-      const tiles = page.locator('#h-trending-albums [data-hgrid] [data-tileplay]');
+      await fx.go(page, '/search');
+      const tiles = page.locator('#ex-trending-albums [data-hgrid] [data-tileplay]');
       await tiles.nth(1).waitFor({ state: 'attached', timeout: 15000 });
       await tiles.nth(0).click({ force: true });
       await Promise.race([asked, new Promise((_, rej) => setTimeout(() => rej(new Error('timed out waiting for /item/album/tidal-99999')), 10000))]);

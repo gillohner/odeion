@@ -47,7 +47,7 @@ const run = async (browser, w, info, role) => {
     const req = route.request(); const u = new URL(req.url()); const v = u.pathname.slice(3);
     r.reqs.push(`${req.method()} ${decodeURIComponent(v)}${u.search}`);
     // (a list held until the test lets it go, its songs then other ones: track 9)
-    const late = r.late && r.late.re.test(decodeURIComponent(v)) ? r.late : null;
+    const late = r.late && r.late.re.test(decodeURIComponent(v) + u.search) ? r.late : null;
     if (late) { late.asked++; await late.wait; }
     const json = async (body, status = 200) => { await route.fulfill({ status, contentType: 'application/json', body: late ? JSON.stringify(body).replace(/tidal:track:[23]\b/g, 'tidal:track:9') : JSON.stringify(body) }); if (late) late.served++; };
     if (v === '/info') return json(info);
@@ -56,11 +56,11 @@ const run = async (browser, w, info, role) => {
     if (v === '/sources') return json([]);
     if (v === '/play-order') return json({ order: [], services: [] });
     if (v === '/offline') return json(EMPTY);
-    if (v === '/home/trending-songs' && r.tidal === 'ok') return json({ section: 'trending-songs', items: [{ uri: 'https://tidal.com/browse/track/2', page: 'https://tidal.com/browse/track/2', title: 'Trending Song', artist: 'Someone', kind: 'track', playable: 'tidal:track:2', image: IMG(5), also_on: [] }] });
-    if (v === '/home/trending-albums' && r.tidal === 'ok') return json({ section: 'trending-albums', items: [{ uri: 'https://tidal.com/browse/album/9', page: 'https://tidal.com/browse/album/9', title: 'Trend Album', artist: 'Someone', kind: 'album', image: IMG(6), also_on: [] }] });
-    if (v === '/home/trending-artists' && r.tidal === 'ok') return json({ section: 'trending-artists', items: [{ uri: 'https://tidal.com/browse/artist/8', page: 'https://tidal.com/browse/artist/8', title: 'Trend Artist', kind: 'artist', image: IMG(7), also_on: [] }] });
+    if (v === '/discover/explore/trending-songs' && r.tidal === 'ok') return json({ section: 'trending-songs', items: [{ uri: 'https://tidal.com/browse/track/22', page: 'https://tidal.com/browse/track/22', title: 'Trending Song', artist: 'Someone', kind: 'track', playable: 'tidal:track:22', image: IMG(5), also_on: [] }] });
+    if (v === '/discover/explore/trending-albums' && r.tidal === 'ok') return json({ section: 'trending-albums', items: [{ uri: 'https://tidal.com/browse/album/9', page: 'https://tidal.com/browse/album/9', title: 'Trend Album', artist: 'Someone', kind: 'album', image: IMG(6), also_on: [] }] });
+    if (v === '/discover/explore/trending-artists' && r.tidal === 'ok') return json({ section: 'trending-artists', items: [{ uri: 'https://tidal.com/browse/artist/8', page: 'https://tidal.com/browse/artist/8', title: 'Trend Artist', kind: 'artist', image: IMG(7), also_on: [] }] });
     if (v === '/sources/tidal/discover' && r.tidal === 'ok') return json({ source: 'tidal', items: [{ id: 'track:7', title: 'Near Song', creator: 'Other Band', kind: 'track', duration_ms: 61000, image: IMG(8), uri: 'tidal:track:7', url: 'https://tidal.com/browse/track/7' }], reasons: ['Because you saved “Fixture Song”'] });
-    if (v.startsWith('/home/')) return json({ section: v.slice(6), items: [] });
+    if (v.startsWith('/home/') || v.startsWith('/discover/explore/')) return json({ section: v.split('/').pop(), items: [] });
     if (v.startsWith('/item/album/')) return json({ kind: 'album', title: 'Trend Album', image: IMG(6), songs: [{ title: 'Album Song', artist: 'Someone', uri: 'tidal:track:3', duration_ms: 61000 }], plays_from: { service: 'tidal', label: 'TIDAL' } });
     const lib = v.match(/^\/sources\/(tidal|qobuz)\/library\/(tracks|albums|artists|playlists|new)$/);
     if (lib) {
@@ -202,40 +202,40 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await p.waitForSelector('#h-svc-new:not([hidden]) .tile', { timeout: 5000 }).catch(() => {});
     check(await shown(p, '#h-svc-new'), `${at} phone Home: "New from artists you like" shows`);
     const order = await p.evaluate(() => [...document.querySelectorAll('main section.section:not([hidden]) h3')].map((h) => h.textContent));
-    check(order[0] === 'New from artists you like' && order.includes('Your collections on TIDAL') && order.indexOf('Your collections on TIDAL') < order.indexOf('Trending songs'), `${at} phone Home: your services' rows on top (${order.join(' | ')})`);
-    await p.waitForSelector('#h-trending-songs:not([hidden]) [data-srow]', { timeout: 5000 }).catch(() => {});
-    check(await shown(p, '#h-trending-songs'), `${at} phone Home: Trending songs from Pinakes`);
-    await p.waitForSelector('#h-svc-discover:not([hidden]) [data-srow]', { timeout: 5000 }).catch(() => {});
-    const discHead = await p.$eval('#h-svc-discover h3', (e) => e.textContent.trim()).catch(() => '');
-    check(discHead === 'Suggested on TIDAL', `${at} phone Home: TIDAL suggestions row is titled "Suggested on TIDAL", not "Discover" (${discHead})`);
-    const disc = await p.$eval('#h-svc-discover', (e) => e.textContent).catch(() => '');
-    check(disc.includes('Near Song') && disc.includes('Because you saved “Fixture Song”'), `${at} phone Home: Suggested on TIDAL, each song with why (${disc.slice(0, 120)})`);
-    check(!(await shown(p, '#h-new')), `${at} phone Home: a row with nothing is not shown`);
-    // The reason is a line of its own under the song's (inside its text), the artist line has no
-    // reason in it, and the song links to its own TIDAL song page
-    const why = await p.evaluate(() => { const r = document.querySelector('#h-svc-discover [data-srow]'); if (!r) return null; const subs = [...r.querySelectorAll('.grow .sub')].map((e) => e.textContent); const a = r.querySelector('.grow a.lnk'); return { subs, href: a && a.getAttribute('href'), outside: [...r.children].filter((c) => !c.classList.contains('grow')).some((c) => /Because you saved/.test(c.textContent)) }; });
-    check(!!why && why.subs.length >= 2 && /Because you saved/.test(why.subs[why.subs.length - 1]) && !/Because you saved/.test(why.subs[0]) && !why.outside, `${at} phone Home: Discover's reason is its own line under the song (${JSON.stringify(why)})`);
-    check(!!why && /^\/song\/tidal/.test(why.href || ''), `${at} phone Home: a Discover song opens its TIDAL song page (${why && why.href})`);
+    check(order.includes('Your collections on TIDAL') && order.includes('New from artists you like'), `${at} phone Home: your services' rows show (${order.join(' | ')})`);
     check(await p.evaluate(() => [...document.querySelectorAll('#h-svc-new .tile, #h-svc-lists .tile')].every((t) => t.querySelector('img[src]'))), `${at} phone Home: a cover on every tile`);
     await p.screenshot({ path: path.join(SHOTS, `phone-home-${w}.png`), fullPage: true });
-    await p.click('#h-trending-songs [data-srow]').catch(() => {});
+    // Phone Discover (/search): Trending & Suggested on TIDAL
+    await fx.go(p, '/search');
+    await p.waitForSelector('#ex-trending-songs:not([hidden]) [data-srow]', { timeout: 5000 }).catch(() => {});
+    check(await shown(p, '#ex-trending-songs'), `${at} phone Discover: Trending songs from Pinakes`);
+    await p.waitForSelector('#ex-svc-discover:not([hidden]) [data-srow]', { timeout: 5000 }).catch(() => {});
+    const discHead = await p.$eval('#ex-svc-discover h3', (e) => e.textContent.trim()).catch(() => '');
+    check(discHead === 'Suggested on TIDAL', `${at} phone Discover: TIDAL suggestions row is titled "Suggested on TIDAL", not "Discover" (${discHead})`);
+    const disc = await p.$eval('#ex-svc-discover', (e) => e.textContent).catch(() => '');
+    check(disc.includes('Near Song') && disc.includes('Because you saved “Fixture Song”'), `${at} phone Discover: Suggested on TIDAL, each song with why (${disc.slice(0, 120)})`);
+    check(!(await shown(p, '#ex-new')), `${at} phone Discover: a row with nothing is not shown`);
+    const why = await p.evaluate(() => { const r = document.querySelector('#ex-svc-discover [data-srow]'); if (!r) return null; const subs = [...r.querySelectorAll('.grow .sub')].map((e) => e.textContent); const a = r.querySelector('.grow a.lnk'); return { subs, href: a && a.getAttribute('href'), outside: [...r.children].filter((c) => !c.classList.contains('grow')).some((c) => /Because you saved/.test(c.textContent)) }; });
+    check(!!why && why.subs.length >= 2 && /Because you saved/.test(why.subs[why.subs.length - 1]) && !/Because you saved/.test(why.subs[0]) && !why.outside, `${at} phone Discover: Discover's reason is its own line under the song (${JSON.stringify(why)})`);
+    check(!!why && /^\/song\/tidal/.test(why.href || ''), `${at} phone Discover: a Discover song opens its TIDAL song page (${why && why.href})`);
+    await p.click('#ex-trending-songs [data-srow]').catch(() => {});
     await sleep(600);
     const plays = await p.evaluate(() => window.__audioPlays);
-    check(plays.some((x) => x.includes('/v1/sources/tidal/stream/2')), `${at} phone Home: a trending song plays from TIDAL (${plays.join(', ')})`);
+    check(plays.some((x) => x.includes('/v1/sources/tidal/stream/22')), `${at} phone Discover: a trending song plays from TIDAL (${plays.join(', ')})`);
     // An album tile's Play plays it from its page (the phone has no /discover/play)
-    await fx.go(p, '/');
-    await p.waitForSelector('#h-trending-albums:not([hidden]) [data-tileplay]', { timeout: 5000 }).catch(() => {});
+    await fx.go(p, '/search');
+    await p.waitForSelector('#ex-trending-albums:not([hidden]) [data-tileplay]', { timeout: 5000 }).catch(() => {});
     await p.evaluate(() => { window.__audioPlays = []; });
-    await p.click('#h-trending-albums [data-tileplay]').catch(() => {});
+    await p.click('#ex-trending-albums [data-tileplay]').catch(() => {});
     await sleep(800);
     const albumPlays = await p.evaluate(() => window.__audioPlays);
-    check(albumPlays.some((x) => x.includes('/v1/sources/tidal/stream/3')), `${at} phone Home: an album tile's Play plays its songs (${albumPlays.join(', ')})`);
+    check(albumPlays.some((x) => x.includes('/v1/sources/tidal/stream/3')), `${at} phone Discover: an album tile's Play plays its songs (${albumPlays.join(', ')})`);
     // An artist tile's Play opens the artist (an artist has no one list to play)
-    await p.waitForSelector('#h-trending-artists:not([hidden]) [data-tileplay]', { timeout: 5000 }).catch(() => {});
-    await p.click('#h-trending-artists [data-tileplay]').catch(() => {});
+    await p.waitForSelector('#ex-trending-artists:not([hidden]) [data-tileplay]', { timeout: 5000 }).catch(() => {});
+    await p.click('#ex-trending-artists [data-tileplay]').catch(() => {});
     await sleep(600);
     const artistPath = await p.evaluate(() => location.pathname);
-    check(artistPath.startsWith('/artist/') && !r.reqs.some((x) => x.startsWith('GET /discover/play')), `${at} phone Home: an artist tile's Play opens the artist, asking nothing the phone lacks (${artistPath})`);
+    check(artistPath.startsWith('/artist/') && !r.reqs.some((x) => x.startsWith('GET /discover/play')), `${at} phone Discover: an artist tile's Play opens the artist, asking nothing the phone lacks (${artistPath})`);
     // The fresh answer equal to the kept row leaves it as it is: a focused tile keeps the focus
     r.slow = 600;
     await fx.go(p, '/');
@@ -255,7 +255,7 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     const atWork = (press) => p.evaluate((go) => { const b = document.querySelector('#hshufmine'); if (go) { b.click(); b.click(); } const c = getComputedStyle(b, '::after'); return { busy: b.getAttribute('aria-busy'), spin: c.content !== 'none' && c.display !== 'none' && c.visibility === 'visible' && Number(c.opacity) > 0 && c.borderTopStyle === 'solid' && parseFloat(c.width) > 0 && parseFloat(c.height) > 0 }; }, press);
     const pressed = await atWork(true);
     check(pressed.busy === 'true' && pressed.spin, `${at} phone Home: Shuffle my music shows it is at work at once (${JSON.stringify(pressed)})`);
-    for (let k = 0; k < 200 && !r.reqs.some((x) => x.startsWith('GET /sources/tidal/library/tracks')); k++) await sleep(50);
+    for (let k = 0; k < 200 && !r.reqs.includes('GET /sources/tidal/library/tracks'); k++) await sleep(50);
     await sleep(400);
     const working = await atWork(false);
     check(working.busy === 'true' && working.spin, `${at} phone Home: and still while your saved songs are on their way (${JSON.stringify(working)})`);
@@ -264,8 +264,8 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     const rested = await p.waitForFunction(() => { const b = document.querySelector('#hshufmine'); return b.getAttribute('aria-busy') !== 'true'; }, null, { timeout: 10000 }).then(() => true, () => false);
     // (its spinner turns on until the music starts, which the fake's empty stream never does)
     check(rested, `${at} phone Home: Shuffle my music can be pressed again once they are in`);
-    check(r.reqs.filter((x) => x.startsWith('GET /sources/tidal/library/tracks')).length === 1, `${at} phone Home: Shuffle my music pressed twice gathers once`);
-    check(r.reqs.some((x) => x.startsWith('GET /sources/tidal/library/tracks')), `${at} phone Home: Shuffle my music reads your saved songs`);
+    check(r.reqs.filter((x) => x === 'GET /sources/tidal/library/tracks?limit=50').length === 1, `${at} phone Home: Shuffle my music pressed twice gathers once`);
+    check(r.reqs.includes('GET /sources/tidal/library/tracks?limit=50'), `${at} phone Home: Shuffle my music reads your saved songs`);
     const shufPlays = await p.evaluate(() => window.__audioPlays);
     check(shufPlays.some((x) => x.includes('/v1/sources/tidal/stream/2')), `${at} phone Home: and plays them (${shufPlays.join(', ')})`);
     // No service signed in: one line says how to fill Home, never an empty page
@@ -279,7 +279,7 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await fx.go(p, '/home');
     await p.waitForSelector('#h-svc-new:not([hidden]) .tile', { timeout: 5000 }).catch(() => {});
     const nodeOrder = await p.evaluate(() => [...document.querySelectorAll('main section.section:not([hidden]) h3')].map((h) => h.textContent));
-    check(nodeOrder[0] === 'New from artists you like', `${at} node Home: your services' rows on top (${nodeOrder.slice(0, 3).join(' | ')})`);
+    check(nodeOrder.includes('Your collections on TIDAL') && nodeOrder.includes('New from artists you like'), `${at} node Home: your services' rows present (${nodeOrder.slice(0, 3).join(' | ')})`);
     await p.screenshot({ path: path.join(SHOTS, `node-home-${w}.png`) });
     await r.context.close();
   }
@@ -288,8 +288,8 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     const w = 412;
     const cases = [
       ["a Your TIDAL collection tile's Play", '/downloads', '[data-svckind="playlists"] [data-tileplay]', /^\/sources\/tidal\/items\//, '[data-svclib="tidal"] [data-svckind="tracks"] [data-srow]'],
-      ["a Home album tile's Play", '/', '#h-trending-albums [data-tileplay]', /^\/item\/album\//, '#h-trending-songs [data-srow]'],
-      ['Shuffle my music', '/', '#hshufmine', /^\/sources\/tidal\/library\/tracks$/, '#h-trending-songs [data-srow]'],
+      ["a Discover album tile's Play", '/search', '#ex-trending-albums [data-tileplay]', /^\/item\/album\//, '#ex-trending-songs [data-srow]'],
+      ['Shuffle my music', '/', '#hshufmine', /^\/sources\/tidal\/library\/tracks\?limit=50$/, '#h-svc-lists [data-tileplay]'],
     ];
     for (const [what, where, first, re, newer] of cases) {
       const at = `${w}px phone, ${what} answering after a newer Play`;

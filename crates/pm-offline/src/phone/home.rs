@@ -5,7 +5,7 @@
 //! Each section is kept a few minutes, as on the node. The answer has the node's shape
 //! (`HomeSection`: `{section, items, note?, error?}`).
 
-use super::{err, qobuz, tidal, Phone};
+use super::{data, err, qobuz, tidal, Phone};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -13,18 +13,152 @@ use axum::Json;
 use pm_pubky::pinakes::{Card, PinakesClient, SearchQuery};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The rows the phone has.
-pub const SECTIONS: [&str; 5] = [
+pub const SECTIONS: [&str; 11] = [
     "trending-songs",
     "trending-albums",
     "trending-artists",
     "new",
     "tag",
+    "tags",
+    "new-collections",
+    "following",
+    "similar-people",
+    "podcasts",
+    "yours",
 ];
+
+#[derive(Debug, Deserialize, Default)]
+pub(crate) struct LibraryHomeQuery {
+    limit: Option<usize>,
+}
+
+/// `GET /v1/library/home`: private local play history (`play-history.json`, never synced),
+/// phone-added songs/albums, and forgotten bookmarks on this phone.
+pub(crate) async fn library_home(State(p): State<Arc<Phone>>, Query(q): Query<LibraryHomeQuery>) -> Response {
+    let limit = q.limit.unwrap_or(12).clamp(1, 50);
+    let history = data::load_play_history(&p).unwrap_or_default();
+    let played_albums: Vec<Value> = history
+        .iter()
+        .filter_map(|e| {
+            e.album_id.map(|aid| {
+                json!({
+                    "id": aid,
+                    "title": e.album.as_deref().unwrap_or(&e.title),
+                    "album_artist": e.artist,
+                    "year": Value::Null,
+                })
+            })
+        })
+        .take(limit)
+        .collect();
+    let recently_played_items: Vec<Value> = history
+        .iter()
+        .take(limit)
+        .map(|e| {
+            if e.kind == "album" {
+                json!({
+                    "kind": "album",
+                    "id": e.album_id.map(|id| format!("lib-{id}")),
+                    "album_id": e.album_id,
+                    "title": e.title,
+                    "artist": e.artist,
+                    "image": e.image,
+                })
+            } else {
+                json!({
+                    "kind": "track",
+                    "id": e.track_id.map(|id| format!("lib-{id}")),
+                    "track_id": e.track_id,
+                    "uri": e.uri,
+                    "page": e.uri.as_deref().and_then(super::item::song_page),
+                    "playable": e.uri,
+                    "title": e.title,
+                    "artist": e.artist,
+                    "album": e.album,
+                    "image": e.image,
+                    "duration_ms": e.duration_ms,
+                })
+            }
+        })
+        .collect();
+
+    let songs = p.songs.list();
+    let mut seen_albums: HashSet<i64> = HashSet::new();
+    let mut recently_added: Vec<Value> = Vec::new();
+    let mut added_items: Vec<Value> = Vec::new();
+    for s in songs.iter().rev() {
+        if added_items.len() >= limit {
+            break;
+        }
+        if let (Some(aid), Some(al)) = (s.album_id(), s.album.as_ref()) {
+            if seen_albums.insert(aid) {
+                let by = s
+                    .album_artist
+                    .clone()
+                    .or_else(|| (!s.artists.is_empty()).then(|| s.artists.join(", ")));
+                let img = s
+                    .cover
+                    .as_ref()
+                    .map(|_| format!("/v1/library/albums/{aid}/cover"));
+                recently_added.push(json!({
+                    "id": aid,
+                    "title": al,
+                    "album_artist": by,
+                    "year": s.year,
+                }));
+                added_items.push(json!({
+                    "kind": "album",
+                    "id": format!("lib-{aid}"),
+                    "album_id": aid,
+                    "title": al,
+                    "artist": by,
+                    "year": s.year,
+                    "image": img,
+                }));
+            }
+        } else {
+            added_items.push(json!({
+                "kind": "track",
+                "id": format!("lib-{}", s.id),
+                "track_id": s.id,
+                "uri": s.canonical,
+                "title": s.title,
+                "artist": (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+                "duration_ms": s.duration_ms,
+            }));
+        }
+    }
+
+    let cutoff = pm_pubky::ids::now_micros() / 1_000_000 - 60 * 24 * 3600;
+    let last_by_track: HashMap<i64, i64> = history
+        .iter()
+        .filter_map(|e| e.track_id.map(|id| (id, e.played_at)))
+        .collect();
+    let local_bms = data::load(&p).map(|l| l.bookmarks).unwrap_or_default();
+    let forgotten: Vec<Value> = songs
+        .iter()
+        .filter(|s| {
+            s.canonical.as_deref().is_some_and(|u| local_bms.contains_key(u))
+                && last_by_track.get(&s.id).copied().unwrap_or(0) < cutoff
+        })
+        .take(limit)
+        .map(super::songs::Song::track)
+        .collect();
+
+    Json(json!({
+        "recently_played": played_albums,
+        "recently_played_items": recently_played_items,
+        "recently_added": recently_added,
+        "added_items": added_items,
+        "forgotten": forgotten,
+    }))
+    .into_response()
+}
 
 /// How long a row is kept.
 const TTL: Duration = Duration::from_secs(5 * 60);
@@ -109,6 +243,101 @@ pub(crate) fn item_of(c: &Card, order: &[String], tidal_on: bool, qobuz_on: bool
     }))
 }
 
+fn norm_uri(u: &str) -> String {
+    let lo = u.trim().to_ascii_lowercase();
+    pm_model::MusicUri::parse(u)
+        .map(|m| m.to_url().to_ascii_lowercase())
+        .unwrap_or(lo)
+}
+
+fn known_track_keys(p: &Phone) -> (HashSet<String>, HashSet<(String, String)>) {
+    let mut uris = HashSet::new();
+    let mut pairs = HashSet::new();
+    for s in p.songs.list() {
+        if let Some(c) = &s.canonical {
+            uris.insert(norm_uri(c));
+        }
+        let artist = s
+            .artists
+            .first()
+            .map(|a| a.to_ascii_lowercase())
+            .unwrap_or_default();
+        pairs.insert((s.title.trim().to_ascii_lowercase(), artist));
+    }
+    if let Ok(l) = data::load(p) {
+        for u in l.bookmarks.keys() {
+            uris.insert(norm_uri(u));
+        }
+    }
+    (uris, pairs)
+}
+
+fn is_known_song(c: &Card, uris: &HashSet<String>, pairs: &HashSet<(String, String)>) -> bool {
+    if uris.contains(&norm_uri(&c.uri)) || c.also_on.iter().any(|a| uris.contains(&norm_uri(&a.uri))) {
+        return true;
+    }
+    if let Some(name) = c.name.as_deref() {
+        let t = name.trim().to_ascii_lowercase();
+        let a = c
+            .artist_hint()
+            .map(|x| x.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !t.is_empty() && (pairs.contains(&(t.clone(), a)) || pairs.contains(&(t, String::new()))) {
+            return true;
+        }
+    }
+    false
+}
+
+fn pod_item_of(c: &Card) -> Option<Value> {
+    if !c.is_ok() {
+        return None;
+    }
+    let image = c.image.as_deref().filter(|u| u.starts_with("https://"));
+    Some(json!({
+        "uri": c.uri,
+        "page": c.uri,
+        "title": c.name,
+        "artist": c.artist_hint(),
+        "description": c.description,
+        "image": image,
+        "kind": "podcast",
+        "site": c.site,
+        "pinakes_id": c.id,
+        "also_on": [],
+    }))
+}
+
+fn card_matches_phone_song(c: &Card, uris: &HashSet<String>) -> Option<Value> {
+    let matched =
+        uris.contains(&norm_uri(&c.uri)) || c.also_on.iter().any(|a| uris.contains(&norm_uri(&a.uri)));
+    if !matched {
+        return None;
+    }
+    let kind = kind_of(c)?;
+    let image = c.image.as_deref().filter(|u| u.starts_with("https://"));
+    Some(json!({
+        "uri": c.uri,
+        "page": c.uri,
+        "title": c.name,
+        "artist": c.artist_hint(),
+        "description": c.description,
+        "image": image,
+        "kind": kind,
+        "site": c.site,
+        "pinakes_id": c.id,
+        "also_on": [],
+    }))
+}
+
+pub(crate) async fn explore_section(
+    State(p): State<Arc<Phone>>,
+    Path(name): Path<String>,
+    Query(q): Query<HomeQuery>,
+) -> Response {
+    section(State(p), Path(name), Query(q)).await
+}
+
 pub(crate) async fn section(
     State(p): State<Arc<Phone>>,
     Path(name): Path<String>,
@@ -119,11 +348,17 @@ pub(crate) async fn section(
     }
     let (tidal_on, qobuz_on) = (tidal::streams(&p), qobuz::ready(&p).is_ok());
     let order = super::stored_play_order(p.store.as_ref());
-    let limit = q.limit.unwrap_or(12).clamp(1, 60);
+    let default_limit = if name == "tags" { 24 } else { 12 };
+    let limit = q.limit.unwrap_or(default_limit).clamp(1, 60);
     let window = q
         .window
         .filter(|w| ["24h", "7d", "30d"].contains(&w.as_str()))
         .unwrap_or_else(|| "7d".into());
+    let disc = data::discovery();
+    let pinakes: Option<&PinakesClient> = disc.as_ref().map(|d| d.pinakes()).or_else(|| client());
+    if name == "similar-people" {
+        return Json(json!({ "section": "similar-people", "people": [] })).into_response();
+    }
     if name == "tag" {
         let labels = q.labels.unwrap_or_default();
         if labels.trim().is_empty() {
@@ -136,7 +371,7 @@ pub(crate) async fn section(
                 return Json(v.clone()).into_response();
             }
         }
-        let Some(c) = client() else {
+        let Some(c) = pinakes else {
             return Json(json!({
                 "section": "tag",
                 "items": [],
@@ -189,20 +424,39 @@ pub(crate) async fn section(
             .insert(key, (Instant::now(), v.clone()));
         return Json(v).into_response();
     }
-    let key = format!(
-        "{name}|{window}|{limit}|{tidal_on}|{qobuz_on}|{}",
-        order.join(",")
-    );
-    if let Some((at, v)) = kept().lock().expect("home kept").get(&key) {
-        if at.elapsed() < TTL {
-            return Json(v.clone()).into_response();
-        }
+    let me = p
+        .pubky
+        .as_deref()
+        .map(|k| k.strip_prefix("pubky").unwrap_or(k).to_string());
+    if name == "yours" && me.is_none() {
+        return Json(json!({"section": "yours", "items": [], "needs": "pubky"})).into_response();
     }
-    // Nothing plays here without a service: no row, not an empty one
-    if !tidal_on && !qobuz_on {
+    if name == "following" && me.is_none() {
+        return Json(json!({"section": "following", "items": [], "collections": []})).into_response();
+    }
+    // Songs / albums / artists need a service connected; tags / podcasts / new-collections / yours don't
+    if matches!(
+        name.as_str(),
+        "trending-songs" | "trending-albums" | "trending-artists" | "new"
+    ) && !tidal_on
+        && !qobuz_on
+    {
         return Json(json!({"section": name, "items": []})).into_response();
     }
-    let Some(c) = client() else {
+    let cache_ok = !matches!(name.as_str(), "trending-songs" | "new" | "following" | "yours");
+    let key = format!(
+        "{name}|{window}|{limit}|{tidal_on}|{qobuz_on}|{}|{}",
+        order.join(","),
+        me.as_deref().unwrap_or("")
+    );
+    if cache_ok {
+        if let Some((at, v)) = kept().lock().expect("home kept").get(&key) {
+            if at.elapsed() < TTL {
+                return Json(v.clone()).into_response();
+            }
+        }
+    }
+    let Some(c) = pinakes else {
         return Json(
             json!({"section": name, "items": [], "error": "Pinakes can't be reached from this phone"}),
         )
@@ -216,6 +470,33 @@ pub(crate) async fn section(
         "trending-songs" => trending("MusicRecording"),
         "trending-albums" => trending("MusicAlbum"),
         "trending-artists" => trending("MusicGroup"),
+        "podcasts" => trending("PodcastSeries"),
+        "tags" => SearchQuery {
+            type_: Some("MusicRecording".into()),
+            facet: Some("tags".into()),
+            limit: Some(1),
+            ..Default::default()
+        },
+        "new-collections" => SearchQuery {
+            type_: Some("MusicPlaylist".into()),
+            scheme: Some("pubky".into()),
+            sort: Some("recent".into()),
+            limit: Some(limit),
+            ..Default::default()
+        },
+        "following" => SearchQuery {
+            reach: Some("following".into()),
+            viewer: me.clone(),
+            sort: Some("recent".into()),
+            limit: Some(limit * 3),
+            ..Default::default()
+        },
+        "yours" => SearchQuery {
+            author: me.clone(),
+            sort: Some("recent".into()),
+            limit: Some(limit * 3),
+            ..Default::default()
+        },
         _ => SearchQuery {
             type_: Some("MusicRecording,MusicAlbum,MusicGroup".into()),
             sort: Some("recent".into()),
@@ -223,24 +504,78 @@ pub(crate) async fn section(
             ..Default::default()
         },
     };
+    let (owned_uris, owned_pairs) =
+        if matches!(name.as_str(), "trending-songs" | "new" | "following" | "yours") {
+            known_track_keys(&p)
+        } else {
+            Default::default()
+        };
+    let dedup = matches!(name.as_str(), "trending-songs" | "new" | "following");
     let v = match c.search(&query).await {
-        Ok(page) => {
-            let items: Vec<Value> = page
-                .items
-                .iter()
-                .filter(|c| c.is_ok())
-                .filter_map(|c| item_of(c, &order, tidal_on, qobuz_on))
-                .take(limit)
-                .collect();
-            json!({"section": name, "items": items})
-        }
+        Ok(page) => match name.as_str() {
+            "tags" => {
+                let tags: Vec<(String, i64)> = page
+                    .facets
+                    .as_ref()
+                    .map(|f| f.tags.iter().map(|t| (t.label.clone(), t.count)).collect())
+                    .unwrap_or_default();
+                json!({"section": "tags", "items": [], "tags": tags})
+            }
+            "new-collections" => {
+                let cols: Vec<Value> = page
+                    .items
+                    .iter()
+                    .filter(|c| c.is_ok())
+                    .filter_map(|c| {
+                        let (user, id) = pm_pubky::schemas::post_key_and_id(&c.uri)?;
+                        Some(json!({
+                            "user": user,
+                            "id": id,
+                            "link": c.uri,
+                            "name": c.name.as_deref().unwrap_or(&id),
+                            "description": c.description,
+                            "items": c.group.as_ref().map(|g| g.size).unwrap_or(0),
+                            "covers": [],
+                            "updated_at": 0,
+                        }))
+                    })
+                    .take(limit)
+                    .collect();
+                json!({"section": "new-collections", "collections": cols, "items": []})
+            }
+            "podcasts" => {
+                let items: Vec<Value> = page.items.iter().filter_map(pod_item_of).take(limit).collect();
+                json!({"section": "podcasts", "items": items})
+            }
+            _ => {
+                let items: Vec<Value> = page
+                    .items
+                    .iter()
+                    .filter(|c| c.is_ok())
+                    .filter(|c| {
+                        !(dedup && kind_of(c) == Some("track") && is_known_song(c, &owned_uris, &owned_pairs))
+                    })
+                    .filter_map(|c| {
+                        item_of(c, &order, tidal_on, qobuz_on).or_else(|| {
+                            (name == "yours")
+                                .then(|| card_matches_phone_song(c, &owned_uris))
+                                .flatten()
+                        })
+                    })
+                    .take(limit)
+                    .collect();
+                json!({"section": name, "items": items})
+            }
+        },
         // (said, and not kept: it is asked again next time)
         Err(e) => return Json(json!({"section": name, "items": [], "error": e.to_string()})).into_response(),
     };
-    kept()
-        .lock()
-        .expect("home kept")
-        .insert(key, (Instant::now(), v.clone()));
+    if cache_ok {
+        kept()
+            .lock()
+            .expect("home kept")
+            .insert(key, (Instant::now(), v.clone()));
+    }
     Json(v).into_response()
 }
 
@@ -307,5 +642,189 @@ mod tests {
             item_of(&plain, &order, true, false).unwrap()["image"],
             Value::Null
         );
+    }
+
+    #[tokio::test]
+    async fn phone_discover_serves_extended_sections_and_dedups_owned_and_bookmarked() {
+        use axum::{routing::get, Json, Router};
+        let pinakes = Router::new().route(
+            "/v1/search",
+            get(|Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                let t = q.get("type").map(String::as_str).unwrap_or("");
+                let items = if t == "PodcastSeries" {
+                    vec![json!({
+                        "id": "pod-1",
+                        "uri": "https://example.com/pod/1",
+                        "status": "ok",
+                        "type": "PodcastSeries",
+                        "name": "Tape Notes"
+                    })]
+                } else {
+                    vec![
+                        json!({
+                            "id": "r-own",
+                            "uri": "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111",
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Owned On Phone",
+                            "also_on": [{"uri": "https://tidal.com/browse/track/10"}]
+                        }),
+                        json!({
+                            "id": "r-bm",
+                            "uri": "https://tidal.com/browse/track/20",
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Bookmarked Song"
+                        }),
+                        json!({
+                            "id": "r-fresh",
+                            "uri": "https://tidal.com/browse/track/30",
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Fresh Phone Track"
+                        }),
+                    ]
+                };
+                let facets = if q.get("facet").map(String::as_str) == Some("tags") {
+                    Some(json!({"tags": [{"label": "dub", "count": 5}]}))
+                } else {
+                    None
+                };
+                Json(json!({"items": items, "facets": facets, "total": items.len()}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let pin_srv = tokio::spawn(async move { axum::serve(listener, pinakes).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        // Seed a phone song with canonical MBID in music/songs.json before opening Phone
+        std::fs::create_dir_all(dir.path().join("music")).unwrap();
+        std::fs::write(
+            dir.path().join("music/songs.json"),
+            serde_json::to_vec(&vec![super::super::songs::Song {
+                id: 1,
+                file: "a.flac".into(),
+                title: "Owned On Phone".into(),
+                artists: vec!["Artist".into()],
+                album: None,
+                album_artist: None,
+                year: None,
+                track_no: None,
+                disc_no: None,
+                duration_ms: Some(180_000),
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                bytes: 100,
+                cover: None,
+                canonical: Some(
+                    "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111".into(),
+                ),
+            }])
+            .unwrap(),
+        )
+        .unwrap();
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: Some("pubkyzswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o".into()),
+            tidal: Default::default(),
+        })
+        .unwrap();
+        pm_sources::tidal::full::update(p.store.as_ref(), |st| {
+            st.enabled = true;
+            st.session = Some(pm_sources::tidal::full::Session {
+                access_token: "tok".into(),
+                refresh_token: None,
+                expires_at: i64::MAX,
+                user_id: Some("1".into()),
+                country: "US".into(),
+                session_id: None,
+                from: None,
+                client: pm_sources::tidal::full::ClientKind::Device,
+                unconfirmed: false,
+                named_client: None,
+            });
+        });
+        assert!(tidal::streams(&p), "tidal sign-in is active");
+        super::super::data::change(&p, |l| {
+            l.bookmarks
+                .insert("https://tidal.com/browse/track/20".into(), 100);
+        })
+        .unwrap();
+
+        let cfg = pm_pubky::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}"),
+            user_agent_contact: "test".into(),
+            ..Default::default()
+        };
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&cfg).unwrap(),
+            pm_pubky::NexusClient::new(&cfg).unwrap(),
+        ));
+
+        let body_json = |resp: Response| async move {
+            assert_eq!(resp.status(), StatusCode::OK);
+            let b = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+            serde_json::from_slice::<Value>(&b).unwrap()
+        };
+
+        super::super::data::TEST_DISCOVERY
+            .scope(disc, async {
+                let v = body_json(
+                    explore_section(
+                        State(p.clone()),
+                        Path("trending-songs".into()),
+                        Query(HomeQuery::default()),
+                    )
+                    .await,
+                )
+                .await;
+                let titles: Vec<&str> = v["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|x| x["title"].as_str())
+                    .collect();
+                assert_eq!(titles, vec!["Fresh Phone Track"], "{v}");
+
+                let tags_v = body_json(
+                    explore_section(State(p.clone()), Path("tags".into()), Query(HomeQuery::default())).await,
+                )
+                .await;
+                assert_eq!(tags_v["tags"][0][0], "dub", "{tags_v}");
+
+                let pod_v = body_json(
+                    explore_section(
+                        State(p.clone()),
+                        Path("podcasts".into()),
+                        Query(HomeQuery::default()),
+                    )
+                    .await,
+                )
+                .await;
+                assert_eq!(pod_v["items"][0]["title"], "Tape Notes", "{pod_v}");
+
+                // Yours keeps songs already in phone library / bookmarks
+                let yours_v = body_json(
+                    explore_section(
+                        State(p.clone()),
+                        Path("yours".into()),
+                        Query(HomeQuery::default()),
+                    )
+                    .await,
+                )
+                .await;
+                assert!(
+                    yours_v["items"].as_array().unwrap().len() >= 2,
+                    "yours preserves owned/bookmarked: {yours_v}"
+                );
+            })
+            .await;
+
+        pin_srv.abort();
+        p.close();
     }
 }

@@ -620,6 +620,14 @@ pub(crate) async fn recommendations(
             }
         }
     }
+    crate::home::filter_owned_or_bookmarked_songs(
+        &s,
+        &crate::accounts::Caller {
+            role: crate::accounts::Role::Owner,
+            key: None,
+        },
+        &mut items,
+    );
     Ok(Json(items))
 }
 

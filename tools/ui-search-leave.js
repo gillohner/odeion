@@ -20,8 +20,8 @@ const check = (cond, msg) => { if (cond) { ok++; console.log(`ok   ${msg}`); } e
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const emptyExplore = (section) => ({ body: { section, note: 'Nothing yet.' } });
 const exploreFixtures = {
-  '/discover/explore/tags': emptyExplore('tags'),
-  '/discover/explore/new-collections': emptyExplore('new-collections'),
+  '/discover/explore/tags': { body: { section: 'tags', tags: [['dub', 5]] } },
+  '/discover/explore/new-collections': { body: { section: 'new-collections', collections: [{ user: 'pk1', id: 'c1', link: '/collection/pk1/c1', name: 'Late Night Dub', items: 4 }] } },
   '/discover/explore/following': emptyExplore('following'),
   '/discover/explore/similar-people': emptyExplore('similar-people'),
 };
@@ -173,7 +173,7 @@ async function run(browser, width) {
       check(await page.locator('#sexplore').isVisible(), `${tag}: Search shows its empty Discover page`);
       check(await page.locator('#main p.muted.small').first().isVisible() && /your library, your services and Pubky at once/i.test(await page.locator('#main p.muted.small').first().innerText()), `${tag}: Search hint copy shown above Discover`);
       check(await page.locator('#ex-tags').getByText('Tags to explore').isVisible(), `${tag}: Discover Tags section rendered inside #sexplore`);
-      check(await page.locator('#ex-new-collections').getByText('Nothing yet.').isVisible(), `${tag}: Discover section renders settled response ('Nothing yet.') inside #sexplore`);
+      check(await page.locator('#ex-new-collections').getByText('Late Night Dub').isVisible(), `${tag}: Discover New collections section renders inside #sexplore`);
       check(await page.locator('[data-bnav="search"]').getAttribute('aria-current') === 'page', `${tag}: the bottom bar's Search tab stays on`);
       check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'search'), `${tag}: the box keeps the focus to type again`);
       check(await page.evaluate(() => history.length) === depth, `${tag}: no new history entry`);

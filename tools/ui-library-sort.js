@@ -482,7 +482,7 @@ async function tilePlay(browser, width, mobile) {
 // tile's place in the list. Now that the Play shows on a touch screen this matters on a phone.
 async function seeAllTilePlay(browser, width, mobile) {
   const items = [0, 1, 2].map((i) => ({ kind: 'album', uri: `https://musicbrainz.org/release-group/0000000${i}-0000-4000-8000-000000000000`, title: `Trending ${i}`, artist: 'Sefa' }));
-  const { page, context, state } = await fx.create(browser, width, { mobile, fixtures: { ...fixtures, '/home/trending-albums': { body: { section: 'trending-albums', items, tags: [] } } } });
+  const { page, context, state } = await fx.create(browser, width, { mobile, fixtures: { ...fixtures, '/discover/explore/trending-albums': { body: { section: 'trending-albums', items, tags: [] } } } });
   const at = `${width}${mobile ? ' touch' : ''}`;
   try {
     await fx.go(page, '/home/trending-albums');
