@@ -72,17 +72,24 @@
           const hc = $('[data-hsconnect]', main); if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) render(); };
           const sn = $('#smartnew'); if (sn) sn.onclick = () => setView('smart-edit', 'new');
           const createEmpty = async () => {
-            const r = await choiceDialog({ title: 'New collection', field: { label: 'Name', placeholder: 'e.g. Sunday morning', required: true }, choices: [{ label: 'Create', value: 'create', primary: true }] });
-            if (!r || !r.text) return;
             const gen = navGen;
-            try {
-              const made = await api('POST', '/playlists', { name: r.text });
-              keepMade(made && made.summary);
-              toast(`Created “${r.text}”`);
-              if (gen !== navGen || state.view !== 'playlists') return;
-              if (made && made.summary && made.summary.id) setView('playlist', made.summary.id);
-              else render();
-            } catch (e) { toast(e.message, 'error'); }
+            let made = null; let closed = false;
+            const r = await choiceDialog({
+              title: 'New collection',
+              field: { label: 'Name', placeholder: 'e.g. Sunday morning', required: true },
+              choices: [{ label: 'Create', value: 'create', primary: true }],
+              onPick: async ({ text, focusField }) => {
+                if (!text) { focusField(); return false; }
+                made = await api('POST', '/playlists', { name: text });
+                keepMade(made && made.summary);
+                toast(`Created “${text}”`);
+                if (closed && gen === navGen && state.view === 'playlists') render();
+              },
+            });
+            closed = true;
+            if (!r || !made || gen !== navGen || state.view !== 'playlists') return;
+            if (made.summary && made.summary.id) setView('playlist', made.summary.id);
+            else render();
           };
           const createFromQueue = async () => {
             if (queueSaving) { toast('Still saving the queue as a collection…', 'wait'); return; }
@@ -91,11 +98,23 @@
             if (zId !== BROWSER && !needZone(zId)) return;
             if (zId === BROWSER && !state.browserQueue.length) { toast('Nothing in the queue yet', 'error'); return; }
             const def = zId === BROWSER ? `Queue · ${hereName().toLowerCase()}` : `Queue · ${(z && z.name) || 'zone'}`;
-            const r = await choiceDialog({ title: 'New collection from the queue', field: { label: 'Name', value: def, required: true }, choices: [{ label: 'Create', value: 'create', primary: true }] });
-            if (!r || !r.text) return;
             const gen = navGen;
-            const summary = await saveQueueCollection(zId, { name: r.text, verb: 'Created', refresh: false });
-            if (summary && gen === navGen && state.view === 'playlists') setView('playlist', summary.id);
+            let summary = null; let closed = false;
+            const r = await choiceDialog({
+              title: 'New collection from the queue',
+              field: { label: 'Name', value: def, required: true },
+              choices: [{ label: 'Create', value: 'create', primary: true }],
+              onPick: async ({ text, focusField }) => {
+                if (!text) { focusField(); return false; }
+                summary = await saveQueueCollection(zId, { name: text, verb: 'Created', refresh: false, rethrow: true });
+                if (!summary) return false;
+                if (closed && gen === navGen && state.view === 'playlists') render();
+              },
+            });
+            closed = true;
+            if (!r || !summary || gen !== navGen || state.view !== 'playlists') return;
+            if (summary.id) setView('playlist', summary.id);
+            else render();
           };
           const openSharedLink = async () => {
             const gen = navGen;
@@ -186,33 +205,43 @@
               };
               keyAct(b);
             });
+            const unfollowJobs = state.unfollowJobs || (state.unfollowJobs = new Map());
             $$('[data-funfollow]', box).forEach((b) => {
-              b.onclick = async (e) => {
+              b.onclick = (e) => {
                 e.stopPropagation();
                 const idx = Number(b.dataset.funfollow); const f = list[idx];
                 const link = f && f.link;
                 if (!link) return;
+                const sel = `[data-funfollow][data-link="${CSS.escape(link)}"]`;
+                const cur = unfollowJobs.get(link);
+                if (cur && cur.p) return cur.p;
                 const had = document.activeElement === b;
-                const act = watchAct(had, b);
-                try {
-                  await api('DELETE', `/bookmarks?uri=${encodeURIComponent(link)}`);
-                  state.followedGen = (state.followedGen || 0) + 1;
-                  state.followedReq = null;
-                  const cur = Array.isArray(state.followedCache) ? state.followedCache : list;
-                  const next = cur.filter((x) => x.link !== link);
-                  state.followedCache = next;
-                  homeCache.clear();
-                  toast(`Unfollowed “${f.name || 'collection'}”`);
-                  const nextItem = next[Math.min(idx, Math.max(0, next.length - 1))];
-                  renderFollowed(next, null, had && !act.acted() ? { link: (nextItem && nextItem.link) || null, kind: 'tile' } : null);
-                } catch (er) {
-                  toast(er.message, 'error');
-                  if (b.isConnected && had && !act.acted() && lostFocus()) b.focus({ preventScroll: true });
-                } finally {
-                  act.stop();
-                }
+                const act = watchAct(had, sel);
+                return trackBusyJob(unfollowJobs, link, sel, { type: 'redrawn' }, async () => {
+                  try {
+                    await api('DELETE', `/bookmarks?uri=${encodeURIComponent(link)}`);
+                    state.followedGen = (state.followedGen || 0) + 1;
+                    state.followedReq = null;
+                    const curList = Array.isArray(state.followedCache) ? state.followedCache : list;
+                    const next = curList.filter((x) => x.link !== link);
+                    state.followedCache = next;
+                    homeCache.clear();
+                    toast(`Unfollowed “${f.name || 'collection'}”`);
+                    const nextItem = next[Math.min(idx, Math.max(0, next.length - 1))];
+                    if (navGen === plNavGen && state.view === 'playlists') renderFollowed(next, null, had && !act.acted() ? { link: (nextItem && nextItem.link) || null, kind: 'tile' } : null);
+                  } catch (er) {
+                    toast(er.message, 'error');
+                    if (navGen === plNavGen && had && !act.acted() && lostFocus()) {
+                      const nb = b.isConnected ? b : $(sel, main);
+                      if (nb) nb.focus({ preventScroll: true });
+                    }
+                  } finally {
+                    act.stop();
+                  }
+                });
               };
             });
+            reapplyBusyJobs(box, unfollowJobs);
           };
           const loadFollowed = async (fresh, hadFocus = null) => {
             const box = $('#plfollowedBox', main);
@@ -267,8 +296,8 @@
             b.onclick = (e) => {
               e.stopPropagation();
               const sid = b.dataset.splay;
-              return readAndPlay('Smart collection', (signal) => api('GET', `/smart/${encodeURIComponent(sid)}/tracks`, undefined, { signal }), async (d, ask, turn, gen) => {
-                const songs = (typeof smartSongsOf === 'function' ? smartSongsOf(d) : []).filter((t) => !t.unavailable && (t.track_id != null || t.uri));
+              return readAndPlay('Smart collection', (signal) => api('GET', `/smart/${encodeURIComponent(sid)}/tracks`, undefined, { signal }), async (d, ask, turn, gen, libGen) => {
+                const songs = (typeof smartSongsOf === 'function' ? smartSongsOf(d, libGen) : []).filter((t) => !t.unavailable && (t.track_id != null || t.uri));
                 if (!songs.length) { toast('Nothing here plays on your services', 'error'); return false; }
                 return playSongs(songs, 0, 'replace', null, b, undefined, { shuffle: false, ask, turn, gen });
               });
@@ -287,9 +316,10 @@
           const pageKey = `person:${pid}`; const again = redrawing(pageKey);
           if (!again) loading();
           // (the keyboard may have gone on to another control of the page meanwhile: that one goes too)
+          const [backView, backName] = homeFallback();
           const inPage = () => main.contains(document.activeElement) && document.activeElement !== main;
           const had = inPage(); const act = watchAct(had);
-          let pg; try { pg = await api('GET', `/profiles/${pid}`); } catch (e) { act.stop(); if (!live()) return; const still = inPage(); state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn('home', 'Home') + failedHtml(e); if ((still || (had && !act.acted())) && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); } break; }
+          let pg; try { pg = await api('GET', `/profiles/${pid}`); } catch (e) { act.stop(); if (!live()) return; const still = inPage(); state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn(backView, backName) + failedHtml(e); if ((still || (had && !act.acted())) && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); } break; }
           act.stop();
           if (!live()) return;
           // Their homeserver may not answer: said as such, with Try again, not as "no shared collections"
@@ -360,12 +390,15 @@
               await render();
               return true;
             }
+            const tagUpdated = !next.tagged_error || !!curPg.tagged_error;
+            if (tagUpdated) {
+              curPg = { ...curPg, tags: next.tags || [], tagged: next.tagged || [], tagged_error: next.tagged_error };
+            }
             if (next.follow_known !== false || curPg.follow_known === false) {
               curPg = { ...curPg, following: next.following, follow_known: next.follow_known, profile_url: next.profile_url || curPg.profile_url, name: next.name || curPg.name, you: next.you };
               drawFollowArea(curPg);
             }
-            if (!next.tagged_error || !!curPg.tagged_error) {
-              curPg = { ...curPg, tags: next.tags || [], tagged: next.tagged || [], tagged_error: next.tagged_error };
+            if (tagUpdated) {
               drawTagsSec(curPg);
             }
             return false;
@@ -397,14 +430,14 @@
               }
             };
           };
-          main.innerHTML = backBtn('home', 'Home')
+          main.innerHTML = backBtn(backView, backName)
             + `<div class="hero person"><div class="art ${pg.avatar ? 'round' : 'placeholder'} monogram" style="background:linear-gradient(135deg, hsl(${hue(pid)} 35% 34%), hsl(${hue(pid)} 35% 20%));border-radius:50%" aria-hidden="true"><span>${esc(initials(pg.name))}</span>${pg.avatar ? heroImg(pg.avatar, true) : ''}</div><div><div class="eyebrow">${['Person on Pubky', pg.you ? 'you' : '', pg.followed_by ? 'follows you' : ''].filter(Boolean).join(' · ')}</div><h1>${esc(pg.name)}</h1><p class="sub">${keyHtml(pid)}</p>${pg.status ? `<p class="muted">${esc(pg.status)}</p>` : ''}${pg.bio ? `<p class="blurb">${esc(pg.bio)}</p>` : ''}
               <div id="pfollowArea">${followAreaHtml(pg)}</div>
               ${links ? `<div class="chips" style="margin-top:10px">${links}</div>` : ''}${pg.known === false ? '<p class="muted small">No Pubky profile found.</p>' : `<p class="muted small">${countOf(pg.followers || 0, 'followers')} · ${pg.following_count || 0} following</p>`}</div></div>`
             + `<section class="section" id="pshared">${sharedHtml(sh)}</section>`
             + `<section class="section" id="ptags"><div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(pg.tags || []).length ? `<div class="chips">${pg.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-ptag="${esc(l)}"`, title: `#${l} · ${c}` })).join('')}</div>` : pg.tagged_error ? '<p class="muted small">Could not load their tags from Pubky.</p>' : '<p class="muted small">No music tags from them on Pubky yet.</p>'}</section>`
             + (phoneMode() && !tagged.length && !pg.tagged_error ? '' : `<section class="section" id="ptaggedSec">${taggedHtml(pg)}</section>`);
-          $('[data-back]', main).onclick = () => goBack('home');
+          $('[data-back]', main).onclick = () => goBack(backView);
           const bindTagsAndTagged = (page) => {
             const list = page.tagged || [];
             $$('[data-ptag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.ptag }));
@@ -632,7 +665,7 @@
           const playable0 = songs0.filter((t) => !t.unavailable && !t.card);
           const songCount0 = songs0.filter((t) => !t.card).length; const linkCount0 = songs0.length - songCount0;
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic((shCurSp.play_from.items || []).map((r) => r.image), sp.summary.name)}<div><div class="eyebrow">Shared collection · by ${byAuthor}</div><h1>${esc(sp.summary.name)}</h1><p class="sub" id="shsub">${countOf(songCount0, 'songs')}${linkCount0 ? ` · ${countOf(linkCount0, 'links')}` : ''} · ${playable0.length} play here</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${shPlayTitle(songs0, songCount0, !shPfDone)}>${icon('play')} Play</button>${canFollow ? `<button class="btn" id="shfollow" disabled style="visibility:hidden">${icon('plus')} Follow</button>` : ''}${can('owner_music') ? `<button class="btn" id="shcopy">${icon('copy')} Duplicate</button>` : ''}<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button></div>${canTag() && sp.summary.link ? '<div class="pl-tags" id="shtags"></div>' : ''}</div></div>`
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${shPlayTitle(songs0, songCount0, !shPfDone)}>${icon('play')} Play</button>${canFollow ? `<button class="btn" id="shfollow" disabled style="visibility:hidden">${icon('plus')} Follow</button>` : ''}${can('owner_music') ? `<button class="btn" id="shcopy">${icon('copy')} Duplicate</button>` : ''}${sp.summary.link ? `<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button>` : ''}</div>${canTag() && sp.summary.link ? '<div class="pl-tags" id="shtags"></div>' : ''}</div></div>`
             + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on ${phoneMode() ? 'this phone' : 'your node'}</span></div>${songs0.length ? songRows(songs0, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
             + (sp.summary.description ? `<section class="section"><div class="section-head"><h3>About</h3></div><p>${esc(sp.summary.description)}</p></section>` : '');
           bindSongRows($('#shsongs'), songs0, { play: playSharedRow });
@@ -683,7 +716,7 @@
           }
           // (no list kept yet: read now, for Add to collection…)
           const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/collections/${a.id}/duplicate`); clearPlPf(); keepMade(d && d.summary); if (!state.playlists.length || state.playlistsFailed) readPlaylists(true); toast(`Duplicated “${(d && d.summary && d.summary.name) || 'collection'}” to your collections`); const v = state.viewArg || {}; if (d && d.summary && d.summary.id && state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
-          $('#shlink').onclick = async () => { toast(await copyText(sp.summary.link) ? 'Link copied' : sp.summary.link); };
+          const shl = $('#shlink', main); if (shl) shl.onclick = async () => { toast(await copyText(sp.summary.link) ? 'Link copied' : sp.summary.link); };
           const drawFollowSlot = (bm) => {
             if (!live()) return;
             const cur = $('#shfollow', main);
@@ -999,12 +1032,31 @@
             const next = { ...(o0 || {}), ask, gen };
             return zid === BROWSER ? fn({ ...next, turn: hereTurn() }) : withTurn(zid, next, fn);
           };
+          const holdPlaySpin = (el, fn) => {
+            const row = el && el.closest ? el.closest('[data-srow]') : null;
+            const sel = !el ? null
+              : el.id ? `#${CSS.escape(el.id)}`
+              : el.matches && el.matches('[data-sticky-play]') ? '[data-sticky-play]'
+              : row ? (el.matches('[data-splay]') ? '[data-splay]' : '')
+              : null;
+            // (a row by its song and which copy of it, plPlaceOf: one above it can go or move meanwhile)
+            const keys = d.playlist.items.map((it) => it.uri); const song = row && sel != null && !el.id ? keys[Number(row.dataset.srow)] : null;
+            const copy = song == null ? 0 : keys.slice(0, Number(row.dataset.srow)).filter((x) => x === song).length;
+            const p = busy(el, fn);
+            if (p && typeof p.then === 'function' && (sel || song != null)) {
+              const wait = { id: plId, gen: navGen, sel, song, copy, p, at: Date.now() };
+              state.plPlayWait = wait;
+              const clear = () => { if (state.plPlayWait === wait) state.plPlayWait = null; };
+              p.then(clear, clear);
+            }
+            return p;
+          };
           const playPlRow = (list, idx, how, pfArg, anchorEl, fallback, opts) => {
             const spinEl = anchorEl && anchorEl.matches && anchorEl.matches('[data-srow]') ? ($('[data-splay]', anchorEl) || anchorEl) : anchorEl;
             if (mine || !phoneMode() || !pfPending) return playSongs(list, idx, how, pfArg, anchorEl, fallback, opts);
             const add = how === 'next' || how === 'end';
             const gen = (opts && opts.gen) ?? navGen;
-            return busy(spinEl, () => takeTurn({ ...(opts || {}), how, gen }, async (o) => {
+            return holdPlaySpin(spinEl, () => takeTurn({ ...(opts || {}), how, gen }, async (o) => {
               const resolved = await pfP;
               if (!add && overtaken(o.ask)) return false;
               const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
@@ -1100,12 +1152,23 @@
               return playSongs(list, 0, 'replace', null, anchorEl, undefined, o);
             };
             if (!wait) return runOwner({ shuffle, gen });
-            return busy(anchorEl, () => takeTurn({ shuffle, gen }, runOwner));
+            return holdPlaySpin(anchorEl, () => takeTurn({ shuffle, gen }, runOwner));
           };
           $('#plplay').onclick = (e) => (isBrowser() ? playAll(false, e.currentTarget) : playPlaylist(d.summary.id));
           if (songsHere) stickyHead(d.summary.name, (el) => (isBrowser() ? playAll(false, el) : playPlaylist(d.summary.id)));
           { const sh = $('#plshuffle'); if (sh) sh.onclick = (e) => playAll(true, e.currentTarget); }
           $('#plzone').onclick = (e) => { const pz = e.currentTarget; playOnMenu(pz, () => (!songsHere ? null : isBrowser() ? playAll(false, pz) : playPlaylist(d.summary.id))); };
+          {
+            const pw = state.plPlayWait;
+            if (pw && pw.id === plId && pw.gen === navGen) {
+              const j = pw.song == null ? -1 : plPlaceOf(d.playlist.items.map((it) => it.uri), pw.song, pw.copy);
+              const wb = pw.song == null ? $(pw.sel, main) : j < 0 ? null : $(`#plsongs [data-srow="${j}"] ${pw.sel}`.trim(), main);
+              if (wb && !BUSY.has(wb)) {
+                busy(wb, () => pw.p.catch(() => {}), { type: 'redrawn' });
+                if (Date.now() - pw.at >= 150) wb.classList.add('is-spinning');
+              }
+            }
+          }
           // Name and description (second review: a playlist couldn't be renamed or described)
           const editField = async (key, label, value) => {
             let saved = false; let closed = false; let act = null; const gen = navGen; // (act: a click or key of theirs once the dialog is closed)
@@ -1363,32 +1426,47 @@
             const bindSyncRetry = () => {
               const btn = $('#plsyncretry', main);
               if (!btn) return;
-              btn.onclick = async () => {
+              const activeRetry = state.plSyncRetry && state.plSyncRetry.id === plId && state.plSyncRetry.gen === syncGen ? state.plSyncRetry : null;
+              if (activeRetry && !BUSY.has(btn)) {
+                busy(btn, () => activeRetry.p.catch(() => {}), { type: 'redrawn' });
+                if (Date.now() - activeRetry.at >= 150) btn.classList.add('is-spinning');
+              }
+              btn.onclick = () => {
+                if (state.plSyncRetry && state.plSyncRetry.id === plId && state.plSyncRetry.gen === syncGen) return state.plSyncRetry.p;
                 const had = document.activeElement === btn;
-                const act = watchAct(had, btn);
-                try {
-                  await api('POST', '/pubky/sync').catch(() => null);
-                  const [inf, cur] = await Promise.all([
-                    api('GET', '/info').catch(() => null),
-                    api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),
-                  ]);
-                  if (drawStale()) return;
-                  if (cur) {
-                    if (inf) state.info = inf;
-                    await render();
-                    if (had && !act.acted() && syncGen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
-                      const to = $('#plsyncretry', main) || $('#plshare', main) || $('#plmore', main);
-                      if (to) to.focus({ preventScroll: true });
+                const act = watchAct(had, '#plsyncretry');
+                const p = (async () => {
+                  try {
+                    await api('POST', '/pubky/sync').catch(() => null);
+                    const [inf, cur] = await Promise.all([
+                      api('GET', '/info').catch(() => null),
+                      api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),
+                    ]);
+                    if (syncGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                    if (cur) {
+                      if (state.plSyncRetry && state.plSyncRetry.p === p) state.plSyncRetry = null;
+                      if (inf) state.info = inf;
+                      await render();
+                      if (had && !act.acted() && syncGen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
+                        const to = $('#plsyncretry', main) || $('#plshare', main) || $('#plmore', main);
+                        if (to) to.focus({ preventScroll: true });
+                      }
                     }
+                  } finally {
+                    act.stop();
+                    if (state.plSyncRetry && state.plSyncRetry.p === p) state.plSyncRetry = null;
                   }
-                } finally { act.stop(); }
+                })();
+                state.plSyncRetry = { id: plId, gen: syncGen, p, at: Date.now() };
+                return p;
               };
             };
             bindSyncRetry();
-            // (not under an open menu or dialog, nor while a box or field is in use. A button's focus is no reason
+            // (not under an open menu or dialog, nor while a box, field, or Play/sync press is waiting. A button's focus is no reason
             // to wait: it could stay there for good, and the redraw gives it back)
             const syncHeld = () => !menuEl.hidden || !!$('dialog[open]') || !zonePop.hidden || !qPanel.hidden || !volPop().hidden || !jobPop().hidden
-              || (main.contains(document.activeElement) && document.activeElement.matches('input, textarea, select'));
+              || (main.contains(document.activeElement) && document.activeElement.matches('input, textarea, select'))
+              || !!$('.is-busy', main);
             const applySyncRedraw = async (inf) => {
               const retryBtn = $('#plsyncretry', main);
               const hadRetry = !!retryBtn && document.activeElement === retryBtn;

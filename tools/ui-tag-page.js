@@ -22,6 +22,9 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (page, fn, arg = null, timeout = 8000) => { const end = Date.now() + timeout; for (;;) { const v = await page.evaluate(fn, arg).catch(() => null); if (v) return v; if (Date.now() > end) return null; await sleep(50); } };
 
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
+
 const PINAKES = 'bad request: tags allows at most 5 labels, or 3 with match=all; each is 1–128 bytes';
 const item = (t) => ({ kind: 'other', title: t, name: t, description: 'A fixture page', site: 'example.com', uri: `https://example.com/${encodeURIComponent(t)}` });
 const CO = [['live', 4], ['a-rather-long-tag-label-that-has-to-wrap', 3], ['track', 2], ['dracula', 2]];
@@ -59,7 +62,7 @@ const read = (page) => page.evaluate(() => {
 const fits = (r) => r.wide <= 0 && r.right <= r.vw;
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
   for (const w of [360, 390, 1440]) {
     // ---- two tags, Pubky answers with an error ----
     {
@@ -208,8 +211,9 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       check(!state.errors.length, `${w}: no page errors with Try again${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
       await context.close();
     }
-    // ---- mixed tag results (songs, tiles, events) keep spacing and Also tagged alignment ----
+    // ---- mixed tag results (songs, tiles, collections, people, events) keep spacing and Also tagged alignment ----
     {
+      const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       const { page, context, state } = await open(browser, w, '/tag/electronic', () => ({
         body: {
           items: [
@@ -217,42 +221,60 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
             { kind: 'album', title: 'Album One', artist: 'Artist', uri: 'https://musicbrainz.org/release-group/b1a9c0e9-d987-4042-ae91-78d6a3267d69' },
             { kind: 'concert', title: 'Live set', description: 'Sat 20:00', site: 'ra.co', uri: 'https://ra.co/events/1' },
           ],
+          collections: [{ id: '0035WKVKQDHSP', user: PK, name: 'Dawn Drone', items: 2, covers: [] }],
+          people: [{ id: PK, name: 'Alice', reason: 'Tagged #electronic', tags: ['electronic'], following: false, follow_known: true }],
           tags: [['electronic', 4], ['live', 3], ['ambient', 2]],
         },
       }));
-      await until(page, () => !!document.querySelector('#tagbody [data-hopen]') && !!document.querySelector('#tagcotags .ptag'));
+      await until(page, () => !!document.querySelector('#tagbody [data-hopen]') && !!document.querySelector('#tagbody .hpeople') && !!document.querySelector('#tagcotags .ptag'));
       const g = await page.evaluate(() => {
-        const list1 = document.querySelector('#tagbody > .list');
-        const grid = document.querySelector('#tagbody > [data-hgrid]');
-        const list2 = grid && grid.nextElementSibling;
+        const kids = [...document.querySelectorAll('#tagbody > *')];
+        const gaps = kids.slice(1).map((el, i) => Math.round(el.getBoundingClientRect().top - kids[i].getBoundingClientRect().bottom));
         const chips = document.querySelector('#tagcotags .chips');
         const lbl = chips && chips.querySelector('span');
         const chip = chips && chips.querySelector('.ptag');
         const lr = lbl && lbl.getBoundingClientRect();
         const cr = chip && chip.getBoundingClientRect();
         return {
-          gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
-          gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
+          gaps,
           align: chips ? getComputedStyle(chips).alignItems : '',
           lblH: lr ? Math.round(lr.height) : 0,
           chipH: cr ? Math.round(cr.height) : 0,
           midDiff: lr && cr ? Math.abs((lr.top + lr.height / 2) - (cr.top + cr.height / 2)) : 99,
         };
       });
-      check(g.gap1 >= 16 && g.gap2 >= 16, `${w}: tag page songs, tiles and events keep vertical gaps (${g.gap1} px, ${g.gap2} px)`);
+      check(g.gaps.length === 4 && g.gaps.every((px) => px >= 16), `${w}: tag page songs, tiles, collections, people and events keep vertical gaps (${JSON.stringify(g.gaps)})`);
       check(g.align === 'center' && g.lblH > 0 && g.lblH < g.chipH - 4 && g.midDiff <= 2, `${w}: Also tagged label centers beside tag chips (align ${g.align}, ${g.lblH} vs ${g.chipH} px, diff ${g.midDiff.toFixed(1)})`);
       check(!state.errors.length, `${w}: no page errors on mixed tag page`);
       await page.screenshot({ path: path.join(SHOTS, `mixed-tags-${w}.png`) });
       await context.close();
     }
+    // ---- collections-first tag page keeps 0 px top margin on .hcols ----
+    {
+      const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
+      const { page, context } = await open(browser, w, '/tag/collections-only', () => ({
+        body: {
+          items: [],
+          collections: [{ id: '0035WKVKQDHSP', user: PK, name: 'Dawn Drone', items: 2, covers: [] }],
+          tags: [],
+        },
+      }));
+      await until(page, () => !!document.querySelector('#tagbody .hcols'));
+      const firstMt = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('#tagbody .hcols')).marginTop) || 0);
+      check(firstMt === 0, `${w}: collections-first #tagbody has 0 px top margin on .hcols (${firstMt} px)`);
+      await context.close();
+    }
     // ---- same spacing inside Home section card (.hbody) and full Home section page (#hsfull) ----
     {
+      const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       const mixedHome = {
         items: [
           { kind: 'track', title: 'Song One', artist: 'Artist', uri: fx.SONG },
           { kind: 'album', title: 'Album One', artist: 'Artist', uri: 'https://musicbrainz.org/release-group/b1a9c0e9-d987-4042-ae91-78d6a3267d69' },
           { kind: 'concert', title: 'Live set', description: 'Sat 20:00', site: 'ra.co', uri: 'https://ra.co/events/1' },
         ],
+        collections: [{ id: '0035WKVKQDHSP', user: PK, name: 'Dawn Drone', items: 2, covers: [] }],
+        people: [{ id: PK, name: 'Alice', reason: 'Tagged #electronic', tags: ['electronic'], following: false, follow_known: true }],
         tags: [],
       };
       const { page, context, state } = await fx.create(browser, w, {
@@ -271,29 +293,19 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       });
       await page.setViewportSize({ width: w, height: 900 });
       await fx.go(page, '/home/following');
-      await until(page, () => !!document.querySelector('#hsfull [data-hopen]'));
+      await until(page, () => !!document.querySelector('#hsfull [data-hopen]') && !!document.querySelector('#hsfull .hpeople'));
       const hg = await page.evaluate(() => {
-        const list1 = document.querySelector('#hsfull > .list');
-        const grid = document.querySelector('#hsfull > [data-hgrid]');
-        const list2 = grid && grid.nextElementSibling;
-        return {
-          gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
-          gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
-        };
+        const kids = [...document.querySelectorAll('#hsfull > *')];
+        return kids.slice(1).map((el, i) => Math.round(el.getBoundingClientRect().top - kids[i].getBoundingClientRect().bottom));
       });
-      check(hg.gap1 >= 16 && hg.gap2 >= 16, `${w}: full Home section keeps vertical gaps (${hg.gap1} px, ${hg.gap2} px)`);
+      check(hg.length === 4 && hg.every((px) => px >= 16), `${w}: full Home section keeps vertical gaps (${JSON.stringify(hg)})`);
       await fx.go(page, '/');
-      await until(page, () => !!document.querySelector('#h-following .hbody [data-hopen]'));
+      await until(page, () => !!document.querySelector('#h-following .hbody [data-hopen]') && !!document.querySelector('#h-following .hbody .hpeople'));
       const cg = await page.evaluate(() => {
-        const list1 = document.querySelector('#h-following .hbody > .list');
-        const grid = document.querySelector('#h-following .hbody > [data-hgrid]');
-        const list2 = grid && grid.nextElementSibling;
-        return {
-          gap1: list1 && grid ? Math.round(grid.getBoundingClientRect().top - list1.getBoundingClientRect().bottom) : -1,
-          gap2: grid && list2 ? Math.round(list2.getBoundingClientRect().top - grid.getBoundingClientRect().bottom) : -1,
-        };
+        const kids = [...document.querySelectorAll('#h-following .hbody > *')];
+        return kids.slice(1).map((el, i) => Math.round(el.getBoundingClientRect().top - kids[i].getBoundingClientRect().bottom));
       });
-      check(cg.gap1 >= 16 && cg.gap2 >= 16, `${w}: Home card (.hbody) keeps vertical gaps (${cg.gap1} px, ${cg.gap2} px)`);
+      check(cg.length === 4 && cg.every((px) => px >= 16), `${w}: Home card (.hbody) keeps vertical gaps (${JSON.stringify(cg)})`);
       check(!state.errors.length, `${w}: no page errors on mixed Home pages`);
       await context.close();
     }
@@ -386,6 +398,125 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
         check(!state.errors.length, `${w}: no page errors in node tag navigation`);
         await context.close();
       }
+    }
+  }
+  // ---- phone: Tag page people cards (.hperson-row) and Smart collection editor inputs at 200% text zoom ----
+  {
+    const BEN = 'pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy';
+    const TAG_FIX = {
+      '/pubky': { body: { user: 'o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo', name: 'Me', connected: true } },
+      '/home/tag': {
+        body: {
+          items: [item('On ambient')],
+          tags: [['chill', 4]],
+          people: [{
+            id: BEN,
+            name: 'Ben Harper',
+            reason: 'Tagged #ambient and 4 more',
+            tags: ['ambient', 'chill', 'dub-techno'],
+            following: false,
+            follow_known: true,
+          }],
+        },
+      },
+      '/smart/preview': { body: { tracks: [fx.track], matched: 1 } },
+    };
+    for (const cfg of [
+      { label: '320-phone', width: 320, mobile: true, touch: true, zoom: 1, wrap: true },
+      { label: '360-phone', width: 360, mobile: true, touch: true, zoom: 1, wrap: false },
+      { label: '412-android', width: 412, mobile: true, touch: true, zoom: 1, android: true, wrap: false },
+      { label: '800-layout-phone', width: 800, mobile: false, touch: false, zoom: 1, layoutPhone: true, wrap: false },
+      { label: '360-phone-z130', width: 360, mobile: true, touch: true, zoom: 1.3, wrap: true },
+      { label: '360-phone-z200', width: 360, mobile: true, touch: true, zoom: 2, wrap: true },
+      { label: '320-phone-z200', width: 320, mobile: true, touch: true, zoom: 2, wrap: true },
+    ]) {
+      const { page, context, state } = await fx.create(browser, cfg.width, { mobile: cfg.mobile, touch: cfg.touch, fixtures: TAG_FIX });
+      try {
+        if (cfg.android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+        if (cfg.layoutPhone) await context.addInitScript(() => { localStorage.setItem('pm.layout', 'phone'); });
+        await fx.go(page, '/tag/ambient');
+        await page.waitForSelector('.hperson-row [data-hfollow]', { timeout: 8000 });
+        if (cfg.zoom > 1) { await textZoom(page, cfg.zoom); await page.waitForTimeout(100); }
+        const pinfo = await page.evaluate(() => {
+          const row = document.querySelector('.hperson-row');
+          const grow = row.querySelector('.grow');
+          const follow = row.querySelector('[data-hfollow]');
+          const name = row.querySelector('.name');
+          const chips = [...row.querySelectorAll('.hperson-tags .ptag-l')];
+          const tagsBox = row.querySelector('.hperson-tags');
+          const rb = follow.getBoundingClientRect();
+          const b = getComputedStyle(follow, '::before');
+          const hasBefore = b.content !== 'none';
+          const hitW = rb.width - (hasBefore ? parseFloat(b.left || 0) + parseFloat(b.right || 0) : 0);
+          const hitH = rb.height - (hasBefore ? parseFloat(b.top || 0) + parseFloat(b.bottom || 0) : 0);
+          return {
+            wide: document.documentElement.scrollWidth - innerWidth,
+            growW: Math.round(grow.getBoundingClientRect().width),
+            growBottom: Math.round(grow.getBoundingClientRect().bottom),
+            followTop: Math.round(rb.top),
+            tagsBottom: tagsBox ? Math.round(tagsBox.getBoundingClientRect().bottom) : 0,
+            hitW: Math.round(hitW * 10) / 10,
+            hitH: Math.round(hitH * 10) / 10,
+            nameClip: name.scrollWidth > name.clientWidth + 1,
+            chipClips: chips.filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => c.textContent.trim()),
+          };
+        });
+        check(pinfo.wide <= 0, `${cfg.label} person card: no horizontal overflow (${pinfo.wide})`);
+        check(pinfo.hitW >= 43.5 && pinfo.hitH >= 43.5, `${cfg.label} person card: Follow target >= 44 px (${pinfo.hitW}×${pinfo.hitH})`);
+        if (cfg.wrap) {
+          check(pinfo.followTop >= pinfo.growBottom - 1 && pinfo.followTop >= pinfo.tagsBottom, `${cfg.label} person card: Follow wraps cleanly below details (${pinfo.followTop} >= ${pinfo.growBottom})`);
+          check(pinfo.growW >= (cfg.width >= 360 ? 200 : 170) && !pinfo.nameClip && pinfo.chipClips.length === 0, `${cfg.label} person card: name and tag chips keep full width without clipping (grow=${pinfo.growW}, nameClip=${pinfo.nameClip}, chips=${JSON.stringify(pinfo.chipClips)})`);
+        } else {
+          check(pinfo.followTop < pinfo.growBottom, `${cfg.label} person card: Follow stays side-by-side (${pinfo.followTop} < ${pinfo.growBottom})`);
+        }
+        await page.locator('.hperson-row').screenshot({ path: path.join(SHOTS, `tag-person-${cfg.label}.png`) });
+
+        if (cfg.zoom >= 2) {
+          await page.click('#tagmkcol');
+          await page.waitForSelector('#smmore', { timeout: 8000 });
+          await page.evaluate(() => { document.querySelector('#smmore').open = true; });
+          await page.click('#smadd');
+          await page.locator('[data-smrule="0"] [data-k="field"]').selectOption('year');
+          await page.click('#smadd');
+          await page.fill('#smlimit', '1000');
+          await page.fill('#smminutes', '1200');
+          if (await page.locator('#smexdays').count()) await page.fill('#smexdays', '365');
+          await page.fill('[data-smrule="0"] [data-k="value"]', '1990');
+          await page.fill('[data-smrule="0"] [data-k="to"]', '2020');
+          await page.fill('[data-smrule="1"] [data-k="value"]', 'ambient');
+          const sinfo = await page.evaluate(() => {
+            const c = document.createElement('canvas').getContext('2d');
+            const fitPlaceholder = (el) => {
+              const st = getComputedStyle(el);
+              c.font = `${st.fontWeight} ${st.fontSize} ${st.fontFamily}`;
+              const textW = c.measureText(el.placeholder).width;
+              const innerW = el.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight);
+              return { w: Math.round(el.getBoundingClientRect().width), innerW: Math.round(innerW), textW: Math.round(textW), fits: innerW >= textW - 1 };
+            };
+            const fitVal = (el) => ({ w: Math.round(el.getBoundingClientRect().width), fits: el.scrollWidth <= el.clientWidth + 1 });
+            const r1 = document.querySelector('[data-smrule="1"]');
+            const r1Inp = r1.querySelector('[data-k="value"]').getBoundingClientRect();
+            const r1Rm = r1.querySelector('[data-smrm]').getBoundingClientRect();
+            return {
+              wide: document.documentElement.scrollWidth - innerWidth,
+              exart: fitPlaceholder(document.querySelector('#smexart')),
+              exgen: document.querySelector('#smexgen') ? fitPlaceholder(document.querySelector('#smexgen')) : null,
+              limit: fitVal(document.querySelector('#smlimit')),
+              minutes: fitVal(document.querySelector('#smminutes')),
+              exdays: document.querySelector('#smexdays') ? fitVal(document.querySelector('#smexdays')) : null,
+              yFrom: fitVal(document.querySelector('[data-smrule="0"] [data-k="value"]')),
+              yTo: fitVal(document.querySelector('[data-smrule="0"] [data-k="to"]')),
+              sameRowRm: Math.abs(r1Rm.top - r1Inp.top) <= 10,
+            };
+          });
+          check(sinfo.wide <= 0, `${cfg.label} smart-edit: no horizontal overflow (${sinfo.wide})`);
+          check(sinfo.exart.fits && (!sinfo.exgen || sinfo.exgen.fits), `${cfg.label} smart-edit: exclude placeholders fit without clipping (${JSON.stringify({ exart: sinfo.exart, exgen: sinfo.exgen })})`);
+          check(sinfo.limit.fits && sinfo.minutes.fits && (!sinfo.exdays || sinfo.exdays.fits) && sinfo.yFrom.fits && sinfo.yTo.fits, `${cfg.label} smart-edit: number inputs fit 3–4 digits (${JSON.stringify({ limit: sinfo.limit, minutes: sinfo.minutes, exdays: sinfo.exdays, yFrom: sinfo.yFrom, yTo: sinfo.yTo })})`);
+          check(sinfo.sameRowRm, `${cfg.label} smart-edit: text rule keeps remove button on the same row`);
+          await page.locator('#smmore').screenshot({ path: path.join(SHOTS, `smart-edit-rules-${cfg.label}.png`) });
+        }
+        check(!state.errors.length, `${cfg.label}: no page errors`);
+      } finally { await context.close(); }
     }
   }
   await browser.close();

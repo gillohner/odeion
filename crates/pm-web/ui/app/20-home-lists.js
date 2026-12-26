@@ -30,6 +30,10 @@
   const trackHomeAct = () => {
     let acted = false; const ctl = new AbortController();
     const mark = (e) => { if (e.repeat) return; acted = true; ctl.abort(); };
+    if (navCtl) {
+      if (navCtl.signal.aborted) ctl.abort();
+      else navCtl.signal.addEventListener('abort', () => ctl.abort(), { once: true, signal: ctl.signal });
+    }
     for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
     return { acted: () => acted, stop: () => ctl.abort() };
   };
@@ -287,6 +291,7 @@
       o = { ...o, turn: hereTurn() };
     }
     const replace = !o.how || o.how === 'replace'; const at = replace ? 'end' : o.how;
+    const add = o.how === 'next' || o.how === 'end';
     if (v) return playSourceItems([{ uri: v.uri, title: it.title || '', artist: it.artist || '', album: '', duration_ms: null, image: it.image || null }], replace, at, o);
     const shared = sharedOf(it);
     if (shared) return playSharedCollection(shared, it, anchor, o);
@@ -295,12 +300,11 @@
     try {
       const sig = (rw && rw.signal) || (o.turn && o.turn.signal);
       let plan;
-      try { plan = await api('GET', `/discover/play?uri=${encodeURIComponent(it.page || it.uri)}`, undefined, sig ? { signal: sig } : {}); } catch (e) { if ((!e || e.name !== 'AbortError') && !stale()) toast(e.message, 'error'); return false; }
+      try { plan = await api('GET', `/discover/play?uri=${encodeURIComponent(it.page || it.uri)}`, undefined, sig ? { signal: sig } : {}); } catch (e) { if ((!e || e.name !== 'AbortError') && !stale() && (add || !overtaken(o.ask))) toast(e.message, 'error'); return false; }
       const pf = plan.plays_from;
       // (nor does its picker open over what a later press started; a Spotify Connect play asks by itself: spotifyPlay)
       if (!(pf && pf.mode === 'connect') && stale()) return false;
       if (pf && pf.service === 'library') {
-        const add = o.how === 'next' || o.how === 'end';
         const tell = () => add || (!stale() && !overtaken(o.ask));
         try {
           const tracks = (await readTracks(plan.track_ids, sig, rw ? rw.read : null, true)).filter((t) => t && t.id != null);

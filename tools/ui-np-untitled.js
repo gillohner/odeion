@@ -7,6 +7,9 @@
 // "Live", not "Live · ". A cover drawn without a picture takes its letter from that name too.
 // A song page also marks Songs as the current page for a screen reader (aria-current), as it
 // highlights it; before, a song page opened directly kept Albums marked. 1280 and 768 px (desktop shell), 412 px (phone).
+// The dashboard takes the details of a song queued without them from the library: after the library
+// changed it asks again, shows the old ones until the new ones are there, and asks for a song that
+// is gone once, not at every tick of the zone.
 // Real UI assets, isolated API fixtures; no node or network.
 //   node tools/ui-np-untitled.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -83,6 +86,37 @@ const texts = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(
           const dash = await until(() => text(p2, '#dash h1'));
           check(dash === 'Untitled', `${w}: the dashboard's title is "Untitled" (${JSON.stringify(dash)})`);
         } finally { await c2.close(); }
+      }
+
+      // The dashboard after a library change
+      if (w === 1280) {
+        let ws = null; let asks = 0; let gone = false; let title = 'Old name'; let hold = null; let ended = 0; let rev = 0;
+        const at = (ms) => [{ ...zoneOf(npOf(Q[0], { position_ms: ms }), Q), transport: 'paused' }];
+        const { context: c4, page: p4 } = await fx.create(browser, w, { zone: 'kitchen', fixtures: { '/zones': { body: at(1000) }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: Q } } });
+        await c4.addInitScript(() => { localStorage.setItem('pm.zone', 'kitchen'); });
+        await c4.route('**/v1/library/tracks/2', async (r) => { asks++; const [g, t] = [gone, title]; if (hold) await hold; return r.fulfill(g ? { status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'no such track' }) } : { contentType: 'application/json', body: JSON.stringify({ ...untitled, title: t }) }); });
+        p4.on('requestfinished', (r) => { if (/\/v1\/library\/tracks\/2$/.test(new URL(r.url()).pathname)) ended++; });
+        await c4.routeWebSocket(/\/v1\/events/, (s) => { ws = (m) => s.send(JSON.stringify(m)); s.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') s.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: rev, zones: at(1000) }); });
+        // (the node counts each change in library_rev: a snapshot with the old number would be one more change)
+        const changed = () => { rev++; ws({ type: 'library_changed' }); };
+        // (a tick of the zone, on screen once its time is)
+        let sec = 1; const tick = () => { sec++; ws({ type: 'snapshot', seq: sec, boot: 'fixture-boot', library_rev: rev, zones: at(sec * 1000) }); return until(async () => (await text(p4, '#dashpos')) === `0:${String(sec).padStart(2, '0')}`); };
+        try {
+          await fx.go(p4, '/now-playing');
+          await until(async () => (await text(p4, '#dash h1')) === 'Old name');
+          title = 'New name'; let go; hold = new Promise((r) => { go = r; }); const before = asks;
+          changed();
+          const t1 = await tick(); const asked = await until(() => asks > before, 3000); const t2 = await tick();
+          const during = await text(p4, '#dash h1');
+          check(t1 && asked && t2 && during === 'Old name', `${w}: the library changed: the dashboard asks for its song again and keeps the old name meanwhile (${asks - before} asked, ${JSON.stringify(during)})`);
+          hold = null; go();
+          const h = await until(async () => ((await text(p4, '#dash h1')) === 'New name' ? 'New name' : null), 4000);
+          check(h === 'New name', `${w}: then the new name is there (${JSON.stringify(await text(p4, '#dash h1'))})`);
+          gone = true; const [n0, e0] = [asks, ended];
+          changed();
+          let ticks = 0; for (let i = 0; i < 6; i++) { if (await tick() && await until(() => asks > n0 && ended - e0 >= asks - n0, 3000)) ticks++; }
+          check(ticks === 6 && asks - n0 === 1 && (await text(p4, '#dash h1')) === 'New name', `${w}: a song gone from the library is asked for once, not at every tick (${asks - n0} asked in ${ticks} ticks), and keeps its name (${JSON.stringify(await text(p4, '#dash h1'))})`);
+        } finally { await c4.close(); }
       }
 
       // A radio station with no name: "Live", not "Live · "

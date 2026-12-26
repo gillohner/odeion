@@ -295,7 +295,7 @@
     return null;
   };
   // What the back arrow says on the next page.
-  const hereLabel = () => state.view === 'item' ? (state.itemTitle || 'Back') : state.view === 'releases' ? (state.relTitle || 'Back') : state.view === 'tag' ? `#${String(state.viewArg).split(',').join(' #')}` : state.view === 'home-section' ? (HOME_TITLES[state.viewArg && state.viewArg.section] || 'Home') : state.view === 'playlist' || state.view === 'shared' ? (state.itemTitle || 'Collection') : state.view === 'search' ? (state.viewArg && state.viewArg.q ? `Results for “${state.viewArg.q}”` : 'Discover') : (VIEW_LABELS[state.view] || 'Back');
+  const hereLabel = () => (state.view === 'item' || state.view === 'person' || state.view === 'smart') ? (state.itemTitle || 'Back') : state.view === 'releases' ? (state.relTitle || 'Back') : state.view === 'tag' ? `#${String(state.viewArg).split(',').join(' #')}` : state.view === 'home-section' ? (HOME_TITLES[state.viewArg && state.viewArg.section] || 'Home') : state.view === 'playlist' || state.view === 'shared' ? (state.itemTitle || 'Collection') : state.view === 'search' ? (state.viewArg && state.viewArg.q ? `Results for “${state.viewArg.q}”` : 'Discover') : (VIEW_LABELS[state.view] || 'Back');
   // The browser tab (and its Back list, and a screen reader on each page) names the page, not only
   // the app: "Journey · Odeion"; Home is the app's own name. The name is the one Back gives this
   // page, else its heading (a person, a smart playlist); a Back that names no page leaves the app's.
@@ -338,6 +338,7 @@
     if (popPending && how !== 'pop') return popPending.then(() => setView(v, arg, how)); // a menu's entry is still being popped
     cancelArtistReads(); // the page being left reads no more credits
     svcLibNav(); // (a page opened reads your services afresh: a sign-in made elsewhere shows at once)
+    clearHeroTagFocus(); // pending focus from an earlier page's refused hero tag never steals focus later
     // (a page opened while a post's Back to the search under it is landing: that page stays, nothing decides there)
     if (searchOver && how !== 'pop') { searchOver = null; overDone(); }
     if (how !== 'pop') overUndo = null; // (an undo's Forward still to land goes nowhere now: no later pop is a step of it)

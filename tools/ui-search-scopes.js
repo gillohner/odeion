@@ -601,7 +601,7 @@ const noOwnerReads = run => {
         assert.equal(await page.locator('[data-scope-in="tidal"]').count(), 0, 'stale Search /sources cannot reintroduce disabled TIDAL');
         // A switch that fails while Search's own read is on its way draws nothing again: Search asks for the list once more,
         // so the services still come
-        let putGo; const putHeld = new Promise(res => { putGo = res; });
+        let putGo; let putHeld = new Promise(res => { putGo = res; });
         await context.route(url => url.pathname === '/v1/sources/tidal/enabled', async route => {
           await putHeld;
           return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) });
@@ -721,7 +721,7 @@ const noOwnerReads = run => {
         await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
         await page.locator('#qbon').click();
         await page.locator('.toast').filter({ hasText: 'Qobuz full tracks are' }).waitFor();
-        let putGo; const putHeld = new Promise(res => { putGo = res; });
+        let putGo; let putHeld = new Promise(res => { putGo = res; });
         await context.route(url => url.pathname === '/v1/sources/qobuz/unofficial', async route => {
           if (route.request().method() === 'GET') return route.fallback();
           await putHeld;
@@ -744,6 +744,99 @@ const noOwnerReads = run => {
         while (stale.length) stale.shift()();
         while (fresh.length) fresh.shift()();
         while (poHeld.length) poHeld.shift()();
+        await context.close();
+      }
+    });
+    // Same stale GET /sources race in Settings › Music services (21-setup-nav-render.js mountMusicServices)
+    await check('1280 owner music services: stale GET /sources after svcRankGen bump is ignored and re-asked', async () => {
+      let curSources = sources.map(s => ({ ...s, enabled: true, status: 'not configured' }));
+      let holdSources = false;
+      const heldSources = [];
+      let putGo; let putHeld = new Promise(res => { putGo = res; });
+      let holdPut = false;
+      let sourcesCalls = 0;
+      const run = await fx.create(browser, 1280, {
+        role: 'owner',
+        token: 'fixture-owner',
+        fixtures: {
+          '/sources': { body: curSources.map(s => ({ ...s })) },
+          '/play-order': { body: { order: ['qobuz', 'tidal'], services: [] } },
+        },
+      });
+      const { page, context } = run;
+      await context.route(url => url.pathname === '/v1/sources/qobuz/unofficial', async route => {
+        if (route.request().method() === 'PUT') {
+          if (holdPut) await Promise.race([putHeld, new Promise(res => setTimeout(res, 10000))]);
+          curSources = curSources.map(s => (s.id === 'qobuz' ? { ...s, status: 'signed in · owner' } : s));
+          return route.fulfill({ contentType: 'application/json', body: '{}' });
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ signed_in: true, enabled: true, quality: 'max', health: { ok: true } }) });
+      });
+      await context.route(url => url.pathname === '/v1/sources/tidal/enabled', async route => {
+        if (holdPut) await Promise.race([putHeld, new Promise(res => setTimeout(res, 10000))]);
+        const on = JSON.parse(route.request().postData()).enabled;
+        curSources = curSources.map(s => (s.id === 'tidal' ? { ...s, enabled: on } : s));
+        return route.fulfill({ contentType: 'application/json', body: '{}' });
+      });
+      await context.route(url => url.pathname === '/v1/sources', async route => {
+        sourcesCalls++;
+        const snap = curSources.map(s => ({ ...s }));
+        if (holdSources) {
+          holdSources = false;
+          await Promise.race([new Promise(res => heldSources.push(res)), new Promise(res => setTimeout(res, 10000))]);
+        }
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(snap) });
+      });
+      try {
+        await fx.go(page, '/settings/services');
+        const qDet = page.locator('#servicesbox details[data-svc="qobuz"]');
+        await qDet.waitFor();
+        await qDet.locator('summary').click();
+        await page.locator('#qbon').waitFor();
+        holdPut = true;
+        const putSent = page.waitForRequest(r => r.method() === 'PUT' && /\/qobuz\/unofficial$/.test(new URL(r.url()).pathname));
+        await page.locator('#qbon').click();
+        await putSent;
+        await page.locator('.nav-item[data-view="home"]').click();
+        await page.waitForFunction(() => location.pathname === '/');
+        holdSources = true;
+        const beforeAsk = sourcesCalls;
+        await page.locator('.nav-item[data-view="settings"]').click();
+        await page.locator('#settab-services').click();
+        for (let i = 0; i < 60 && sourcesCalls <= beforeAsk; i++) await page.waitForTimeout(40);
+        assert.ok(sourcesCalls > beforeAsk, `Music services GET /sources in flight (${sourcesCalls - beforeAsk})`);
+        // Complete PUT -> bumps svcRankGen and nulls state.sources while mountMusicServices GET /sources is in flight
+        await fx.landed(page, /\/qobuz\/unofficial$/, putGo);
+        while (heldSources.length) heldSources.shift()();
+        await page.waitForSelector('#servicesbox #src-qobuz');
+        const pill = await page.locator('#src-qobuz .pill').textContent();
+        assert.match(pill, /Ready|Signed in|Connected/i, `Music services rendered fresh Qobuz state instead of stale answer (pill="${pill}")`);
+        // Also when state.sources is already populated and PUT /sources/tidal/enabled (does not null state.sources) bumps svcRankGen mid-flight
+        let put2Go; const put2Held = new Promise(res => { put2Go = res; });
+        putHeld = put2Held;
+        const tDet = page.locator('#servicesbox details[data-svc="tidal"]');
+        if (!(await tDet.evaluate(el => el.open))) await tDet.locator('summary').click();
+        const tSw = page.locator('[data-src-on="tidal"]');
+        await tSw.waitFor();
+        const put2Sent = page.waitForRequest(r => r.method() === 'PUT' && /\/sources\/tidal\/enabled$/.test(new URL(r.url()).pathname));
+        await tSw.uncheck();
+        await put2Sent;
+        await page.locator('.nav-item[data-view="home"]').click();
+        await page.waitForFunction(() => location.pathname === '/');
+        holdSources = true;
+        const beforeAsk2 = sourcesCalls;
+        await page.locator('.nav-item[data-view="settings"]').click();
+        await page.locator('#settab-services').click();
+        for (let i = 0; i < 60 && sourcesCalls <= beforeAsk2; i++) await page.waitForTimeout(40);
+        await fx.landed(page, /\/sources\/tidal\/enabled$/, put2Go);
+        while (heldSources.length) heldSources.shift()();
+        await page.waitForSelector('#servicesbox #src-tidal.off');
+        const tidalPill = await page.locator('#src-tidal .pill').textContent();
+        assert.equal(tidalPill.trim(), 'Off', `Music services retried when state.sources was stale too (pill="${tidalPill}")`);
+        assert.deepEqual(run.state.errors, []);
+      } finally {
+        if (putGo) putGo();
+        while (heldSources.length) heldSources.shift()();
         await context.close();
       }
     });

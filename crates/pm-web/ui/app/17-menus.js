@@ -72,8 +72,18 @@
   // Before, the focus stayed on the ⋯ and no item could be reached without a mouse; after one it
   // fell to the page. A mouse or a finger leaves the focus as it was.
   let menuAnchor = null;
+  let liveMenuAnchor = (b) => b;
+  const syncMenuAnchor = () => {
+    if (menuEl.hidden || !menuAnchor || menuAnchor.isConnected) return;
+    const next = liveMenuAnchor(menuAnchor);
+    if (!next || next === menuAnchor || !next.isConnected) return;
+    menuSaid(false);
+    menuAnchor = next;
+    menuSaid(true);
+  };
+  if (typeof main !== 'undefined' && main) new MutationObserver(syncMenuAnchor).observe(main, { childList: true, subtree: true });
   // (only after a key: a clicked item keeps the focus where the mouse left it)
-  const menuBack = () => { const a = menuAnchor; if (keyedLast && a && a.isConnected && menuEl.contains(document.activeElement)) a.focus({ preventScroll: true }); };
+  const menuBack = () => { syncMenuAnchor(); const a = menuAnchor; if (keyedLast && a && a.isConnected && menuEl.contains(document.activeElement)) a.focus({ preventScroll: true }); };
   menuEl.addEventListener('keydown', (e) => {
     // (a held Enter or Space that opened the menu presses none of its items: the menu focuses its first)
     if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('.pop-item')) { e.preventDefault(); return; }
@@ -161,7 +171,7 @@
     // The item runs first: a page or dialog it opens, also later, takes the menu's entry; otherwise that is
     // popped once the item is done. (Popped at once, a later one would push an entry of its own with no tap
     // since, which Android's WebView skips: its Back would leave the page.) Back meanwhile goes past it (menuLeft)
-    $$('[data-mi]', menuEl).forEach((b) => b.onclick = () => { menuBack(); menuEl.hidden = true; menuSaid(false); const gen = navGen; if (menuBusyGen !== gen) { menuBusyGen = gen; menuBusyCount = 0; } menuBusyCount += 1; const p = busy(anchor, () => items[Number(b.dataset.mi)].run()); menuLeft = menuEntryLeft(); Promise.resolve(p).catch(() => {}).finally(() => { if (gen !== navGen || gen !== menuBusyGen) return; menuBusyCount = Math.max(0, menuBusyCount - 1); if (menuBusyCount === 0) popTransient(); }); });
+    $$('[data-mi]', menuEl).forEach((b) => b.onclick = () => { syncMenuAnchor(); const target = menuAnchor && menuAnchor.isConnected ? menuAnchor : anchor; menuBack(); menuEl.hidden = true; menuSaid(false); const gen = navGen; if (menuBusyGen !== gen) { menuBusyGen = gen; menuBusyCount = 0; } menuBusyCount += 1; const p = busy(target, () => items[Number(b.dataset.mi)].run()); menuLeft = menuEntryLeft(); Promise.resolve(p).catch(() => {}).finally(() => { if (gen !== navGen || gen !== menuBusyGen) return; menuBusyCount = Math.max(0, menuBusyCount - 1); if (menuBusyCount === 0) popTransient(); }); });
     menuEl.hidden = false; menuSaid(true); pushTransient();
     const r = anchor.getBoundingClientRect(); const mw = 280;
     // Phones: a sheet from the bottom, not a dropdown that runs off the screen (UX review #3)
@@ -227,7 +237,7 @@
   // The action's own promise is returned: the ⋯ is busy, and its menu in the history, until the request is done,
   // not until a slow page is drawn again (so an action calls render() without waiting for it)
   const keepMenuRowFocus = (anchor, opts, fn) => {
-    const target = anchor;
+    const target = liveMenuAnchor(anchor);
     const gen = navGen; const view = state.view;
     const tid = opts && opts.tid != null ? String(opts.tid) : null;
     const qkey = opts && opts.qkey != null ? opts.qkey : null;
@@ -309,9 +319,10 @@
     return out;
   };
   const trackMenu = async (anchor, tracks, { head, live = () => true, guard = (f) => f, qkey } = {}) => {
+    const gen = navGen;
     if (offers('collections')) await readPlaylists();
     await pubkyUser();
-    if (signedOut() || accountForgotten) return;
+    if (gen !== navGen || signedOut() || accountForgotten) return;
     const single = tracks.length === 1 ? tracks[0] : null;
     if (!head) head = single ? [{ title: songTitle(single) }] : [];
     let menuTarget = anchor;
@@ -325,6 +336,7 @@
     let versionItems = [];
     if (single && single.id != null && single.isrc) {
       try { const vs = await api('GET', `/library/tracks/${single.id}/versions`); versionItems = vs.filter((v) => v.uri).map((v) => ({ label: `Stream from ${v.source.toUpperCase()} (${v.label.replace(/^TIDAL · /, '')})`, icon: 'zone', run: () => playSourceItems([{ uri: v.uri, title: single.title, artist: artists(single), album: single.album ? single.album.title : '', duration_ms: single.duration_ms }], true) })); const tv = vs.find((v) => v.source === 'tidal' && /^track:/.test(v.id)); if (tv) versionItems.push({ label: 'Full length in TIDAL\'s player (here)', icon: 'external', run: () => tidalEmbed('tracks', tv.id.replace(/^track:/, ''), single.title) }); } catch { /* no versions */ }
+      if (gen !== navGen || signedOut() || accountForgotten) return;
     }
     const radioItem = seeds.length && !isBrowser() ? [{ label: 'Start radio', icon: 'radio', run: () => keepRowFocus(async () => { const seed = single || seeds[Math.floor(Math.random() * seeds.length)]; const zid = state.zone; try { if (await playTracks([seed], true) === false) return; await api('PUT', `/zones/${encodeURIComponent(zid)}/radio`, { on: true }); const zs = await api('GET', `/zones/${encodeURIComponent(zid)}`); state.zones[zs.id] = zs; const away = state.zone !== zid; toast(`Radio from “${seed.title}”${away ? ` on ${zs.name || 'the other device'}` : ''}: similar music follows`); if (state.view === 'queue' && !away) render(); } catch (e) { toast(e.message, 'error'); } }) }] : [];
     const nav = single ? [
@@ -340,6 +352,7 @@
       { label: 'Play next', icon: 'playnext', run: () => playTracks(tracks, false, 'next') },
       { label: 'Add to queue', icon: 'plus', run: () => playTracks(tracks, false, 'end') },
       ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepRowFocus(() => {
+        if (single && single.id != null) return pickTrackCollection(single.id, single.title, { skipRead: true });
         const col = collectionItems(tracks.map((t) => (t && typeof t.id === 'number' && t.track_id == null ? { ...t, track_id: t.id, id: trackPageId(t) } : t)));
         if (!col.added) { toast('None of these songs has a link to add yet'); return; }
         const defName = (tracks.length === 1 && tracks[0] ? tracks[0].title : (tracks[0] && tracks[0].album ? tracks[0].album.title : 'New collection')) || 'New collection';
@@ -362,7 +375,7 @@
       // What takes the song out ends the menu, as Clear queue ends Queue's own ⋯
       ...(single && single.id != null && isOwner() && offers('library-admin') ? [{ label: 'Remove from library', icon: 'trash', run: () => keepRowFocus(() => removeFromLibrary(single.id, single.title)) }] : []),
     ];
-    const at = live(); if (!at || signedOut() || accountForgotten) return;
+    const at = live(); if (!at || gen !== navGen || signedOut() || accountForgotten) return;
     menuTarget = at instanceof Element ? at : anchor;
     showMenu(menuTarget, [...head, ...items.map((it) => (it.run ? { ...it, run: guard(it.run) } : it))]);
   };
@@ -420,7 +433,7 @@
     $$('.tile[data-album] [data-tileplay]', main).forEach((p) => p.onclick = (e) => {
       e.stopPropagation();
       const tile = p.closest('.tile[data-album]');
-      return readAndPlay(tile ? tile.getAttribute('title') : '', (signal) => api('GET', `/library/albums/${p.dataset.tileplay}/tracks`, undefined, signal ? { signal } : {}), (r, ask, turn, gen) => playTracks(r.tracks, true, 'end', { ask, gen, ...(turn ? { turn } : {}) }));
+      return readAndPlay(tile ? tile.getAttribute('title') : '', (signal) => api('GET', `/library/albums/${p.dataset.tileplay}/tracks`, undefined, signal ? { signal } : {}), (r, ask, turn, gen, libGen) => playTracks(r.tracks, true, 'end', { ask, gen, libGen, ...(turn ? { turn } : {}) }));
     });
     $$('.tile[data-album]', main).forEach((el) => {
       el.onclick = () => setView('album', Number(el.dataset.album));
@@ -515,7 +528,6 @@
   };
   // Now playing: the node's own word on the service once it carries it (#94), else the item.
   const npSvc = (np) => (np && np.format && np.format.service ? srcSvc(np.format.service) : coverSvc(np && np.item));
-  const discoverTiles = (items) => `<div class="grid">${items.map((it, i) => { const h = hue(it.title || it.uri); const playable = true; const site = it.site ? siteName(it.site) : ''; return `<button class="tile" data-ditem="${i}" title="${esc(itemName(it))}"><div class="art" style="background:linear-gradient(135deg, hsl(${h} 38% 30%), hsl(${(h + 40) % 360} 42% 18%))"><span>${esc(initials(it.title || 'M'))}</span>${it.image ? `<img loading="lazy" alt="" src="${esc(it.image)}" data-err="remove">` : ''}${coverBadge(site, true) || svcBadge(site)}${playable ? `<span class="tile-play" data-dplay="${i}" role="button" title="Play">${icon('play')}</span>` : ''}</div><div class="t">${esc(itemName(it))}${it.in_library ? ' <span class="pill ok">owned</span>' : ''}</div><div class="a">${esc([it.artist, it.group_size ? `${it.group_size} services` : null].filter(Boolean).join(' · '))}</div></button>`; }).join('')}</div>`;
   // A row's name: the title, never a URL ("Untitled on TIDAL" when unknown; a library song's,
   // track:<id>, is "Untitled", as on Songs). With no site (a queue item), the service is the one in
   // its id or address (tidal:…, plex:…), so "another service" is only for an address we can't name.

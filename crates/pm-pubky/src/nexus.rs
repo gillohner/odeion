@@ -1,5 +1,6 @@
-//! Minimal client for the hosted Nexus read API (`/v0`), for the social side
-//! of a card: which labels, which taggers. Never write to Nexus.
+//! Minimal client for the hosted Nexus API (`/v0`), for the social side
+//! of a card: which labels, which taggers. It writes nothing to Nexus except
+//! `PUT /v0/ingest/{user}`, which asks it to read a person ([`crate::NexusNotice`]).
 //!
 //! Shapes verified against staging on 2026-10-19 and kept defensive (`/v0` is
 //! unstable): `GET /v0/resource/by-uri?uri=` and `GET /v0/resource/{id}/tags`
@@ -225,6 +226,28 @@ impl NexusClient {
         })
     }
 
+    /// The client for [`Self::ingest`]: only an http(s) address, no redirects (the address holds a
+    /// person's key, so it goes to the configured Nexus and nowhere else), and 15 s at most.
+    pub(crate) fn for_ingest(config: &PmPubkyConfig) -> Result<Self, NexusError> {
+        let base = config.nexus_base.trim().trim_end_matches('/');
+        let ok = url::Url::parse(base)
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
+        if !ok {
+            return Err(NexusError::BadRequest(
+                "nexus_base is not an http(s) address".into(),
+            ));
+        }
+        let http = reqwest::Client::builder()
+            .user_agent(config.user_agent())
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Self {
+            http,
+            base: base.to_string(),
+        })
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}/v0{path}", self.base)
     }
@@ -236,12 +259,7 @@ impl NexusClient {
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|c| c.contains("application/json"));
-        let retry_after = resp
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            .map(Duration::from_secs);
+        let retry_after = parse_retry_after(&resp);
         let body = resp.text().await?;
         match status {
             s if s.is_success() => serde_json::from_str(&body).map_err(|e| {
@@ -254,6 +272,27 @@ impl NexusClient {
             s => Err(NexusError::Status {
                 status: s.as_u16(),
                 body: error_message(&body),
+            }),
+        }
+    }
+
+    /// Ask Nexus to read `user` (a z32 public key): `PUT /v0/ingest/{user}`, no body, no sign-in.
+    /// Its errors never name the key: the answer's text and the request's address stay out of them.
+    pub(crate) async fn ingest(&self, user: &str) -> Result<(), NexusError> {
+        let u: String = url::form_urlencoded::byte_serialize(user.as_bytes()).collect();
+        let resp = self
+            .http
+            .put(self.url(&format!("/ingest/{u}")))
+            .send()
+            .await
+            .map_err(|e| NexusError::Transport(e.without_url()))?;
+        match resp.status() {
+            s if s.is_success() => Ok(()),
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => Err(NexusError::RouteUnavailable),
+            StatusCode::TOO_MANY_REQUESTS => Err(NexusError::RateLimited(parse_retry_after(&resp))),
+            s => Err(NexusError::Status {
+                status: s.as_u16(),
+                body: String::new(),
             }),
         }
     }
@@ -516,6 +555,14 @@ pub(crate) fn with_query(url: &str, pairs: &[(&str, &str)]) -> String {
     }
 }
 
+fn parse_retry_after(resp: &reqwest::Response) -> Option<Duration> {
+    resp.headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+}
+
 fn error_message(body: &str) -> String {
     serde_json::from_str::<Value>(body)
         .ok()
@@ -572,5 +619,89 @@ mod tests {
         for id in ["sized", "streamed"] {
             assert!(matches!(c.avatar(id).await, Err(NexusError::TooLarge(_))), "{id}");
         }
+    }
+
+    #[tokio::test]
+    async fn ingest_maps_status_and_follows_no_redirect() {
+        use axum::extract::Path;
+        use axum::http::HeaderValue;
+        use axum::routing::put;
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other_port = other.local_addr().unwrap().port();
+        let other_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let oh = other_hits.clone();
+        let other_app = axum::Router::new().fallback(move || {
+            let oh = oh.clone();
+            async move {
+                oh.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                StatusCode::OK
+            }
+        });
+        tokio::spawn(async move { axum::serve(other, other_app).await.unwrap() });
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let app = axum::Router::new().route(
+            "/v0/ingest/{user}",
+            put(move |Path(user): Path<String>| async move {
+                match user.as_str() {
+                    "ok" => StatusCode::OK.into_response(),
+                    "bad" => (StatusCode::BAD_REQUEST, "bad id").into_response(),
+                    "blocked" => StatusCode::FORBIDDEN.into_response(),
+                    "missing" => StatusCode::NOT_FOUND.into_response(),
+                    "method" => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+                    "limited" => {
+                        let mut r = StatusCode::TOO_MANY_REQUESTS.into_response();
+                        r.headers_mut()
+                            .insert("retry-after", HeaderValue::from_static("12"));
+                        r
+                    }
+                    "redir" => {
+                        let mut r = StatusCode::TEMPORARY_REDIRECT.into_response();
+                        r.headers_mut().insert(
+                            "location",
+                            HeaderValue::from_str(&format!("http://127.0.0.1:{other_port}/elsewhere"))
+                                .unwrap(),
+                        );
+                        r
+                    }
+                    _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                }
+            }),
+        );
+        use axum::response::IntoResponse;
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let c = NexusClient::for_ingest(&PmPubkyConfig {
+            nexus_base: format!("http://127.0.0.1:{port}"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(c.ingest("ok").await.is_ok());
+        assert!(matches!(
+            c.ingest("bad").await,
+            Err(NexusError::Status { status: 400, .. })
+        ));
+        assert!(matches!(
+            c.ingest("blocked").await,
+            Err(NexusError::Status { status: 403, .. })
+        ));
+        assert!(matches!(
+            c.ingest("missing").await,
+            Err(NexusError::RouteUnavailable)
+        ));
+        assert!(matches!(
+            c.ingest("method").await,
+            Err(NexusError::RouteUnavailable)
+        ));
+        assert!(matches!(
+            c.ingest("limited").await,
+            Err(NexusError::RateLimited(Some(d))) if d == Duration::from_secs(12)
+        ));
+        assert!(matches!(
+            c.ingest("redir").await,
+            Err(NexusError::Status { status: 307, .. })
+        ));
+        assert_eq!(other_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

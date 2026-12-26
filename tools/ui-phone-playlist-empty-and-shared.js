@@ -341,6 +341,29 @@ const track2 = { ...fx.track, id: 2, title: 'Road Home', track_no: 2, mbid: SONG
       listenerRole = false;
       await page.evaluate(() => localStorage.setItem('pm.zone', 'browser'));
 
+      // 8. Shared collection omits Copy link (#shlink) when summary.link is absent and keeps it when present
+      const SH_ID = '0035WKVKQDHSP';
+      let sharedLink = null;
+      await context.route(`**/v1/shared/${PK1}/playlists/${SH_ID}`, (r) => r.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          owner: { id: PK1, name: 'Alice' },
+          summary: { id: SH_ID, name: 'No Link Mix', items: 1, tracks_only: true, visibility: 'public', synced: true, ...(sharedLink ? { link: sharedLink } : {}) },
+          entries: [{ kind: 'track', uri: SONG }],
+          play_from: { items: [{ index: 0, uri: SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', duration_ms: fx.track.duration_ms, track_id: 1, plays_from: { service: 'library', label: 'Your library' } }] },
+        }),
+      }));
+      await fx.go(page, `/shared/${PK1}/${SH_ID}`);
+      await page.waitForSelector('#shplay');
+      check((await page.locator('#shlink').count()) === 0, `${cfg.label}: shared collection without summary.link omits #shlink`);
+      if (cfg.label === '360-phone') await page.screenshot({ path: path.join(SHOTS, 'shared-no-link.png') });
+      sharedLink = `pubky://${PK1}/pub/social/v1/posts/${SH_ID}`;
+      await fx.go(page, '/playlists');
+      await fx.go(page, `/shared/${PK1}/${SH_ID}`);
+      await page.waitForSelector('#shlink');
+      check((await page.locator('#shlink').count()) === 1, `${cfg.label}: shared collection with summary.link shows #shlink`);
+
       await fx.cleanCopy(page).then(() => check(true, `${cfg.label}: clean copy and no overflow`), (e) => check(false, `${cfg.label}: ${e.message}`));
       check(!state.errors.length, `${cfg.label}: no page errors (${state.errors.join('; ')})`);
       await context.close();

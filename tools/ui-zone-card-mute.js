@@ -334,37 +334,35 @@ const lineOf = (page, id) => page.$eval(card(id), (c) => { const kids = [...c.qu
         if (pct !== 130) await page.screenshot({ path: path.join(SHOTS, `zones-unknown-${width}-zoom${pct}.png`) });
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
         if (pct === 115 && width === 360) {
-          // Repeated identical zone events do not rewrite hidden/disabled on -/+ step buttons
+          // Now playing has no -/+ step buttons, and repeated identical zone events do not rewrite #npvol / #npmute
           const linnPlaying = { ...zones[0], transport: 'playing', now_playing: { item: { id: 't1', title: 'Track 1', artist: 'Sefa', uri: 'track:1' }, position_ms: 0, duration_ms: 200000 } };
           await page.click('[data-zcard="linn"] [data-zsel]');
           await page.waitForFunction(() => !document.querySelector('[data-zcard="linn"] [data-zsel]'));
           sock.ws.send(JSON.stringify({ type: 'zone', state: linnPlaying }));
           await page.waitForFunction(() => /Track 1/.test(document.querySelector('#np')?.textContent || ''));
           await page.click('#np');
-          await page.waitForSelector('#nowplaying [data-volstep][data-volzone="linn"]');
+          await page.waitForSelector('#nowplaying #npvol');
+          const noSteps = await page.evaluate(() => document.querySelectorAll('#nowplaying .vol-step, #nowplaying [data-volstep]').length === 0);
+          check(noSteps, `${at}: Now playing has no -/+ step buttons`);
           await page.evaluate(() => {
-            window.__stepWrites = 0;
-            const hDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'hidden');
-            const dDesc = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, 'disabled');
-            for (const b of document.querySelectorAll('#nowplaying [data-volstep][data-volzone="linn"]')) {
-              Object.defineProperty(b, 'hidden', {
-                configurable: true,
-                get() { return hDesc.get.call(this); },
-                set(v) { window.__stepWrites++; hDesc.set.call(this, v); },
-              });
-              Object.defineProperty(b, 'disabled', {
-                configurable: true,
-                get() { return dDesc.get.call(this); },
-                set(v) { window.__stepWrites++; dDesc.set.call(this, v); },
-              });
-            }
+            window.__npVolWrites = 0;
+            const valDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+            const sl = document.querySelector('#nowplaying #npvol');
+            Object.defineProperty(sl, 'value', {
+              configurable: true,
+              get() { return valDesc.get.call(this); },
+              set(v) { window.__npVolWrites++; valDesc.set.call(this, v); },
+            });
+            const m = document.querySelector('#nowplaying #npmute');
+            const origSetAttr = m.setAttribute.bind(m);
+            m.setAttribute = (k, v) => { window.__npVolWrites++; return origSetAttr(k, v); };
           });
           for (let i = 0; i < 3; i++) sock.ws.send(JSON.stringify({ type: 'zone', state: linnPlaying }));
           // (the next one, with another level, is on screen: the three before it are done)
           sock.ws.send(JSON.stringify({ type: 'zone', state: { ...linnPlaying, volume: { ...linnPlaying.volume, percent: 33 } } }));
           const done = await page.waitForFunction(() => /33/.test(document.querySelector('[data-zcard="linn"] .vol-level')?.textContent || ''), null, { timeout: 5000 }).then(() => true, () => false);
-          const stepWrites = await page.evaluate(() => window.__stepWrites);
-          check(done && stepWrites === 0, `${at}: unchanged zone events cause 0 hidden/disabled writes on -/+ (${stepWrites})`);
+          const npVolWrites = await page.evaluate(() => window.__npVolWrites);
+          check(done && npVolWrites === 1, `${at}: unchanged zone events cause 0 redundant writes on Now playing volume (${npVolWrites})`);
           await page.keyboard.press('Escape');
         }
         await context.close();

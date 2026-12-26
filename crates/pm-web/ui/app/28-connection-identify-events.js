@@ -12,7 +12,7 @@
       bindTrackRows(main, lists);
       // A read that failed (failedHtml): Try again draws the page from the start, with its loader (and
       // puts the focus on the new Try again or the heading, retryPage)
-      $$('[data-failed] [data-retry]', main).forEach((b) => { if (!b.onclick) b.onclick = (ev) => busy(b, () => retryPage(() => { if (state.drawnPage === v) state.drawnPage = null; return render(); }), ev); });
+      $$('[data-failed] [data-retry]', main).forEach((b) => { if (!b.onclick) b.onclick = (ev) => busy(b, () => retryPage(() => { if (state.drawnPage === v) state.drawnPage = null; return render(); }, null, b.closest('[data-failed]') || b), ev); });
     } catch (e) {
       if ((listMine && listStale(v, listMine)) || (drawStale && drawStale())) { // (an older list's or playlist draw's error over a newer one)
         // (Settings or Sources, still open: it ends when the newer draw does, as when its read answers, so Try
@@ -30,7 +30,7 @@
       const head = NAV_VIEWS.includes(v) && VIEW_LABELS[v] ? pageHead(VIEW_LABELS[v], null) : v === 'playlist' ? backBtn('playlists', 'Collections') : '';
       main.innerHTML = head + failedHtml(e, 'navretry');
       $$('[data-back]', main).forEach((b) => b.onclick = () => goBack(b.dataset.back));
-      $('#navretry', main).onclick = () => { if (heldPl && plHolds.get(heldPl.id) === heldPl) heldPl.retry = navGen; retryPage(render); };
+      const nr = $('#navretry', main); nr.onclick = () => { if (heldPl && plHolds.get(heldPl.id) === heldPl) heldPl.retry = navGen; retryPage(render, null, nr.closest('[data-failed]') || nr); };
       if (hadRetry && lostFocus()) $('#navretry', main).focus({ preventScroll: true });
     }
   };
@@ -213,7 +213,7 @@
       return !oz || oz.transport !== nextZones[nz.id].transport || oz.error !== nz.error || (oz.now_playing && oz.now_playing.item.id) !== (nz.now_playing && nz.now_playing.item.id);
     });
     if (state.view === 'zones' && zonesUiChanged) {
-      if ($('#main [data-zvol][data-dragging]')) state.zonesNeedsRedraw = true;
+      if (zonesSliderBusy()) state.zonesNeedsRedraw = true;
       else render();
     }
   };
@@ -330,6 +330,7 @@
   // The library changed. What was kept from it goes at once (libraryForget); the page on screen is
   // drawn again (libraryRedraw)
   const libraryForget = () => {
+    state.libGen = (state.libGen || 0) + 1;
     forgetAlbums(); forgetLibrarySearches(); state.tracksOld = new Set(state.trackCache.keys());
     // (a playlist change cut after 30 s: the node changed something, so the next read ends its hold, plHolds)
     plHolds.forEach((h) => { if (h.cut) { h.cut = false; h.after = Math.min(h.after, plDraws + 1); } });

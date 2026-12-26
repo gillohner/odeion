@@ -171,6 +171,7 @@ pub struct Phone {
     listen_port: std::sync::atomic::AtomicU16,
     /// Waiting Qobuz browser sign-in (one at a time, in memory only).
     pub(crate) qobuz_pending: std::sync::Mutex<Option<qobuz::PhonePending>>,
+    nexus_notice: std::sync::RwLock<Option<pm_pubky::NexusNotice>>,
 }
 
 #[derive(Clone)]
@@ -264,6 +265,7 @@ impl Phone {
             hs_override: std::sync::OnceLock::new(),
             listen_port: std::sync::atomic::AtomicU16::new(0),
             qobuz_pending: std::sync::Mutex::new(None),
+            nexus_notice: std::sync::RwLock::new(None),
         });
         if p.songs.needs_repair() {
             // Songs kept before their length could be read (they showed 0:00): worked out beside
@@ -449,8 +451,37 @@ impl Phone {
         self.account.read().await.clone()
     }
 
+    /// Tell Nexus when the person writes something public ([`pm_pubky::NexusNotice`]). Only the app
+    /// asks for it: a test's phone never reaches a real Nexus.
+    pub fn enable_nexus_notice(&self) {
+        match pm_pubky::NexusNotice::from_config(&data::pubky_config()) {
+            Ok(notice) => self.set_nexus_notice(notice),
+            Err(e) => tracing::warn!("Nexus isn't told about public writes: {e}"),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn set_nexus_notice(&self, notice: Option<pm_pubky::NexusNotice>) {
+        *self.nexus_notice.write().unwrap_or_else(|e| e.into_inner()) = notice.clone();
+        if let Ok(guard) = self.account.try_read() {
+            if let Some(acct) = guard.as_ref() {
+                acct.hs.set_nexus_notice(notice);
+            }
+        }
+    }
+
+    fn nexus_notice(&self) -> Option<pm_pubky::NexusNotice> {
+        self.nexus_notice
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// Use this account (the app's own sign-in, or a test's).
     pub async fn set_account(&self, a: account::Account) {
+        if let Some(notice) = self.nexus_notice() {
+            a.hs.set_nexus_notice(Some(notice));
+        }
         let caps = a.missing_caps();
         let has_follows = !caps.iter().any(|c| c.contains("follows"));
         *self.missing_caps.lock().unwrap_or_else(|e| e.into_inner()) = caps;
@@ -985,6 +1016,9 @@ async fn sync_loop(weak: std::sync::Weak<Phone>) {
             Some(a) => a,
             None => match account::Account::restore(&p.dir).await {
                 Ok(Some(a)) => {
+                    if let Some(notice) = p.nexus_notice() {
+                        a.hs.set_nexus_notice(Some(notice));
+                    }
                     let a = Arc::new(a);
                     // Phone mode left and opened again meanwhile: restored again for that start
                     // (an account set meanwhile, a new Ring sign-in, is the one used)

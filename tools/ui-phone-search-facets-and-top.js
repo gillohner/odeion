@@ -217,6 +217,15 @@ const measure = (page) => page.evaluate(() => {
           } else if (c.w >= 360) {
             check(!!r.topLayout && r.topLayout.growT < r.topLayout.artB && r.topLayout.growW >= 180,
               `${c.name}: standard-size Top result keeps cover beside title (${JSON.stringify(r.topLayout)})`);
+            // (two words, so the note is one line in any font)
+            const short = await page.evaluate(() => {
+              const n = [...document.querySelectorAll('.snotes .snote')].find((x) => x.querySelector('button')); const t = n.querySelector('.snote-text'); const was = t.innerHTML;
+              t.textContent = 'No answer';
+              const [nr, br, mr, tr, all] = [n, n.querySelector('button'), n.querySelector('.snote-main'), t, n.closest('.snotes')].map((x) => x.getBoundingClientRect());
+              t.innerHTML = was;
+              return { oneLine: br.top < mr.bottom && br.width > 0, note: Math.round(nr.width), all: Math.round(all.width), gap: Math.round(br.left - tr.right) };
+            });
+            check(short.oneLine && short.note < short.all - 10 && short.gap <= 24, `${c.name}: one-line source note keeps its button beside the message (${JSON.stringify(short)})`);
           }
 
           // Tapping the bottom edge of row-1 facet chip activates that chip, not row-2 below it

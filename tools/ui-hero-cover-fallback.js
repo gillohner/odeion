@@ -30,6 +30,7 @@ const PNG = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk
 const sefa = { id: 11, name: 'Sefa' };
 const tracks = [
   { ...fx.track, id: 1, title: 'Journey Through Time', artists: [sefa], album: { id: 7, title: 'Journey' } },
+  { ...fx.track, id: 4, title: 'Mountain Way', artists: [sefa], album: { id: 7, title: 'Journey' } },
   { ...fx.track, id: 3, title: 'Feathers', artists: [{ id: 22, name: 'Dr. Peacock' }], album: { id: 8, title: 'Plumage' } },
 ];
 const PID = 'a'.repeat(52);
@@ -175,6 +176,7 @@ async function runPhone(browser) {
     try {
       for (const [slug, route, want] of [
         ['song', '/song/lib-1', 'JT'],
+        ['wide', '/song/lib-4', 'MW'], // (the widest letters: at 200 % they need the smaller size of the 96 px cover)
         ['album', '/album/lib-7', 'J'],
         ['artist', '/artist/lib-11', 'S'],
       ]) {

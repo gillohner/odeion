@@ -93,11 +93,12 @@
   // A link from data (a homepage, a station's site, a pasted link) only when it is http or https: esc keeps
   // it inside the attribute, but a javascript: one would still run (security review 2026-10-27, #7).
   const webUrl = (u) => { if (!u) return ''; try { const x = new URL(String(u), location.href); return x.protocol === 'http:' || x.protocol === 'https:' ? x.href : ''; } catch { return ''; } };
+  const PUBKY_KEY_RE = /^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/;
   // A public Pubky collection link (`pubky://<key>/pub/social/v1/posts/<id>`): { user, id }, or null.
   const sharedCollectionRef = (u) => {
-    const s = String(u || '').trim().replace(/^pubky:\/\//i, '').replace(/^pubky(?=[a-z0-9]{52}\/)/i, '');
+    const s = String(u || '').trim().replace(/^(?:pk:|pubky:\/\/|pubky(?=[a-z0-9]{52}\/))/i, '');
     const m = /^([a-zA-Z0-9]{52})\/pub\/social\/v1\/posts\/([0-9A-HJKMNP-TV-Z]{13})(?:[/?#]|$)/.exec(s);
-    return m ? { user: m[1].toLowerCase(), id: m[2] } : null;
+    return m && PUBKY_KEY_RE.test(m[1].toLowerCase()) ? { user: m[1].toLowerCase(), id: m[2] } : null;
   };
   // Pubky Ring's deep links (pubkyauth:, pubkyring:) besides web ones
   const ringUrl = (u) => (/^pubky(auth|ring):\/\//i.test(String(u || '')) ? String(u) : webUrl(u));
@@ -252,9 +253,9 @@
     const f = SMART_FIELDS[r.field] || SMART_FIELDS.genre;
     const val = r.value == null ? '' : r.value;
     const input = f.input === 'yesno' ? `<select class="input sm" data-k="value" aria-label="Bookmark"><option value="yes" ${val !== false ? 'selected' : ''}>yes</option><option value="no" ${val === false ? 'selected' : ''}>no</option></select>`
-      : f.input === 'range' ? `<input class="input sm" data-k="value" type="number" placeholder="from" value="${esc(val || '')}" aria-label="From year" style="width:90px"> and <input class="input sm" data-k="to" type="number" placeholder="to" value="${esc(r.to || '')}" aria-label="To year" style="width:90px">`
-      : f.input === 'number' ? `<input class="input sm" data-k="value" type="number" min="0" value="${esc(val || 0)}" aria-label="Times" style="width:90px"> times`
-      : f.input === 'days' ? `<input class="input sm" data-k="value" type="number" min="1" value="${esc(val || 30)}" aria-label="Days" style="width:90px"> days`
+      : f.input === 'range' ? `<input class="input sm" data-k="value" type="number" placeholder="from" value="${esc(val || '')}" aria-label="From year"> and <input class="input sm" data-k="to" type="number" placeholder="to" value="${esc(r.to || '')}" aria-label="To year">`
+      : f.input === 'number' ? `<input class="input sm" data-k="value" type="number" min="0" value="${esc(val || 0)}" aria-label="Times"> times`
+      : f.input === 'days' ? `<input class="input sm" data-k="value" type="number" min="1" value="${esc(val || 30)}" aria-label="Days"> days`
       : `<input class="input sm" data-k="value" value="${esc(val)}" placeholder="${esc(f.hint || '')}" aria-label="${esc(f.label)}">`;
     const fields = Object.entries(SMART_FIELDS).filter(([k]) => !phoneMode() || r.field === k || !['genre', 'plays', 'last_played'].includes(k));
     return `<div class="smrule" data-smrule="${i}"><select class="input sm" data-k="field" aria-label="What">${fields.map(([k, x]) => `<option value="${k}" ${r.field === k ? 'selected' : ''}>${x.label}</option>`).join('')}</select><select class="input sm" data-k="op" aria-label="How">${f.ops.map(([k, l]) => `<option value="${k}" ${r.op === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${input}<button class="icon-btn" data-smrm="${i}" aria-label="Remove this rule" title="Remove this rule">${icon('close')}</button></div>`;

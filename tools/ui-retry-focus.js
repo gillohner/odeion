@@ -192,6 +192,44 @@ const waitNewRetry = (page, state, read, asked) => until(async () => state.hits.
     check(!state.errors.length, `1024px slow queue Try again: no page error (${state.errors.join(' | ') || 'none'})`);
     await context.close();
   }
+  // ---- clicking another Try again box on the same page prevents the first retryPage from stealing focus ----
+  {
+    let favCalls = 0;
+    let relFav; const holdFav = new Promise((r) => { relFav = r; });
+    const { context, page, state } = await fx.create(browser, 1280, {
+      fixtures: {
+        '/library/albums': { body: [{ id: 7, title: 'Journey', album_artist: 'Sefa', year: 2024 }] },
+      },
+    });
+    await context.route('**/v1/favourites*', async (r) => {
+      favCalls++;
+      if (favCalls === 1) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'bookmarks failed' }) });
+      await Promise.race([holdFav, sleep(10000)]);
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uris: [], tracks: [], albums: [], artists: [], other: [] }) });
+    });
+    await fx.go(page, '/albums');
+    await page.click('[data-lfav]');
+    await page.waitForSelector('#albumsfavretry');
+    await page.evaluate(() => {
+      const box2 = document.createElement('div');
+      box2.className = 'notice warn';
+      box2.setAttribute('data-failed', '');
+      box2.innerHTML = 'Second section failed <button class="btn sm" type="button" data-retry id="otherretry">Try again</button>';
+      document.getElementById('main').appendChild(box2);
+    });
+    await page.focus('#albumsfavretry');
+    await page.keyboard.press('Enter');
+    for (let i = 0; i < 40 && favCalls < 2; i++) await sleep(30);
+    await page.click('#otherretry');
+    await page.evaluate(() => { document.activeElement?.blur(); });
+    relFav();
+    const drawn = await until(() => page.evaluate(() => !document.querySelector('#albumsfavretry') && !!document.querySelector('#main .empty')));
+    await sleep(200);
+    const f = await focusNow(page);
+    check(!!drawn && f === 'body', `1280px two Try again boxes: clicking another Try again stops first retryPage from stealing focus (${f})`);
+    check(!state.errors.length, `1280px two Try again boxes: no page error (${state.errors.join(' | ') || 'none'})`);
+    await context.close();
+  }
   await browser.close();
   console.log(failed ? `\n${failed} failed` : '\nall passed');
   process.exit(failed ? 1 : 0);

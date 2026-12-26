@@ -527,6 +527,9 @@ pub struct NodeHomeserver {
     /// The node's signed-in owner: their own public data is read through the SDK, also by
     /// calls that pass no session (sync, comments, tag moves). Clones share it.
     owner: std::sync::Arc<std::sync::RwLock<Option<PublicKey>>>,
+    /// Tells Nexus about people who write something public; none unless a program gives it one.
+    /// Clones share it.
+    nexus_notice: std::sync::Arc<std::sync::RwLock<Option<crate::NexusNotice>>>,
 }
 
 /// Pubky clients built in this process: each one starts its own DHT node and keeps its own
@@ -564,7 +567,17 @@ impl NodeHomeserver {
             auth_relay: None,
             public,
             owner: Default::default(),
+            nexus_notice: Default::default(),
         }
+    }
+
+    /// Tell Nexus about people whose public writes go through this client, or stop to.
+    pub fn set_nexus_notice(&self, notice: Option<crate::NexusNotice>) {
+        *self.nexus_notice.write().expect("nexus notice lock") = notice;
+    }
+
+    pub fn nexus_notice(&self) -> Option<crate::NexusNotice> {
+        self.nexus_notice.read().expect("nexus notice lock").clone()
     }
 
     /// The node's signed-in owner (`None` after sign-out): reads of their own public data keep
@@ -1302,7 +1315,7 @@ impl NodeHomeserver {
             if !still() {
                 return Err(HomeserverError::Transport(REPLACED.into()));
             }
-            self.write_object(session, &v1_path, &v1_tag).await?;
+            self.put_object(session, &v1_path, &v1_tag).await?;
             if !still() {
                 return Err(HomeserverError::Transport(REPLACED.into()));
             }
@@ -1312,14 +1325,29 @@ impl NodeHomeserver {
         Ok((moved, kept))
     }
 
-    /// Write any object to its session-relative path (`Meta::path`).
-    pub async fn write_object<T: Serialize + Sync + ?Sized>(
+    /// [`Self::write_object`] for what the node does by itself: Nexus isn't told.
+    async fn put_object<T: Serialize + Sync + ?Sized>(
         &self,
         session: &PubkySession,
         path: &str,
         object: &T,
     ) -> Result<(), HomeserverError> {
         session.storage().put_json(path, object).await?;
+        Ok(())
+    }
+
+    /// Write any object to its session-relative path (`Meta::path`). A public one makes the person
+    /// known to Nexus ([`crate::NexusNotice`]), when this client has a notice.
+    pub async fn write_object<T: Serialize + Sync + ?Sized>(
+        &self,
+        session: &PubkySession,
+        path: &str,
+        object: &T,
+    ) -> Result<(), HomeserverError> {
+        self.put_object(session, path, object).await?;
+        if let Some(notice) = self.nexus_notice() {
+            notice.written(path, &session.public_key().z32());
+        }
         Ok(())
     }
 

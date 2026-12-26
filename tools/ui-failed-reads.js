@@ -77,6 +77,18 @@ const pageText = (page) => page.evaluate(() => document.getElementById('main').i
       check(!state.errors.length, `${at} a shared list: no page error (${state.errors.join(' | ') || 'none'})`);
       await context.close();
     }
+    // ---- service 403 / 429 on an item page names the service (and keeps Pubky busy) ----------
+    for (const [status, raw, want] of [
+      [403, 'TIDAL answered 403', 'TIDAL refused this request'],
+      [429, 'Pubky is busy (429)', 'Pubky is busy; try again in a minute.'],
+    ]) {
+      const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: { '/item/song/tidal-123': { status, body: { error: raw } } } });
+      await fx.go(page, '/song/tidal-123');
+      const n = await until(() => notice(page));
+      check(!!n && n.text.includes(want), `${at} item page: "${raw}" -> "${want}" (${n ? n.text : 'no notice'})`);
+      check(!state.errors.length, `${at} item page: no page error (${state.errors.join(' | ') || 'none'})`);
+      await context.close();
+    }
     // ---- Sources (Settings › Music services) --------------------------------------------------
     {
       const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: { '/sources': DOWN } });

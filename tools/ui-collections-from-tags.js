@@ -215,7 +215,9 @@ const TAGGED_COL = {
         const b = document.querySelector('#smsave');
         return b && b.getAttribute('aria-disabled') === 'true' && { ariaDis: b.getAttribute('aria-disabled'), busy: b.getAttribute('aria-busy'), dis: b.disabled, active: document.activeElement?.id };
       }, null, { timeout: 5000 }).then((h) => h.jsonValue());
-      check(saveBusy && saveBusy.ariaDis === 'true' && saveBusy.busy === 'true' && !saveBusy.dis && saveBusy.active === 'smsave', `${at}: #smsave stays focusable (aria-disabled) while saving (${JSON.stringify(saveBusy)})`);
+      await page.waitForFunction(() => document.querySelector('#smsave')?.classList.contains('is-spinning'), null, { timeout: 5000 }).catch(() => {});
+      const saveSpin = await page.evaluate(() => document.querySelector('#smsave')?.className || '');
+      check(saveBusy && saveBusy.ariaDis === 'true' && saveBusy.busy === 'true' && !saveBusy.dis && saveBusy.active === 'smsave' && saveSpin.includes('is-spinning'), `${at}: #smsave stays focusable (aria-disabled) and spins when redrawn by a typed tag (${JSON.stringify({ ...saveBusy, cls: saveSpin })})`);
       // Pressing elsewhere while saving keeps the focus from returning on failure (words that take no focus of their own)
       // (on a phone the top bar has no empty place: the page's heading there)
       if (phone) await page.click('#main .page-head h2');
@@ -300,7 +302,7 @@ const TAGGED_COL = {
       check(await page.$eval('#smmore', (el) => el.open), `${at}: rule-based editor opens More rules`);
       await page.screenshot({ path: path.join(SHOTS, `editor-ruled-${width}.png`) });
       // Saved again untouched: what the page doesn't show is kept, and a `bookmark` rule stays one
-      let put = null; let putFails = false; let hold = null; let held = 0;
+      let put = null; let puts = 0; let putFails = false; let hold = null; let held = 0;
       const holdNext = () => { let let_; hold = new Promise((res) => { let_ = res; }); const n = held; return async () => { for (let i = 0; i < 200 && held === n; i++) await page.waitForTimeout(50); hold = null; let_(); }; };
       await page.route('**/v1/smart/s-rule', async (r) => {
         if (['PUT', 'DELETE'].includes(r.request().method()) && hold) { held++; await hold; }
@@ -309,7 +311,7 @@ const TAGGED_COL = {
         }
         if (r.request().method() !== 'PUT') return r.fallback();
         if (putFails) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'save refused' }) });
-        put = JSON.parse(r.request().postData());
+        put = JSON.parse(r.request().postData()); puts++;
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(WITH_RULE) });
       });
       // Delete arming disarms after 3 s; second press locks while deleting and resets on failure
@@ -332,6 +334,18 @@ const TAGGED_COL = {
         return b && b.getAttribute('aria-disabled') !== 'true' && /delete refused/.test(document.querySelector('#toast')?.textContent || '') && { armed: !!b.dataset.armed, active: document.activeElement?.id };
       }, null, { timeout: 5000 }).then((h) => h.jsonValue());
       check(delFail && !delFail.armed && delFail.active === 'smdel', `${at}: failed #smdel resets arming and keeps focus (${JSON.stringify(delFail)})`);
+      // Drawn again while it deletes (Add a rule): Delete goes on spinning, Save stays locked beside it, and both are free once it was refused
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      const letDel2 = holdNext();
+      await page.click('#smdel'); await page.click('#smdel');
+      await page.waitForFunction(() => document.querySelector('#smdel').classList.contains('is-spinning'), null, { timeout: 5000 });
+      await page.evaluate(() => { document.querySelector('#smdel').dataset.before = '1'; });
+      await page.click('#smadd');
+      const delDrawn = await page.evaluate(() => { const [d, s] = ['#smdel', '#smsave'].map((x) => document.querySelector(x)); return { anew: !d.dataset.before, del: d.getAttribute('aria-disabled'), delSpins: d.classList.contains('is-spinning'), save: s.getAttribute('aria-disabled'), saveSpins: s.classList.contains('is-spinning') }; });
+      check(delDrawn.anew && delDrawn.del === 'true' && delDrawn.delSpins && delDrawn.save === 'true' && !delDrawn.saveSpins, `${at}: #smdel keeps spinning and #smsave stays locked after Add a rule redraws while deleting (${JSON.stringify(delDrawn)})`);
+      await letDel2();
+      const delFree = await page.waitForFunction(() => /delete refused/.test(document.querySelector('#toast')?.textContent || '') && ['#smdel', '#smsave'].every((x) => { const b = document.querySelector(x); return !b.hasAttribute('aria-disabled') && !b.matches('.is-busy, .is-spinning'); }), null, { timeout: 5000 }).then(() => true, () => false);
+      check(delFree, `${at}: a refused Delete frees both buttons after a redraw`);
       // Save pressed while Really delete? is up: the next press on Delete asks again, also when the save fails
       // (the 3 s of its own don't run here, so only Save can do it)
       await page.evaluate(() => { const st = window.setTimeout; window.__st = st; window.setTimeout = (f, ms, ...a) => (ms === 3000 ? 0 : st(f, ms, ...a)); });
@@ -340,10 +354,28 @@ const TAGGED_COL = {
       await page.click('#smsave');
       const both = await page.waitForFunction(() => { const s = document.querySelector('#smsave'); return s.getAttribute('aria-disabled') === 'true' && { save: s.getAttribute('aria-disabled'), del: document.querySelector('#smdel').getAttribute('aria-disabled') }; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
       check(both && both.del === 'true', `${at}: Save locks Delete too while it saves (${JSON.stringify(both)})`);
+      await page.waitForFunction(() => document.querySelector('#smsave')?.classList.contains('is-spinning'), null, { timeout: 5000 }).catch(() => {});
+      await page.evaluate(() => { document.querySelector('#smsave').dataset.before = '1'; });
+      await page.click('#smadd');
+      const afterAddWhileSaving = await page.evaluate(() => {
+        const s = document.querySelector('#smsave');
+        const d = document.querySelector('#smdel');
+        return {
+          anew: !s?.dataset.before,
+          saveAria: s?.getAttribute('aria-disabled'),
+          saveBusy: s?.getAttribute('aria-busy'),
+          saveCls: s?.className || '',
+          delAria: d?.getAttribute('aria-disabled'),
+          delCls: d?.className || '',
+        };
+      });
+      check(afterAddWhileSaving.anew && afterAddWhileSaving.saveAria === 'true' && afterAddWhileSaving.saveBusy === 'true' && afterAddWhileSaving.saveCls.includes('is-spinning') && afterAddWhileSaving.delAria === 'true' && !afterAddWhileSaving.delCls.includes('is-spinning'),
+        `${at}: #smsave keeps spinning and #smdel stays locked after Add a rule redraws while saving (${JSON.stringify(afterAddWhileSaving)})`);
+      await page.click('#smsave', { force: true });
       await letPut();
-      const saveDisarms = await page.waitForFunction(() => /save refused/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#smdel')?.getAttribute('aria-disabled') !== 'true' && { armed: !!document.querySelector('#smdel').dataset.armed, words: document.querySelector('#smdel').textContent.trim() }, null, { timeout: 8000 }).then((h) => h.jsonValue(), () => null);
+      const saveDisarms = await page.waitForFunction(() => /save refused/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#smdel')?.getAttribute('aria-disabled') !== 'true' && { armed: !!document.querySelector('#smdel').dataset.armed, words: document.querySelector('#smdel').textContent.trim(), saveCls: document.querySelector('#smsave')?.className || '', saveAria: document.querySelector('#smsave')?.getAttribute('aria-disabled') }, null, { timeout: 8000 }).then((h) => h.jsonValue(), () => null);
       await page.evaluate(() => { window.setTimeout = window.__st; });
-      check(saveDisarms && !saveDisarms.armed && saveDisarms.words === 'Delete', `${at}: Save takes Really delete? back (${JSON.stringify(saveDisarms)})`);
+      check(saveDisarms && !saveDisarms.armed && saveDisarms.words === 'Delete' && !saveDisarms.saveCls.includes('is-spinning') && !saveDisarms.saveCls.includes('is-busy') && saveDisarms.saveAria === null, `${at}: Save takes Really delete? back and unlocks after redraw (${JSON.stringify(saveDisarms)})`);
       putFails = false;
       // A seed chosen: the same places for the focus as a tag
       await page.route('**/v1/library/search?**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ artists: [{ id: 11, name: 'Sefa' }], albums: [], genres: [], tracks: [] }) }));
@@ -352,8 +384,14 @@ const TAGGED_COL = {
       const afterSeed = await focusNow();
       check(afterSeed === (phone ? 'Remove Sefa (artist)' : 'smseedq'), `${at}: after a press on a song to start from the focus is on ${phone ? 'the new one' : 'the text box'} (${afterSeed})`);
       await page.click('[data-smseedrm="1"]');
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; const back = history.back.bind(history); history.back = () => { window.__back = back; }; });
       await page.click('#smsave');
-      for (let i = 0; i < 100 && !put; i++) await page.waitForTimeout(50);
+      const saidSaved = await page.waitForFunction(() => window.__back && /Saved/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 }).then(() => true, () => false);
+      await page.evaluate(() => new Promise((r) => setTimeout(r, 50)));
+      await page.evaluate(() => { document.querySelector('#smsave').click(); });
+      await page.evaluate(() => new Promise((r) => setTimeout(r, 200)));
+      check(saidSaved && puts === 1, `${at}: Save pressed again before Back has come saves nothing more (${puts} PUT)`);
+      await page.evaluate(() => { delete history.back; if (window.__back) window.__back(); });
       await page.waitForSelector('#smplay');
       const backAfterEdit = (await page.textContent('[data-back]') || '').trim();
       check(/Collections/.test(backAfterEdit), `${at}: after saving edited smart collection, Back still shows Collections (got "${backAfterEdit}")`);

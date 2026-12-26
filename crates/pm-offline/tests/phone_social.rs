@@ -4530,3 +4530,75 @@ async fn a_removal_elsewhere_during_the_refill_stays() {
     srv_a.abort();
     srv_b.abort();
 }
+
+#[tokio::test]
+async fn phone_mode_follow_notifies_nexus_once() {
+    use std::sync::Mutex as StdMutex;
+    let hs = MockHomeserver::start().await;
+    let acct = hs.full_account().await;
+    let owner = acct.pubky.clone();
+
+    let calls = Arc::new(StdMutex::new(Vec::<String>::new()));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let calls_c = calls.clone();
+    let notify_c = notify.clone();
+    let app = axum::Router::new().route(
+        "/v0/ingest/{user}",
+        axum::routing::put(move |axum::extract::Path(user): axum::extract::Path<String>| {
+            let calls = calls_c.clone();
+            let notify = notify_c.clone();
+            async move {
+                calls.lock().unwrap().push(user);
+                notify.notify_waiters();
+                StatusCode::OK
+            }
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let p = open_phone(dir.path(), &owner);
+    let notice = pm_pubky::NexusNotice::from_config(&pm_pubky::PmPubkyConfig {
+        nexus_base: format!("http://127.0.0.1:{port}"),
+        user_agent_contact: "Odeion app (test)".into(),
+        ..Default::default()
+    })
+    .unwrap()
+    .unwrap();
+    p.set_nexus_notice(Some(notice));
+    p.set_account(acct).await;
+
+    let key = p.key().to_string();
+    let (addr, srv) = pm_offline::phone::serve(p.clone()).await.unwrap();
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+    let ben = "pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy";
+
+    let (st, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        &format!("/v1/profiles/{ben}/follow"),
+        None,
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while calls.lock().unwrap().is_empty() {
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for phone mode nexus ingest");
+        }
+        tokio::select! {
+            _ = notify.notified() => {}
+            _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert_eq!(*calls.lock().unwrap(), vec![owner]);
+
+    srv.abort();
+}

@@ -8,9 +8,9 @@
 
   const safeImg = (u) => (u && (u.startsWith('/v1/') || webUrl(u)) ? imgSrc(u) : null);
 
-  const smartSongsOf = (d) => {
+  const smartSongsOf = (d, libGen) => {
     if (Array.isArray(d.items) && d.items.length) {
-      rememberTracks(d.items.map((r) => r.track).filter((t) => t && t.id != null));
+      rememberTracks(d.items.map((r) => r.track).filter((t) => t && t.id != null), libGen);
       return d.items.map((r, k) => {
         const t = r.track;
         const lib = !r.plays_from
@@ -55,7 +55,7 @@
         };
       });
     }
-    rememberTracks((d.tracks || []).filter((t) => t && t.id != null));
+    rememberTracks((d.tracks || []).filter((t) => t && t.id != null), libGen);
     return (d.tracks || []).map((t, k) => ({
       no: k + 1,
       title: t.title,
@@ -185,8 +185,8 @@
               <p class="small">Songs that match <select class="input sm" id="smmatch" aria-label="Match"><option value="all" ${cur.matches !== 'any' ? 'selected' : ''}>all</option><option value="any" ${cur.matches === 'any' ? 'selected' : ''}>any</option></select> of these rules:</p>
               <div id="smrules">${cur.rules.map((r, i) => smartRuleRow(r, i)).join('')}</div>
               <button class="btn sm ghost" id="smadd">${icon('plus')} Add a rule</button>
-              <div class="toolbar" style="margin-top:12px"><label class="small">Order <select class="input sm" id="smsort">${sorts.map(([k, l]) => `<option value="${k}" ${cur.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="small">At most <input class="input sm" id="smlimit" type="number" min="1" max="1000" value="${cur.limit || 100}" style="width:90px"> songs</label><label class="small">or <input class="input sm" id="smminutes" type="number" min="0" max="6000" value="${cur.minutes || ''}" placeholder="any" style="width:90px"> minutes</label></div>
-              <div class="toolbar"><label class="small">Leave out artists <input class="input sm" id="smexart" value="${esc(((cur.exclude || {}).artists || []).join(', '))}" placeholder="comma-separated" style="width:200px"></label>${phone ? '' : `<label class="small">genres <input class="input sm" id="smexgen" value="${esc(((cur.exclude || {}).genres || []).join(', '))}" placeholder="comma-separated" style="width:160px"></label><label class="small">songs played in the last <input class="input sm" id="smexdays" type="number" min="0" value="${(cur.exclude || {}).played_within_days || ''}" placeholder="0" style="width:70px"> days</label>`}</div>
+              <div class="toolbar" style="margin-top:12px"><label class="small">Order <select class="input sm" id="smsort">${sorts.map(([k, l]) => `<option value="${k}" ${cur.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="small">At most <input class="input sm" id="smlimit" type="number" min="1" max="1000" value="${cur.limit || 100}"> songs</label><label class="small">or <input class="input sm" id="smminutes" type="number" min="0" max="6000" value="${cur.minutes || ''}" placeholder="any"> minutes</label></div>
+              <div class="toolbar"><label class="small">Leave out artists <input class="input sm" id="smexart" value="${esc(((cur.exclude || {}).artists || []).join(', '))}" placeholder="comma-separated"></label>${phone ? '' : `<label class="small">genres <input class="input sm" id="smexgen" value="${esc(((cur.exclude || {}).genres || []).join(', '))}" placeholder="comma-separated"></label><label class="small">songs played in the last <input class="input sm" id="smexdays" type="number" min="0" value="${(cur.exclude || {}).played_within_days || ''}" placeholder="0"> days</label>`}</div>
             </div>
           </details>
           <div class="toolbar" style="margin-top:12px"><button class="btn primary" id="smsave">${icon('check')} Save</button>${sid !== 'new' ? `<button class="btn danger" id="smdel">${icon('trash')} Delete</button>` : ''}</div></div>
@@ -405,7 +405,7 @@
         if (now) { runPreview(true); return; }
         t = setTimeout(() => runPreview(false), 350);
       };
-      main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit') && e.target.id !== 'smtagq' && e.target.id !== 'smname') preview(); };
+      main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit') && e.target.id !== 'smtagq' && e.target.id !== 'smname' && e.target.id !== 'smseedq') preview(); };
       main.onchange = (e) => {
         if (state.view !== 'smart-edit') { main.onchange = null; return; }
         if (e.target.id === 'smtagmatch') { sync(); overTags(); }
@@ -423,13 +423,25 @@
       const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
       const editor = () => nav === navGen && state.view === 'smart-edit' && state.viewArg === sid;
       const lockEdit = (lock, skip = null) => {
-        busyEdit = lock;
+        if (!lock) busyEdit = null;
         if (!editor()) return;
         for (const s of ['#smsave', '#smdel']) {
           const b = $(s, main);
           if (!b || b === skip) continue;
-          if (lock) { b.setAttribute('aria-disabled', 'true'); b.setAttribute('aria-busy', 'true'); b.classList.add('is-busy'); }
-          else { b.removeAttribute('aria-disabled'); b.removeAttribute('aria-busy'); b.classList.remove('is-busy'); }
+          if (lock) {
+            if (busyEdit && s === busyEdit.sel) {
+              if (!BUSY.has(b)) busy(b, () => busyEdit.p.catch(() => {}), { type: 'redrawn' });
+              if (Date.now() - busyEdit.at >= 150) b.classList.add('is-spinning');
+            } else {
+              b.setAttribute('aria-disabled', 'true');
+              b.setAttribute('aria-busy', 'true');
+              b.classList.add('is-busy');
+            }
+          } else {
+            b.removeAttribute('aria-disabled');
+            b.removeAttribute('aria-busy');
+            b.classList.remove('is-busy', 'is-spinning');
+          }
         }
       };
       if (busyEdit) lockEdit(true);
@@ -441,7 +453,7 @@
       };
       const saveBtn = $('#smsave');
       saveBtn.onkeydown = noRepeat;
-      saveBtn.onclick = async () => {
+      saveBtn.onclick = () => {
         if (busyEdit) return;
         // A tag typed and not yet added is meant too
         if ($('#smtagq').value.trim()) {
@@ -455,26 +467,30 @@
         if (overTags()) { $('#smtagq').focus(); return; }
         const liveBtn = $('#smsave');
         const had = document.activeElement === liveBtn;
-        const wa = had ? watchAct(true, liveBtn) : null;
+        const wa = had ? watchAct(true, '#smsave') : null;
         clearTimeout(delTimer); delTimer = null;
         const delBtn = $('#smdel', main);
         if (delBtn && delBtn.dataset.armed) { delete delBtn.dataset.armed; delBtn.innerHTML = `${icon('trash')} Delete`; }
+        const p = (async () => {
+          try {
+            const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body());
+            toast(`Saved “${saved.name}”`); // (busyEdit stays: the editor stands until Back has come, and saves no second time)
+            if (editor()) {
+              // Replace the new-collection editor so Back returns to where it was opened (never the empty form);
+              // when editing an existing one from its page, pop back to that page instead of stacking a duplicate.
+              if (sid !== 'new' && saved.id === sid && navDepth > 0 && history.state?.fromPath === pathFor('smart', saved.id)) goBack('playlists');
+              else setView('smart', saved.id, 'replace');
+            }
+          } catch (e) { failEdit(e, '#smsave', had, wa); } finally { if (wa) wa.stop(); }
+        })();
+        busyEdit = { sel: '#smsave', p, at: Date.now() };
         lockEdit(true, liveBtn === saveBtn ? saveBtn : null);
-        try {
-          const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body());
-          toast(`Saved “${saved.name}”`);
-          if (editor()) {
-            // Replace the new-collection editor so Back returns to where it was opened (never the empty form);
-            // when editing an existing one from its page, pop back to that page instead of stacking a duplicate.
-            if (sid !== 'new' && saved.id === sid && navDepth > 0 && history.state?.fromPath === pathFor('smart', saved.id)) goBack('playlists');
-            else setView('smart', saved.id, 'replace');
-          }
-        } catch (e) { failEdit(e, '#smsave', had, wa); } finally { if (wa) wa.stop(); }
+        return p;
       };
       const del = $('#smdel');
       if (del) {
         del.onkeydown = noRepeat;
-        del.onclick = async () => {
+        del.onclick = () => {
           if (busyEdit) return;
           if (!del.dataset.armed) {
             del.dataset.armed = '1';
@@ -491,13 +507,17 @@
           }
           clearTimeout(delTimer); delTimer = null;
           const had = document.activeElement === del;
-          const wa = had ? watchAct(true, del) : null;
+          const wa = had ? watchAct(true, '#smdel') : null;
+          const p = (async () => {
+            try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); toast('Smart collection deleted'); if (editor()) setView('playlists'); }
+            catch (e) {
+              if (del.isConnected) { delete del.dataset.armed; del.innerHTML = `${icon('trash')} Delete`; }
+              failEdit(e, '#smdel', had, wa);
+            } finally { if (wa) wa.stop(); }
+          })();
+          busyEdit = { sel: '#smdel', p, at: Date.now() };
           lockEdit(true, del);
-          try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); toast('Smart collection deleted'); if (editor()) setView('playlists'); }
-          catch (e) {
-            if (del.isConnected) { delete del.dataset.armed; del.innerHTML = `${icon('trash')} Delete`; }
-            failEdit(e, '#smdel', had, wa);
-          } finally { if (wa) wa.stop(); }
+          return p;
         };
       }
       preview();
