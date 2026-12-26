@@ -331,7 +331,7 @@
         if (snap && !restoreSvcFocus(box, snap)) focusSvcFallback(main, box);
       }).finally(() => { if (k === 'svc-albums' && resolveAlbums) resolveAlbums(); }));
     }
-    if (done) Promise.all(all).then(done);
+    if (done) Promise.all(all).then(done, done);
   };
   // Service bookmarks kept cached for Home's Recently added
   const loadSvcRecentBookmarks = (onReady) => {
@@ -666,4 +666,13 @@
       }
       if (!d || d.lengths_pending) lengthsSoon(main, songs);
     }, 2000);
+  };
+  // Reads /sources using module-scope api so navigation away never aborts an in-flight read or lets a stale pre-bump response overwrite state.sources.
+  const readHomeSources = (view) => {
+    const gen = state.svcRankGen || 0;
+    return api('GET', '/sources').then((l) => {
+      if (state.sources) return;
+      if (gen === (state.svcRankGen || 0)) { state.sources = l; applySourcesOff(); }
+      else if (state.view === view) return readHomeSources(view);
+    }, () => {});
   };

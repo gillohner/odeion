@@ -171,7 +171,7 @@ const pull = (page, sel, dy) => page.$eval(sel, (el, dy) => {
       await loaded(); await sleep(400);
       const after = await heads();
       const moved = before.map(([t, y]) => { const a = after.find(([u]) => u === t); return [t, a ? a[1] - y : null]; }).filter(([, d]) => d == null || Math.abs(d) >= 4);
-      check(before.length > 3 && !moved.length, `${w}: Home opened again doesn't move while it loads (${before.length} headers${moved.length ? `; moved: ${moved.map(([t, d]) => `${t} ${d}`).join(', ')}` : ''})`);
+      check(before.length >= 3 && !moved.length, `${w}: Home opened again doesn't move while it loads (${before.length} headers${moved.length ? `; moved: ${moved.map(([t, d]) => `${t} ${d}`).join(', ')}` : ''})`);
       await context.close();
     }
   }

@@ -245,6 +245,7 @@
       state.prefsLayouts = { home, discover, raw: p };
       return state.prefsLayouts;
     }
+    if (phoneMode()) return { home: { order: [], hidden: [] }, discover: { order: [], hidden: [] }, raw: null };
     const [home, disc] = await Promise.all([
       api('GET', '/home/layout').catch(() => ({ order: [], hidden: [] })),
       api('GET', '/discover/layout').catch(() => ({ order: [], hidden: [] })),
@@ -934,7 +935,7 @@
   };
   const ensureFavourites = () => {
     if (favLoad && !favLoad.done) return favLoad.catch(() => {});
-    if (!favLoad) return loadFavourites().catch(() => {});
+    if (!favLoad || favLoad.error) return loadFavourites().catch(() => {});
     return null;
   };
   // The song hearts on screen (song rows, Library › Songs rows, Now Playing) painted again from the

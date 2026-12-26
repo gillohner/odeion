@@ -1,6 +1,6 @@
         case 'home': {
           // Home = mine, unified across node and phone mode (only rows whose source offers it)
-          if ((phoneMode() || can('owner_music')) && !state.sources) { try { state.sources = await api('GET', '/sources'); applySourcesOff(); } catch { /* still unread */ } }
+          const sourcesDone = ((phoneMode() ? offers('sources') : can('owner_music')) && !state.sources) ? readHomeSources('home') : Promise.resolve();
           await pubkyUser();
           if (!state.homeLayout) {
             const lays = await loadLayoutPrefs();
@@ -29,16 +29,17 @@
           const editPanel = state.homeEdit ? renderLayoutEditor('h-edit', 'Rows on Home', ordered, homeDefs, lay, 'h') : '';
           const visible = ordered.filter(showRow);
           main.innerHTML = pageHead('Home', null, `<button class="btn ghost sm" id="hedit" aria-pressed="${!!state.homeEdit}">${icon('settings')} Edit Home</button>` + shuffleMineBtn())
-            + editPanel + '<div id="h-setup"></div><section class="section" id="h-none" hidden></section>'
+            + editPanel + '<div id="h-setup"></div><div id="h-none" hidden></div>'
             + visible.map(rowHtml).join('')
             + `<div class="h-discover-foot"><button class="btn ghost sm" type="button" id="h-discover-link">${icon('search')} Discover more music</button></div>`;
           state.drawnPage = 'home';
           if (state.homeEdit) wireLayoutEditor(main, { view: 'home', defs: homeDefs, ordered, lay, btnPrefix: 'h', stateKey: 'homeLayout', savedKey: 'homeSaved', editKey: 'homeEdit', prefKey: 'home_layout', preserveForeign: true });
-          $('#hedit').onclick = () => { state.homeEdit = !state.homeEdit; render(); };
+          const hedit = $('#hedit');
+          hedit.onclick = () => { state.homeEdit = !state.homeEdit; render(); };
           $('#h-discover-link').onclick = () => setView('search');
           bindShuffleMine(main);
 
-          const here = () => main.querySelector('#hedit')?.isConnected && state.view === 'home';
+          const here = () => hedit?.isConnected && state.view === 'home';
           const setupDrawn = phoneMode() ? Promise.resolve() : renderSetup().catch((e) => console.error(e));
           if (!phoneMode()) { renderListening(); refreshAlong(); }
           $$('[data-seeall]', main).forEach((b) => b.onclick = () => setView('home-section', { section: b.dataset.seeall, from: 'home' }));
@@ -181,16 +182,18 @@
             }
           }
 
-          // When nothing personal has appeared on Home yet, show Connect your music (unless setup card is shown)
-          Promise.allSettled([setupDrawn, ...rowChecks]).then(() => {
+          // When nothing personal has appeared on Home yet, show Connect your music (unless setup card or a healthy streaming service is shown)
+          Promise.allSettled([setupDrawn, sourcesDone, ...rowChecks]).then(() => {
             if (!here()) return;
             const n = $('#h-none', main); if (!n) return;
             const anyMine = ['listening', 'played', 'collections', 'added', 'svc-lists', 'svc-albums', 'forgotten', 'yours']
               .some((k) => { const el = document.getElementById('h-' + k); return el && !el.hidden && (el.innerHTML || '').trim().length > 0 && !(k === 'yours' && el.querySelector('.hfail')); });
             const hasSetup = !!$('#h-setup .card', main);
-            if (anyMine || hasSetup) { n.innerHTML = ''; n.hidden = true; return; }
+            const hasSrc = (phoneMode() ? offers('sources') : can('owner_music')) && (state.sources || []).some((x) => !['archive', 'audius', 'jamendo', 'podcasts', 'radio', 'library'].includes(x.id) && srcHealthy(x) && !/^(previews|browser)/.test(String(x.status || '')));
+            if (anyMine || hasSetup || hasSrc) { n.innerHTML = ''; n.className = ''; n.hidden = true; return; }
             n.className = 'section fadein';
-            n.innerHTML = `<div class="card setup-card connect-music-card"><div class="section-head"><h3>Connect your music</h3></div><p class="muted small">${phoneMode() ? 'Sign in to a streaming service or add songs to start listening here.' : 'Sign in to a streaming service or add a folder to start listening here.'}</p><div class="connect-music-btns"><button class="btn primary" type="button" data-connect-svc="tidal">TIDAL</button><button class="btn" type="button" data-connect-svc="qobuz">Qobuz</button>${!phoneMode() && can('library_manage') ? '<button class="btn" type="button" id="setupadd">Add a folder</button>' : ''}</div></div>`;
+            const srcBtns = (!phoneMode() || offers('sources')) ? '<button class="btn primary" type="button" data-connect-svc="tidal">TIDAL</button><button class="btn" type="button" data-connect-svc="qobuz">Qobuz</button>' : '';
+            n.innerHTML = `<div class="card setup-card connect-music-card"><div class="section-head"><h3>Connect your music</h3></div><p class="muted small">${phoneMode() ? 'Sign in to a streaming service or add songs to start listening here.' : 'Sign in to a streaming service or add a folder to start listening here.'}</p><div class="connect-music-btns">${srcBtns}${!phoneMode() && can('library_manage') ? '<button class="btn" type="button" id="setupadd">Add a folder</button>' : ''}</div></div>`;
             n.hidden = false;
             $$('[data-connect-svc]', n).forEach((b) => b.onclick = () => setView('settings', { tab: 'services', source: b.dataset.connectSvc }));
             const sa = $('#setupadd', n); if (sa) sa.onclick = () => settingsAt('library', 'folders');
@@ -1234,7 +1237,12 @@
             const hint = phoneMode()
               ? 'Type in the box above: your music services at once. Paste a link to open it.'
               : 'Type in the box above: your library, your services and Pubky at once. Paste a link to open it.';
-            if ((phoneMode() || can('owner_music')) && !state.sources) { try { state.sources = await api('GET', '/sources'); applySourcesOff(); } catch { /* still unread */ } }
+            if (phoneMode() && !offers('home')) {
+              main.innerHTML = emptyState('compass', 'Discover', hint);
+              state.drawnPage = 'search';
+              break;
+            }
+            if ((phoneMode() ? offers('sources') : can('owner_music')) && !state.sources) readHomeSources('search');
             if (!state.discoverLayout) {
               const lays = await loadLayoutPrefs();
               if (state.view !== 'search' || (state.viewArg && state.viewArg.q)) return;

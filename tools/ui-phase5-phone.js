@@ -43,8 +43,8 @@ const PHONE_ROUTES = [
   /^\/profiles$/, /^\/profiles\/[^/]+(?:\/follow)?$/,
   /^\/smart$/, /^\/smart\/preview$/, /^\/smart\/[^/]+(?:\/tracks)?$/,
   /^\/tags$/, /^\/tags\/(?:tracks|bulk|rename|merge|suggestions)$/, /^\/search\/tags$/,
-  /^\/discover\/uri$/, /^\/discover\/tag\/[^/]+$/, /^\/discover\/co-tags$/,
-  /^\/library\/history$/, /^\/offline$/, /^\/phone\/storage$/,
+  /^\/discover\/uri$/, /^\/discover\/tag\/[^/]+$/, /^\/discover\/co-tags$/, /^\/discover\/explore\/[^/]+$/,
+  /^\/me\/prefs$/, /^\/library\/home$/, /^\/library\/history$/, /^\/offline$/, /^\/phone\/storage$/,
   /^\/library\/uploads(?:\/[^/]+)?$/,
   /^\/library\/tracks\/\d+(?:\/file)?$/, /^\/library\/albums\/\d+\/cover$/,
   /^\/item\/[^/]+\/[^/]+(?:\/extras)?$/,
@@ -180,6 +180,8 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
           '/phone/storage': { body: { on: false, bundled: false, cant: 0, total: 0, uploaded: 0, unreadable: false } },
           '/tags/suggestions': { body: { mine: [{ label: 'dub', count: 2 }], following: [], genres: [] } },
           '/search/tags': { body: { mine: [{ label: 'dub', count: 2 }], others: ['ambient'] } },
+          '/me/prefs': { body: {} },
+          '/sources/tidal/discover': { body: { groups: [] } },
           '/home/tag': { body: { section: 'tag', items: [{ uri: fx.SONG, page: fx.SONG, title: fx.track.title, artist: 'Sefa', kind: 'track', playable: 'tidal:track:1', also_on: [] }], tags: [['ambient', 2]], note: null } },
           '/shared/following': { body: [] },
           [`/shared/${BEN}/playlists`]: { body: [] },
@@ -195,6 +197,8 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
           },
         },
       });
+      await context.route('**/v1/discover/explore/*', (r) => r.fulfill({ json: { items: [], tags: [], note: 'Nothing yet.' } }));
+      await context.route('**/v1/sources/*/library/*', (r) => r.fulfill({ json: { items: [] } }));
       await context.route('**/v1/info', (r) => r.fulfill({
         json: {
           name: 'This phone', mode: 'phone', capabilities: PHONE_CAPS_FULL, offline: false,
