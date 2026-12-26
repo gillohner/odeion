@@ -232,7 +232,7 @@
     // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…"), or its site on a phone
     // without a node that has no page for it (Spotify, YouTube, Deezer, an album or artist of MusicBrainz, any other site).
     if (!pk && isLink(q)) {
-      if (noPageHere(q) || (phoneMode() && !offers('discover') && !svcLink(q) && discoverLinkKind(q) !== 'track')) {
+      if (phoneWebOnly(q, { keepTracks: offers('songs') || offers('library') })) {
         if (!how) { openWebOrTell(q); search.value = (state.view === 'search' && state.viewArg && state.viewArg.q) || ''; return; }
         if (how === 'input') return;
         setView('search', undefined, how); return; // (a reload or Back: the link stays in the field, Enter opens it)

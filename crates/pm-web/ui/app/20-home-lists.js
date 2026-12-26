@@ -104,9 +104,10 @@
   // the link is a song's; a link of a service that phone can't read, Spotify's or YouTube's, opens there)
   const webOnly = (it) => {
     const u = it.page || it.uri;
+    const inLib = !!(it.in_library || (it.plays_from && it.plays_from.service === 'library'));
     return ['podcast', 'playlist', 'Collection', 'concert'].includes(it.kind)
       || (it.kind === 'other' && (discoverLinkKind(u) === 'other' || noPageHere(u)))
-      || (phoneMode() && !offers('discover') && (noPageHere(u) || (!offers('library') && !it.in_library && !(it.plays_from && it.plays_from.service === 'library') && !svcLink(u) && !!webUrl(u))));
+      || phoneWebOnly(u, { inLib, kind: it.kind });
   };
   const sharedOf = (it) => {
     if (!it || !['playlist', 'Collection', 'other'].includes(it.kind) || !canOpenShared()) return null;
