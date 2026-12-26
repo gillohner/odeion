@@ -343,6 +343,7 @@ fn one(
             || {
                 crate::qobuz::file_url_blocking(&s.library, &tid, who).map_err(|e| match e {
                     pm_sources::qobuz::StreamError::Mode(m)
+                    | pm_sources::qobuz::StreamError::Ended(m)
                     | pm_sources::qobuz::StreamError::Track(m)
                     | pm_sources::qobuz::StreamError::Unavailable(m) => m,
                 })

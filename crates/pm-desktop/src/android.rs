@@ -196,11 +196,43 @@ pub fn start_player_service(app: &tauri::AppHandle, text: String, zone: bool) {
     run_service(app);
 }
 
-/// The app is back on screen: start the service again as wanted (a no-op when it still runs).
+/// The app is back on screen: start the service again as wanted (a no-op when it still runs),
+/// and end any sign-in keepalive window.
 pub fn resume_player_service(app: &tauri::AppHandle) {
+    set_sign_in_hold(app, 0);
     if wanted().is_some() {
         run_service(app);
     }
+}
+
+/// Keep the foreground player service alive while the user signs in in their external browser
+/// (so Android 15+ does not pause the app's local server before the browser returns).
+pub fn hold_player_for_sign_in(app: &tauri::AppHandle) {
+    set_sign_in_hold(app, 10 * 60 * 1000);
+    if wanted().is_some() {
+        run_service(app);
+    }
+}
+
+fn set_sign_in_hold(app: &tauri::AppHandle, ms: i64) {
+    use tauri::Manager;
+    let Some(window) = app.get_webview_window(crate::MAIN) else {
+        return;
+    };
+    let _ = window.with_webview(move |wv| {
+        wv.jni_handle().exec(move |env, activity, _webview| {
+            let _ = crate::crash::guarded("sign-in keepalive", || {
+                use jni021::objects::{JClass, JValue};
+                let class = app_class(env, activity, "PlayerService")?;
+                let cls: &JClass = class.as_obj().into();
+                env.call_static_method(cls, "holdSignIn", "(J)V", &[JValue::Long(ms)])?;
+                Ok(())
+            });
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+        });
+    });
 }
 
 /// No node any more (forgotten): the service ends, and is not started again on resume.

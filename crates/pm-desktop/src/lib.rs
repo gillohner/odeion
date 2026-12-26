@@ -273,6 +273,11 @@ fn is_passport_link(u: &url::Url) -> bool {
             .is_some_and(|h| h.eq_ignore_ascii_case("d=pubkyauth%3a"))
 }
 
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn is_qobuz_signin_link(u: &url::Url) -> bool {
+    u.scheme() == "https" && u.host_str() == Some("www.qobuz.com") && u.path() == "/signin/oauth"
+}
+
 /// Open a link in the system browser or the app that handles it (Pubky Ring for `pubkyauth://`).
 /// The opener is a mobile plugin on Android: its call runs on the main thread and waits there for
 /// the answer, so it is never called from a main-thread callback (navigation, new-window, sync
@@ -282,10 +287,13 @@ fn is_passport_link(u: &url::Url) -> bool {
 /// identity between log ins; closing it comes back to the waiting Log in screen.
 fn open_external(app: &AppHandle, url: &str) {
     #[cfg(target_os = "android")]
-    if url::Url::parse(url).is_ok_and(|u| is_passport_link(&u))
-        && android::open_custom_tab(app, url.to_string()).is_ok()
-    {
-        return;
+    if let Ok(u) = url::Url::parse(url) {
+        if is_passport_link(&u) && android::open_custom_tab(app, url.to_string()).is_ok() {
+            return;
+        }
+        if is_qobuz_signin_link(&u) {
+            android::hold_player_for_sign_in(app);
+        }
     }
     let app = app.clone();
     let url = url.to_string();

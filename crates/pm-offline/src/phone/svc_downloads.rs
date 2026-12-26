@@ -337,6 +337,10 @@ async fn one(
                         format,
                     )
                     .map_err(|e| match e {
+                        pm_sources::qobuz::StreamError::Ended(m) => {
+                            qobuz::mark_ended(&p2, &m);
+                            m
+                        }
                         pm_sources::qobuz::StreamError::Mode(m)
                         | pm_sources::qobuz::StreamError::Track(m)
                         | pm_sources::qobuz::StreamError::Unavailable(m) => m,

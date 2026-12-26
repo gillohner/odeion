@@ -5,6 +5,68 @@
 
 use super::*;
 
+fn qobuz_redirect_url(authorize_url: &str) -> String {
+    let parsed = url::Url::parse(authorize_url).expect("authorize url");
+    parsed
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_url")
+        .map(|(_, v)| v.into_owned())
+        .expect("redirect_url query param")
+}
+
+async fn qobuz_start(
+    app: &Router,
+    bearer: Option<&str>,
+    in_app: bool,
+) -> (StatusCode, serde_json::Value, Option<String>) {
+    let (st, val, headers) = send_as(
+        app,
+        "POST",
+        "/v1/sources/qobuz/unofficial/browser",
+        bearer,
+        &[],
+        Some(serde_json::json!({"in_app": in_app})),
+    )
+    .await;
+    let cookie = headers
+        .get(axum::http::header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(';').next().unwrap_or(s).to_string());
+    (st, val, cookie)
+}
+
+async fn qobuz_finish_paste(
+    app: &Router,
+    bearer: Option<&str>,
+    redirect_url: &str,
+    code: &str,
+) -> (StatusCode, serde_json::Value) {
+    let text = format!("{redirect_url}?code_autorisation={code}");
+    let (st, val, _) = send_as(
+        app,
+        "POST",
+        "/v1/sources/qobuz/unofficial/browser/finish",
+        bearer,
+        &[],
+        Some(serde_json::json!({"text": text})),
+    )
+    .await;
+    (st, val)
+}
+
+async fn qobuz_sign_in_as(app: &Router, bearer: Option<&str>, code: &str) -> (StatusCode, serde_json::Value) {
+    let (st, start, _) = qobuz_start(app, bearer, false).await;
+    if st != StatusCode::OK {
+        return (st, start);
+    }
+    let redirect = qobuz_redirect_url(start["url"].as_str().expect("url"));
+    qobuz_finish_paste(app, bearer, &redirect, code).await
+}
+
+async fn qobuz_sign_in(app: &Router, code: &str) -> (StatusCode, serde_json::Value) {
+    qobuz_sign_in_as(app, None, code).await
+}
+
 /// Qobuz (unofficial-only): the owner's app and sign-in, search, an album, a signed stream
 /// request for browsers and zones, and the mode switching itself off when Qobuz refuses the app.
 #[tokio::test]
@@ -24,23 +86,7 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
     let ok2 = secret_ok.clone();
     let format2 = expected_format.clone();
     let mp3 = b"synthetic MP3 stream";
-    use base64::Engine;
-    let fixture = |secret: &str, zone: &str| {
-        let padded = format!(
-            "{}{}",
-            base64::engine::general_purpose::STANDARD.encode(secret),
-            "A".repeat(44)
-        );
-        let (seed, rest) = padded.split_at(8);
-        let (info, extras) = rest.split_at(8);
-        format!("a.initialSeed(\"{seed}\",window.utimezone.{});name:\"Region/{zone}\",info:\"{info}\",extras:\"{extras}\";", zone.to_ascii_lowercase())
-    };
-    let bundle = format!(
-        "production:{{api:{{appId:\"100000000\",appSecret:\"{}\"}}}};{}{}",
-        "a".repeat(32),
-        fixture("wrongSecret", "First"),
-        fixture("s3cret", "Second")
-    );
+    let bundle = qobuz_mock_bundle(&["s3cret"]);
     let album = serde_json::json!({"id": "0060253780968", "title": "Random Access Memories", "artist": {"name": "Daft Punk"}, "upc": "0886443927087",
         "release_date_original": "2013-05-17", "image": {"large": "https://img/600.jpg"}, "maximum_bit_depth": 24, "maximum_sampling_rate": 88.2,
         "tracks": {"items": [{"id": 5966783, "title": "Get Lucky", "track_number": 8, "duration": 369, "performer": {"name": "Daft Punk"}, "isrc": "USQX91300108"}]}});
@@ -48,16 +94,23 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
         .route("/login", get(|| async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }))
         .route("/resources/1.2.3-a004/bundle.js", get(move || { let bundle = bundle.clone(); async move { bundle } }))
         .route(
-            "/user/login",
+            "/oauth/callback",
             get(|headers: axum::http::HeaderMap, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
                 assert_eq!(headers.get("x-app-id").unwrap(), "100000000");
-                assert_eq!(q["app_id"], "100000000");
-                let password = if q["email"] == "wrong@example.com" { "wrong" } else { "hunter2" };
-                assert_eq!(q["password"], format!("{:x}", md5::Md5::digest(password.as_bytes())), "the password goes as its MD5");
-                if q["email"] == "wrong@example.com" {
-                    return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"message": "private refusal"})));
+                assert_eq!(q["private_key"], "mockPrivKey1");
+                match q["code"].as_str() {
+                    "bad-code" => (StatusCode::NOT_FOUND, Json(serde_json::json!({"message": "Invalid code"}))),
+                    "free-code" => (StatusCode::OK, Json(serde_json::json!({"token": "t-free"}))),
+                    _ => (StatusCode::OK, Json(serde_json::json!({"token": "t-1"}))),
                 }
-                if q["email"] == "free@example.com" {
+            }),
+        )
+        .route(
+            "/user/login",
+            post(|headers: axum::http::HeaderMap, body: String| async move {
+                assert_eq!(headers.get("x-app-id").unwrap(), "100000000");
+                assert_eq!(body, "extra=partner");
+                if headers.get("x-user-auth-token").and_then(|v| v.to_str().ok()) == Some("t-free") {
                     return (StatusCode::OK, Json(serde_json::json!({"user_auth_token": "t-free", "user": {"id": 2, "credential": {"parameters": null}}})));
                 }
                 (StatusCode::OK, Json(serde_json::json!({"user_auth_token": "t-1", "user": {"id": 1, "display_name": "Listener", "country_code": "CH",
@@ -107,6 +160,7 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
     tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     qobuz::set_api_base(&base);
     qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
 
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), None).await;
@@ -144,35 +198,24 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
     )
     .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
-    // A free account and a wrong password are refused in plain words; discovery happens on sign-in.
+    // The retired password sign-in route answers 410 Gone plainly without contacting Qobuz.
     let (st, r) = call(
-        &app,
-        "POST",
-        "/v1/sources/qobuz/unofficial/login",
-        Some(serde_json::json!({"email": "wrong@example.com", "password": "wrong"})),
-    )
-    .await;
-    assert_eq!(st, StatusCode::UNAUTHORIZED);
-    assert!(r["error"]
-        .as_str()
-        .unwrap()
-        .contains("Wrong Qobuz email or password"));
-    // A free account is refused; a paid one signs in and only its token is kept
-    let (st, _) = call(
-        &app,
-        "POST",
-        "/v1/sources/qobuz/unofficial/login",
-        Some(serde_json::json!({"email": "free@example.com", "password": "hunter2"})),
-    )
-    .await;
-    assert_eq!(st, StatusCode::FORBIDDEN);
-    let (st, q) = call(
         &app,
         "POST",
         "/v1/sources/qobuz/unofficial/login",
         Some(serde_json::json!({"email": "me@example.com", "password": "hunter2"})),
     )
     .await;
+    assert_eq!(st, StatusCode::GONE, "{r}");
+    assert_eq!(r["error"], qobuz::retired_login_error().message);
+    // A refused code and a free account are refused in plain words; discovery happens on sign-in.
+    let (st, r) = qobuz_sign_in(&app, "bad-code").await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("refused the sign-in code"));
+    // A free account is refused; a paid one signs in and only its token is kept
+    let (st, _) = qobuz_sign_in(&app, "free-code").await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, q) = qobuz_sign_in(&app, "ok-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
     assert_eq!(
         (
@@ -188,7 +231,12 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
             serde_json::json!(true)
         )
     );
-    assert!(!q.to_string().contains("s3cret") && !q.to_string().contains("t-1"));
+    assert!(
+        !q.to_string().contains("s3cret")
+            && !q.to_string().contains("t-1")
+            && !q.to_string().contains("mockPrivKey1")
+            && !q.to_string().contains("ok-code")
+    );
     let cached = s
         .library
         .lock()
@@ -206,10 +254,8 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
         .unwrap()
         .unwrap();
     assert!(
-        !kept.contains("hunter2")
-            && !kept.contains("me@example.com")
-            && !kept.contains(&format!("{:x}", md5::Md5::digest(b"hunter2"))),
-        "neither password, its MD5 nor email is stored"
+        !kept.contains("ok-code") && !kept.contains("mockPrivKey1") && !kept.contains("s3cret"),
+        "neither authorization code nor app secrets are stored in the user's state"
     );
     let (_, srcs) = call(&app, "GET", "/v1/sources", None).await;
     assert_eq!(row(&srcs), "signed in");
@@ -422,10 +468,15 @@ async fn qobuz_admin_override_wins_and_skips_discovery() {
                 "discovery must not run"
             }
         }))
-        .route("/user/login", get(|headers: HeaderMap, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+        .route("/oauth/callback", get(|headers: HeaderMap, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
             assert_eq!(headers.get("x-app-id").unwrap(), "200000000");
-            assert_eq!(q["app_id"], "200000000");
-            assert_eq!(q["password"], format!("{:x}", md5::Md5::digest(b"hunter2")));
+            assert_eq!(q["private_key"], "configuredPrivKey");
+            Json(serde_json::json!({"token": "configured-token"}))
+        }))
+        .route("/user/login", post(|headers: HeaderMap, body: String| async move {
+            assert_eq!(headers.get("x-app-id").unwrap(), "200000000");
+            assert_eq!(headers.get("x-user-auth-token").unwrap(), "configured-token");
+            assert_eq!(body, "extra=partner");
             Json(serde_json::json!({"user_auth_token": "configured-token", "user": {"id": 1, "credential": {"parameters": {"hires_streaming": true}}}}))
         }))
         .route("/track/getFileUrl", get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
@@ -436,9 +487,10 @@ async fn qobuz_admin_override_wins_and_skips_discovery() {
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     qobuz::set_api_base(&base);
     qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), None).await;
-    let old = r#"{"id":"100000000","secret":"cachedSecret","from":"web","bundle_url":"old"}"#;
+    let old = r#"{"id":"100000000","secret":"cachedSecret","private_key":"cachedPriv","from":"web","bundle_url":"old"}"#;
     s.library
         .lock()
         .unwrap()
@@ -447,17 +499,12 @@ async fn qobuz_admin_override_wins_and_skips_discovery() {
     qobuz::set_test_config_app(Some(qobuz::App {
         id: "200000000".into(),
         secret: "configuredSecret".into(),
+        private_key: Some("configuredPrivKey".into()),
         from: "config".into(),
         bundle_url: None,
     }));
     let app = router(s.clone());
-    let (st, q) = call(
-        &app,
-        "POST",
-        "/v1/sources/qobuz/unofficial/login",
-        Some(serde_json::json!({"email": "owner@example.com", "password": "hunter2"})),
-    )
-    .await;
+    let (st, q) = qobuz_sign_in(&app, "owner-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
     assert_eq!(discoveries.load(std::sync::atomic::Ordering::SeqCst), 0);
     // A signature 400 on a stream refreshes nothing: the admin's values are the admin's
@@ -500,7 +547,7 @@ async fn qobuz_users_are_isolated_and_rotation_keeps_their_sessions() {
     };
     let bundle = |secret: &str| {
         format!(
-            "production:{{api:{{appId:\"100000000\",appSecret:\"{}\"}}}};{}{}",
+            "production:{{api:{{appId:\"100000000\",appSecret:\"{}\"}}}};n.authenticate({{privateKey:\"key-{secret}\",code:t}});{}{}",
             "a".repeat(32),
             fixture("wrongSecret", "First"),
             fixture(secret, "Second")
@@ -519,19 +566,23 @@ async fn qobuz_users_are_isolated_and_rotation_keeps_their_sessions() {
                 current.read().unwrap().1.clone()
             }
         }))
-        .route("/user/login", get({
+        .route("/oauth/callback", get({
             let reject_next_login = reject_next_login.clone();
             move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
                 let reject_next_login = reject_next_login.clone();
                 async move {
-                    assert_eq!(q["password"], format!("{:x}", md5::Md5::digest(b"hunter2")));
                     if reject_next_login.swap(false, std::sync::atomic::Ordering::SeqCst) {
                         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"message": "Invalid or missing app_id parameter"})));
                     }
-                    let (token, id) = if q["email"] == "anna@example.com" { ("t-anna", 2) } else { ("t-owner", 1) };
-                    (StatusCode::OK, Json(serde_json::json!({"user_auth_token": token, "user": {"id": id, "display_name": id.to_string(), "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}})))
+                    let tok = if q["code"] == "anna-code" { "t-anna" } else { "t-owner" };
+                    (StatusCode::OK, Json(serde_json::json!({"token": tok})))
                 }
             }
+        }))
+        .route("/user/login", post(|headers: HeaderMap| async move {
+            let tok = headers.get("x-user-auth-token").and_then(|v| v.to_str().ok()).unwrap_or("t-owner");
+            let id = if tok == "t-anna" { 2 } else { 1 };
+            (StatusCode::OK, Json(serde_json::json!({"user_auth_token": tok, "user": {"id": id, "display_name": id.to_string(), "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}})))
         }))
         .route("/track/getFileUrl", get({
             let current = current.clone();
@@ -553,6 +604,7 @@ async fn qobuz_users_are_isolated_and_rotation_keeps_their_sessions() {
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     qobuz::set_api_base(&base);
     qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
     let dir = tempfile::tempdir().unwrap();
     let (s, anna, _) = two_people_node(dir.path(), "http://127.0.0.1:9").await;
     s.library
@@ -562,19 +614,8 @@ async fn qobuz_users_are_isolated_and_rotation_keeps_their_sessions() {
         .unwrap();
     let app = router(s.clone());
     let anna_token = accounts::mint(&s, anna).unwrap();
-    for (token, email) in [
-        ("s3cret", "owner@example.com"),
-        (anna_token.as_str(), "anna@example.com"),
-    ] {
-        let (st, q, _) = send_as(
-            &app,
-            "POST",
-            "/v1/sources/qobuz/unofficial/login",
-            Some(token),
-            &[],
-            Some(serde_json::json!({"email": email, "password": "hunter2"})),
-        )
-        .await;
+    for (token, code) in [("s3cret", "owner-code"), (anna_token.as_str(), "anna-code")] {
+        let (st, q) = qobuz_sign_in_as(&app, Some(token), code).await;
         assert_eq!(st, StatusCode::OK, "{q}");
     }
     assert_eq!(
@@ -638,15 +679,7 @@ async fn qobuz_users_are_isolated_and_rotation_keeps_their_sessions() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let (st, q, _) = send_as(
-        &app,
-        "POST",
-        "/v1/sources/qobuz/unofficial/login",
-        Some("s3cret"),
-        &[],
-        Some(serde_json::json!({"email": "owner@example.com", "password": "hunter2"})),
-    )
-    .await;
+    let (st, q) = qobuz_sign_in_as(&app, Some("s3cret"), "owner-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
     assert_eq!(
         discoveries.load(std::sync::atomic::Ordering::SeqCst),
@@ -865,27 +898,11 @@ async fn the_source_policy_reaches_search_item_pages_qobuz_and_spotify_connect()
 #[tokio::test]
 async fn qobuz_retries_reuse_one_discovery_and_a_track_400_keeps_the_source_on() {
     let _api_guard = qobuz::API_TEST_LOCK.lock().await;
-    use base64::Engine;
     use md5::Digest;
     use std::sync::atomic::Ordering::SeqCst;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let fixture = |secret: &str, zone: &str| {
-        let padded = format!(
-            "{}{}",
-            base64::engine::general_purpose::STANDARD.encode(secret),
-            "A".repeat(44)
-        );
-        let (seed, rest) = padded.split_at(8);
-        let (info, extras) = rest.split_at(8);
-        format!("a.initialSeed(\"{seed}\",window.utimezone.{});name:\"Region/{zone}\",info:\"{info}\",extras:\"{extras}\";", zone.to_ascii_lowercase())
-    };
-    let bundle = format!(
-        "production:{{api:{{appId:\"100000000\",appSecret:\"{}\"}}}};{}{}",
-        "a".repeat(32),
-        fixture("wrongSecret", "First"),
-        fixture("s3cret", "Second")
-    );
+    let bundle = qobuz_mock_bundle(&["s3cret"]);
     let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mock = Router::new()
@@ -897,10 +914,16 @@ async fn qobuz_retries_reuse_one_discovery_and_a_track_400_keeps_the_source_on()
             }
         }))
         .route("/resources/1.2.3-a004/bundle.js", get(move || { let bundle = bundle.clone(); async move { bundle } }))
-        .route("/user/login", get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
-            match q["email"].as_str() {
-                "wrong@example.com" => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"message": "refused"}))),
-                "free@example.com" => (StatusCode::OK, Json(serde_json::json!({"user_auth_token": "t-free", "user": {"id": 2, "credential": {"parameters": null}}}))),
+        .route("/oauth/callback", get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+            match q["code"].as_str() {
+                "bad-code" => (StatusCode::NOT_FOUND, Json(serde_json::json!({"message": "refused"}))),
+                "free-code" => (StatusCode::OK, Json(serde_json::json!({"token": "t-free"}))),
+                _ => (StatusCode::OK, Json(serde_json::json!({"token": "t-1"}))),
+            }
+        }))
+        .route("/user/login", post(|headers: HeaderMap| async move {
+            match headers.get("x-user-auth-token").and_then(|v| v.to_str().ok()) {
+                Some("t-free") => (StatusCode::OK, Json(serde_json::json!({"user_auth_token": "t-free", "user": {"id": 2, "credential": {"parameters": null}}}))),
                 _ => (StatusCode::OK, Json(serde_json::json!({"user_auth_token": "t-1", "user": {"id": 1, "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))),
             }
         }))
@@ -926,28 +949,29 @@ async fn qobuz_retries_reuse_one_discovery_and_a_track_400_keeps_the_source_on()
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     qobuz::set_api_base(&base);
     qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), None).await;
     let app = router(s.clone());
-    let sign_in = |email: &str| {
+    let sign_in = |code: &str| {
         let app = app.clone();
-        let body = serde_json::json!({"email": email, "password": "hunter2"});
-        async move { call(&app, "POST", "/v1/sources/qobuz/unofficial/login", Some(body)).await }
+        let code = code.to_string();
+        async move { qobuz_sign_in(&app, &code).await }
     };
     let cached = || s.library.lock().unwrap().get_setting(qobuz::APP_KEY).unwrap();
-    // A wrong password and a free account: one look at the web player for both
-    assert_eq!(sign_in("wrong@example.com").await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(sign_in("free@example.com").await.0, StatusCode::FORBIDDEN);
+    // A refused code and a free account: one look at the web player for both
+    assert_eq!(sign_in("bad-code").await.0, StatusCode::BAD_GATEWAY);
+    assert_eq!(sign_in("free-code").await.0, StatusCode::FORBIDDEN);
     // A busy Qobuz during the secret probe: a plain temporary error, nothing cached or kept
     busy.store(true, SeqCst);
-    let (st, r) = sign_in("me@example.com").await;
+    let (st, r) = sign_in("me-code").await;
     assert_eq!(st, StatusCode::BAD_GATEWAY, "{r}");
     assert_eq!(r["error"], "Could not reach Qobuz. Try again later.");
     assert_eq!(cached(), None);
     let (_, q) = call(&app, "GET", "/v1/sources/qobuz/unofficial", None).await;
     assert_eq!(q["signed_in"], false, "{q}");
     busy.store(false, SeqCst);
-    let (st, q) = sign_in("me@example.com").await;
+    let (st, q) = sign_in("me-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
     assert!(cached().unwrap().contains("s3cret"));
     assert_eq!(looks.load(SeqCst), 1);
@@ -1005,22 +1029,24 @@ async fn qobuz_a_cut_off_or_refused_look_does_not_hold_sign_in_back() {
                 }
             }
         }))
-        .route("/user/login", get({
+        .route("/oauth/callback", get({
             let (logins, refuse_app) = (logins.clone(), refuse_app.clone());
             move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
                 logins.fetch_add(1, SeqCst);
                 let refuse_app = refuse_app.load(SeqCst);
                 async move {
-                    assert_eq!(q["password"], format!("{:x}", md5::Md5::digest(b"hunter2")));
-                    if refuse_app {
+                    if refuse_app || q["private_key"] == "oldPriv" {
                         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"message": "Invalid app_id"})));
                     }
-                    if q["email"] == "wrong@example.com" {
-                        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"message": "refused"})));
+                    if q["code"] == "bad-code" {
+                        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"message": "refused"})));
                     }
-                    (StatusCode::OK, Json(serde_json::json!({"user_auth_token": "t-1", "user": {"id": 1, "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}})))
+                    (StatusCode::OK, Json(serde_json::json!({"token": "t-1"})))
                 }
             }
+        }))
+        .route("/user/login", post(|| async {
+            Json(serde_json::json!({"user_auth_token": "t-1", "user": {"id": 1, "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
         }))
         .route("/track/getFileUrl", get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
             let want = format!("{:x}", md5::Md5::digest(format!("trackgetFileUrlformat_id{}intentstreamtrack_id{}{}s3cret", q["format_id"], q["track_id"], q["request_ts"]).as_bytes()));
@@ -1032,17 +1058,21 @@ async fn qobuz_a_cut_off_or_refused_look_does_not_hold_sign_in_back() {
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     qobuz::set_api_base(&base);
     qobuz::set_player(&base);
-    let sign_in = |app: &Router, email: &str| {
+    qobuz::set_signin_origin(&base);
+    let sign_in = |app: &Router, code: &str| {
         let app = app.clone();
-        let body = serde_json::json!({"email": email, "password": "hunter2"});
-        async move { call(&app, "POST", "/v1/sources/qobuz/unofficial/login", Some(body)).await }
+        let code = code.to_string();
+        async move { qobuz_sign_in(&app, &code).await }
     };
     let cut_off = |app: &Router| {
         hold.store(true, SeqCst);
-        let task = tokio::spawn(sign_in(app, "me@example.com"));
+        let app = app.clone();
+        let task = tokio::spawn(async move { qobuz_sign_in(&app, "ok-code").await });
         let (hold, held) = (hold.clone(), held.clone());
         async move {
-            held.notified().await;
+            tokio::time::timeout(std::time::Duration::from_secs(10), held.notified())
+                .await
+                .expect("cut_off bundle request started");
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
             hold.store(false, SeqCst);
@@ -1056,23 +1086,20 @@ async fn qobuz_a_cut_off_or_refused_look_does_not_hold_sign_in_back() {
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), None).await;
     let app = router(s.clone());
-    assert_eq!(
-        sign_in(&app, "wrong@example.com").await.0,
-        StatusCode::UNAUTHORIZED
-    );
+    assert_eq!(sign_in(&app, "bad-code").await.0, StatusCode::BAD_GATEWAY);
     assert_eq!(looks.load(SeqCst), 1);
     s.library
         .lock()
         .unwrap()
         .set_setting(
             qobuz::APP_KEY,
-            r#"{"id":"100000000","secret":"oldSecret","from":"web","bundle_url":"old"}"#,
+            r#"{"id":"100000000","secret":"oldSecret","private_key":"oldPriv","from":"web","bundle_url":"old"}"#,
         )
         .unwrap();
     qobuz::age_discovery(std::time::Duration::from_secs(6 * 60));
     cut_off(&app).await;
     assert_eq!(looks.load(SeqCst), 2);
-    let (st, r) = sign_in(&app, "me@example.com").await;
+    let (st, r) = sign_in(&app, "me-code").await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{r}");
     assert_eq!(r["error"], "Qobuz setup was interrupted. Try again in a minute.");
     assert_eq!(looks.load(SeqCst), 2);
@@ -1161,7 +1188,10 @@ async fn qobuz_a_stream_refresh_off_only_when_the_web_player_values_fail() {
                 }
             }
         }))
-        .route("/user/login", get(|| async {
+        .route("/oauth/callback", get(|| async {
+            Json(serde_json::json!({"token": "t-1"}))
+        }))
+        .route("/user/login", post(|| async {
             Json(serde_json::json!({"user_auth_token": "t-1", "user": {"id": 1, "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
         }))
         .route("/track/getFileUrl", get({
@@ -1184,16 +1214,11 @@ async fn qobuz_a_stream_refresh_off_only_when_the_web_player_values_fail() {
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     qobuz::set_api_base(&base);
     qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), None).await;
     let app = router(s.clone());
-    let (st, q) = call(
-        &app,
-        "POST",
-        "/v1/sources/qobuz/unofficial/login",
-        Some(serde_json::json!({"email": "me@example.com", "password": "hunter2"})),
-    )
-    .await;
+    let (st, q) = qobuz_sign_in(&app, "ok-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
     assert_eq!(looks.load(SeqCst), 1);
     let stream = |id: &str| {
@@ -1298,13 +1323,20 @@ async fn qobuz_a_400_not_about_the_app_fails_only_that_sign_in() {
             }
         }))
         .route("/resources/1.2.3-a004/bundle.js", get(move || { let bundle = bundle.clone(); async move { bundle } }))
-        .route("/user/login", get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
-            let token = match q["email"].as_str() {
-                "typo@example" => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"message": "Invalid email parameter"}))),
-                "anna@example.com" => "t-anna",
-                "odd@example.com" => "t-odd",
+        .route("/oauth/callback", get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+            let token = match q["code"].as_str() {
+                "typo-code" => "t-typo",
+                "anna-code" => "t-anna",
+                "odd-code" => "t-odd",
                 _ => "t-owner",
             };
+            Json(serde_json::json!({"token": token}))
+        }))
+        .route("/user/login", post(|headers: HeaderMap| async move {
+            let token = headers.get("x-user-auth-token").and_then(|v| v.to_str().ok()).unwrap_or("t-owner");
+            if token == "t-typo" {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"message": "Invalid parameter"})));
+            }
             (StatusCode::OK, Json(serde_json::json!({"user_auth_token": token, "user": {"id": 1, "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}})))
         }))
         .route("/track/getFileUrl", get(|headers: HeaderMap, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
@@ -1320,6 +1352,7 @@ async fn qobuz_a_400_not_about_the_app_fails_only_that_sign_in() {
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     qobuz::set_api_base(&base);
     qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
     let dir = tempfile::tempdir().unwrap();
     let (s, anna, _) = two_people_node(dir.path(), "http://127.0.0.1:9").await;
     s.library
@@ -1329,47 +1362,35 @@ async fn qobuz_a_400_not_about_the_app_fails_only_that_sign_in() {
         .unwrap();
     let app = router(s.clone());
     let anna_token = accounts::mint(&s, anna).unwrap();
-    let sign_in = |token: &str, email: &str| {
-        let (app, token) = (app.clone(), token.to_string());
-        let body = serde_json::json!({"email": email, "password": "hunter2"});
-        async move {
-            let (st, q, _) = send_as(
-                &app,
-                "POST",
-                "/v1/sources/qobuz/unofficial/login",
-                Some(&token),
-                &[],
-                Some(body),
-            )
-            .await;
-            (st, q)
-        }
+    let sign_in = |token: &str, code: &str| {
+        let (app, token, code) = (app.clone(), token.to_string(), code.to_string());
+        async move { qobuz_sign_in_as(&app, Some(&token), &code).await }
     };
     let cached = |s: &Arc<NodeState>| s.library.lock().unwrap().get_setting(qobuz::APP_KEY).unwrap();
-    let refused = "Qobuz refused this sign-in. Check your email address and try again.";
+    let refused = "Qobuz refused this sign-in. Try again.";
     let no_stream = "Qobuz would not stream for this account. Try again later.";
     // The owner's sign-in gets a 400 that is not about the app: theirs alone fails, and Anna's
     // right after it works with what the same look found
-    let (st, q) = sign_in("s3cret", "typo@example").await;
+    let (st, q) = sign_in("s3cret", "typo-code").await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{q}");
     assert_eq!(q["error"], refused);
     assert_eq!(looks.load(SeqCst), 1);
-    let (st, q) = sign_in(&anna_token, "anna@example.com").await;
+    let (st, q) = sign_in(&anna_token, "anna-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
     assert_eq!(looks.load(SeqCst), 1);
     let app_values = cached(&s).unwrap();
     assert!(app_values.contains("s3cret"));
     // With values cached: the same 400 at sign-in, or a probe 400 that is not about the app,
     // changes nothing for anyone
-    for (email, status, error) in [
-        ("typo@example", StatusCode::BAD_REQUEST, refused),
-        ("odd@example.com", StatusCode::BAD_GATEWAY, no_stream),
+    for (code, status, error) in [
+        ("typo-code", StatusCode::BAD_REQUEST, refused),
+        ("odd-code", StatusCode::BAD_GATEWAY, no_stream),
     ] {
-        let (st, q) = sign_in("s3cret", email).await;
+        let (st, q) = sign_in("s3cret", code).await;
         assert_eq!(st, status, "{q}");
         assert_eq!(q["error"], error);
     }
-    let (st, q) = sign_in(&anna_token, "anna@example.com").await;
+    let (st, q) = sign_in(&anna_token, "anna-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
     assert_eq!(cached(&s).unwrap(), app_values);
     assert_eq!(looks.load(SeqCst), 1);
@@ -1378,24 +1399,11 @@ async fn qobuz_a_400_not_about_the_app_fails_only_that_sign_in() {
     let other_dir = tempfile::tempdir().unwrap();
     let other = state(other_dir.path(), None).await;
     let other_app = router(other.clone());
-    let body = |email: &str| Some(serde_json::json!({"email": email, "password": "hunter2"}));
-    let (st, q) = call(
-        &other_app,
-        "POST",
-        "/v1/sources/qobuz/unofficial/login",
-        body("odd@example.com"),
-    )
-    .await;
+    let (st, q) = qobuz_sign_in(&other_app, "odd-code").await;
     assert_eq!(st, StatusCode::BAD_GATEWAY, "{q}");
     assert_eq!(q["error"], no_stream);
     assert_eq!(cached(&other), None);
-    let (st, q) = call(
-        &other_app,
-        "POST",
-        "/v1/sources/qobuz/unofficial/login",
-        body("me@example.com"),
-    )
-    .await;
+    let (st, q) = qobuz_sign_in(&other_app, "me-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
     assert!(cached(&other).unwrap().contains("s3cret"));
     assert_eq!(looks.load(SeqCst), 1);
@@ -1434,9 +1442,16 @@ async fn qobuz_cached_values_qobuz_retired_with_an_unexpected_400_do_not_block_s
             }
         }))
         .route("/resources/1.2.3-a004/bundle.js", get(move || { let bundle = bundle.clone(); async move { bundle } }))
-        .route("/user/login", get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
-            // A retired app ID, and one account, get a 400 that says nothing
-            if q["app_id"] == "999999999" || q["email"] == "typo@example" {
+        .route("/oauth/callback", get(|headers: HeaderMap, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+            // A retired app ID gets a 400 that says nothing
+            if headers.get("x-app-id").and_then(|v| v.to_str().ok()) == Some("999999999") {
+                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({})));
+            }
+            let tok = if q["code"] == "typo-code" { "t-typo" } else { "t-1" };
+            (StatusCode::OK, Json(serde_json::json!({"token": tok})))
+        }))
+        .route("/user/login", post(|headers: HeaderMap| async move {
+            if headers.get("x-user-auth-token").and_then(|v| v.to_str().ok()) == Some("t-typo") {
                 return (StatusCode::BAD_REQUEST, Json(serde_json::json!({})));
             }
             (StatusCode::OK, Json(serde_json::json!({"user_auth_token": "t-1", "user": {"id": 1, "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}})))
@@ -1454,13 +1469,14 @@ async fn qobuz_cached_values_qobuz_retired_with_an_unexpected_400_do_not_block_s
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     qobuz::set_api_base(&base);
     qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), None).await;
     let app = router(s.clone());
-    let sign_in = |email: &str| {
+    let sign_in = |code: &str| {
         let app = app.clone();
-        let body = serde_json::json!({"email": email, "password": "hunter2"});
-        async move { call(&app, "POST", "/v1/sources/qobuz/unofficial/login", Some(body)).await }
+        let code = code.to_string();
+        async move { qobuz_sign_in(&app, &code).await }
     };
     let cache = |values: &str| {
         s.library
@@ -1478,10 +1494,12 @@ async fn qobuz_cached_values_qobuz_retired_with_an_unexpected_400_do_not_block_s
             .unwrap()
     };
 
-    // The cached app ID's `user/login` answers `400 {}`: the web player's candidate works, the
+    // The cached app ID's `oauth/callback` answers `400 {}`: the web player's candidate works, the
     // sign-in succeeds and caches it
-    cache(r#"{"id":"999999999","secret":"s3cret","from":"web","bundle_url":"old"}"#);
-    let (st, q) = sign_in("me@example.com").await;
+    cache(
+        r#"{"id":"999999999","secret":"s3cret","private_key":"mockPrivKey1","from":"web","bundle_url":"old"}"#,
+    );
+    let (st, q) = sign_in("me-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
     assert_eq!(looks.load(SeqCst), 1);
     let app_values = cached();
@@ -1492,21 +1510,20 @@ async fn qobuz_cached_values_qobuz_retired_with_an_unexpected_400_do_not_block_s
 
     // A 400 that the web player's values get too is this person's own: it stands, nothing is
     // refused or looked at again, and the next sign-in works
-    let (st, q) = sign_in("typo@example").await;
+    let (st, q) = sign_in("typo-code").await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{q}");
-    assert_eq!(
-        q["error"],
-        "Qobuz refused this sign-in. Check your email address and try again."
-    );
+    assert_eq!(q["error"], "Qobuz refused this sign-in. Try again.");
     assert_eq!(looks.load(SeqCst), 1);
     assert_eq!(cached(), app_values);
-    let (st, q) = sign_in("me@example.com").await;
+    let (st, q) = sign_in("me-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
 
     // The cached secret's stream check answers a 400 not about the signature: the web
     // player's other secret is tried and cached
-    cache(r#"{"id":"100000000","secret":"oldSecret","from":"web","bundle_url":"old"}"#);
-    let (st, q) = sign_in("me@example.com").await;
+    cache(
+        r#"{"id":"100000000","secret":"oldSecret","private_key":"mockPrivKey1","from":"web","bundle_url":"old"}"#,
+    );
+    let (st, q) = sign_in("me-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
     assert_eq!(looks.load(SeqCst), 1);
     assert!(cached().contains("s3cret"));
@@ -1530,7 +1547,8 @@ async fn qobuz_the_next_songs_early_ask_is_answered_while_the_song_before_still_
     let mock = Router::new()
         .route("/login", get(|| async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }))
         .route("/resources/1.2.3-a004/bundle.js", get(|| async { qobuz_mock_bundle(&["s3cret"]) }))
-        .route("/user/login", get(|| async {
+        .route("/oauth/callback", get(|| async { Json(serde_json::json!({"token": "t-1"})) }))
+        .route("/user/login", post(|| async {
             Json(serde_json::json!({"user_auth_token": "t-1", "user": {"id": 1, "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
         }))
         .route("/track/getFileUrl", get({
@@ -1578,16 +1596,11 @@ async fn qobuz_the_next_songs_early_ask_is_answered_while_the_song_before_still_
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     qobuz::set_api_base(&base);
     qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), None).await;
     let app = router(s.clone());
-    let (st, q) = call(
-        &app,
-        "POST",
-        "/v1/sources/qobuz/unofficial/login",
-        Some(serde_json::json!({"email": "me@example.com", "password": "hunter2"})),
-    )
-    .await;
+    let (st, q) = qobuz_sign_in(&app, "ok-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
     let ask = |id: &str, ahead: bool| {
         let mut req = Request::builder().uri(format!("/v1/sources/qobuz/stream/{id}"));
@@ -1646,7 +1659,8 @@ async fn qobuz_songs_under_way_have_a_limit_for_each_person() {
     let mock = Router::new()
         .route("/login", get(|| async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }))
         .route("/resources/1.2.3-a004/bundle.js", get(|| async { qobuz_mock_bundle(&["s3cret"]) }))
-        .route("/user/login", get(|| async {
+        .route("/oauth/callback", get(|| async { Json(serde_json::json!({"token": "t-1"})) }))
+        .route("/user/login", post(|| async {
             Json(serde_json::json!({"user_auth_token": "t-1", "user": {"id": 1222, "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
         }))
         .route("/track/getFileUrl", get({
@@ -1681,16 +1695,11 @@ async fn qobuz_songs_under_way_have_a_limit_for_each_person() {
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     qobuz::set_api_base(&base);
     qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), None).await;
     let app = router(s.clone());
-    let (st, q) = call(
-        &app,
-        "POST",
-        "/v1/sources/qobuz/unofficial/login",
-        Some(serde_json::json!({"email": "me@example.com", "password": "hunter2"})),
-    )
-    .await;
+    let (st, q) = qobuz_sign_in(&app, "ok-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
     let ask = |n: usize, ahead: bool| {
         let mut req = Request::builder().uri(format!("/v1/sources/qobuz/stream/12220{n}"));
@@ -1772,7 +1781,8 @@ async fn qobuz_fast_clicks_in_a_browser_replace_previous_downloads_and_keep_one_
     let mock = Router::new()
         .route("/login", get(|| async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }))
         .route("/resources/1.2.3-a004/bundle.js", get(|| async { qobuz_mock_bundle(&["s3cret"]) }))
-        .route("/user/login", get(|| async {
+        .route("/oauth/callback", get(|| async { Json(serde_json::json!({"token": "t-fast"})) }))
+        .route("/user/login", post(|| async {
             Json(serde_json::json!({"user_auth_token": "t-fast", "user": {"id": 1223, "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
         }))
         .route("/track/getFileUrl", get(move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
@@ -1837,16 +1847,11 @@ async fn qobuz_fast_clicks_in_a_browser_replace_previous_downloads_and_keep_one_
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     qobuz::set_api_base(&base);
     qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), None).await;
     let app = router(s.clone());
-    let (st, q) = call(
-        &app,
-        "POST",
-        "/v1/sources/qobuz/unofficial/login",
-        Some(serde_json::json!({"email": "me@example.com", "password": "hunter2"})),
-    )
-    .await;
+    let (st, q) = qobuz_sign_in(&app, "ok-code").await;
     assert_eq!(st, StatusCode::OK, "{q}");
 
     let mut handles = Vec::new();
@@ -1899,5 +1904,345 @@ async fn qobuz_fast_clicks_in_a_browser_replace_previous_downloads_and_keep_one_
             );
         }
     }
+    server.abort();
+}
+
+#[tokio::test]
+async fn qobuz_browser_oauth_and_retired_login_smoke() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    use md5::Digest;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    qobuz::forget_discovery();
+
+    let expected_key = Arc::new(std::sync::RwLock::new("keyOld".to_string()));
+    let bundle = Arc::new(std::sync::RwLock::new(qobuz_mock_bundle_with_key(
+        &["s3cret"],
+        "keyOld",
+    )));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let ended = Arc::new(AtomicBool::new(false));
+    let flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let stream_base = base.clone();
+    let mock = Router::new()
+        .route("/login", get({
+            let hits = hits.clone();
+            move || {
+                hits.fetch_add(1, SeqCst);
+                async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }
+            }
+        }))
+        .route("/resources/1.2.3-a004/bundle.js", get({
+            let bundle = bundle.clone();
+            move || async move { bundle.read().unwrap().clone() }
+        }))
+        .route("/oauth/callback", get({
+            let expected_key = expected_key.clone();
+            let hits = hits.clone();
+            move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
+                hits.fetch_add(1, SeqCst);
+                let want = expected_key.read().unwrap().clone();
+                async move {
+                    if q["private_key"] != want {
+                        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"message": "Invalid private_key"})));
+                    }
+                    match q["code"].as_str() {
+                        "refused" => (StatusCode::NOT_FOUND, Json(serde_json::json!({"message": "bad code"}))),
+                        "anna-code" => (StatusCode::OK, Json(serde_json::json!({"token": "t-anna"}))),
+                        _ => (StatusCode::OK, Json(serde_json::json!({"token": "t-owner"}))),
+                    }
+                }
+            }
+        }))
+        .route("/user/login", post({
+            let hits = hits.clone();
+            move |headers: HeaderMap| {
+                hits.fetch_add(1, SeqCst);
+                async move {
+                    let tok = headers.get("x-user-auth-token").and_then(|v| v.to_str().ok()).unwrap_or("t-owner");
+                    let id = if tok == "t-anna" { 2 } else { 1 };
+                    Json(serde_json::json!({"user_auth_token": tok, "user": {"id": id, "display_name": id.to_string(), "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
+                }
+            }
+        }))
+        .route("/catalog/search", get({
+            let ended = ended.clone();
+            let hits = hits.clone();
+            move || {
+                hits.fetch_add(1, SeqCst);
+                let is_ended = ended.load(SeqCst);
+                async move {
+                    if is_ended {
+                        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"message": "Invalid user auth token"})));
+                    }
+                    (StatusCode::OK, Json(serde_json::json!({"albums": {"items": []}, "tracks": {"items": []}, "artists": {"items": []}})))
+                }
+            }
+        }))
+        .route("/track/getFileUrl", get({
+            let ended = ended.clone();
+            let hits = hits.clone();
+            let stream_base = stream_base.clone();
+            move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
+                hits.fetch_add(1, SeqCst);
+                let is_ended = ended.load(SeqCst);
+                let stream_base = stream_base.clone();
+                async move {
+                    if is_ended {
+                        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"message": "Invalid user auth token"})));
+                    }
+                    let want = format!("{:x}", md5::Md5::digest(format!("trackgetFileUrlformat_id{}intentstreamtrack_id{}{}s3cret", q["format_id"], q["track_id"], q["request_ts"]).as_bytes()));
+                    if q["request_sig"] != want {
+                        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"message": "Invalid Request Signature parameter (request_sig)"})));
+                    }
+                    (StatusCode::OK, Json(serde_json::json!({"url": format!("{stream_base}/file.flac")})))
+                }
+            }
+        }))
+        .route("/file.flac", get({ let flac = flac.clone(); move || async move { flac.clone() } }));
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+    qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), "http://127.0.0.1:9").await;
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(accounts::SOURCE_POLICY_KEY, "own")
+        .unwrap();
+    let app = router(s.clone());
+    let anna_token = accounts::mint(&s, anna).unwrap();
+
+    // 1. Old password route answers 410 Gone without contacting Qobuz at all.
+    let before = hits.load(SeqCst);
+    let (st, r, _) = send_as(
+        &app,
+        "POST",
+        "/v1/sources/qobuz/unofficial/login",
+        Some("s3cret"),
+        &[],
+        Some(serde_json::json!({"email": "me@example.com", "password": "secret"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::GONE, "{r}");
+    assert_eq!(r["error"], qobuz::retired_login_error().message);
+    assert_eq!(hits.load(SeqCst), before);
+
+    // 2. Two people start browser sign-in concurrently; authorize URL contains ext_app_id & nonce.
+    let (st, o_start, _) = qobuz_start(&app, Some("s3cret"), false).await;
+    assert_eq!(st, StatusCode::OK, "{o_start}");
+    let o_url = o_start["url"].as_str().unwrap();
+    assert!(o_url.starts_with(&format!("{base}/signin/oauth?ext_app_id=100000000")));
+    let o_redir = qobuz_redirect_url(o_url);
+
+    let (st, a_start, a_cookie) = qobuz_start(&app, Some(&anna_token), false).await;
+    assert_eq!(st, StatusCode::OK, "{a_start}");
+    let a_redir = qobuz_redirect_url(a_start["url"].as_str().unwrap());
+    let a_cookie = a_cookie.expect("listener login cookie set");
+
+    // 3. Wrong nonce, foreign caller, missing cookie, and reused nonce all change nothing.
+    let wrong_cb = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/qobuz/callback/wrongnonce123?code_autorisation=ok-code")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong_cb.status(), StatusCode::SEE_OTHER);
+    assert!(wrong_cb.headers()["location"]
+        .to_str()
+        .unwrap()
+        .contains("qobuz=error"));
+
+    // Foreign caller pasting Anna's URL is refused without leaking or consuming Anna's nonce.
+    let (st, _) = qobuz_finish_paste(&app, Some("s3cret"), &a_redir, "anna-code").await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Callback for Anna without her listener cookie fails.
+    let a_path = url::Url::parse(&a_redir).unwrap().path().to_string();
+    let no_cookie_cb = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{a_path}?code_autorisation=anna-code"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_cookie_cb.status(), StatusCode::SEE_OTHER);
+    assert!(no_cookie_cb.headers()["location"]
+        .to_str()
+        .unwrap()
+        .contains("qobuz=error"));
+    // (Single-use: even with cookie now, Anna's first nonce is gone.)
+    let reuse_cb = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{a_path}?code_autorisation=anna-code"))
+                .header("cookie", &a_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reuse_cb.status(), StatusCode::SEE_OTHER);
+    assert!(reuse_cb.headers()["location"]
+        .to_str()
+        .unwrap()
+        .contains("qobuz=error"));
+
+    // Expired nonce (> 10 minutes) changes nothing.
+    qobuz::age_pending(std::time::Duration::from_secs(11 * 60));
+    let o_path = url::Url::parse(&o_redir).unwrap().path().to_string();
+    let exp_cb = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{o_path}?code_autorisation=ok-code"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(exp_cb.status(), StatusCode::SEE_OTHER);
+    assert!(exp_cb.headers()["location"]
+        .to_str()
+        .unwrap()
+        .contains("qobuz=error"));
+    let (_, q, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/qobuz/unofficial",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(q["signed_in"], false);
+
+    // 4. Both Owner (browser redirect) and Anna (with listener cookie, in_app HTML) finish cleanly.
+    let (_, o_start2, _) = qobuz_start(&app, Some("s3cret"), false).await;
+    let o_path2 = url::Url::parse(&qobuz_redirect_url(o_start2["url"].as_str().unwrap()))
+        .unwrap()
+        .path()
+        .to_string();
+    let ok_cb = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{o_path2}?code_autorisation=ok-code"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_cb.status(), StatusCode::SEE_OTHER);
+    assert_eq!(ok_cb.headers()["location"], "/?qobuz=signed_in");
+
+    let (_, a_start2, a_cookie2) = qobuz_start(&app, Some(&anna_token), true).await;
+    let a_path2 = url::Url::parse(&qobuz_redirect_url(a_start2["url"].as_str().unwrap()))
+        .unwrap()
+        .path()
+        .to_string();
+    let a_done = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{a_path2}?code_autorisation=anna-code"))
+                .header("cookie", a_cookie2.unwrap())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(a_done.status(), StatusCode::OK);
+    let html_bytes = a_done.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8_lossy(&html_bytes);
+    assert!(html.contains("Signed in, go back to Odeion"), "{html}");
+
+    // 5. privateKey rotation refreshes bundle.js and succeeds on sign-in.
+    *expected_key.write().unwrap() = "keyNew".into();
+    *bundle.write().unwrap() = qobuz_mock_bundle_with_key(&["s3cret"], "keyNew");
+    qobuz::age_discovery(std::time::Duration::from_secs(6 * 60));
+    let (st, q) = qobuz_sign_in_as(&app, Some("s3cret"), "ok-code").await;
+    assert_eq!(st, StatusCode::OK, "{q}");
+
+    // 6. Session ended (401 on search and stream): clears session, turns off, keeps quality & bookmarks, no silent retry.
+    let (st, _, _) = send_as(
+        &app,
+        "PUT",
+        "/v1/sources/qobuz/unofficial",
+        Some("s3cret"),
+        &[],
+        Some(serde_json::json!({"quality": "cd"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = send_as(
+        &app,
+        "PUT",
+        "/v1/bookmarks",
+        Some("s3cret"),
+        &[],
+        Some(serde_json::json!({"uri": "https://open.qobuz.com/track/5966783"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    ended.store(true, SeqCst);
+    let before_401 = hits.load(SeqCst);
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/qobuz/search?q=test",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert!(!st.is_success());
+    assert_eq!(hits.load(SeqCst) - before_401, 1, "no silent retries after 401");
+    let (_, q, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/qobuz/unofficial",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(q["signed_in"], false);
+    assert_eq!(q["enabled"], false);
+    assert_eq!(q["quality"], "cd");
+    assert_eq!(q["health"]["detail"], qobuz::SESSION_ENDED);
+
+    // Next search makes 0 calls to Qobuz now that session is cleared.
+    let after_clear = hits.load(SeqCst);
+    let _ = send_as(
+        &app,
+        "GET",
+        "/v1/sources/qobuz/search?q=test",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(hits.load(SeqCst), after_clear);
+
+    let (_, bms, _) = send_as(&app, "GET", "/v1/bookmarks", Some("s3cret"), &[], None).await;
+    assert!(bms.to_string().contains("https://open.qobuz.com/track/5966783"));
+
     server.abort();
 }

@@ -1796,6 +1796,7 @@ async fn phone_mode_bookmarks_describe_tidal_and_qobuz() {
     let q_app = pm_sources::qobuz::App {
         id: "app1".into(),
         secret: "sec1".into(),
+        private_key: None,
         from: "test".into(),
         bundle_url: None,
     };
@@ -2141,6 +2142,7 @@ async fn phone_mode_bookmark_names_concurrency_429_404_and_privacy() {
                 &serde_json::to_string(&pm_sources::qobuz::App {
                     id: "app1".into(),
                     secret: "sec1".into(),
+                    private_key: None,
                     from: "test".into(),
                     bundle_url: None,
                 })
@@ -2721,5 +2723,362 @@ async fn shared_resolve_accepts_all_pubky_link_formats() {
         assert_eq!(body["user"], key);
         assert_eq!(body["id"].as_str(), want_id);
     }
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_mode_qobuz_browser_oauth_callback_rotation_and_ended_session() {
+    let _qobuz_lock = pm_sources::qobuz::API_TEST_LOCK.lock().await;
+    use base64::Engine;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+    pm_sources::qobuz::forget_discovery();
+    let flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+    let make_bundle = |priv_key: &str| {
+        let piece = |secret: &str, zone: &str| {
+            let padded = format!(
+                "{}{}",
+                base64::engine::general_purpose::STANDARD.encode(secret),
+                "A".repeat(44)
+            );
+            let (seed, rest) = padded.split_at(8);
+            let (info, extras) = rest.split_at(8);
+            format!(
+                "a.initialSeed(\"{seed}\",window.utimezone.{});name:\"Region/{zone}\",info:\"{info}\",extras:\"{extras}\";",
+                zone.to_ascii_lowercase()
+            )
+        };
+        format!(
+            "production:{{api:{{appId:\"100000000\",appSecret:\"{}\"}}}};n.authenticate({{privateKey:\"{priv_key}\",code:t}});{}{}",
+            "a".repeat(32),
+            piece("wrongSecr123", "First"),
+            piece("phoneSecret1", "Second"),
+        )
+    };
+    let expected_key = Arc::new(std::sync::RwLock::new("phonePriv1".to_string()));
+    let bundle_text = Arc::new(std::sync::RwLock::new(make_bundle("phonePriv1")));
+    let ended = Arc::new(AtomicBool::new(false));
+    let qobuz_hits = Arc::new(AtomicUsize::new(0));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let qbase = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    let base_for_url = qbase.clone();
+    let mock = Router::new()
+        .route("/login", get({
+            let qobuz_hits = qobuz_hits.clone();
+            move || async move {
+                qobuz_hits.fetch_add(1, SeqCst);
+                "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>"
+            }
+        }))
+        .route("/resources/1.2.3-a004/bundle.js", get({
+            let bundle_text = bundle_text.clone();
+            move || async move { bundle_text.read().unwrap().clone() }
+        }))
+        .route("/oauth/callback", get({
+            let expected_key = expected_key.clone();
+            let qobuz_hits = qobuz_hits.clone();
+            move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
+                qobuz_hits.fetch_add(1, SeqCst);
+                let want_key = expected_key.read().unwrap().clone();
+                async move {
+                    if q["private_key"] != want_key {
+                        return (StatusCode::BAD_REQUEST, Json(json!({"message": "Invalid private_key"})));
+                    }
+                    match q["code"].as_str() {
+                        "bad-code" => (StatusCode::NOT_FOUND, Json(json!({"message": "Invalid code"}))),
+                        "free-code" => (StatusCode::OK, Json(json!({"token": "t-free"}))),
+                        _ => (StatusCode::OK, Json(json!({"token": "t-phone"}))),
+                    }
+                }
+            }
+        }))
+        .route("/user/login", axum::routing::post({
+            let qobuz_hits = qobuz_hits.clone();
+            move |headers: HeaderMap| {
+                qobuz_hits.fetch_add(1, SeqCst);
+                async move {
+                    let tok = headers.get("x-user-auth-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+                    if tok == "t-free" {
+                        return Json(json!({"user_auth_token": "t-free", "user": {"id": 2, "credential": {"parameters": null}}}));
+                    }
+                    Json(json!({"user_auth_token": "t-phone", "user": {"id": 1, "display_name": "Phone User", "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
+                }
+            }
+        }))
+        .route("/catalog/search", get({
+            let ended = ended.clone();
+            let qobuz_hits = qobuz_hits.clone();
+            move || {
+                qobuz_hits.fetch_add(1, SeqCst);
+                let is_ended = ended.load(SeqCst);
+                async move {
+                    if is_ended {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"message": "Invalid user auth token"})));
+                    }
+                    (StatusCode::OK, Json(json!({"albums": {"items": []}, "tracks": {"items": []}, "artists": {"items": []}})))
+                }
+            }
+        }))
+        .route("/track/getFileUrl", get({
+            let base_for_url = base_for_url.clone();
+            let ended = ended.clone();
+            let qobuz_hits = qobuz_hits.clone();
+            move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
+                qobuz_hits.fetch_add(1, SeqCst);
+                let base_for_url = base_for_url.clone();
+                let is_ended = ended.load(SeqCst);
+                async move {
+                    if is_ended {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"message": "Invalid user auth token"})));
+                    }
+                    let expected_app = pm_sources::qobuz::App {
+                        id: "100000000".into(),
+                        secret: "phoneSecret1".into(),
+                        private_key: None,
+                        from: "web".into(),
+                        bundle_url: None,
+                    };
+                    let want = pm_sources::qobuz::file_url_query(
+                        &expected_app,
+                        &q["track_id"],
+                        q["format_id"].parse().unwrap_or(5),
+                        q["request_ts"].parse().unwrap_or(0),
+                    )
+                    .into_iter()
+                    .find(|(k, _)| *k == "request_sig")
+                    .unwrap()
+                    .1;
+                    if q["request_sig"] != want {
+                        return (StatusCode::BAD_REQUEST, Json(json!({"message": "Invalid Request Signature parameter (request_sig)"})));
+                    }
+                    (StatusCode::OK, Json(json!({"url": format!("{base_for_url}/file.flac"), "format_id": 27})))
+                }
+            }
+        }))
+        .route("/file.flac", get({ let flac = flac.clone(); move || async move { flac.clone() } }));
+    let srv = tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+    pm_sources::qobuz::set_api_base(&qbase);
+    pm_sources::qobuz::set_player(&qbase);
+    pm_sources::qobuz::set_signin_origin(&qbase);
+
+    let f = Fixture::new().await;
+
+    // 1. Old password route answers 410 without hitting Qobuz.
+    let hits_before = qobuz_hits.load(SeqCst);
+    let r = f
+        .http
+        .post(format!("{}/v1/sources/qobuz/unofficial/login", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({"email": "me@example.com", "password": "pw"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 410);
+    let body: Value = r.json().await.unwrap();
+    assert_eq!(body["error"], pm_sources::qobuz::retired_login_error().message);
+    assert_eq!(qobuz_hits.load(SeqCst), hits_before);
+
+    // 2. Browser start issues a loopback redirect URL with a nonce; no page key is needed on callback.
+    let start = f
+        .http
+        .post(format!("{}/v1/sources/qobuz/unofficial/browser", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    let start_st = start.status();
+    let start_body = start.text().await.unwrap();
+    assert_eq!(start_st, 200, "{start_body}");
+    let start_json: Value = serde_json::from_str(&start_body).unwrap();
+    let auth_url = url::Url::parse(start_json["url"].as_str().unwrap()).unwrap();
+    assert_eq!(auth_url.path(), "/signin/oauth");
+    let redirect_url = auth_url
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_url")
+        .unwrap()
+        .1
+        .into_owned();
+    assert!(redirect_url.starts_with(&format!("{}/qobuz/callback/", f.base)));
+
+    let (_, st) = f.json("/v1/sources/qobuz/unofficial").await;
+    assert_eq!(st["browser_pending"], true);
+    assert_eq!(st["signed_in"], false);
+
+    // 3. Wrong nonce leaves state unchanged; expired nonce (>10 min) leaves state unchanged.
+    let wrong = f
+        .http
+        .get(format!(
+            "{}/qobuz/callback/not-a-valid-nonce?code_autorisation=ok-code",
+            f.base
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert!(!wrong.status().is_success());
+    let (_, st) = f.json("/v1/sources/qobuz/unofficial").await;
+    assert_eq!(st["signed_in"], false);
+
+    f.phone.age_qobuz_pending(std::time::Duration::from_secs(11 * 60));
+    let expired = f
+        .http
+        .get(format!("{redirect_url}?code_autorisation=ok-code"))
+        .send()
+        .await
+        .unwrap();
+    assert!(!expired.status().is_success());
+    let (_, st) = f.json("/v1/sources/qobuz/unofficial").await;
+    assert_eq!(st["signed_in"], false);
+
+    // 4. Refused code and free account fail cleanly; nonces are single-use.
+    for code in ["bad-code", "free-code"] {
+        let start2: Value = f
+            .http
+            .post(format!("{}/v1/sources/qobuz/unofficial/browser", f.base))
+            .bearer_auth(f.phone.key())
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let redir2 = url::Url::parse(start2["url"].as_str().unwrap())
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "redirect_url")
+            .unwrap()
+            .1
+            .into_owned();
+        let cb = f
+            .http
+            .get(format!("{redir2}?code_autorisation={code}"))
+            .send()
+            .await
+            .unwrap();
+        assert!(!cb.status().is_success());
+        let reuse = f
+            .http
+            .get(format!("{redir2}?code_autorisation=ok-code"))
+            .send()
+            .await
+            .unwrap();
+        assert!(!reuse.status().is_success(), "used nonce must not work twice");
+    }
+
+    // 5. Real callback without page key finishes sign-in and returns odeion://qobuz/done HTML.
+    let start3: Value = f
+        .http
+        .post(format!("{}/v1/sources/qobuz/unofficial/browser", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let redir3 = url::Url::parse(start3["url"].as_str().unwrap())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_url")
+        .unwrap()
+        .1
+        .into_owned();
+    let done = f
+        .http
+        .get(format!("{redir3}?code_autorisation=ok-code"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(done.status(), 200);
+    assert_eq!(done.headers()["cache-control"], "no-store");
+    let html = done.text().await.unwrap();
+    assert!(html.contains("Signed in, go back to Odeion"), "{html}");
+    assert!(html.contains("odeion://qobuz/done"), "{html}");
+    assert!(!html.contains("ok-code") && !html.contains("t-phone") && !html.contains("phonePriv1"));
+
+    let (_, st) = f.json("/v1/sources/qobuz/unofficial").await;
+    assert_eq!(st["signed_in"], true);
+    assert_eq!(st["enabled"], true);
+    assert_eq!(st["plan"], "Studio");
+
+    // 6. Rotated privateKey refreshes bundle.js and retries sign-in cleanly.
+    f.http
+        .put(format!("{}/v1/sources/qobuz/unofficial", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({"quality": "cd"}))
+        .send()
+        .await
+        .unwrap();
+    let bm_put = f
+        .http
+        .put(format!("{}/v1/bookmarks", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({"uri": "https://open.qobuz.com/track/5966783"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bm_put.status(), 200);
+
+    f.http
+        .delete(format!("{}/v1/sources/qobuz/unofficial/login", f.base))
+        .bearer_auth(f.phone.key())
+        .send()
+        .await
+        .unwrap();
+    *expected_key.write().unwrap() = "phonePriv2".into();
+    *bundle_text.write().unwrap() = make_bundle("phonePriv2");
+    pm_sources::qobuz::age_discovery(std::time::Duration::from_secs(6 * 60));
+    let start4: Value = f
+        .http
+        .post(format!("{}/v1/sources/qobuz/unofficial/browser", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let redir4 = url::Url::parse(start4["url"].as_str().unwrap())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_url")
+        .unwrap()
+        .1
+        .into_owned();
+    let finish = f
+        .http
+        .post(format!("{}/v1/sources/qobuz/unofficial/browser/finish", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({"text": format!("{redir4}?code_autorisation=ok-code")}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(finish.status(), 200);
+
+    // 7. 401 session ended clears session and turns off, keeping quality and bookmarks.
+    ended.store(true, SeqCst);
+    let _ = f
+        .get("/v1/search?q=daft&in=qobuz")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let (_, st) = f.json("/v1/sources/qobuz/unofficial").await;
+    assert_eq!(st["signed_in"], false);
+    assert_eq!(st["enabled"], false);
+    assert_eq!(st["quality"], "cd");
+    assert_eq!(st["health"]["detail"], pm_sources::qobuz::SESSION_ENDED);
+    let (_, bms) = f.json("/v1/bookmarks").await;
+    assert!(bms.to_string().contains("https://open.qobuz.com/track/5966783"));
+
     srv.abort();
 }

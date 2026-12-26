@@ -437,7 +437,7 @@ if usb_action not in mtext:
     mtext = mtext[: a.start()] + block + mtext[a.end():]
     manifest.write_text(mtext)
 
-# 16b. Return link from Pubky Ring (`odeion://ring/...`): singleTask reuses the waiting activity.
+# 16b. Return links from Pubky Ring (`odeion://ring/...`) and Qobuz (`odeion://qobuz/...`): singleTask reuses the waiting activity.
 mtext = manifest.read_text()
 acts = list(re.finditer(r'<activity\b[^>]*?android:name="\.MainActivity"[^>]*?(?:/>|>.*?</activity>)', mtext, re.S))
 if len(acts) != 1:
@@ -453,6 +453,7 @@ if 'android:scheme="odeion"' not in block:
         '                <category android:name="android.intent.category.DEFAULT" />\n'
         '                <category android:name="android.intent.category.BROWSABLE" />\n'
         '                <data android:scheme="odeion" android:host="ring" />\n'
+        '                <data android:scheme="odeion" android:host="qobuz" />\n'
         "            </intent-filter>\n"
         "        "
     )

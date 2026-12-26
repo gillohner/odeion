@@ -563,6 +563,11 @@ fn v1_routes() -> access::Routes {
             "/sources/qobuz/unofficial/login",
             post(qobuz::login).delete(qobuz::logout),
         )
+        .route("/sources/qobuz/unofficial/browser", post(qobuz::start_browser))
+        .route(
+            "/sources/qobuz/unofficial/browser/finish",
+            post(qobuz::finish_browser),
+        )
         .route(
             "/sources/youtube/key",
             get(youtube::get_key).put(youtube::put_key),
@@ -944,6 +949,7 @@ pub fn router_with_pages(state: Arc<NodeState>, pages: Router) -> Router {
 fn open_routes() -> access::Routes {
     access::Routes::new()
         .route("/tidal/callback", get(tidal::callback))
+        .route("/qobuz/callback/{nonce}", get(qobuz::callback))
         .route("/spotify/callback", get(spotify::callback))
         .route("/lastfm/callback", get(lastfm::callback))
         .route("/drives/{provider}/callback", get(drives::callback))
@@ -5192,6 +5198,10 @@ mod tests {
     /// A fake web player for the Qobuz tests below: the bundle carries a wrong secret first, then
     /// each of `secrets`.
     fn qobuz_mock_bundle(secrets: &[&str]) -> String {
+        qobuz_mock_bundle_with_key(secrets, "mockPrivKey1")
+    }
+
+    fn qobuz_mock_bundle_with_key(secrets: &[&str], private_key: &str) -> String {
         use base64::Engine;
         let piece = |secret: &str, zone: &str| {
             let padded = format!(
@@ -5205,7 +5215,7 @@ mod tests {
         };
         let zones = ["First", "Second", "Third"];
         format!(
-            "production:{{api:{{appId:\"100000000\",appSecret:\"{}\"}}}};{}",
+            "production:{{api:{{appId:\"100000000\",appSecret:\"{}\"}}}};n.authenticate({{privateKey:\"{private_key}\",code:t}});{}",
             "a".repeat(32),
             std::iter::once("wrongSecret")
                 .chain(secrets.iter().copied())
