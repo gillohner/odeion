@@ -57,6 +57,9 @@ const CONFIGS = [
       let suggAsked = 0;
       let holdGet = false;
       let releaseGet = null;
+      // (a snapshot draws Now playing at once and again when the zone's queue has come, so a newer read can be asked after
+      // the test took a release: it is let go here as well, its answer is the one that is drawn)
+      const openGets = () => { holdGet = false; const g = releaseGet; releaseGet = null; if (g) g(); };
       let wsRef = null;
 
       const zoneBase = {
@@ -153,15 +156,28 @@ const CONFIGS = [
         return r.fallback();
       });
 
+      let queueAsked = 0; let queueDone = 0;
+      const isQueue = (q) => new URL(q.url()).pathname === '/v1/zones/kitchen/queue';
+      page.on('request', (q) => { if (isQueue(q)) queueAsked++; });
+      for (const e of ['requestfinished', 'requestfailed']) page.on(e, (q) => { if (isQueue(q)) queueDone++; });
+
       await fx.go(page, '/');
       await page.waitForSelector('.player #np .np-art');
       await page.click('.player #np .np-art');
       await page.waitForSelector('#nowplaying:not([hidden])');
 
+      const drawn = () => page.waitForFunction(() => { const b = document.querySelector('#nppubky'); return b && !b.dataset.before && b.querySelector('#nptagadd, #nptagretry'); });
+      // (the zone's queue has come and what that draws is on screen: a step that starts before it loses its box, its focus or a held read)
+      const settled = async () => {
+        await until(() => queueDone === queueAsked);
+        await page.evaluate(() => new Promise((res) => { setTimeout(() => requestAnimationFrame(() => setTimeout(res, 0)), 30); }));
+        await drawn();
+      };
       const openSheet = async () => {
         const sel = cfg.phoneShell ? '.np-dock [data-npsheet="more"]' : '.np-sheet-tabs [data-npsheet="tags"]';
         await page.click(sel);
         await page.waitForSelector('#nppubky #nptagadd');
+        await settled();
         await page.waitForSelector('#nptagsugg .tag-sugg');
       };
       await openSheet();
@@ -169,7 +185,8 @@ const CONFIGS = [
       const redraw = async (seq, now) => {
         await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
         wsRef.send(JSON.stringify({ type: 'snapshot', seq, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...now } }] }));
-        await page.waitForFunction(() => { const b = document.querySelector('#nppubky'); return b && !b.dataset.before && b.querySelector('#nptagadd, #nptagretry'); });
+        await drawn();
+        await settled();
       };
 
       // 1. Input attributes & filtered suggestions
@@ -454,9 +471,10 @@ const CONFIGS = [
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 21, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Tag job redraw' } }] }));
       const goGet2 = await until(() => releaseGet); releaseGet = null;
-      holdGet = false;
+      openGets();
       if (goGet2) goGet2();
       await page.waitForFunction(() => { const b = document.querySelector('#nppubky'); return b && !b.dataset.before && !!b.querySelector('#nptagadd'); }, null, { timeout: 5000 });
+      await settled();
       const roBetween = await page.evaluate(() => document.querySelector('#nptagadd')?.readOnly);
       await page.fill('#nptagadd', 'dusk');
       await page.focus('#nptagbtn');
@@ -513,7 +531,7 @@ const CONFIGS = [
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 23, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Sugg overtake 2' } }] }));
       const goSugGet2 = await until(() => releaseGet); releaseGet = null;
-      holdGet = false;
+      openGets();
       if (goSugGet) goSugGet();
       if (goSugGet2) goSugGet2();
       const sugOvertake = await until(() => page.evaluate(() => {
@@ -525,6 +543,7 @@ const CONFIGS = [
         } : null;
       }));
       check(sugOvertake && !sugOvertake.body && (sugOvertake.tsugg === 'live' || sugOvertake.tsugg === 'Hardstyle'), `${at}: redraw overtaking suggestion save still moves focus to next chip (${JSON.stringify(sugOvertake)})`);
+      await settled();
 
       holdGet = true;
       await page.locator('#nppubky [data-nptagrm="electronic"]').focus();
@@ -533,7 +552,7 @@ const CONFIGS = [
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 24, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Rm overtake 2' } }] }));
       const goRmGet2 = await until(() => releaseGet); releaseGet = null;
-      holdGet = false;
+      openGets();
       if (goRmGet) goRmGet();
       if (goRmGet2) goRmGet2();
       const rmOvertake = await until(() => page.evaluate(() => {
@@ -545,6 +564,7 @@ const CONFIGS = [
         } : null;
       }));
       check(rmOvertake && !rmOvertake.body && rmOvertake.rm === 'dusk', `${at}: redraw overtaking tag removal still moves focus to next remove button (${JSON.stringify(rmOvertake)})`);
+      await settled();
 
       // 10. Failed tag removal: (a) player drawn again after DELETE fails while retry GET /tags is in flight restores focus; (b) song changed leaves new song alone
       delMode = 'fail'; holdDel = true;
@@ -562,12 +582,12 @@ const CONFIGS = [
       if (goDelRetryGet) {
         wsRef.send(JSON.stringify({ type: 'snapshot', seq: 125, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Del fail redraw 2' } }] }));
         const goDelRetryGet2 = await until(() => releaseGet, 1200); releaseGet = null;
-        holdGet = false;
+        openGets();
         if (goDelRedrawGet) goDelRedrawGet();
         goDelRetryGet();
         if (goDelRetryGet2) goDelRetryGet2();
       } else {
-        holdGet = false;
+        openGets();
         if (goDelRedrawGet) goDelRedrawGet();
       }
       const delFailRefocus = await until(() => page.evaluate(() => {
@@ -576,6 +596,7 @@ const CONFIGS = [
         return t.includes('rejected') && rm === 'dusk' ? rm : null;
       }));
       check(delFailRefocus === 'dusk', `${at}: failed tag removal during redraw restores focus to [data-nptagrm="dusk"] (${delFailRefocus})`);
+      await settled();
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
 
       // (b) Song changed while DELETE is in flight: new song keeps its own focus
@@ -615,12 +636,13 @@ const CONFIGS = [
       await page.focus(untrackedSel);
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 31, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second } }] }));
       const goInsideGet2 = await until(() => releaseGet); releaseGet = null;
-      holdGet = false;
+      openGets();
       if (goInsideGet1) goInsideGet1();
       if (goInsideGet2) goInsideGet2();
       await page.waitForSelector('#nptagretry');
       const stayedInside = await page.evaluate(() => document.activeElement?.id !== 'nptagretry');
       check(stayedInside, `${at}: pendingWant respects !keep.inside when focus moved to untracked element inside overlay (${untrackedSel})`);
+      await settled();
 
       // 3 s limit on #nptagretry waiting focus (trigger #nptagretry so npTagWait is created, detach via redraw, advance clock > 3 s, then resolve GET /tags)
       await page.evaluate(() => {
@@ -636,7 +658,7 @@ const CONFIGS = [
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 32, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Retry 3s' } }] }));
       const goLateGet = await until(() => releaseGet); releaseGet = null;
       await page.evaluate(() => { window.__npClock += 3500; });
-      holdGet = false;
+      openGets();
       if (goRetryTry) goRetryTry();
       if (goLateGet) goLateGet();
       await page.waitForFunction(() => { const b = document.querySelector('#nppubky'); return b && !b.dataset.before && !!b.querySelector('#nptagretry'); }, null, { timeout: 5000 });
@@ -650,6 +672,8 @@ const CONFIGS = [
       // 12. A background /tags/suggestions or /tags answer landing while a chip/remove button is pressed waits for release so the tap isn't lost
       holdGet = false; holdSugg = true; tags = [{ label: 'ambient', synced: true }];
       await redraw(34, { ...second, stream_title: 'Press holds sugg' });
+      // (the sheet can be back at its top: a press at a place below the screen's edge hits nothing)
+      await page.locator('#nptagsugg [data-tsugg="live"]').scrollIntoViewIfNeeded();
       const liveBtn = await page.locator('#nptagsugg [data-tsugg="live"]').boundingBox();
       check(!!liveBtn, `${at}: cached #live suggestion visible before held read finishes`);
       if (liveBtn) {
@@ -666,6 +690,7 @@ const CONFIGS = [
       holdGet = true;
       await page.click('#nppubky [data-nptagrm="live"]');
       const goHoldGet = await until(() => releaseGet); releaseGet = null;
+      await page.locator('#nppubky [data-nptagrm="ambient"]').scrollIntoViewIfNeeded();
       const rmBtn = await page.locator('#nppubky [data-nptagrm="ambient"]').boundingBox();
       check(!!rmBtn, `${at}: remove button visible before held /tags read finishes`);
       if (rmBtn) {
@@ -689,6 +714,7 @@ const CONFIGS = [
         holdGet = true;
         await page.click('#nppubky [data-nptagrm="ambient"]');
         const goSwipeGet = await until(() => releaseGet); releaseGet = null;
+        await page.locator('#nppubky [data-nptagrm="ambient"]').scrollIntoViewIfNeeded();
         const rmBox = await page.locator('#nppubky [data-nptagrm="ambient"]').boundingBox();
         check(!!rmBox, `${at}: remove button visible before swipe-scroll`);
         if (rmBox) {

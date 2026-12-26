@@ -293,16 +293,17 @@ async function runSpotifyPausedNext(browser, width, how) {
 }
 
 async function runLibraryMissing(browser, width) {
-  for (const multi of [false, true]) {
-    const at = `${width} discoverPlay library ${multi ? 'album with 1 missing track' : 'single missing track'}`;
+  // (`kept`: a song this page has shown already, song 21 of Bookmarks, and that is gone since)
+  for (const [multi, kept] of [[false, false], [true, false], [false, true]]) {
+    const at = `${width} discoverPlay library ${multi ? 'album with 1 missing track' : kept ? 'single missing track the page had shown' : 'single missing track'}`;
     const found92 = { ...fx.track, id: 92, title: 'Found 92', mbid: null, canonical_uri: null };
     const mFix = {
       ...fixtures,
-      '/discover/play': { body: { uri: ELSE, plays_from: { service: 'library', label: 'Your library' }, items: [], track_ids: multi ? [92, 93] : [91], connect: [] } },
+      '/discover/play': { body: { uri: ELSE, plays_from: { service: 'library', label: 'Your library' }, items: [], track_ids: multi ? [92, 93] : [kept ? 21 : 91], connect: [] } },
       '/library/tracks/92': { body: found92 },
     };
     const { page, context, state } = await fx.create(browser, width, { fixtures: mFix, zone: 'browser', delay: () => 0 });
-    await page.route(/\/library\/tracks\/(91|93)(\?|$)/, (r) => r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'no track' }) }));
+    await page.route(kept ? /\/library\/tracks\/21(\?|$)/ : /\/library\/tracks\/(91|93)(\?|$)/, (r) => r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'no track' }) }));
     await logToasts(page);
     try {
       await fx.go(page, '/favourites');
@@ -314,14 +315,49 @@ async function runLibraryMissing(browser, width) {
         const started = await page.waitForFunction(() => /\/library\/tracks\/92\//.test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), null, { timeout: 6000 }).then(() => true, () => false);
         const left = await page.waitForFunction(() => (window.__toasts || []).some((s) => /1 song no longer in the library left out/.test(s)), null, { timeout: 6000 }).then(() => true, () => false);
         check(started && left, `${at}: plays remaining track and reports missing track (${JSON.stringify(await page.evaluate(() => window.__toasts))})`);
+        // Add to queue: one toast that says both, not "Added to queue" and then the rest
+        const n = await page.evaluate(() => { document.getElementById('toast').textContent = ''; return window.__toasts.length; });
+        await page.locator('#favother .list-row [data-dmore]').first().click();
+        await page.getByRole('menuitem', { name: 'Add to queue' }).click();
+        const both = await page.waitForFunction((k) => window.__toasts.slice(k).some((s) => /left out/.test(s)), n, { timeout: 6000 }).then(() => true, () => false);
+        const added = await page.evaluate((k) => window.__toasts.slice(k), n);
+        check(both && added.length === 1 && added[0] === 'Added to queue (1 song no longer in the library left out)', `${at}: Add to queue says in one toast what went in and what didn't (${JSON.stringify(added)})`);
       } else {
         const msg = await page.waitForFunction(() => (window.__toasts || []).find((s) => /isn’t in the library any more/.test(s)), null, { timeout: 6000 }).then(() => true, () => false);
         const all = await page.evaluate(() => window.__toasts);
-        check(msg && !all.some((s) => /no track/.test(s)), `${at}: shows plain removed-song message (${JSON.stringify(all)})`);
+        check(msg && !all.some((s) => /no track/.test(s)) && !(await src(page)), `${at}: shows plain removed-song message and plays nothing (${JSON.stringify(all)}, ${await src(page)})`);
       }
       check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
     } finally { await context.close(); }
   }
+}
+
+// On Kitchen: the row's Play for a song that is gone, and Bookmarks' Play pressed while the node is asked
+// for it: Bookmarks' songs go in, and nothing is said about the song nobody waits for any more
+async function runGoneOvertaken(browser, width) {
+  const at = `${width} Kitchen, the row's Play for a removed song, then Bookmarks' Play`;
+  const kfix = { ...fixtures, ...kitchenFixtures, '/discover/play': { body: { uri: ELSE, plays_from: { service: 'library', label: 'Your library' }, items: [], track_ids: [91], connect: [] } } };
+  const { page, context, state } = await fx.create(browser, width, { fixtures: kfix, zone: 'kitchen', delay: () => 0 });
+  await kitchenEvents(context);
+  let asked = false; let free; const held = new Promise((r) => { free = r; });
+  await page.route(/\/library\/tracks\/91(\?|$)/, async (r) => { asked = true; await held; return r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'no track' }) }); });
+  await logToasts(page);
+  try {
+    await fx.go(page, '/favourites');
+    const play = page.locator('#favother .list-row [data-dplay]').first();
+    await play.waitFor({ timeout: 15000 });
+    await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 15000 });
+    const sent = () => state.hits.filter((h) => h.m === 'POST' && /^\/zones\/kitchen\/(queue|load)$/.test(h.v)).length;
+    await play.click();
+    for (let k = 0; k < 200 && !asked; k++) await page.waitForTimeout(50);
+    await page.click('#favplay');
+    free();
+    for (let k = 0; k < 200 && !sent(); k++) await page.waitForTimeout(50);
+    await page.waitForTimeout(300);
+    const all = await page.evaluate(() => window.__toasts);
+    check(asked && sent() === 1 && !all.some((s) => /in the library|no track/.test(s)), `${at}: Bookmarks' songs go in and the removed song isn't mentioned (${sent()} sent, ${JSON.stringify(all)})`);
+    check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+  } finally { free(); await context.close(); }
 }
 
 async function runDiscoverReadWaitGuard(browser, width) {
@@ -385,6 +421,7 @@ async function runDiscoverReadWaitGuard(browser, width) {
       }
       try { await runKitchen(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} kitchen: ${e.message}`); }
       try { await runLibraryMissing(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} library missing: ${e.message}`); }
+      try { await runGoneOvertaken(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} gone, overtaken: ${e.message}`); }
       if (width === 1280) { try { await runDiscoverReadWaitGuard(browser, width); } catch (e) { failed++; console.log(`FAIL ${width} readWait guard: ${e.message}`); } }
       for (const add of ['', 'found', 'devices']) { try { await runSpotifyStale(browser, width, add); } catch (e) { failed++; console.log(`FAIL ${width} spotify stale${add ? ' add' : ''}: ${e.message}`); } }
       for (const how of width === 1280 ? ['next', 'zones', 'back', 'zonesback', 'radio', 'radio_qobuz', 'radio_track', 'past', 'zonespast', 'first', 'last', 'one', 'station', 'other'] : ['next', 'zones']) { try { await runSpotifyPausedNext(browser, width, how); } catch (e) { failed++; console.log(`FAIL ${width} spotify paused step ${how}: ${e.message}`); } }

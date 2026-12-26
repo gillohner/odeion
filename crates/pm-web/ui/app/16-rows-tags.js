@@ -863,6 +863,7 @@
       if (onDone) await onDone(done, gen);
       return done;
     });
+    mark.p.catch(() => {}); // (whoever waits for it, or for `save`, still gets the error)
     if (pageKey) heroMatching.set(pageKey, mark);
     return opts.saveOnly ? mark.save : mark.p;
   };

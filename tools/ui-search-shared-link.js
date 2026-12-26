@@ -538,7 +538,8 @@ async function runSearchTagsAndRowRepeat(browser) {
       tagPrefixes.push(new URL(r.request().url()).searchParams.get('prefix'));
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ mine: [{ label: 'ambient', count: 1 }], others: [] }) });
     });
-    await page.route((u) => u.pathname === '/v1/search', (r) => r.fulfill({ status: 200, contentType: 'application/x-ndjson', headers: { 'x-pm-sources': 'library' }, body: '' }));
+    const searches = []; // (each search's words, noted when it is asked)
+    await page.route((u) => u.pathname === '/v1/search', (r) => { searches.push(new URL(r.request().url()).searchParams.get('q')); return r.fulfill({ status: 200, contentType: 'application/x-ndjson', headers: { 'x-pm-sources': 'library' }, body: '' }); });
     try {
       await fx.go(page, '/tracks'); await page.locator('.tracks .track').first().waitFor();
       if (phone) { await page.click('[data-bnav="search"]'); await until(() => where(page) === '/search'); }
@@ -549,6 +550,10 @@ async function runSearchTagsAndRowRepeat(browser) {
         check(await until(() => tagPrefixes.length > before), `${tag}: ${q} asks /search/tags`);
         check(tagPrefixes[tagPrefixes.length - 1] === want, `${tag}: ${q} asks lowercase prefix "${want}" (${tagPrefixes[tagPrefixes.length - 1]})`);
       }
+      // (a word after the tag: no labels to offer, and never "tag:chill-rock" as one)
+      const asked = tagPrefixes.length;
+      await paste(page, 'Tag:chill rock');
+      check(await until(() => searches.includes('Tag:chill rock')) && tagPrefixes.length === asked, `${tag}: "Tag:chill rock" searches and asks for no label (${searches.join(' | ')}, ${tagPrefixes.slice(asked)})`);
       // Holding Enter or Space on a clickable row (e.g. an Upcoming concert row that stays mounted) activates it once
       await fx.go(page, '/song/lib-1');
       await page.locator('[data-iconcert="0"]').waitFor();

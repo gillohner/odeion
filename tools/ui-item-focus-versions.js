@@ -261,11 +261,11 @@ async function runWidth(browser, w) {
       await page.click('[data-vplay="0"]');
       await until(() => Promise.resolve(!!releaseTrack2));
       await page.click('#iplay');
-      await until(() => Promise.resolve(zoneQueueTrackIds.length > zMid + 2));
-      releaseTrack2();
+      releaseTrack2(); // (#iplay's own songs wait behind this read: one turn at a time on a speaker)
+      const newerIn = await until(() => Promise.resolve(zoneQueueTrackIds.length > zMid + 2));
       await sleep(200);
       const overtakenGoneToast = await page.evaluate(() => document.querySelector('#toast.show')?.textContent.trim() || '');
-      check(!overtakenGoneToast, `${w}: overtaken 404 version fetch on speaker stays quiet (${overtakenGoneToast || 'quiet'})`);
+      check(newerIn && !overtakenGoneToast, `${w}: overtaken 404 version fetch on speaker stays quiet and the newer Play goes in (${overtakenGoneToast || 'quiet'}, ${zoneQueueTrackIds.slice(zMid + 2)})`);
 
       check(state.errors.length === 0, `${w}: no page errors during version play checks (${state.errors.join('; ')})`);
     } finally {

@@ -37,7 +37,8 @@
   const qOf = (t, fallback = {}) => ({ uri: t.track_id != null ? 'track:' + t.track_id : nodeRel(t.uri), track_id: t.track_id, artists: t.artists, title: t.title, artist: t.artist || fallback.artist || '', album: t.album || fallback.album || '', duration_ms: t.duration_ms || null, image: nodeRel(t.image || fallback.image || null) });
   // Library tracks by id, in order and with duplicates: the ones a page already loaded come
   // from the track cache, the rest are read four at a time (not one request per song at once).
-  // (`onRead`: after each song read; null in place of one that is no longer in the library, 404. Any other error ends the read)
+  // (`onRead`: after each song read; null in place of one that is no longer in the library, 404. Any other error ends the read.
+  // `fresh`: every one is asked for, as a song a page loaded can be gone from the library since)
   const readTracks = async (ids, signal, onRead, fresh = false) => {
     const out = fresh ? ids.map(() => null) : ids.map((id) => state.trackCache.get('track:' + id) || null);
     const need = [...new Set(ids.filter((id, k) => !out[k]))]; const got = new Map();

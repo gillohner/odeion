@@ -286,7 +286,7 @@
         const add = o.how === 'next' || o.how === 'end';
         const tell = () => add || (!stale() && !overtaken(o.ask));
         try {
-          const tracks = (await readTracks(plan.track_ids, sig, rw ? rw.read : null)).filter((t) => t && t.id != null);
+          const tracks = (await readTracks(plan.track_ids, sig, rw ? rw.read : null, true)).filter((t) => t && t.id != null);
           if (!tracks.length) {
             if (tell()) toast(plan.track_ids.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
             return false;
