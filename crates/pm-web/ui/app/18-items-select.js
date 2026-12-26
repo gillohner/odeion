@@ -37,14 +37,24 @@
   const qOf = (t, fallback = {}) => ({ uri: t.track_id != null ? 'track:' + t.track_id : nodeRel(t.uri), track_id: t.track_id, artists: t.artists, title: t.title, artist: t.artist || fallback.artist || '', album: t.album || fallback.album || '', duration_ms: t.duration_ms || null, image: nodeRel(t.image || fallback.image || null) });
   // Library tracks by id, in order and with duplicates: the ones a page already loaded come
   // from the track cache, the rest are read four at a time (not one request per song at once).
-  // (`onRead`: after each song read; null in place of one that is no longer in the library, 404. Any other error ends the read)
-  const readTracks = async (ids, signal, onRead) => {
-    const out = ids.map((id) => state.trackCache.get('track:' + id) || null);
+  // (`onRead`: after each song read; null in place of one that is no longer in the library, 404. Any other error ends the read.
+  // `fresh`: every one is asked for, as a song a page loaded can be gone from the library since)
+  const readTracks = async (ids, signal, onRead, fresh = false) => {
+    const out = fresh ? ids.map(() => null) : ids.map((id) => state.trackCache.get('track:' + id) || null);
     const need = [...new Set(ids.filter((id, k) => !out[k]))]; const got = new Map();
     const worker = async () => { while (need.length) { const id = need.shift(); got.set(id, await api('GET', `/library/tracks/${id}`, undefined, { signal }).catch((e) => (e && e.status === 404 ? null : Promise.reject(e)))); if (onRead) onRead(); } };
     await Promise.all(Array.from({ length: Math.min(4, need.length) }, worker));
     rememberTracks([...got.values()]);
+    if (fresh) for (const [id, tr] of got) if (!tr) state.trackCache.delete('track:' + id);
     return ids.map((id, k) => out[k] || got.get(id));
+  };
+  const timedReadSig = (rw, o, secs = 20) => {
+    const sig = (rw && rw.signal) || (o.turn && o.turn.signal);
+    if (sig) return { signal: sig, done: () => {} };
+    const ac = new AbortController();
+    ac.signal.why = new Error(`The songs did not load in ${secs < 60 ? `${secs} seconds` : `${secs / 60} minutes`}`);
+    const cut = setTimeout(() => ac.abort(ac.signal.why), secs * 1000);
+    return { signal: ac.signal, done: () => clearTimeout(cut) };
   };
   // Play a list of item songs from index k: library tracks, streamed items, or Spotify Connect.
   // (library songs: true once in, false when it failed and said so, as playTracks)
@@ -105,6 +115,7 @@
     ];
     let addedCount = list.length;
     let ok = false;
+    const startReadWait = (reads, title) => (reads && !(zoneOf(o) === BROWSER && !isBrowser()) ? readWait(zoneOf(o), o.shuffle ? '' : title || '', o.turn && o.turn.signal) : null);
     if (list.every((t) => t.track_id != null)) {
       // (songs still to read for a new queue: the Play pressed spins from now, readWait. Shuffle names
       // no song under "Starting on…": a random one starts, not the first)
@@ -112,9 +123,10 @@
       // (This browser's too are read in its own turn, so a switch of zone while they are read can't
       // send them to the zone switched to; before, they went there)
       if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
-      const rw = reads ? readWait(zoneOf(o), o.shuffle ? '' : list[0].title || '', o.turn && o.turn.signal) : null;
+      const rw = startReadWait(reads, list[0].title);
+      const rs = timedReadSig(rw, o);
       try {
-        const tr = (await readTracks(list.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null)).filter((t) => t && t.id != null);
+        const tr = (await readTracks(list.map((t) => t.track_id), rs.signal, rw ? rw.read : null)).filter((t) => t && t.id != null);
         // (songs removed from the library since the page was read are passed over, and said. The very song that was
         // pressed gone: nothing starts, never the next one in its place)
         const pressedGone = o.row && first === list[0] && !(tr.length && String(tr[0].id) === String(first.track_id));
@@ -127,20 +139,46 @@
         const callOpt = add && leftParts.length ? { ...o, quiet: true } : o;
         if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep();
         ok = await (how === 'replace' ? playTracks(tr, true, 'end', callOpt) : playTracks(tr, false, how, callOpt));
-      } catch (e) { toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
+      } catch (e) { toast(e.message, 'error'); return false; } finally { rs.done(); if (rw) rw.drop(); }
     } else {
       // In a mixed queue a library row has track_id, not a provider URI.
       // Keep every playable row (and duplicates) in its original position.
-      let items = list.map((t) => qOf(t, fallback));
-      const yt = ytLeftOut(items, o);
-      const ytAll = yt > 0 && yt === items.length;
-      if (yt > 0 && !ytAll) {
-        items = items.filter((q) => !ytOf(q.uri));
-        leftParts.push(`${countOf(yt, 'YouTube items')} only ${hereOnly()}`);
-        addedCount = items.length;
-      }
-      const callOpt = add && leftParts.length && !ytAll ? { ...o, quiet: true } : o;
-      ok = await (how === 'replace' ? playSourceItems(items, true, 'end', callOpt) : playSourceItems(items, false, how, callOpt));
+      const libIds = list.filter((t) => t.track_id != null).map((t) => t.track_id);
+      let playList = list;
+      let rw = null;
+      let rs = null;
+      try {
+        if (libIds.length) {
+          const reads = how === 'replace';
+          if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
+          rw = startReadWait(reads, list[0].title);
+          rs = timedReadSig(rw, o);
+          const tr = (await readTracks(libIds, rs.signal, rw ? rw.read : null, true)).filter((t) => t && t.id != null);
+          const liveIds = new Set(tr.map((t) => String(t.id)));
+          const pressedGone = !!(o.row && first && first.track_id != null && !liveIds.has(String(first.track_id)));
+          playList = list.filter((t) => t.track_id == null || liveIds.has(String(t.track_id)));
+          if (!playList.length || pressedGone) {
+            if (add || !overtaken(o.ask)) toast(pressedGone || list.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
+            return false;
+          }
+          const missing = list.length - playList.length;
+          if (missing > 0) {
+            leftParts.push(`${countOf(missing, 'songs')} no longer in the library`);
+            addedCount = playList.length;
+          }
+        }
+        let items = playList.map((t) => qOf(t, fallback));
+        const yt = ytLeftOut(items, o);
+        const ytAll = yt > 0 && yt === items.length;
+        if (yt > 0 && !ytAll) {
+          items = items.filter((q) => !ytOf(q.uri));
+          leftParts.push(`${countOf(yt, 'YouTube items')} only ${hereOnly()}`);
+          addedCount = items.length;
+        }
+        const callOpt = add && leftParts.length && !ytAll ? { ...o, quiet: true } : o;
+        if (rw && !(how === 'replace' && onBrowser(o) && !lastAsked(BROWSER, o.ask))) rw.keep();
+        ok = await (how === 'replace' ? playSourceItems(items, true, 'end', callOpt) : playSourceItems(items, false, how, callOpt));
+      } catch (e) { if (add || !overtaken(o.ask)) toast(e.message, 'error'); return false; } finally { if (rs) rs.done(); if (rw) rw.drop(); }
     }
     const leftMsg = leftParts.length ? `${leftParts.join(', ')} left out` : '';
     if (ok && leftMsg && (add || !overtaken(o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
