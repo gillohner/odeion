@@ -230,8 +230,17 @@
     // A pasted Pubky profile link or key (with or without `pk:`, `pubky://`, or `pubky`) opens that person
     const asked = /^(?:https?:\/\/(?:www\.)?pubky\.app\/profile\/([a-z0-9]{52})(?:[/?#]|$)|(?:pk:|pubky:\/\/|pubky)?([a-z0-9]{52})\/?$)/i.exec(q); const pk = asked && keyFrom(asked[1] || asked[2]);
     if (pk && (offers('pubky') || phoneMode())) { setView('person', pk, how === 'replace' ? 'replace' : 'push'); return; }
-    // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…").
-    if (!pk && isLink(q)) { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
+    // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…"),
+    // except links a phone without a node has no page for (Spotify, YouTube, Deezer, MusicBrainz
+    // albums/artists, or non-item links), which open on their own site instead of failing on a missing
+    // item page.
+    if (!pk && isLink(q)) {
+      if (noPageHere(q) || (phoneMode() && !offers('discover') && !svcLink(q) && discoverLinkKind(q) !== 'track')) {
+        if (!how) { openWebOrTell(q); search.value = ''; return; }
+      } else {
+        setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return;
+      }
+    }
     let scope = savedScope || (state.viewArg && state.view === 'search' && state.viewArg.in) || state.searchScope || 'everywhere';
     // A new search (typed, or a menu's Search "…") in the app with no node isn't kept in a Library or
     // Pubky it can't search (a link's in=pubky, in=library before the phone has songs): it searches
