@@ -273,6 +273,33 @@ const OTHERS = ['new-collections', 'tags', 'similar-people', 'concerts', 'podcas
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
       } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
     }
+    // Setup shown + /library/home recovers with empty lists (all 3 local rows removed): focus stays in #main
+    {
+      const at = '1280 setupShown empty library recovery';
+      const { context, page, state } = await fx.create(browser, 1280, {
+        fixtures: {
+          '/library/home': BUSY,
+          '/me/first-steps': { body: { show: true, hidden: false, steps: [{ id: 'music', done: false, optional: false }] } },
+        },
+      });
+      try {
+        await fx.go(page, '/');
+        await page.locator('#h-played [data-hretry]').waitFor();
+        await page.locator('#h-setup [data-step="music"]').waitFor();
+        state.fixtures['/library/home'] = { body: { recently_played: [], recently_added: [], forgotten: [] } };
+        await page.locator('#h-played [data-hretry]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('#h-played') && !document.querySelector('#h-added') && !document.querySelector('#h-forgotten'));
+        await page.waitForTimeout(100);
+        const focusInfo = await page.evaluate(() => {
+          const a = document.activeElement;
+          const m = document.getElementById('main');
+          return { tag: a ? a.tagName : null, id: a ? a.id : null, inMain: !!(a && m && m.contains(a)) };
+        });
+        check(focusInfo.inMain, `${at}: focus stays inside #main instead of dropping to body (${JSON.stringify(focusInfo)})`);
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

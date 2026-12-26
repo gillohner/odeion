@@ -126,7 +126,7 @@
               el.innerHTML = '<p class="muted small hfail">The library did not answer. <button class="btn sm again" type="button" data-hretry>Try again</button></p>'; sect.hidden = false;
               retryOn(el, (kept) => { holdRow(el); loadLocal(kept ? { ...kept, k } : null); });
             }
-          }).then(() => { if (kept && here()) focusRetry($(`#h-${kept.k || kept} .hbody`) || $('#h-played .hbody'), kept); });
+          }).then(() => { if (kept && here()) focusRetry($(`#h-${kept.k || kept} .hbody`) || $('#h-played .hbody') || $('#h-setup', main) || $('.page-head h2', main), kept); });
           loadLocal(null);
           // ListenBrainz's picks for the user, when connected (Settings › ListenBrainz).
           api('GET', '/listenbrainz').then(async (lb) => {
@@ -604,6 +604,7 @@
               const box = aliveFav();
               if (!box) return;
               const hadRetryFocus = !!(document.activeElement && box.contains(document.activeElement) && document.activeElement.hasAttribute('data-favretry'));
+              const act = watchAct(hadRetryFocus);
               pausedSvc.clear();
               const failedIdx = [];
               for (let i = 0; i < items.length; i++) {
@@ -613,24 +614,28 @@
                   failedIdx.push(i);
                 }
               }
-              if (!failedIdx.length) return;
-              patchRows(box, failedIdx);
-              syncBannerAndOnline(box);
-              if (offers('discover') && f.other.length <= 50) {
-                const fresh = await describe(failedIdx.map((i) => items[i].uri));
-                const bx2 = aliveFav();
-                if (!bx2) return;
-                for (let k = 0; k < failedIdx.length; k++) {
-                  const idx = failedIdx[k];
-                  items[idx] = { ...(fresh[k] || { ...items[idx], error: 'Name couldn\u2019t be loaded' }), loading: false };
+              if (!failedIdx.length) { act.stop(); return; }
+              try {
+                patchRows(box, failedIdx);
+                syncBannerAndOnline(box);
+                if (offers('discover') && f.other.length <= 50) {
+                  const fresh = await describe(failedIdx.map((i) => items[i].uri));
+                  const bx2 = aliveFav();
+                  if (!bx2) return;
+                  for (let k = 0; k < failedIdx.length; k++) {
+                    const idx = failedIdx[k];
+                    items[idx] = { ...(fresh[k] || { ...items[idx], error: 'Name couldn\u2019t be loaded' }), loading: false };
+                  }
+                  patchRows(bx2, failedIdx);
+                  syncBannerAndOnline(bx2);
+                } else {
+                  await runBatchLoop();
                 }
-                patchRows(bx2, failedIdx);
-                syncBannerAndOnline(bx2);
-              } else {
-                await runBatchLoop();
-              }
-              if (hadRetryFocus && aliveFav() && lostFocus()) {
-                focusFavFallback(['#favother [data-favretry]', '#favother [data-dmore]', '#favother [data-dplay]']);
+                if (hadRetryFocus && !act.acted() && aliveFav() && lostFocus()) {
+                  focusFavFallback(['#favother [data-favretry]', '#favother [data-dmore]', '#favother [data-dplay]']);
+                }
+              } finally {
+                act.stop();
               }
             };
 
