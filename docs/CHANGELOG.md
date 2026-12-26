@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-26
+
+- **Pressing *Try again* again while a page is still reloading no longer drops keyboard focus, dragging a volume slider on *Zones* stays smooth across live speaker updates, and reordering the queue stops cleanly if another device changes the queue mid-drag.** Tests: `tools/ui-retry-focus.js`, `tools/ui-zones-focus.js`, `tools/ui-queue-keep-focus.js`.
+
 ### 2026-12-25
 
 - **Collections is a page of covers.** Your own collections, those you follow and your smart collections are there with a *Play* on each cover, and one *New* button makes one: empty, from tags, from the queue or from a file. It opens a shared link too. *Add to collection…* is in the menu of a song wherever it shows, in the queue and in *Now playing* too. *Share* is one button that says *Share* or *Public*. A public collection can have tags. *Follow* keeps someone else's collection theirs and up to date, *Duplicate* makes a copy that is yours. Test: `tools/ui-collections-main.js`.

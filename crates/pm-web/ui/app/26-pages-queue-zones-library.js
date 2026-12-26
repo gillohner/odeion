@@ -156,15 +156,21 @@
                 const h = row.offsetHeight;
                 rows.forEach((r, k) => { if (k === from) return; const shift = to > from && k > from && k <= to ? -h : to < from && k >= to && k < from ? h : 0; r.style.transform = shift ? `translateY(${shift}px)` : ''; });
               };
-              const scrollLoop = () => { const b = main.getBoundingClientRect(); const edge = 48; if (lastY < b.top + edge) main.scrollTop -= 10; else if (lastY > b.bottom - edge) main.scrollTop += 10; place(); raf = requestAnimationFrame(scrollLoop); };
-              raf = requestAnimationFrame(scrollLoop);
-              g.onpointermove = (ev) => { lastY = ev.clientY; place(); };
               const end = (commit) => {
                 cancelAnimationFrame(raf); g.onpointermove = null; g.onpointerup = null; g.onpointercancel = null;
                 row.classList.remove('qdragging'); row.style.transform = ''; document.body.classList.remove('qdrag-active');
                 rows.forEach((r) => { r.style.transform = ''; });
                 if (commit && to !== from) qedit(from, 'to', to);
               };
+              const scrollLoop = () => {
+                if (!g.isConnected) { end(false); return; }
+                const b = main.getBoundingClientRect(); const edge = 48;
+                if (lastY < b.top + edge) main.scrollTop -= 10; else if (lastY > b.bottom - edge) main.scrollTop += 10;
+                place();
+                raf = requestAnimationFrame(scrollLoop);
+              };
+              raf = requestAnimationFrame(scrollLoop);
+              g.onpointermove = (ev) => { lastY = ev.clientY; place(); };
               g.onpointerup = () => end(true);
               g.onpointercancel = () => end(false);
             };
@@ -335,6 +341,9 @@
         case 'zones': {
           const outs = isListener() ? [] : state.outputs || (await loadOutputs().catch(() => []));
           if (state.view !== 'zones') return;
+          const again = redrawing('zones');
+          if (again && $('#main [data-zvol][data-dragging]')) { state.zonesNeedsRedraw = true; return; }
+          state.zonesNeedsRedraw = false;
           const capsOf = (z) => (outs.find((o) => o.id === z.output) || {}).caps || null;
           const zs = zoneList();
           // Two zones with one name get their kind after it; an output id is never the text (UX sweep A14)
@@ -361,7 +370,6 @@
             return [{ z: lead, ways: fam }];
           });
           const phone = shellMode() === 'phone';
-          const again = redrawing('zones');
           const fa = document.activeElement;
           const faCard = fa && main.contains(fa) ? fa.closest('[data-zcard]') : null;
           const faZid = faCard ? faCard.dataset.zcard : null;
@@ -475,7 +483,24 @@
             const zid = card.dataset.zcard;
             $$('[data-zt]', card).forEach((b) => b.onclick = () => zoneTransport(zid, b.dataset.zt, b));
             // (its volume as in the bar's volume popover: Mute, the slider, the level)
-            const v = $('[data-zvol]', card); if (v) { const zoneOf = () => (zid === BROWSER ? browserState() : state.zones[zid]); applyVol(v, zoneVolume(zoneOf())); bindVolSlider(v, zoneOf); syncVolumeSliders(zoneOf()); const mb = $('[data-volmute]', card); if (mb) mb.onclick = () => setZoneMute(zoneOf(), mb.getAttribute('aria-pressed') !== 'true'); }
+            const v = $('[data-zvol]', card); if (v) {
+              const zoneOf = () => (zid === BROWSER ? browserState() : state.zones[zid]);
+              applyVol(v, zoneVolume(zoneOf()));
+              bindVolSlider(v, zoneOf);
+              syncVolumeSliders(zoneOf());
+              let flushT = null;
+              const flushZonesRedraw = () => {
+                clearTimeout(flushT);
+                flushT = setTimeout(() => {
+                  if (state.zonesNeedsRedraw && state.view === 'zones' && !$('#main [data-zvol][data-dragging]')) {
+                    state.zonesNeedsRedraw = false;
+                    render();
+                  }
+                }, 0);
+              };
+              for (const ev of ['change', 'pointerup', 'pointercancel']) v.addEventListener(ev, flushZonesRedraw);
+              const mb = $('[data-volmute]', card); if (mb) mb.onclick = () => setZoneMute(zoneOf(), mb.getAttribute('aria-pressed') !== 'true');
+            }
           });
           $$('[data-zsel]', main).forEach((b) => b.onclick = () => { selectZone(b.dataset.zsel, true); renderZoneName(); renderBar(); refreshQueue(); render(); });
           $$('[data-zone-del]', main).forEach((b) => b.onclick = async () => { try { const zid = b.dataset.zoneDel; await api('DELETE', `/zones/${encodeURIComponent(zid)}`); toast('Group removed'); state.removeLocalGroup(zid); render(); } catch (e) { toast(e.message, 'error'); } });
@@ -493,7 +518,8 @@
             }
             if (!to && targetCard && ctrlAttr && (!curCard || curCard !== targetCard)) {
               const attrName = ctrlAttr === 'zoneDel' ? 'data-zone-del' : `data-${ctrlAttr}`;
-              to = $(`[${attrName}="${cssStr(ctrlVal)}"]`, targetCard) || (ctrlAttr === 'zsel' && $('[data-zt="toggle"]', targetCard));
+              const cand = $(`[${attrName}="${cssStr(ctrlVal)}"]`, targetCard);
+              to = (cand && !cand.disabled ? cand : null) || $('[data-zt="toggle"]', targetCard);
             }
             if (!to && lostFocus() && faIdx >= 0) {
               const rem = $$('[data-zcard]', main);

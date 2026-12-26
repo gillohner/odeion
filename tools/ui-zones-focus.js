@@ -792,6 +792,40 @@ const K_CAROL = 'c'.repeat(52);
     } finally { await context.close(); }
   });
 
+  // Zones page keeps an actively dragged volume slider intact across WebSocket zone redraws and applies the redraw on release
+  await check('1280 px: /zones keeps dragged volume slider across WebSocket zone redraw and applies redraw on release', async () => {
+    let wsSend = null;
+    const { context, page, state } = await fx.create(browser, 1280, {
+      zone: 'z1',
+      fixtures: { '/zones': { body: [Z1, Z2] }, '/zones/z1': { body: Z1 }, '/zones/z2': { body: Z2 }, '/outputs': { body: outputs }, '/zones/z1/queue': { body: q }, '/zones/z1/volume': { body: {} } },
+    });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      wsSend = (m) => ws.send(JSON.stringify(m));
+      ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [Z1, Z2] }));
+    });
+    try {
+      await fx.go(page, '/zones');
+      const sliderSel = '[data-zcard="z1"] [data-zvol="z1"]';
+      await page.waitForSelector(sliderSel);
+      const box = await page.locator(sliderSel).boundingBox();
+      await page.evaluate((sel) => { window.__dragSlider = document.querySelector(sel); }, sliderSel);
+      await page.mouse.move(box.x + box.width * 0.4, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.65, box.y + box.height / 2);
+      assert.ok(await page.evaluate(() => !!window.__dragSlider?.dataset.dragging), 'slider has dataset.dragging during pointer drag');
+      wsSend({ type: 'zone', seq: 1, state: { ...Z1, transport: 'playing' } });
+      await sleep(150);
+      assert.equal(await page.evaluate(() => window.__dragSlider.isConnected && !!window.__dragSlider.dataset.dragging), true, 'slider stays connected while dragging during WS zone update');
+      wsSend({ type: 'snapshot', seq: 2, boot: 'fixture-boot', library_rev: 0, zones: [{ ...Z1, transport: 'playing' }, Z2, Z3] });
+      await sleep(150);
+      assert.equal(await page.evaluate(() => window.__dragSlider.isConnected && !!window.__dragSlider.dataset.dragging), true, 'slider stays connected while dragging during WS snapshot');
+      await page.mouse.up();
+      assert.ok(await until(() => page.evaluate(() => document.querySelector('[data-zcard="z1"] [data-zt="toggle"]')?.title === 'Pause' && !!document.querySelector('[data-zcard="z3"]'))), 'deferred zone and snapshot redraws apply after slider release');
+      assert.deepEqual(state.errors, [], `no page errors: ${state.errors.join(' | ')}`);
+    } finally { await context.close(); }
+  });
+
   await browser.close();
   console.log(fails ? `${fails} FAIL` : 'all ok');
   process.exit(fails ? 1 : 0);
