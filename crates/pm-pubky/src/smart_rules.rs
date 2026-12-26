@@ -158,11 +158,18 @@ pub fn service_label(src: &str) -> String {
 
 /// Validates structural limits, tag limits, reach, and allowed fields on [`Rules`].
 pub fn check_rules(r: &Rules) -> Result<(), String> {
-    if !matches!(r.reach.as_str(), "me" | "following" | "friends" | "all") {
-        return Err("Tags from: me, following, friends or all".into());
+    if !matches!(
+        r.reach.as_str(),
+        "me" | "following" | "friends" | "all" | "suggested"
+    ) {
+        return Err("Tags from: me, following, friends, all or suggested".into());
     }
     if r.reach != "me" && r.tags.is_empty() {
-        return Err("Tags from the network need at least one tag".into());
+        return Err(if r.reach == "suggested" {
+            "Suggested tags need at least one tag".into()
+        } else {
+            "Tags from the network need at least one tag".into()
+        });
     }
     if r.tags.len() > 20 {
         return Err("Up to 20 tags".into());
@@ -179,7 +186,8 @@ pub fn check_rules(r: &Rules) -> Result<(), String> {
             ));
         }
     }
-    if r.reach != "me"
+    let is_network = !matches!(r.reach.as_str(), "me" | "suggested");
+    if is_network
         && pubky_music_specs::feed_tags(&r.tags)?
             .is_some_and(|t| t.len() > pubky_social_specs::VALIDATION_LIMITS.feed_tags_max_count)
     {
@@ -188,7 +196,7 @@ pub fn check_rules(r: &Rules) -> Result<(), String> {
     if !matches!(r.tags_match.as_str(), "any" | "all") {
         return Err("match is any or all".into());
     }
-    if r.reach != "me" && r.tags_match == "all" && r.tags.len() > 3 {
+    if is_network && r.tags_match == "all" && r.tags.len() > 3 {
         return Err("Every tag at once works with up to 3 tags".into());
     }
     if r.network_limit.is_some_and(|n| n == 0 || n > 100) {
@@ -503,5 +511,28 @@ pub fn entry_keeps(
         } else {
             Check::Yes
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggested_reach_requires_tags_and_is_not_network_capped_at_five() {
+        let empty: Rules = serde_json::from_value(serde_json::json!({
+            "reach": "suggested"
+        }))
+        .unwrap();
+        assert!(check_rules(&empty).is_err());
+
+        let tags: Vec<String> = (1..=7).map(|i| format!("genre{i}")).collect();
+        let seven: Rules = serde_json::from_value(serde_json::json!({
+            "reach": "suggested",
+            "tags": tags,
+            "tags_match": "all",
+        }))
+        .unwrap();
+        assert!(normalize_rules(seven).is_ok());
     }
 }

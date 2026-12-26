@@ -119,6 +119,7 @@ mod still_there;
 pub mod storage;
 pub mod streaming;
 pub mod subsonic;
+pub mod suggested_tags;
 pub mod sync;
 pub mod tag_fixes;
 pub mod tags;
@@ -415,6 +416,8 @@ fn v1_routes() -> access::Routes {
         .route("/tags/bulk", post(tags::bulk))
         .route("/tags/tracks", post(tags::tracks))
         .route("/tags/suggestions", get(tags::suggestions))
+        .route("/tags/suggested", get(suggested_tags::list_for_item))
+        .route("/tags/suggested/status", get(suggested_tags::status))
         .route("/tags/rename", post(tags::rename))
         .route("/tags/merge", post(tags::merge))
         .route(
@@ -2993,6 +2996,7 @@ fn settings_view(s: &NodeState) -> NodeSettingsView {
     let (
         jukebox_zone,
         dev_setting,
+        suggested_tags,
         genre_tags,
         prefer_full,
         first_steps_hidden,
@@ -3007,6 +3011,7 @@ fn settings_view(s: &NodeState) -> NodeSettingsView {
                 .flatten()
                 .filter(|z| !z.is_empty()),
             on(DEV_OUTPUTS_KEY),
+            suggested_tags::enabled(&lib),
             tags::genre_tags_on(&lib),
             on(item::PREFER_FULL_KEY),
             on(first_steps::HIDDEN_KEY),
@@ -3020,6 +3025,8 @@ fn settings_view(s: &NodeState) -> NodeSettingsView {
         jukebox_zone,
         copy_rate,
         dev_outputs: std::env::var("PM_DEV_OUTPUTS").is_ok_and(|v| v == "1") || dev_setting,
+        suggested_tags,
+        pinakes_base: s.pinakes_base(),
         genre_tags,
         prefer_full,
         first_steps_hidden,
@@ -3122,6 +3129,20 @@ async fn update_node_settings(
             .lock()
             .expect("library poisoned")
             .set_setting(DEV_OUTPUTS_KEY, if d { "1" } else { "0" })?;
+    }
+    if let Some(p) = req.pinakes_base {
+        s.set_pinakes_base(&p).map_err(ApiError::bad_request)?;
+    }
+    if let Some(st) = req.suggested_tags {
+        s.library
+            .lock()
+            .expect("library poisoned")
+            .set_setting(suggested_tags::SUGGESTED_TAGS_KEY, if st { "1" } else { "0" })?;
+        crate::home::forget_tag_cache();
+        s.notify_library();
+        if st {
+            suggested_tags::wake(&s);
+        }
     }
     if let Some(r) = req.copy_rate {
         s.library
@@ -5518,6 +5539,7 @@ mod tests {
     mod scrobblers;
     mod sign_in_ways;
     mod streaming_services;
+    mod suggested_tags;
     mod tidal_flows;
     mod zones_queue;
 }

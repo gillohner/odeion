@@ -42,6 +42,9 @@ pub struct SearchHit {
     /// Found through a Pubky tag: the label (the row says "tagged #chill").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tagged: Option<String>,
+    /// Found only through a Pinakes suggested tag: the label (the row marks it as suggested).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested: Option<String>,
     /// A library file's format in words: `FLAC 16/44.1`, `MP3 320 kbps`, `DSD64`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,

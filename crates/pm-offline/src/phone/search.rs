@@ -24,6 +24,36 @@ pub(crate) struct Params {
     scope: Option<String>,
     #[serde(default)]
     limit: Option<u32>,
+    #[serde(default)]
+    tags: Option<String>,
+    #[serde(default)]
+    suggested: Option<bool>,
+}
+
+fn tag_labels(q: &str, tags_param: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    for w in q.split_whitespace() {
+        let raw = if let Some(r) = w.strip_prefix('#') {
+            r
+        } else if let Some(r) = w.strip_prefix("tag:") {
+            r
+        } else {
+            continue;
+        };
+        if let Ok(lbl) = pm_pubky::tags_util::normal_label(raw) {
+            if !out.contains(&lbl) {
+                out.push(lbl);
+            }
+        }
+    }
+    for raw in tags_param.iter().flat_map(|t| t.split(',')) {
+        if let Ok(lbl) = pm_pubky::tags_util::normal_label(raw) {
+            if !out.contains(&lbl) {
+                out.push(lbl);
+            }
+        }
+    }
+    out
 }
 
 /// The phone's sources that answer a search in `scope` now.
@@ -60,6 +90,92 @@ async fn one(p: &Arc<Phone>, source: &str, q: &str, limit: u32) -> Result<Vec<So
 
 /// One source's line.
 /// The phone's own songs as library hits (they play from the phone: `track_id`).
+fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: bool) -> Vec<SearchHit> {
+    let Ok(l) = super::data::load(p) else {
+        return Vec::new();
+    };
+    let want: Vec<String> = labels
+        .iter()
+        .map(|lb| pm_pubky::smart_rules::norm_tag(lb))
+        .collect();
+    let shown = labels
+        .iter()
+        .map(|lb| format!("#{lb}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let sugg_on = include_suggested && super::suggested::enabled(&l);
+    let cap = limit as usize;
+    let mut user_hits = Vec::new();
+    let mut sugg_hits = Vec::new();
+    // `merged_songs` puts local files first, then deduplicated external links, preserving duplicate
+    // local files as distinct playable `lib-` hits while joining matching URI/MBID/ISRC copies.
+    // Keep people's tags ahead of suggested-only matches so suggested local files cannot push
+    // a user-tagged link past `limit`.
+    for m in super::suggested::merged_songs(p, &l) {
+        if user_hits.len() >= cap {
+            break;
+        }
+        let user_matched = want.iter().all(|w| m.user_tags.contains(w));
+        let sugg_matched = sugg_on
+            && !user_matched
+            && sugg_hits.len() < cap
+            && want
+                .iter()
+                .all(|w| m.user_tags.contains(w) || m.suggested_tags.iter().any(|st| st == w));
+        if !user_matched && !sugg_matched {
+            continue;
+        }
+        let keys: Vec<String> = m
+            .keys
+            .into_iter()
+            .filter(|k| k.starts_with("mb:") || k.starts_with("isrc:"))
+            .collect();
+        let (tagged, suggested) = if user_matched {
+            (Some(shown.clone()), None)
+        } else {
+            (None, Some(shown.clone()))
+        };
+        let hit = if let Some(s) = m.song {
+            SearchHit {
+                kind: "song".into(),
+                title: s.title.clone(),
+                subtitle: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+                image: s
+                    .album_id()
+                    .filter(|_| s.cover.is_some())
+                    .map(|a| format!("/v1/library/albums/{a}/cover")),
+                id: format!("lib-{}", s.id),
+                track_id: Some(s.id),
+                album: s.album.clone(),
+                duration_ms: s.duration_ms,
+                year: s.year,
+                keys,
+                tagged,
+                suggested,
+                ..Default::default()
+            }
+        } else {
+            SearchHit {
+                kind: "song".into(),
+                title: m.primary_uri.clone(),
+                id: pm_sources::pages::page_id(&m.primary_uri),
+                page: Some(m.primary_uri),
+                keys,
+                tagged,
+                suggested,
+                ..Default::default()
+            }
+        };
+        if user_matched {
+            user_hits.push(hit);
+        } else {
+            sugg_hits.push(hit);
+        }
+    }
+    user_hits.extend(sugg_hits.into_iter().take(cap.saturating_sub(user_hits.len())));
+    user_hits
+}
+
 fn library(p: &Phone, q: &str, limit: u32) -> Vec<SearchHit> {
     p.songs
         .find(q, limit as usize)
@@ -82,15 +198,27 @@ fn library(p: &Phone, q: &str, limit: u32) -> Vec<SearchHit> {
         .collect()
 }
 
-async fn answer(p: Arc<Phone>, source: &'static str, q: String, limit: u32) -> SourceAnswer {
+async fn answer(
+    p: Arc<Phone>,
+    source: &'static str,
+    q: String,
+    labels: Vec<String>,
+    include_suggested: bool,
+    limit: u32,
+) -> SourceAnswer {
     let started = Instant::now();
     if source == "library" {
+        let hits = if !labels.is_empty() {
+            library_tagged(&p, &labels, limit, include_suggested)
+        } else {
+            library(&p, &q, limit)
+        };
         return SourceAnswer {
             source: source.into(),
             status: "ok".into(),
             ms: 0,
             error: None,
-            hits: library(&p, &q, limit),
+            hits,
             counts: Vec::new(),
             cached: false,
         };
@@ -122,7 +250,11 @@ async fn answer(p: Arc<Phone>, source: &'static str, q: String, limit: u32) -> S
 pub(crate) async fn search(State(p): State<Arc<Phone>>, Query(q): Query<Params>) -> Response {
     let scope = q.scope.unwrap_or_else(|| "everywhere".into());
     let term = q.q.trim().to_string();
-    let sources = if term.is_empty() {
+    let labels = tag_labels(&term, q.tags.as_deref());
+    let include_suggested = q.suggested.unwrap_or(true);
+    let sources = if !labels.is_empty() {
+        vec!["library"]
+    } else if term.is_empty() {
         Vec::new()
     } else {
         sources_for(&p, &scope)
@@ -131,9 +263,9 @@ pub(crate) async fn search(State(p): State<Arc<Phone>>, Query(q): Query<Params>)
     let announced = sources.join(",");
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(4);
     for source in sources {
-        let (p, tx, term) = (p.clone(), tx.clone(), term.clone());
+        let (p, tx, term, labels) = (p.clone(), tx.clone(), term.clone(), labels.clone());
         tokio::spawn(async move {
-            let a = answer(p, source, term, limit).await;
+            let a = answer(p, source, term, labels, include_suggested, limit).await;
             let mut line = serde_json::to_string(&a).unwrap_or_default();
             line.push('\n');
             let _ = tx.send(line).await;

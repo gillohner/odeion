@@ -845,7 +845,7 @@ async fn library_artists_and_albums_are_matched_without_trusting_a_name_alone() 
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), None).await;
     s.set_contact("tests@example.org").unwrap();
-    *s.discovery.write().unwrap() = None;
+    s.clear_discovery_for_test();
     *s.mb_base.write().unwrap() = format!("http://127.0.0.1:{port}/ws/2");
     {
         let mut b = s.info_bases.write().unwrap();
@@ -993,7 +993,7 @@ async fn a_failed_album_lookup_does_not_skip_other_artists() {
     let dir = tempfile::tempdir().unwrap();
     let s = state(dir.path(), None).await;
     s.set_contact("tests@example.org").unwrap();
-    *s.discovery.write().unwrap() = None;
+    s.clear_discovery_for_test();
     *s.mb_base.write().unwrap() = format!("http://127.0.0.1:{port}/ws/2");
     {
         let lib = s.library.lock().unwrap();

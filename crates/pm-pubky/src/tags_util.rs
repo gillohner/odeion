@@ -1,7 +1,11 @@
-//! Shared social v1 tag normalization, validation, and counting helpers
+//! Shared social v1 tag normalization, validation, counting, and Pinakes cache policy helpers
 //! used by both `pm-api` (node) and `pm-offline` (phone mode).
 
-use crate::{ids, v1};
+use crate::{ids, pinakes::Credit, v1};
+pub use pm_model::text::{
+    decide_cache_update, hyphenate_tag_label, is_artist_name_label, CacheDecision, CacheStatus,
+    ERROR_RETRY_SECS, NONE_RETRY_SECS, OK_REFRESH_SECS, PENDING_RETRY_SECS,
+};
 use pubky_social_specs::traits::HasIdPath;
 use pubky_social_specs::PubkySocialTag;
 use serde::{Deserialize, Serialize};
@@ -26,6 +30,123 @@ pub fn normal_label(label: &str) -> Result<String, String> {
     let probe = "https://musicbrainz.org/recording/00000000-0000-0000-0000-000000000000";
     let (tag, _, _) = v1::music_tag(probe, &trimmed, 1)?;
     Ok(tag.label)
+}
+
+const NOISE_SUGGESTED_LABELS: &[&str] = &[
+    "music",
+    "library",
+    "track",
+    "tracks",
+    "song",
+    "songs",
+    "album",
+    "albums",
+    "artist",
+    "artists",
+    "record",
+    "records",
+    "release",
+    "audio",
+    "sound",
+    "single",
+    "ep",
+    "lp",
+    "spotify",
+    "tidal",
+    "qobuz",
+    "deezer",
+    "apple",
+    "apple-music",
+    "youtube",
+    "youtube-music",
+    "bandcamp",
+    "soundcloud",
+    "jamendo",
+    "musicbrainz",
+    "amazon",
+    "amazon-music",
+    "lastfm",
+    "last-fm",
+    "listenbrainz",
+    "unknown",
+    "various",
+    "various-artists",
+    "favorites",
+    "favourites",
+    "favourite",
+    "favorite",
+    "liked",
+    "bookmark",
+    "bookmarked",
+    "none",
+];
+
+/// Normalized labels, genres, and credits extracted cleanly from a Pinakes card response.
+pub struct CleanedCardTags {
+    pub labels: Vec<String>,
+    pub genres: Vec<String>,
+    pub credits: Vec<Credit>,
+}
+
+/// Extract, normalize, dedupe, and noise-filter Pinakes `labels`, `genre` facts, and `credits`.
+pub fn extract_pinakes_tags(
+    raw_labels: Option<&[String]>,
+    raw_genres: &[String],
+    credits: &[Credit],
+) -> CleanedCardTags {
+    let clean_vec = |items: &[String]| -> Vec<String> {
+        let mut out = Vec::new();
+        for raw in items {
+            if let Some(c) = clean_suggested_label(raw, &[]) {
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+        }
+        out
+    };
+    CleanedCardTags {
+        labels: clean_vec(raw_labels.unwrap_or(&[])),
+        genres: clean_vec(raw_genres),
+        credits: credits
+            .iter()
+            .filter(|c| !c.provider.trim().is_empty())
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Pick cache/query entity kind (`"track"`, `"album"`, `"artist"`) from URI shape.
+pub fn kind_of_music_uri(uri: &str, fallback: &str) -> &'static str {
+    if uri.contains("/artist/") {
+        "artist"
+    } else if uri.contains("/release-group/") || uri.contains("/album/") {
+        "album"
+    } else if fallback == "artist" {
+        "artist"
+    } else if fallback == "album" {
+        "album"
+    } else {
+        "track"
+    }
+}
+
+/// Normalize a Pinakes label or MusicBrainz genre string using [`normal_label`]
+/// rules (matching Pinakes hyphenation of spaces/underscores) and drop meaningless
+/// words, service names, and exact artist-name matches.
+pub fn clean_suggested_label(raw: &str, artist_names: &[&str]) -> Option<String> {
+    let hyphenated = hyphenate_tag_label(raw);
+    let label = normal_label(&hyphenated).ok()?;
+    if NOISE_SUGGESTED_LABELS.contains(&label.as_str()) {
+        return None;
+    }
+    if label.chars().all(|c| !c.is_alphanumeric()) {
+        return None;
+    }
+    if is_artist_name_label(&label, artist_names) {
+        return None;
+    }
+    Some(label)
 }
 
 /// Validate and construct a `(PubkySocialTag, hash_id)` pair for any canonical music or post URL.
@@ -135,4 +256,127 @@ pub fn plan_rename_or_merge<'a>(
         deletes.push(id.to_string());
     }
     Ok(RenamePlan { adds, deletes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_suggested_label_normalizes_and_filters_noise_and_artists() {
+        assert_eq!(
+            clean_suggested_label("  French House ", &["Daft Punk"]).as_deref(),
+            Some("french-house")
+        );
+        assert_eq!(
+            clean_suggested_label("#Trip_Hop", &["Massive Attack"]).as_deref(),
+            Some("trip-hop")
+        );
+        assert_eq!(clean_suggested_label("music", &[]), None);
+        assert_eq!(clean_suggested_label("library", &[]), None);
+        assert_eq!(clean_suggested_label("track", &[]), None);
+        assert_eq!(clean_suggested_label("Spotify", &[]), None);
+        assert_eq!(clean_suggested_label("TIDAL", &[]), None);
+        assert_eq!(clean_suggested_label("daft-punk", &["Daft Punk"]), None);
+        assert_eq!(clean_suggested_label("cure", &["The Cure"]), None);
+        // Single-word label that is only one word of a multi-word artist name stays valid
+        assert_eq!(
+            clean_suggested_label("punk", &["Daft Punk"]).as_deref(),
+            Some("punk")
+        );
+        // Over 20 characters is dropped cleanly by normal_label
+        assert_eq!(clean_suggested_label("supercalifragilisticgenre", &[]), None);
+        // Invalid social tag chars like ':' or ',' are dropped
+        assert_eq!(clean_suggested_label("bad:tag", &[]), None);
+    }
+
+    #[test]
+    fn decide_cache_update_covers_all_status_and_outcome_pairs() {
+        let now = 1_000_000;
+        let currents = [
+            None,
+            Some((CacheStatus::Ok, now - 1)),
+            Some((CacheStatus::Ok, now + OK_REFRESH_SECS)),
+            Some((CacheStatus::None, now + 100)),
+            Some((CacheStatus::None, now + OK_REFRESH_SECS)),
+            Some((CacheStatus::LookupEmpty, now + 100)),
+            Some((CacheStatus::Pending, now + 60)),
+            Some((CacheStatus::Error, now + 600)),
+        ];
+        let incomings = [
+            (CacheStatus::Ok, true, now + OK_REFRESH_SECS),
+            (CacheStatus::LookupEmpty, false, now - 1),
+            (CacheStatus::Pending, false, now - 1),
+            (CacheStatus::None, false, now - 1),
+            (CacheStatus::Error, false, now - 1),
+        ];
+
+        for cur in currents {
+            let cur_arg = cur.map(|(st, r)| (st.as_str(), r));
+            let cur_retry = cur.map(|(_, r)| r).unwrap_or(0);
+            for &(inc_st, has_tags, req_retry) in &incomings {
+                let dec = decide_cache_update(cur_arg, inc_st, has_tags, now, req_retry);
+                if has_tags {
+                    assert_eq!(
+                        dec,
+                        CacheDecision::Write {
+                            status: CacheStatus::Ok,
+                            next_retry_at: req_retry,
+                        },
+                        "tags found must always write ok (cur={cur:?})"
+                    );
+                    continue;
+                }
+                let min_wait = match inc_st {
+                    CacheStatus::Pending => PENDING_RETRY_SECS,
+                    CacheStatus::Error => ERROR_RETRY_SECS,
+                    CacheStatus::LookupEmpty | CacheStatus::None => NONE_RETRY_SECS,
+                    CacheStatus::Ok => 0,
+                };
+                let floor = req_retry.max(now + min_wait);
+                match (cur.map(|(s, _)| s), inc_st) {
+                    (
+                        Some(CacheStatus::Ok),
+                        CacheStatus::Error
+                        | CacheStatus::Pending
+                        | CacheStatus::LookupEmpty
+                        | CacheStatus::None,
+                    ) => {
+                        assert_eq!(
+                            dec,
+                            CacheDecision::KeepExisting {
+                                next_retry_at: cur_retry.max(floor),
+                            },
+                            "ok row must keep tags and respect floor/cur_retry (cur={cur:?}, inc={inc_st:?})"
+                        );
+                    }
+                    (Some(CacheStatus::None), CacheStatus::LookupEmpty) => assert_eq!(
+                        dec,
+                        CacheDecision::KeepExisting {
+                            next_retry_at: cur_retry.max(floor),
+                        }
+                    ),
+                    (Some(CacheStatus::Pending | CacheStatus::Error), CacheStatus::LookupEmpty) => {
+                        assert_eq!(
+                            dec,
+                            CacheDecision::Write {
+                                status: CacheStatus::LookupEmpty,
+                                next_retry_at: floor,
+                            },
+                            "lookup_empty over pending/error must write lookup_empty with 21d wait (cur={cur:?})"
+                        )
+                    }
+                    (_, CacheStatus::Pending | CacheStatus::Error | CacheStatus::None)
+                    | (None | Some(CacheStatus::LookupEmpty), CacheStatus::LookupEmpty) => assert_eq!(
+                        dec,
+                        CacheDecision::Write {
+                            status: inc_st,
+                            next_retry_at: floor,
+                        }
+                    ),
+                    _ => unreachable!("handled above: cur={cur:?} inc={inc_st:?}"),
+                }
+            }
+        }
+    }
 }

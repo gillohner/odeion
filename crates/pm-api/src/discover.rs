@@ -100,11 +100,57 @@ pub(crate) fn also_on_rows(links: &[pm_pubky::pinakes::AlsoOn]) -> Vec<Version> 
         .collect()
 }
 
-fn item(acc: &ServiceAccess, lib: &Library, d: &DiscoveredItem) -> DiscoverItem {
-    let in_library = lib
+fn find_track_in_library(lib: &Library, d: &DiscoveredItem) -> Option<pm_model::Track> {
+    if let Some(t) = lib
         .tracks_by_canonical(&d.uri)
         .ok()
-        .and_then(|v| v.into_iter().next());
+        .and_then(|v| v.into_iter().next())
+    {
+        return Some(t);
+    }
+    if let Some(mbid) = d.card.mbid.as_deref().and_then(|m| pm_model::Mbid::parse(m).ok()) {
+        if let Some(t) = lib.tracks_by_mbid(mbid).ok().and_then(|v| v.into_iter().next()) {
+            return Some(t);
+        }
+    }
+    if let Some(isrc) = d.card.isrc.as_deref() {
+        if let Some(t) = lib.tracks_by_isrc(isrc).ok().and_then(|v| v.into_iter().next()) {
+            return Some(t);
+        }
+    }
+    for alt in &d.card.also_on {
+        if let Ok(u) = MusicUri::parse(&alt.uri) {
+            if let Some(t) = lib
+                .tracks_by_canonical(&u)
+                .ok()
+                .and_then(|v| v.into_iter().next())
+            {
+                return Some(t);
+            }
+            match u {
+                MusicUri::Recording { mbid } => {
+                    if let Some(t) = lib.tracks_by_mbid(mbid).ok().and_then(|v| v.into_iter().next()) {
+                        return Some(t);
+                    }
+                }
+                MusicUri::Isrc { isrc } => {
+                    if let Some(t) = lib
+                        .tracks_by_isrc(isrc.as_str())
+                        .ok()
+                        .and_then(|v| v.into_iter().next())
+                    {
+                        return Some(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn item(acc: &ServiceAccess, lib: &Library, d: &DiscoveredItem) -> DiscoverItem {
+    let in_library = find_track_in_library(lib, d);
     let mut it = DiscoverItem {
         versions: 0,
         uri: d.uri.to_url(),
@@ -2329,19 +2375,196 @@ pub(crate) async fn trends(
     Ok(Json(page(&acc, &lib, facets, &items)))
 }
 
+fn collect_ids_for_uri(lib: &Library, raw: &str, ids: &mut std::collections::HashSet<i64>) {
+    if let Ok(u) = MusicUri::parse(raw) {
+        if let Ok(ts) = lib.tracks_by_canonical(&u) {
+            ids.extend(ts.into_iter().filter_map(|t| t.id.map(|i| i.0)));
+        }
+        match u {
+            MusicUri::Recording { mbid } => {
+                if let Ok(ts) = lib.tracks_by_mbid(mbid) {
+                    ids.extend(ts.into_iter().filter_map(|t| t.id.map(|i| i.0)));
+                }
+            }
+            MusicUri::Isrc { isrc } => {
+                if let Ok(ts) = lib.tracks_by_isrc(isrc.as_str()) {
+                    ids.extend(ts.into_iter().filter_map(|t| t.id.map(|i| i.0)));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Collect local library track IDs corresponding to `items` (via `in_library`, URI, `also_on`,
+/// MBID, or ISRC) so suggested fallback rows never duplicate a song already returned above.
+pub(crate) fn existing_track_ids_for_items(
+    lib: &Library,
+    items: &[DiscoverItem],
+) -> std::collections::HashSet<i64> {
+    let mut ids = std::collections::HashSet::new();
+    for it in items {
+        if let Some(tid) = it.in_library.as_ref().and_then(|t| t.id).map(|i| i.0) {
+            ids.insert(tid);
+        }
+        collect_ids_for_uri(lib, &it.uri, &mut ids);
+        if let Some(p) = &it.page {
+            collect_ids_for_uri(lib, p, &mut ids);
+        }
+        for v in &it.also_on {
+            collect_ids_for_uri(lib, &v.url, &mut ids);
+        }
+    }
+    ids
+}
+
+/// Local library songs carrying all `labels` as Pinakes suggested tags (excluding tracks already
+/// returned as human-tagged items).
+pub(crate) fn suggested_discover_items(
+    s: &NodeState,
+    labels: &[String],
+    limit: usize,
+    existing_track_ids: &std::collections::HashSet<i64>,
+) -> Vec<DiscoverItem> {
+    if labels.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let lib = s.library.lock().expect("library poisoned");
+    if !crate::suggested_tags::enabled(&lib) {
+        return Vec::new();
+    }
+    let shown = labels
+        .iter()
+        .map(|l| format!("#{}", l.trim().trim_start_matches('#').to_lowercase()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let Ok(hits) = lib.search_tracks_by_suggested_tags(labels, true, limit + existing_track_ids.len()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (tid, _) in hits {
+        if existing_track_ids.contains(&tid) {
+            continue;
+        }
+        let Ok(Some(t)) = lib.get_track(pm_model::TrackId(tid)) else {
+            continue;
+        };
+        let uri = t
+            .publishable_uri()
+            .map(|u| u.to_url())
+            .unwrap_or_else(|| format!("track:{tid}"));
+        let artist = (!t.artists.is_empty()).then(|| {
+            t.artists
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        });
+        let image = t
+            .album
+            .as_ref()
+            .and_then(|a| a.id)
+            .map(|aid| format!("/v1/library/albums/{aid}/cover"));
+        out.push(DiscoverItem {
+            uri,
+            title: Some(t.title.clone()),
+            artist,
+            image,
+            in_library: Some(t),
+            kind: "track".into(),
+            site: Some("Your library".into()),
+            plays_from: Some(PlaysFrom {
+                service: "library".into(),
+                kind: "track".into(),
+                id: tid.to_string(),
+                label: "Your library".into(),
+                url: None,
+                mode: "full".into(),
+            }),
+            suggested: Some(shown.clone()),
+            ..Default::default()
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+/// Append local library songs carrying all `labels` as Pinakes suggested tags inside
+/// `spawn_blocking` (deduplicating against tracks already in `items`).
+pub(crate) async fn append_suggested_discover_items(
+    s: &Arc<NodeState>,
+    items: Vec<DiscoverItem>,
+    labels: Vec<String>,
+    limit: usize,
+) -> Vec<DiscoverItem> {
+    let rem = limit.saturating_sub(items.len());
+    if rem == 0 || labels.is_empty() {
+        return items;
+    }
+    let st = s.clone();
+    let existing = items;
+    tokio::task::spawn_blocking(move || {
+        let mut items = existing;
+        let known = {
+            let lib = st.library.lock().expect("library poisoned");
+            existing_track_ids_for_items(&lib, &items)
+        };
+        items.extend(suggested_discover_items(&st, &labels, rem, &known));
+        items
+    })
+    .await
+    .unwrap_or_default()
+}
+
 pub(crate) async fn by_tag(
     State(s): State<Arc<NodeState>>,
     Path(label): Path<String>,
     Query(q): Query<DiscoverQuery>,
 ) -> ApiResult<DiscoverPage> {
-    let d = discovery(&s)?;
-    let p = d
-        .by_tag(&label, q.limit.unwrap_or(30).min(200), q.cursor.clone())
+    let limit = q.limit.unwrap_or(30).min(200);
+    let suggested_on = {
+        let lib_lock = s.library.clone();
+        tokio::task::spawn_blocking(move || {
+            let lib = lib_lock.lock().expect("library poisoned");
+            crate::suggested_tags::enabled(&lib)
+        })
         .await
-        .map_err(upstream)?;
-    let acc = service_access(&s);
-    let lib = s.library.lock().expect("library poisoned");
-    Ok(Json(page(&acc, &lib, Vec::new(), &p.items)))
+        .unwrap_or(false)
+    };
+    let allow_suggested = q.suggested != Some(false) && suggested_on;
+    let mut out = match discovery(&s) {
+        Ok(d) => match d.by_tag(&label, limit, q.cursor.clone()).await {
+            Ok(p) => {
+                let st = s.clone();
+                let acc = service_access(&s);
+                tokio::task::spawn_blocking(move || {
+                    let lib = st.library.lock().expect("library poisoned");
+                    page(&acc, &lib, Vec::new(), &p.items)
+                })
+                .await
+                .unwrap_or_else(|_| DiscoverPage {
+                    facets: Vec::new(),
+                    items: Vec::new(),
+                })
+            }
+            Err(e) if !allow_suggested => return Err(upstream(e)),
+            Err(_) => DiscoverPage {
+                facets: Vec::new(),
+                items: Vec::new(),
+            },
+        },
+        Err(e) if !allow_suggested => return Err(e),
+        Err(_) => DiscoverPage {
+            facets: Vec::new(),
+            items: Vec::new(),
+        },
+    };
+    if allow_suggested && q.cursor.is_none() {
+        out.items = append_suggested_discover_items(&s, out.items, vec![label], limit).await;
+    }
+    Ok(Json(out))
 }
 
 pub(crate) async fn friends(
