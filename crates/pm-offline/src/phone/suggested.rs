@@ -240,8 +240,11 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
             _ => 2,
         }
     };
-    let mut sorted_uris: Vec<(String, UriFacts)> = uri_info.into_iter().collect();
-    sorted_uris.sort_by(|(a, _), (b, _)| uri_tier(a).cmp(&uri_tier(b)).then_with(|| a.cmp(b)));
+    let mut sorted_uris: Vec<(u8, String, UriFacts)> = uri_info
+        .into_iter()
+        .map(|(u, info)| (uri_tier(&u), u, info))
+        .collect();
+    sorted_uris.sort_by(|(ta, a, _), (tb, b, _)| ta.cmp(tb).then_with(|| a.cmp(b)));
 
     let mut link_by_key: HashMap<String, usize> = HashMap::new();
     let fold_into = |target: &mut MergedPhoneSong,
@@ -267,7 +270,7 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
         }
     };
 
-    for (canon, info) in sorted_uris {
+    for (_, canon, info) in sorted_uris {
         let keys = song_keys(l, &canon);
         if keys.is_empty() {
             continue;
@@ -3388,5 +3391,101 @@ mod tests {
         assert_eq!(ok_row.status, "ok");
         assert_eq!(ok_row.labels, vec!["dub".to_string()]);
         assert_eq!(ok_row.next_retry_at, now + NONE_RETRY_SECS);
+    }
+
+    #[tokio::test]
+    async fn phone_x1_user_tagged_link_ranks_ahead_of_suggested_local_files_at_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = 1_000_000i64;
+        std::fs::create_dir_all(dir.path().join("music")).unwrap();
+        let songs: Vec<super::super::songs::Song> = (1..=20)
+            .map(|i| super::super::songs::Song {
+                id: i,
+                file: format!("{i:04}-song.flac"),
+                title: format!("Suggested File {i}"),
+                artists: vec![format!("Artist {i}")],
+                album: Some("Local".into()),
+                album_artist: None,
+                year: Some(2024),
+                track_no: Some(i as u32),
+                disc_no: Some(1),
+                duration_ms: Some(180_000),
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                bytes: 1000,
+                cover: None,
+                canonical: Some(format!(
+                    "https://musicbrainz.org/recording/60000000-0000-0000-0000-{i:012}"
+                )),
+            })
+            .collect();
+        std::fs::write(
+            dir.path().join("music/songs.json"),
+            serde_json::to_vec(&songs).unwrap(),
+        )
+        .unwrap();
+        let phone = open_test_phone(&dir);
+
+        let user_link = "https://tidal.com/track/888042";
+        data::change(&phone, |l| {
+            for i in 1..=20 {
+                let u = format!("https://musicbrainz.org/recording/60000000-0000-0000-0000-{i:012}");
+                upsert_local_entry(
+                    l,
+                    data::StoredSuggested {
+                        uri: u,
+                        kind: "track".into(),
+                        labels: vec!["dub".into()],
+                        status: "ok".into(),
+                        fetched_at: now,
+                        next_retry_at: now + OK_REFRESH_SECS,
+                        ..Default::default()
+                    },
+                );
+            }
+            l.tags.insert(
+                "t-user-dub".into(),
+                data::StoredTag {
+                    uri: user_link.into(),
+                    label: "dub".into(),
+                    created_at: now,
+                    synced: false,
+                    path: None,
+                },
+            );
+        })
+        .unwrap();
+
+        let app = super::super::router(phone.clone());
+        let app_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app_port = app_listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(app_listener, app).await.unwrap() });
+        let base_url = format!("http://127.0.0.1:{app_port}");
+
+        let search_txt = reqwest::Client::new()
+            .get(format!("{base_url}/v1/search?q=%23dub"))
+            .bearer_auth(phone.key())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let hits: Vec<serde_json::Value> = search_txt
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .flat_map(|v| v["hits"].as_array().cloned().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            hits.len(),
+            20,
+            "limit=20 fills remaining slots with suggested: {search_txt}"
+        );
+        assert_eq!(
+            hits[0]["page"].as_str(),
+            Some(user_link),
+            "user-tagged link must come first instead of being pushed out by 20 suggested files: {hits:?}"
+        );
+        assert_eq!(hits[0]["tagged"].as_str(), Some("#dub"));
     }
 }

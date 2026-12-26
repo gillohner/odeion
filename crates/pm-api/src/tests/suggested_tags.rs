@@ -1978,7 +1978,7 @@ async fn phase1_bad_batch_first_due_lookup_empty_double_has_more_and_no_network(
     // No network in Phase 0, Phase 1, and Phase 2: `/v1/info` answers once, then closes the
     // listener before Phase 0 (MB closed), Phase 1 (`lookup`), and Phase 2 (`resolve`) run,
     // proving transport failure stops the pass cleanly and caches nothing.
-    for cat_enabled in [true, false] {
+    for (cat_enabled, seed_lookup_empty) in [(true, false), (false, false), (false, true)] {
         let info_dir = tempfile::tempdir().unwrap();
         let closed_mb = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let closed_mb_port = closed_mb.local_addr().unwrap().port();
@@ -2034,11 +2034,28 @@ async fn phase1_bad_batch_first_due_lookup_empty_double_has_more_and_no_network(
                 "track",
                 "open",
                 None,
-                Some("USOFF2500001"),
+                (!seed_lookup_empty).then_some("USOFF2500001"),
                 &[],
                 now,
             )
             .unwrap();
+            if seed_lookup_empty {
+                // Pre-seed as `lookup_empty` so Phase 1 has nothing to ask (`bulk_asked == 0`)
+                // and Phase 2 (`resolve`) directly hits the closed listener.
+                lib.upsert_pinakes_card(&pm_library::suggested_tags::PinakesCardWrite {
+                    uri: offline_uri.into(),
+                    kind: "track".into(),
+                    mbid: None,
+                    isrcs: Vec::new(),
+                    labels: Vec::new(),
+                    genres: Vec::new(),
+                    credits: Vec::new(),
+                    status: "lookup_empty".into(),
+                    fetched_at: now - 10,
+                    next_retry_at: now + 10_000,
+                })
+                .unwrap();
+            }
         }
         let r_off = crate::suggested_tags::pass(&s2, Duration::ZERO).await;
         let _ = done_rx.await;
@@ -2052,6 +2069,12 @@ async fn phase1_bad_batch_first_due_lookup_empty_double_has_more_and_no_network(
             assert!(
                 r_off.bulk_asked > 0,
                 "Phase 1 must actually attempt lookup after /v1/info before hitting closed port: {r_off:?}"
+            );
+        }
+        if seed_lookup_empty {
+            assert_eq!(
+                r_off.bulk_asked, 0,
+                "Phase 1 must skip pre-seeded lookup_empty so Phase 2 hits closed port: {r_off:?}"
             );
         }
         {
@@ -2072,7 +2095,7 @@ async fn phase1_bad_batch_first_due_lookup_empty_double_has_more_and_no_network(
                     .unwrap()
                     .iter()
                     .any(|(u, _)| u == offline_uri),
-                "Phase 2 outage must leave wanted URI uncached (cat={cat_enabled})"
+                "Phase 2 outage must keep wanted URI due (lookup_empty, not error) (cat={cat_enabled}, seed={seed_lookup_empty})"
             );
             assert_eq!(lib.get_isrc_mb("USOFF2500001").unwrap(), None);
         }

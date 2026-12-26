@@ -104,16 +104,21 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
         .collect::<Vec<_>>()
         .join(" ");
     let sugg_on = include_suggested && super::suggested::enabled(&l);
-    let mut out = Vec::new();
+    let cap = limit as usize;
+    let mut user_hits = Vec::new();
+    let mut sugg_hits = Vec::new();
     // `merged_songs` puts local files first, then deduplicated external links, preserving duplicate
     // local files as distinct playable `lib-` hits while joining matching URI/MBID/ISRC copies.
+    // Keep people's tags ahead of suggested-only matches so suggested local files cannot push
+    // a user-tagged link past `limit`.
     for m in super::suggested::merged_songs(p, &l) {
-        if out.len() >= limit as usize {
+        if user_hits.len() >= cap {
             break;
         }
         let user_matched = want.iter().all(|w| m.user_tags.contains(w));
         let sugg_matched = sugg_on
             && !user_matched
+            && sugg_hits.len() < cap
             && want
                 .iter()
                 .all(|w| m.user_tags.contains(w) || m.suggested_tags.iter().any(|st| st == w));
@@ -130,8 +135,8 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
         } else {
             (None, Some(shown.clone()))
         };
-        if let Some(s) = m.song {
-            out.push(SearchHit {
+        let hit = if let Some(s) = m.song {
+            SearchHit {
                 kind: "song".into(),
                 title: s.title.clone(),
                 subtitle: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
@@ -148,9 +153,9 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
                 tagged,
                 suggested,
                 ..Default::default()
-            });
+            }
         } else {
-            out.push(SearchHit {
+            SearchHit {
                 kind: "song".into(),
                 title: m.primary_uri.clone(),
                 id: pm_sources::pages::page_id(&m.primary_uri),
@@ -159,10 +164,16 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
                 tagged,
                 suggested,
                 ..Default::default()
-            });
+            }
+        };
+        if user_matched {
+            user_hits.push(hit);
+        } else {
+            sugg_hits.push(hit);
         }
     }
-    out
+    user_hits.extend(sugg_hits.into_iter().take(cap.saturating_sub(user_hits.len())));
+    user_hits
 }
 
 fn library(p: &Phone, q: &str, limit: u32) -> Vec<SearchHit> {

@@ -263,7 +263,7 @@ fn plan_tagged_bookmarked_uris(
             None => true,
             Some((st, retry)) if for_resolve => st == "lookup_empty" || *retry <= now,
             Some((_, retry)) if catalogue_on && is_musicbrainz_or_isrc_uri(&canon) => *retry <= now,
-            Some((st, retry)) => st == "ok" && *retry <= now,
+            Some(_) => false,
         };
         if due {
             push_unique_uri(out, seen, limit, canon, kind);
@@ -627,7 +627,7 @@ impl Library {
         let mb_due = if catalogue_on {
             "(c.uri IS NULL OR c.next_retry_at <= ?1)"
         } else {
-            "(c.uri IS NULL OR (c.status = 'ok' AND c.next_retry_at <= ?1))"
+            "c.uri IS NULL"
         };
         let lib_rec_due = if catalogue_on {
             "(c.uri IS NULL OR c.next_retry_at <= ?1)"
@@ -690,7 +690,7 @@ impl Library {
                     "SELECT DISTINCT 'https://musicbrainz.org/artist/' || ia.artist_mbid AS uri
                      FROM pinakes_isrc_artists ia
                      LEFT JOIN pinakes_tag_cache c ON c.uri = ('https://musicbrainz.org/artist/' || ia.artist_mbid)
-                     WHERE {mb_due}
+                     WHERE {lib_rec_due}
                      LIMIT ?2"
                 ))?;
                 for row in astmt.query_map(params![now, rem], |r| r.get::<_, String>(0))? {
@@ -2920,6 +2920,90 @@ mod tests {
         assert_eq!(
             st.total_songs, 1,
             "service duplicate must not inflate status total: {st:?}"
+        );
+    }
+
+    #[test]
+    fn x2_due_ok_phase2_links_are_never_intercepted_by_phase1_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(&dir.path().join("lib.db")).unwrap();
+        let artist_mbid = "61111111-1111-1111-1111-111111111111";
+        let album_mbid = "62222222-2222-2222-2222-222222222222";
+        let artist_u = artist_uri(artist_mbid);
+        let album_u = release_group_uri(album_mbid);
+        let tagged_service_u = "https://tidal.com/track/929292";
+        let bookmarked_artist_u = "https://musicbrainz.org/artist/63333333-3333-3333-3333-333333333333";
+
+        {
+            let conn = lib.lock();
+            conn.execute(
+                "INSERT INTO artists (id, name, mbid) VALUES (1, 'Artist', ?1)",
+                params![artist_mbid],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO albums (id, title, release_group_mbid) VALUES (1, 'Album', ?1)",
+                params![album_mbid],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tags (id, uri, label, created_at) VALUES (1, ?1, 'dub', 100)",
+                params![tagged_service_u],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO bookmarks (uri, created_at) VALUES (?1, 100)",
+                params![bookmarked_artist_u],
+            )
+            .unwrap();
+        }
+        for u in [&artist_u, &album_u, tagged_service_u, bookmarked_artist_u] {
+            lib.upsert_pinakes_card(&PinakesCardWrite {
+                uri: u.to_string(),
+                kind: "track".into(),
+                mbid: None,
+                isrcs: Vec::new(),
+                labels: Vec::new(),
+                genres: vec!["dub".into()],
+                credits: Vec::new(),
+                status: "ok".into(),
+                fetched_at: 100,
+                next_retry_at: 150,
+            })
+            .unwrap();
+        }
+
+        // Catalogue OFF: due `ok` artist, album, tagged service link, and bookmarked artist belong
+        // to Phase 2 (`resolve`), never Phase 1 (`lookup`).
+        let (bulk_off, _) = lib.plan_bulk_lookup(200, 20, false).unwrap();
+        assert!(
+            bulk_off.is_empty(),
+            "catalogue=false must not intercept due ok Phase-2 links in Phase 1: {bulk_off:?}"
+        );
+        let res_off: Vec<String> = lib
+            .next_resolve_candidates(200, 20, false)
+            .unwrap()
+            .into_iter()
+            .map(|(u, _)| u)
+            .collect();
+        for u in [&artist_u, &album_u, tagged_service_u, bookmarked_artist_u] {
+            assert!(
+                res_off.iter().any(|x| x == u),
+                "catalogue=false must offer {u} to Phase 2 resolve: {res_off:?}"
+            );
+        }
+
+        // Catalogue ON: MB links go to Phase 1, while due `ok` non-MB tagged/bookmarked service link
+        // still goes to Phase 2 (`resolve`) and is NOT intercepted by Phase 1 (`lookup`).
+        let (bulk_on, _) = lib.plan_bulk_lookup(200, 20, true).unwrap();
+        assert!(
+            !bulk_on.iter().any(|(u, _)| u == tagged_service_u),
+            "catalogue=true must not intercept due ok non-MB service link in Phase 1: {bulk_on:?}"
+        );
+        let res_on = lib.next_resolve_candidates(200, 20, true).unwrap();
+        assert!(
+            res_on.iter().any(|(u, _)| u == tagged_service_u),
+            "catalogue=true must offer due ok non-MB service link to Phase 2 resolve: {res_on:?}"
         );
     }
 }

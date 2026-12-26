@@ -295,22 +295,25 @@ mod tests {
         let now = 1_000_000;
         let currents = [
             None,
+            Some((CacheStatus::Ok, now - 1)),
             Some((CacheStatus::Ok, now + OK_REFRESH_SECS)),
             Some((CacheStatus::None, now + 100)),
+            Some((CacheStatus::None, now + OK_REFRESH_SECS)),
             Some((CacheStatus::LookupEmpty, now + 100)),
             Some((CacheStatus::Pending, now + 60)),
             Some((CacheStatus::Error, now + 600)),
         ];
         let incomings = [
             (CacheStatus::Ok, true, now + OK_REFRESH_SECS),
-            (CacheStatus::LookupEmpty, false, now + NONE_RETRY_SECS),
-            (CacheStatus::Pending, false, now + PENDING_RETRY_SECS),
-            (CacheStatus::None, false, now + NONE_RETRY_SECS),
-            (CacheStatus::Error, false, now + ERROR_RETRY_SECS),
+            (CacheStatus::LookupEmpty, false, now - 1),
+            (CacheStatus::Pending, false, now - 1),
+            (CacheStatus::None, false, now - 1),
+            (CacheStatus::Error, false, now - 1),
         ];
 
         for cur in currents {
             let cur_arg = cur.map(|(st, r)| (st.as_str(), r));
+            let cur_retry = cur.map(|(_, r)| r).unwrap_or(0);
             for &(inc_st, has_tags, req_retry) in &incomings {
                 let dec = decide_cache_update(cur_arg, inc_st, has_tags, now, req_retry);
                 if has_tags {
@@ -324,29 +327,33 @@ mod tests {
                     );
                     continue;
                 }
+                let min_wait = match inc_st {
+                    CacheStatus::Pending => PENDING_RETRY_SECS,
+                    CacheStatus::Error => ERROR_RETRY_SECS,
+                    CacheStatus::LookupEmpty | CacheStatus::None => NONE_RETRY_SECS,
+                    CacheStatus::Ok => 0,
+                };
+                let floor = req_retry.max(now + min_wait);
                 match (cur.map(|(s, _)| s), inc_st) {
-                    (Some(CacheStatus::Ok), CacheStatus::Error) => assert_eq!(
-                        dec,
-                        CacheDecision::KeepExisting {
-                            next_retry_at: now + OK_REFRESH_SECS,
-                        }
-                    ),
-                    (Some(CacheStatus::Ok), CacheStatus::Pending) => assert_eq!(
-                        dec,
-                        CacheDecision::KeepExisting {
-                            next_retry_at: now + OK_REFRESH_SECS,
-                        }
-                    ),
-                    (Some(CacheStatus::Ok), CacheStatus::LookupEmpty | CacheStatus::None) => assert_eq!(
-                        dec,
-                        CacheDecision::KeepExisting {
-                            next_retry_at: now + OK_REFRESH_SECS,
-                        }
-                    ),
+                    (
+                        Some(CacheStatus::Ok),
+                        CacheStatus::Error
+                        | CacheStatus::Pending
+                        | CacheStatus::LookupEmpty
+                        | CacheStatus::None,
+                    ) => {
+                        assert_eq!(
+                            dec,
+                            CacheDecision::KeepExisting {
+                                next_retry_at: cur_retry.max(floor),
+                            },
+                            "ok row must keep tags and respect floor/cur_retry (cur={cur:?}, inc={inc_st:?})"
+                        );
+                    }
                     (Some(CacheStatus::None), CacheStatus::LookupEmpty) => assert_eq!(
                         dec,
                         CacheDecision::KeepExisting {
-                            next_retry_at: now + NONE_RETRY_SECS,
+                            next_retry_at: cur_retry.max(floor),
                         }
                     ),
                     (Some(CacheStatus::Pending | CacheStatus::Error), CacheStatus::LookupEmpty) => {
@@ -354,37 +361,17 @@ mod tests {
                             dec,
                             CacheDecision::Write {
                                 status: CacheStatus::LookupEmpty,
-                                next_retry_at: now + NONE_RETRY_SECS,
+                                next_retry_at: floor,
                             },
                             "lookup_empty over pending/error must write lookup_empty with 21d wait (cur={cur:?})"
                         )
                     }
-                    (_, CacheStatus::Pending) => assert_eq!(
+                    (_, CacheStatus::Pending | CacheStatus::Error | CacheStatus::None)
+                    | (None | Some(CacheStatus::LookupEmpty), CacheStatus::LookupEmpty) => assert_eq!(
                         dec,
                         CacheDecision::Write {
-                            status: CacheStatus::Pending,
-                            next_retry_at: now + PENDING_RETRY_SECS,
-                        }
-                    ),
-                    (_, CacheStatus::Error) => assert_eq!(
-                        dec,
-                        CacheDecision::Write {
-                            status: CacheStatus::Error,
-                            next_retry_at: now + ERROR_RETRY_SECS,
-                        }
-                    ),
-                    (_, CacheStatus::None) => assert_eq!(
-                        dec,
-                        CacheDecision::Write {
-                            status: CacheStatus::None,
-                            next_retry_at: now + NONE_RETRY_SECS,
-                        }
-                    ),
-                    (None | Some(CacheStatus::LookupEmpty), CacheStatus::LookupEmpty) => assert_eq!(
-                        dec,
-                        CacheDecision::Write {
-                            status: CacheStatus::LookupEmpty,
-                            next_retry_at: now + NONE_RETRY_SECS,
+                            status: inc_st,
+                            next_retry_at: floor,
                         }
                     ),
                     _ => unreachable!("handled above: cur={cur:?} inc={inc_st:?}"),
