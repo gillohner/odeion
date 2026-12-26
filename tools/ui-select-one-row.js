@@ -606,9 +606,10 @@ async function runZoneRefusalChecks(browser) {
       check(failPlay.bar && failPlay.ticked === 1, `Spotify Connect Select Play keeps selection open when /play fails (${JSON.stringify(failPlay)})`);
 
       // Two devices open picker menu while keeping Select open, then picking a device closes Select
-      await context.route('**/v1/sources/spotify/play', (r) => r.fulfill({
-        status: 200, contentType: 'application/json', body: '{}',
-      }));
+      let menuPlayFails = true;
+      await context.route('**/v1/sources/spotify/play', (r) => r.fulfill(menuPlayFails
+        ? { status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Speaker went away' }) }
+        : { status: 200, contentType: 'application/json', body: '{}' }));
       spDevices = [
         { id: 'sp-1', name: 'Speaker', type: 'Speaker', is_active: false },
         { id: 'sp-2', name: 'Kitchen', type: 'Speaker', is_active: false },
@@ -626,6 +627,19 @@ async function runZoneRefusalChecks(browser) {
         menu: document.querySelectorAll('.popover.menu:not([hidden]) [role="menuitem"]').length,
       }));
       check(midMenu.bar && midMenu.ticked === 1 && midMenu.menu === 2, `Spotify Connect Select Play keeps selection open while choosing a device (${JSON.stringify(midMenu)})`);
+      // (the device chosen refuses: its words, the songs stay selected and Play can be pressed again)
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.locator('.popover.menu:not([hidden]) [role="menuitem"]').first().click();
+      await page.waitForFunction(() => /Speaker went away/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
+      const menuRefused = await page.evaluate(() => ({
+        bar: !!document.querySelector('.selbar'),
+        ticked: document.querySelectorAll('#isongs .selbox input:checked').length,
+      }));
+      check(menuRefused.bar && menuRefused.ticked === 1, `Spotify Connect Select Play keeps selection open when the chosen device refuses (${JSON.stringify(menuRefused)})`);
+      menuPlayFails = false;
+      await page.waitForFunction(() => { const b = document.querySelector('.selbar [data-sel="play"]'); return b && b.getAttribute('aria-busy') !== 'true' && !history.state?.transient; }, null, { timeout: 5000 });
+      await page.click('.selbar [data-sel="play"]');
+      await page.waitForSelector('.popover.menu:not([hidden]) [role="menuitem"]', { timeout: 5000 });
       await page.locator('.popover.menu:not([hidden]) [role="menuitem"]').first().click();
       await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
       check(!(await page.$('.selbar')), 'Spotify Connect Select Play closes selection after picking a device');
@@ -640,6 +654,7 @@ async function runZoneRefusalChecks(browser) {
           songs: [
             { title: 'Link Song 1', artist: 'Sefa', page: 'https://tidal.com/track/99', duration_ms: 180000 },
             { title: 'Link Song 2', artist: 'Sefa', page: 'https://tidal.com/track/100', duration_ms: 180000 },
+            { title: fx.track.title, artist: 'Sefa', track_id: 1, id: 'lib-1', duration_ms: 180000 },
           ],
           albums: [], releases: [], links: [], also_on: [], tags: [], connect: [], open_on: [], versions: [], about: [],
         }),
@@ -672,6 +687,28 @@ async function runZoneRefusalChecks(browser) {
       }));
       check(discNoDev.bar && discNoDev.ticked === 1, `Discover Spotify Connect Select Play with no device keeps selection open (${JSON.stringify(discNoDev)})`);
 
+      // While Spotify is asked for its devices, the speaker in use goes on: a library song added to its queue meanwhile gets there
+      spDevices = [{ id: 'sp-1', name: 'Speaker', type: 'Speaker', is_active: true }];
+      zonesNow = [z1];
+      await page.evaluate(() => { localStorage.setItem('pm.zone', 'grp:1'); localStorage.removeItem('pm.zoneGone'); });
+      await fx.go(page, '/album/lib-8');
+      await page.waitForSelector('#isongs [data-selstart]', { timeout: 5000 });
+      await page.waitForFunction(() => /Living room/.test(document.querySelector('#zonebtn')?.getAttribute('aria-label') || ''), null, { timeout: 5000 });
+      await page.click('#isongs [data-selstart]');
+      await page.waitForSelector('.selbar');
+      await page.locator('#isongs .selbox input').nth(0).check();
+      holdDevs = new Promise((res) => { releaseDevs = res; });
+      const devsTurnP = new Promise((res) => { devsSeen = res; });
+      await page.click('.selbar [data-sel="play"]');
+      await Promise.race([devsTurnP, new Promise((_, rej) => setTimeout(() => rej(new Error('spotify devices request not sent')), 10000))]);
+      await page.locator('#isongs .selbox input').nth(0).uncheck();
+      await page.locator('#isongs .selbox input').nth(2).check();
+      const queued = page.waitForRequest((q) => q.method() === 'POST' && /\/v1\/zones\/grp(:|%3A)1\/queue$/.test(new URL(q.url()).pathname), { timeout: 8000 }).then(() => true, () => false);
+      await page.click('.selbar [data-sel="queue"]');
+      check(await queued, 'Select Queue reaches the speaker while Spotify still looks for its devices');
+      await fx.landed(page, /\/sources\/spotify\/devices$/, releaseDevs);
+      releaseDevs = undefined;
+      holdDevs = null;
       // Cancelling Select (even if immediately re-opened) while GET /sources/spotify/devices is in flight aborts starting or opening device menu
       spDevices = [{ id: 'sp-1', name: 'Speaker', type: 'Speaker', is_active: true }];
       await fx.go(page, '/album/lib-7');
@@ -689,15 +726,25 @@ async function runZoneRefusalChecks(browser) {
       await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
       await page.click('#isongs [data-selstart]');
       await page.waitForSelector('.selbar');
-      releaseDevs();
+      await fx.landed(page, /\/sources\/spotify\/devices$/, releaseDevs);
       releaseDevs = undefined;
       holdDevs = null;
-      await page.waitForTimeout(150);
       const cancelState = await page.evaluate(() => ({
         bar: !!document.querySelector('.selbar'),
         menuOpen: !document.querySelector('.popover.menu')?.hidden,
       }));
       check(cancelPlayHits === 0 && !cancelState.menuOpen && cancelState.bar, `Cancelled and re-opened Select during Spotify Connect /devices does not start stale playback (hits=${cancelPlayHits}, ${JSON.stringify(cancelState)})`);
+
+      // A Spotify that never answers ends after a minute (here 800 ms) with its words: the songs stay selected and Play is free
+      await page.locator('#isongs .selbox input').first().check();
+      holdDevs = new Promise((res) => { releaseDevs = res; });
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; const st = window.setTimeout; window.setTimeout = (f, ms, ...a) => st(f, ms === 60000 ? 800 : ms, ...a); });
+      await page.click('.selbar [data-sel="play"]');
+      const gaveUp = await page.waitForFunction(() => /Spotify didn’t answer in a minute/.test(document.querySelector('#toast')?.textContent || '') && document.querySelectorAll('#isongs .selbox input:checked').length === 1 && document.querySelector('.selbar [data-sel="play"]')?.getAttribute('aria-busy') !== 'true', null, { timeout: 6000 }).then(() => true, () => false);
+      check(gaveUp, 'Spotify Connect Select Play that never gets an answer ends with its words and keeps the selection');
+      releaseDevs();
+      releaseDevs = undefined;
+      holdDevs = null;
 
       check(!state.errors.length, `zone refusal checks: no page errors (${state.errors.join(' | ')})`);
     } finally {

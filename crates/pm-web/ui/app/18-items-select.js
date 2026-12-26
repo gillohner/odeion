@@ -78,8 +78,8 @@
       const on = slice.filter((t) => isSpotifyUri(t.uri));
       const head = slice.find(playsDirectly);
       if (!add && !rowDiscover && on.length && head && isSpotifyUri(head.uri)) {
-        const p = spotifyPlay((o.shuffle ? shuffleFrom(on) : on).map((t) => t.uri), anchorEl, o.ask || askQueue(zoneOf(o), false), o);
-        if (o.fromSelect) return await p;
+        const p = spotifyPlay((o.shuffle ? shuffleFrom(on) : on).map((t) => t.uri), anchorEl, o.ask || askQueue(zoneOf(o), false), o.fromSelect ? { ...o, left: slice.length - on.length } : {});
+        if (o.fromSelect) o.ref.connect = p;
         return false;
       }
     }
@@ -99,10 +99,10 @@
     if (rowDiscover) {
       // A song only known by its link: the resolver finds where it plays (with the mode asked for, and
       // where it was asked: next, at the end, or in place of the queue)
-      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how });
-      if (ok && o.fromSelect && slice.length > 1) {
-        const left = slice.length - 1;
-        toast(o.ref && o.ref.connectPlayed ? `Playing on Spotify (${countOf(left, 'songs')} left out)` : add ? `Added to queue (${countOf(left, 'songs')} left out)` : `${countOf(left, 'songs')} that can’t join this queue left out`);
+      const left = o.fromSelect ? slice.length - 1 : 0;
+      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how, left });
+      if (ok && left) {
+        toast(add ? `Added to queue (${countOf(left, 'songs')} left out)` : `${countOf(left, 'songs')} that can’t join this queue left out`);
       }
       return ok;
     }
@@ -737,7 +737,8 @@
         const tf = trackSelFocus();
         const job = { id: selNow.id, page: selNow.page, where: selNow.where, what, ev, tf, p: null, ref: null };
         const raw = (async () => {
-          try { return await fn(job); }
+          // (a Spotify Connect play: until Spotify took it, outside the zone's turn)
+          try { const out = await fn(job); if (job.ref && job.ref.connect) await job.ref.connect; return out; }
           finally {
             tf.stop();
             const still = selBusy.get(what) === job;

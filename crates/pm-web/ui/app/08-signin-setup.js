@@ -506,23 +506,25 @@
   // (`ask`: the number of the press it comes from: a newer Play is the last word, and Spotify starts nothing)
   // (an add never goes to its device: it would start there in place of what plays)
   const spotifyNoQueue = (o) => { if (o && o.ref) o.ref.zoneRefused = true; toast('Songs from Spotify play on Spotify’s own devices: they can’t join this queue', 'error'); return false; };
+  // (`o.fromSelect`: Select stays open until Spotify took the play (runSel waits for `ref.connect`); `o.left`: how many of the
+  // songs picked don't go along. A device chosen in the menu is the newest press there is: it always plays)
   const spotifyPlay = async (uris, anchor, ask, o = {}) => {
-    const stale = () => lastStart > ask.n || (o && o.fromSelect && ((o.gen != null && o.gen !== navGen) || !selOn() || (o.selId != null && selOn().id !== o.selId)));
+    const stale = () => lastStart > ask.n || (o.fromSelect && ((o.gen != null && o.gen !== navGen) || !selOn() || (o.selId != null && selOn().id !== o.selId)));
     if (stale()) return false;
-    const refuse = () => { if (o && o.ref) o.ref.zoneRefused = true; return false; };
+    const refuse = () => { if (o.ref) o.ref.zoneRefused = true; return false; };
     try {
-      const devs = await api('GET', '/sources/spotify/devices');
+      const devs = await inAMinute('Spotify', 'GET', '/sources/spotify/devices');
       if (stale()) return false;
       const go = async (device_id) => {
-        try { await api('POST', '/sources/spotify/play', { uris, device_id }); toast('Playing on Spotify'); return true; }
+        try { await inAMinute('Spotify', 'POST', '/sources/spotify/play', null, { uris, device_id }); toast(`Playing on Spotify${o.left ? ` (${countOf(o.left, 'songs')} left out)` : ''}`); return true; }
         catch (e) { toast(e.message, 'error'); return refuse(); }
       };
       if (!devs.length) { toast('No Spotify device online: open Spotify on a device first', 'error'); return refuse(); }
       const active = devs.find((d) => d.is_active);
       if (devs.length === 1 || (active && !anchor)) return go((active || devs[0]).id);
-      if (o && o.ref) o.ref.zoneRefused = true;
-      const menuAnchor = (anchor && anchor.isConnected) ? anchor : ((o && o.fromSelect && $('.selbar [data-sel="play"]')) || document.body);
-      showMenu(menuAnchor, [{ title: 'Play on Spotify device' }, ...devs.map((d) => ({ label: `${d.name} (${d.type}${d.is_active ? ', active' : ''})`, icon: 'zone', run: async () => { if (await go(d.id) && o && o.onTaken) o.onTaken(); } }))]);
+      refuse(); // (nothing plays yet)
+      const menuAnchor = (anchor && anchor.isConnected) ? anchor : ((o.fromSelect && $('.selbar [data-sel="play"]')) || document.body);
+      showMenu(menuAnchor, [{ title: 'Play on Spotify device' }, ...devs.map((d) => ({ label: `${d.name} (${d.type}${d.is_active ? ', active' : ''})`, icon: 'zone', run: async () => { if (await go(d.id) && o.onTaken) o.onTaken(); } }))]);
       return false;
     } catch (e) { if (!stale()) { toast(e.message, 'error'); return refuse(); } return false; }
   };

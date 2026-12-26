@@ -657,10 +657,10 @@ const CONFIGS = [
       if (goInsideTry) goInsideTry();
       if (goInsideGet1) goInsideGet1();
       if (goInsideGet2) goInsideGet2();
+      await settled();
       await page.waitForSelector('#nptagretry');
       const stayedInside = await page.evaluate(() => document.activeElement?.id !== 'nptagretry');
       check(stayedInside, `${at}: pendingWant respects !keep.inside when npTagWait active and focus moved inside overlay (${untrackedSel})`);
-      await settled();
 
       // 3 s limit on #nptagretry waiting focus: within 3 s restores #nptagretry across seq 32; past 3 s does not steal focus
       await page.evaluate(() => {
@@ -806,8 +806,6 @@ const CONFIGS = [
       })));
       check(dupImmediate.length === 2 && dupImmediate.every((x) => x.ad === 'true' && x.ab === 'true' && x.busy), `${at}: tapping #ambient immediately marks case-variant suggestion chips busy (${JSON.stringify(dupImmediate)})`);
       await page.locator('#nptagsugg [data-tsugg="Ambient"]').click({ force: true });
-      await sleep(40);
-      check(putCalls === putsBeforeCaseDup + 1, `${at}: tapping busy case-variant #Ambient does not send a second PUT (${putCalls - putsBeforeCaseDup})`);
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
       await page.fill('#nptagadd', 'Ambient');
       await page.locator('#nptagbtn').click();
@@ -815,12 +813,14 @@ const CONFIGS = [
         const t = document.querySelector('#toast')?.textContent || '';
         return /#ambient is being saved/.test(t) ? t : null;
       }), 2000);
-      check(!!dupTypedToast && putCalls === putsBeforeCaseDup + 1, `${at}: typing in-flight #ambient says it is being saved without a second PUT (${dupTypedToast}, puts=${putCalls - putsBeforeCaseDup})`);
+      check(!!dupTypedToast, `${at}: typing in-flight #ambient says it is being saved (${dupTypedToast})`);
       await page.fill('#nptagadd', '');
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
       holdPut = false;
       if (goDup1) goDup1();
       await page.waitForFunction(() => !!document.querySelector('#nppubky [data-np-tag="ambient"]') && !document.querySelector('#nptagsugg [data-tsugg="ambient" i]'), null, { timeout: 5000 });
+      // (counted once the tag is saved: while its PUT is held, a second one would wait behind it unseen)
+      check(putCalls === putsBeforeCaseDup + 1, `${at}: #ambient tapped, tapped again as #Ambient and typed is saved with one PUT (${putCalls - putsBeforeCaseDup})`);
 
       holdPut = true;
       await page.fill('#nptagadd', 'live');

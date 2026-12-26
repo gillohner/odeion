@@ -332,14 +332,9 @@
       }
       if (pf && pf.mode === 'connect') {
         if (o.how === 'next' || o.how === 'end') return spotifyNoQueue(o);
-        if (o.fromSelect) {
-          if (rw) rw.drop();
-          const ok = await spotifyPlay(o.shuffle ? shuffleFrom([...plan.spotify_uris]) : plan.spotify_uris, anchor, o.ask, o);
-          if (ok && o.ref) o.ref.connectPlayed = true;
-          return ok;
-        }
-        // (Spotify plays it on its own device: not waited for, so it holds no zone's turn)
-        spotifyPlay(o.shuffle ? shuffleFrom([...plan.spotify_uris]) : plan.spotify_uris, anchor, o.ask);
+        // (Spotify plays it on its own device: not waited for, so it holds no zone's turn; Select waits for it after the turn, runSel)
+        const p = spotifyPlay(o.shuffle ? shuffleFrom([...plan.spotify_uris]) : plan.spotify_uris, anchor, o.ask, o.fromSelect ? o : {});
+        if (o.fromSelect) o.ref.connect = p;
         return false;
       }
       // "Playing from <service>" once the songs found start in place of the queue or now: not before a

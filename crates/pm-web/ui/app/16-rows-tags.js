@@ -30,7 +30,7 @@
   // Home can be hidden or done), and its field takes the keyboard, ready to type
   const openContact = () => setView('settings', 'discover').then(() => { const c = state.view === 'settings' && $('#contact'); if (c) c.focus(); });
   // (each request of a match ends after a minute: Match on the song's page waits with it, and would be busy for good)
-  const inAMinute = async (who, method, path, outerSignal) => {
+  const inAMinute = async (who, method, path, outerSignal, body) => {
     const ac = new AbortController();
     const why = Object.assign(new Error(`${who} didn’t answer in a minute. Try again later.`), { timedOut: true });
     const cut = setTimeout(() => { ac.signal.why = why; ac.abort(why); }, 60000);
@@ -39,7 +39,7 @@
       if (outerSignal.aborted) onOuter();
       else outerSignal.addEventListener('abort', onOuter, { once: true });
     }
-    try { return await api(method, path, undefined, { signal: ac.signal }); }
+    try { return await api(method, path, body, { signal: ac.signal }); }
     finally { clearTimeout(cut); if (outerSignal) outerSignal.removeEventListener('abort', onOuter); }
   };
   // One "Which song is this?" at a time: { tid, name, still, ac, told }, from its lookup until its dialog is closed. One

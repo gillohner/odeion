@@ -46,5 +46,6 @@
   {"url": "https://www.qobuz.com/gb-en/interpreter/12345"},
   {"url": "https://www.qobuz.com/interpreter/12345"},
   {"url": "https://open.qobuz.com/interpreter/12345"},
-  {"url": "https://open.qobuz.com/album/0724384960650/tracks"}
+  {"url": "https://open.qobuz.com/album/0724384960650/tracks"},
+  {"url": "https://musicbrainz.org/isrc/123456789012"}
 ]
