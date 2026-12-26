@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-26
 
+- **Described shared Pubky collections resolved from Pinakes now keep their title, creator, *collection* kind, and *Pubky* source** (and avoid caching a missing creator for 24 hours if Pubky fails to answer), instead of dropping non-music-URI cards or showing the author's public key as the site. Tests: `tools/ui-phone-shared-discovery.js`, `crates/pm-api/src/tests/discover_search.rs`, `crates/pm-sources/src/pages.rs`.
 - **On a phone, song, album and artist initials fit inside their cover at 200 % text size,** instead of being clipped at the edges. Test: `tools/ui-hero-cover-fallback.js`.
 - **In *Edit smart collection* on a phone, *Add a rule* leaves room below a rule's remove button,** and a preview that fails to load offers *Try again* in place. Test: `tools/ui-smart-summary.js`.
 - **Sharing or deleting a collection keeps its dialog open on an error and shows progress while waiting.** Tapping *Share*, *Share & tag*, or *Delete collection…* › *Delete* now spins the button until the answer arrives and lets you try again in one tap instead of reopening the menu or dialog; *Bookmarks* also formats counts from other services above a thousand with commas (`1,000 from other services`). Tests: `tools/ui-menu-remove-last.js`, `tools/ui-favourites-count.js`.

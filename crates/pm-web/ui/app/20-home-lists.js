@@ -11,7 +11,7 @@
       }
     };
   };
-  const homeKind = (it) => (it.kind === 'track' ? 'song' : it.kind);
+  const homeKind = (it) => (it.kind === 'track' ? 'song' : it.kind === 'playlist' || it.kind === 'Collection' ? 'collection' : it.kind);
   // A Discover item as a shared song row or tile.
   const asRow = (it) => ({ title: itemName(it), artist: it.artist, album: it.versions ? `${it.versions + 1} versions` : null, id: idOf(it.page || it.uri), page: it.page || it.uri, uri: it.in_library ? null : it.playable, track_id: it.in_library ? it.in_library.id : null, image: it.image, reason: it.reason || null, actor: it.actor || null });
   const asTile = (it) => ({ id: idOf(it.page || it.uri), title: itemName(it), image: it.image, year: [it.artist, it.reason].filter(Boolean).join(' · ') });
