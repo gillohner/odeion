@@ -273,6 +273,55 @@ const OTHERS = ['new-collections', 'tags', 'similar-people', 'concerts', 'podcas
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
       } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
     }
+    // Try again on a Home row, then Back by the browser before the answer: trackHomeAct listeners go with navCtl
+    {
+      const at = '360 back-cancels-trackHomeAct';
+      const { context, page, state } = await fx.create(browser, 360, { mobile: true, fixtures: { '/library/home': BUSY, ...Object.fromEntries([...PUB, ...OTHERS].map((k) => [`/home/${k}`, NOTE(k, `No ${k} yet.`)])) } });
+      try {
+        await page.addInitScript(() => {
+          let nextId = 1;
+          const live = new Map();
+          const origAdd = EventTarget.prototype.addEventListener;
+          const origRem = EventTarget.prototype.removeEventListener;
+          EventTarget.prototype.addEventListener = function (type, fn, opts) {
+            if (this === document && (type === 'pointerdown' || type === 'keydown')) {
+              const id = nextId++;
+              const entry = { type, fn, capture: typeof opts === 'boolean' ? opts : !!(opts && opts.capture) };
+              live.set(id, entry);
+              if (opts && typeof opts === 'object' && opts.signal) opts.signal.addEventListener('abort', () => live.delete(id), { once: true });
+            }
+            return origAdd.call(this, type, fn, opts);
+          };
+          EventTarget.prototype.removeEventListener = function (type, fn, opts) {
+            if (this === document && (type === 'pointerdown' || type === 'keydown')) {
+              const cap = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
+              for (const [id, e] of live) if (e.type === type && e.fn === fn && e.capture === cap) { live.delete(id); break; }
+            }
+            return origRem.call(this, type, fn, opts);
+          };
+          window.__docActListeners = () => live.size;
+        });
+        await fx.go(page, '/albums');
+        await page.waitForSelector('#main');
+        const albumsBase = await page.evaluate(() => window.__docActListeners());
+        await page.click('#bottomnav [data-bnav="home"]');
+        await page.locator('#h-played [data-hretry]').waitFor();
+        const baseListeners = await page.evaluate(() => window.__docActListeners());
+        let relLib; const libGate = new Promise((res) => { relLib = res; });
+        await page.route('**/v1/library/home*', async (r) => { await libGate; return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) }); });
+        await page.locator('#h-played [data-hretry]').focus();
+        await page.keyboard.press('Enter');
+        await page.locator('#h-played .skeleton').waitFor({ state: 'attached' });
+        const duringListeners = await page.evaluate(() => window.__docActListeners());
+        await page.goBack();
+        await page.waitForFunction(() => location.pathname === '/albums', null, { timeout: 4000 });
+        const afterBackListeners = await page.evaluate(() => window.__docActListeners());
+        check(duringListeners > baseListeners && afterBackListeners <= albumsBase, `${at}: browser Back while Home row Try again is in flight cleans up trackHomeAct listeners (${albumsBase} -> ${baseListeners} -> ${duringListeners} -> ${afterBackListeners})`);
+        relLib();
+        await page.unroute('**/v1/library/home*');
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

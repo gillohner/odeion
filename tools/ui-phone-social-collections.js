@@ -242,8 +242,18 @@ async function checkPerson(browser, width, opts, label) {
         let releaseFol; folGate = new Promise((res) => { releaseFol = res; });
         const asked = folAsks.length;
         sendWs({ type: 'library_changed', library_rev: 99 });
-        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"]') && !document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
+        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"]'), null, { timeout: 3000 });
         check(await until(() => folAsks.length > asked), `${label}: the redraw asks for the followed collections again`);
+        // The redrawn button keeps aria-busy and spins; tapping it again does not cancel focus return to #plnew
+        const redrawnBusy = await page.evaluate(() => {
+          const b = document.querySelector('[data-funfollow="0"]');
+          return !!b && b.getAttribute('aria-busy') === 'true' && b.classList.contains('is-busy');
+        });
+        check(redrawnBusy, `${label}: redrawn Unfollow button keeps aria-busy across in-place Collections redraw`);
+        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"].is-spinning'), null, { timeout: 2000 }).catch(() => {});
+        const redrawnSpinning = await page.evaluate(() => !!document.querySelector('[data-funfollow="0"].is-spinning'));
+        check(redrawnSpinning, `${label}: redrawn Unfollow button spins across in-place Collections redraw`);
+        await page.locator('[data-funfollow="0"]').click({ force: true });
         folGate = null;
         releaseBm();
         bmGate = null;
@@ -254,7 +264,41 @@ async function checkPerson(browser, width, opts, label) {
         for (const q of folAsks.slice(asked)) await (await q.response()).finished();
         await page.evaluate(() => new Promise((res) => { setTimeout(() => requestAnimationFrame(() => setTimeout(res, 100)), 50); }));
         const afterRedrawFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
-        check((await page.locator('[data-funfollow]').count()) === 0 && afterRedrawFocus === 'plnew', `${label}: Unfollow after in-place redraw removes tile and moves focus to #plnew (active=${afterRedrawFocus})`);
+        check((await page.locator('[data-funfollow]').count()) === 0 && afterRedrawFocus === 'plnew', `${label}: tapping redrawn Unfollow after in-place redraw keeps focus transition to #plnew (active=${afterRedrawFocus})`);
+
+        // Tapping empty bar after in-place redraw while Unfollow is in flight does not pull focus to #plnew
+        await openFollowing();
+        bmGate = new Promise((res) => { releaseBm = res; });
+        await page.locator('[data-funfollow="0"]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
+        const asked2 = folAsks.length;
+        sendWs({ type: 'library_changed', library_rev: 100 });
+        check(await until(() => folAsks.length > asked2), `${label}: second in-place redraw asks for followed collections`);
+        for (const q of folAsks.slice(asked2)) await (await q.response()).finished();
+        await page.mouse.click(230, 5);
+        releaseBm();
+        bmGate = null;
+        await page.waitForFunction(() => !document.querySelector('[data-funfollow]'), null, { timeout: 3000 });
+        const awayAfterRedraw = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
+        check(awayAfterRedraw === 'BODY', `${label}: tapping empty bar after in-place redraw does not pull focus to #plnew (active=${awayAfterRedraw})`);
+
+        // Failed Unfollow after in-place redraw restores focus to the redrawn [data-funfollow="0"]
+        await openFollowing();
+        bmFail = true; bmGate = new Promise((res) => { releaseBm = res; });
+        await page.locator('[data-funfollow="0"]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
+        const asked3 = folAsks.length;
+        sendWs({ type: 'library_changed', library_rev: 101 });
+        check(await until(() => folAsks.length > asked3), `${label}: failure-case in-place redraw asks for followed collections`);
+        for (const q of folAsks.slice(asked3)) await (await q.response()).finished();
+        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+        releaseBm();
+        bmGate = null; bmFail = false;
+        await page.waitForFunction(() => /Not removed/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 });
+        const failRedrawFocus = await page.evaluate(() => document.activeElement?.dataset?.funfollow || null);
+        check(failRedrawFocus === '0', `${label}: failed Unfollow after in-place redraw restores focus to redrawn button (funfollow=${failRedrawFocus})`);
         await context.unroute('**/v1/bookmarks*');
         await context.unroute('**/v1/shared/following*');
       }

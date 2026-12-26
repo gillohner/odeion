@@ -38,6 +38,7 @@ async function runCase(browser, cfg) {
   let holdDiscover = null;
   let holdDel = null;
   let holdSugg = null;
+  let holdItem = null;
   let dels = 0;
   let discoverCount = 0;
   let discoverTags = [['ambient', 2], ['melodic', 1]];
@@ -116,6 +117,7 @@ async function runCase(browser, cfg) {
     return r.fallback();
   });
   await context.route(/\/v1\/tags\/suggestions(\?.*)?$/, async (r) => { if (holdSugg) await holdSugg; return r.fallback(); });
+  await context.route('**/v1/item/song/lib-1', async (r) => { if (holdItem) await holdItem; return r.fallback(); });
   await context.route(/\/v1\/zones\/[^/]+\/(queue|play|load|shuffle)/, async (r) => {
     zoneCalls.push(`${r.request().method()} ${new URL(r.request().url()).pathname}`);
     if (holdQueue && r.request().url().includes('/z-study/load')) await holdQueue;
@@ -475,6 +477,7 @@ async function runCase(browser, cfg) {
       return { on: inBox ? 'box' : a?.dataset?.htagPlus ? '+' : a?.tagName, val: inBox ? a.value : null, caret: inBox ? [a.selectionStart, a.selectionEnd] : null };
     });
     const inBox = await focusNow();
+    discoverTags = [['ambient', 2], ['melodic', 1], ['chill', 1], ['synth', 1]];
     holdDiscover = new Promise((res) => { releasePub = res; });
     await page.evaluate(() => { document.querySelector('#htags').dataset.before = '1'; });
     releaseInBox();
@@ -484,10 +487,13 @@ async function runCase(browser, cfg) {
     const redrawn = await focusNow();
     const wantIn = JSON.stringify({ on: 'box', val: word, caret: word ? [2, 2] : [0, 0] });
     const wantNow = word ? wantIn : JSON.stringify({ on: '+', val: null, caret: null });
-    check(JSON.stringify(inBox) === wantIn && JSON.stringify(redrawn) === wantNow, `${cfg.label}: a suggestion saved while ${word ? 'the caret is inside a word being typed keeps both' : 'the person is in the empty box leaves the focus on +'} (${JSON.stringify(inBox)} -> ${JSON.stringify(redrawn)})`);
     releasePub();
     holdDiscover = null;
+    await page.waitForSelector('#htags [data-htag-open="synth"]', { state: 'attached' });
+    const afterPub = await focusNow();
+    check(JSON.stringify(inBox) === wantIn && JSON.stringify(redrawn) === wantNow && (!word || JSON.stringify(afterPub) === wantIn), `${cfg.label}: a suggestion saved while ${word ? 'the caret is inside a word being typed keeps both (including after Pubky answers)' : 'the person is in the empty box leaves the focus on +'} (${JSON.stringify(inBox)} -> ${JSON.stringify(redrawn)} -> ${JSON.stringify(afterPub)})`);
     ownTags = ownTags.filter((t) => t.label !== 'chill');
+    discoverTags = [['ambient', 2], ['melodic', 1]];
     if (await page.$('input[data-htag-add="song"]')) {
       await page.fill('input[data-htag-add="song"]', '');
       await page.press('input[data-htag-add="song"]', 'Escape');
@@ -509,6 +515,133 @@ async function runCase(browser, cfg) {
   await until(() => puts.includes('late-night'));
   await page.waitForSelector('[data-htag-open="late-night"]', { state: 'attached' });
   check(puts.every((x) => x && x !== '#') && puts[puts.length - 1] === 'late-night', `${cfg.label}: "#Late-Night" normalized to "late-night" in PUT /tags`);
+
+  // 3b. Tab out of suggestions while pointer hovers them closes empty box; refused suggestion after focus left also closes empty box
+  if (await page.$('input[data-htag-add="song"]')) {
+    await page.fill('input[data-htag-add="song"]', '');
+    await page.press('input[data-htag-add="song"]', 'Escape');
+  }
+  await page.click('[data-htag-plus="song"]');
+  await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
+  const suggBox = await page.locator('[data-htag-sugg="song"]').boundingBox();
+  if (suggBox) await page.mouse.move(suggBox.x + suggBox.width / 2, suggBox.y + suggBox.height / 2);
+  await page.focus('[data-htag-sugg="song"] [data-tsugg="chill"]');
+  await page.focus('#iplay');
+  await sleep(300);
+  check(!(await page.$('input[data-htag-add="song"]')), `${cfg.label}: moving focus out of suggestions while hovered closes empty tag box`);
+
+  failPut = true;
+  if (await page.$('input[data-htag-add="song"]')) {
+    await page.fill('input[data-htag-add="song"]', '');
+    await page.press('input[data-htag-add="song"]', 'Escape');
+  } else {
+    // (on unpatched code the previous check left inp open; close it directly if Escape is needed)
+  }
+  if (!(await page.$('[data-htag-plus="song"]:not([hidden])'))) {
+    await page.evaluate(() => { const i = document.querySelector('input[data-htag-add="song"]'); if (i) { i.value = ''; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } });
+  }
+  await page.click('[data-htag-plus="song"]');
+  await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
+  let releaseAwayFail;
+  holdPut = new Promise((res) => { releaseAwayFail = res; });
+  const putsBeforeAway = puts.length;
+  await page.click('[data-htag-sugg="song"] [data-tsugg="chill"]');
+  await until(() => puts.length > putsBeforeAway, 4000);
+  await page.click('.item-hero h1');
+  await sleep(280);
+  releaseAwayFail();
+  holdPut = null;
+  await refused();
+  await sleep(80);
+  check(!(await page.$('input[data-htag-add="song"]')), `${cfg.label}: refused suggestion after focus moved elsewhere closes empty tag box`);
+  failPut = false;
+
+  // 3c. Typed tag sent with Enter that finishes after leaving and returning does not delete a new draft typed meanwhile
+  const goTo = (u) => page.evaluate((p) => { history.pushState({}, '', p); dispatchEvent(new PopStateEvent('popstate')); }, u);
+  await page.click('[data-htag-plus="song"]');
+  await page.waitForSelector('input[data-htag-add="song"]');
+  let releaseCrossVisit;
+  holdPut = new Promise((res) => { releaseCrossVisit = res; });
+  await page.fill('input[data-htag-add="song"]', 'chill');
+  const putsBeforeCross = puts.length;
+  await page.press('input[data-htag-add="song"]', 'Enter');
+  await until(() => puts.length > putsBeforeCross, 4000);
+  await goTo('/album/lib-7');
+  await page.waitForSelector('#iplay');
+  await goTo('/song/lib-1');
+  await page.waitForSelector('[data-htag-plus="song"]');
+  await page.click('[data-htag-plus="song"]');
+  await page.waitForSelector('input[data-htag-add="song"]');
+  await page.fill('input[data-htag-add="song"]', 'amb');
+  releaseCrossVisit();
+  holdPut = null;
+  await page.waitForSelector('#htags [data-htag-open="chill"]', { state: 'attached' });
+  const keptNewDraft = await page.evaluate(() => document.querySelector('input[data-htag-add="song"]')?.value ?? null);
+  check(keptNewDraft === 'amb', `${cfg.label}: earlier typed Enter tag finishing after leave+return keeps new draft (${JSON.stringify(keptNewDraft)})`);
+  ownTags = ownTags.filter((t) => t.label !== 'chill');
+  await page.fill('input[data-htag-add="song"]', '');
+  await page.press('input[data-htag-add="song"]', 'Escape');
+  await redraw();
+
+  // 3d. Two tags in flight, background render replaces #htags and the later tag is refused while the first
+  //     keeps drawHeroTags held, then user navigates away before it settles: returning drops stale hero focus intent
+  const delBtn3d = await page.waitForSelector('#htags [data-htag-del="song"][data-label="melodic"]', { state: 'attached' });
+  await delBtn3d.evaluate((b) => b.closest('.tagitem')?.removeAttribute('hidden'));
+  let releaseDel3d; let releaseFirst; let releaseSecond; let releaseItem;
+  holdDel = new Promise((res) => { releaseDel3d = res; });
+  const delsBefore3d = dels;
+  await page.click('#htags [data-htag-del="song"][data-label="melodic"]');
+  await until(() => dels > delsBefore3d, 4000);
+  await page.click('[data-htag-plus="song"]');
+  await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="electronic"]');
+  const putsBeforeTwo = puts.length;
+  await page.fill('input[data-htag-add="song"]', 'amb');
+  await page.click('[data-htag-sugg="song"] [data-tsugg="chill"]');
+  await page.click('[data-htag-sugg="song"] [data-tsugg="electronic"]');
+  // Held DELETE finishes and redraws #htags without any user pointer/key event after electronic started;
+  // hold suggestions during this redraw so lostFocus() remains true when electronic is refused
+  failPut = false;
+  holdPut = new Promise((res) => { releaseFirst = res; });
+  let releaseSugg3dPre;
+  holdSugg = new Promise((res) => { releaseSugg3dPre = res; });
+  await page.evaluate(() => { document.querySelector('#htags').dataset.before = '1'; });
+  releaseDel3d();
+  holdDel = null;
+  await page.waitForFunction(() => { const h = document.querySelector('#htags'); return !!h && !h.dataset.before && !h.querySelector('[data-htag-del="song"][data-label="melodic"]') && document.querySelector('input[data-htag-add="song"]')?.value === 'amb'; });
+  await until(() => puts.length > putsBeforeTwo, 4000);
+  // Hold GET /item/song/lib-1 so chill stays in heroTagJobs (awaiting latestDraw) while electronic is refused
+  holdItem = new Promise((res) => { releaseItem = res; });
+  holdPut = new Promise((res) => { releaseSecond = res; });
+  releaseFirst();
+  await until(() => ownTags.some((t) => t.label === 'chill'), 4000);
+  failPut = true;
+  await until(() => puts.length > putsBeforeTwo + 1, 4000);
+  releaseSecond();
+  holdPut = null;
+  await refused();
+  await goTo('/album/lib-7');
+  await page.waitForSelector('#iplay');
+  failPut = false;
+  holdItem = null;
+  releaseItem();
+  await sleep(150);
+  let releaseSugg3d;
+  holdSugg = new Promise((res) => { releaseSugg3d = res; });
+  releaseSugg3dPre();
+  await goTo('/song/lib-1');
+  await page.waitForSelector('#htags [data-htag-open="chill"]', { state: 'attached' });
+  await page.evaluate(() => { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); });
+  const pendingOnReturn = await page.evaluate(() => document.querySelector('[data-htag-sugg="song"]')?.dataset?.pendingSugg ?? null);
+  holdSugg = null;
+  releaseSugg3d();
+  await sleep(250);
+  const stolenOnReturn = await page.evaluate(() => {
+    const a = document.activeElement;
+    return !!a && !!a.closest && !!a.closest('#htags');
+  });
+  check(pendingOnReturn === null && !stolenOnReturn, `${cfg.label}: leaving while first tag still awaits redraw after second tag refused drops hero focus intent on return (pending=${pendingOnReturn}, stolen=${stolenOnReturn})`);
+  ownTags = [...ownTags.filter((t) => t.label !== 'chill'), { label: 'melodic', uri: SONG }];
+  await redraw();
 
   // 4. Play on… (#izone) marks current zone and passes anchorEl so it spins while starting
   await page.click('#izone');
