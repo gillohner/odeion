@@ -13,6 +13,9 @@ pub enum Network {
 /// Pubky Passport in production (tests and development use `https://passport.staging.pubky.app`).
 pub const PASSPORT_BASE: &str = "https://passport.pubky.app";
 
+/// Nexus in staging (the default `nexus_base` for Odeion).
+pub const DEFAULT_NEXUS_BASE: &str = "https://nexus.staging.pubky.app";
+
 /// Configuration for every upstream this crate talks to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -38,7 +41,7 @@ impl Default for PmPubkyConfig {
     fn default() -> Self {
         Self {
             pinakes_base: "https://8092--main--pinakes--gil.coder.riginode.xyz".into(),
-            nexus_base: "https://nexus.staging.pubky.app".into(),
+            nexus_base: DEFAULT_NEXUS_BASE.into(),
             passport_base: PASSPORT_BASE.into(),
             user_agent_contact: "unknown".into(),
             network: Network::Mainnet,

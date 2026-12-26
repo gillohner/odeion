@@ -29,6 +29,7 @@ pub mod discovery;
 pub mod homeserver;
 pub mod ids;
 pub mod nexus;
+pub mod nexus_notice;
 pub mod pinakes;
 pub mod public_reads;
 pub mod records;
@@ -41,6 +42,7 @@ pub mod vault;
 pub use config::{Network, PmPubkyConfig};
 pub use discovery::{DiscoveredItem, Discovery};
 pub use nexus::{NexusClient, NexusError};
+pub use nexus_notice::NexusNotice;
 pub use pinakes::{Card, PinakesClient, PinakesError, SearchQuery, SearchResponse};
 pub use schemas::{
     Activity, ActivitySource, Bookmark, ItemKind, ItemSource, Meta, MusicContent, MusicPost,
