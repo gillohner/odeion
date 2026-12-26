@@ -890,11 +890,8 @@ async fn pinakes_cached_lookup(
         author_ids.dedup();
         let mut author_lookup_failed = false;
         if !author_ids.is_empty() {
-            let viewer = s
-                .sync_handle()
-                .map(|h| h.z32().to_string())
-                .or_else(|| s.test_owner_z32());
-            let fut = crate::profiles::cards_for_viewer_checked(s, &author_ids, viewer.as_deref());
+            // Only names are read, and listeners ask too: Nexus is not told who looks.
+            let fut = crate::profiles::cards_for_viewer_checked(s, &author_ids, None);
             let lookup = match budget {
                 Some(b) => {
                     let rem = b.saturating_sub(lookup_started.elapsed());

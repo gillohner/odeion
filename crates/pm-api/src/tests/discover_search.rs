@@ -6246,6 +6246,8 @@ async fn describe_names_shared_pubky_collection_cards() {
     let port = listener.local_addr().unwrap().port();
     let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let asked2 = asked.clone();
+    let named = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let named2 = named.clone();
     let mock = Router::new()
         .route(
             "/v1/resources/lookup",
@@ -6257,19 +6259,22 @@ async fn describe_names_shared_pubky_collection_cards() {
         )
         .route(
             "/nexus/v0/stream/users/by_ids",
-            post(move |Json(b): Json<serde_json::Value>| async move {
-                let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap_or_default();
-                let list: Vec<_> = ids
-                    .into_iter()
-                    .filter(|id| id == "o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy")
-                    .map(|id| {
-                        serde_json::json!({
-                            "details": {"id": id, "name": "Ada", "links": []},
-                            "relationship": {"following": false, "followed_by": false}
+            post(move |Json(b): Json<serde_json::Value>| {
+                named2.lock().unwrap().push(b.clone());
+                async move {
+                    let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap_or_default();
+                    let list: Vec<_> = ids
+                        .into_iter()
+                        .filter(|id| id == "o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy")
+                        .map(|id| {
+                            serde_json::json!({
+                                "details": {"id": id, "name": "Ada", "links": []},
+                                "relationship": {"following": false, "followed_by": false}
+                            })
                         })
-                    })
-                    .collect();
-                Json(list)
+                        .collect();
+                    Json(list)
+                }
             }),
         );
     tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
@@ -6282,6 +6287,7 @@ async fn describe_names_shared_pubky_collection_cards() {
     };
     let s = state_with(dir.path(), None, pubky).await;
     s.set_contact("test@example.org").unwrap();
+    s.set_test_owner(Some("ugjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo"));
     let app = router(s);
     let body = serde_json::json!({"uris": [known_uri, unknown_uri, pending_uri]});
     let (st, v) = call(&app, "POST", "/v1/discover/describe", Some(body.clone())).await;
@@ -6301,6 +6307,15 @@ async fn describe_names_shared_pubky_collection_cards() {
     assert!(v[2]["title"].is_null(), "{}", v[2]);
     assert_eq!(v[2]["kind"], "other", "{}", v[2]);
     assert_eq!(v[2]["site"], "Pubky", "{}", v[2]);
+
+    {
+        let named = named.lock().unwrap();
+        assert!(!named.is_empty(), "Nexus was asked for the creator's name");
+        assert!(
+            named.iter().all(|b| b.get("viewer_id").is_none()),
+            "the owner's key went to Nexus: {named:?}"
+        );
+    }
 
     asked.lock().unwrap().clear();
     let (st, again) = call(&app, "POST", "/v1/discover/describe", Some(body)).await;
