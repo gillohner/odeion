@@ -23,12 +23,19 @@
           // Drawn again in place: Music services stays on screen until it is read again, and the scroll and the
           // focus stay (keepPlace), so a press in a list further down doesn't end at the top of the page
           const put = (html) => {
-            const old = sameSettings ? $('#servicesbox', main) : null; const place = sameSettings ? keepPlace() : null;
-            main.innerHTML = html; const box = $('#servicesbox', main); if (old && box) box.replaceWith(old);
+            const old = sameSettings ? $('#servicesbox', main) : null;
+            const oldPpl = sameSettings ? $('#peoplebox', main) : null;
+            const place = sameSettings ? keepPlace() : null;
+            main.innerHTML = html;
+            const box = $('#servicesbox', main); if (old && box) box.replaceWith(old);
+            const ppl = $('#peoplebox', main); if (oldPpl && ppl) ppl.replaceWith(oldPpl);
             return place || (() => {});
           };
           const onTab = (k) => { state.settingsTab = k; if (k === 'services' && state.openSvc) svcOpened(state.openSvc); };
           const openAdvs = new Set(sameSettings ? $$('details.set-adv[data-adv]', main).filter((d) => d.open).map((d) => d.dataset.adv) : []);
+          const openAppAdvs = new Set(sameSettings ? $$('details.app-adv[id]', main).filter((d) => d.open).map((d) => d.id) : []);
+          const typedPinakes = sameSettings ? (() => { const i = $('#pinakesbase', main); return i && i.value.trim() !== (i.defaultValue || '').trim() ? i.value : null; })() : null;
+          const typedPhonePinakes = sameSettings ? (() => { const i = $('#phonepinakesbase', main); return i && i.dataset.dirty === '1' ? i.value : null; })() : null;
           const help = (h) => (h ? `<p class="set-help">${h}</p>` : '');
           const row = (label, h, ctl, cls = '') => `<div class="set-row ${cls}"><div class="set-label"><div class="set-name">${label}</div>${help(h)}</div>${ctl ? `<div class="set-ctl">${ctl}</div>` : ''}</div>`;
           const block = (label, h, body, id = '') => `<div class="set-row set-block"${id ? ` id="${id}"` : ''}>${label || h ? `<div class="set-label">${label ? `<div class="set-name">${label}</div>` : ''}${help(h)}</div>` : ''}<div class="set-body">${body}</div></div>`;
@@ -109,13 +116,42 @@
               + (missingCaps.length ? '<div class="notice warn" id="phonemissingcaps" role="alert"><p>Sign in with Pubky again to allow updating follows from this phone.</p></div>' : '')
               + (phoneSyncErr ? `<div class="notice warn" id="phonesyncerr" role="alert"><p>Sync paused: ${esc(phoneSyncErr)}</p></div>` : '')
               + (offers('homeserver-files') ? '<div id="phonestore"></div>' : ''));
+            const phoneSug = offers('suggested-tags') ? group('', row(
+              'Suggested tags',
+              'Genres and mood labels from Pinakes for songs you open, bookmark, or tag here. Never sent to your homeserver.<p class="set-help" id="phonesugstatus"></p>'
+              + `<details class="small app-adv" id="phonesugadv"${openAppAdvs.has('phonesugadv') ? ' open' : ''}><summary>Advanced</summary><p class="set-help">Pinakes server. Leave empty for the built-in server.</p><div class="toolbar"><input class="input" id="phonepinakesbase" placeholder="https://pinakes.pubky.org" aria-label="Pinakes server"><button class="btn" id="phonepinakessave">Save</button><button class="btn ghost sm" id="phonepinakesreset">Default</button></div></details>`,
+              '<input type="checkbox" class="switch" role="switch" id="phonesugtags" checked aria-label="Suggested tags">',
+            )) : '';
             const phonePlay = group('', block('Where songs play from', 'Which service plays first when a song is on more than one.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:100px"></div></div></div>'));
             const phoneDev = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + phoneDac + diagGroup()
               + group('', row('Connect to a node', 'Connect to your home music library and control its speakers.', '<button class="btn primary" id="phoneleave">Connect to a node</button>'));
-            const placed = put(tabs.page(`${panel('accounts', phoneAcc)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`));
+            const placed = put(tabs.page(`${panel('accounts', phoneAcc + phoneSug)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`));
             tabs.wire(main, onTab);
             markConsumed(); placed();
             state.drawnPage = 'settings';
+            if (offers('suggested-tags')) {
+              const paintPhoneSug = (st) => {
+                const sw = $('#phonesugtags', main); if (sw) sw.checked = st.enabled !== false;
+                const inp = $('#phonepinakesbase', main); if (inp && inp.dataset.dirty !== '1') { inp.value = st.pinakes_base || ''; inp.defaultValue = inp.value; }
+                const line = $('#phonesugstatus', main);
+                if (line) {
+                  if (st.enabled === false) line.textContent = 'Off — switch on to match suggested tags for opened and bookmarked songs.';
+                  else if (st.cooldown_until) line.textContent = 'Waiting briefly before asking Pinakes again.';
+                  else line.textContent = `${fmtCount(st.cached_ok || 0)} items with suggested tags${st.waiting ? ` · ${fmtCount(st.waiting)} waiting` : ''}${st.catalogue_on ? ' · MusicBrainz catalogue on' : ''}.`;
+                }
+              };
+              const ppi = $('#phonepinakesbase', main);
+              if (ppi) {
+                ppi.oninput = () => { ppi.dataset.dirty = '1'; };
+                if (typedPhonePinakes != null) { ppi.value = typedPhonePinakes; ppi.dataset.dirty = '1'; }
+              }
+              api('GET', '/tags/suggested/settings').then((st) => { if (sDraw === settingsDraw && state.view === 'settings') paintPhoneSug(st); }).catch(() => { const line = $('#phonesugstatus', main); if (line && sDraw === settingsDraw && !line.textContent) line.textContent = 'Couldn\u2019t read suggested tags settings right now.'; });
+              const pst = $('#phonesugtags', main);
+              if (pst) pst.onchange = async () => { pst.disabled = true; try { const updated = await api('PUT', '/tags/suggested/settings', { enabled: pst.checked }); forgetSuggestedCaches(); paintPhoneSug(updated); toast(pst.checked ? 'Suggested tags are on' : 'Suggested tags are off'); } catch (e) { pst.checked = !pst.checked; toast(e.message, 'error'); } finally { if (pst.isConnected) pst.disabled = false; } };
+              const pps = $('#phonepinakessave', main); const ppr = $('#phonepinakesreset', main);
+              if (pps && ppi) pps.onclick = async () => { pps.disabled = true; try { const updated = await api('PUT', '/tags/suggested/settings', { pinakes_base: ppi.value.trim() }); delete ppi.dataset.dirty; forgetSuggestedCaches(); paintPhoneSug(updated); toast('Pinakes server updated'); } catch (e) { toast(e.message, 'error'); } finally { if (pps.isConnected) pps.disabled = false; } };
+              if (ppr && ppi) ppr.onclick = async () => { ppr.disabled = true; try { const updated = await api('PUT', '/tags/suggested/settings', { pinakes_base: '' }); delete ppi.dataset.dirty; forgetSuggestedCaches(); paintPhoneSug(updated); toast('Pinakes server reset to default'); } catch (e) { toast(e.message, 'error'); } finally { if (ppr.isConnected) ppr.disabled = false; } };
+            }
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
             bindLayoutPick();
             loadOrder();
@@ -262,7 +298,14 @@
             + group('Keyboard', block('', '', '<p class="muted small">Shortcuts: <kbd>/</kbd> search · <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> previous/next · <kbd>N</kbd> now playing · <kbd>Esc</kbd> close</p>'));
           const unreadWhy = ns.unread ? String(ns.unread).trim().replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase()) : '';
           const typedContact = (() => { const i = $('#contact'); return i && i.value.trim() && i.value !== i.defaultValue && i.value.trim() !== (ns.contact || '').trim() ? i.value : null; })();
+          const nodeSug = offers('suggested-tags') ? group('', row(
+            'Suggested tags',
+            'Genres and mood labels from Pinakes, kept on this node and never sent to your homeserver.<p class="set-help" id="sugstatus"></p>'
+            + `<details class="small app-adv" id="sugadv"${openAppAdvs.has('sugadv') ? ' open' : ''}><summary>Advanced</summary><p class="set-help">Pinakes server. Leave empty for the built-in server.</p><div class="toolbar"><input class="input" id="pinakesbase" placeholder="https://pinakes.pubky.org" value="${esc(ns.pinakes_base || '')}" aria-label="Pinakes server"><button class="btn" id="pinakessave">Save</button><button class="btn ghost sm" id="pinakesreset">Default</button></div></details>`,
+            `<input type="checkbox" class="switch" role="switch" id="sugtags" ${ns.suggested_tags !== false ? 'checked' : ''} aria-label="Suggested tags">`,
+          )) : '';
           const discover = group('Contact', block('Your email or website', 'The music index (Pinakes), MusicBrainz and Wikipedia ask each app for a way to reach whoever runs it. It goes only to them, and turns on what people on Pubky play.', `<div class="toolbar"><input class="input" id="contact" placeholder="you@example.org or https://your.site" value="${esc(ns.contact)}" aria-label="Your email or website"><button class="btn primary" id="contactsave">Save</button><span class="pill ${ns.discovery ? 'ok' : 'warn'}">${ns.unread ? 'Couldn’t read this' : ns.discovery ? 'Music from Pubky is on' : (ns.contact || '').trim() ? 'Music from Pubky is off: Save tries again' : 'Music from Pubky is off'}</span>${ns.unread ? `<span class="muted small" id="contactwhy">${esc(unreadWhy)}</span><button class="btn sm again" type="button" id="contactreload">Try again</button>` : ''}</div>`), 'set-discover')
+            + nodeSug
             + group('Concerts', block('Your city', 'For concerts near you on Home. Looked up once on OpenStreetMap; it stays on this node.', '<div class="toolbar"><input class="input" id="loccity" placeholder="City" aria-label="Your city"><button class="btn" id="locsave">Save</button><button class="btn ghost" id="locclear">Clear</button><span class="muted small" id="loccur"></span></div>'));
           const backup = `<div id="backupcard">${group('Download a backup', block('', 'One file with everything needed to rebuild this node: matches and corrections, collections, bookmarks, tags, play history, queues and settings. Never your music files.', `<form id="bkform" class="stack"><label class="small" for="bkpass">Passphrase for your sign-ins (TIDAL, Spotify, ListenBrainz, Pubky…)</label><input class="input" id="bkpass" type="password" autocomplete="new-password" placeholder="Leave empty to leave sign-ins out"><input class="input" id="bkpass2" type="password" autocomplete="new-password" placeholder="The same passphrase again" aria-label="Repeat the passphrase" hidden><p class="muted small">Without it you can restore everything else and sign in to those services again. Nothing opens the sign-ins without it.</p><div class="actions"><button class="btn primary" id="bkdown" type="submit">${icon('download')} Download a backup</button></div></form>`))
             + group('Every day or week, to a folder', block('', '', '<div id="bksched"><div class="skeleton" style="height:60px"></div></div>'))
@@ -381,6 +424,33 @@
             // newer redraw drew the page, so the focus still goes to the field but the message is left out)
             rb.onclick = () => { const p = render(); const mine = settingsDraw; p.then(() => { const f = $('#contactreload') || $('#contact'); if (f && document.activeElement === document.body) f.focus(); if (mine !== settingsDraw) return; const why = $('#contactwhy'); if (why) toast(`Still couldn’t read this: ${why.textContent}`, 'error'); }, () => {}); return p; };
           } } $('#contact').onkeydown = (e) => { if (e.key === 'Enter') $('#contactsave').click(); };
+          const paintSugStatus = (st) => {
+            const el = $('#sugstatus', main); if (!el || !st) return;
+            if (st.enabled === false) { el.textContent = 'Off — switch on to match suggested tags for your songs.'; return; }
+            if (st.cooldown_until) { el.textContent = 'Waiting briefly before asking Pinakes again.'; return; }
+            const parts = [`${fmtCount(st.with_tags || 0)} of ${fmtCount(st.total_songs || 0)} songs have suggested tags`];
+            if (st.waiting) parts.push(`${fmtCount(st.waiting)} waiting`);
+            if (st.catalogue_on) parts.push('MusicBrainz catalogue on');
+            el.textContent = parts.join(' · ') + '.';
+          };
+          const refreshSugStatus = () => api('GET', '/tags/suggested/status').then((st) => { if (sDraw === settingsDraw) paintSugStatus(st); }).catch(() => { const el = $('#sugstatus', main); if (el && sDraw === settingsDraw && !el.textContent) el.textContent = 'Couldn\u2019t read suggested tags status right now.'; });
+          if (nodeSug) {
+            refreshSugStatus();
+            const sugSw = $('#sugtags', main);
+            if (sugSw) sugSw.onchange = async () => { sugSw.disabled = true; try { await api('PUT', '/node/settings', { suggested_tags: sugSw.checked }); forgetSuggestedCaches(); toast(sugSw.checked ? 'Suggested tags are on' : 'Suggested tags are off'); refreshSugStatus(); } catch (e) { sugSw.checked = !sugSw.checked; toast(e.message, 'error'); } finally { if (sugSw.isConnected) sugSw.disabled = false; } };
+            const pSave = $('#pinakessave', main); const pReset = $('#pinakesreset', main); const pInp = $('#pinakesbase', main);
+            if (pInp && typedPinakes != null) pInp.value = typedPinakes;
+            const savePinakesBase = async (val, msg) => {
+              try {
+                const updated = await api('PUT', '/node/settings', { pinakes_base: val });
+                forgetSuggestedCaches();
+                if (pInp && pInp.isConnected) { pInp.value = updated.pinakes_base || ''; pInp.defaultValue = pInp.value; }
+                toast(msg); refreshSugStatus();
+              } catch (e) { toast(e.message, 'error'); }
+            };
+            if (pSave && pInp) pSave.onclick = async () => { pSave.disabled = true; await savePinakesBase(pInp.value.trim(), 'Pinakes server updated'); if (pSave.isConnected) pSave.disabled = false; };
+            if (pReset) pReset.onclick = async () => { pReset.disabled = true; await savePinakesBase('', 'Pinakes server reset to default'); if (pReset.isConnected) pReset.disabled = false; };
+          }
           const locLine = (l) => (l ? `Now: ${l.label || `${l.lat.toFixed(2)}, ${l.lon.toFixed(2)}`}` : 'Not set');
           let locDirty = false;
           api('GET', '/home/location').then((l) => { if (locDirty || sDraw !== settingsDraw) return; const c = $('#loccur'); if (c) c.textContent = locLine(l); }).catch(() => {});

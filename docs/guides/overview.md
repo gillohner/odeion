@@ -66,6 +66,10 @@ These parts come from Pinakes:
 - The **Pubky** results in search.
 - **In collections** on song, album and artist pages: public collections that hold them.
 - **Tagged alike on Pubky** under Similar.
+- **Suggested tags** on songs, albums, artists, Now playing, search (`#tag`), and **Suggested**
+  smart collections (kept locally on your node or phone, never sent to a homeserver; with a toggle,
+  count line, and **Advanced** **Pinakes server** setting in **Settings › This node**, and in
+  **Settings › Account** in phone mode).
 - Part of the **Also on** links (the rest come from MusicBrainz), which also tell a collection
   where else a song can play from.
 - Titles and covers for web links kept in a collection.

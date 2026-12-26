@@ -1756,7 +1756,7 @@ async fn home_kept_answer_cleared_when_suggested_tags_switched_off() {
     let (st, it_off) = call_auth(&app, "GET", &format!("/v1/item/song/lib-{tid}"), "s3cret").await;
     assert_eq!(st, StatusCode::OK);
     assert!(
-        it_off["suggested_tags"].as_array().is_none_or(|a| a.is_empty()),
+        it_off["suggested_tags"].as_array().unwrap().is_empty(),
         "{it_off}"
     );
 }

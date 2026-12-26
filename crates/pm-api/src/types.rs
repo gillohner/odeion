@@ -1688,7 +1688,7 @@ pub struct ItemPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mb_match: Option<pm_library::matching::MbMatch>,
     /// Pinakes suggested tags (`labels` and `genre` facts), ordered song -> album -> artist.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub suggested_tags: Vec<pm_library::suggested_tags::SuggestedTag>,
 }
 

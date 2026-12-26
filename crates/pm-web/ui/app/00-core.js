@@ -205,6 +205,22 @@
     const t = pg.about_text; const c = pg.image_credit; const lines = [];
     if (t && t.source) lines.push(`Text: ${t.url ? creditLink(t.url, t.source === 'Wikipedia' ? 'Read more on Wikipedia' : t.source) : esc(t.source)}${t.licence ? ` · ${creditLink(t.licence_url, t.licence)}` : ''}`);
     if (c) lines.push(`Picture: ${c.author ? `${esc(c.author)} · ` : ''}${c.licence ? `${creditLink(c.licence_url, c.licence)} · ` : ''}${creditLink(c.file_page, c.source || 'Wikimedia Commons')}`);
+    const scs = []; const seenSc = new Set();
+    const pushCredit = (sc) => {
+      if (!sc || !sc.provider) return;
+      const k = `${sc.provider}|${sc.license || ''}|${sc.source_url || ''}`;
+      if (seenSc.has(k)) return; seenSc.add(k); scs.push(sc);
+    };
+    if (Array.isArray(pg.suggested_credits)) pg.suggested_credits.forEach(pushCredit);
+    if (Array.isArray(pg.suggested_tags)) pg.suggested_tags.forEach((t) => pushCredit(t && t.credit));
+    for (const sc of scs) {
+      const prov = /^musicbrainz$/i.test(sc.provider) ? 'MusicBrainz' : sc.provider;
+      const head = sc.source_url ? creditLink(sc.source_url, prov) : esc(prov);
+      const who = sc.author && !/^musicbrainz$/i.test(sc.author) ? esc(sc.author) : '';
+      const lic = sc.license ? (sc.license_url ? creditLink(sc.license_url, sc.license) : esc(sc.license)) : '';
+      const tail = [who, lic].filter(Boolean).join(' · ');
+      lines.push(`Tags: ${head}${tail ? `, ${tail}` : ''}`);
+    }
     return lines.length ? `<p class="muted small credit">${lines.join('<br>')}</p>` : '';
   };
   // Two letters for an artwork placeholder: the first word and the next real word ("I'm in Love…"

@@ -567,7 +567,7 @@
   // "constructor" is a label, not something every object has)
   const facesOf = (pub, label) => { const f = pub && pub.faces; return f && Object.prototype.hasOwnProperty.call(f, label) && Array.isArray(f[label]) ? f[label] : []; };
   const cardOf = (id) => profileCache.get(id) || { id, name: shortKey(id), known: false };
-  const heroTagGroup = (g, ht) => {
+  const heroTagGroup = (g, ht, extraItems = '') => {
     const pub = g.pub; const counts = new Map(pub.tags || []);
     const mine = new Map((g.own || []).map((t) => [t.label, t]));
     const edit = ht.canEdit && !!g.own;
@@ -587,7 +587,7 @@
     const unread = ht.canEdit && !g.own && g.unread;
     const pubFailed = pub.state === 'error';
     const status = pub.state === 'loading' ? '<span class="ptag tag-skel" aria-hidden="true"></span><span class="ptag tag-skel" aria-hidden="true"></span>'
-      : pubFailed && !unread ? `<span class="muted small">Pubky tags didn't load</span><button class="btn sm" data-htag-pubretry="${g.scope}" aria-label="Try again: Pubky tags ${esc(lower1(g.name))}">Try again</button>` : list.length || unread ? '' : '<span class="muted small">No tags yet</span>';
+      : pubFailed && !unread ? `<span class="muted small">Pubky tags didn't load</span><button class="btn sm" data-htag-pubretry="${g.scope}" aria-label="Try again: Pubky tags ${esc(lower1(g.name))}">Try again</button>` : list.length || extraItems || unread ? '' : '<span class="muted small">No tags yet</span>';
     // The node couldn't read your own tags: say so with Try again (it said "No tags yet" beside it,
     // and with no + there was nothing to press); Try again reads the page again. Pubky's tags alone
     // failing: their Try again asks Pubky again for this group (the page stays). Both: one Try again,
@@ -595,7 +595,7 @@
     const mineFailed = unread ? `<span class="muted small">${pubFailed ? 'Tags didn\'t load' : 'Your tags didn\'t load'}</span><button class="btn sm" data-htag-retry="${g.scope}" aria-label="Try again: ${pubFailed ? '' : 'your '}tags ${esc(lower1(g.name))}">Try again</button>` : '';
     const more = ht.open.has(g.scope) ? '' : `<button class="ptag ptag-more" data-htag-more="${g.scope}" hidden></button>`;
     const add = edit ? `<button class="ptag ptag-add" data-htag-plus="${g.scope}" aria-label="Add a tag ${esc(lower1(g.name))}" title="Add a tag: public on your homeserver">${icon('plus')}</button>` : '';
-    return `<div class="tgroup" data-tag-scope="${g.scope}" role="group" aria-label="Tags ${esc(lower1(g.name))}"><span class="tgroup-name">${g.scope === 'link' ? svcBadge(String(ht.linkName).toLowerCase()) : ''}${esc(g.name)}</span>${items}${status}${mineFailed}${more}${add}</div>`;
+    return `<div class="tgroup" data-tag-scope="${g.scope}" role="group" aria-label="Tags ${esc(lower1(g.name))}"><span class="tgroup-name">${g.scope === 'link' ? svcBadge(String(ht.linkName).toLowerCase()) : ''}${esc(g.name)}</span>${items}${extraItems}${status}${mineFailed}${more}${add}</div>`;
   };
   // About two rows: the chips that would start a third wait behind "+N more" (measured, so it
   // holds at any width; a row is chips whose tops are within a few pixels)
@@ -960,7 +960,21 @@
     // button above Play was "placed weirdly and very large"); other notes stay with the tags
     const slot = $('#hmatch');
     const matchRow = ht.note && ht.match && slot;
-    box.innerHTML = `${ht.groups.map((g) => heroTagGroup(g, ht)).join('')}${ht.note && !matchRow ? `<p class="hnote small"><span class="muted">${esc(ht.note)}</span>${ht.match ? ` <button class="btn sm" data-htag-match>${esc(ht.match.label)}</button>` : ''}</p>` : ''}${ht.groups.map((g) => `<datalist id="htagsugg-${g.scope}"></datalist>`).join('')}`;
+    const existingSet = new Set(ht.groups.flatMap((g) => [...(g.pub.tags || []).map(([l]) => cleanTag(l)), ...(g.own || []).map((t) => cleanTag(t.label))]).filter(Boolean));
+    const seenExtra = new Set(existingSet);
+    const extraList = [];
+    for (const t of (ht.suggested || [])) {
+      const k = t && t.label ? cleanTag(t.label) : '';
+      if (k && !seenExtra.has(k)) { seenExtra.add(k); extraList.push(t); }
+    }
+    const extraItems = extraList.map((t) => `<span class="tagitem" data-label="${esc(t.label)}">${tagChip(t.label, { attrs: `data-htag-open="${esc(t.label)}"` })}</span>`).join('');
+    const groupsHtml = ht.groups.length
+      ? ht.groups.map((g, k) => heroTagGroup(g, ht, k === 0 ? extraItems : '')).join('')
+      : extraItems
+        ? `<div class="tgroup" data-tag-scope="song" role="group" aria-label="Tags"><span class="tgroup-name">On this ${esc(ht.kind)}</span>${extraItems}${ht.open.has('song') ? '' : '<button class="ptag ptag-more" data-htag-more="song" hidden></button>'}</div>`
+        : '';
+    box.innerHTML = `${groupsHtml}${ht.note && !matchRow ? `<p class="hnote small"><span class="muted">${esc(ht.note)}</span>${ht.match ? ` <button class="btn sm" data-htag-match>${esc(ht.match.label)}</button>` : ''}</p>` : ''}${ht.groups.map((g) => `<datalist id="htagsugg-${g.scope}"></datalist>`).join('')}`;
+    box.hidden = !box.textContent.trim() && !ht.groups.length && !extraItems;
     if (slot) {
       slot.innerHTML = matchRow ? `<p class="hmatch small"><span class="muted" title="${esc(ht.note)}">Not matched to MusicBrainz</span><span class="muted" aria-hidden="true">·</span><button class="lnk hmatch-btn" data-htag-match aria-label="${esc(ht.match.label)}" title="${esc(ht.note)}">Match</button></p>` : '';
       const mb = $('[data-htag-match]', slot); if (mb) bindHeroMatch(mb, ht);
