@@ -49,8 +49,9 @@ const rows = (page) => page.evaluate(() => {
 });
 const closePicker = async (page) => { await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.querySelector('dialog[open]')); };
 
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
   try {
     for (const width of [360, 412, 1280]) {
       const phone = width < 600; const at = `${width}px`;
@@ -98,6 +99,52 @@ const closePicker = async (page) => { await page.keyboard.press('Escape'); await
         const adds = state.hits.slice(n0).filter((h) => h.m !== 'GET' && /\/playlists\/c\d/.test(h.v)).map((h) => h.v);
         check(adds.length > 0 && adds.every((v) => v.includes('/playlists/c2')), `${at} long names: a tap on the second adds to it (${JSON.stringify(adds)})`);
         check(state.errors.length === 0, `${at} no page errors (${JSON.stringify(state.errors).slice(0, 200)})`);
+      } finally { await context.close(); }
+    }
+
+    // 5. Phone Add to collection keeps filter + Cancel visible inside short/zoomed viewports while #pplist scrolls internally
+    for (const cfg of [
+      { label: '320x568-zoom200', width: 320, height: 568, zoom: 2 },
+      { label: '360x360-kbd', width: 360, height: 360, zoom: 1 },
+    ]) {
+      const cols = Array.from({ length: 8 }, (_, k) => ({ id: `c${k + 1}`, name: `${LONG} #${k + 1}`, items: k + 1, covers: [], visibility: 'private', synced: false, layout: 'list', updated_at: 100 - k }));
+      const { context, page, state } = await fx.create(browser, cfg.width, { mobile: true, collections: cols });
+      try {
+        await page.setViewportSize({ width: cfg.width, height: cfg.height });
+        await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+        if (cfg.zoom > 1) {
+          await fx.go(page, '/tracks');
+          await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(cfg.zoom * 100)}%; text-size-adjust: ${Math.round(cfg.zoom * 100)}%; }` });
+          await page.waitForSelector('#main .track');
+          const more = page.locator('#main .track [data-act="more"]').first();
+          await more.tap();
+          const item = page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).first();
+          await item.waitFor();
+          await item.tap();
+          await page.waitForSelector('dialog[open] #pplist [data-ppnew]');
+        } else {
+          await openPicker(page, true);
+        }
+        await page.waitForTimeout(150);
+        const m = await page.evaluate(() => {
+          const d = document.querySelector('dialog[open]');
+          const dr = d.getBoundingClientRect();
+          const q = document.querySelector('dialog[open] #ppq').getBoundingClientRect();
+          const list = document.querySelector('dialog[open] #pplist');
+          const cancel = document.querySelector('dialog[open] [data-ppclose]').getBoundingClientRect();
+          return {
+            dlgInView: dr.top >= 0 && dr.bottom <= innerHeight + 0.5,
+            dlgScrolls: d.scrollHeight > d.clientHeight + 1,
+            qInView: q.top >= dr.top && q.bottom <= innerHeight + 0.5,
+            cancelInView: cancel.top >= dr.top && cancel.bottom <= innerHeight + 0.5 && cancel.bottom <= dr.bottom + 0.5,
+            listScrolls: list.scrollHeight > list.clientHeight + 1,
+            listH: Math.round(list.getBoundingClientRect().height),
+          };
+        });
+        check(m.dlgInView && !m.dlgScrolls, `${cfg.label}: picker dialog fits viewport without outer scroll (${JSON.stringify(m)})`);
+        check(m.qInView && m.cancelInView, `${cfg.label}: #ppq and Cancel stay visible inside viewport (${JSON.stringify(m)})`);
+        check(m.listScrolls && m.listH >= 88, `${cfg.label}: #pplist scrolls internally with usable height (${m.listH} px, scrolls=${m.listScrolls})`);
+        check(state.errors.length === 0, `${cfg.label} no page errors (${JSON.stringify(state.errors).slice(0, 200)})`);
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }

@@ -460,6 +460,40 @@ html[data-shell="phone"] .dialog-actions .btn { min-height: 44px; min-width: 44p
 @media not (forced-colors: active) {
   html[data-shell="phone"] .dialog > .dialog-actions:last-child:not(:has(> :not(.btn.ghost))) { margin-top: var(--sp-2); margin-bottom: calc(-1 * var(--sp-3)); }
 }
+/* Phone dialogs with a scrolling list or suggestions (Tag dialog, Add to collection, Drive folders)
+   keep the heading, input/filter, and primary Submit/Cancel visible within the viewport even at
+   enlarged text sizes or short soft-keyboard heights, while the middle area scrolls. */
+html[data-shell="phone"] .dialog:is(.tagdialog, :has(> .picker))[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+}
+html[data-shell="phone"] .dialog.tagdialog[open] { padding: var(--sp-4); }
+html[data-shell="phone"] .dialog.tagdialog[open] > :is(.tagdlg-head, .tagdlg-form, #tdmsg) { flex: none; }
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody:not(:empty) { min-height: 36px; }
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody:has(.chips, [data-tdconnect]) { min-height: 52px; }
+html[data-shell="phone"] .dialog.tagdialog[open]:has(> #tdsugg:not(:empty)) > #tdbody { flex: 0 1 auto; max-height: 22vh; max-height: 22dvh; }
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdnotice { flex: 0 2 auto; min-height: 0; overflow-y: auto; }
+html[data-shell="phone"] .dialog.tagdialog[open]:has(> #tdsugg:not(:empty)) > #tdnotice:not(:empty) { max-height: 16vh; max-height: 16dvh; }
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg:not(:empty) { min-height: 44px; }
+html[data-shell="phone"] .dialog.tagdialog[open] > :is(#tdbody, #tdsugg):not(:empty) { padding: var(--sp-1); margin-inline: calc(-1 * var(--sp-1)); scroll-padding-block: var(--sp-1); }
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody .chips { margin-bottom: 0; }
+html[data-shell="phone"] .dialog.tagdialog[open] > .tagdlg-head { margin-bottom: var(--sp-1); }
+html[data-shell="phone"] .dialog.tagdialog[open] > .tagdlg-form { margin-top: var(--sp-2); }
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdnotice p { margin-bottom: var(--sp-2); }
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdmsg { margin: var(--sp-2) 0 0; }
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdmsg:empty { margin-top: 0; }
+html[data-shell="phone"] .dialog:has(> .picker)[open] > :not(.picker) { flex: none; }
+html[data-shell="phone"] .dialog:has(> #dfbox)[open] { padding: var(--sp-4); }
+html[data-shell="phone"] .dialog:has(> #dfbox)[open] > :is(p.muted:not(#dfmsg), #dfpath) { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+html[data-shell="phone"] .dialog:has(> #dfbox)[open] > p.muted:not(#dfmsg) { margin-bottom: var(--sp-2); }
+html[data-shell="phone"] .dialog:has(> .picker)[open] > .picker { flex: 1 99 auto; min-height: 52px; max-height: 50vh; max-height: 50dvh; margin-bottom: 0; }
+html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg { flex: none; margin: var(--sp-2) 0 0; }
+html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg:empty { margin-top: 0; }
 .field { display: block; }
 .field span { display: block; font-size: var(--fs-xs); color: var(--muted); margin-bottom: var(--sp-1h); }
 .field input, .input { width: 100%; background: var(--surface); border: 1px solid var(--line-strong); color: var(--fg); padding: 9px var(--sp-3); border-radius: var(--r-sm); font: inherit; }
