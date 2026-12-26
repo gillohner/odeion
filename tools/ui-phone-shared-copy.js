@@ -372,6 +372,59 @@ async function runChangeDuringRead(browser) {
   } catch (e) { check(false, e.message); } finally { relSlow(); await context.close(); }
 }
 
+// Prior background /playlists refresh failed (state.playlistsFailed = true while state.playlists already has items):
+// Save a copy (#shcopy) must trigger readPlaylists(true) to clear the stale failure flag.
+async function runStaleFailAfterItems(browser) {
+  const tag = '360-stale-fail-after-items';
+  const { context, page, state } = await fx.create(browser, 360, { mobile: true, tracks: [fx.track, fx.track2] });
+  await page.setViewportSize({ width: 360, height: 640 });
+  const mk = (id, name) => ({ id, name, items: 1, covers: [], visibility: 'private', synced: false, layout: 'list' });
+  const made = mk('c-made', 'Made first');
+  const copied = mk('c-copied', 'Shared Night Drive');
+  const detail = (s) => ({ summary: s, playlist: { ...s, items: [{ uri: SONG }] }, tracks: [fx.track], entries: [{ kind: 'track', uri: SONG }], local_tracks: [] });
+  const pf = { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: [{ index: 0, uri: SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', track_id: 1, plays_from: { service: 'library', label: 'Your library' }, sources: [] }] };
+  let reads = 0; let copiedOnServer = false;
+  await page.route(/\/v1\/pubky(\?|$)/, (r) => json(r, { user: PK1 }));
+  await page.route(/\/v1\/playlists(\/|\?|$)/, async (r) => {
+    const p = new URL(r.request().url()).pathname.slice(3);
+    if (p === '/playlists' && r.request().method() === 'POST') return json(r, detail(made));
+    if (p === '/playlists') {
+      const n = ++reads;
+      if (n === 2) return r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'The node is busy' }) });
+      return json(r, copiedOnServer ? [made, copied] : [made]);
+    }
+    if (p === '/playlists/c-copied') return json(r, detail(copied));
+    if (p === '/playlists/c-copied/play-from') return json(r, pf);
+    return r.fallback();
+  });
+  await page.route(/\/v1\/shared\//, async (r) => {
+    const p = new URL(r.request().url()).pathname.slice(3);
+    if (p === `/shared/${PK2}/playlists/${SH1}`) return json(r, { summary: { id: SH1, name: copied.name, description: '', link: `pubky://${PK2}/pub/social/v1/posts/${SH1}` }, entries: [{ kind: 'track', uri: SONG }], play_from: { items: pf.items } });
+    if (p === `/shared/${PK2}/collections/${SH1}/duplicate` && r.request().method() === 'POST') { copiedOnServer = true; return json(r, detail(copied)); }
+    return r.fallback();
+  });
+  const until = async (fn, what) => { const end = Date.now() + 10000; while (Date.now() < end) { if (await fn()) return; await new Promise((r) => setTimeout(r, 20)); } throw new Error(`${tag}: ${what}`); };
+  try {
+    await fx.go(page, '/tracks');
+    await page.click('#tracklist .track [data-act="more"]', { force: true });
+    await page.locator('[data-mi]:has-text("Add to collection")').click();
+    await page.click('dialog[open] [data-ppnew]');
+    await until(() => reads === 2, 'read after New collection failed as expected');
+    await page.evaluate((u) => { history.pushState(null, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/shared/${PK2}/${SH1}`);
+    await page.waitForSelector('#shcopy');
+    await page.click('#shcopy');
+    await page.waitForFunction(() => location.pathname === '/playlist/c-copied', null, { timeout: 10000 });
+    await until(() => reads === 3, 'Save a copy did not re-read /playlists to clear stale playlistsFailed');
+    await page.waitForSelector('#plsongs [data-smore="0"]');
+    await page.click('#plsongs [data-smore="0"]');
+    await page.locator('[data-mi]:has-text("Add to collection")').click();
+    await page.waitForSelector('dialog[open] #pplist');
+    const names = await page.locator('dialog[open] [data-ppi] .name').allInnerTexts();
+    check(reads === 3 && names.includes(copied.name) && names.includes(made.name), `${tag}: refreshes /playlists on stale failure (${reads} reads, ${JSON.stringify(names)})`);
+    check(!state.errors.length, `${tag}: no page errors (${state.errors.join(' | ')})`);
+  } catch (e) { check(false, e.message); } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -382,6 +435,7 @@ async function runChangeDuringRead(browser) {
     await runEmptyReadRace(browser, 'fails');
     await runOlderCreateRead(browser);
     await runChangeDuringRead(browser);
+    await runStaleFailAfterItems(browser);
   } finally {
     await browser.close();
   }
