@@ -680,7 +680,7 @@
       }
       const [tr, psr] = await Promise.all([
         canTag() ? api('GET', `/tags?${qs}`).catch((e) => { tagsErr = e; return null; }) : Promise.resolve(null),
-        offers('suggested-tags') ? api('GET', `/tags/suggested?${qs}`).catch(() => null) : Promise.resolve(null),
+        offers('suggested-tags') && !state.noSuggRoute ? api('GET', `/tags/suggested?${qs}`).catch((e) => { if (e && e.status === 404) state.noSuggRoute = true; return null; }) : Promise.resolve(null),
       ]);
       tags = (tr && tr.tags) || [];
       needsMatch = !!(tr && tr.needs_match) && isListener(); // (the owner's tags wait for the match)

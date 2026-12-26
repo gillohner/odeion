@@ -116,7 +116,7 @@
               + (missingCaps.length ? '<div class="notice warn" id="phonemissingcaps" role="alert"><p>Sign in with Pubky again to allow updating follows from this phone.</p></div>' : '')
               + (phoneSyncErr ? `<div class="notice warn" id="phonesyncerr" role="alert"><p>Sync paused: ${esc(phoneSyncErr)}</p></div>` : '')
               + (offers('homeserver-files') ? '<div id="phonestore"></div>' : ''));
-            const phoneSug = offers('suggested-tags') ? group('Suggested tags', row(
+            const phoneSug = offers('suggested-tags') ? group('', row(
               'Suggested tags',
               'Genres and mood labels from Pinakes for songs you open, bookmark, or tag here. Never sent to your homeserver.<p class="set-help" id="phonesugstatus"></p>'
               + `<details class="small app-adv" id="phonesugadv"${openAppAdvs.has('phonesugadv') ? ' open' : ''}><summary>Advanced</summary><p class="set-help">Pinakes server. Leave empty for the built-in server.</p><div class="toolbar"><input class="input" id="phonepinakesbase" placeholder="https://pinakes.pubky.org" aria-label="Pinakes server"><button class="btn" id="phonepinakessave">Save</button><button class="btn ghost sm" id="phonepinakesreset">Default</button></div></details>`,
@@ -147,10 +147,10 @@
               }
               api('GET', '/tags/suggested/settings').then((st) => { if (sDraw === settingsDraw && state.view === 'settings') paintPhoneSug(st); }).catch(() => { const line = $('#phonesugstatus', main); if (line && sDraw === settingsDraw && !line.textContent) line.textContent = 'Couldn\u2019t read suggested tags settings right now.'; });
               const pst = $('#phonesugtags', main);
-              if (pst) pst.onchange = async () => { pst.disabled = true; try { paintPhoneSug(await api('PUT', '/tags/suggested/settings', { enabled: pst.checked })); toast(pst.checked ? 'Suggested tags are on' : 'Suggested tags are off'); } catch (e) { pst.checked = !pst.checked; toast(e.message, 'error'); } finally { if (pst.isConnected) pst.disabled = false; } };
+              if (pst) pst.onchange = async () => { pst.disabled = true; try { const updated = await api('PUT', '/tags/suggested/settings', { enabled: pst.checked }); forgetSuggestedCaches(); paintPhoneSug(updated); toast(pst.checked ? 'Suggested tags are on' : 'Suggested tags are off'); } catch (e) { pst.checked = !pst.checked; toast(e.message, 'error'); } finally { if (pst.isConnected) pst.disabled = false; } };
               const pps = $('#phonepinakessave', main); const ppr = $('#phonepinakesreset', main);
-              if (pps && ppi) pps.onclick = async () => { pps.disabled = true; try { delete ppi.dataset.dirty; paintPhoneSug(await api('PUT', '/tags/suggested/settings', { pinakes_base: ppi.value.trim() })); toast('Pinakes server updated'); } catch (e) { toast(e.message, 'error'); } finally { if (pps.isConnected) pps.disabled = false; } };
-              if (ppr && ppi) ppr.onclick = async () => { ppr.disabled = true; try { delete ppi.dataset.dirty; paintPhoneSug(await api('PUT', '/tags/suggested/settings', { pinakes_base: '' })); toast('Pinakes server reset to default'); } catch (e) { toast(e.message, 'error'); } finally { if (ppr.isConnected) ppr.disabled = false; } };
+              if (pps && ppi) pps.onclick = async () => { pps.disabled = true; try { const updated = await api('PUT', '/tags/suggested/settings', { pinakes_base: ppi.value.trim() }); delete ppi.dataset.dirty; forgetSuggestedCaches(); paintPhoneSug(updated); toast('Pinakes server updated'); } catch (e) { toast(e.message, 'error'); } finally { if (pps.isConnected) pps.disabled = false; } };
+              if (ppr && ppi) ppr.onclick = async () => { ppr.disabled = true; try { const updated = await api('PUT', '/tags/suggested/settings', { pinakes_base: '' }); delete ppi.dataset.dirty; forgetSuggestedCaches(); paintPhoneSug(updated); toast('Pinakes server reset to default'); } catch (e) { toast(e.message, 'error'); } finally { if (ppr.isConnected) ppr.disabled = false; } };
             }
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
             bindLayoutPick();
@@ -298,7 +298,7 @@
             + group('Keyboard', block('', '', '<p class="muted small">Shortcuts: <kbd>/</kbd> search · <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> previous/next · <kbd>N</kbd> now playing · <kbd>Esc</kbd> close</p>'));
           const unreadWhy = ns.unread ? String(ns.unread).trim().replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase()) : '';
           const typedContact = (() => { const i = $('#contact'); return i && i.value.trim() && i.value !== i.defaultValue && i.value.trim() !== (ns.contact || '').trim() ? i.value : null; })();
-          const nodeSug = offers('suggested-tags') ? group('Suggested tags', row(
+          const nodeSug = offers('suggested-tags') ? group('', row(
             'Suggested tags',
             'Genres and mood labels from Pinakes, kept on this node and never sent to your homeserver.<p class="set-help" id="sugstatus"></p>'
             + `<details class="small app-adv" id="sugadv"${openAppAdvs.has('sugadv') ? ' open' : ''}><summary>Advanced</summary><p class="set-help">Pinakes server. Leave empty for the built-in server.</p><div class="toolbar"><input class="input" id="pinakesbase" placeholder="https://pinakes.pubky.org" value="${esc(ns.pinakes_base || '')}" aria-label="Pinakes server"><button class="btn" id="pinakessave">Save</button><button class="btn ghost sm" id="pinakesreset">Default</button></div></details>`,
@@ -437,12 +437,13 @@
           if (nodeSug) {
             refreshSugStatus();
             const sugSw = $('#sugtags', main);
-            if (sugSw) sugSw.onchange = async () => { sugSw.disabled = true; try { await api('PUT', '/node/settings', { suggested_tags: sugSw.checked }); toast(sugSw.checked ? 'Suggested tags are on' : 'Suggested tags are off'); refreshSugStatus(); } catch (e) { sugSw.checked = !sugSw.checked; toast(e.message, 'error'); } finally { if (sugSw.isConnected) sugSw.disabled = false; } };
+            if (sugSw) sugSw.onchange = async () => { sugSw.disabled = true; try { await api('PUT', '/node/settings', { suggested_tags: sugSw.checked }); forgetSuggestedCaches(); toast(sugSw.checked ? 'Suggested tags are on' : 'Suggested tags are off'); refreshSugStatus(); } catch (e) { sugSw.checked = !sugSw.checked; toast(e.message, 'error'); } finally { if (sugSw.isConnected) sugSw.disabled = false; } };
             const pSave = $('#pinakessave', main); const pReset = $('#pinakesreset', main); const pInp = $('#pinakesbase', main);
             if (pInp && typedPinakes != null) pInp.value = typedPinakes;
             const savePinakesBase = async (val, msg) => {
               try {
                 const updated = await api('PUT', '/node/settings', { pinakes_base: val });
+                forgetSuggestedCaches();
                 if (pInp && pInp.isConnected) { pInp.value = updated.pinakes_base || ''; pInp.defaultValue = pInp.value; }
                 toast(msg); refreshSugStatus();
               } catch (e) { toast(e.message, 'error'); }

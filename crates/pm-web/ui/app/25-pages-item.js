@@ -344,13 +344,16 @@
           }).catch(() => { /* extras are a bonus */ });
           const showHeroTags = offers('tags') || offers('suggested-tags');
           if (showHeroTags) drawHeroTags(ht);
-          if (initSugg === null && showHeroTags && suggTarget && offers('suggested-tags')) {
+          if (initSugg === null && showHeroTags && suggTarget && offers('suggested-tags') && !state.noSuggRoute) {
             api('GET', `/tags/suggested?${refQs(suggTarget)}`).then((r) => {
               if (!live() || !r) return;
-              ht.suggested = r.tags || [];
+              const gotTags = Array.isArray(r.tags) ? r.tags : [];
+              const gotCredits = Array.isArray(r.credits) ? r.credits : [];
+              if (!gotTags.length && !gotCredits.length) return;
+              ht.suggested = gotTags;
               pg.suggested_tags = ht.suggested;
-              if ((Array.isArray(r.credits) && r.credits.length) || ht.suggested.some((t) => t && t.credit)) {
-                if (Array.isArray(r.credits) && r.credits.length && !pg.suggested_credits) pg.suggested_credits = r.credits;
+              if (gotCredits.length || ht.suggested.some((t) => t && t.credit)) {
+                if (gotCredits.length && !pg.suggested_credits) pg.suggested_credits = gotCredits;
                 const det = $('#idetails', main); const ab = $('#iabout', main);
                 if (aboutTop && det) { detailsOpen = det.open; det.outerHTML = aboutDetailsHtml(pg); }
                 else if (ab) {
@@ -359,8 +362,8 @@
                   bindBlurb(blurbOpen);
                 }
               }
-              drawHeroTags(ht);
-            }).catch(() => {});
+              if (ht.suggested.length) drawHeroTags(ht);
+            }).catch((e) => { if (e && e.status === 404) state.noSuggRoute = true; });
           }
           // One group's ask of Pubky; the group's Try again (Pubky tags didn't load) asks again with it
           // and spins until the answer is drawn. The ask on its way is the group's (g.pubAsking): a Try

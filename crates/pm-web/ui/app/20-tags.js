@@ -10,6 +10,11 @@
     if (typeof tagLabels !== 'undefined' && tagLabels) tagLabels.mine = null;
     if (typeof homeCache !== 'undefined' && homeCache && homeCache.clear) homeCache.clear();
   };
+  const forgetSuggestedCaches = () => {
+    invalidateTagCaches();
+    if (typeof searchRuns !== 'undefined' && searchRuns) searchRuns.clear();
+    if (typeof npTagSug !== 'undefined') npTagSug = null;
+  };
 
   const trackTagTarget = (t) => {
     if (!t) return null;
