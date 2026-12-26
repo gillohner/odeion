@@ -415,10 +415,10 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       await page.goto(BASE + '/search?q=frenc'); await page.locator('#stags .ptag').first().waitFor({ timeout: 20000 });
       assert.equal(await bgOf(page.locator('#stags .ptag.own').first()), tagRgba(tagColour('frenchcore'), 0.3));
       assert.equal(await bgOf(page.locator('#stags .ptag:not(.own)').first()), tagRgba(tagColour('frenchtek'), 0.3));
-      await page.route(/\/v1\/me\/prefs$/, (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { saved_on: 'node', home_layout: { value: { order: ['tags'], hidden: [] }, applies: 'yours' } } }) : r.fallback()));
-      await page.route(/\/v1\/home\/layout$/, (r) => r.fulfill({ json: { order: ['tags'], hidden: [] } }));
-      await page.route(/\/v1\/home\/tags(\?.*)?$/, (r) => r.fulfill({ json: { section: 'tags', items: [], tags: [['gabber', 12]] } }));
-      await page.goto(BASE + '/'); await page.locator('#main .ptag[data-tag-open="gabber"]').waitFor({ timeout: 20000 });
+      await page.route(/\/v1\/me\/prefs$/, (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { saved_on: 'node', discover_layout: { value: { order: ['tags'], hidden: [] }, applies: 'yours' } } }) : r.fallback()));
+      await page.route(/\/v1\/discover\/layout$/, (r) => r.fulfill({ json: { order: ['tags'], hidden: [] } }));
+      await page.route(/\/v1\/discover\/explore\/tags(\?.*)?$/, (r) => r.fulfill({ json: { section: 'tags', items: [], tags: [['gabber', 12]] } }));
+      await page.goto(BASE + '/discover'); await page.locator('#main .ptag[data-tag-open="gabber"]').waitFor({ timeout: 20000 });
       assert.equal(await bgOf(page.locator('#main .ptag[data-tag-open="gabber"]')), tagRgba(tagColour('gabber'), 0.3));
       own = { [CANON]: [{ label: 'frenchcore', synced: true }] };
       await page.goto(BASE + '/genres'); await page.locator('[data-mytag]').first().waitFor();

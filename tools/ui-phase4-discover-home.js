@@ -532,7 +532,7 @@ const shotFull = async (page, filePath) => {
       const tag = 'standalone phoneMode';
       const fixtures = {
         ...homeAndExploreFixtures(),
-        '/info': { body: { name: 'Odeion Phone', version: 'test', mode: 'phone', capabilities: ['songs', 'search', 'downloads'], sources: ['tidal'], counts: {} } },
+        '/info': { body: { name: 'Odeion Phone', version: 'test', mode: 'phone', capabilities: ['songs', 'search', 'downloads', 'home'], sources: ['tidal'], counts: {} } },
       };
       const { context, page, state } = await fx.create(browser, 360, { mobile: true, tracks: [genreTrack], fixtures });
       await fx.go(page, '/');
