@@ -200,7 +200,7 @@
   // is the node's: it does not come along). The node's errors (403: a zone not open to listeners;
   // 400: an empty queue) show in the menu when it is open, else as a toast.
   let queueSaving = false; // one Save as collection at a time (shared by Collections and Queue)
-  const saveQueueCollection = async (zid, { name, verb = 'Saved', refresh = true } = {}) => {
+  const saveQueueCollection = async (zid, { name, verb = 'Saved', refresh = true, rethrow = false } = {}) => {
     if (queueSaving) { toast('Still saving the queue as a collection…', 'wait'); return null; }
     const browserUris = zid === BROWSER ? state.browserQueue.map((it) => it.uri) : null;
     if (zid === BROWSER && !browserUris.length) { toast('Nothing in the queue yet', 'error'); return null; }
@@ -219,7 +219,7 @@
         ? `Saved “${savedName}”; ${countOf(skipped, 'songs')} left out: not matched to a song yet`
         : `${verb} “${savedName}”`);
       return summary || null;
-    } catch (e) { toast(e.message, 'error'); return null; } finally { queueSaving = false; }
+    } catch (e) { if (rethrow) throw e; toast(e.message, 'error'); return null; } finally { queueSaving = false; }
   };
   let moving = false; // one move at a time (review: a second Move here sent the same queue twice)
   let moveTarget = null; // where that move goes: its Move here still says "Moving…" when the menu is drawn again
