@@ -210,10 +210,10 @@
     catch (e) { toast(e.message, 'error'); }
   };
   // "Add to playlist" for canonical URLs (Internet Archive files): the same menu, by uris.
-  const uriMenu = async (anchor, uris, name) => {
+  const uriMenu = async (anchor, uris, name, still = null) => {
     const gen = navGen;
     await readPlaylists();
-    if (gen !== navGen || signedOut() || accountForgotten) return;
+    if (gen !== navGen || (still && !still()) || signedOut() || accountForgotten) return;
     return playlistPicker((pl) => addToPlaylist(pl, [], uris), name || 'New collection', async (n) => { try { const d = await api('POST', '/playlists', { name: n, uris }); await collectionMade(d && d.summary); toast(`Created “${n}”`); } catch (e) { toast(e.message, 'error'); } });
   };
   // (head: items before the song's own, e.g. a queue row's name and its Move up / Move down / Remove;
