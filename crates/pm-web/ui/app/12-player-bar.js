@@ -661,9 +661,9 @@
     const drawHeart = () => {
       const h = $('#npheart', overlay); if (!h || !live()) return;
       if (!ref() || !offers('bookmarks')) { h.innerHTML = ''; return; }
-      const word = fav ? 'In Bookmarks' : 'Add to Bookmarks';
+      const tip = fav ? 'Remove from Bookmarks' : 'Add to Bookmarks';
       const had = document.activeElement && document.activeElement.id === 'npfav';
-      h.innerHTML = `<button class="icon-btn np-heart ${fav ? 'on' : ''}" id="npfav" aria-pressed="${fav}" aria-label="${word}" title="${word}">${icon(fav ? 'heart-fill' : 'heart')}</button>`;
+      h.innerHTML = `<button class="icon-btn np-heart ${fav ? 'on' : ''}" id="npfav" aria-pressed="${fav}" aria-label="${esc(heartWords(fav, it.title))}" title="${tip}">${icon(fav ? 'heart-fill' : 'heart')}</button>`;
       $('#npfav', overlay).onclick = async () => { const want = !fav; try { if (await setFavourite(ref(), want, true, false, favMeta({ title: it.title, artist: it.artist, image: it.image, kind: 'track', site: serviceOfUrl(pageUri || '') }))) { fav = want; drawHeart(); } } catch (e) { toast(e.message, 'error'); } };
       if (had) $('#npfav', overlay).focus({ preventScroll: true });
       npRestore();
@@ -791,24 +791,28 @@
     if (sugBox && !tagsErr) {
       const pickSug = (lbl, btn, ev) => {
         const clean = cleanTag(lbl);
-        if (!clean || !target) return;
+        if (!clean || !target) return undefined;
         const jobKey = `${song}|${clean}`;
-        if (npTagJobs.has(jobKey)) return;
+        const cur = npTagJobs.get(jobKey);
+        if (cur) return cur.p;
         const idx = Math.max(0, $$('[data-tsugg]', sugBox).indexOf(btn));
         const had = document.activeElement === btn;
         const wa = had ? watchAct(true, btn) : null;
         const stopAct = wa ? () => wa.stop() : null;
-        return trackBusyJob(npTagJobs, jobKey, `[data-tsugg="${CSS.escape(lbl)}"]`, ev, async () => {
+        const sel = `[data-tsugg="${CSS.escape(clean)}" i]`;
+        const p = trackBusyJob(npTagJobs, jobKey, sel, ev, async () => {
           try {
             await saveNpTag(clean, had ? { focus: { kind: 'sugg', label: clean, idx }, acted: () => wa.acted(), stopAct } : {});
           } catch (er) {
             if (!btn.isConnected && npTagSong === song && had && !wa.acted() && (lostFocus() || $('#nppubky', overlay)?.contains(document.activeElement))) {
-              const to = $(`[data-tsugg="${CSS.escape(lbl)}"]`, overlay) || $('[data-tsugg]', overlay) || besideField();
+              const to = $(sel, overlay) || $('[data-tsugg]', overlay) || besideField();
               if (to) to.focus({ preventScroll: true });
             }
             throw er;
           } finally { stopIfUnused(stopAct); }
         }, { song, label: clean, form: false });
+        reapplyBusyJobs(sugBox, npTagJobs, (j) => j.song === song);
+        return p;
       };
       const bindNpSugg = () => {
         bindTagSuggestions(sugBox, pickSug);
@@ -825,7 +829,7 @@
         sugBox.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, tags.map((x) => x.label))); bindNpSugg();
         if (on != null) {
           const rest = $$('[data-tsugg]', sugBox);
-          const to = $(`[data-tsugg="${CSS.escape(on)}"]`, sugBox) || (onIdx >= 0 && rest.length ? rest[Math.min(onIdx, rest.length - 1)] : rest[0]) || besideField();
+          const to = $(`[data-tsugg="${CSS.escape(on)}" i]`, sugBox) || (onIdx >= 0 && rest.length ? rest[Math.min(onIdx, rest.length - 1)] : rest[0]) || besideField();
           if (to) to.focus({ preventScroll: true });
         }
         if (wait && state.npWant && state.npWant.gen === gen && !state.npWant.kept && TAG_WANT_SEL.test(state.npWant.focus || '')) state.npWant.focus = null;
@@ -854,7 +858,7 @@
           const to = focusInfo.kind === 'rm'
             ? $(`[data-nptagrm="${escVal(focusInfo.label)}"]`, box) || (focusInfo.idx != null && rmRest.length ? rmRest[Math.min(focusInfo.idx, rmRest.length - 1)] : rmRest[0]) || besideField()
             : focusInfo.kind === 'sugg'
-              ? $(`[data-tsugg="${escVal(focusInfo.label)}"]`, box) || (focusInfo.idx != null && sugRest.length ? sugRest[Math.min(focusInfo.idx, sugRest.length - 1)] : sugRest[0]) || besideField()
+              ? $(`[data-tsugg="${escVal(focusInfo.label)}" i]`, box) || (focusInfo.idx != null && sugRest.length ? sugRest[Math.min(focusInfo.idx, sugRest.length - 1)] : sugRest[0]) || besideField()
               : focusInfo.kind === 'open'
                 ? $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || $('[data-np-tag]', box) || besideField()
                 : focusInfo.kind === 'retry'
@@ -873,7 +877,8 @@
         if (npFormSaving(song) || ta.readOnly) return undefined; // (read only: saved, and not drawn again yet)
         const clean = cleanTag(ta.value);
         if (!clean) { toast('Enter a tag', 'error'); ta.focus({ preventScroll: true }); return undefined; }
-        return npTagJobs.has(`${song}|${clean}`) ? undefined : addTyped(clean);
+        if (npTagJobs.has(`${song}|${clean}`)) { toast(`#${clean} is being saved`); return undefined; }
+        return addTyped(clean);
       };
       const addTyped = async (clean) => {
         const jobKey = `${song}|${clean}`;
@@ -881,8 +886,10 @@
         const sel = at === ta ? [ta.selectionStart, ta.selectionEnd, ta.selectionDirection || 'none'] : null;
         const wa = had ? watchAct(true, at) : null;
         const stopAct = wa ? () => wa.stop() : null;
-        const job = { song, label: clean, form: true };
-        npTagJobs.set(jobKey, job); setFormBusy(true, btn);
+        let done;
+        const p = new Promise((res) => { done = res; });
+        const job = { song, label: clean, form: true, sel: `[data-tsugg="${CSS.escape(clean)}" i]`, p, ev: { type: 'saving' } };
+        npTagJobs.set(jobKey, job); setFormBusy(true, btn); reapplyBusyJobs(sugBox, npTagJobs, (j) => j.song === song);
         try {
           await saveNpTag(clean, had ? { focus: wasBtn ? { kind: 'btn' } : { kind: 'input', sel }, acted: () => wa.acted(), stopAct } : {});
         } catch (er) {
@@ -895,7 +902,7 @@
               if (to) to.focus({ preventScroll: true });
             }
           }
-        } finally { if (npTagJobs.get(jobKey) === job) npTagJobs.delete(jobKey); stopIfUnused(stopAct); }
+        } finally { if (npTagJobs.get(jobKey) === job) npTagJobs.delete(jobKey); done(); stopIfUnused(stopAct); }
       };
     } else if (wait && wait.stopAct) wait.stopAct();
     if (state.npWant && state.npWant.gen === gen && TAG_WANT_SEL.test(state.npWant.focus || '')) state.npWant.focus = null;
