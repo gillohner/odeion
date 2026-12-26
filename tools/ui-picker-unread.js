@@ -36,17 +36,20 @@ async function openPicker(page, phone) {
   const item = page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).first();
   await item.waitFor();
   if (phone) await item.tap(); else await item.click();
-  await page.waitForSelector('dialog[open] #pplist');
+  await page.waitForSelector('dialog[open] #ppq');
   return read(page);
 }
 const read = (page) => page.evaluate(() => {
   const d = document.querySelector('dialog[open]'); if (!d) return null;
   const q = d.querySelector('#ppq'); const line = d.querySelector('#ppfail'); const btn = line && line.querySelector('[data-ppretry]');
+  const list = d.querySelector('#pplist');
   const shown = !!line && line.getClientRects().length > 0;
+  const listRect = list ? list.getBoundingClientRect() : null;
   const a = document.activeElement;
   return {
     placeholder: q.placeholder, label: q.getAttribute('aria-label'), row: d.querySelector('[data-ppnew]') ? d.querySelector('[data-ppnew]').textContent.trim() : null, value: q.value, busy: !!btn && btn.getAttribute('aria-busy') === 'true', listed: d.querySelectorAll('[data-ppi]').length,
-    line: shown ? line.textContent.replace(/\s+/g, ' ').trim() : null, btnH: shown && btn ? btn.getBoundingClientRect().height : 0, btnOn: !!btn && !btn.disabled,
+    listHidden: !list || list.getClientRects().length === 0 || listRect.height === 0,
+    line: shown ? line.textContent.replace(/\s+/g, ' ').trim() : null, lineMarginBottom: shown ? parseFloat(getComputedStyle(line).marginBottom) : null, btnH: shown && btn ? btn.getBoundingClientRect().height : 0, btnOn: !!btn && !btn.disabled,
     focus: a === d.querySelector('[data-ppi]') ? 'collection' : a === d.querySelector('[data-ppnew]') ? 'new' : a === btn ? 'retry' : a === q ? 'field' : (a && (a.id || a.tagName)),
     wide: d.scrollWidth - d.clientWidth,
   };
@@ -54,7 +57,7 @@ const read = (page) => page.evaluate(() => {
 const gets = (state) => state.hits.filter((h) => h.m === 'GET' && h.v === '/playlists').length;
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
   try {
     for (const width of [360, 412, 1280]) {
       const phone = width < 600; const at = `${width}px`;
@@ -69,16 +72,17 @@ const gets = (state) => state.hits.filter((h) => h.m === 'GET' && h.v === '/play
         let p = await openPicker(page, phone);
         check(p.placeholder === 'Find a collection' && p.label === 'Find a collection', `${at} read failed: the field is "Find a collection" (placeholder "${p.placeholder}", name "${p.label}")`);
         check(p.row === null && p.listed === 0, `${at} read failed: no New collection with nothing typed, nothing listed ("${p.row}", ${p.listed} listed)`);
-        check(p.line === 'Your collections didn’t load. Try again', `${at} read failed: the picker says so ("${p.line}")`);
+        check(p.listHidden, `${at} read failed: empty #pplist is hidden with nothing typed`);
+        check(p.line === 'Your collections didn’t load. Try again' && p.lineMarginBottom === 8, `${at} read failed: the picker says so with 8 px bottom gap ("${p.line}", mb=${p.lineMarginBottom})`);
         if (phone) check(p.btnH >= 44, `${at} read failed: Try again is a 44 px target (${p.btnH} px)`);
         check(p.wide <= 0, `${at} read failed: nothing wider than the dialog (${p.wide} px)`);
         await page.screenshot({ path: path.join(SHOTS, `picker-unread-${width}.png`) });
         await page.fill('dialog[open] #ppq', 'Road');
         p = await read(page);
-        check(p.row === 'New collection: “Road”', `${at} read failed: a typed name offers New collection with it ("${p.row}")`);
+        check(p.row === 'New collection: “Road”' && !p.listHidden, `${at} read failed: a typed name offers New collection with it ("${p.row}", hidden=${p.listHidden})`);
         await page.fill('dialog[open] #ppq', '');
         p = await read(page);
-        check(p.row === null, `${at} read failed: cleared, no New collection again ("${p.row}")`);
+        check(p.row === null && p.listHidden, `${at} read failed: cleared, no New collection and empty #pplist hidden again ("${p.row}", hidden=${p.listHidden})`);
 
         // 2. Try again while it still fails: the line says so again
         let asked = await retry(true); p = await read(page);
@@ -159,6 +163,47 @@ const gets = (state) => state.hits.filter((h) => h.m === 'GET' && h.v === '/play
         check(!state.errors.length, `${at} no page errors (${state.errors.join(' | ')})`);
       } catch (e) {
         check(false, `${at}: ${e.message.split('\n')[0]}`);
+      } finally { await context.close(); }
+    }
+
+    // 6. Short and zoomed phone viewports (320x568 at 200% text size, 360x360 soft-keyboard):
+    // empty #pplist stays hidden and #ppfail fits with Cancel inside the viewport without outer dialog scroll
+    for (const cfg of [
+      { label: '320x568-zoom200', width: 320, height: 568, zoom: 2 },
+      { label: '360x360-kbd', width: 360, height: 360, zoom: 1 },
+    ]) {
+      const { context, page, state } = await fx.create(browser, cfg.width, { mobile: true, collections: [fx.summary], fixtures: { '/playlists': FAIL } });
+      try {
+        await page.setViewportSize({ width: cfg.width, height: cfg.height });
+        await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+        await fx.go(page, '/tracks');
+        if (cfg.zoom > 1) await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(cfg.zoom * 100)}%; text-size-adjust: ${Math.round(cfg.zoom * 100)}%; }` });
+        await page.waitForSelector('#main .track');
+        await page.locator('#main .track [data-act="more"]').first().tap();
+        const item = page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).first();
+        await item.waitFor();
+        await item.tap();
+        await page.waitForSelector('dialog[open] #ppfail:not([hidden])');
+        await page.waitForTimeout(150);
+        const m = await page.evaluate(() => {
+          const d = document.querySelector('dialog[open]'); const dr = d.getBoundingClientRect();
+          const list = document.querySelector('dialog[open] #pplist');
+          const fail = document.querySelector('dialog[open] #ppfail');
+          const cancel = document.querySelector('dialog[open] [data-ppclose]').getBoundingClientRect();
+          return {
+            listHidden: !list || list.getClientRects().length === 0 || list.getBoundingClientRect().height === 0,
+            failMb: parseFloat(getComputedStyle(fail).marginBottom),
+            dlgScrolls: d.scrollHeight > d.clientHeight + 1,
+            cancelInView: cancel.bottom <= dr.bottom + 0.5 && cancel.bottom <= innerHeight + 0.5,
+          };
+        });
+        check(m.listHidden && m.failMb === 8 && !m.dlgScrolls && m.cancelInView, `${cfg.label} unread: empty #pplist hidden, #ppfail mb=${m.failMb}, Cancel inside without scroll (${JSON.stringify(m)})`);
+        await page.screenshot({ path: path.join(SHOTS, `picker-unread-${cfg.label}.png`) });
+        await page.fill('dialog[open] #ppq', 'Road');
+        const typed = await read(page);
+        check(!typed.listHidden && typed.row === 'New collection: “Road”', `${cfg.label} unread typed: #pplist shows New collection (${JSON.stringify(typed)})`);
+        await page.keyboard.press('Escape');
+        check(!state.errors.length, `${cfg.label} unread: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }
