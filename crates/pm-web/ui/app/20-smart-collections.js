@@ -175,7 +175,10 @@
             <div id="smtaghits" class="smtaghits"></div>
           </div>
           <div class="field"><span>Tagged by</span>
-            <div class="reachopts" role="radiogroup" aria-label="Tagged by">${SMART_REACHES.filter(([val]) => val !== 'suggested' || offers('suggested-tags')).map(([val, lbl, hint]) => {
+            <div class="reachopts" role="radiogroup" aria-label="Tagged by">${SMART_REACHES.filter(([val]) => {
+              if (phone && sid && sid !== 'new') return reach === 'suggested' ? val === 'suggested' : val !== 'suggested';
+              return val !== 'suggested' || offers('suggested-tags');
+            }).map(([val, lbl, hint]) => {
               const shownHint = (phone && val === 'me') ? 'Your own tags, songs on this phone, and bookmarks' : hint;
               return `<button type="button" class="reachopt ${reach === val ? 'on' : ''}" role="radio" aria-checked="${reach === val}" data-smreach="${val}"><span class="reach-lbl">${esc(lbl)}</span>${shownHint ? `<span class="reach-hint">${esc(shownHint)}</span>` : ''}</button>`;
             }).join('')}</div>

@@ -344,7 +344,7 @@
           }).catch(() => { /* extras are a bonus */ });
           const showHeroTags = offers('tags') || offers('suggested-tags');
           if (showHeroTags) drawHeroTags(ht);
-          if (initSugg === null && showHeroTags && suggTarget && offers('suggested-tags') && !state.noSuggRoute) {
+          if (initSugg === null && showHeroTags && suggTarget && offers('suggested-tags')) {
             api('GET', `/tags/suggested?${refQs(suggTarget)}`).then((r) => {
               if (!live() || !r) return;
               const gotTags = Array.isArray(r.tags) ? r.tags : [];
@@ -363,7 +363,7 @@
                 }
               }
               if (ht.suggested.length) drawHeroTags(ht);
-            }).catch((e) => { if (e && e.status === 404) state.noSuggRoute = true; });
+            }).catch(() => {});
           }
           // One group's ask of Pubky; the group's Try again (Pubky tags didn't load) asks again with it
           // and spins until the answer is drawn. The ask on its way is the group's (g.pubAsking): a Try
