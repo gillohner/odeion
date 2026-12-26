@@ -24,8 +24,14 @@
             // bookmark, or the page open while it went) says so in words, not "no album 7", and
             // offers no Try again: asking again can't bring it back. Back leads on.
             const gone = e && e.status === 404 && /^lib-\d+$/.test(String(id));
-            const back = { artist: ['artists', 'Artists'], song: ['tracks', 'Songs'] }[kind] || ['albums', 'Albums'];
-            main.innerHTML = backBtn(...back) + (gone ? `<div class="notice" role="status" data-gone>This ${kind} isn’t in the library any more.</div>` : failedHtml(e));
+            const mbUrl = e && e.status === 404 && phoneMode() && !offers('discover') && /^(?:mb-|isrc-)/.test(String(id)) ? webUrl(uriOf(kind, id)) : null;
+            const back = phoneMode() && !offers('library')
+              ? (offers('songs') ? ['downloads', 'My songs'] : [phoneHome(), VIEW_LABELS[phoneHome()] || 'Discover'])
+              : ({ artist: ['artists', 'Artists'], song: ['tracks', 'Songs'] }[kind] || ['albums', 'Albums']);
+            const notHere = offers('songs') ? `This ${kind} isn’t in My songs on this phone.` : `This ${kind} isn’t on this phone.`;
+            main.innerHTML = backBtn(...back) + (gone ? `<div class="notice" role="status" data-gone>This ${kind} isn’t in the library any more.</div>`
+              : mbUrl ? `<div class="notice" role="status" data-gone>${notHere} <a class="btn sm lineact" href="${esc(mbUrl)}" target="_blank" rel="noopener">${icon('external')} Open on MusicBrainz</a></div>`
+                : failedHtml(e));
             if ((still || (hadFocus && !act.acted())) && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); }
             break;
           }

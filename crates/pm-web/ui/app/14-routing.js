@@ -192,6 +192,15 @@
   // A phone without a node has pages of TIDAL's and Qobuz's items only: another service's link opens its site there
   const noPageHere = (uri) => { const s = phoneMode() && !offers('discover') ? svcLink(uri) : null; return !!s && !['tidal', 'qobuz'].includes(s.svc); };
   const discoverLinkKind = (uri) => { const m = /^https:\/\/musicbrainz\.org\/(recording|artist|release-group)\/([0-9a-f-]{36})$/.exec(uri || ''); if (m) return m[1] === 'release-group' ? 'album' : m[1] === 'artist' ? 'artist' : 'track'; if (/^https:\/\/musicbrainz\.org\/isrc\/[A-Za-z0-9]{12}$/.test(uri || '')) return 'track'; const s = svcLink(uri); return s ? s.kind : 'other'; };
+  // On a phone without a node: Spotify/YouTube/Deezer links, external sites, and MusicBrainz albums/artists
+  // (plus non-library recordings when the phone has no full library, unless checking a pasted link) open their site.
+  const phoneWebOnly = (uri, { inLib = false, kind = null, keepTracks = false } = {}) => {
+    if (!phoneMode() || offers('discover')) return false;
+    if (noPageHere(uri)) return true;
+    if (inLib || svcLink(uri) || !webUrl(uri)) return false;
+    const k = kind && kind !== 'other' ? kind : discoverLinkKind(uri);
+    return (k !== 'track' && k !== 'song') || (!keepTracks && !offers('library'));
+  };
   // The page kind of an item: one of kind other is what its link says (an album's link is never read as the song of that number)
   const linkSeg = (kind, uri) => itemSeg(!kind || kind === 'other' ? discoverLinkKind(uri) : kind);
   // The song page for a queue item: a library track, or a service track by its page.
