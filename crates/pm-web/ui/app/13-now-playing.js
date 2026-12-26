@@ -526,8 +526,9 @@
       }
       if (k === 'lyrics') return '<p class="muted" id="nplyricsload">Looking for lyrics…</p><div class="lyrics" id="nplyrics" hidden></div><p class="muted" id="nplyricsnone" hidden>No lyrics found for this song.</p><p class="muted" id="nplyricsinst" hidden>Instrumental</p><div class="lyrics-err" id="nplyricsfail" role="alert" hidden><p class="muted">Lyrics couldn\'t be loaded</p><button class="btn sm again" type="button" id="nplyricsretry">Try again</button></div>';
       if (k === 'details') {
+        const albPage = np.stream_title ? null : albumPageIdOf(it);
         return pathHtml(zoneNp(z, np))
-            + `<dl class="kv np-facts">${it.album ? `<dt>Album</dt><dd>${esc(it.album)}</dd>` : ''}${it.artist ? `<dt>Artist</dt><dd>${esc(it.artist)}</dd>` : ''}${np.duration_ms ? `<dt>Length</dt><dd>${fmt(np.duration_ms)}</dd>` : ''}<dt>Playing on</dt><dd>${esc(z.name)}</dd>${(() => { const o = outputFacts(z); return o ? `<dt>Output</dt><dd class="np-output">${esc(o[0])}${o[1] ? `<span class="muted small np-output-why">${esc(o[1])}</span>` : ''}</dd>` : ''; })()}</dl>`;
+            + `<dl class="kv np-facts">${it.album ? `<dt>Album</dt><dd>${albPage ? `<a class="lnk" data-np-detail-album="${esc(albPage)}"${hrefAttr(pathFor('item', { kind: 'album', id: albPage }))}>${esc(it.album)}</a>` : esc(it.album)}</dd>` : ''}${it.artist ? `<dt>Artist</dt><dd>${esc(it.artist)}</dd>` : ''}${np.duration_ms ? `<dt>Length</dt><dd>${fmt(np.duration_ms)}</dd>` : ''}<dt>Playing on</dt><dd>${esc(z.name)}</dd>${(() => { const o = outputFacts(z); return o ? `<dt>Output</dt><dd class="np-output">${esc(o[0])}${o[1] ? `<span class="muted small np-output-why">${esc(o[1])}</span>` : ''}</dd>` : ''; })()}</dl>`;
       }
       // More (phones): Details, Sources and Tags, one heading each, and the song's page once at the end
       if (k === 'more') return Object.keys(NP_PART).filter((x) => x !== 'tags' || canTag()).map((x) => `<section class="np-part" id="nppart-${x}" aria-labelledby="nppart-h-${x}"><h3 id="nppart-h-${x}">${NP_PART[x]}</h3>${sheetBody(x)}</section>`).join('')

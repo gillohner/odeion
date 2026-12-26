@@ -188,6 +188,8 @@ pub(crate) fn hit(v: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: (kind == "track").then(|| track_uri(&id)),
+        album: None,
+        album_url: None,
         url: match kind {
             "track" => canonical_song(v).map(|u| u.to_url()).unwrap_or_default(),
             _ => v["ProviderIds"]["MusicBrainzAlbum"]
@@ -215,6 +217,7 @@ fn source_track(v: &Value, n: u32) -> Option<SourceTrack> {
         format: fmt,
         url: track_uri(&id),
         artist: artist_of(v),
+        ..Default::default()
     })
 }
 

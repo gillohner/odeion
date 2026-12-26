@@ -255,7 +255,7 @@
           toast(`${countOf(queue.length - rest.length, 'YouTube items')} left out: YouTube plays only ${hereOnly()}`);
           queue = rest;
         }
-        const items = queue.map((it) => ({ uri: nodeRel(it.uri), title: it.title || null, artist: it.artist || null, album: it.album || null, duration_ms: it.duration_ms || null, image: nodeRel(it.image || null), limit: it.limit || null }));
+        const items = queue.map((it) => ({ uri: nodeRel(it.uri), title: it.title || null, artist: it.artist || null, album: it.album || null, album_id: it.album_id || null, duration_ms: it.duration_ms || null, image: nodeRel(it.image || null), limit: it.limit || null }));
         if (!items.length) throw new Error('Nothing to move: the queue is empty');
         const index = cur ? queue.indexOf(cur) : -1;
         const transport = !cur ? 'stopped' : browserTransport();
@@ -279,7 +279,7 @@
         moved();
         await api('DELETE', `/zones/${encodeURIComponent(from)}/queue`);
         if (state.zones[from]) { state.zones[from] = { ...state.zones[from], queue: [], now_playing: null, transport: 'stopped' }; }
-        state.browserQueue = z.queue.map((it, k) => { const m = /^track:(\d+)$/.exec(it.uri || ''); return { id: Date.now() + k, uri: it.uri, track_id: m ? Number(m[1]) : undefined, stream: m ? null : streamUrlFor(it.uri) || it.uri, title: it.title, artist: it.artist, album: it.album, duration_ms: it.duration_ms, image: it.image || null, limit: it.limit || null }; });
+        state.browserQueue = z.queue.map((it, k) => { const m = /^track:(\d+)$/.exec(it.uri || ''); return { id: Date.now() + k, uri: it.uri, track_id: m ? Number(m[1]) : undefined, stream: m ? null : streamUrlFor(it.uri) || it.uri, title: it.title, artist: it.artist, album: it.album, album_id: it.album_id || null, duration_ms: it.duration_ms, image: it.image || null, limit: it.limit || null }; });
         try { localStorage.setItem('pm.repeat', z.repeat || 'off'); } catch { /* storage unavailable */ }
         // (shuffle comes along; the zone's original order isn't in its state, so the play order stands for it)
         state.browserQueue.forEach((it, k) => { it.ord = k; }); setBrowserShuffle(!!z.shuffle);

@@ -309,7 +309,11 @@ fn local_tracks(lib: &Library, id: &str) -> Vec<Track> {
 
 /// Items from URIs: music URLs, links to public Pubky posts, or web links.
 pub(crate) fn parse_uris(uris: &[String]) -> Result<Vec<PlaylistItem>, ApiError> {
-    pm_pubky::collections_util::parse_item_uris(uris).map_err(ApiError::bad_request)
+    let normalized: Vec<String> = uris
+        .iter()
+        .map(|u| pm_sources::pages::page_of_queue_uri(u.trim()).unwrap_or_else(|| u.clone()))
+        .collect();
+    pm_pubky::collections_util::parse_item_uris(&normalized).map_err(ApiError::bad_request)
 }
 
 /// A layout as given: `list`, `grid` or `visual`; empty means the default list.
@@ -488,6 +492,11 @@ fn canonical_for_queue_uri(lib: &Library, uri: &str) -> Option<MusicUri> {
     }
     if let Ok(m) = MusicUri::parse(uri) {
         return Some(m);
+    }
+    if let Some(u) = pm_sources::pages::page_of_queue_uri(uri) {
+        if let Ok(m) = MusicUri::parse(&u) {
+            return Some(m);
+        }
     }
     let path = std::path::Path::new(uri);
     if path.is_absolute() {
@@ -1151,6 +1160,7 @@ pub(crate) fn local_queue_item(t: &Track) -> pm_zones::QueueItem {
         )
         .filter(|a| !a.is_empty()),
         album: t.album.as_ref().map(|a| a.title.clone()),
+        album_id: t.album.as_ref().and_then(|a| a.id).map(|i| format!("lib-{i}")),
         duration_ms: t.duration_ms,
         image: None,
         limit: None,
@@ -1200,6 +1210,21 @@ mod stream_item_tests {
         );
         assert!(
             stream_item("https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69").is_none()
+        );
+    }
+
+    #[test]
+    fn from_queue_canonicalizes_tidal_and_qobuz_track_uris() {
+        let lib = pm_library::Library::open_in_memory().unwrap();
+        let tidal = super::canonical_for_queue_uri(&lib, "tidal:track:20115564");
+        assert_eq!(
+            tidal.as_ref().map(|u| u.to_url()).as_deref(),
+            Some("https://tidal.com/track/20115564")
+        );
+        let qobuz = super::canonical_for_queue_uri(&lib, "qobuz:track:551");
+        assert_eq!(
+            qobuz.as_ref().map(|u| u.to_url()).as_deref(),
+            Some("https://open.qobuz.com/track/551")
         );
     }
 }

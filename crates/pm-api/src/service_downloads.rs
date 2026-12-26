@@ -113,13 +113,16 @@ pub(crate) fn songs_of(it: &SourceItem) -> Vec<(SourceTrack, Meta)> {
                     .artist
                     .clone()
                     .or_else(|| (!collection).then(|| it.creator.clone()).flatten()),
-                album: album.clone(),
+                album: t.album.clone().or_else(|| album.clone()),
                 album_artist: (!collection && !single).then(|| it.creator.clone()).flatten(),
                 track_no: (!collection && !single).then_some(t.track_no).flatten(),
                 disc_no: (!collection && !single).then_some(t.disc_no).flatten(),
                 year: (!collection).then_some(it.year).flatten(),
                 isrc: None,
-                cover: (!collection).then(|| it.image.clone()).flatten(),
+                cover: t
+                    .image
+                    .clone()
+                    .or_else(|| (!collection).then(|| it.image.clone()).flatten()),
             };
             (t.clone(), meta)
         })
@@ -449,6 +452,7 @@ mod tests {
             format: "FLAC".into(),
             url: format!("tidal:track:{n}"),
             artist: None,
+            ..Default::default()
         };
         let album = SourceItem {
             source: "tidal".into(),

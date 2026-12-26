@@ -14,13 +14,13 @@
   // Some service has music kept from last time (a page's "nothing here yet" waits for the answer)
   const svcLibAny = () => offers('service-library') && !isOffline() && SVC_LIB.some(([svc]) => svcLibHas(svcLibKept(svc)));
   // (a song's link is its service page's, as a played song's: track:<id> is no page id)
-  const svcSong = (h) => ({ ...h, artist: h.creator || '', id: npPageId(h.uri) || undefined });
+  const svcSong = (h) => ({ ...h, artist: h.creator || '', album: h.album || '', album_id: h.album_id || (h.album_url ? idOf(h.album_url) : null) || (h.library_album_id != null ? 'lib-' + h.library_album_id : null), id: npPageId(h.uri) || undefined });
   const svcTile = (h) => ({ ...h, year: h.kind === 'playlist' ? (h.downloads ? countOf(h.downloads, 'songs') : h.creator || '') : (h.year || h.creator || '') });
   const svcLibSection = (svc, name, lib) => {
     if (!svcLibHas(lib)) return `<div data-svclib="${svc}" hidden></div>`;
     const parts = SVC_KINDS.filter(([k]) => Array.isArray(lib[k]) && lib[k].length).map(([k, label]) => {
       const items = lib[k];
-      const body = k === 'tracks' ? songRows(items.slice(0, SVC_LIB_SONGS).map(svcSong), { key: `svc-${svc}` }) : itemTileGrid(items.slice(0, SVC_LIB_TILES).map(svcTile), k);
+      const body = k === 'tracks' ? songRows(items.slice(0, SVC_LIB_SONGS).map(svcSong), { key: `svc-${svc}`, numbers: 'index' }) : itemTileGrid(items.slice(0, SVC_LIB_TILES).map(svcTile), k);
       return `<div data-svckind="${k}"><div class="section-head"><h4>${label}</h4></div>${body}</div>`;
     }).join('');
     return `<section class="section" data-svclib="${svc}"><div class="section-head"><h3>Your ${esc(name)}</h3></div>${parts}</section>`;
@@ -88,7 +88,9 @@
     try {
       const it = await api('GET', `/sources/${svc}/items/${encodeURIComponent(id)}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
       if (passedOver(o)) return false;
-      const q = ((it && it.tracks) || []).filter((x) => x.url).map((x) => ({ uri: x.url, title: x.title, artist: x.artist || it.creator || '', album: it.title, duration_ms: x.duration_ms, image: it.image || null }));
+      const isAlbum = String(id).startsWith('album:') || (!/^(playlist|mix|track):/.test(String(id)) && svc !== 'radio');
+      const albumId = isAlbum && it && it.url ? idOf(it.url) : null;
+      const q = ((it && it.tracks) || []).filter((x) => x.url).map((x) => ({ uri: x.url, title: x.title, artist: x.artist || it.creator || '', album: x.album || (isAlbum ? it.title : ''), album_id: (x.album_url ? idOf(x.album_url) : null) || albumId, duration_ms: x.duration_ms, image: x.image || it.image || null }));
       if (!q.length) { toast(`Nothing in “${(it && it.title) || o.title || 'this'}” plays here`, 'error'); return false; }
       rw.keep();
       return await playSourceItems(q, true, 'end', { ...o, shuffle: false });
@@ -201,7 +203,7 @@
   const svcHomeKept = (k) => { try { const v = JSON.parse(localStorage.getItem(svcHomeKey(k)) || 'null'); return Array.isArray(v) ? v : null; } catch { return null; } };
   const svcListsTitle = (items) => { const names = SVC_LIB.filter(([svc]) => items.some((h) => h._svc === svc)).map(([, n]) => n); return names.length ? `Your collections on ${names.join(' and ')}` : 'Your collections on your services'; };
   const svcHomeTitle = (k, items) => (k === 'svc-lists' ? svcListsTitle(items || []) : (SVC_HOME_ROWS.find(([x]) => x === k) || [, ''])[1]);
-  const svcHomeBody = (k, items) => (k === 'svc-discover' ? songRows(svcDiscoverSongs(items).slice(0, 8), { key: 'svc-discover', under: svcWhy }) : itemTileGrid(items.map(svcTile), k === 'svc-lists' ? 'playlists' : 'albums'));
+  const svcHomeBody = (k, items) => (k === 'svc-discover' ? songRows(svcDiscoverSongs(items).slice(0, 8), { key: 'svc-discover', numbers: 'index', under: svcWhy }) : itemTileGrid(items.map(svcTile), k === 'svc-lists' ? 'playlists' : 'albums'));
   // A row with nothing kept yet is only an empty hidden place (no section, no skeleton): it becomes
   // the row when its first answer has music in it
   const svcHomeSec = (k, items = svcHomeKept(k)) => (items && items.length
@@ -367,8 +369,8 @@
       if (sig.signal && sig.signal.aborted) throw sig.signal.why || Object.assign(new Error('Aborted'), { name: 'AbortError' });
       if (passedOver(o)) return false;
       const q = [
-        ...own.slice(0, SHUFFLE_OWN).map((t) => ({ uri: `track:${t.id}`, title: t.title, artist: (t.artists || []).map((a) => a.name).join(', ') || t.artist || '', album: (t.album && t.album.title) || '', duration_ms: t.duration_ms, image: null })),
-        ...saved.flat().filter((h) => h.uri).map((h) => ({ uri: h.uri, title: h.title, artist: h.creator || '', album: '', duration_ms: h.duration_ms, image: h.image || null })),
+        ...own.slice(0, SHUFFLE_OWN).map((t) => ({ uri: `track:${t.id}`, title: t.title, artist: (t.artists || []).map((a) => a.name).join(', ') || t.artist || '', album: (t.album && t.album.title) || '', album_id: t.album && t.album.id != null ? 'lib-' + t.album.id : null, duration_ms: t.duration_ms, image: null })),
+        ...saved.flat().filter((h) => h.uri).map((h) => ({ uri: h.uri, title: h.title, artist: h.creator || '', album: h.album || '', album_id: h.album_url ? idOf(h.album_url) : null, duration_ms: h.duration_ms, image: h.image || null })),
       ];
       if (!q.length) { toast(late ? 'Your songs on TIDAL or Qobuz did not load. Try again in a moment.' : 'Nothing to shuffle yet: add songs, or sign in to TIDAL or Qobuz', 'error'); return false; }
       rw.keep();

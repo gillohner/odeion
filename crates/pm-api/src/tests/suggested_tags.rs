@@ -841,6 +841,7 @@ async fn service_isrc_resolves_via_mb_gate_and_populates_catalogue_labels() {
             title: Some("Track 888".into()),
             artist: Some("Boardwalk".into()),
             album: None,
+            album_id: None,
             duration_ms: None,
             image: None,
             limit: None,

@@ -614,7 +614,10 @@ pub(crate) async fn play_plan(
             (it, a, f.album.clone(), f.duration_secs())
         }
         None => match describe_from_provider(&s, &uri).await {
-            Some(it) => (it, None, None, None),
+            Some(it) => {
+                let alb = it.album.clone();
+                (it, None, alb, None)
+            }
             // A MusicBrainz recording Pinakes has not seen: MusicBrainz names it
             None => match mb_recording(&s, &uri).await {
                 Some(m) => {
@@ -709,6 +712,7 @@ pub(crate) async fn play_plan(
                         title: it.title.clone(),
                         artist: it.artist.clone(),
                         album: album_name,
+                        album_id: None,
                         duration_ms: duration.map(|d| d * 1000),
                         image: it.image.clone(),
                         limit: None,
@@ -1067,8 +1071,10 @@ pub(crate) async fn describe_from_provider(s: &NodeState, u: &str) -> Option<Dis
             .map(|t| t.title.clone())
             .or_else(|| (!src_title.trim().is_empty()).then_some(src_title)),
         artist: song.and_then(|t| t.artist.clone()).or(src_creator),
+        album: song.and_then(|t| t.album.clone()),
+        album_id: song.and_then(|t| t.album_url.as_deref()).map(page_id),
         description: None,
-        image: src_image,
+        image: song.and_then(|t| t.image.clone()).or(src_image),
         taggers: None,
         in_library: None,
         kind: l.kind.to_string(),
@@ -1698,8 +1704,10 @@ async fn fetch_contents(
                                     uri: Some(t.url.clone()),
                                     track_id: None,
                                     page: Some(l.url.clone()),
-                                    image: item.image.clone(),
+                                    image: t.image.clone().or_else(|| item.image.clone()),
                                     id: Some(page_id(&l.url)),
+                                    album: t.album.clone(),
+                                    album_id: t.album_url.as_deref().map(page_id),
                                     ..Default::default()
                                 })
                                 .collect();
@@ -1724,9 +1732,10 @@ async fn fetch_contents(
                                     uri: Some(t.url.clone()),
                                     track_id: None,
                                     page: page_of_queue_uri(&t.url),
-                                    image: item.image.clone(),
+                                    image: t.image.clone().or_else(|| item.image.clone()),
                                     id: page_of_queue_uri(&t.url).map(|p| page_id(&p)),
                                     album: Some(item.title.clone()),
+                                    album_id: Some(page_id(&l.url)),
                                     ..Default::default()
                                 })
                                 .collect();
@@ -1788,6 +1797,8 @@ async fn fetch_contents(
                                 uri: h.uri,
                                 track_id: None,
                                 image: h.image,
+                                album: h.album,
+                                album_id: h.album_url.as_deref().map(page_id),
                                 ..Default::default()
                             })
                             .collect();
@@ -1881,7 +1892,8 @@ async fn expand_link(
             uri,
             title: it.title.clone(),
             artist: it.artist.clone(),
-            album,
+            album: album.or_else(|| it.album.clone()),
+            album_id: it.album_id.clone(),
             duration_ms: duration_secs.map(|d| d * 1000),
             image: it.image.clone(),
             limit: None,
@@ -1896,6 +1908,7 @@ async fn expand_link(
                 return Ok(Vec::new());
             };
             let al = svc.item(s, &first.hit.id).await?;
+            let alb_id = Some(page_id(&al.url));
             return Ok(al
                 .tracks
                 .iter()
@@ -1906,6 +1919,7 @@ async fn expand_link(
                     title: Some(t.title.clone()),
                     artist: t.artist.clone().or_else(|| al.creator.clone()),
                     album: Some(al.title.clone()),
+                    album_id: alb_id.clone(),
                     duration_ms: t.duration_ms,
                     image: al.image.clone().or_else(|| it.image.clone()),
                     limit: None,
@@ -1927,7 +1941,8 @@ async fn expand_link(
                     uri: h.uri?,
                     title: Some(h.title),
                     artist: h.creator,
-                    album: None,
+                    album: h.album,
+                    album_id: h.album_url.as_deref().map(page_id),
                     duration_ms: h.duration_ms,
                     image: h.image,
                     limit: None,
@@ -1938,6 +1953,7 @@ async fn expand_link(
             .collect());
     }
     let album = svc.item(s, &svc_item_id(l)).await?;
+    let alb_id = Some(page_id(&l.url));
     Ok(album
         .tracks
         .iter()
@@ -1947,8 +1963,13 @@ async fn expand_link(
             title: Some(t.title.clone()),
             artist: t.artist.clone().or_else(|| album.creator.clone()),
             album: Some(album.title.clone()),
+            album_id: alb_id.clone(),
             duration_ms: t.duration_ms,
-            image: album.image.clone().or_else(|| it.image.clone()),
+            image: t
+                .image
+                .clone()
+                .or_else(|| album.image.clone())
+                .or_else(|| it.image.clone()),
             limit: None,
             by: None,
             reason: None,

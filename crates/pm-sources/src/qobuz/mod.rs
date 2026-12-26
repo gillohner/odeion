@@ -289,6 +289,12 @@ fn format_of(v: &Value) -> String {
 
 pub(crate) fn track_hit(t: &Value) -> Option<SourceHit> {
     let id = t["id"].as_u64()?.to_string();
+    let aid = t["album"]["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| t["album"]["id"].as_u64().map(|n| n.to_string()));
     Some(SourceHit {
         id: format!("track:{id}"),
         title: t["title"].as_str()?.to_string(),
@@ -304,6 +310,8 @@ pub(crate) fn track_hit(t: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: Some(track_uri(&id)),
+        album: t["album"]["title"].as_str().map(str::to_string),
+        album_url: aid.map(|a| page_url("album", &a)),
         url: page_url("track", &id),
     })
 }
@@ -328,6 +336,8 @@ pub(crate) fn album_hit(a: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: page_url("album", &id),
     })
 }
@@ -349,12 +359,20 @@ pub(crate) fn artist_hit(a: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: None,
+        album: None,
+        album_url: None,
         url: page_url("artist", &id),
     })
 }
 
 pub(crate) fn source_track(t: &Value, album: &Value) -> Option<SourceTrack> {
     let id = t["id"].as_u64()?.to_string();
+    let aid = album["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| album["id"].as_u64().map(|n| n.to_string()));
     Some(SourceTrack {
         title: t["title"].as_str()?.to_string(),
         track_no: t["track_number"].as_u64().map(|n| n as u32),
@@ -367,6 +385,9 @@ pub(crate) fn source_track(t: &Value, album: &Value) -> Option<SourceTrack> {
         }),
         url: track_uri(&id),
         artist: artist_of(t),
+        image: image_of(album),
+        album: album["title"].as_str().map(str::to_string),
+        album_url: aid.map(|a| page_url("album", &a)),
     })
 }
 

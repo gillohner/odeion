@@ -1977,6 +1977,10 @@ pub struct PlaylistItemPlay {
     pub uri: String,
     pub title: Option<String>,
     pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<String>,
     pub image: Option<String>,
     pub page: Option<String>,
     pub site: Option<String>,

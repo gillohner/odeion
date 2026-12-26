@@ -46,6 +46,8 @@
           no: k + 1,
           title: itemName({ title: r.title, site: r.site, uri: r.uri, plays: r.plays_from }),
           artist: r.artist,
+          album: r.album || '',
+          album_id: r.album_id || null,
           image: safeImg(r.image),
           duration_ms: r.duration_ms,
           track_id: r.plays_from && r.plays_from.service === 'library' ? r.track_id : null,

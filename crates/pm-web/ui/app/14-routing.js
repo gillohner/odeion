@@ -195,7 +195,7 @@
   // The page kind of an item: one of kind other is what its link says (an album's link is never read as the song of that number)
   const linkSeg = (kind, uri) => itemSeg(!kind || kind === 'other' ? discoverLinkKind(uri) : kind);
   // The song page for a queue item: a library track, or a service track by its page.
-  const npPageId = (uri) => { if (!uri) return null; let m = uri.match(/^track:(\d+)$/); if (m) return 'lib-' + m[1]; m = uri.match(/^(tidal|deezer|jamendo):track:([A-Za-z0-9]+)$/); if (m) return idOf({ tidal: `https://tidal.com/track/${m[2]}`, deezer: `https://www.deezer.com/track/${m[2]}`, jamendo: `https://www.jamendo.com/track/${m[2]}` }[m[1]]); if (/^https?:\/\//.test(uri)) return idOf(uri); return null; };
+  const npPageId = (uri) => { if (!uri) return null; let m = uri.match(/^track:(\d+)$/); if (m) return 'lib-' + m[1]; m = uri.match(/^(tidal|qobuz|deezer|jamendo):track:([A-Za-z0-9]+)$/); if (m) return idOf({ tidal: `https://tidal.com/track/${m[2]}`, qobuz: `https://open.qobuz.com/track/${m[2]}`, deezer: `https://www.deezer.com/track/${m[2]}`, jamendo: `https://www.jamendo.com/track/${m[2]}` }[m[1]]); if (/^https?:\/\//.test(uri)) return idOf(uri); return null; };
   const uriOf = (seg, id) => { if (!id) return null; if (id.startsWith('mb-')) return `https://musicbrainz.org/${seg === 'artist' ? 'artist' : seg === 'album' ? 'release-group' : 'recording'}/${id.slice(3)}`; if (id.startsWith('isrc-')) return `https://musicbrainz.org/isrc/${id.slice(5)}`; if (id.startsWith('u-')) { try { return unb64u(id.slice(2)); } catch { return null; } } const yv = /^youtube-([A-Za-z0-9_-]{11})$/.exec(id); if (yv) return `https://www.youtube.com/watch?v=${yv[1]}`; const sm = /^(tidal|deezer|spotify)-([A-Za-z0-9]+)$/.exec(id); if (sm) return `${SVC_BASES[sm[1]]}/${seg === 'artist' ? 'artist' : seg === 'album' ? 'album' : 'track'}/${sm[2]}`; return null; };
   const pathFor = (v, arg) => {
     // (an item id is one segment of the address, as it is of the node's /v1/item/ ask: an id with a `/`
@@ -287,8 +287,8 @@
     if (v === 'discover-item' && arg && arg.uri) return { kind: linkSeg(arg.kind, arg.uri), id: idOf(arg.uri) };
     if (v === 'album' && typeof arg === 'number') return { kind: 'album', id: 'lib-' + arg };
     if (v === 'artist' && typeof arg === 'number') return { kind: 'artist', id: 'lib-' + arg };
-    // (a service's playlist stays on its own page: the item page has none)
-    if ((v === 'source-item' || v === 'source-artist') && arg && SERVICE_PAGE[arg.source] && !String(arg.id).startsWith('playlist:')) {
+    // (a service's playlist or mix stays on its own page: the item page has none)
+    if ((v === 'source-item' || v === 'source-artist') && arg && SERVICE_PAGE[arg.source] && !/^(playlist|mix):/.test(String(arg.id))) {
       const [k, id] = String(arg.id).includes(':') ? String(arg.id).split(':') : [v === 'source-artist' ? 'artist' : 'album', String(arg.id)];
       return { kind: k === 'track' ? 'song' : k, id: idOf(SERVICE_PAGE[arg.source](k, id)) };
     }

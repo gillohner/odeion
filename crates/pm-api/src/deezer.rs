@@ -150,6 +150,12 @@ fn hit(kind: &str, v: &Value) -> Option<SourceHit> {
         library_track_id: None,
         library_album_id: None,
         uri: (kind == "track").then(|| track_uri(&id)),
+        album: (kind == "track")
+            .then(|| v["album"]["title"].as_str().map(str::to_string))
+            .flatten(),
+        album_url: (kind == "track")
+            .then(|| id_of(&v["album"]).map(|aid| page_url("album", &aid)))
+            .flatten(),
         url: page_url(kind, &id),
     })
 }
@@ -164,6 +170,9 @@ fn track(v: &Value, n: u32, artist: Option<&str>) -> Option<SourceTrack> {
         format: "MP3 preview (30 s)".into(),
         url: track_uri(&id),
         artist: v["artist"]["name"].as_str().or(artist).map(str::to_string),
+        image: cover(&v["album"]).or_else(|| cover(v)),
+        album: v["album"]["title"].as_str().map(str::to_string),
+        album_url: id_of(&v["album"]).map(|aid| page_url("album", &aid)),
     })
 }
 

@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-26
 
+- **Playlists, mixes, and radios no longer show album track numbers and instead show each song’s own cover, album name, and album link,** across the row, queue, *Now playing*, media notification, and collections saved from them (fallback to the list’s picture only when a song has none; never showing the list’s name as the song’s album). Two-disc albums keep their per-disc track numbers and omit row covers as before. Tests: `tools/ui-list-numbers.js`, `crates/pm-sources`, `crates/pm-offline`, `crates/pm-api`.
 - **On a phone, song, album and artist initials fit inside their cover at 200 % text size,** instead of being clipped at the edges. Test: `tools/ui-hero-cover-fallback.js`.
 - **In *Edit smart collection* on a phone, *Add a rule* leaves room below a rule's remove button,** and a preview that fails to load offers *Try again* in place. Test: `tools/ui-smart-summary.js`.
 - **Sharing or deleting a collection keeps its dialog open on an error and shows progress while waiting.** Tapping *Share*, *Share & tag*, or *Delete collection…* › *Delete* now spins the button until the answer arrives and lets you try again in one tap instead of reopening the menu or dialog; *Bookmarks* also formats counts from other services above a thousand with commas (`1,000 from other services`). Tests: `tools/ui-menu-remove-last.js`, `tools/ui-favourites-count.js`.

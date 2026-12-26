@@ -327,6 +327,8 @@ fn hit(st: &Station) -> SourceHit {
         library_track_id: None,
         library_album_id: None,
         uri: Some(st.url.clone()),
+        album: Some("Internet radio".into()),
+        album_url: None,
         url: st.homepage.clone().unwrap_or_else(|| st.url.clone()),
     }
 }
@@ -415,6 +417,9 @@ impl StreamingService for Radio {
                 format,
                 url: st.url.clone(),
                 artist: q.artist,
+                image: st.favicon.clone(),
+                album: Some("Internet radio".into()),
+                album_url: None,
             }],
             library_album_id: None,
         })

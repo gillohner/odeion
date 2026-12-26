@@ -179,6 +179,8 @@ pub(crate) fn parse_search(v: &serde_json::Value) -> Vec<SourceHit> {
                         library_track_id: None,
                         library_album_id: None,
                         uri: None,
+                        album: None,
+                        album_url: None,
                         title: str_or_first(&d["title"]).unwrap_or_else(|| id.clone()),
                         creator: str_or_first(&d["creator"]),
                         year: str_or_first(&d["year"])
@@ -270,6 +272,7 @@ pub(crate) fn parse_item(id: &str, v: &serde_json::Value, base: &str) -> Option<
                 format: f["format"].as_str().unwrap_or("").to_string(),
                 url: format!("{base}/download/{id}/{}", urlencode_path(&name)),
                 artist: str_or_first(&f["creator"]).or_else(|| str_or_first(&meta["creator"])),
+                ..Default::default()
             }
         })
         .collect();
@@ -336,9 +339,12 @@ pub fn queue_item(track: &SourceTrack, item: &SourceItem) -> QueueItem {
     let mut q = QueueItem::new(track.url.clone());
     q.title = Some(track.title.clone());
     q.artist = track.artist.clone().or_else(|| item.creator.clone());
-    q.album = Some(item.title.clone());
+    q.album = track
+        .album
+        .clone()
+        .or_else(|| (!item.id.starts_with("track:") && item.source != "audius").then(|| item.title.clone()));
     q.duration_ms = track.duration_ms;
-    q.image = item.image.clone();
+    q.image = track.image.clone().or_else(|| item.image.clone());
     q
 }
 

@@ -3818,6 +3818,7 @@ html[data-shell="phone"] .list-row.srow > .icon-btn[data-lrm]::before,
 html[data-shell="phone"] .srow:has(> [data-lrm]) > [data-smore]::before { content: none; }
 html[data-shell="phone"] .srow:has(> [data-lrm]) > [data-smore] { margin-left: 0; }
 html[data-shell="phone"] .srow > .muted.small { flex: none; font-variant-numeric: tabular-nums; }
+html[data-shell="phone"] .srow .num { display: none; }
 html[data-shell="phone"] .list.nums .srow .num { display: block; width: 20px; margin-right: -4px; }
 html[data-shell="phone"] .list:has(> .srow) { border-left: 0; border-right: 0; --list-r: 0px; }
 .srow .grow { min-width: 0; }
