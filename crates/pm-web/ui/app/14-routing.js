@@ -116,6 +116,7 @@
     playfrom: { tab: 'playback' },
     quality: { tab: 'playback' },
     device: { tab: 'device' },
+    ai: { tab: 'node', jump: 'ai' },
     appearance: { tab: 'device' },
     display: { tab: 'device' },
     dac: { tab: 'device' },
@@ -130,16 +131,22 @@
     usage: { tab: 'node', adv: true, jump: 'usage' },
   };
   const resolveSettingsArg = (raw, owner = true) => {
+    const mapAlias = (k) => {
+      const hit = SETTINGS_ALIAS[k];
+      if (!hit) return null;
+      if (k === 'ai' && phoneMode()) return { tab: 'device', jump: 'ai' };
+      return hit;
+    };
     if (raw && typeof raw === 'object') {
       const k = raw.tab || (raw.source ? 'services' : '');
-      const hit = (typeof k === 'string' && SETTINGS_ALIAS[k]) || { tab: 'accounts' };
+      const hit = (typeof k === 'string' && mapAlias(k)) || { tab: 'accounts' };
       if (!owner && hit.tab === 'node') return 'accounts';
       const out = { ...raw, tab: hit.tab, ...(hit.adv || raw.adv ? { adv: true } : {}), ...(raw.jump || hit.jump ? { jump: raw.jump || hit.jump } : {}) };
       if (!out.adv && !out.source && !out.jump) return out.tab;
       return out;
     }
     if (typeof raw === 'string') {
-      const hit = SETTINGS_ALIAS[raw];
+      const hit = mapAlias(raw);
       if (!hit) return null;
       if (!owner && hit.tab === 'node') return 'accounts';
       if (!hit.adv && !hit.jump) return hit.tab;
@@ -149,7 +156,7 @@
   };
   const isNodeSettingsArg = (raw) => {
     const k = raw && typeof raw === 'object' ? (raw.tab || (raw.source ? 'services' : '')) : raw;
-    return typeof k === 'string' && SETTINGS_ALIAS[k]?.tab === 'node';
+    return typeof k === 'string' && SETTINGS_ALIAS[k]?.tab === 'node' && !(k === 'ai' && phoneMode());
   };
   // ---- paths and back (navigation brief): real URLs, back/forward restore view and scroll ----
   // Which speakers the node finds and how to add squeezelite, MPD and Snapcast (Home's setup card, Settings › Zones and outputs)

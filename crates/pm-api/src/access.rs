@@ -663,6 +663,9 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Delete, "/devices/{id}"),
             (Get, "/devices/{id}/downloads"),
             (Put, "/devices/{id}/downloads"),
+            (Get, "/ai/status"),
+            (Post, "/ai/ask"),
+            (Post, "/ai/stop"),
         ],
     ),
     (
@@ -930,6 +933,9 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Put, "/node/apps/{id}"),
             (Get, "/node/settings"),
             (Put, "/node/settings"),
+            (Get, "/ai/settings"),
+            (Put, "/ai/settings"),
+            (Post, "/ai/test"),
             (Put, "/sources/{source}/enabled"),
             (Get, "/sources/{source}/quality"),
             (Put, "/sources/{source}/quality"),
@@ -1512,13 +1518,19 @@ mod tests {
                                         | "/playlists/{id}/suggestions"
                                         | "/playlists/{id}/suggestions/dismiss"
                                 );
+                                let opened_ai = matches!(
+                                    (verb, *route),
+                                    (Verb::Get, "/ai/status")
+                                        | (Verb::Post, "/ai/ask")
+                                        | (Verb::Post, "/ai/stop")
+                                );
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");
                                 } else if sign_out {
                                     assert_eq!(was, Some(crate::accounts::NODE_SOURCES_ONLY), "{ctx}");
                                     assert_eq!(now, None, "listener: {ctx}");
-                                } else if opened_tags {
-                                    assert!(was.is_some() && now.is_none(), "listener tags: {ctx}");
+                                } else if opened_tags || opened_ai {
+                                    assert!(was.is_some() && now.is_none(), "listener opened: {ctx}");
                                 } else {
                                     assert_eq!(
                                         was.is_some(),

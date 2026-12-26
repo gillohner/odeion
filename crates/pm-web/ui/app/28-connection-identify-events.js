@@ -664,6 +664,7 @@
         state.zones = {}; markZonesSeen(); state.zone = BROWSER; state.pubkyUser = (state.me && state.me.pubky) || null; state.favUris = new Set();
         if (offers('sources')) api('GET', '/sources').then((l) => { state.sources = l; applySourcesOff(); }).catch(() => {}); else state.sources = [];
         if (offers('bookmarks')) loadFavourites().catch(() => {});
+        loadAiStatus().catch(() => {});
         dlLoad(); renderZoneName(); renderBar(); refreshQueue(false);
         link.loaded = true;
         const r = routeFromPath();
@@ -696,6 +697,7 @@
       } else { try { state.me = await api('GET', '/me'); } catch (e) { if (e.status !== 404) throw e; state.me = { role: 'owner' }; } }
       document.body.classList.toggle('listener', isListener());
       drawMe().catch(() => {});
+      loadAiStatus().catch(() => {});
       if (state.zonesSeen && !state.alongPending && state.presenceVisible == null && state.me) refreshAlong({ ifIdle: true });
       // Usage insights (usage.js): off unless the owner turned them on; asks the node once
       if (window.PM_USAGE) PM_USAGE.mount({ token: () => state.token, view: () => state.view, shell: shellMode, offline: isOffline, open: () => setView('settings', { tab: 'accounts', adv: true, jump: 'privacy' }), ask: (title, text, label, danger) => choiceDialog({ title, text, choices: [{ label, value: true, primary: true, danger: !!danger }] }).then((v) => v === true) });

@@ -33,6 +33,7 @@ pub(crate) fn plural(n: u64, one: &str) -> String {
 
 pub mod accounts;
 pub mod add_music;
+pub mod ai;
 pub mod announce;
 pub mod apps;
 pub mod audiobookshelf;
@@ -264,6 +265,11 @@ fn v1_routes() -> access::Routes {
         .route("/node/usage/clear", post(usage::clear_all))
         .route("/node/usage/summary", get(usage::summary))
         .route("/node/usage/export", get(usage::export))
+        .route("/ai/settings", get(ai::get_settings).put(ai::put_settings))
+        .route("/ai/test", post(ai::test_settings))
+        .route("/ai/status", get(ai::status))
+        .route("/ai/ask", post(ai::ask))
+        .route("/ai/stop", post(ai::stop))
         .route("/node/settings/backup", post(settings_backup_now))
         .route("/node/settings/restore", post(settings_restore_now))
         .route("/outputs", get(outputs))

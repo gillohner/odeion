@@ -23,6 +23,7 @@
 //! [`nexus`] (who tagged what), [`discovery`] (the §8.4 queries composed over
 //! the two).
 
+pub mod ai;
 pub mod collections_util;
 pub mod config;
 pub mod discovery;

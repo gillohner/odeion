@@ -124,6 +124,7 @@
             )) : '';
             const phonePlay = group('', block('Where songs play from', 'Which service plays first when a song is on more than one.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:100px"></div></div></div>'));
             const phoneDev = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + phoneDac + diagGroup()
+              + renderAiSettingsCard({ phone: true })
               + group('', row('Connect to a node', 'Connect to your home music library and control its speakers.', '<button class="btn primary" id="phoneleave">Connect to a node</button>'));
             const placed = put(tabs.page(`${panel('accounts', phoneAcc + phoneSug)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`));
             tabs.wire(main, onTab);
@@ -158,6 +159,7 @@
             if (hasPhoneSources) mountMusicServices($('#servicesbox', main), { api, phoneOnly: true, askedSource: askedSource(), sameSettings, onDrawn: (listOk) => markConsumed(listOk, true) });
             bindDac(phoneOut);
             wireAppDiag(main);
+            mountAiSettingsCard(main, { phone: true });
             $('#phoneleave').onclick = (e) => phoneCmd(e.currentTarget, 'phone_leave', true);
             const ps = $('#phonestore', main); if (ps) {
               const draw = (st) => {
@@ -330,6 +332,7 @@
             + '<div id="peoplebox" class="pa-box"><div class="skeleton" style="height:160px"></div></div>'
             + getStartedGroup
             + discover
+            + renderAiSettingsCard({ phone: false })
             + hsTab
             + (tunnel && tunnel.available ? '<div id="remotebox"><div class="skeleton" style="height:160px"></div></div>' : '')
             + `<details class="set-adv" data-adv="node" ${nodeAdvOpen ? 'open' : ''}><summary>Advanced</summary>`
@@ -353,7 +356,7 @@
           };
           const jumpOwner = () => {
             if (wantJump) {
-              const jSel = { home: '#sethomeedit', privacy: '#usageme', restore: '#backupcard', usage: '#usagenode', nodehome: '#sethomedefault', people: '#peoplebox', remote: '#remotebox', discover: '#set-discover', homeserver: '#set-homeserver' }[wantJump];
+              const jSel = { home: '#sethomeedit', privacy: '#usageme', restore: '#backupcard', usage: '#usagenode', nodehome: '#sethomedefault', people: '#peoplebox', remote: '#remotebox', discover: '#set-discover', homeserver: '#set-homeserver', ai: '#set-ai' }[wantJump];
               const blk = ['people', 'remote', 'discover', 'homeserver'].includes(wantJump) ? 'start' : 'nearest';
               if (jSel) jumpEl($(jSel, main), blk);
             }
@@ -559,6 +562,7 @@
             const now = $('#bknow'); if (now) now.onclick = async () => { now.disabled = true; try { const r = await api('POST', '/backup/schedule/run'); toast(`Backup written: ${r.last_file}`); loadSched(); } catch (er) { toast(er.message, 'error'); now.disabled = false; } };
             const off = $('#bkoff'); if (off) off.onclick = () => put({ folder: '', passphrase: '' }, 'Scheduled backups off');
           };
+          ownerAsync.push(mountAiSettingsCard(main, { phone: false }));
           ownerAsync.push(loadSched());
           $('#rsfile').onchange = async () => {
             const f = $('#rsfile').files[0]; const out = $('#rsout'); if (!f) return;

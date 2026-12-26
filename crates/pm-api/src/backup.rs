@@ -68,6 +68,7 @@ pub const SECRET_SETTINGS: &[(&str, &str)] = &[
     ("webdav.shares", "your WebDAV shares"),
     ("podcasts.gpodder", "your gPodder account"),
     ("drives.accounts", "your Google Drive and OneDrive sign-ins"),
+    ("ai.api_key", "your AI key"),
 ];
 /// Settings that belong to this node and are never carried over (its stream key, its id, the
 /// backup schedule with its passphrase, and the hashes of its API token: the one the owner's

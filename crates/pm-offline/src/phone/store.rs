@@ -230,6 +230,12 @@ pub(crate) fn sign_in_reads(key: &str, value: &str) -> Result<(), String> {
         pm_sources::qobuz::STATE_KEY => serde_json::from_str::<pm_sources::qobuz::ModeState>(value)
             .map(|_| ())
             .map_err(|e| format!("Qobuz: {}", where_in(&e))),
+        pm_pubky::ai::AI_CONFIG_KEY => serde_json::from_str::<pm_pubky::ai::AiConfig>(value)
+            .map(|_| ())
+            .map_err(|e| format!("AI settings: {}", where_in(&e))),
+        pm_pubky::ai::AI_API_KEY_SECRET => serde_json::from_str::<pm_pubky::ai::AiSecret>(value)
+            .map(|_| ())
+            .map_err(|e| format!("AI key: {}", where_in(&e))),
         _ => Ok(()),
     }
 }
