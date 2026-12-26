@@ -382,7 +382,7 @@
       },
     });
   }
-  const setFill = (el) => { const min = +el.min || 0; const max = +el.max || 1; el.style.setProperty('--fill', `${((el.value - min) / (max - min)) * 100}%`); };
+  const setFill = (el) => { const min = el.min === '' ? 0 : +el.min; const max = el.max === '' ? 1 : +el.max; const d = max - min || 1; el.style.setProperty('--fill', `${((el.value - min) / d) * 100}%`); };
 
   // Errors in people's words: what happened and what to do, in one line. The node's own wording
   // passes through; raw service answers ("…answered 403 Forbidden: …") are translated, and the raw

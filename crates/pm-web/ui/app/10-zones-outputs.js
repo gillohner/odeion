@@ -161,7 +161,7 @@
     renderZoneName(); renderBar(); queueShown();
     toast(`${o.device.name}: this phone plays through ${z.name}, straight to the DAC`);
   };
-  const refreshOutputs = () => { if (isOwner()) loadOutputs().then(() => { preferPhoneZone(); renderBar(); followZonePop(); if (state.view === 'settings' && state.dacDrawn !== undefined && appDevice() !== state.dacDrawn) renderAfterTyping(); }).catch(() => {}); };
+  const refreshOutputs = () => { if (isOwner()) loadOutputs().then(() => { preferPhoneZone(); for (const nz of Object.values(state.zones || {})) syncVolumeSliders(nz); renderBar(); followZonePop(); if (!volPop().hidden && volPop().dataset.drawn !== volPopKey()) drawVolPop(); if (state.view === 'settings' && state.dacDrawn !== undefined && appDevice() !== state.dacDrawn) renderAfterTyping(); }).catch(() => {}); };
   window.addEventListener('pmdesktop:output', refreshOutputs);
   // A zone's line under its name (Zones cards, Play to, Move to, the Sound panel, Settings). The page's
   // own player's is short, so it fits beside "selected" or Play to on a 360 px phone's card

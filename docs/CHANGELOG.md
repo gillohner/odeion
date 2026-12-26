@@ -4,6 +4,13 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-26
+
+- **Typing and submitting a tag while that suggested tag is still saving says it is being saved** instead of sending it a second time and keeps what you typed, while tapping a suggested tag while you are saving that tag waits without sending it twice. Test: `tools/ui-tagging-one-tap.js`.
+- **A station search on *Radio* that fails after you left *Radio* and opened it again still says what went wrong,** while a search replaced by a newer search or another view stays quiet. Test: `tools/ui-source-album-actions.js`.
+- **Pressing *Play* on an unplayable song in an album says it doesn’t play on your services instead of starting the next song,** a *Play* stopped because its only library song beside a Spotify song was removed uses the plural message, an overtaken song read no longer flashes its error over a newer *Play*, and a *Play* or *Shuffle* refused when no speaker is ready no longer cancels a Spotify Connect play that was already starting. Test: `tools/ui-item-radio-zone.js`.
+- **Volume sliders keep a fractional level untouched between polls and update both the slider and its track when a device’s volume step changes** (fixing decibel sliders whose top is `0 dB`). Test: `tools/ui-sound-pill-idle.js`.
+
 ### 2026-12-25
 
 - **Collections is a page of covers.** Your own collections, those you follow and your smart collections are there with a *Play* on each cover, and one *New* button makes one: empty, from tags, from the queue or from a file. It opens a shared link too. *Add to collection…* is in the menu of a song wherever it shows, in the queue and in *Now playing* too. *Share* is one button that says *Share* or *Public*. A public collection can have tags. *Follow* keeps someone else's collection theirs and up to date, *Duplicate* makes a copy that is yours. Test: `tools/ui-collections-main.js`.
