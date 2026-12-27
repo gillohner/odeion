@@ -164,10 +164,26 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
 
+# Android 17 writes the button in capitals ("DON’T ALLOW").
+PROMPT = re.compile(r'text="(Don.t allow|Deny)"', re.I)
+dump_said = ""
+
+
 def ui_nodes():
-    adb("shell", "uiautomator", "dump", "/sdcard/ui.xml", check=False)
+    """The nodes on screen now; none when uiautomator could not read it (never an older dump)."""
+    global dump_said
+    sh("rm", "-f", "/sdcard/ui.xml")
+    dump_said = sh("uiautomator", "dump", "/sdcard/ui.xml", timeout=180).strip()
     xml = adb("exec-out", "cat", "/sdcard/ui.xml", check=False)
     return re.findall(r"<node [^>]*>", xml)
+
+
+def on_screen(nodes):
+    """What a dump showed, for a failure's message."""
+    if not nodes:
+        return f"the screen could not be read (uiautomator: {dump_said[-200:]!r})"
+    said = [html.unescape(v) for n in nodes for v in re.findall(r'\s(?:content-desc|text)="([^"]+)"', n)]
+    return "on screen: " + (" / ".join(said)[:600] or "no text")
 
 
 def center(node):
@@ -177,11 +193,11 @@ def center(node):
 
 
 def find(pred, timeout, what):
-    deadline = time.time() + timeout
+    deadline, nodes = time.time() + timeout, []
     while time.time() < deadline:
         nodes = ui_nodes()
         # Android 13+'s notification prompt, whenever it shows, is refused.
-        deny = next((n for n in nodes if re.search(r'text="(Don.t allow|Deny)"', n)), None)
+        deny = next((n for n in nodes if PROMPT.search(n)), None)
         if deny:
             adb("shell", "input", "tap", *map(str, center(deny)))
             log("notifications refused")
@@ -210,7 +226,7 @@ def find(pred, timeout, what):
             return hit
         time.sleep(2)
     shot(f"missing-{re.sub(r'[^a-z0-9]+', '-', what.lower())}")
-    raise RuntimeError(f"timed out waiting for {what}")
+    raise RuntimeError(f"timed out waiting for {what}; {on_screen(nodes)}")
 
 
 def tap(node, what):
