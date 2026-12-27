@@ -413,7 +413,7 @@ async fn unsure_songs_settle_by_clear_evidence_and_real_conflicts_stay() {
             (32, "Something Else", "Other", Some(10.0)),
         ],
     );
-    // Review r1: a sure recording the run kept no option for (a live take) is still seen
+    // Review r1: a sure recording the run kept no option for (a live take) doesn't stand in the way
     let hidden = waiting(
         &s,
         d,
@@ -431,7 +431,7 @@ async fn unsure_songs_settle_by_clear_evidence_and_real_conflicts_stay() {
             (93, "Song I (Live)", "Band", Some(12.0)),
         ],
     );
-    // ... no recording of a known length: stays
+    // ... no recording of a known length: the sure fingerprint's
     let unknown = waiting(
         &s,
         d,
@@ -528,7 +528,17 @@ async fn unsure_songs_settle_by_clear_evidence_and_real_conflicts_stay() {
             fp(52, "Song E (Live)", "Band", 0.95),
         ],
     );
+    answered(
+        &s,
+        live,
+        0.95,
+        &[
+            (51, "Song E", "Band", Some(10.0)),
+            (52, "Song E (Live)", "Band", Some(10.0)),
+        ],
+    );
     let other = waiting(&s, d, "F", "Song F", &[fp(61, "Song F", "Other Band", 0.95)]);
+    answered(&s, other, 0.95, &[(61, "Song F", "Other Band", Some(10.0))]);
     let songs = waiting(
         &s,
         d,
@@ -581,9 +591,19 @@ async fn unsure_songs_settle_by_clear_evidence_and_real_conflicts_stay() {
         None,
         "the edition stays open"
     );
-    for id in [
-        live, other, songs, rejected, hidden, unknown, unanswered, merged, gone,
-    ] {
+    assert_eq!(recording_of(&s, live), Some(rec(51)), "the file doesn't say live");
+    assert_eq!(
+        recording_of(&s, other),
+        Some(rec(61)),
+        "the audio knows this artist only"
+    );
+    assert_eq!(recording_of(&s, hidden), Some(rec(91)), "a live take beside it");
+    assert_eq!(
+        recording_of(&s, unknown),
+        Some(rec(94)),
+        "its length known to nobody"
+    );
+    for id in [songs, rejected, unanswered, merged, gone] {
         assert!(canonical(&s, id).is_none(), "{id} stays for the owner");
     }
     assert!(auto(tag_vote));
@@ -596,11 +616,11 @@ async fn unsure_songs_settle_by_clear_evidence_and_real_conflicts_stay() {
     // The options an automatic pick was chosen from stay, for "Wrong match?"
     assert_eq!(s.library.lock().unwrap().suggestions_for(r1).unwrap().len(), 2);
     let p = s.identify.lock().unwrap().clone();
-    assert_eq!(p.settled.values().sum::<usize>(), 7, "{p:?}");
+    assert_eq!(p.settled.values().sum::<usize>(), 11, "{p:?}");
     let (_, b) = call(&app, "GET", "/v1/library/identify", None).await;
-    assert_eq!(b["counts"]["by"]["auto"], 7, "{b}");
+    assert_eq!(b["counts"]["by"]["auto"], 11, "{b}");
     // (the song whose file is gone is counted on its own, as the review page leaves it out)
-    assert_eq!(b["counts"]["suggested"], 8, "{b}");
+    assert_eq!(b["counts"]["suggested"], 4, "{b}");
     assert_eq!(b["counts"]["suggested_missing"], 1, "{b}");
     // Again: the same picks; a song added to the automatic pick's folder since has its album's
     // release from the pick's tags
@@ -616,7 +636,7 @@ async fn unsure_songs_settle_by_clear_evidence_and_real_conflicts_stay() {
         "R3 by the pick's album tags"
     );
     let (_, b) = call(&app, "GET", "/v1/library/identify", None).await;
-    assert_eq!(b["counts"]["by"]["auto"], 8, "{b}");
+    assert_eq!(b["counts"]["by"]["auto"], 12, "{b}");
     // Write IDs writes the folder's song, never an automatic pick
     call(
         &app,
@@ -1668,7 +1688,7 @@ fn assert_counts_only(out: &serde_json::Value, private: &std::collections::HashS
 }
 
 /// The replay of a library database copy, on a scratch library: an unsure song with a kept answer
-/// settles, a live take stays, the line holds counts only; a node's data folder is refused.
+/// settles, a karaoke version stays, the line holds counts only; a node's data folder is refused.
 #[tokio::test]
 async fn the_replay_of_a_library_copy_counts_only() {
     let src = tempfile::tempdir().unwrap();
@@ -1701,13 +1721,7 @@ async fn the_replay_of_a_library_copy_counts_only() {
                 fp(2, "Secret Song", "Band", 0.95),
             ],
         );
-        song(
-            "Hidden Tune",
-            &[
-                fp(3, "Hidden Tune", "Band", 0.95),
-                fp(4, "Hidden Tune (Live)", "Band", 0.95),
-            ],
-        );
+        song("Hidden Tune", &[fp(4, "Hidden Tune (Karaoke)", "Band", 0.95)]);
     }
     let (out, private) = replay_db(&path).await;
     assert_counts_only(&out, &private);
@@ -1719,7 +1733,7 @@ async fn the_replay_of_a_library_copy_counts_only() {
         assert_eq!(m["after"]["by"]["auto"], 1, "{mode}: {out}");
         assert_eq!(m["rules"]["R1"], 1, "{mode}: {out}");
         assert_eq!(m["stay"]["version"], 1, "{mode}: {out}");
-        assert_eq!(m["why"]["version/title:live:rows:len_fit"], 1, "{mode}: {out}");
+        assert_eq!(m["why"]["version/title:karaoke:rows:len_fit"], 1, "{mode}: {out}");
     }
     assert_eq!(out["recheck_then_pass"]["rechecked"], 2, "{out}");
     // The copy given was only read
@@ -2399,4 +2413,103 @@ async fn a_folder_move_waits_for_a_correction_going() {
     assert_eq!(st, StatusCode::OK, "{b}");
     assert_eq!(recording_of(&s, id), Some(rec(1)));
     until("the move's rescan", || !s.is_scanning()).await;
+}
+
+/// How right the settling is, on a copy of a node's library (`PM_REPLAY_DB`, as
+/// [`identify_replay_resettle`]): it decides every song whose recording is already known from
+/// its kept AcoustID answer alone, and the answer is compared with what is known. Per rule and
+/// how it is known: `same` recording, `twin` (another entry of the same title and artist),
+/// `version` (its title in another version), `other`, `unheard` (the known recording isn't among the
+/// audio's). Counts only.
+#[tokio::test]
+#[ignore = "replay: PM_REPLAY_DB=<a copy of library.sqlite>"]
+async fn identify_replay_known() {
+    use pm_library::auto_settle::{decide, with_answer, Song, Verdict};
+    let db = std::env::var("PM_REPLAY_DB").expect("PM_REPLAY_DB=<a copy of library.sqlite>");
+    let path = std::path::Path::new(&db);
+    if let Some(why) = replay_refusal(path) {
+        panic!("{why}");
+    }
+    let (_dir, s, _) = replay_copy(path).await;
+    let lib = s.library.lock().unwrap();
+    let mut n: std::collections::BTreeMap<String, usize> = Default::default();
+    for t in lib.all_tracks().unwrap() {
+        let Some((_, how)) = &t.canonical else { continue };
+        let how = format!("{how:?}");
+        let how = how.split([' ', '(', '{']).next().unwrap_or_default().to_string();
+        let (Some(known), false) = (t.recording().map(|r| r.to_string()), how == "Auto") else {
+            continue;
+        };
+        let Some(answer) = lib
+            .lookup_for_path(&t.file.path)
+            .unwrap()
+            .and_then(|j| serde_json::from_str::<pm_library::identify::LookupResponse>(&j).ok())
+        else {
+            continue;
+        };
+        let options = with_answer(Vec::new(), &answer.results, &|_: &str| false);
+        if options.is_empty() {
+            continue;
+        }
+        let tags = pm_library::same_song::FileTags {
+            title: t.title.clone(),
+            artist: t.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
+            album: t.album.as_ref().map(|a| a.title.clone()),
+            duration_ms: t.duration_ms.or(t.file.duration_ms),
+        };
+        let v = decide(&Song {
+            tags: &tags,
+            options: &options,
+            folder_release: None,
+            rejected: false,
+            answer: true,
+        });
+        let key = match v {
+            Verdict::Stay(_) => format!("{how} stays"),
+            Verdict::Pick { recording, rule, .. } => {
+                let name = |id: &str| {
+                    let o = options.iter().find(|o| o.recording == id)?;
+                    Some((o.title.clone()?, o.artist.clone()?))
+                };
+                let (a, b) = (name(&recording), name(&known));
+                let plain = |x: &Option<(String, String)>| {
+                    x.as_ref().map(|(t, _)| pm_library::matching::plain_title(t))
+                };
+                let one = |x: &Option<(String, String)>, y: &Option<(String, String)>| match (x, y) {
+                    (Some((t, a)), Some((t2, a2))) => pm_library::same_song::same_song_as(
+                        &pm_library::same_song::FileTags {
+                            title: t.clone(),
+                            artist: a.clone(),
+                            album: None,
+                            duration_ms: None,
+                        },
+                        t2,
+                        None,
+                        Some(a2),
+                    ),
+                    _ => false,
+                };
+                // Which of the two the file's own title names, when they differ
+                let file = pm_library::matching::plain_title(&t.title);
+                let fit = if recording == known {
+                    "same"
+                } else if b.is_none() {
+                    "unheard"
+                } else if one(&a, &b) {
+                    "twin"
+                } else if plain(&a) == plain(&b) {
+                    "version"
+                } else if plain(&a).as_deref() == Some(file.as_str()) {
+                    "other, the pick has the file's title"
+                } else if plain(&b).as_deref() == Some(file.as_str()) {
+                    "other, the known one has the file's title"
+                } else {
+                    "other"
+                };
+                format!("{how} {} {fit}", rule.name())
+            }
+        };
+        *n.entry(key).or_default() += 1;
+    }
+    println!("{}", serde_json::json!(n));
 }

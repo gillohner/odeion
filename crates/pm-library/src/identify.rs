@@ -284,8 +284,9 @@ pub const INPUT_VERSION: u32 = 2;
 /// The version of identification's rules a song was last checked by (kept with its state): a song
 /// left waiting for review by older rules is checked again once, by the run the node starts on its
 /// own or by "Identify again". Version 3 settles unsure songs whose evidence is clear on its own
-/// ([`crate::auto_settle`]); [`INPUT_VERSION`] stays, so "not found" songs aren't all checked again.
-pub const RULES_VERSION: u32 = 3;
+/// ([`crate::auto_settle`]), version 4 also those whose sure match has other versions beside it;
+/// [`INPUT_VERSION`] stays, so "not found" songs aren't all checked again.
+pub const RULES_VERSION: u32 = 4;
 
 /// What a song looked like to identification: its file (path, size, time), the tags it is matched
 /// by, and the node's services as the caller describes them (`services`: their addresses, whether
