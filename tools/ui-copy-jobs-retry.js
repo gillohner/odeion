@@ -396,6 +396,20 @@ async function runWidth(browser, width) {
       await page.keyboard.press('Tab'); await page.locator('[data-mmretry]').focus(); stateCfg.firstFail = false;
       check(await drop() && await until(async () => (await page.locator('#mmlist .mrow').count()) === 200), `${tag} My music: a failed list is read again when the connection comes back`);
       check(await until(() => page.evaluate(() => document.activeElement?.closest('[data-mrow]')?.dataset?.mrow === '0'), 2000), `${tag} My music: the keyboard is then on the first song (${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80))})`);
+      // Open [data-mmore] via keyboard survives savePoll redraw of #mmlist (liveMore)
+      stateCfg.saving = true;
+      await fx.go(page, '/library');
+      await page.waitForSelector('#mmlist [data-mmore="0"]', { timeout: 15000 });
+      await page.locator('#mmlist [data-mmore="0"]').focus();
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+      await page.evaluate(() => { window.__oldMmore = document.querySelector('#mmlist [data-mmore="0"]'); });
+      stateCfg.saving = false;
+      const mRedrawn = await page.waitForFunction(() => !window.__oldMmore.isConnected && document.querySelector('#mmlist [data-mmore="0"]')?.getAttribute('aria-expanded') === 'true', null, { timeout: 8000 }).then(() => true, () => false);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !!document.querySelector('.popover.menu')?.hidden);
+      const mFocus = await page.evaluate(() => !!document.activeElement?.matches('#mmlist [data-mmore="0"]'));
+      check(mRedrawn && mFocus, `${tag} My music: open [data-mmore] menu tracks redrawn row and returns focus on Escape (${JSON.stringify({ mRedrawn, mFocus })})`);
       stateCfg.saving = false;
     }
 

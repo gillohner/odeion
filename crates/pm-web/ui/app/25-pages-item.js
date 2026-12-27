@@ -416,7 +416,10 @@
             } catch (er) { toast(er.message, 'error'); }
           };
           const extra = [...(commentUri ? [{ label: 'Post about this…', icon: 'notes', run: () => postAbout(commentUri, pg.title) }] : [])];
-          $('#imore').onclick = (e) => itemMenu(e.currentTarget, { kind, target, title: pg.title, songs, plays_from: pf, svcDl: kind !== 'artist' ? svcRefOf(pg.uri) || svcRefOf(pg.link) : null, dl: kind === 'album' && /^lib-\d+$/.test(String(id)) ? { kind: 'album', id: String(id).slice(4), sub: pg.artist && pg.artist.name, songs: (songs || []).length } : null, fallback, artistId: pg.artist && pg.artist.id, artistName: pg.artist && pg.artist.name, albumId: kind === 'album' ? null : pg.album && pg.album.id, openOn: pg.open_on, alsoHere: iconAlso ? alsoHere.map(({ v, k }) => ({ label: instName(v), svc: alsoSvc(v), k })) : [], switchTo: (k) => setView('item', { kind, id: pg.also_on[k].page }), path: pathFor('item', { kind, id }), uri: pg.uri, extra });
+          const im = $('#imore');
+          const imOpts = () => ({ kind, target, title: pg.title, songs, plays_from: pf, svcDl: kind !== 'artist' ? svcRefOf(pg.uri) || svcRefOf(pg.link) : null, dl: kind === 'album' && /^lib-\d+$/.test(String(id)) ? { kind: 'album', id: String(id).slice(4), sub: pg.artist && pg.artist.name, songs: (songs || []).length } : null, fallback, artistId: pg.artist && pg.artist.id, artistName: pg.artist && pg.artist.name, albumId: kind === 'album' ? null : pg.album && pg.album.id, openOn: pg.open_on, alsoHere: iconAlso ? alsoHere.map(({ v, k }) => ({ label: instName(v), svc: alsoSvc(v), k })) : [], switchTo: (k) => setView('item', { kind, id: pg.also_on[k].page }), path: pathFor('item', { kind, id }), uri: pg.uri, extra });
+          im._itemMenuOpts = imOpts;
+          im.onclick = (e) => itemMenu(e.currentTarget, imOpts());
           // (`name`: the version's own, for "Starting…")
           const playVersion = async (v, b, name, o = {}) => {
             if (v.source === 'library') {

@@ -1252,6 +1252,158 @@ const ZONES = [{
       await context.close();
     }
 
+    // Equal rows & section boundaries in liveMore, plus #plmore redraw while itemMenu reads /playlists
+    {
+      const plHold = fx.held(); const pfHold = fx.held();
+      const dupDetail = (items, tracks, { name = fx.summary.name, desc = '', local = [] } = {}) => ({
+        body: {
+          ...fx.detail2,
+          summary: { ...fx.summary, name, items: items.length },
+          playlist: { ...fx.summary, name, description: desc, items },
+          tracks,
+          entries: items.map((it) => ({ kind: 'track', uri: it.uri })),
+          local_tracks: local,
+        },
+      });
+      const dupPf = (items) => ({
+        body: {
+          ...fx.pf2,
+          items: items.map((it, k) => ({ index: k, uri: it.uri, title: it.title, artist: 'Sefa, Dr. Peacock', track_id: it.track_id, plays_from: { service: 'library', label: 'Your library' }, sources: [] })),
+        },
+      });
+      const it1 = { uri: fx.SONG, title: fx.track.title, track_id: 1 };
+      const it2 = { uri: fx.SONG2, title: fx.track2.title, track_id: 2 };
+      let ws = null;
+      const { page, context, state: dState } = await fx.create(browser, 1280, {
+        role: 'owner',
+        tracks: [fx.track, fx.track2],
+        collections: [],
+        fixtures: {
+          '/playlists/c1': dupDetail([it1, it2, it1], [fx.track, fx.track2, fx.track]),
+          '/playlists/c1/play-from': dupPf([it1, it2, it1]),
+        },
+        delay: (v, m) => (v === '/playlists/c1/play-from' ? pfHold.wait : v === '/playlists' && m === 'GET' && dState.holdList ? plHold.wait : 0),
+      });
+      await context.routeWebSocket(/\/v1\/events/, (s) => {
+        ws = s;
+        s.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') s.send(JSON.stringify({ type: 'pong', id: j.id })); } catch { /* ignore */ } });
+        s.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+      });
+      await fx.go(page, '/playlist/c1');
+      pfHold.go();
+      await page.locator('#plsongs [data-smore="2"]').waitFor();
+      for (let i = 0; i < 50 && !ws; i++) await page.waitForTimeout(50);
+      const gets0 = () => dState.hits.filter((h) => h.v === '/playlists' && h.m === 'GET').length;
+      const waitGets = async (was) => { for (let i = 0; i < 100 && !(gets0() > was); i++) await page.waitForTimeout(50); if (!(gets0() > was)) throw new Error('GET /playlists did not start'); };
+
+      // 1) Two copies of the same song ([track1, track2, track1]): open ⋯ on the 2nd copy (index 2),
+      //    while track2 is removed so the 2nd copy shifts to index 1. Menu must follow the 2nd copy (smore=1), not jump to copy 1 (smore=0).
+      dState.holdList = true;
+      let g0 = gets0();
+      await page.evaluate(() => { window.oldMore = document.querySelector('#plsongs [data-smore="2"]'); });
+      await page.locator('#plsongs [data-smore="2"]').click();
+      await waitGets(g0);
+      dState.fixtures['/playlists/c1'] = dupDetail([it1, it1], [fx.track, fx.track]);
+      dState.fixtures['/playlists/c1/play-from'] = dupPf([it1, it1]);
+      ws.send(JSON.stringify({ type: 'library_changed' }));
+      await page.waitForFunction(() => !window.oldMore.isConnected && document.querySelectorAll('#plsongs .srow').length === 2, null, { timeout: 10000 });
+      plHold.go();
+      await page.locator('.popover.menu:not([hidden]) .pop-item').first().waitFor({ timeout: 10000 });
+      const copy2Menu = await page.evaluate(() => {
+        const m = document.querySelector('.popover.menu').getBoundingClientRect();
+        const b0 = document.querySelector('#plsongs [data-smore="0"]');
+        const b1 = document.querySelector('#plsongs [data-smore="1"]');
+        const r1 = b1.getBoundingClientRect();
+        return {
+          rightDelta: Math.round(m.right - r1.right),
+          gap: Math.round(Math.max(m.top - r1.bottom, r1.top - m.bottom)),
+          exp0: b0.getAttribute('aria-expanded'),
+          exp1: b1.getAttribute('aria-expanded'),
+        };
+      });
+      check(Math.abs(copy2Menu.rightDelta) <= 8 && copy2Menu.gap >= 0 && copy2Menu.gap <= 12 && copy2Menu.exp1 === 'true' && copy2Menu.exp0 === 'false', `liveMore follows 2nd equal copy across shift instead of jumping to 1st (${JSON.stringify(copy2Menu)})`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !!document.querySelector('.popover.menu')?.hidden);
+      // And on phone width (390px) where rowActs puts Move up / Move down in ⋯, menu has Move up and not Move down
+      await page.setViewportSize({ width: 390, height: 844 });
+      dState.fixtures['/playlists/c1'] = dupDetail([it1, it2, it1], [fx.track, fx.track2, fx.track]);
+      dState.fixtures['/playlists/c1/play-from'] = dupPf([it1, it2, it1]);
+      ws.send(JSON.stringify({ type: 'library_changed' }));
+      await page.locator('#plsongs [data-smore="2"]').waitFor({ timeout: 10000 });
+      const plHoldPhone = fx.held();
+      dState.delay = (v, m) => (v === '/playlists' && m === 'GET' && dState.holdList ? plHoldPhone.wait : 0);
+      dState.holdList = true; g0 = gets0();
+      await page.evaluate(() => { window.oldMoreP = document.querySelector('#plsongs [data-smore="2"]'); });
+      await page.locator('#plsongs [data-smore="2"]').click();
+      await waitGets(g0);
+      dState.fixtures['/playlists/c1'] = dupDetail([it1, it1], [fx.track, fx.track]);
+      dState.fixtures['/playlists/c1/play-from'] = dupPf([it1, it1]);
+      ws.send(JSON.stringify({ type: 'library_changed' }));
+      await page.waitForFunction(() => !window.oldMoreP.isConnected && document.querySelectorAll('#plsongs .srow').length === 2, null, { timeout: 10000 });
+      plHoldPhone.go();
+      await page.locator('.popover.menu:not([hidden]) .pop-item').first().waitFor({ timeout: 10000 });
+      const phoneCopy2 = await page.evaluate(() => {
+        const labels = [...document.querySelectorAll('.popover.menu .pop-item')].map((x) => x.textContent.trim());
+        return {
+          exp0: document.querySelector('#plsongs [data-smore="0"]')?.getAttribute('aria-expanded'),
+          exp1: document.querySelector('#plsongs [data-smore="1"]')?.getAttribute('aria-expanded'),
+          hasUp: labels.includes('Move up'),
+          hasDown: labels.includes('Move down'),
+        };
+      });
+      check(phoneCopy2.exp1 === 'true' && phoneCopy2.exp0 === 'false' && phoneCopy2.hasUp && !phoneCopy2.hasDown, `390px: liveMore follows 2nd equal copy with its Move up and no Move down (${JSON.stringify(phoneCopy2)})`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !!document.querySelector('.popover.menu')?.hidden);
+      await page.setViewportSize({ width: 1280, height: 800 });
+
+      // 2) Section boundary: track1 in #plsongs and track1 in #pllocal. Open ⋯ in #plsongs, remove track1 from #plsongs -> must NOT jump to #pllocal
+      const plHold2 = fx.held();
+      dState.delay = (v, m) => (v === '/playlists' && m === 'GET' && dState.holdList ? plHold2.wait : 0);
+      dState.fixtures['/playlists/c1'] = dupDetail([it1], [fx.track], { local: [fx.track] });
+      dState.fixtures['/playlists/c1/play-from'] = dupPf([it1]);
+      ws.send(JSON.stringify({ type: 'library_changed' }));
+      await page.locator('#pllocal [data-smore="0"]').waitFor({ timeout: 10000 });
+      dState.holdList = true; g0 = gets0();
+      await page.evaluate(() => { window.oldSongsMore = document.querySelector('#plsongs [data-smore="0"]'); });
+      await page.locator('#plsongs [data-smore="0"]').click();
+      await waitGets(g0);
+      dState.fixtures['/playlists/c1'] = dupDetail([it2], [fx.track2], { local: [fx.track] });
+      dState.fixtures['/playlists/c1/play-from'] = dupPf([it2]);
+      ws.send(JSON.stringify({ type: 'library_changed' }));
+      await page.waitForFunction(() => !window.oldSongsMore.isConnected && !!document.querySelector('#plsongs [data-smore="0"]'), null, { timeout: 10000 });
+      plHold2.go();
+      await page.waitForTimeout(200);
+      const jumpedSection = await page.evaluate(() => {
+        const m = document.querySelector('.popover.menu:not([hidden])');
+        if (!m) return { open: false };
+        const loc = document.querySelector('#pllocal [data-smore="0"]')?.getBoundingClientRect();
+        return { open: true, nearLocal: !!loc && Math.abs(m.getBoundingClientRect().right - loc.right) <= 8 };
+      });
+      check(!jumpedSection.nearLocal, `liveMore does not leave #plsongs for #pllocal when the song leaves #plsongs (${JSON.stringify(jumpedSection)})`);
+      if (jumpedSection.open) { await page.keyboard.press('Escape'); await page.waitForFunction(() => !!document.querySelector('.popover.menu')?.hidden); }
+
+      // 3) #plmore redrawn while itemMenu reads /playlists opens at new #plmore with new page's options
+      const plHold3 = fx.held();
+      dState.delay = (v, m) => (v === '/playlists' && m === 'GET' && dState.holdList ? plHold3.wait : 0);
+      dState.holdList = true; g0 = gets0();
+      await page.evaluate(() => { window.oldPlmore = document.querySelector('#plmore'); });
+      await page.locator('#plmore').click();
+      await waitGets(g0);
+      dState.fixtures['/playlists/c1'] = dupDetail([it2], [fx.track2], { name: 'Renamed Collection', desc: 'Notes added', local: [] });
+      dState.fixtures['/playlists/c1/play-from'] = dupPf([it2]);
+      ws.send(JSON.stringify({ type: 'library_changed' }));
+      await page.waitForFunction(() => !window.oldPlmore.isConnected && document.querySelector('.hero h1')?.textContent.trim() === 'Renamed Collection', null, { timeout: 10000 });
+      plHold3.go();
+      await page.locator('.popover.menu:not([hidden]) .pop-item').first().waitFor({ timeout: 10000 });
+      const plMoreMenu = await page.evaluate(() => ({
+        title: document.querySelector('.popover.menu .pop-title')?.textContent.trim() || '',
+        labels: [...document.querySelectorAll('.popover.menu .pop-item')].map((x) => x.textContent.trim()),
+      }));
+      check(plMoreMenu.title === 'Renamed Collection' && plMoreMenu.labels.includes('Edit description…'), `#plmore redrawn during itemMenu reads uses the new page options (${JSON.stringify(plMoreMenu)})`);
+      check(dState.errors.length === 0, `liveMore/#plmore redraw: no page errors (${JSON.stringify(dState.errors)})`);
+      await context.close();
+    }
+
     // A node that never answers for the song: after 15 s the collections open all the same
     {
       const { page, context, state: sState } = await fx.create(browser, 1280, {
@@ -1541,6 +1693,22 @@ const ZONES = [{
       relFq();
       const fqShown = await page.waitForFunction(() => [...document.querySelectorAll('#main [data-pl] .t')].some((el) => /Night queue/.test(el.textContent || '')), null, { timeout: 10000 }).then(() => true, () => false);
       check(fqEarly === 0 && fqShown && new URL(page.url()).pathname === '/playlists', `From the queue… cancelled mid-save renders new collection on Collections (before ${fqEarly}, after ${fqShown}, ${page.url()})`);
+
+      // Empty collection… toast uses the name the node saved (made.summary.name)
+      const madeSavedName = { ...fx.summary, id: 'c-saved-name', name: 'Sunday morning (node)', items: 0 };
+      await context.route('**/v1/playlists', async (r) => {
+        if (r.request().method() !== 'POST') return r.fallback();
+        cState.collections = [madeSavedName, ...cState.collections];
+        return r.fulfill({ json: { summary: madeSavedName, playlist: { ...madeSavedName, items: [] }, tracks: [], entries: [], local_tracks: [] } });
+      });
+      await fx.go(page, '/playlists');
+      await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
+      await page.locator('dialog.dialog input').fill('Sunday morning');
+      await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
+      await page.waitForFunction(() => location.pathname === '/playlist/c-saved-name', null, { timeout: 10000 });
+      const savedToast = await page.evaluate(() => document.querySelector('#toast')?.textContent || '');
+      check(/Created “Sunday morning \(node\)”/.test(savedToast), `Empty collection… toast uses saved summary name (${JSON.stringify(savedToast)})`);
       check(cState.errors.length === 0, `New collection error retention: no page errors (${JSON.stringify(cState.errors)})`);
       await context.close();
     }

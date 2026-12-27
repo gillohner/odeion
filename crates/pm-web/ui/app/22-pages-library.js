@@ -305,6 +305,7 @@
           // (drawn again where it stands, a library change or a heart: no skeleton, the scroll and
           // the focus kept, keepPlace)
           const again = redrawing('favourites'); if (!again) loading();
+          const libGen = state.libGen || 0;
           const f = await loadFavourites();
           if (state.view !== 'favourites') return;
           const none = !f.albums.length && !f.tracks.length && !f.artists.length && !f.other.length;
@@ -337,7 +338,7 @@
             + (none && !(hs && !hs.connected) ? emptyState('heart', 'No bookmarks yet', favHowTo(hs), favWayOn(), true) : '')
             + (f.albums.length ? `<section class="section" id="favalbums"><div class="section-head"><h3>Albums</h3></div>${albumGrid(f.albums)}</section>` : '')
             + (f.artists.length ? `<section class="section" id="favartists"><div class="section-head"><h3>Artists</h3></div><div class="chips">${f.artists.map((a) => `<button class="chip" data-artist="${a.id}">${esc(a.name)}</button>`).join('')}</div></section>` : '')
-            + (f.tracks.length ? `<section class="section" id="favsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(f.tracks, { key: 'fav' })}</section>` : '')
+            + (f.tracks.length ? `<section class="section" id="favsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(f.tracks, { key: 'fav', libGen })}</section>` : '')
             + (f.other.length ? `<section class="section" id="favothersec"><div class="section-head"><h3>From other services</h3></div><div id="favother"><div class="skeleton" style="height:56px"></div></div></section>` : '');
           lists.fav = f.tracks; bindTrackRows(main, lists); // (its rows work while the rest is still coming)
           if (oldOther) { const nb = $('#favother', main); if (nb) nb.replaceWith(oldOther); }
@@ -1074,6 +1075,7 @@
         }
         case 'genre': {
           const mine = listMine = ++pageGen.genre;
+          const libGen = state.libGen || 0;
           let d;
           try { d = await api('GET', `/library/genres/${state.viewArg}`); } catch (e) {
             // (drawn already and only this read again failed: the page and its ticks stay, with the reason said)
@@ -1085,7 +1087,7 @@
           const place = redrawing('genre') ? keepPlace() : null;
           main.innerHTML = backBtn('genres', 'Genres') + `<div class="page-head"><div><div class="eyebrow">Genre</div><h1>${esc(d.genre.name)}</h1><div class="muted">${countOf(d.genre.albums, 'albums')} · ${countOf(d.genre.tracks, 'songs')}</div></div><div class="actions"><button class="btn primary" id="gplay"${d.tracks.length ? '' : ' disabled'}>${icon('play')} Play all</button>${d.tracks.length > 1 ? `<button class="btn" id="gshuffle">${icon('shuffle')} Shuffle</button>` : ''}</div></div>`
             + (d.albums.length ? `<section class="section"><div class="section-head"><h3>Albums</h3></div>${albumGrid(d.albums)}</section>` : '')
-            + `<section class="section" id="gsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(d.tracks, { key: 'genre' })}</section>`;
+            + `<section class="section" id="gsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(d.tracks, { key: 'genre', libGen })}</section>`;
           lists.genre = d.tracks;
           if (d.tracks.length) enableSelect($('#gsongs', main), trackSelectItems(d.tracks));
           $('#gplay').onclick = () => playTracks(d.tracks, true, 'end', { shuffle: false }); const gsh = $('#gshuffle'); if (gsh) gsh.onclick = () => playTracks(d.tracks, true, 'end', { shuffle: true });
@@ -1120,21 +1122,24 @@
           drawStale = () => drawn < songsShown || state.view !== 'tracks';
           // Pages from the node as the list scrolls; the filter is a library search on the node.
           const PAGE = 300;
-          const findSongs = (q) => api('GET', `/library/search?${new URLSearchParams({ q, sources: 0, limit: 500 })}`);
+          const findSongs = async (q) => { const g = state.libGen || 0; const r = await api('GET', `/library/search?${new URLSearchParams({ q, sources: 0, limit: 500 })}`); if (r) r._libGen = g; return r; };
           // (what the page on screen lists and has in its filter, when it is Songs drawn already)
           const listed = () => (redrawing('tracks') ? $$('#tracklist .track', main).length : 0);
           const typed = () => (redrawing('tracks') ? ($('#filter', main)?.value || '').trim() : '');
           const q0 = typed();
           // (the first `n` songs, a page at least, a thousand per answer, and whether more follow;
           // `from`: going on from what was read)
-          const readSongs = async (n, from = { tracks: [], more: true }) => {
-            const tracks = from.tracks; let more = from.more;
+          const readSongs = async (n, from = { tracks: [], more: true, libGen: state.libGen || 0 }) => {
+            const tracks = from.tracks; let more = from.more; let libGen = from.libGen ?? (state.libGen || 0);
             while (more && tracks.length < n && !drawStale()) {
               const limit = Math.min(1000, Math.max(PAGE, n - tracks.length));
+              const g = state.libGen || 0;
               const r = await api('GET', `/library/tracks?limit=${limit}${tracks.length ? `&after=${tracks[tracks.length - 1].id}` : ''}`);
+              if (!tracks.length) libGen = g;
+              else libGen = Math.min(libGen, g);
               tracks.push(...r.tracks); more = r.tracks.length === limit;
             }
-            return { tracks, more };
+            return { tracks, more, libGen };
           };
           let first; let stats; let found;
           try {
@@ -1165,21 +1170,22 @@
             const shown = []; lists.all = shown;
             let stop = () => {}; let run = 0;
             const reset = () => { stop(); stop = () => {}; box.innerHTML = ''; shown.length = 0; };
-            const append = (rows) => { box.insertAdjacentHTML('beforeend', trackRows(rows, { key: 'all', start: shown.length, bare: true })); shown.push(...rows); };
+            const append = (rows, libGen) => { box.insertAdjacentHTML('beforeend', trackRows(rows, { key: 'all', start: shown.length, bare: true, libGen })); shown.push(...rows); };
             const browse = () => {
-              reset(); append(first.tracks); $('#tracknote').hidden = true;
+              reset(); append(first.tracks, first.libGen); $('#tracknote').hidden = true;
               if (first.more) {
                 const mine = run;
                 stop = growList(box, async () => {
+                  const lg = state.libGen || 0;
                   const r = await api('GET', `/library/tracks?limit=${PAGE}&after=${shown[shown.length - 1].id}`);
                   if (state.view !== 'tracks' || mine !== run) return false;
-                  append(r.tracks); return r.tracks.length === PAGE;
+                  append(r.tracks, lg); return r.tracks.length === PAGE;
                 });
               }
             };
             const f = $('#filter'); let timer = null;
             const matched = (r) => {
-              reset(); append(r.tracks);
+              reset(); append(r.tracks, r._libGen);
               const note = $('#tracknote'); note.hidden = r.tracks.length < 500; note.textContent = 'The first 500 matches: type more to narrow them down.';
               const c = $('.page-head .count'); if (c) c.dataset.filtered = `${r.tracks.length}${r.tracks.length === 500 ? '+' : ''} shown`;
             };

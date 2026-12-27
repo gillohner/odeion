@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-27
+
+- **Row and header *⋯* menus stay on their own row and keep up-to-date options when a page reloads behind them, and *Which song is this?* shows its spinner again if a second lookup message fades while still searching.** Duplicate songs in a collection or queue, rows in *Bookmarks › From other services*, queue rows, and *My music* files keep their own *⋯* anchor and keyboard focus across redraws without jumping to another copy or section, header *⋯* menus on album, artist, song, and collection pages refresh their options after a reload, *Collections › New › Empty collection…* names the saved collection in its toast, the dashboard backs off for 5 s on non-404 track-read errors, and track reads captured before a library change no longer overwrite newer metadata. Tests: `tools/ui-collections-main.js`, `tools/ui-bookmarks-other-menu.js`, `tools/ui-queue-row-menu.js`, `tools/ui-copy-jobs-retry.js`, `tools/ui-song-menus.js`, `tools/ui-item-match-and-relretry-focus.js`, `tools/ui-library-changed.js`, `tools/ui-np-untitled.js`.
+
 ### 2026-12-26
 
 - **Volume in *Now playing* and the volume panel now uses Mute and the slider without *−* and *+* buttons,** giving the slider the full width while keeping touch targets and safe first-touch behaviour. Tests: `tools/ui-nowplaying-phone.js`, `tools/ui-safari-remote.js`, `tools/ui-sound-pill-idle.js`, `tools/ui-zone-card-mute.js`.

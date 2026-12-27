@@ -196,7 +196,13 @@
     // gone, 404, is asked for once per change: this draws four times a second)
     const tid = trackIdOf(raw); const known = tid != null ? state.trackCache.get('track:' + tid) : null;
     const libGen = state.libGen || 0; const asking = `${tid}|${libGen}`;
-    if (tid != null && !trackRead(tid) && !state.dashAsked && state.dashGone !== asking) { state.dashAsked = tid; api('GET', `/library/tracks/${tid}`).then((t) => { rememberTracks([t], libGen); state.dashKey = null; drawDashboard(); }).catch((e) => { if (e && e.status === 404) state.dashGone = asking; }).finally(() => { state.dashAsked = null; }); }
+    const dashWait = state.dashWait && state.dashWait.key === asking && Date.now() < state.dashWait.until;
+    if (tid != null && !trackRead(tid) && !state.dashAsked && state.dashGone !== asking && !dashWait) {
+      state.dashAsked = tid;
+      api('GET', `/library/tracks/${tid}`).then((t) => { rememberTracks([t], libGen); state.dashWait = null; state.dashKey = null; drawDashboard(); })
+        .catch((e) => { if (e && e.status === 404) state.dashGone = asking; else state.dashWait = { key: asking, until: Date.now() + 5000 }; })
+        .finally(() => { state.dashAsked = null; });
+    }
     const it = raw && known ? { ...raw, title: raw.title || known.title, artist: raw.artist || artists(known), album: raw.album || (known.album && known.album.title) } : raw;
     const key = it ? `${z.id}|${it.uri}|${it.title}` : `${z ? z.id : ''}|none`;
     if (key !== state.dashKey) {
