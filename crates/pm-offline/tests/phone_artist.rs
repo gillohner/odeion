@@ -22,6 +22,8 @@ enum Top {
     Songs,
     None,
     Fails,
+    /// 401, as for an ended session, while the other calls work.
+    Refused,
     /// They come once the test says (`go`).
     Late,
 }
@@ -30,6 +32,8 @@ enum Top {
 struct Service {
     top: Mutex<Top>,
     no_releases: std::sync::atomic::AtomicBool,
+    /// `artist/get` answers 401: the session has ended.
+    ended: std::sync::atomic::AtomicBool,
     go: tokio::sync::Notify,
     asked: Mutex<Vec<String>>,
     albums_now: AtomicUsize,
@@ -48,7 +52,7 @@ impl Service {
         match top {
             Top::Songs => Some(songs),
             Top::None => Some(json!([])),
-            Top::Fails => None,
+            Top::Fails | Top::Refused => None,
             Top::Late => {
                 self.go.notified().await;
                 Some(songs)
@@ -73,6 +77,11 @@ fn failure() -> Response {
         .into_response()
 }
 
+fn refused() -> Response {
+    let body = json!({"message": "User authentication is required."});
+    (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+}
+
 /// The releases of the stand-in's artist, newest first: a single, then four albums.
 const RELEASES: [(u32, &str, &str); 5] = [
     (15, "single", "2026"),
@@ -89,6 +98,7 @@ async fn qobuz(
 ) -> Response {
     s.asked.lock().unwrap().push(path.clone());
     match path.as_str() {
+        "artist/get" if s.ended.load(Ordering::SeqCst) => refused(),
         "artist/get" => {
             let items: Vec<Value> = RELEASES
                 .iter()
@@ -115,6 +125,7 @@ async fn qobuz(
             ]);
             match s.top_songs(songs).await {
                 Some(songs) => Json(json!({"id": 99, "top_tracks": songs, "releases": []})).into_response(),
+                None if *s.top.lock().unwrap() == Top::Refused => refused(),
                 None => failure(),
             }
         }
@@ -371,6 +382,35 @@ async fn without_top_songs_play_reads_at_most_three_albums_one_at_a_time() {
         assert_eq!(f.service.count("artist/page"), 1);
         assert_eq!(f.service.count("artist/get"), 1);
     }
+}
+
+#[tokio::test]
+async fn a_401_from_the_top_songs_never_signs_the_person_out() {
+    let f = Fixture::new(Top::Refused).await;
+    let signed_in = || {
+        let store = f.phone.store();
+        let st = pm_sources::SessionStore::get(&**store, pm_sources::qobuz::STATE_KEY).unwrap();
+        let st: Value = serde_json::from_str(&st).unwrap();
+        st["enabled"] == true && st["session"]["token"] == SECRET
+    };
+    let (status, page) = f.get(&qobuz_page()).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["title"], "Band");
+    assert_eq!(page["albums"].as_array().unwrap().len(), 5);
+    assert_eq!(f.service.count("artist/page"), 1);
+    assert!(signed_in());
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 200, "{play}");
+    assert_eq!(
+        uris(&play),
+        ["qobuz:track:141", "qobuz:track:131", "qobuz:track:121"]
+    );
+    assert!(signed_in());
+
+    // The artist's own call still says when the session has ended
+    f.service.ended.store(true, Ordering::SeqCst);
+    f.get(&format!("{}?refresh=1", qobuz_page())).await;
+    assert!(!signed_in());
 }
 
 #[tokio::test]

@@ -104,9 +104,7 @@ async fn read_top(p: &Arc<Phone>, svc: &str, id: &str) -> Songs {
         }
         _ => {
             let (app, sess) = qobuz::ready(p)?;
-            pm_sources::qobuz::artist_top_tracks(&p.http, &app, &sess.token, id, SONGS)
-                .await
-                .map_err(|e| qobuz::failed(p, e))
+            pm_sources::qobuz::artist_top_tracks(&p.http, &app, &sess.token, id, SONGS).await
         }
     }
 }

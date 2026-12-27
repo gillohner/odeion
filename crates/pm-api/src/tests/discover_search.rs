@@ -3200,6 +3200,74 @@ async fn a_qobuz_artist_plays_and_lists_the_top_songs() {
     }
 }
 
+/// The top songs' call answering 401 is no end of the Qobuz session: Play takes an album's songs.
+#[tokio::test]
+async fn a_401_from_a_qobuz_artists_top_songs_never_signs_the_person_out() {
+    let _api_guard = crate::qobuz::API_TEST_LOCK.lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let refused = || async {
+        let body = serde_json::json!({"message": "User authentication is required."});
+        (StatusCode::UNAUTHORIZED, Json(body))
+    };
+    let mock = Router::new()
+        .route(
+            "/artist/get",
+            get(|| async {
+                Json(serde_json::json!({
+                    "id": 99, "name": "Daft Artist",
+                    "albums": {"total": 1, "items": [{"id": "a1", "title": "Newest"}]}
+                }))
+            }),
+        )
+        .route("/artist/page", get(refused))
+        .route(
+            "/album/get",
+            get(|| async {
+                Json(
+                    serde_json::json!({"id": "a1", "title": "Newest", "artist": {"name": "Daft Artist"},
+                    "tracks": {"items": [{"id": 81, "title": "Album Song", "duration": 60}]}}),
+                )
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    crate::qobuz::set_api_base(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("s3cret")).await;
+    {
+        let lib = s.library.lock().unwrap();
+        let app = r#"{"id": "100000000", "secret": "s3cret", "from": "settings"}"#;
+        lib.set_setting(crate::qobuz::APP_KEY, app).unwrap();
+        let mode = r#"{"enabled": true, "quality": "max", "session": {"token": "tok-1", "hires": true}}"#;
+        lib.set_setting(crate::qobuz::STATE_KEY, mode).unwrap();
+    }
+    let app = router(s.clone());
+    for (path, list, uri) in [
+        ("contents", "albums", None),
+        ("play", "items", Some("qobuz:track:81")),
+    ] {
+        let req = Request::builder()
+            .uri(format!(
+                "/v1/discover/{path}?uri=https://open.qobuz.com/artist/99"
+            ))
+            .header("authorization", "Bearer s3cret")
+            .body(Body::empty())
+            .unwrap();
+        let r = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK, "{path}");
+        let b: serde_json::Value =
+            serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(b[list].as_array().unwrap().len(), 1, "{path}: {b}");
+        assert_eq!(b[list][0]["uri"].as_str(), uri, "{path}: {b}");
+        let lib = s.library.lock().unwrap();
+        let st = lib.get_setting(crate::qobuz::STATE_KEY).unwrap().unwrap();
+        let st: serde_json::Value = serde_json::from_str(&st).unwrap();
+        assert_eq!(st["enabled"], true, "{path}: still signed in");
+        assert_eq!(st["session"]["token"], "tok-1", "{path}: still signed in");
+    }
+}
+
 #[tokio::test]
 async fn discover_play_supports_youtube_query_and_short_links() {
     let dir = tempfile::tempdir().unwrap();

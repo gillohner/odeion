@@ -1460,14 +1460,15 @@ pub async fn artist(
 }
 
 /// An artist's most played songs (`artist:<id>` or the bare id), as the web player's artist page
-/// lists them: one call.
+/// lists them: one call. It was never tried with a real account, so a 401 from it is only a failed
+/// read, never the end of the session: the calls beside it (`artist/get`, a song's file) say that.
 pub async fn artist_top_tracks(
     http: &reqwest::Client,
     app: &App,
     token: &str,
     id: &str,
     limit: usize,
-) -> Result<Vec<SourceHit>, CallError> {
+) -> Result<Vec<SourceHit>, SourceError> {
     let aid = numeric(id.strip_prefix("artist:").unwrap_or(id))?.to_string();
     let page = get_json(
         http,
@@ -1476,7 +1477,11 @@ pub async fn artist_top_tracks(
         "artist/page",
         &[("artist_id", aid), ("sort", "relevant".into())],
     )
-    .await?;
+    .await
+    .map_err(|e| match e {
+        CallError::Ended(_) => upstream("artist/page answered 401"),
+        CallError::Other(e) => e,
+    })?;
     Ok(top_tracks(&page, limit))
 }
 

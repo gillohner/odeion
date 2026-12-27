@@ -273,9 +273,7 @@ pub(crate) async fn artist_top_songs(
 ) -> Result<Vec<SourceHit>, ApiError> {
     numeric(id)?;
     let (app, sess) = ready(s, &crate::accounts::asking())?;
-    pm_sources::qobuz::artist_top_tracks(&s.http_client(), &app, &sess.token, id, limit)
-        .await
-        .map_err(|e| failed(s, e))
+    Ok(pm_sources::qobuz::artist_top_tracks(&s.http_client(), &app, &sess.token, id, limit).await?)
 }
 
 // ---- status, settings, sign-in ---------------------------------------------------------------------
