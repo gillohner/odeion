@@ -42,6 +42,28 @@
     return `${reach}|tags:${tags.join(',')}|tm:${tm}|ta:${!!rules.tag_albums}|tr:${!!rules.tag_artists}|m:${matches}|r:${preds.join(';')}`;
   };
 
+  const tagGroupSummary = (tg) => {
+    const seen = new Set();
+    const labels = [];
+    for (const it of (Array.isArray(tg && tg.items) ? tg.items : [])) {
+      for (const p of (Array.isArray(it && it.proposed) ? it.proposed : [])) {
+        const lbl = String((p && p.label) || '').trim().replace(/^#+/, '');
+        if (!lbl) continue;
+        const low = lbl.toLowerCase();
+        if (!seen.has(low)) {
+          seen.add(low);
+          labels.push(lbl);
+        }
+      }
+    }
+    if (labels.length) {
+      const shown = labels.slice(0, 4).map((l) => `#${l}`).join(' ');
+      return labels.length > 4 ? `${shown} (+${labels.length - 4} more)` : shown;
+    }
+    const r = String((tg && tg.reason) || '').trim();
+    return /^Uses your tag spelling$/i.test(r) ? '' : r;
+  };
+
   const songSetSignature = (items) => {
     const keys = [...new Set((Array.isArray(items) ? items : []).map((it) => {
       if (!it) return '';
@@ -465,11 +487,12 @@
           : '')
         + (tagGroups.length
           ? `<div class="ideas-subsec"><h4>Tag suggestions</h4><div class="ideas-cards">${tagGroups.map((tg, idx) => {
-            const tgKey = keyOf(tg, 'ai_tag', tg.title);
+            const tgKey = tg.dismiss_key ? String(tg.dismiss_key).toLowerCase() : `ai_tag:${songSetSignature(tg.items)}`;
             const firstItem = Array.isArray(tg.items) ? tg.items[0] : null;
             const cov = reviewTrackCover(tg) || lookupItemCover(firstItem);
             const sig = songSetSignature(tg.items);
-            return `<article class="card ideas-item-card" data-aitagcard="${idx}"><div class="ideas-item-head">${aiCoverHtml(tg.title, cov)}<div class="grow"><div class="name">${esc(tg.title)}</div><div class="sub">${esc(tg.reason)}</div></div><span class="pill">${countOf((tg.items || []).length, 'songs')}</span></div><div class="ai-actions ideas-item-actions">${canTag() ? `<button class="btn sm primary" type="button" data-aitaggrp="${idx}">${icon('tag')} Review and publish tags</button>` : ''}<button class="btn sm ghost" type="button" data-ideanotthis="${esc(tgKey)}"${sig ? ` data-ideasig="${esc(`songs:${sig}`)}"` : ''}>Not this</button></div></article>`;
+            const tagSummary = tagGroupSummary(tg);
+            return `<article class="card ideas-item-card" data-aitagcard="${idx}"><div class="ideas-item-head">${aiCoverHtml(tg.title, cov)}<div class="grow"><div class="name">${esc(tg.title)}</div>${tagSummary ? `<div class="sub">${esc(tagSummary)}</div>` : ''}</div><span class="pill">${countOf((tg.items || []).length, 'songs')}</span></div><div class="ai-actions ideas-item-actions">${canTag() ? `<button class="btn sm primary" type="button" data-aitaggrp="${idx}">${icon('tag')} Review and publish tags</button>` : ''}<button class="btn sm ghost" type="button" data-ideanotthis="${esc(tgKey)}"${sig ? ` data-ideasig="${esc(`songs:${sig}`)}"` : ''}>Not this</button></div></article>`;
           }).join('')}</div></div>`
           : '')
         + (missing.length

@@ -2192,6 +2192,40 @@ fn song_set_signature<'a>(items: impl Iterator<Item = (Option<i64>, Option<&'a s
     keys.join("|")
 }
 
+fn proposed_tags_summary(items: &[ProposedItemTags]) -> String {
+    let mut labels: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for it in items {
+        for p in &it.proposed {
+            let key = p.label.to_ascii_lowercase();
+            if seen.insert(key) {
+                labels.push(p.label.clone());
+            }
+        }
+    }
+    if labels.is_empty() {
+        return String::new();
+    }
+    let shown: Vec<String> = labels.iter().take(4).map(|l| format!("#{l}")).collect();
+    if labels.len() > 4 {
+        format!("{} (+{} more)", shown.join(" "), labels.len() - 4)
+    } else {
+        shown.join(" ")
+    }
+}
+
+fn tag_group_dismiss_key(items: &[ProposedItemTags]) -> String {
+    let songs = song_set_signature(items.iter().map(|it| (it.track_id, it.uri.as_deref())));
+    let mut tags: Vec<String> = items
+        .iter()
+        .flat_map(|it| it.proposed.iter().map(|p| p.label.to_ascii_lowercase()))
+        .collect();
+    tags.sort();
+    tags.dedup();
+    let digest = blake3::hash(format!("{songs}\n{}", tags.join(",")).as_bytes()).to_hex();
+    format!("ai_tag:v1:{}", &digest[..24])
+}
+
 /// Parse smart-collection rules proposed by the AI library review. Unlike PR 1's Ask
 /// (`parse_suggested_rules`, tags only), library review also allows validated `genre`
 /// (on nodes where genres exist) and `year` range rules, combined with tags and locked to
@@ -3119,10 +3153,11 @@ where
                         })
                         .and_then(|tr| tr.album_id.map(|id| format!("/v1/library/albums/{id}/cover")))
                 });
-                let dismiss_key = format!("ai_tag:{}", title.to_ascii_lowercase());
+                let reason = proposed_tags_summary(&parsed.items);
+                let dismiss_key = tag_group_dismiss_key(&parsed.items);
                 tag_groups.push(AiLibraryTagGroupProposal {
                     title,
-                    reason: "Uses your tag spelling".into(),
+                    reason,
                     image,
                     items: parsed.items,
                     dismiss_key,
@@ -4105,5 +4140,184 @@ mod tests {
                 .as_ref()
                 .unwrap()
         )));
+    }
+
+    #[tokio::test]
+    async fn library_review_tag_card_shows_tags_and_not_this_keys_by_songs_and_tags() {
+        use axum::{routing::post, Json, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let tracks = vec![
+            make_source_track(
+                1,
+                "Fisherman",
+                "The Congos",
+                Some(1),
+                Some("Heart"),
+                None,
+                Some(1),
+                Some(1977),
+                &["Dub"],
+                &[],
+                &[],
+            ),
+            make_source_track(
+                2,
+                "Do You Love My Music",
+                "Horace Andy",
+                Some(2),
+                Some("Light"),
+                None,
+                Some(1),
+                Some(1977),
+                &["Roots"],
+                &[],
+                &[],
+            ),
+            make_source_track(
+                3,
+                "Blurred",
+                "Kiasmos",
+                Some(3),
+                Some("Blurred EP"),
+                None,
+                Some(1),
+                Some(2017),
+                &["Electronic"],
+                &["ambient"],
+                &[],
+            ),
+        ];
+        let (review, untagged_samples) = build_non_ai_library_review(&tracks, &[], 3, 3, vec![], None);
+
+        let step = Arc::new(AtomicUsize::new(0));
+        let step_clone = step.clone();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let n = step_clone.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let body = match n {
+                        0 => serde_json::json!({
+                            "reply": "Tag ideas.",
+                            "collections": [],
+                            "tag_groups": [{
+                                "title": "1970s Roots Dub",
+                                "items": [
+                                    { "id": "t1", "tags": ["roots", "dub"] },
+                                    { "id": "t2", "tags": ["dub", "reggae", "1970s", "classic"] }
+                                ]
+                            }],
+                            "missing_music": []
+                        }),
+                        1 => serde_json::json!({
+                            "reply": "Tag ideas again.",
+                            "collections": [],
+                            "tag_groups": [{
+                                "title": "Completely Different Title",
+                                "items": [
+                                    { "id": "t1", "tags": ["roots", "dub"] },
+                                    { "id": "t2", "tags": ["dub", "reggae", "1970s", "classic"] }
+                                ]
+                            }],
+                            "missing_music": []
+                        }),
+                        _ => serde_json::json!({
+                            "reply": "Different tags.",
+                            "collections": [],
+                            "tag_groups": [{
+                                "title": "Different Tags",
+                                "items": [
+                                    { "id": "t1", "tags": ["electronic"] },
+                                    { "id": "t2", "tags": ["synth"] }
+                                ]
+                            }],
+                            "missing_music": []
+                        }),
+                    };
+                    Json(serde_json::json!({
+                        "choices": [{ "message": { "content": body.to_string() } }]
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let http = reqwest::Client::new();
+        let base = format!("http://{addr}/v1");
+        let mk_target = || ChatTarget {
+            provider: AiProvider::OpenAiCompatible,
+            base_url: &base,
+            model: "m1",
+            secret: None,
+        };
+
+        let r1 = run_library_review_ask_loop(
+            &http,
+            mk_target(),
+            &review,
+            &tracks,
+            &untagged_samples,
+            &[],
+            true,
+            None,
+            |_| async { Vec::new() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(r1.tag_groups.len(), 1);
+        assert_eq!(r1.tag_groups[0].reason, "#roots #dub #reggae #1970s (+1 more)");
+        assert!(!r1.tag_groups[0].reason.contains("Uses your tag spelling"));
+
+        let dismissed_key = r1.tag_groups[0].dismiss_key.clone();
+
+        let mut r2 = run_library_review_ask_loop(
+            &http,
+            mk_target(),
+            &review,
+            &tracks,
+            &untagged_samples,
+            &[],
+            true,
+            None,
+            |_| async { Vec::new() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(r2.tag_groups[0].dismiss_key, dismissed_key);
+        filter_ai_review_dismissed(&mut r2, std::slice::from_ref(&dismissed_key));
+        assert!(
+            r2.tag_groups.is_empty(),
+            "same songs+tags under another title must stay dismissed: {:?}",
+            r2.tag_groups
+        );
+
+        let mut r3 = run_library_review_ask_loop(
+            &http,
+            mk_target(),
+            &review,
+            &tracks,
+            &untagged_samples,
+            &[],
+            true,
+            None,
+            |_| async { Vec::new() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(r3.tag_groups[0].reason, "#electronic #synth");
+        filter_ai_review_dismissed(&mut r3, std::slice::from_ref(&dismissed_key));
+        assert_eq!(
+            r3.tag_groups.len(),
+            1,
+            "different proposed tags for those songs must not be suppressed"
+        );
     }
 }

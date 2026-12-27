@@ -1706,6 +1706,12 @@ async fn ai_library_review_non_ai_dismiss_threshold_and_ai_proposals() {
         "user spelling dnb kept: {proposed_tags:?}"
     );
     assert!(!proposed_tags.iter().any(|l| l.contains("script")));
+    let tg_reason = ai_rev["tag_groups"][0]["reason"].as_str().unwrap_or("");
+    assert!(
+        tg_reason.contains("#dnb"),
+        "tag group reason must show proposed tags: {tg_reason}"
+    );
+    assert!(!tg_reason.contains("Uses your tag spelling"));
     assert!(
         !ai_rev["missing_music"].as_array().unwrap().is_empty(),
         "verified search result returned: {ai_rev}"

@@ -321,9 +321,9 @@ function installLibraryRoutes(page, opts = {}) {
       const tagGroups = [
         {
           title: '1970s Roots Dub',
-          reason: 'Uses your tag spelling',
+          reason: '#roots-dub #dub',
           image: '/v1/library/albums/4/cover',
-          dismiss_key: 'ai_tag:1970s roots dub',
+          dismiss_key: 'ai_tag:v1:1970s-roots-dub-sample',
           items: [
             {
               uri: REAL_TRACKS[3].canonical_uri,
@@ -346,9 +346,9 @@ function installLibraryRoutes(page, opts = {}) {
         // Duplicate of non-AI Untagged Dub below (same 4 songs): must be shown once!
         {
           title: 'Untagged Dub songs',
-          reason: 'Uses your tag spelling',
+          reason: '#dub',
           image: '/v1/library/albums/4/cover',
-          dismiss_key: 'ai_tag:untagged dub songs',
+          dismiss_key: 'ai_tag:v1:untagged-dub-sample',
           items: [REAL_TRACKS[3], REAL_TRACKS[5], REAL_TRACKS[8], REAL_TRACKS[4]].map((t) => ({
             uri: t.canonical_uri,
             track_id: t.id,
@@ -677,6 +677,8 @@ function installLibraryRoutes(page, opts = {}) {
       check(ideasText.includes('Tag suggestions'), `${tag} shows Tag suggestions heading`);
       check(ideasText.includes('Stays up to date'), `${tag} shows Stays up to date note`);
       check((await p.locator('[data-aicolcard="0"] .name').textContent()).trim() === 'Dub, 1975 to 1985', `${tag} AI smart collection title matches rules`);
+      const aiTagSub = (await p.locator('[data-aitagcard="0"] .sub').textContent()).trim();
+      check(aiTagSub === '#roots-dub #dub' && !/Uses your tag spelling/i.test(aiTagSub), `${tag} AI tag card shows proposed tags (${aiTagSub})`);
       check((await p.locator('[data-aicolcard="0"] [data-ideanotthis]').count()) === 1, `${tag} AI collection card has Not this`);
       check((await p.locator('[data-aitagcard="0"] [data-ideanotthis]').count()) === 1, `${tag} AI tag group has Not this`);
       check((await p.locator('[data-aimiss="0"] [data-ideanotthis]').count()) === 1, `${tag} AI missing music has Not this`);

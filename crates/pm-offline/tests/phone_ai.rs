@@ -753,6 +753,12 @@ async fn phone_ai_tag_proposals_apply_and_undo() {
     .await;
     assert_eq!(st, StatusCode::OK, "phone AI library review: {p_ai_rev}");
     assert_eq!(p_ai_rev["collections"][0]["title"], "#jungle");
+    let tg_reason = p_ai_rev["tag_groups"][0]["reason"].as_str().unwrap_or("");
+    assert!(
+        tg_reason.contains("#dub"),
+        "phone tag group reason must show proposed tags: {tg_reason}"
+    );
+    assert!(!tg_reason.contains("Uses your tag spelling"));
     assert!(
         p_ai_rev["missing_music"].as_array().unwrap().is_empty(),
         "library song 'Mono Dub' must not be offered as missing_music: {p_ai_rev}"
