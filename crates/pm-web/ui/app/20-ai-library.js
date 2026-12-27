@@ -590,7 +590,7 @@
         if (runBtn) runBtn.disabled = false;
         if (errEl) {
           errEl.hidden = false;
-          errEl.innerHTML = `${esc((er && er.message) || 'Could not ask the AI server.')} <button class="btn sm ghost" type="button" id="ideas-ai-retry">Try again</button>`;
+          errEl.innerHTML = `${esc((er && er.message) || 'Could not ask the AI server.')} <button class="btn sm ghost again" type="button" id="ideas-ai-retry">Try again</button>`;
           const rb = $('#ideas-ai-retry', errEl);
           if (rb) rb.onclick = () => runAiReview();
         }
@@ -612,7 +612,7 @@
         if (runBtn) runBtn.disabled = false;
         if (errEl) {
           errEl.hidden = false;
-          errEl.innerHTML = 'Stopped. <button class="btn sm ghost" type="button" id="ideas-ai-retry">Try again</button>';
+          errEl.innerHTML = 'Stopped. <button class="btn sm ghost again" type="button" id="ideas-ai-retry">Try again</button>';
           const rb = $('#ideas-ai-retry', errEl);
           if (rb) rb.onclick = () => runAiReview();
         }
