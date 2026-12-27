@@ -44,9 +44,14 @@ impl Default for FakeAi {
     }
 }
 
-async fn handle_openai(State(st): State<Arc<FakeAi>>) -> Response {
+async fn handle_openai(State(st): State<Arc<FakeAi>>, Json(body): Json<Value>) -> Response {
     let step = st.calls.fetch_add(1, Ordering::SeqCst);
     let mode = *st.mode.lock().unwrap();
+    let is_tag_req = body["messages"].as_array().is_some_and(|msgs| {
+        msgs.iter()
+            .filter_map(|m| m["content"].as_str())
+            .any(|c| c.contains("\"targets\":"))
+    });
     match mode {
         Mode::CutOff => Json(json!({
             "choices": [{ "message": { "content": "{\"action\": \"pick\"" } }]
@@ -61,6 +66,17 @@ async fn handle_openai(State(st): State<Arc<FakeAi>>) -> Response {
             .into_response()
         }
         Mode::OkOpenAi | Mode::OkAnthropic => {
+            if is_tag_req {
+                let content = json!({
+                    "reply": "Phone tag proposals.",
+                    "items": [{
+                        "id": "t1",
+                        "tags": ["drum-and-bass", "jungle", "deep-house", "<script>bad</script>"]
+                    }]
+                })
+                .to_string();
+                return Json(json!({ "choices": [{ "message": { "content": content } }] })).into_response();
+            }
             if step == 0 {
                 return Json(json!({
                     "choices": [{ "message": { "content": r#"{"action":"search","queries":[{"query":"Mono","source":"library"}]}"# } }]
@@ -416,4 +432,216 @@ async fn phone_ai_stays_local_works_with_both_formats_and_stops() {
     .await;
     assert_eq!(st, StatusCode::OK, "{ant}");
     assert_eq!(ant["picks"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn phone_ai_tag_proposals_apply_and_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let phone = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "test".into(),
+        pubky: Some(PUBKY.into()),
+        tidal: Default::default(),
+    })
+    .unwrap();
+    let key = phone.key().to_string();
+    let (addr, _srv) = pm_offline::phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://{addr}");
+    let (ai_state, ai_url, _ai_srv) = spawn_fake_ai().await;
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+
+    // Upload a song with a MusicBrainz id so the phone can tag it
+    let uri = format!("https://musicbrainz.org/recording/{MBID_PHONE}");
+    let uri_vocab = "https://musicbrainz.org/recording/00000000-0000-0000-0000-000000000203";
+    let flac = tagged_flac(&[
+        "TITLE=Stepper",
+        "ARTIST=Mala",
+        &format!("MUSICBRAINZ_TRACKID={MBID_PHONE}"),
+    ]);
+    let (st, up) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/library/uploads",
+        Some(json!({ "name": "stepper.flac", "size": flac.len() })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let uid = up["id"].as_str().unwrap().to_string();
+    let put_resp = http
+        .put(format!("{base}/v1/library/uploads/{uid}?offset=0"))
+        .bearer_auth(&key)
+        .body(flac)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status().as_u16(), 200);
+    let track_id = phone.songs().list()[0].id;
+
+    // Configure OpenAI-compatible AI
+    let (st, _) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/ai/settings",
+        Some(json!({
+            "enabled": true,
+            "provider": "openai_compatible",
+            "base_url": ai_url,
+            "model": "phone-tagger"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Pre-seed phone tags: #dnb on another song (so AI knows user's spelling) and #jungle on uri
+    let (st, _) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": uri_vocab, "label": "dnb" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": uri, "label": "jungle" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    *ai_state.mode.lock().unwrap() = Mode::OkOpenAi;
+    let (st, prop) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/ai/tag-proposals",
+        Some(json!({ "items": [{ "track_id": track_id }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "phone proposals: {prop}");
+    let proposed: Vec<&str> = prop["items"][0]["proposed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(proposed, vec!["dnb", "deep-house"]);
+
+    // Verify nothing was added before apply
+    let (st, before) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/tags?track_id={track_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(before["tags"].as_array().unwrap().len(), 1);
+
+    // Apply approved pairs (including pre-existing #jungle to confirm skipped_existing & safe Undo)
+    let (st, applied) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/ai/tags/apply",
+        Some(json!({
+            "pairs": [
+                { "track_id": track_id, "label": "jungle" },
+                { "track_id": track_id, "label": "dnb" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "phone apply: {applied}");
+    assert_eq!(applied["skipped_existing"], 1);
+    let added = applied["added"].as_array().unwrap();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0]["label"], "dnb");
+
+    // Undo removes ONLY newly added #dnb, keeping pre-existing #jungle
+    let (st, undone) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/ai/tags/undo",
+        Some(json!({ "pairs": added })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "phone undo: {undone}");
+    assert_eq!(undone["removed"], 1);
+
+    // Empty-target pair in Undo MUST be rejected (never triggers account-wide delete)
+    let (st, _) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/ai/tags/undo",
+        Some(json!({ "pairs": [{ "label": "jungle" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Mid-batch write failure on second pair rolls back the first pair cleanly
+    let bad_post_uri = format!("pubky://{PUBKY}/pub/social/v1/posts/0035WKVKQDHSM");
+    let (st, rb_err) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/ai/tags/apply",
+        Some(json!({
+            "pairs": [
+                { "track_id": track_id, "label": "should-rollback" },
+                { "uri": bad_post_uri, "label": "private-fail" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "phone mid-batch fail: {rb_err}");
+    assert!(
+        rb_err["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("public before tagging it"),
+        "expected put() post-guard refusal after pair 1 wrote: {rb_err}"
+    );
+
+    let (st, after_undo) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/tags?track_id={track_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let final_labels: Vec<&str> = after_undo["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert!(!final_labels.contains(&"should-rollback"));
+    assert_eq!(final_labels, vec!["jungle"]);
+    drop(phone);
 }

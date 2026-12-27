@@ -412,3 +412,4 @@ ui-tag-ranking.js tag-ranking-shots
 ui-collection-suggestions.js collection-suggestions-shots
 ui-collection-suggestions-quiet.js collection-suggestions-quiet-shots
 ui-ai-ask.js ai-ask-shots
+ui-ai-tags.js ai-tags-shots

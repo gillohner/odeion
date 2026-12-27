@@ -666,6 +666,9 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/ai/status"),
             (Post, "/ai/ask"),
             (Post, "/ai/stop"),
+            (Post, "/ai/tag-proposals"),
+            (Post, "/ai/tags/apply"),
+            (Post, "/ai/tags/undo"),
         ],
     ),
     (
@@ -1523,6 +1526,9 @@ mod tests {
                                     (Verb::Get, "/ai/status")
                                         | (Verb::Post, "/ai/ask")
                                         | (Verb::Post, "/ai/stop")
+                                        | (Verb::Post, "/ai/tag-proposals")
+                                        | (Verb::Post, "/ai/tags/apply")
+                                        | (Verb::Post, "/ai/tags/undo")
                                 );
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");

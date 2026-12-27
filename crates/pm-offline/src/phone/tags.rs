@@ -318,6 +318,151 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
     Json(json!({ "deleted": deleted, "uri": target_url, "tags": tags })).into_response()
 }
 
+/// Apply an approved batch of proposed `(uri/track_id, label)` pairs via `put`.
+/// Skips tags already present and returns ONLY the newly added pairs.
+pub(crate) async fn batch_apply(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchPair]) -> Response {
+    if pairs.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "at least one tag pair is required");
+    }
+    if pairs.len() > pm_pubky::ai::AI_MAX_BATCH_PAIRS {
+        return err(
+            StatusCode::BAD_REQUEST,
+            &format!("at most {} tag pairs per batch", pm_pubky::ai::AI_MAX_BATCH_PAIRS),
+        );
+    }
+
+    let mut normalized = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let (uri, track_id) = pm_pubky::ai::parse_synthetic_track_uri(pair.uri.as_deref(), pair.track_id);
+        let url = match data::item_url(p, uri.as_deref(), track_id) {
+            Ok(u) => u,
+            Err(e) => return source_err(e),
+        };
+        let label = match normal_label(&pair.label) {
+            Ok(l) => l,
+            Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+        };
+        normalized.push((url, label));
+    }
+
+    let local = match data::load(p) {
+        Ok(l) => l,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    let mut have: HashSet<(String, String)> = local
+        .tags
+        .values()
+        .map(|t| {
+            let l = normal_label(&t.label).unwrap_or_else(|_| t.label.clone());
+            (t.uri.clone(), l)
+        })
+        .collect();
+
+    let mut added: Vec<pm_pubky::ai::TagBatchPair> = Vec::new();
+    let mut skipped_existing = 0usize;
+
+    for (url, label) in normalized {
+        if !have.insert((url.clone(), label.clone())) {
+            skipped_existing += 1;
+            continue;
+        }
+        let resp = put(
+            State(p.clone()),
+            Json(PutTag {
+                uri: Some(url.clone()),
+                track_id: None,
+                label: label.clone(),
+            }),
+        )
+        .await;
+        if !resp.status().is_success() {
+            if !added.is_empty() {
+                let _ = undo_pairs(p, &added).await;
+            }
+            return resp;
+        }
+        added.push(pm_pubky::ai::TagBatchPair {
+            uri: Some(url),
+            track_id: None,
+            label,
+        });
+    }
+
+    Json(pm_pubky::ai::TagBatchApplyResponse {
+        added,
+        skipped_existing,
+    })
+    .into_response()
+}
+
+async fn undo_pairs(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchPair]) -> Result<usize, Box<Response>> {
+    let mut validated = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let (uri, track_id) = pm_pubky::ai::parse_synthetic_track_uri(pair.uri.as_deref(), pair.track_id);
+        if uri.is_none() && track_id.is_none() {
+            return Err(Box::new(err(
+                StatusCode::BAD_REQUEST,
+                "each pair needs uri or track_id",
+            )));
+        }
+        validated.push((
+            uri.clone(),
+            if uri.is_some() { None } else { track_id },
+            pair.label.as_str(),
+        ));
+    }
+
+    let mut removed = 0usize;
+    for (uri, track_id, raw_label) in validated {
+        let label = match normal_label(raw_label) {
+            Ok(l) => l,
+            Err(_) => continue,
+        };
+        let resp = delete(
+            State(p.clone()),
+            Query(TagQuery {
+                uri,
+                track_id,
+                album_id: None,
+                artist_id: None,
+                label: Some(label),
+            }),
+        )
+        .await;
+        let status = resp.status();
+        if status.is_success() {
+            if let Ok(bytes) = axum::body::to_bytes(resp.into_body(), 64 * 1024).await {
+                if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                    removed += v["deleted"].as_u64().unwrap_or(0) as usize;
+                    continue;
+                }
+            }
+            removed += 1;
+        } else if !matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            return Err(Box::new(resp));
+        }
+    }
+    Ok(removed)
+}
+
+/// Undo ONLY the `(uri, label)` pairs newly added by a previous `batch_apply` response.
+pub(crate) async fn batch_undo(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchPair]) -> Response {
+    if pairs.len() > pm_pubky::ai::AI_MAX_BATCH_PAIRS {
+        return err(
+            StatusCode::BAD_REQUEST,
+            &format!("at most {} tag pairs per undo", pm_pubky::ai::AI_MAX_BATCH_PAIRS),
+        );
+    }
+
+    match undo_pairs(p, pairs).await {
+        Ok(removed) => Json(pm_pubky::ai::TagBatchUndoResponse { removed }).into_response(),
+        Err(resp) => *resp,
+    }
+}
+
 /// `POST /v1/tags/tracks { label, track_ids }`.
 pub(crate) async fn tracks(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>) -> Response {
     if body.track_ids.is_empty() || body.track_ids.len() > 2000 {

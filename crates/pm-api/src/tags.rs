@@ -34,11 +34,18 @@ pub(crate) fn make_tag(uri: &MusicUri, label: &str) -> Result<(PubkySocialTag, S
 
 /// The taggable URL for an item reference: either a public Pubky post URI (e.g. a shared
 /// collection) or a canonical music URL from the library/lookup.
-fn target_url(lib: &Library, r: &ItemRef) -> Result<String, ApiError> {
+pub(crate) fn target_url(lib: &Library, r: &ItemRef) -> Result<String, ApiError> {
     if let Some(post) = r.uri.as_deref().and_then(pm_pubky::schemas::post_uri) {
         return Ok(post);
     }
     Ok(canonical_for(lib, r)?.to_url())
+}
+
+pub(crate) fn pending_for_track(lib: &Library, track_id: i64) -> Vec<String> {
+    pending(lib)
+        .get(&track_id)
+        .map(|list| list.iter().map(|(l, _)| l.clone()).collect())
+        .unwrap_or_default()
 }
 
 fn target(r: &TagRef) -> ItemRef {
@@ -689,6 +696,260 @@ pub(crate) async fn delete(
         kept,
     })
     .into_response())
+}
+
+/// Apply an approved batch of proposed `(uri/track_id, label)` pairs using the exact single-tag
+/// path (`put`). Skips tags already on that item and returns ONLY the newly added pairs so Undo
+/// never removes pre-existing tags.
+pub(crate) async fn batch_apply(
+    s: &Arc<NodeState>,
+    c: &Caller,
+    pairs: &[pm_pubky::ai::TagBatchPair],
+) -> Result<Response, ApiError> {
+    if pairs.is_empty() {
+        return Err(ApiError::bad_request("at least one tag pair is required"));
+    }
+    if pairs.len() > pm_pubky::ai::AI_MAX_BATCH_PAIRS {
+        return Err(ApiError::bad_request(format!(
+            "at most {} tag pairs per batch",
+            pm_pubky::ai::AI_MAX_BATCH_PAIRS
+        )));
+    }
+
+    let mut normalized = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let (uri, track_id) = pm_pubky::ai::parse_synthetic_track_uri(pair.uri.as_deref(), pair.track_id);
+        if uri.is_none() && track_id.is_none() {
+            return Err(ApiError::bad_request("each pair needs uri or track_id"));
+        }
+        let label = normal_label(&pair.label)?;
+        normalized.push((uri, track_id, label));
+    }
+
+    let mut added: Vec<pm_pubky::ai::TagBatchPair> = Vec::new();
+    let mut skipped_existing = 0usize;
+
+    if let Some(key) = listener(c) {
+        let resolved = {
+            let lib = s.library.lock().expect("library poisoned");
+            let mut out = Vec::with_capacity(normalized.len());
+            for (uri_opt, track_id_opt, label) in normalized {
+                let url = target_url(
+                    &lib,
+                    &ItemRef {
+                        uri: uri_opt,
+                        track_id: track_id_opt,
+                        album_id: None,
+                        artist_id: None,
+                        at: None,
+                    },
+                )?;
+                out.push((url, label));
+            }
+            out
+        };
+
+        let existing_rows = crate::personal_tags::all_tags(s, key).await?;
+        let mut have: HashSet<(String, String)> = existing_rows
+            .into_iter()
+            .map(|t| {
+                let l = pm_pubky::tags_util::normal_label(&t.label).unwrap_or(t.label);
+                (t.uri, l)
+            })
+            .collect();
+
+        for (url, label) in resolved {
+            if !have.insert((url.clone(), label.clone())) {
+                skipped_existing += 1;
+                continue;
+            }
+            let resp = match put(
+                State(s.clone()),
+                Extension(c.clone()),
+                Json(TagRef {
+                    uri: Some(url.clone()),
+                    track_id: None,
+                    album_id: None,
+                    artist_id: None,
+                    label: Some(label.clone()),
+                    include_pending: None,
+                }),
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    if !added.is_empty() {
+                        if let Err(ue) = batch_undo(s, c, &added).await {
+                            tracing::warn!("batch tag rollback failed: {}", ue.message);
+                        }
+                    }
+                    return Err(e);
+                }
+            };
+            if !resp.status().is_success() {
+                if !added.is_empty() {
+                    if let Err(ue) = batch_undo(s, c, &added).await {
+                        tracing::warn!("batch tag rollback failed: {}", ue.message);
+                    }
+                }
+                return Ok(resp);
+            }
+            added.push(pm_pubky::ai::TagBatchPair {
+                uri: Some(url),
+                track_id: None,
+                label,
+            });
+        }
+    } else {
+        let resolved = {
+            let lib = s.library.lock().expect("library poisoned");
+            let waits = pending(&lib);
+            let mut out = Vec::with_capacity(normalized.len());
+            let mut seen: HashSet<(Option<i64>, Option<String>, String)> = HashSet::new();
+            for (uri_opt, track_id_opt, label) in normalized {
+                let r = TagRef {
+                    uri: uri_opt,
+                    track_id: track_id_opt,
+                    album_id: None,
+                    artist_id: None,
+                    label: Some(label.clone()),
+                    include_pending: None,
+                };
+                let (canon_uri, eff_tid, already) = if let Some(id) = unmatched_track(&lib, &r)? {
+                    let exists = waits
+                        .get(&id)
+                        .is_some_and(|list| list.iter().any(|(l, _)| *l == label));
+                    (None, Some(id), exists)
+                } else {
+                    let url = target_url(&lib, &target(&r))?;
+                    let exists = lib.list_tags(Some(&url))?.into_iter().any(|t| t.label == label);
+                    (Some(url), None, exists)
+                };
+                let dedup_key = if canon_uri.is_some() {
+                    (None, canon_uri.clone(), label.clone())
+                } else {
+                    (eff_tid, None, label.clone())
+                };
+                let skip = already || !seen.insert(dedup_key);
+                out.push((canon_uri, eff_tid, label, skip));
+            }
+            out
+        };
+
+        for (canon_uri, eff_tid, label, skip) in resolved {
+            if skip {
+                skipped_existing += 1;
+                continue;
+            }
+            let resp = match put(
+                State(s.clone()),
+                Extension(c.clone()),
+                Json(TagRef {
+                    uri: canon_uri.clone(),
+                    track_id: eff_tid,
+                    album_id: None,
+                    artist_id: None,
+                    label: Some(label.clone()),
+                    include_pending: None,
+                }),
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    if !added.is_empty() {
+                        if let Err(ue) = batch_undo(s, c, &added).await {
+                            tracing::warn!("batch tag rollback failed: {}", ue.message);
+                        }
+                    }
+                    return Err(e);
+                }
+            };
+            if !resp.status().is_success() {
+                if !added.is_empty() {
+                    if let Err(ue) = batch_undo(s, c, &added).await {
+                        tracing::warn!("batch tag rollback failed: {}", ue.message);
+                    }
+                }
+                return Ok(resp);
+            }
+            added.push(pm_pubky::ai::TagBatchPair {
+                uri: canon_uri,
+                track_id: eff_tid,
+                label,
+            });
+        }
+    }
+
+    Ok(Json(pm_pubky::ai::TagBatchApplyResponse {
+        added,
+        skipped_existing,
+    })
+    .into_response())
+}
+
+/// Remove ONLY the pairs that were newly added by a previous `batch_apply` response.
+pub(crate) async fn batch_undo(
+    s: &Arc<NodeState>,
+    c: &Caller,
+    pairs: &[pm_pubky::ai::TagBatchPair],
+) -> Result<pm_pubky::ai::TagBatchUndoResponse, ApiError> {
+    if pairs.len() > pm_pubky::ai::AI_MAX_BATCH_PAIRS {
+        return Err(ApiError::bad_request(format!(
+            "at most {} tag pairs per undo",
+            pm_pubky::ai::AI_MAX_BATCH_PAIRS
+        )));
+    }
+    let mut validated = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let (uri, track_id) = pm_pubky::ai::parse_synthetic_track_uri(pair.uri.as_deref(), pair.track_id);
+        if uri.is_none() && track_id.is_none() {
+            return Err(ApiError::bad_request("each pair needs uri or track_id"));
+        }
+        validated.push((
+            uri.clone(),
+            if uri.is_some() { None } else { track_id },
+            pair.label.as_str(),
+        ));
+    }
+    let mut removed = 0usize;
+    for (uri, track_id, raw_label) in validated {
+        let label = match normal_label(raw_label) {
+            Ok(l) => l,
+            Err(_) => continue,
+        };
+        let query = TagRef {
+            uri,
+            track_id,
+            album_id: None,
+            artist_id: None,
+            label: Some(label),
+            include_pending: None,
+        };
+        match delete(State(s.clone()), Extension(c.clone()), Query(query)).await {
+            Ok(resp) if resp.status().is_success() => {
+                removed += 1;
+            }
+            Ok(resp) => {
+                if matches!(resp.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                    return Err(ApiError::new(
+                        resp.status(),
+                        "not allowed to remove tags for this account",
+                    ));
+                }
+            }
+            Err(e) => {
+                if !matches!(
+                    e.status,
+                    StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY
+                ) {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    Ok(pm_pubky::ai::TagBatchUndoResponse { removed })
 }
 
 /// Takes the waiting tags `gone(track, label)` out; how many there were.

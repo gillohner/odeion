@@ -82,6 +82,11 @@ async fn handle_openai(State(st): State<Arc<FakeAiState>>, req: Request) -> Resp
     let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
     let step = st.calls.fetch_add(1, Ordering::SeqCst);
     let mode = *st.mode.lock().unwrap();
+    let is_tag_req = body["messages"].as_array().is_some_and(|msgs| {
+        msgs.iter()
+            .filter_map(|m| m["content"].as_str())
+            .any(|c| c.contains("\"targets\":"))
+    });
 
     if let Some(msgs) = body["messages"].as_array() {
         let joined = msgs
@@ -163,6 +168,23 @@ async fn handle_openai(State(st): State<Arc<FakeAiState>>, req: Request) -> Resp
             Json(json!({ "choices": [{ "message": { "content": content } }] })).into_response()
         }
         AiMode::NormalOpenAi | AiMode::NormalAnthropic => {
+            if is_tag_req {
+                let content = json!({
+                    "reply": "Proposed tags using your spelling.",
+                    "items": [
+                        {
+                            "id": "t1",
+                            "tags": ["drum-and-bass", "<script>bad</script>", "dub", "breakbeat", "unknown"]
+                        },
+                        {
+                            "id": "t2",
+                            "tags": ["deep-dub", "jungle"]
+                        }
+                    ]
+                })
+                .to_string();
+                return Json(json!({ "choices": [{ "message": { "content": content } }] })).into_response();
+            }
             if step == 0 {
                 return Json(json!({
                     "choices": [{ "message": { "content": r#"{"action":"search","queries":[{"query":"dub","tags":["dub"],"source":"pinakes"},{"query":"Midnight","source":"library"}]}"# } }]
@@ -205,8 +227,24 @@ async fn handle_anthropic(State(st): State<Arc<FakeAiState>>, req: Request) -> R
     if ver != "2023-06-01" {
         return (StatusCode::BAD_REQUEST, "missing anthropic-version").into_response();
     }
+    let bytes = req.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    let is_tag_req = body["messages"].as_array().is_some_and(|msgs| {
+        msgs.iter()
+            .filter_map(|m| m["content"].as_str())
+            .any(|c| c.contains("\"targets\":"))
+    });
     let step = st.calls.fetch_add(1, Ordering::SeqCst);
-    let content = if step == 0 {
+    if *st.mode.lock().unwrap() == AiMode::CutOffJson {
+        return Json(json!({ "content": [{ "type": "text", "text": "{\"items\": [" }] })).into_response();
+    }
+    let content = if is_tag_req {
+        json!({
+            "reply": "Anthropic proposed tags",
+            "items": [{ "id": "t1", "tags": ["roots", "dub-plate"] }]
+        })
+        .to_string()
+    } else if step == 0 {
         r#"{"action":"search","queries":[{"query":"Midnight","tags":["dub"],"source":"library"}]}"#
             .to_string()
     } else {
@@ -852,4 +890,436 @@ async fn ai_access_secrets_grounding_injection_errors_and_stop() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(cleared["has_key"], false);
+}
+
+#[tokio::test]
+async fn ai_tags_proposals_apply_and_undo_work_for_owner_and_listener() {
+    let (ai_state, ai_url, _ai_task) = spawn_fake_ai().await;
+    let (disc_url, _hits, _ptask) = spawn_fake_discovery().await;
+    let (s, app, _dir) = setup_node(&disc_url).await;
+
+    let app_tok = pm_api::app_passwords::make(&s, "test-app").unwrap().password;
+    let listener = pm_api::accounts::mint(&s, ALICE).unwrap();
+
+    // Use seeded tracks: track 1 (MBID_GOOD, already has #dub), track 2 (MBID_PINAKES, gets #dnb & #jungle),
+    // and track 4 (unmatched local file for owner pending tag).
+    let uri1 = format!("https://musicbrainz.org/recording/{MBID_GOOD}");
+    let uri2 = format!("https://musicbrainz.org/recording/{MBID_PINAKES}");
+    let (tid1, tid2, tid3) = {
+        let lib = s.library.lock().unwrap();
+        let t1 = 1i64;
+        let t2 = 2i64;
+        let t3 = lib
+            .upsert_track(&Track {
+                id: None,
+                title: "Local Tape".into(),
+                artists: vec![Artist {
+                    id: None,
+                    name: "King Tubby".into(),
+                    mbid: None,
+                }],
+                album: None,
+                track_no: None,
+                disc_no: None,
+                duration_ms: Some(120_000),
+                file: AudioFile {
+                    path: "/music/local-demo.flac".into(),
+                    size_bytes: 1234,
+                    mtime_unix: 10,
+                    container: "flac".into(),
+                    format: AudioFormat::pcm(44_100, 16, 2),
+                    duration_ms: Some(120_000),
+                },
+                recording_mbid: None,
+                isrc: None,
+                acoustid: None,
+                canonical: None,
+                replaygain_track_gain_db: None,
+                replaygain_album_gain_db: None,
+                genres: vec![],
+            })
+            .unwrap();
+        lib.add_tag("tag-existing-dnb", &uri2, "dnb", 1).unwrap();
+        lib.add_tag("tag-existing-jungle", &uri2, "jungle", 3).unwrap();
+        (t1, t2, t3.0)
+    };
+
+    // App password cannot call /v1/ai/tag-proposals, /v1/ai/tags/apply, or /v1/ai/tags/undo
+    let (st, _) = call(
+        &app,
+        Some(&app_tok),
+        Method::POST,
+        "/v1/ai/tag-proposals",
+        Some(json!({ "items": [{ "track_id": tid1 }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = call(
+        &app,
+        Some(&app_tok),
+        Method::POST,
+        "/v1/ai/tags/apply",
+        Some(json!({ "pairs": [{ "uri": uri1, "label": "roots" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = call(
+        &app,
+        Some(&app_tok),
+        Method::POST,
+        "/v1/ai/tags/undo",
+        Some(json!({ "pairs": [{ "uri": uri1, "label": "roots" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Enable AI
+    let (st, _) = call(
+        &app,
+        Some(OWNER),
+        Method::PUT,
+        "/v1/ai/settings",
+        Some(json!({
+            "enabled": true,
+            "provider": "openai_compatible",
+            "base_url": ai_url,
+            "model": "tag-model",
+            "api_key": "sk-test-tag"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Propose tags for track 1 & track 2:
+    // - "drum-and-bass" maps to owner's existing vocab spelling "dnb"
+    // - "dub" is already on track 1 -> skipped
+    // - "<script>bad</script>" and "unknown" -> filtered out cleanly
+    // - "jungle" is already on track 2 -> skipped
+    let (st, prop) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/tag-proposals",
+        Some(json!({
+            "scope": "queue",
+            "items": [
+                { "track_id": tid1 },
+                { "uri": format!("track:{tid2}") }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "tag proposals: {prop}");
+    let items = prop["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let t1_labels: Vec<&str> = items[0]["proposed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(t1_labels, vec!["dnb", "breakbeat"]);
+    assert!(!t1_labels.contains(&"dub"));
+    assert!(prop["dropped_count"].as_u64().unwrap() >= 2);
+
+    // Nothing was published just from proposing (2 from setup_node + 2 added here = 4)
+    let (st, tags_before) = call(&app, Some(OWNER), Method::GET, "/v1/tags", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(tags_before["tags"].as_array().unwrap().len(), 4);
+
+    // Publish only approved subset (+ intentionally include already-existing #dub on uri1 to prove
+    // apply records ONLY genuinely newly added tags and Undo preserves pre-existing #dub)
+    let (st, applied) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/tags/apply",
+        Some(json!({
+            "pairs": [
+                { "uri": uri1.clone(), "label": "dub" },
+                { "uri": uri1.clone(), "label": "dnb" },
+                { "uri": format!("track:{tid3}"), "label": "demo" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "apply: {applied}");
+    assert_eq!(applied["skipped_existing"], 1);
+    let added = applied["added"].as_array().unwrap();
+    assert_eq!(added.len(), 2);
+    // Matched URI pair must not carry track_id so Undo cannot hit a re-matched track URL later
+    let uri1_added = added
+        .iter()
+        .find(|p| p["uri"].as_str() == Some(uri1.as_str()))
+        .expect("matched uri1 pair present in added");
+    assert!(
+        uri1_added["track_id"].is_null(),
+        "matched URI pair should omit track_id: {uri1_added:?}"
+    );
+
+    // Unmatched track 3 received pending tag, uri1 now has #dub + #dnb
+    let (st, t1_tags) = call(
+        &app,
+        Some(OWNER),
+        Method::GET,
+        &format!("/v1/tags?track_id={tid1}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let t1_labels_after: Vec<&str> = t1_tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["label"].as_str().unwrap())
+        .collect();
+    assert!(t1_labels_after.contains(&"dub"));
+    assert!(t1_labels_after.contains(&"dnb"));
+
+    // Undo batch removes ONLY newly added tags (#dnb on uri1 and #demo on track 3); #dub stays!
+    let (st, undone) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/tags/undo",
+        Some(json!({ "pairs": added })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "undo: {undone}");
+    assert_eq!(undone["removed"], 2);
+
+    // Empty-target pair in Undo MUST be rejected (never triggers library-wide delete)
+    let (st, _) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/tags/undo",
+        Some(json!({ "pairs": [{ "uri": null, "track_id": null, "label": "dub" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Invalid second pair in apply MUST fail before writing first pair
+    let (st, _) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/tags/apply",
+        Some(json!({
+            "pairs": [
+                { "uri": uri1.clone(), "label": "deep-dub" },
+                { "track_id": 999999, "label": "bad-target" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (st, t1_after_undo) = call(
+        &app,
+        Some(OWNER),
+        Method::GET,
+        &format!("/v1/tags?track_id={tid1}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let t1_labels_undone: Vec<&str> = t1_after_undo["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(t1_labels_undone, vec!["dub"]);
+
+    // Stop cancels an in-flight tag-proposals call
+    *ai_state.mode.lock().unwrap() = AiMode::WaitStop;
+    s.set_ai_timeout_for_test(Duration::from_secs(5));
+    let app_stop = app.clone();
+    let req_task = tokio::spawn(async move {
+        call(
+            &app_stop,
+            Some(OWNER),
+            Method::POST,
+            "/v1/ai/tag-proposals",
+            Some(json!({ "items": [{ "track_id": tid1 }] })),
+        )
+        .await
+    });
+    ai_state.step1_started.notified().await;
+    let (st, stopped) = call(&app, Some(OWNER), Method::POST, "/v1/ai/stop", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(stopped["stopped"], true);
+    let (st, stop_err) = req_task.await.unwrap();
+    assert_eq!(st, StatusCode::REQUEST_TIMEOUT, "{stop_err}");
+    ai_state.step1_release.notify_one();
+
+    // Anthropic provider + listener path works cleanly
+    let (st, _) = call(
+        &app,
+        Some(OWNER),
+        Method::PUT,
+        "/v1/ai/settings",
+        Some(json!({
+            "provider": "anthropic",
+            "base_url": ai_url,
+            "model": "claude-tag",
+            "api_key": "sk-ant-test-key"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    *ai_state.mode.lock().unwrap() = AiMode::NormalAnthropic;
+    // Listener cannot propose on owner-only unmatched tracks (`tid3`) and succeeds on matched `tid1`
+    let (st, lunmatched) = call(
+        &app,
+        Some(&listener),
+        Method::POST,
+        "/v1/ai/tag-proposals",
+        Some(json!({ "items": [{ "track_id": tid3 }] })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "listener unmatched: {lunmatched}"
+    );
+
+    let (st, lprop) = call(
+        &app,
+        Some(&listener),
+        Method::POST,
+        "/v1/ai/tag-proposals",
+        Some(json!({ "items": [{ "track_id": tid1 }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "listener anthropic tags: {lprop}");
+    assert_eq!(lprop["items"][0]["proposed"][0]["label"].as_str(), Some("roots"));
+
+    // Listener error redaction omits upstream URLs/details
+    *ai_state.mode.lock().unwrap() = AiMode::CutOffJson;
+    let (st, lerr) = call(
+        &app,
+        Some(&listener),
+        Method::POST,
+        "/v1/ai/tag-proposals",
+        Some(json!({ "items": [{ "track_id": tid1 }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    let lerr_msg = lerr["error"].as_str().unwrap_or("");
+    assert_eq!(lerr_msg, "The AI sent an answer Odeion couldn't read.");
+
+    // Mid-batch write failure on second pair rolls back the first pair cleanly without touching pre-existing #dub
+    // (0035WKVKQDHSM is a syntactically valid v1 post id that passes pre-resolution but is rejected by `put` as private/unshared)
+    let bad_post_uri = format!("pubky://{OWNER_KEY}/pub/social/v1/posts/0035WKVKQDHSM");
+    let (st, rollback_err) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/tags/apply",
+        Some(json!({
+            "pairs": [
+                { "uri": uri1.clone(), "label": "should-rollback" },
+                { "uri": bad_post_uri, "label": "private-fail" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "mid-batch fail: {rollback_err}");
+    assert!(
+        rollback_err["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("public before tagging it"),
+        "expected put() post-guard refusal after pair 1 wrote: {rollback_err}"
+    );
+    let (st, after_rollback) = call(
+        &app,
+        Some(OWNER),
+        Method::GET,
+        &format!("/v1/tags?track_id={tid1}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let labels_after_rollback: Vec<&str> = after_rollback["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert!(
+        !labels_after_rollback.contains(&"should-rollback"),
+        "rolled back tag must not remain: {labels_after_rollback:?}"
+    );
+    assert!(
+        labels_after_rollback.contains(&"dub"),
+        "pre-existing #dub must stay after rollback: {labels_after_rollback:?}"
+    );
+    let (st, tid2_tags) = call(
+        &app,
+        Some(OWNER),
+        Method::GET,
+        &format!("/v1/tags?track_id={tid2}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        tid2_tags["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["label"] == "jungle"),
+        "pre-existing #jungle on tid2 must stay intact"
+    );
+
+    // Disconnected listener apply returns 409 needs_connect cleanly
+    let (st, lapply_need) = call(
+        &app,
+        Some(&listener),
+        Method::POST,
+        "/v1/ai/tags/apply",
+        Some(json!({ "pairs": [{ "uri": uri1, "label": "roots" }] })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "listener apply needs connect: {lapply_need}"
+    );
+    assert_eq!(lapply_need["needs_connect"], true);
+
+    // Listener transport error (connection refused containing internal host:port) is completely scrubbed
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed.local_addr().unwrap();
+    drop(closed);
+    let closed_url = format!("http://{closed_addr}/v1");
+    let (st, _) = call(
+        &app,
+        Some(OWNER),
+        Method::PUT,
+        "/v1/ai/settings",
+        Some(json!({
+            "provider": "openai_compatible",
+            "base_url": closed_url,
+            "model": "m1",
+            "api_key": "sk-closed"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, conn_err) = call(
+        &app,
+        Some(&listener),
+        Method::POST,
+        "/v1/ai/tag-proposals",
+        Some(json!({ "items": [{ "track_id": tid1 }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    let conn_msg = conn_err["error"].as_str().unwrap_or("");
+    assert_eq!(conn_msg, "Couldn't reach the AI server.");
+    assert!(!conn_msg.contains(&closed_addr.to_string()));
 }

@@ -302,7 +302,7 @@
       : (d.tracks || []).map((t) => (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null)));
     const smartWhat = smartSummary(d.playlist);
     main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}
-        <div class="actions" style="margin-top:12px"><button class="btn primary" id="smplay" ${playable.length ? '' : `disabled title="${esc(songs.length ? 'None of these songs is on your services' : 'Nothing to play yet')}"`}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="smshuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn ghost" id="smedit">${icon('settings')} Edit</button></div></div></div>`
+        <div class="actions" style="margin-top:12px"><button class="btn primary" id="smplay" ${playable.length ? '' : `disabled title="${esc(songs.length ? 'None of these songs is on your services' : 'Nothing to play yet')}"`}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="smshuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn sm" id="smtagai" data-empty="${songs.length ? '0' : '1'}"${aiReady() && songs.length && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button><button class="btn ghost" id="smedit">${icon('settings')} Edit</button></div></div></div>`
       + `<section class="section" id="smsongs"><div class="section-head"><h3>Songs</h3></div>${songs.length ? songRows(songs, { numbers: 'index', under: smartRowUnder }) : '<p class="muted small">No song matches these rules right now.</p>'}</section>`
       + '<section class="section" id="smsuggest"></section>';
     $('[data-back]', main).onclick = () => goBack('playlists');
@@ -312,6 +312,13 @@
     if (playable.length) stickyHead(d.playlist.name, (el) => playSongs(playable, 0, 'replace', null, el, undefined, { shuffle: false }));
     const smsh = $('#smshuffle');
     if (smsh) smsh.onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: true });
+    const smTagAi = $('#smtagai');
+    if (smTagAi) smTagAi.onclick = () => openTagProposalsDialog(songs, {
+      scope: 'smart collection',
+      title: d.playlist.name,
+      onApplied: () => { if (state.view === 'smart' && state.viewArg === sid) render(); },
+      onUndo: () => { if (state.view === 'smart' && state.viewArg === sid) render(); },
+    });
     $('#smedit').onclick = () => setView('smart-edit', sid);
     renderSuggestedSongs({
       box: $('#smsuggest', main),

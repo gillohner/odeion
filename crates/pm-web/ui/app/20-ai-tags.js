@@ -1,0 +1,289 @@
+// AI assistant: "Tag these" checked proposal dialog and reversible batch Undo.
+  const aiTagUndoAvailable = () => !!(state.aiTagUndo && Array.isArray(state.aiTagUndo.pairs) && state.aiTagUndo.pairs.length);
+
+  const syncAiTagControls = () => {
+    const show = aiReady() && canTag();
+    const z = currentZone();
+    const q = (isBrowser() ? state.browserQueue : (state.queueZone === state.zone ? state.queue : (z && z.queue) || [])) || [];
+    const qt = $('#qtag'); if (qt) qt.hidden = !show || !q.length;
+    const qu = $('#qtagundo'); if (qu) qu.hidden = !aiTagUndoAvailable();
+    const pt = $('#pltagai'); if (pt) pt.hidden = !show || pt.dataset.empty === '1';
+    const st = $('#smtagai'); if (st) st.hidden = !show || st.dataset.empty === '1';
+    const nt = $('#nptagai'); if (nt) nt.hidden = !show;
+  };
+
+  const undoAiTagBatch = async (batch = state.aiTagUndo) => {
+    if (!batch || !Array.isArray(batch.pairs) || !batch.pairs.length || state.aiTagUndo !== batch || signedOut() || accountForgotten) return null;
+    const res = await api('POST', '/ai/tags/undo', { pairs: batch.pairs });
+    if (state.aiTagUndo === batch) state.aiTagUndo = null;
+    invalidateTagCaches();
+    syncAiTagControls();
+    if (typeof batch.onUndo === 'function') batch.onUndo(res);
+    toast(`Removed ${countOf(res.removed, 'tags')}`);
+    return res;
+  };
+
+  const normalizeTagTargets = (rawItems) => {
+    const list = Array.isArray(rawItems) ? rawItems : (rawItems ? [rawItems] : []);
+    const out = [];
+    for (const it of list) {
+      if (!it || (it.card && !it.canTag)) continue;
+      const target = typeof trackTagTarget === 'function' ? trackTagTarget(it) : null;
+      const tid = target && target.track_id != null
+        ? Number(target.track_id)
+        : it.track_id != null
+          ? Number(it.track_id)
+          : trackIdOf(it);
+      const rawFallback = it.page || it.rawUri || it.canonical_uri || it.uri || null;
+      const fallbackStr = rawFallback && !/^track:\d+$/.test(String(rawFallback)) ? String(rawFallback) : null;
+      const uri = (target && target.uri) || fallbackStr;
+      if (!uri && tid == null) continue;
+      out.push({
+        uri: uri ? String(uri) : null,
+        track_id: tid,
+        title: itemName(it) || it.title || '',
+        artist: it.artist || '',
+        album: it.album || null,
+        year: it.year != null ? Number(it.year) : null,
+      });
+    }
+    return out;
+  };
+
+  // Opens a modal proposing tags for `rawItems`. Nothing is sent to `/v1/ai/tags/apply` until the
+  // person approves checked tags with Publish. Resolves true when at least one tag was published.
+  const openTagProposalsDialog = (rawItems, opts = {}) => new Promise((resolve) => {
+    if (!aiReady() || !canTag()) {
+      toast('Turn on the AI assistant in Settings to propose tags.');
+      resolve(false);
+      return;
+    }
+    const allTargets = normalizeTagTargets(rawItems);
+    if (!allTargets.length) {
+      toast('Nothing to tag here yet.');
+      resolve(false);
+      return;
+    }
+    const truncated = allTargets.length > 50;
+    const items = allTargets.slice(0, 50);
+    const title = opts.title || 'Songs';
+    const d = document.createElement('dialog');
+    d.className = 'dialog ai-dialog aitag-dialog';
+    d.innerHTML = `<div class="ai-head"><h2>Tag these</h2><button class="icon-btn" type="button" data-close aria-label="Close">${icon('close')}</button></div>`
+      + `<p class="muted small ai-zone-note">${esc(title)} · ${countOf(items.length, 'songs')}${truncated ? ' (first 50)' : ''} · ${esc(AI_DISCLOSURE_SHORT())}</p>`
+      + `<div class="ai-loading" id="aitagload" role="status"><span class="spin" aria-hidden="true"></span><span>Looking at songs and your tag style…</span><button class="btn ghost sm" type="button" id="aitagstop">Stop</button></div>`
+      + `<div class="notice warn" id="aitagerr" role="alert" hidden></div>`
+      + `<div id="aitagres" hidden></div>`
+      + `<div class="dialog-actions" id="aitagfoot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="aitagpub" disabled>Publish</button></div>`;
+    document.body.appendChild(d);
+
+    let askCtrl = null;
+    let inFlight = false;
+    let settled = false;
+    let stateData = null;
+    let checked = [];
+
+    const tr = { open: () => d.open, close: (fromBack) => done(fromBack, false) };
+    const done = (fromBack, ok = false) => {
+      if (settled) return;
+      settled = true;
+      if (askCtrl) {
+        try { askCtrl.abort(); } catch { /* */ }
+      }
+      if (inFlight) {
+        inFlight = false;
+        api('POST', '/ai/stop').catch(() => {});
+      }
+      const k = transients.indexOf(tr);
+      if (k >= 0) transients.splice(k, 1);
+      if (d.open) {
+        if (d.close) d.close();
+        else d.removeAttribute('open');
+      }
+      d.remove();
+      if (fromBack !== true) popTransient();
+      resolve(!!ok);
+    };
+    transients.push(tr);
+    pushTransient();
+
+    const loadEl = $('#aitagload', d);
+    const errEl = $('#aitagerr', d);
+    const resEl = $('#aitagres', d);
+    const pubBtn = $('#aitagpub', d);
+    const stopBtn = $('#aitagstop', d);
+
+    const selectedPairs = () => {
+      if (!stateData || !Array.isArray(stateData.items)) return [];
+      const pairs = [];
+      stateData.items.forEach((it, gi) => {
+        const set = checked[gi];
+        if (!set) return;
+        it.proposed.forEach((p, pi) => {
+          if (set.has(pi)) {
+            pairs.push({
+              uri: it.uri || null,
+              track_id: it.track_id != null ? it.track_id : null,
+              label: p.label,
+            });
+          }
+        });
+      });
+      return pairs;
+    };
+
+    const syncPublishBtn = () => {
+      const n = selectedPairs().length;
+      pubBtn.disabled = n === 0;
+      pubBtn.textContent = n > 0 ? `Publish (${n})` : 'Publish';
+      const cntEl = $('#aitagcount', resEl);
+      if (cntEl) cntEl.textContent = `${countOf(n, 'tags')} selected`;
+    };
+
+    const paintLoaded = () => {
+      if (!stateData) return;
+      resEl.hidden = false;
+      const groups = stateData.items || [];
+      if (!groups.length) {
+        resEl.innerHTML = `<p class="ai-reply">${esc(stateData.reply || 'No new tags to propose for these songs.')}</p>`
+          + (stateData.dropped_count ? `<p class="muted small">${countOf(stateData.dropped_count, 'suggestions')} left out (already present or invalid).</p>` : '');
+        syncPublishBtn();
+        return;
+      }
+      resEl.innerHTML = `<p class="ai-reply">${esc(stateData.reply)}</p>`
+        + `<div class="ai-tag-toolbar"><span class="muted small" id="aitagcount"></span><span class="ai-tag-picks"><button class="btn ghost sm" type="button" id="aitagall">Select all</button><button class="btn ghost sm" type="button" id="aitagnone">Clear</button></span></div>`
+        + `<div class="ai-tag-groups">${groups.map((it, gi) => {
+          const set = checked[gi] || new Set();
+          return `<div class="ai-tag-group">`
+            + `<div class="ai-tag-head"><div class="name">${esc(it.title)}</div><div class="sub">${esc(it.artist || '')}</div></div>`
+            + (it.existing_tags && it.existing_tags.length ? `<div class="muted small ai-tag-existing">Already tagged: ${it.existing_tags.map((t) => `#${esc(t)}`).join(', ')}</div>` : '')
+            + `<div class="ai-tag-list">${it.proposed.map((p, pi) => `<label class="ai-tag-row"><input type="checkbox" class="ai-tag-chk" data-gi="${gi}" data-pi="${pi}" ${set.has(pi) ? 'checked' : ''}><span class="aitag-chip">#${esc(p.label)}</span><span class="muted small aitag-why">${esc(p.reason)}</span></label>`).join('')}</div>`
+            + `</div>`;
+        }).join('')}</div>`
+        + (stateData.dropped_count ? `<p class="muted small">${countOf(stateData.dropped_count, 'suggestions')} left out (already present, invalid, or noise).</p>` : '');
+
+      $$('.ai-tag-chk', resEl).forEach((cb) => {
+        cb.onchange = () => {
+          const gi = Number(cb.dataset.gi);
+          const pi = Number(cb.dataset.pi);
+          if (!checked[gi]) checked[gi] = new Set();
+          if (cb.checked) checked[gi].add(pi);
+          else checked[gi].delete(pi);
+          syncPublishBtn();
+        };
+      });
+      const allB = $('#aitagall', resEl);
+      if (allB) allB.onclick = () => {
+        groups.forEach((it, gi) => { checked[gi] = new Set(it.proposed.map((_, pi) => pi)); });
+        $$('.ai-tag-chk', resEl).forEach((cb) => { cb.checked = true; });
+        syncPublishBtn();
+      };
+      const noneB = $('#aitagnone', resEl);
+      if (noneB) noneB.onclick = () => {
+        groups.forEach((_, gi) => { checked[gi] = new Set(); });
+        $$('.ai-tag-chk', resEl).forEach((cb) => { cb.checked = false; });
+        syncPublishBtn();
+      };
+      syncPublishBtn();
+    };
+
+    const runFetch = async () => {
+      errEl.hidden = true;
+      resEl.hidden = true;
+      loadEl.hidden = false;
+      pubBtn.disabled = true;
+      inFlight = true;
+      askCtrl = new AbortController();
+      try {
+        const res = await api('POST', '/ai/tag-proposals', {
+          scope: opts.scope || null,
+          items,
+        }, { signal: askCtrl.signal });
+        inFlight = false;
+        if (!d.isConnected || settled) return;
+        stateData = res;
+        checked = (res.items || []).map((it) => new Set(it.proposed.map((_, pi) => pi)));
+        loadEl.hidden = true;
+        paintLoaded();
+        const firstChk = $('.ai-tag-chk', resEl);
+        if (firstChk) firstChk.focus({ preventScroll: true });
+        else { const closeBtn = $('#aitagfoot [data-close]', d); if (closeBtn) closeBtn.focus({ preventScroll: true }); }
+      } catch (er) {
+        inFlight = false;
+        if (!d.isConnected || settled || (er && er.name === 'AbortError')) return;
+        loadEl.hidden = true;
+        errEl.hidden = false;
+        errEl.innerHTML = `${esc((er && er.message) || 'Could not ask the AI server.')} <button class="btn sm ghost again" type="button" id="aitagretry">Try again</button>`;
+        const rb = $('#aitagretry', errEl);
+        if (rb) {
+          rb.onclick = () => {
+            runFetch();
+            stopBtn.focus({ preventScroll: true });
+          };
+          rb.focus({ preventScroll: true });
+        }
+      } finally {
+        askCtrl = null;
+      }
+    };
+
+    stopBtn.onclick = () => {
+      if (askCtrl) {
+        try { askCtrl.abort(); } catch { /* */ }
+      }
+      if (inFlight) {
+        inFlight = false;
+        api('POST', '/ai/stop').catch(() => {});
+      }
+      loadEl.hidden = true;
+      errEl.hidden = false;
+      errEl.innerHTML = 'Stopped. <button class="btn sm ghost again" type="button" id="aitagretry">Try again</button>';
+      const rb = $('#aitagretry', errEl);
+      if (rb) {
+        rb.onclick = () => {
+          runFetch();
+          stopBtn.focus({ preventScroll: true });
+        };
+        rb.focus({ preventScroll: true });
+      }
+    };
+
+    pubBtn.onclick = (ev) => busy(pubBtn, async () => {
+      const pairs = selectedPairs();
+      if (!pairs.length) return;
+      const res = await api('POST', '/ai/tags/apply', { pairs });
+      invalidateTagCaches();
+      const added = Array.isArray(res && res.added) ? res.added : [];
+      const skipped = Number((res && res.skipped_existing) || 0);
+      if (!added.length) {
+        toast(skipped ? 'Those tags were already on these songs.' : 'No tags were added.');
+        done(undefined, false);
+        return;
+      }
+      const onRefresh = opts.onUndo || opts.onApplied || (() => {
+        if (['item', 'playlist', 'smart', 'tags', 'tag'].includes(state.view)) render();
+      });
+      const batch = {
+        pairs: added,
+        scope: opts.scope || 'songs',
+        title,
+        onUndo: onRefresh,
+      };
+      state.aiTagUndo = batch;
+      syncAiTagControls();
+      if (typeof opts.onApplied === 'function') opts.onApplied(res);
+      const msg = skipped
+        ? `Published ${countOf(added.length, 'tags')} (${skipped} already present)`
+        : `Published ${countOf(added.length, 'tags')}`;
+      done(undefined, true);
+      const ub = toast(msg, '', { label: 'Undo', run: () => undoAiTagBatch(batch) });
+      focusUndo(ub);
+    }, ev);
+
+    $$('[data-close]', d).forEach((b) => { b.onclick = () => done(undefined, false); });
+    d.addEventListener('cancel', (ev) => { ev.preventDefault(); done(undefined, false); });
+    showFieldDialog(d, stopBtn, {});
+    runFetch();
+  });
+
+  state.onAiControlsSync = syncAiTagControls;

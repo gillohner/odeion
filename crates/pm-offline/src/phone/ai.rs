@@ -9,10 +9,12 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pm_pubky::ai::{
-    apply_settings_update, build_http_client, normalize_reach, resolve_test_target, run_ask_loop,
-    test_connection, AiConfig, AiSecret, AiSettingsUpdate, AiSettingsView, AiStatusView, AiTestRequest,
-    AiTestResponse, AskCandidate, AskLibrarySummary, AskRequest, AskSearchQuery, CandidateTag,
-    AI_API_KEY_SECRET, AI_CONFIG_KEY, AI_DISCLOSURE, AI_TEST_TIMEOUT,
+    apply_settings_update, build_http_client, normalize_reach, parse_synthetic_track_uri,
+    resolve_test_target, run_ask_loop, run_tag_proposals_loop, test_connection, AiConfig, AiSecret,
+    AiSettingsUpdate, AiSettingsView, AiStatusView, AiTestRequest, AiTestResponse, AskCandidate,
+    AskLibrarySummary, AskRequest, AskSearchQuery, CandidateTag, TagBatchApplyRequest, TagBatchUndoRequest,
+    TagProposalHttpRequest, TagTargetItem, TagVocabCounts, UriTagsMap, AI_API_KEY_SECRET, AI_CONFIG_KEY,
+    AI_DISCLOSURE, AI_MAX_TAG_ITEMS, AI_TEST_TIMEOUT,
 };
 use pm_sources::SessionStore;
 use std::collections::{HashMap, HashSet};
@@ -147,7 +149,7 @@ pub(crate) async fn stop(State(p): State<Arc<Phone>>) -> Response {
     Json(serde_json::json!({ "stopped": stopped })).into_response()
 }
 
-fn phone_tags_map(p: &Phone) -> (HashMap<String, Vec<CandidateTag>>, Vec<String>) {
+fn phone_tags_with_counts(p: &Phone) -> (UriTagsMap, TagVocabCounts) {
     let mut uri_tags: HashMap<String, Vec<CandidateTag>> = HashMap::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
     if let Ok(local) = data::load(p) {
@@ -164,6 +166,11 @@ fn phone_tags_map(p: &Phone) -> (HashMap<String, Vec<CandidateTag>>, Vec<String>
     }
     let mut top: Vec<(String, usize)> = counts.into_iter().collect();
     top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    (uri_tags, top)
+}
+
+fn phone_tags_map(p: &Phone) -> (HashMap<String, Vec<CandidateTag>>, Vec<String>) {
+    let (uri_tags, top) = phone_tags_with_counts(p);
     let top_labels = top.into_iter().take(12).map(|(l, _)| l).collect();
     (uri_tags, top_labels)
 }
@@ -592,4 +599,157 @@ pub(crate) async fn ask(State(p): State<Arc<Phone>>, Json(req): Json<AskRequest>
             err(st, &msg)
         }
     }
+}
+
+/// `POST /v1/ai/tag-proposals`.
+pub(crate) async fn tag_proposals(
+    State(p): State<Arc<Phone>>,
+    Json(req): Json<TagProposalHttpRequest>,
+) -> Response {
+    if req.items.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "Choose at least one song to tag.");
+    }
+    let cfg = load_config(&p);
+    let sec = load_secret(&p);
+    if !cfg.enabled || !is_configured(&cfg, sec.as_ref()) {
+        return err(
+            StatusCode::PRECONDITION_FAILED,
+            "AI assistant is not set up on this phone.",
+        );
+    }
+
+    let (stop_tx, mut stop_rx) = watch::channel(false);
+    let req_id = p.ai_req_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    {
+        let mut g = p.ai_inflight.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_some() {
+            return err(
+                StatusCode::CONFLICT,
+                "An AI request is already running. Stop it or wait for it to finish.",
+            );
+        }
+        *g = Some((req_id, stop_tx));
+    }
+    let _guard = InFlightGuard {
+        phone: p.clone(),
+        req_id,
+    };
+
+    let (uri_tags, user_vocab) = phone_tags_with_counts(&p);
+    let local_opt = data::load(&p).ok();
+    let mut targets: Vec<TagTargetItem> = Vec::new();
+    let mut seen_urls: HashSet<String> = HashSet::new();
+
+    for it in req.items.iter().take(AI_MAX_TAG_ITEMS) {
+        let (norm_uri, norm_tid) = parse_synthetic_track_uri(it.uri.as_deref(), it.track_id);
+        let Ok(url) = data::item_url(&p, norm_uri.as_deref(), norm_tid) else {
+            continue;
+        };
+        if !seen_urls.insert(url.to_ascii_lowercase()) {
+            continue;
+        }
+        let song = norm_tid.and_then(|id| p.songs.get(id));
+        let title = song
+            .as_ref()
+            .map(|s| s.title.clone())
+            .or_else(|| it.title.clone())
+            .unwrap_or_default();
+        let artist = song
+            .as_ref()
+            .map(|s| s.artists.join(", "))
+            .filter(|a| !a.is_empty())
+            .or_else(|| it.artist.clone())
+            .unwrap_or_default();
+        let album = song
+            .as_ref()
+            .and_then(|s| s.album.clone())
+            .or_else(|| it.album.clone());
+        let year = song.as_ref().and_then(|s| s.year).or(it.year);
+
+        let existing_tags: Vec<String> = uri_tags
+            .get(&url.to_ascii_lowercase())
+            .map(|v| v.iter().map(|c| c.label.clone()).collect())
+            .unwrap_or_default();
+
+        let catalogue_tags = local_opt
+            .as_ref()
+            .map(|local| {
+                let artist_refs: Vec<&str> = if artist.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![artist.as_str()]
+                };
+                super::suggested::tags_for_sources_excluding(local, &[("song", &url)], &artist_refs)
+                    .into_iter()
+                    .map(|sg| CandidateTag {
+                        label: sg.label,
+                        who: vec!["catalogue".into()],
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        targets.push(TagTargetItem {
+            uri: Some(url),
+            track_id: norm_tid,
+            title,
+            artist,
+            album,
+            year,
+            existing_tags,
+            catalogue_tags,
+        });
+    }
+
+    if targets.is_empty() {
+        return err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "None of these songs has a MusicBrainz ID, ISRC, or service link to tag on this phone.",
+        );
+    }
+
+    let target = pm_pubky::ai::ChatTarget {
+        provider: cfg.provider,
+        base_url: &cfg.base_url,
+        model: &cfg.model,
+        secret: sec.as_ref(),
+    };
+    let timeout = *p.ai_timeout.read().unwrap_or_else(|e| e.into_inner());
+    let http = build_http_client(timeout);
+
+    match run_tag_proposals_loop(
+        &http,
+        target,
+        targets,
+        &user_vocab,
+        req.scope.as_deref(),
+        Some(&mut stop_rx),
+    )
+    .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(msg) => {
+            let st = if msg == "Stopped." {
+                StatusCode::REQUEST_TIMEOUT
+            } else if msg.contains("took too long") {
+                StatusCode::GATEWAY_TIMEOUT
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            err(st, &msg)
+        }
+    }
+}
+
+/// `POST /v1/ai/tags/apply`.
+pub(crate) async fn tags_apply(
+    State(p): State<Arc<Phone>>,
+    Json(req): Json<TagBatchApplyRequest>,
+) -> Response {
+    super::tags::batch_apply(&p, &req.pairs).await
+}
+
+/// `POST /v1/ai/tags/undo`.
+pub(crate) async fn tags_undo(State(p): State<Arc<Phone>>, Json(req): Json<TagBatchUndoRequest>) -> Response {
+    super::tags::batch_undo(&p, &req.pairs).await
 }

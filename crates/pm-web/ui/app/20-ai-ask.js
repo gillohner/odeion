@@ -17,6 +17,7 @@
     const h = $('#h-ask'); if (h) h.hidden = !show;
     const q = $('#qask'); if (q) q.hidden = !show;
     const qu = $('#qundo'); if (qu) qu.hidden = !aiUndoAvailable(state.zone);
+    if (typeof state.onAiControlsSync === 'function') state.onAiControlsSync();
   };
 
   const loadAiStatus = async () => {

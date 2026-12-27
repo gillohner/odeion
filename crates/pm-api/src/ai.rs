@@ -16,10 +16,12 @@ use axum::{Extension, Json};
 use pm_library::Library;
 use pm_model::{MusicUri, Track};
 use pm_pubky::ai::{
-    apply_settings_update, build_http_client, normalize_reach, resolve_test_target, run_ask_loop,
-    test_connection, AiConfig, AiSecret, AiSettingsUpdate, AiSettingsView, AiStatusView, AiTestRequest,
-    AiTestResponse, AskCandidate, AskLibrarySummary, AskRequest, AskResponse, AskSearchQuery, CandidateTag,
-    AI_API_KEY_SECRET, AI_CONFIG_KEY, AI_DISCLOSURE,
+    apply_settings_update, build_http_client, normalize_reach, parse_synthetic_track_uri,
+    resolve_test_target, run_ask_loop, run_tag_proposals_loop, test_connection, AiConfig, AiSecret,
+    AiSettingsUpdate, AiSettingsView, AiStatusView, AiTestRequest, AiTestResponse, AskCandidate,
+    AskLibrarySummary, AskRequest, AskResponse, AskSearchQuery, CandidateTag, TagBatchApplyRequest,
+    TagBatchUndoRequest, TagBatchUndoResponse, TagProposalHttpRequest, TagProposalResponse, TagTargetItem,
+    TagVocabCounts, UriTagsMap, AI_API_KEY_SECRET, AI_CONFIG_KEY, AI_DISCLOSURE, AI_MAX_TAG_ITEMS,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -74,6 +76,34 @@ fn caller_slot(caller: &Caller) -> String {
         Role::Listener => format!("listener:{}", caller.key.as_deref().unwrap_or("")),
         _ => "owner".to_string(),
     }
+}
+
+fn format_ai_err(caller: &Caller, msg: String) -> ApiError {
+    if msg == "Stopped." {
+        return ApiError::new(StatusCode::REQUEST_TIMEOUT, msg);
+    }
+    if msg.contains("took too long") {
+        let safe = if caller.role == Role::Listener {
+            "The AI server took too long to answer.".into()
+        } else {
+            msg
+        };
+        return ApiError::new(StatusCode::GATEWAY_TIMEOUT, safe);
+    }
+    let safe_msg = if caller.role == Role::Listener {
+        if msg.contains("couldn't read") || msg.contains("couldn\u{2019}t read") {
+            "The AI sent an answer Odeion couldn't read.".into()
+        } else if msg.contains("did not return") {
+            "The AI did not return a usable answer.".into()
+        } else if msg.contains("too many steps") {
+            "The AI took too many steps without picking songs. Try a shorter request.".into()
+        } else {
+            "Couldn't reach the AI server.".into()
+        }
+    } else {
+        msg
+    };
+    ApiError::new(StatusCode::BAD_GATEWAY, safe_msg)
 }
 
 struct InFlightGuard {
@@ -190,7 +220,7 @@ pub(crate) async fn stop(
     Ok(Json(serde_json::json!({ "stopped": stopped })))
 }
 
-fn caller_tags_map(s: &NodeState, caller: &Caller) -> (HashMap<String, Vec<CandidateTag>>, Vec<String>) {
+fn caller_tags_with_counts(s: &NodeState, caller: &Caller) -> (UriTagsMap, TagVocabCounts) {
     let mut uri_tags: HashMap<String, Vec<CandidateTag>> = HashMap::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
 
@@ -228,6 +258,11 @@ fn caller_tags_map(s: &NodeState, caller: &Caller) -> (HashMap<String, Vec<Candi
 
     let mut top: Vec<(String, usize)> = counts.into_iter().collect();
     top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    (uri_tags, top)
+}
+
+fn caller_tags_map(s: &NodeState, caller: &Caller) -> (HashMap<String, Vec<CandidateTag>>, Vec<String>) {
+    let (uri_tags, top) = caller_tags_with_counts(s, caller);
     let top_labels = top.into_iter().take(12).map(|(l, _)| l).collect();
     (uri_tags, top_labels)
 }
@@ -794,22 +829,239 @@ pub(crate) async fn ask(
         },
     )
     .await
-    .map_err(|msg| {
-        if msg == "Stopped." {
-            ApiError::new(StatusCode::REQUEST_TIMEOUT, msg)
-        } else if msg.contains("took too long") {
-            ApiError::new(StatusCode::GATEWAY_TIMEOUT, msg)
-        } else {
-            let safe_msg = if caller.role == Role::Listener {
-                msg.split_once(": ")
-                    .map(|(head, _)| format!("{head}."))
-                    .unwrap_or(msg)
-            } else {
-                msg
-            };
-            ApiError::new(StatusCode::BAD_GATEWAY, safe_msg)
-        }
-    })?;
+    .map_err(|msg| format_ai_err(&caller, msg))?;
 
     Ok(Json(res))
+}
+
+/// `POST /v1/ai/tag-proposals` (owner + listeners).
+pub(crate) async fn tag_proposals(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+    Json(req): Json<TagProposalHttpRequest>,
+) -> ApiResult<TagProposalResponse> {
+    if req.items.is_empty() {
+        return Err(ApiError::bad_request("Choose at least one song to tag."));
+    }
+    let slot = caller_slot(&caller);
+    let (cfg, sec, timeout) = {
+        let lib = s.library.lock().expect("library poisoned");
+        let timeout = *s.ai_timeout.read().expect("ai_timeout poisoned");
+        (load_config(&lib), load_secret(&lib), timeout)
+    };
+    if !cfg.enabled || !is_configured(&cfg, sec.as_ref()) {
+        return Err(ApiError::new(
+            StatusCode::PRECONDITION_FAILED,
+            "AI assistant is not set up on this node.",
+        ));
+    }
+
+    let (stop_tx, mut stop_rx) = watch::channel(false);
+    let req_id = s.ai_req_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    {
+        let mut map = s.ai_inflight.lock().expect("ai_inflight poisoned");
+        if map.contains_key(&slot) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "An AI request is already running. Stop it or wait for it to finish.",
+            ));
+        }
+        map.insert(slot.clone(), (req_id, stop_tx));
+    }
+    let _guard = InFlightGuard {
+        state: s.clone(),
+        slot,
+        req_id,
+    };
+
+    let (uri_tags, user_vocab) = caller_tags_with_counts(&s, &caller);
+    let is_listener = caller.role == Role::Listener;
+    let mut targets: Vec<TagTargetItem> = Vec::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    for it in req.items.iter().take(AI_MAX_TAG_ITEMS) {
+        let (norm_uri, norm_tid) = parse_synthetic_track_uri(it.uri.as_deref(), it.track_id);
+        if norm_uri.is_none() && norm_tid.is_none() {
+            continue;
+        }
+        let lib = s.library.lock().expect("library poisoned");
+        let track = norm_tid.and_then(|id| lib.get_track(pm_model::TrackId(id)).ok().flatten());
+        let publishable_url = track
+            .as_ref()
+            .and_then(|t| t.publishable_uri())
+            .map(|u| u.to_url());
+
+        let resolved_url = if let Some(ref pub_u) = publishable_url {
+            Some(pub_u.clone())
+        } else if let Some(ref raw_u) = norm_uri {
+            crate::tags::target_url(
+                &lib,
+                &crate::types::ItemRef {
+                    uri: Some(raw_u.clone()),
+                    track_id: norm_tid,
+                    album_id: None,
+                    artist_id: None,
+                    at: None,
+                },
+            )
+            .ok()
+        } else {
+            None
+        };
+
+        if is_listener && resolved_url.is_none() {
+            continue;
+        }
+        if resolved_url.is_none() && track.is_none() {
+            continue;
+        }
+
+        let dedup = if let Some(ref u) = resolved_url {
+            u.to_ascii_lowercase()
+        } else if let Some(id) = norm_tid {
+            format!("track:{id}")
+        } else {
+            continue;
+        };
+        if !seen_keys.insert(dedup) {
+            continue;
+        }
+
+        let title = track
+            .as_ref()
+            .map(|t| t.title.clone())
+            .or_else(|| it.title.clone())
+            .unwrap_or_default();
+        let artist = track
+            .as_ref()
+            .map(|t| {
+                t.artists
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|s| !s.is_empty())
+            .or_else(|| it.artist.clone())
+            .unwrap_or_default();
+        let album = track
+            .as_ref()
+            .and_then(|t| t.album.as_ref().map(|a| a.title.clone()))
+            .or_else(|| it.album.clone());
+        let year = track
+            .as_ref()
+            .and_then(|t| t.album.as_ref().and_then(|a| a.year))
+            .or(it.year);
+
+        let mut existing_tags: Vec<String> = resolved_url
+            .as_ref()
+            .and_then(|u| uri_tags.get(&u.to_ascii_lowercase()))
+            .map(|v| v.iter().map(|c| c.label.clone()).collect())
+            .unwrap_or_default();
+        if !is_listener && resolved_url.is_none() {
+            if let Some(id) = norm_tid {
+                for l in crate::tags::pending_for_track(&lib, id) {
+                    if !existing_tags.iter().any(|e| e == &l) {
+                        existing_tags.push(l);
+                    }
+                }
+            }
+        }
+
+        let mut catalogue_tags: Vec<CandidateTag> = Vec::new();
+        let mut seen_cat: HashSet<String> = HashSet::new();
+        if let Some(ref tr) = track {
+            for g in &tr.genres {
+                if let Ok(lbl) = pm_pubky::tags_util::normal_label(g) {
+                    if seen_cat.insert(lbl.clone()) {
+                        catalogue_tags.push(CandidateTag {
+                            label: lbl,
+                            who: vec!["genre".into()],
+                        });
+                    }
+                }
+            }
+        }
+        if let Ok(sugs) = crate::suggested_tags::suggested_for_ref(
+            &lib,
+            &crate::types::TagRef {
+                uri: resolved_url.clone(),
+                track_id: norm_tid,
+                album_id: None,
+                artist_id: None,
+                label: None,
+                include_pending: None,
+            },
+        ) {
+            for sg in sugs {
+                if seen_cat.insert(sg.label.clone()) {
+                    catalogue_tags.push(CandidateTag {
+                        label: sg.label,
+                        who: vec!["catalogue".into()],
+                    });
+                }
+            }
+        }
+        drop(lib);
+
+        targets.push(TagTargetItem {
+            uri: resolved_url,
+            track_id: norm_tid,
+            title,
+            artist,
+            album,
+            year,
+            existing_tags,
+            catalogue_tags,
+        });
+    }
+
+    if targets.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            if is_listener {
+                "None of these songs has a catalogue or service link to tag yet."
+            } else {
+                "None of these songs can be tagged yet."
+            },
+        ));
+    }
+
+    let target = pm_pubky::ai::ChatTarget {
+        provider: cfg.provider,
+        base_url: &cfg.base_url,
+        model: &cfg.model,
+        secret: sec.as_ref(),
+    };
+    let http = build_http_client(timeout);
+
+    let res = run_tag_proposals_loop(
+        &http,
+        target,
+        targets,
+        &user_vocab,
+        req.scope.as_deref(),
+        Some(&mut stop_rx),
+    )
+    .await
+    .map_err(|msg| format_ai_err(&caller, msg))?;
+
+    Ok(Json(res))
+}
+
+/// `POST /v1/ai/tags/apply` (owner + listeners).
+pub(crate) async fn tags_apply(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+    Json(req): Json<TagBatchApplyRequest>,
+) -> Result<axum::response::Response, ApiError> {
+    crate::tags::batch_apply(&s, &caller, &req.pairs).await
+}
+
+/// `POST /v1/ai/tags/undo` (owner + listeners).
+pub(crate) async fn tags_undo(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+    Json(req): Json<TagBatchUndoRequest>,
+) -> ApiResult<TagBatchUndoResponse> {
+    Ok(Json(crate::tags::batch_undo(&s, &caller, &req.pairs).await?))
 }
