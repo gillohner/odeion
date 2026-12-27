@@ -477,6 +477,110 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         if (releaseItem) releaseItem();
         await done(run, 'changed Top result does not inherit spinner');
       }
+
+      // A song Top result falling through to discoverPlay while a late source redraws #stop still
+      // anchors its "Not on your services" menu to the redrawn [data-splaytop] button (not at (0,0))
+      if (w === 1280) {
+        let releaseDisc = null;
+        const discSong = { kind: 'song', id: 'mb-b1a9c0e9-d987-4042-ae91-78d6a3267d69', title: 'Journey Through Time', subtitle: 'Sefa', page: fx.SONG, keys: ['mb:1'], exact: true };
+        const run = await fx.create(browser, w, { tracks });
+        await streamed(run.context, 'library,deezer', [line('library', [discSong])]);
+        await run.page.route('**/v1/discover/play?*', async (route) => {
+          await Promise.race([
+            new Promise((res) => { releaseDisc = res; }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('discover play timed out')), 15000)),
+          ]);
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ plays_from: null, connect: ['tidal'], items: [] }) });
+        });
+        await fx.go(run.page, '/search?q=journey');
+        await settle(run.page, '#stop [data-splaytop]');
+        await run.page.locator('#stop [data-splaytop]').click();
+        await run.page.waitForSelector('#stop [data-splaytop].starting', { timeout: 4000 });
+        await run.page.evaluate((l) => { window.pmPush(l); window.pmEnd(); }, line('deezer', [{ kind: 'playlist', id: 'dz-pl-1', title: 'Journey Mix', subtitle: 'Deezer', keys: ['pl:dz1'] }]));
+        await run.page.waitForSelector('#sresults [data-skind="playlist"]', { timeout: 6000 });
+        if (releaseDisc) releaseDisc();
+        await run.page.waitForSelector('.popover.menu:not([hidden])', { timeout: 5000 });
+        const geom = await run.page.evaluate(() => {
+          const b = document.querySelector('#stop [data-splaytop]')?.getBoundingClientRect();
+          const m = document.querySelector('.popover.menu:not([hidden])')?.getBoundingClientRect();
+          return { b: b ? { left: Math.round(b.left), top: Math.round(b.top), bottom: Math.round(b.bottom) } : null, m: m ? { left: Math.round(m.left), top: Math.round(m.top) } : null };
+        });
+        check(!!geom.b && !!geom.m && geom.m.top >= geom.b.top && geom.m.left > 100, `${at} song Top result discoverPlay menu anchors near redrawn Play button (${JSON.stringify(geom)})`);
+        await run.page.keyboard.press('Escape');
+        await done(run, 'song Top result discoverPlay menu anchor across redraw');
+      }
+
+      // Pressing #toggle while /discover/play is pending and a late source replaces Top result
+      // must NOT anchor "Not on your services" onto #toggle in the player bar
+      if (w === 1280) {
+        let releaseDisc = null;
+        const discSong = { kind: 'song', id: 'mb-b1a9c0e9-d987-4042-ae91-78d6a3267d69', title: 'Journey Through Time', subtitle: 'Sefa', page: fx.SONG, keys: ['mb:1'] };
+        const run = await fx.create(browser, w, { tracks });
+        await streamed(run.context, 'library,deezer', [line('library', [discSong])]);
+        await run.page.route('**/v1/discover/play?*', async (route) => {
+          await Promise.race([
+            new Promise((res) => { releaseDisc = res; }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('discover play timed out')), 15000)),
+          ]);
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ plays_from: null, connect: ['tidal'], items: [] }) });
+        });
+        await fx.go(run.page, '/search?q=journey');
+        await settle(run.page, '#stop [data-splaytop]');
+        await run.page.locator('#stop [data-splaytop]').click();
+        await run.page.waitForSelector('#stop [data-splaytop].starting', { timeout: 4000 });
+        await run.page.locator('#toggle').click();
+        await run.page.evaluate((l) => { window.pmPush(l); window.pmEnd(); }, line('deezer', [{ ...album, id: 'dz-alb-1', keys: ['dz:alb1'], exact: true }]));
+        await run.page.waitForFunction(() => /Album/.test(document.querySelector('#stop .sub')?.textContent || ''), null, { timeout: 6000 });
+        if (releaseDisc) releaseDisc();
+        await run.page.waitForTimeout(250);
+        const res = await run.page.evaluate(() => ({
+          menuOpen: !!document.querySelector('.popover.menu:not([hidden])'),
+          toast: document.querySelector('#toast')?.textContent?.trim() || '',
+        }));
+        check(!res.menuOpen && /Not on your services/.test(res.toast), `${at} replaced Top result after #toggle falls back to toast instead of anchoring on #toggle (${JSON.stringify(res)})`);
+        await done(run, 'replaced Top result after #toggle');
+      }
+
+      // Overtaken speaker-zone discoverPlay must NOT pop "Not on your services" over a newer Play
+      if (w === 1280) {
+        let releaseDisc = null;
+        const linn = { id: 'linn', name: 'Linn', output: 'upnp:linn', transport: 'stopped', queue: [], queue_index: null, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 20, muted: false }, now_playing: null };
+        const discSong = { kind: 'song', id: 'mb-b1a9c0e9-d987-4042-ae91-78d6a3267d69', title: 'Journey Through Time', subtitle: 'Sefa', page: fx.SONG, keys: ['mb:1'], exact: true };
+        const run = await fx.create(browser, w, {
+          tracks,
+          zone: 'linn',
+          fixtures: {
+            '/zones': { body: [linn] },
+            '/zones/linn/queue': { body: [] },
+            '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+            '/zones/linn/shuffle': { body: linn },
+            '/zones/linn/queue/load': { body: linn },
+          },
+        });
+        await run.context.routeWebSocket(/\/v1\/events/, (ws) => {
+          ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+          ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [linn] }));
+        });
+        await streamed(run.context, 'library', [line('library', [discSong, songs[0]])]);
+        await run.page.route('**/v1/discover/play?*', async (route) => {
+          await Promise.race([
+            new Promise((res) => { releaseDisc = res; }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('discover play timed out')), 15000)),
+          ]);
+          return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ plays_from: null, connect: ['tidal'], items: [] }) });
+        });
+        await fx.go(run.page, '/search?q=journey');
+        await settle(run.page, '#stop [data-splaytop]');
+        await run.page.locator('#stop [data-splaytop]').click();
+        for (let i = 0; i < 125 && !releaseDisc; i++) await new Promise((r) => setTimeout(r, 40));
+        check(!!releaseDisc, `${at} overtaken speaker-zone discoverPlay started`);
+        await run.page.locator('#sresults [data-srow="0"] [data-splay]').click();
+        releaseDisc();
+        await run.page.waitForTimeout(300);
+        const menuOpen = await run.page.evaluate(() => !!document.querySelector('.popover.menu:not([hidden])'));
+        check(!menuOpen, `${at} overtaken speaker-zone discoverPlay does not pop Not on your services over newer Play (menuOpen=${menuOpen})`);
+        await done(run, 'overtaken speaker-zone discoverPlay');
+      }
     }
   } finally {
     await browser.close();

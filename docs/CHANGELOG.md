@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-27
+
+- **Choosing *⋯ › Add to collection…* on a library song in *Search*, on its song page, or in *Discover* / *Bookmarks › From other services* now checks that the song is still in your library before opening the collection picker,** saying immediately if it was removed instead of letting you pick or create a collection first; **pressing *Play* on a *Top result* song in *Search* when a streaming source redraws the header also keeps the *"Not on your services"* menu anchored to the *Play* button instead of the top-left corner, and overtaken or player-paused plays no longer anchor the menu elsewhere.** Tests: `tools/ui-collection-picker-first.js`, `tools/ui-search-top-once.js`.
+
 ### 2026-12-26
 
 - **Volume in *Now playing* and the volume panel now uses Mute and the slider without *−* and *+* buttons,** giving the slider the full width while keeping touch targets and safe first-touch behaviour. Tests: `tools/ui-nowplaying-phone.js`, `tools/ui-safari-remote.js`, `tools/ui-sound-pill-idle.js`, `tools/ui-zone-card-mute.js`.

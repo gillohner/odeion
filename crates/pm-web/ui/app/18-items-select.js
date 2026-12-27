@@ -53,6 +53,7 @@
   const isSpotifyUri = (u) => /^spotify:/i.test(String(u || ''));
   const playSongs = async (songs, k = 0, how = 'replace', pf, anchorEl, fallback, o = {}) => {
     if (o.gen == null) o = { ...o, gen: navGen };
+    if (o.start === undefined) o = { ...o, start: anchorEl && state.startAnchor && state.startAnchor.el === anchorEl ? state.startAnchor : null };
     // (Spotify Connect plays on Spotify's own device: in no zone's turn, with the number of its own press
     // even when the zone in use has changed since, and not waited for: its device list may take long.
     // false: nothing went into a queue)
@@ -413,7 +414,10 @@
     showMenu(anchorEl, [{ title: songTitle(o) },
       { label: 'Play next', icon: 'playnext', run: () => playSongs(o.songs || [], 0, 'next', o.plays_from, liveBtn(), o.fallback) },
       { label: 'Add to queue', icon: 'plus', run: () => playSongs(o.songs || [], 0, 'end', o.plays_from, liveBtn(), o.fallback) },
-      ...(offers('collections') && col.added > 0 ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepItemFocus(() => playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } })) }] : []),
+      ...(offers('collections') && col.added > 0 ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepItemFocus(() => {
+        if (song && song.track_id != null) return pickTrackCollection(song.track_id, song.title || o.title, { skipRead: true });
+        return playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } });
+      }) }] : []),
       ...(canTag() && (tagTarget || (o.kind === 'playlist' && canBeTagged(o.songs).length)) ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || canBeTagged(o.songs), o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
