@@ -286,6 +286,7 @@
   // `o.how` ('next', 'end'): where it goes, else in place of the queue. On a node zone the finding takes
   // the zone's turn first, so what it loads keeps its place among the zone's other changes (and its zone)
   const discoverPlay = async (it, v, anchor, o = {}) => {
+    if (o.start === undefined) o = { ...o, start: anchor && state.startAnchor && state.startAnchor.el === anchor ? state.startAnchor : null };
     const gen = o.gen ?? navGen;
     const replace = !o.how || o.how === 'replace'; const at = replace ? 'end' : o.how;
     const add = !replace && at !== 'now';
@@ -354,13 +355,18 @@
         if (ok && says && toast.said === n) toast(`Playing from ${pf.label}${to === state.zone ? '' : ` on ${(state.zones[to] || {}).name || 'the other device'}`}`);
         return ok;
       }
+      if (stale() || (!add && overtaken(o.ask))) return false;
+      const liveStart = o.start && state.startAnchor === o.start && state.startAnchor.el && state.startAnchor.el.isConnected ? state.startAnchor.el : null;
+      const liveRow = anchor && !anchor.isConnected ? liveMenuAnchor(anchor) : null;
+      const anchorEl = anchor && anchor.isConnected ? anchor : (liveStart || (liveRow && liveRow.isConnected ? liveRow : null));
       const options = [{ title: 'Not on your services' }, ...(plan.connect || []).map((c) => ({ label: `Connect ${SERVICE_NAMES[c] || c}`, icon: 'zone', run: () => setView('sources', { source: c }) }))];
       if (plan.preview) {
         if (rw && !stale()) rw.keep();
-        options.push({ label: `Play a 30 s preview (${SERVICE_NAMES[plan.preview.service] || plan.preview.service})`, icon: 'play', run: pressFor(() => playSourceItems([{ uri: plan.preview.id.startsWith('track:') ? `${plan.preview.service}:${plan.preview.id}` : plan.preview.id, title: it.title || '', artist: it.artist || '', album: `30 s preview · ${SERVICE_NAMES[plan.preview.service] || plan.preview.service}`, duration_ms: 30000, image: it.image || null }], false, 'now'), anchor) });
+        options.push({ label: `Play a 30 s preview (${SERVICE_NAMES[plan.preview.service] || plan.preview.service})`, icon: 'play', run: pressFor(() => playSourceItems([{ uri: plan.preview.id.startsWith('track:') ? `${plan.preview.service}:${plan.preview.id}` : plan.preview.id, title: it.title || '', artist: it.artist || '', album: `30 s preview · ${SERVICE_NAMES[plan.preview.service] || plan.preview.service}`, duration_ms: 30000, image: it.image || null }], false, 'now'), anchorEl || anchor) });
       }
       if (rw) rw.drop();
-      if (anchor) showMenu(anchor, options); else toast('Not on your services: connect one in Settings › Music services', 'error');
+      if (anchorEl) showMenu(anchorEl, options);
+      else toast('Not on your services: connect one in Settings › Music services', 'error');
       return false;
     } finally {
       if (rw) rw.drop();
@@ -406,15 +412,8 @@
         ...((openSharedHere ? it.kind === 'other' && !phoneMode() : !rowWebLink(it)) ? [{ label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: itemUri, kind: it.kind }) }] : []),
         ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(b, {}, () => openTagDialog(tagTarget, itemName(it), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
         ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', Number(it.in_library.album.id)) : toast('No album for this song') }] : []),
-        ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, async () => {
-          if (it.in_library && it.in_library.id != null) {
-            const gen = navGen;
-            await readPlaylists();
-            if (gen !== navGen || signedOut() || accountForgotten) return;
-            return playlistPicker((pl) => addToPlaylist(pl, [it.in_library]), itemName(it) || 'New collection', async (name) => {
-              try { const d = await api('POST', '/playlists', { name, track_ids: [it.in_library.id] }); await collectionMade(d && d.summary); toast(`Created “${d.summary ? d.summary.name : name}”` + stayNote([it.in_library])); } catch (er) { toast(er.message, 'error'); }
-            });
-          }
+        ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => {
+          if (it.in_library && it.in_library.id != null) return pickTrackCollection(it.in_library.id, itemName(it));
           return uriMenu(b, [it.uri || it.page], itemName(it));
         }) }] : []),
         ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'heart-fill' : 'heart', run: () => keepMenuRowFocus(b, {}, async () => {

@@ -510,6 +510,51 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         check(false, `1280px stale-add: ${e.message.split('\n')[0]}`);
       } finally { await context.close(); }
     }
+
+    // 15. itemMenu and Discover Add to collection… on a single library song (Search row, Song page, Bookmarks other)
+    //     check the node first: a deleted song (404) warns immediately without opening the picker or posting a new collection
+    for (const [label, url, openMore] of [
+      ['Search row', '/search?q=Journey', async (p) => { await p.waitForSelector('#sresults [data-smore="0"]'); await p.click('#sresults [data-smore="0"]'); }],
+      ['Song page', '/song/lib-1', async (p) => { await p.waitForSelector('#imore'); await p.click('#imore'); }],
+      ['Bookmarks other row', '/favourites', async (p) => { await p.waitForSelector('#favother [data-dmore="0"]'); await p.click('#favother [data-dmore="0"]'); }],
+    ]) {
+      const { context, page, state } = await fx.create(browser, 1280, {
+        tracks: [fx.track],
+        fixtures: {
+          '/playlists/c1/items': { body: { summary: { ...fx.summary, items: 3 } } },
+          '/favourites': { body: { uris: [fx.LINK], tracks: [], albums: [], artists: [], other: [fx.LINK] } },
+          '/bookmarks': { body: { uris: [fx.LINK], tracks: [], albums: [], artists: [], other: [fx.LINK] } },
+          '/discover/describe': { body: [{ uri: fx.LINK, page: fx.LINK, title: 'Liner notes', artist: null, site: 'example.com', playable: null, also_on: [], kind: 'other', in_library: fx.track }] },
+        },
+        searchHits: [{ kind: 'song', id: 'lib-1', track_id: 1, title: fx.track.title, subtitle: 'Sefa, Dr. Peacock', keys: ['track:1'] }],
+      });
+      state.collections = [fx.summary];
+      let trackStatus = 200;
+      await page.route('**/v1/library/tracks/1', (r) => (trackStatus === 404
+        ? r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'no track 1' }) })
+        : r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fx.track) })));
+      try {
+        await fx.go(page, url);
+        await openMore(page);
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' }).click();
+        await page.waitForSelector('dialog[open] [data-ppi="0"]', { timeout: 5000 });
+        await says(page, 'Added to “Music and notes”', () => page.click('dialog[open] [data-ppi="0"]'));
+        check(state.hits.some((h) => h.m === 'POST' && h.v === '/playlists/c1/items'), `1280px ${label} itemMenu Add to collection… adds when song exists`);
+
+        await openMore(page);
+        trackStatus = 404;
+        const postsBefore = state.hits.filter((h) => h.m === 'POST' && h.v.startsWith('/playlists')).length;
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' }).click();
+        const msg = await page.waitForFunction(() => /isn’t in the library/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#toast').textContent.trim(), null, { timeout: 5000 }).then((h) => h.jsonValue(), () => '');
+        await page.waitForTimeout(200);
+        const dlgOpen = await page.evaluate(() => !!document.querySelector('dialog[open]'));
+        const plPosts = state.hits.filter((h) => h.m === 'POST' && h.v.startsWith('/playlists')).length - postsBefore;
+        check(/isn’t in the library any more/.test(msg) && !dlgOpen && plPosts === 0, `1280px ${label} itemMenu Add to collection… catches deleted song 404 before opening picker (msg="${msg}", dlg=${dlgOpen}, posts=${plPosts})`);
+        check(!state.errors.length, `1280px ${label} deleted Add to collection…: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) {
+        check(false, `1280px ${label} deleted Add to collection…: ${e.message.split('\n')[0]}`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);
