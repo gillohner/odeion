@@ -382,6 +382,69 @@ pub fn ws_origin_ok(h: &HeaderMap, uri: &axum::http::Uri, public_url: &str) -> b
         || public.is_some_and(|p| p == origin.origin())
 }
 
+/// The app's end of the tunnel (`http://127.0.0.1:<port>`), as a [`Remote`] request names it in its
+/// one `Host`: where a browser on the same device reaches the node. Nothing else is taken: no other
+/// name, no missing port, no forwarding header.
+fn tunnel_base(h: &HeaderMap) -> Option<String> {
+    let mut hosts = h.get_all(axum::http::header::HOST).iter();
+    let (host, None) = (hosts.next()?, hosts.next()) else {
+        return None;
+    };
+    let port = host.to_str().ok()?.strip_prefix("127.0.0.1:")?;
+    if port.starts_with('0') || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("http://127.0.0.1:{}", port.parse::<u16>().ok()?))
+}
+
+/// The app's end of the tunnel a request came through: its address on that device, and the key of
+/// that app's tunnel (`None` when the node can't tell).
+#[derive(Debug, Clone)]
+pub struct AppEnd {
+    pub base: String,
+    app: Option<pm_remote::EndpointId>,
+}
+
+impl AppEnd {
+    /// The same app's running tunnel. The address alone doesn't say so: it is what the request
+    /// names, and another device's tunnel can have the same port.
+    pub fn is(&self, other: &AppEnd) -> bool {
+        self.app.is_some() && self.app == other.app && self.base == other.base
+    }
+}
+
+/// The [`AppEnd`] of a request, for one that came through the tunnel ([`Remote`]) to a plain
+/// `127.0.0.1:<port>`.
+pub struct ThroughApp(pub Option<AppEnd>);
+
+impl axum::extract::FromRequestParts<Arc<NodeState>> for ThroughApp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        s: &Arc<NodeState>,
+    ) -> Result<Self, Self::Rejection> {
+        if parts.extensions.get::<Remote>().is_none() {
+            return Ok(Self(None));
+        }
+        let Some(base) = tunnel_base(&parts.headers) else {
+            return Ok(Self(None));
+        };
+        let from = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+        let app = match from {
+            Some(from) => s
+                .remote
+                .lock()
+                .await
+                .tunnel
+                .as_ref()
+                .and_then(|t| t.controller(from)),
+            None => None,
+        };
+        Ok(Self(Some(AppEnd { base, app })))
+    }
+}
+
 /// Serve the API and `pages` (the web UI, `pm_web::router()`: the app away from home opens the
 /// same page) for the iroh tunnel on its own loopback listener, every request marked [`Remote`];
 /// the tunnel's target. Returns the listener's address.

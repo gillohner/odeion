@@ -10,6 +10,7 @@
 //! iroh dials by key, punches through NATs, and falls back to a relay. [`Route`] says which one a
 //! connection uses, so the UI can say "direct" or "relayed".
 
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
@@ -96,9 +97,29 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 
 // ---- node side ----
 
+/// The tunnel's connections to the node now open: their own address, and the controller's key.
+type Open = Arc<std::sync::Mutex<HashMap<SocketAddr, EndpointId>>>;
+
+/// One connection's line in [`Open`], gone with it.
+struct Listed(Open, SocketAddr);
+
+impl Listed {
+    fn new(open: Open, at: SocketAddr, peer: EndpointId) -> Self {
+        open.lock().unwrap_or_else(|e| e.into_inner()).insert(at, peer);
+        Self(open, at)
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+    }
+}
+
 /// The node's end: accepts tunnel streams and pipes them to `target` (its HTTP listener).
 pub struct NodeTunnel {
     endpoint: Endpoint,
+    open: Open,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -106,8 +127,11 @@ impl NodeTunnel {
     pub async fn start(key: SecretKey, relays: &Relays, target: SocketAddr) -> anyhow::Result<Self> {
         let endpoint = bind(Some(key), relays, vec![ALPN.to_vec()]).await?;
         let ep = endpoint.clone();
+        let open = Open::default();
+        let listed = open.clone();
         let task = tokio::spawn(async move {
             while let Some(incoming) = ep.accept().await {
+                let open = listed.clone();
                 tokio::spawn(async move {
                     let conn = match incoming.accept() {
                         Ok(accepting) => match accepting.await {
@@ -117,16 +141,26 @@ impl NodeTunnel {
                         Err(e) => return tracing::debug!("tunnel connection refused: {e}"),
                     };
                     tracing::info!(peer = %conn.remote_id().fmt_short(), "remote controller connected");
-                    serve_connection(conn, target).await;
+                    serve_connection(conn, target, open).await;
                 });
             }
         });
-        Ok(Self { endpoint, task })
+        Ok(Self { endpoint, open, task })
     }
 
     /// The key controllers dial.
     pub fn id(&self) -> EndpointId {
         self.endpoint.id()
+    }
+
+    /// The key of the controller whose request the node got from `from`, a connection's address as
+    /// the node's listener sees it. The key is proven by the tunnel, unlike anything in the request.
+    pub fn controller(&self, from: SocketAddr) -> Option<EndpointId> {
+        self.open
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&from)
+            .copied()
     }
 
     /// Addresses and relay this node is reachable on right now.
@@ -147,11 +181,17 @@ impl NodeTunnel {
     }
 }
 
-async fn serve_connection(conn: Connection, target: SocketAddr) {
+async fn serve_connection(conn: Connection, target: SocketAddr, open: Open) {
+    let peer = conn.remote_id();
     while let Ok((send, recv)) = conn.accept_bi().await {
+        let open = open.clone();
         tokio::spawn(async move {
             match TcpStream::connect(target).await {
-                Ok(tcp) => pipe(tcp, send, recv).await,
+                Ok(tcp) => {
+                    // (listed before the first byte: the node can look it up for every request)
+                    let _listed = tcp.local_addr().ok().map(|at| Listed::new(open, at, peer));
+                    pipe(tcp, send, recv).await
+                }
                 Err(e) => tracing::warn!(%target, "tunnel cannot reach the node's API: {e}"),
             }
         });

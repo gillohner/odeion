@@ -20,7 +20,7 @@ pub struct RemoteConfig {
 #[derive(Default)]
 pub struct Remote {
     config: Option<RemoteConfig>,
-    tunnel: Option<pm_remote::NodeTunnel>,
+    pub(crate) tunnel: Option<pm_remote::NodeTunnel>,
 }
 
 impl NodeState {

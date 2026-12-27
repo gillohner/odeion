@@ -2558,3 +2558,339 @@ async fn qobuz_a_late_answer_never_undoes_what_the_person_did_meanwhile() {
     assert_eq!(exchanges.load(SeqCst), before);
     server.abort();
 }
+
+/// Away from home the app reaches the node through its tunnel: Qobuz must send the browser to the
+/// app's end of it, not to the node's configured address, which only answers at home. Only for the
+/// app, only through the tunnel and only for a plain `127.0.0.1:<port>`.
+#[tokio::test]
+async fn qobuz_returns_through_the_apps_tunnel_only_for_the_app() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    qobuz::forget_discovery();
+    const HOME: &str = "http://192.0.2.10:7788";
+    let server = qobuz_tunnel_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = state_at(dir.path(), HOME, false).await;
+    *s.token.write().unwrap() = Some("s3cret".into());
+    let direct = router(s.clone());
+    let tunnel = router(s.clone()).layer(axum::Extension(peer::Remote));
+
+    let redirect = |app: &Router, headers: Vec<(&'static str, &'static str)>, body: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let uri = "/v1/sources/qobuz/unofficial/browser";
+            let (st, v, _) = send_as(&app, "POST", uri, Some("s3cret"), &headers, Some(body)).await;
+            assert_eq!(st, StatusCode::OK, "{headers:?}: {v}");
+            let to = qobuz_redirect_url(v["url"].as_str().unwrap());
+            to.split_once("/qobuz/callback/")
+                .expect("callback path")
+                .0
+                .to_string()
+        }
+    };
+    let in_app = || serde_json::json!({"in_app": true, "android": true});
+    let host = ("host", "127.0.0.1:41235");
+
+    assert_eq!(
+        redirect(&tunnel, vec![host], in_app()).await,
+        "http://127.0.0.1:41235"
+    );
+    // What a page or a proxy adds about its address changes nothing
+    let forwarded = vec![
+        host,
+        ("x-forwarded-host", "evil.example"),
+        ("x-forwarded-proto", "https"),
+    ];
+    assert_eq!(
+        redirect(&tunnel, forwarded, in_app()).await,
+        "http://127.0.0.1:41235"
+    );
+
+    // Not the app; and the app at home or behind a proxy that names the node 127.0.0.1
+    assert_eq!(redirect(&tunnel, vec![host], serde_json::json!({})).await, HOME);
+    assert_eq!(redirect(&direct, vec![host], in_app()).await, HOME);
+    assert_eq!(redirect(&direct, vec![host], serde_json::json!({})).await, HOME);
+
+    for other in [
+        "127.0.0.1",
+        "127.0.0.1:",
+        "127.0.0.1:0",
+        "127.0.0.1:080",
+        "127.0.0.1:+80",
+        "127.0.0.1:65536",
+        "127.0.0.1:80:80",
+        "127.0.0.1:80/x",
+        "127.0.0.1.evil:80",
+        "127.0.0.2:80",
+        "localhost:80",
+        "localhost.evil",
+        "localhost.evil:80",
+        "me@127.0.0.1:80",
+        "127.0.0.1:80@evil.example",
+        "evil.example:80",
+    ] {
+        let got = redirect(&tunnel, vec![("host", other)], in_app()).await;
+        assert_eq!(got, HOME, "Host {other}");
+    }
+    let spoofed = vec![("host", "node.example"), ("x-forwarded-host", "127.0.0.1:41235")];
+    assert_eq!(redirect(&tunnel, spoofed, in_app()).await, HOME);
+    let twice = vec![host, ("host", "127.0.0.1:41236")];
+    assert_eq!(redirect(&tunnel, twice, in_app()).await, HOME);
+    server.abort();
+}
+
+/// A node with the configured address `home`, its tunnel, and Anna, a listener on it with a token.
+async fn qobuz_tunnel_node(
+    dir: &std::path::Path,
+    home: &str,
+) -> (Arc<NodeState>, pm_remote::EndpointAddr, String) {
+    let s = state_at(dir, home, false).await;
+    *s.token.write().unwrap() = Some("s3cret".into());
+    let anna = "tbepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy";
+    {
+        let lib = s.library.lock().unwrap();
+        let people = serde_json::json!({"people": [{"key": anna, "access": "music", "music_enabled": true, "added_at": 1}]});
+        lib.set_setting("people", &people.to_string()).unwrap();
+        lib.set_setting(accounts::SOURCE_POLICY_KEY, "own").unwrap();
+    }
+    let anna_token = accounts::mint(&s, anna).unwrap();
+    s.configure_remote(crate::remote::RemoteConfig {
+        key_path: dir.join("remote.key"),
+        relays: pm_remote::Relays::Off,
+        target: peer::serve_remote(s.clone(), Router::new()).await.unwrap(),
+    })
+    .await;
+    s.ensure_remote().await.expect("the tunnel runs");
+    let at = s.remote.lock().await.tunnel.as_ref().unwrap().addr();
+    (s, at, anna_token)
+}
+
+/// An app's tunnel and its address on that device.
+async fn qobuz_app(node: &pm_remote::EndpointAddr) -> (pm_remote::ClientTunnel, String) {
+    let app = pm_remote::ClientTunnel::start(node.clone(), &pm_remote::Relays::Off)
+        .await
+        .unwrap();
+    let via = app.local_addr().to_string();
+    (app, via)
+}
+
+/// The device's own browser: no token and no cookie of the app's page. Status and page (or, for a
+/// redirect, where to), with `headers` in the place of its own.
+async fn qobuz_browser(url: &str, headers: &[(&str, &str)]) -> (u16, String) {
+    let mut r = qobuz_http().get(url);
+    for (k, v) in headers {
+        r = r.header(*k, *v);
+    }
+    let r = r.send().await.unwrap();
+    let st = r.status().as_u16();
+    if let Some(to) = r.headers().get("location") {
+        return (st, to.to_str().unwrap().to_string());
+    }
+    let csp = r.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(csp.starts_with("default-src 'none'"), "{csp}");
+    (st, r.text().await.unwrap())
+}
+
+fn qobuz_http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+/// The page in the app asks the node at `via`.
+async fn qobuz_page(
+    via: &str,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: serde_json::Value,
+) -> serde_json::Value {
+    let r = qobuz_http()
+        .request(
+            method.parse().unwrap(),
+            format!("http://{via}/v1/sources/qobuz/unofficial{path}"),
+        )
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let st = r.status();
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(st, 200, "{v}");
+    v
+}
+
+/// The address Qobuz sends the browser back to after a sign-in started in the app at `via`.
+async fn qobuz_back(via: &str, token: &str) -> String {
+    let body = serde_json::json!({"in_app": true, "android": true});
+    let v = qobuz_page(via, "POST", "/browser", token, body).await;
+    let to = qobuz_redirect_url(v["url"].as_str().unwrap());
+    assert!(to.starts_with(&format!("http://{via}/qobuz/callback/")), "{to}");
+    format!("{to}?code_autorisation=ok-code")
+}
+
+async fn qobuz_signed_in(via: &str, token: &str) -> bool {
+    let v = qobuz_page(via, "GET", "", token, serde_json::json!({})).await;
+    v["signed_in"].as_bool().unwrap()
+}
+
+/// The whole way over a real tunnel to a node whose configured address doesn't answer from here:
+/// started in the app, back in the device's browser, signed in. For the owner and for a listener.
+/// When the app was started again meanwhile (another port), the old address can still be pasted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn qobuz_sign_in_in_the_app_comes_back_through_the_tunnel() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    qobuz::forget_discovery();
+    let server = qobuz_tunnel_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, node, anna) = qobuz_tunnel_node(dir.path(), "http://192.0.2.10:7788").await;
+    let (app, via) = qobuz_app(&node).await;
+
+    for token in ["s3cret", anna.as_str()] {
+        assert!(!qobuz_signed_in(&via, token).await);
+        let back = qobuz_back(&via, token).await;
+        let (st, html) = qobuz_browser(&back, &[]).await;
+        assert_eq!(st, 200, "{html}");
+        assert!(html.contains("Signed in, go back to Odeion"), "{html}");
+        assert!(html.contains("href=\"odeion://qobuz/done\""), "{html}");
+        assert!(qobuz_signed_in(&via, token).await);
+        // Once only
+        let (st, to) = qobuz_browser(&back, &[]).await;
+        assert!(st == 303 && to.contains("expired"), "{st} {to}");
+    }
+
+    // Too late
+    let back = qobuz_back(&via, &anna).await;
+    qobuz::age_pending(std::time::Duration::from_secs(11 * 60));
+    let (st, to) = qobuz_browser(&back, &[]).await;
+    assert!(st == 303 && to.contains("expired"), "{st} {to}");
+
+    qobuz_page(&via, "DELETE", "/login", &anna, serde_json::json!({})).await;
+    let back = qobuz_back(&via, &anna).await;
+    app.close().await;
+    let (app, via) = qobuz_app(&node).await;
+    let q = qobuz_page(&via, "GET", "", &anna, serde_json::json!({})).await;
+    assert_eq!(
+        (&q["signed_in"], &q["browser_pending"]),
+        (&false.into(), &true.into())
+    );
+    qobuz_page(
+        &via,
+        "POST",
+        "/browser/finish",
+        &anna,
+        serde_json::json!({ "text": back }),
+    )
+    .await;
+    assert!(qobuz_signed_in(&via, &anna).await);
+    app.close().await;
+    server.abort();
+}
+
+/// A listener could send someone else the link of a sign-in they started, to get that person's
+/// Qobuz. Without the cookie it ends only on the device it was started on: through that app's own
+/// tunnel and at its address. Everywhere else it says to paste the address, and goes on waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn qobuz_a_listeners_sign_in_ends_only_through_the_tunnel_it_started_in() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    qobuz::forget_discovery();
+    let server = qobuz_tunnel_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, node, anna) = qobuz_tunnel_node(dir.path(), "http://192.0.2.10:7788").await;
+    let (app, via) = qobuz_app(&node).await;
+    let (other_app, other) = qobuz_app(&node).await;
+    let paste = |(st, page): (u16, String), what: &str| {
+        assert!(
+            st == 403 && page.contains("Copy this page’s address"),
+            "{what}: {st} {page}"
+        );
+    };
+
+    let back = qobuz_back(&via, &anna).await;
+    // The same device's tunnel, another Host; a forwarding header doesn't make up for it
+    for host in ["127.0.0.1:1", "localhost:41235", "192.0.2.10:7788"] {
+        let named = [("host", host), ("x-forwarded-host", via.as_str())];
+        paste(qobuz_browser(&back, &named).await, host);
+    }
+    // Someone else's app, also when its address there is the very same
+    let elsewhere = back.replace(&via, &other);
+    paste(qobuz_browser(&elsewhere, &[]).await, "another tunnel");
+    paste(
+        qobuz_browser(&elsewhere, &[("host", &via)]).await,
+        "another tunnel on the same port",
+    );
+    // The node's normal address, also behind a proxy that names it like the app does, and a program
+    // on the node's machine that asks the tunnel's listener itself
+    let path = back.split_once(&via).unwrap().1.to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let normal = listener.local_addr().unwrap();
+    tokio::spawn(crate::serve_listener(s.clone(), listener));
+    let inside = peer::serve_remote(s.clone(), Router::new()).await.unwrap();
+    for (at, host) in [(normal, "192.0.2.10:7788"), (normal, &via), (inside, &via)] {
+        paste(
+            qobuz_browser(&format!("http://{at}{path}"), &[("host", host)]).await,
+            host,
+        );
+    }
+    assert!(!qobuz_signed_in(&via, &anna).await);
+    // None of that used it up
+    let (st, html) = qobuz_browser(&back, &[]).await;
+    assert_eq!(st, 200, "{html}");
+    assert!(qobuz_signed_in(&via, &anna).await);
+
+    // Started for the node's own address: not through a tunnel either
+    let body = serde_json::json!({"in_app": true, "android": true});
+    let v = qobuz_page(&normal.to_string(), "POST", "/browser", &anna, body).await;
+    let to = qobuz_redirect_url(v["url"].as_str().unwrap());
+    let path = to
+        .strip_prefix("http://192.0.2.10:7788")
+        .expect("the configured address");
+    let through = format!("http://{via}{path}?code_autorisation=ok-code");
+    paste(qobuz_browser(&through, &[]).await, "made for the node's address");
+    app.close().await;
+    other_app.close().await;
+    server.abort();
+}
+
+/// A Qobuz that signs everyone in, for the tests above.
+async fn qobuz_tunnel_mock() -> tokio::task::JoinHandle<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let bundle = qobuz_mock_bundle(&["s3cret"]);
+    let mock = Router::new()
+        .route(
+            "/login",
+            get(|| async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }),
+        )
+        .route("/resources/1.2.3-a004/bundle.js", get(move || async move { bundle }))
+        .route("/oauth/callback", get(|| async { Json(serde_json::json!({"token": "t-1"})) }))
+        .route(
+            "/user/login",
+            post(|| async {
+                Json(serde_json::json!({"user_auth_token": "t-1", "user": {"id": 1, "display_name": "One",
+                    "credential": {"label": "Studio", "parameters": {"hires_streaming": true}}}}))
+            }),
+        )
+        .route(
+            "/track/getFileUrl",
+            get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                use md5::Digest;
+                let want = format!("{:x}", md5::Md5::digest(format!("trackgetFileUrlformat_id{}intentstreamtrack_id{}{}s3cret", q["format_id"], q["track_id"], q["request_ts"]).as_bytes()));
+                if q["request_sig"] != want {
+                    return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"message": "Invalid Request Signature parameter (request_sig)"})));
+                }
+                (StatusCode::OK, Json(serde_json::json!({"url": "http://127.0.0.1:9/file.flac"})))
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+    qobuz::set_player(&base);
+    qobuz::set_signin_origin(&base);
+    server
+}

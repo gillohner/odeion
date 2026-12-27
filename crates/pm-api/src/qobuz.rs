@@ -295,6 +295,8 @@ const MAX_PENDING: usize = 256;
 struct Pending {
     who: Who,
     binding: Option<String>,
+    /// The app's tunnel it comes back through, when it was started through one.
+    app_end: Option<crate::peer::AppEnd>,
     in_app: bool,
     android: bool,
     /// Its one-time value is used up and the code is being exchanged ([`Exchange`]).
@@ -394,7 +396,11 @@ enum TakeCallback {
     Missing,
 }
 
-fn take_pending_for_callback(nonce: &str, headers: &HeaderMap) -> TakeCallback {
+fn take_pending_for_callback(
+    nonce: &str,
+    headers: &HeaderMap,
+    from: Option<&crate::peer::AppEnd>,
+) -> TakeCallback {
     let mut map = pending().lock().expect("qobuz pending");
     map.retain(|_, p| p.waits());
     let Some(key) = map
@@ -405,13 +411,18 @@ fn take_pending_for_callback(nonce: &str, headers: &HeaderMap) -> TakeCallback {
         return TakeCallback::Missing;
     };
     let p = map.get(&key).expect("checked present");
-    if crate::accounts::check_login(
-        "qobuz",
-        &p.who,
-        p.binding.as_deref(),
-        &crate::accounts::LoginFinish::Browser(headers.clone()),
-    )
-    .is_err()
+    // The app's page and the device's browser share no cookie. Back through the very tunnel it was
+    // started through, it is on the device that started it: someone else who was sent the link
+    // comes back to their own device, where that tunnel isn't.
+    let same_app = p.app_end.as_ref().zip(from).is_some_and(|(a, b)| a.is(b));
+    if !same_app
+        && crate::accounts::check_login(
+            "qobuz",
+            &p.who,
+            p.binding.as_deref(),
+            &crate::accounts::LoginFinish::Browser(headers.clone()),
+        )
+        .is_err()
     {
         return TakeCallback::Paste {
             in_app: p.in_app,
@@ -531,6 +542,7 @@ pub(crate) struct BrowserStart {
 pub(crate) async fn start_browser(
     State(s): State<Arc<NodeState>>,
     axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
+    crate::peer::ThroughApp(app_end): crate::peer::ThroughApp,
     headers: HeaderMap,
     body: Option<Json<BrowserStartReq>>,
 ) -> Result<Response, ApiError> {
@@ -542,19 +554,23 @@ pub(crate) async fn start_browser(
         .await
         .map_err(|_| ApiError::from(pm_sources::SourceError::from(auto::Fail::Unreachable)))??;
     let nonce = crate::tidal::random_urlsafe(24);
-    let redirect_url = format!(
-        "{}/qobuz/callback/{nonce}",
-        crate::tidal::external_base(&s, &headers)
-    );
+    let (in_app, android) = body.map(|b| (b.0.in_app, b.0.android)).unwrap_or((false, false));
+    // Away from home the node's own address doesn't answer the browser: back through the app's tunnel
+    let app_end = app_end.filter(|_| in_app);
+    let base = match &app_end {
+        Some(a) => a.base.clone(),
+        None => crate::tidal::external_base(&s, &headers),
+    };
+    let redirect_url = format!("{base}/qobuz/callback/{nonce}");
     let url = authorize_url(&app.id, &redirect_url);
     let expires_at = now() + SIGN_IN_FOR.as_secs() as i64;
     let binding = crate::accounts::login_binding("qobuz", &who);
-    let (in_app, android) = body.map(|b| (b.0.in_app, b.0.android)).unwrap_or((false, false));
     insert_pending(
         nonce,
         Pending {
             who,
             binding: binding.as_ref().map(|(v, _)| v.clone()),
+            app_end,
             in_app,
             android,
             exchanging: false,
@@ -651,9 +667,10 @@ pub(crate) async fn callback(
     State(s): State<Arc<NodeState>>,
     Path(nonce): Path<String>,
     Query(q): Query<CallbackQuery>,
+    crate::peer::ThroughApp(from): crate::peer::ThroughApp,
     headers: HeaderMap,
 ) -> Response {
-    let (p, ex) = match take_pending_for_callback(&nonce, &headers) {
+    let (p, ex) = match take_pending_for_callback(&nonce, &headers, from.as_ref()) {
         TakeCallback::Ready(p, ex) => (p, ex),
         TakeCallback::Paste { in_app, android } => {
             let began = if in_app {
