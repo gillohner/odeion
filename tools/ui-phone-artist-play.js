@@ -6,7 +6,8 @@
 //   * while a slow Play next or Add to queue reads its songs, the player bar keeps the song that plays;
 //   * songs that are slow come into the page after it is drawn; songs that failed offer Try again;
 //   * ▶ on an artist in Search (the Top result, and a cover) plays too;
-//   * nothing to play is said in plain words.
+//   * nothing to play is said in plain words;
+//   * a song's row this phone can't play says so and offers its site: it never leaves the app by itself.
 // Real candidate assets, isolated responses: node tools/ui-phone-artist-play.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -51,6 +52,7 @@ async function open(browser, svc, item, route = `/artist/${SVC[svc].page}`, hits
     '/play-order': { body: { order: ['tidal', 'qobuz'], services: [] } },
     // (as the phone's own backend answers what only a node has)
     '/discover/play': { status: 503, body: { error: NEEDS_NODE } },
+    ...opts.more,
   } });
   await run.context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; for (const k of ['pm.browserQueue', 'pm.browserAt']) localStorage.removeItem(k); });
   run.asked = [];
@@ -176,6 +178,24 @@ const sorted = (a) => [...a].sort();
         await page.waitForSelector('#isongs .srow', { timeout: 8000 }).catch(() => {});
         check(await page.locator('#isongs .srow').count() === 5, 'slow songs: they come in by themselves');
         await noNode(run, 'slow songs');
+      } finally { await context.close(); }
+    }
+    // 5b. A song known only by another site's link: said, with the site offered
+    for (const [site, link] of [['MusicBrainz', 'https://musicbrainz.org/recording/00000000-0000-4000-8000-000000000001'], ['Spotify', 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC']]) {
+      const run = await open(browser, 'qobuz', () => pageOf('qobuz'), '/search?q=nothing', [], { more: { '/home/trending-songs': { body: { section: 'trending-songs', items: [{ kind: 'track', uri: link, page: link, title: 'Far Song', artist: 'Someone' }], tags: [] } } } });
+      const { page, context } = run; const tag = `a song on ${site}`;
+      try {
+        await page.evaluate(() => { window.opened = []; window.open = (u) => { window.opened.push(u); return null; }; });
+        await page.evaluate(() => document.querySelector('[data-view="home"]').click());
+        await page.waitForSelector('#h-trending-songs:not([hidden]) [data-srow]', { timeout: 6000 });
+        await page.locator('#h-trending-songs [data-srow]').first().tap();
+        await page.waitForSelector('.toast.show', { timeout: 4000 }).catch(() => {});
+        const said = await toasts(page);
+        check(said.includes('“Far Song” doesn’t play on your services') && said.includes(`Open on ${site}`), `${tag}: said in plain words, with the site offered (${said})`);
+        check(same(await page.evaluate(() => window.opened), []), `${tag}: the app is not left without a word`);
+        await page.locator('.toast .toast-act').tap({ timeout: 3000 }).catch(() => {});
+        check(same(await page.evaluate(() => window.opened), [link]), `${tag}: the button opens it there`);
+        await noNode(run, tag);
       } finally { await context.close(); }
     }
     // 6. Top songs that failed: Try again reads them again

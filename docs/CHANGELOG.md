@@ -6,7 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-27
 
-- **On a phone without a node, *Play* and *Shuffle* on a TIDAL or Qobuz artist play their music,** instead of saying *This needs an Odeion node*. The artist's page now lists their top songs, and *Play next*, *Add to queue* and *▶* on an artist in *Search*, *Home* or *Bookmarks* work too. When the service gives no top songs, *Play* takes songs from up to three of their albums, and if nothing plays, Odeion says so. On a node, a Qobuz artist now lists and plays their top songs too, instead of playing one album. Tests: `tools/ui-phone-artist-play.js`, `crates/pm-offline/tests/phone_artist.rs`, `crates/pm-sources`, `crates/pm-api/src/tests/discover_search.rs`.
+- **On a phone without a node, *Play* and *Shuffle* on a TIDAL or Qobuz artist play their music,** instead of saying *This needs an Odeion node*. The artist's page now lists their top songs, and *Play next*, *Add to queue* and *▶* on an artist in *Search*, *Home* or *Bookmarks* work too. When the service gives no top songs, *Play* takes songs from up to three of their albums, and if nothing plays, Odeion says so. A song this phone can't play, such as one known only by its Spotify link, says so too and offers to open its site. On a node, a Qobuz artist now lists and plays their top songs too, instead of playing one album. Tests: `tools/ui-phone-artist-play.js`, `crates/pm-offline/tests/phone_artist.rs`, `crates/pm-sources`, `crates/pm-api/src/tests/discover_search.rs`.
 
 ### 2026-12-26
 

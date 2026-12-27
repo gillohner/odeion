@@ -310,11 +310,18 @@
     Promise.allSettled(rows).then(() => { pubkyDone = true; evaluateHome(); });
   };
   // An item in phone mode plays from its page (the phone has no /discover/play); an artist's with `play`,
-  // which has songs of the releases when the service gives no top songs
+  // which has songs of the releases when the service gives no top songs. An item of a site this phone
+  // doesn't play opens there from its cover's Play; `tell` (a song's row, a page's Play): that is said, and
+  // the site is offered
   const playItemPage = async (it, anchor, o = {}) => {
     const shared = sharedOf(it);
     if (shared) return playSharedCollection(shared, it, anchor, o);
     if (webOnly(it)) {
+      const site = o.tell && webUrl(it.page || it.uri);
+      if (site) {
+        toast(`${it.title ? `“${it.title}”` : 'This'} doesn’t play on your services`, 'error', { label: `Open on ${siteName(new URL(site).hostname)}`, run: () => openWeb(site) });
+        return false;
+      }
       const u = o.how !== 'next' && o.how !== 'end' && webUrl(it.page || it.uri);
       if (u) { openWeb(u); return true; }
       toast('Nothing here plays on your services', 'error');
