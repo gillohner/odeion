@@ -50,6 +50,21 @@ impl Running {
 
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
 
+/// The activity paused or resumed: the backend asks for no suggested tags while it is away.
+#[cfg(target_os = "android")]
+pub fn screen_changed() {
+    let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(p) = running.as_ref().and_then(|r| r.phone.upgrade()) else {
+        return;
+    };
+    if crate::ring_wait::on_screen() {
+        // (it may start a task, and the app's event loop runs outside the async runtime)
+        tauri::async_runtime::spawn(async move { p.set_on_screen(crate::ring_wait::on_screen()) });
+    } else {
+        p.set_on_screen(false);
+    }
+}
+
 /// One open at a time ([`open`]): two at once (a double tap, Ring's answer while the page opens it
 /// again) would each start a server, the second rewriting the port the page is kept under, and
 /// the first left running where nothing can stop it.

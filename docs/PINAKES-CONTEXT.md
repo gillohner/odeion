@@ -5,8 +5,10 @@ reference feed, reads each referenced link once (through official APIs where the
 serves a public, read-only card API.
 
 ## Endpoints you can use from this machine
-- **API (public dev instance):** https://8092--main--pinakes--gil.coder.riginode.xyz
-- **Swagger UI:** https://8092--main--pinakes--gil.coder.riginode.xyz/swagger-ui/
+- **API (staging, the default of the node and of the app without a node):**
+  https://pinakes.staging.pubky.app. The address is in one place, `DEFAULT_PINAKES_BASE` in
+  `crates/pm-pubky/src/config.rs`; production replaces it later. A saved former default moves with it.
+- **Swagger UI:** https://pinakes.staging.pubky.app/swagger-ui/
 - **OpenAPI:** `/v1/openapi.json`
 - **Demo (every route with its exact request):** https://8096--main--pinakes--gil.coder.riginode.xyz
 - **How it works (one page):** https://claude.ai/artifact/2KeVfabR7faevvFbJjtRxt
@@ -30,6 +32,14 @@ it as a client.
 - **Card:** `{id, uri, status, type, name, description, image, site, point, start, end, group,
   attribution}`, plus `details` on the full read. Text is plain text: escape it before
   rendering as HTML.
+- **Labels:** the instance's MusicBrainz catalogue gives `labels` on cards of MusicBrainz artists,
+  release groups and recordings: Odeion's suggested tags. `lookup` gives them for at most 8 links a
+  request. `/v1/info` can list `catalogues`; version 0.2.0 doesn't, so Odeion then looks up two
+  well-known links, about once a day (`PinakesClient::musicbrainz_labels`).
+- **Labels aren't tags people gave:** `tags=` and the `tags` facet also find a catalogue's labels, on
+  music nobody on Pubky referenced. Whatever means "tagged on Pubky" sends `referenced=true`:
+  `SearchQuery` does it for every search by `tags`; without `tags`, set its `referenced`. Searches for
+  words don't send it, so they find all the music Pinakes knows.
 - **Join with Nexus by URL,** never by id. Each side keeps its own ids.
 
 ## What Pinakes indexes

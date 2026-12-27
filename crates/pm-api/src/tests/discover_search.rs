@@ -6601,3 +6601,128 @@ async fn describe_does_not_cache_shared_collection_without_creator_when_nexus_fa
         "completed card should now stay cached"
     );
 }
+
+/// Everything that means "tagged on Pubky" asks Pinakes for just that (`referenced=true`): without it
+/// Pinakes also finds MusicBrainz's genres, on music nobody tagged. Words and trending don't need it.
+#[tokio::test]
+async fn searches_by_tags_ask_only_for_what_people_tagged() {
+    const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    let asked: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let noted = asked.clone();
+    let search = move |axum::extract::RawQuery(q): axum::extract::RawQuery| async move {
+        let q = q.unwrap_or_default();
+        noted.lock().unwrap().push(q.clone());
+        if q.contains("sort=trending") {
+            // (the trends then come from all tags)
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        Json(serde_json::json!({ "items": [] })).into_response()
+    };
+    let mock = Router::new()
+        .route("/v1/search", get(search))
+        .layer(axum::middleware::from_fn(pinakes_search_parameters));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        nexus_base: format!("{base}/nexus"),
+        pinakes_base: base,
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), None, pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    let app = router(s.clone());
+    let types = pm_pubky::pinakes::music_types().replace(',', "%2C");
+    let friends = format!("/v1/discover/friends/{ME}?limit=5");
+    let everyone = serde_json::json!({ "reach": "all", "tags": ["techno", "dub"], "match": "all" });
+    let cases: Vec<(&str, &str, Option<serde_json::Value>, String)> = vec![
+        (
+            "GET",
+            "/v1/search?q=%23techno&in=pubky&limit=5",
+            None,
+            format!("type={types}&tags=techno&facet=type&collapse=group&referenced=true&limit=5"),
+        ),
+        (
+            "GET",
+            "/v1/search?q=techno&in=pubky&limit=5",
+            None,
+            format!("type={types}&tags=techno&collapse=group&referenced=true&limit=5"),
+        ),
+        (
+            "GET",
+            "/v1/search?q=dub&in=pubky&limit=5",
+            None,
+            format!("q=dub&type={types}&facet=type&collapse=group&limit=5"),
+        ),
+        (
+            "GET",
+            "/v1/home/tag?labels=techno&limit=5",
+            None,
+            "tags=techno&match=all&facet=tags&collapse=group&referenced=true&limit=5".into(),
+        ),
+        (
+            "GET",
+            "/v1/home/tags?limit=5",
+            None,
+            "type=MusicRecording&facet=tags&referenced=true&limit=1".into(),
+        ),
+        (
+            "GET",
+            "/v1/home/new?limit=5",
+            None,
+            "sort=recent&referenced=true&limit=15".into(),
+        ),
+        (
+            "GET",
+            "/v1/home/trending-songs?limit=5",
+            None,
+            "type=MusicRecording&sort=trending&window=7d&collapse=group&limit=5".into(),
+        ),
+        (
+            "GET",
+            "/v1/discover/tag/techno?limit=5",
+            None,
+            "tags=music%2Ctechno&match=all&referenced=true&limit=5".into(),
+        ),
+        (
+            "GET",
+            "/v1/discover/trends?limit=5",
+            None,
+            "tags=music&sort=activity&facet=tags&referenced=true&limit=5".into(),
+        ),
+        (
+            "GET",
+            &friends,
+            None,
+            format!("tags=music&reach=following&viewer={ME}&referenced=true&limit=5"),
+        ),
+        (
+            "POST",
+            "/v1/smart/preview",
+            Some(everyone),
+            "tags=dub%2Ctechno&match=all&referenced=true&limit=100".into(),
+        ),
+    ];
+    for (method, uri, body, want) in cases {
+        asked.lock().unwrap().clear();
+        let mut req = axum::http::Request::builder().method(method).uri(uri);
+        let body = match body {
+            Some(b) => {
+                req = req.header("content-type", "application/json");
+                axum::body::Body::from(b.to_string())
+            }
+            None => axum::body::Body::empty(),
+        };
+        let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+        // (a search answers while its sources do)
+        let _ = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let asked = asked.lock().unwrap().clone();
+        assert!(
+            asked.contains(&want),
+            "{method} {uri}\nwant {want}\nasked {asked:#?}"
+        );
+    }
+}

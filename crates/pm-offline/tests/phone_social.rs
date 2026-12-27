@@ -365,6 +365,9 @@ impl MockHomeserver {
     }
 }
 
+/// The searches the stand-in's Pinakes was asked.
+static SEARCHES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 async fn ensure_nexus_standin() {
     static INIT: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
     INIT.get_or_init(|| async {
@@ -416,6 +419,14 @@ async fn ensure_nexus_standin() {
                     .route(
                         "/v0/stream/users/by_ids",
                         axum::routing::post(|| async { axum::Json(json!([])) }),
+                    )
+                    .route(
+                        "/v1/search",
+                        axum::routing::get(|uri: axum::http::Uri| async move {
+                            let q = uri.query().unwrap_or_default().to_string();
+                            SEARCHES.lock().unwrap().push(q);
+                            axum::Json(json!({ "items": [] }))
+                        }),
                     )
                     .fallback(|| async { StatusCode::NOT_FOUND });
                 let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
@@ -4600,5 +4611,78 @@ async fn phone_mode_follow_notifies_nexus_once() {
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
     assert_eq!(*calls.lock().unwrap(), vec![owner]);
 
+    srv.abort();
+}
+
+/// Everything that means "tagged on Pubky" asks Pinakes for just that (`referenced=true`), as on the
+/// node (`searches_by_tags_ask_only_for_what_people_tagged`).
+#[tokio::test]
+async fn phone_searches_by_tags_ask_only_for_what_people_tagged() {
+    ensure_nexus_standin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let p = open_phone(dir.path(), "pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy");
+    // (Home's rows need a service)
+    let session = pm_sources::tidal::full::Session {
+        access_token: "t".into(),
+        expires_at: pm_sources::now_unix() + 3600,
+        country: "CH".into(),
+        user_id: Some("42".into()),
+        ..Default::default()
+    };
+    let signed_in = pm_sources::tidal::full::ModeState {
+        enabled: true,
+        session: Some(session),
+        ..Default::default()
+    };
+    let state = serde_json::to_string(&signed_in).unwrap();
+    p.store()
+        .put(pm_sources::tidal::full::STATE_KEY, Some(&state))
+        .unwrap();
+    let key = p.key().to_string();
+    let (addr, srv) = pm_offline::phone::serve(p.clone()).await.unwrap();
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+    // (a tag no other test asks for: the stand-in is shared)
+    let everyone = json!({ "reach": "all", "tags": ["gqom"] });
+    for (method, path, body, want) in [
+        (
+            Method::GET,
+            "/v1/home/tag?labels=gqom&limit=5",
+            None,
+            "tags=gqom&match=all&facet=tags&collapse=group&referenced=true&limit=15",
+        ),
+        (
+            Method::GET,
+            "/v1/home/new?limit=7",
+            None,
+            "type=MusicRecording%2CMusicAlbum%2CMusicGroup&sort=recent&referenced=true&limit=21",
+        ),
+        (
+            Method::GET,
+            "/v1/discover/tag/gqom?limit=5",
+            None,
+            "tags=music%2Cgqom&match=all&referenced=true&limit=5",
+        ),
+        (
+            Method::GET,
+            "/v1/discover/co-tags?tags=gqom",
+            None,
+            "tags=music%2Cgqom&match=all&facet=tags&referenced=true&limit=20",
+        ),
+        (
+            Method::POST,
+            "/v1/smart/preview",
+            Some(everyone),
+            "tags=gqom&referenced=true&limit=100",
+        ),
+    ] {
+        let (st, _) = call(&http, &base, &key, method, path, body).await;
+        assert_eq!(st, 200, "{path}");
+        let asked = SEARCHES.lock().unwrap().clone();
+        assert!(
+            asked.iter().any(|q| q == want),
+            "{path}\nwant {want}\nasked {asked:#?}"
+        );
+    }
     srv.abort();
 }

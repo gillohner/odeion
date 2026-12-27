@@ -235,16 +235,25 @@ pub struct Local {
     pub suggested_enabled: Option<bool>,
     #[serde(default)]
     pub suggested_cooldown_until: i64,
+    /// The slow resolves of the day that began then.
     #[serde(default)]
-    pub suggested_hour_window: i64,
+    pub suggested_day_window: i64,
     #[serde(default)]
-    pub suggested_hour_used: u32,
+    pub suggested_day_used: u32,
     #[serde(default)]
     pub suggested_pinakes_base: Option<String>,
     #[serde(default)]
     pub suggested_source_sig: Option<String>,
     #[serde(default)]
     pub suggested_catalogue_on: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_labels_check: Option<pm_pubky::pinakes::LabelsCheck>,
+    /// The ISRCs of TIDAL and Qobuz songs, by canonical link (`song_ids`).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub suggested_song_isrc: HashMap<String, super::song_ids::SongIsrc>,
+    /// What MusicBrainz has under an ISRC (`song_ids`).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub suggested_isrc_ids: HashMap<String, super::song_ids::IsrcIds>,
 }
 
 /// Queue a collection operation while coalescing redundant pending entries for the same `id`
@@ -469,7 +478,8 @@ pub(crate) fn discovery() -> Option<Arc<pm_pubky::Discovery>> {
     static D: OnceLock<Option<Arc<pm_pubky::Discovery>>> = OnceLock::new();
     D.get_or_init(|| {
         let cfg = pubky_config();
-        let pinakes = pm_pubky::PinakesClient::new(&cfg).ok()?;
+        let agent = pm_sources::lyrics::phone_user_agent();
+        let pinakes = pm_pubky::PinakesClient::with_user_agent(&cfg.pinakes_base, &agent).ok()?;
         let nexus = pm_pubky::NexusClient::new(&cfg).ok()?;
         Some(Arc::new(pm_pubky::Discovery::new(pinakes, nexus)))
     })

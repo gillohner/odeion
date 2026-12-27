@@ -16,6 +16,29 @@ pub const PASSPORT_BASE: &str = "https://passport.pubky.app";
 /// Nexus in staging (the default `nexus_base` for Odeion).
 pub const DEFAULT_NEXUS_BASE: &str = "https://nexus.staging.pubky.app";
 
+/// Pinakes in staging, for the node and the app without a node alike: the only place that names the
+/// default. Production replaces it later: change this line then, and add the staging address to
+/// `FORMER_PINAKES_BASES`.
+pub const DEFAULT_PINAKES_BASE: &str = "https://pinakes.staging.pubky.app";
+
+/// Defaults of earlier versions (the node's, the phone's). A setting kept from then means "the
+/// default", so it moves on with it: see [`current_pinakes_base`].
+const FORMER_PINAKES_BASES: [&str; 2] = [
+    "https://8092--main--pinakes--gil.coder.riginode.xyz",
+    "https://pinakes.pubky.org",
+];
+
+/// The Pinakes address to use for a saved one: a former default is [`DEFAULT_PINAKES_BASE`] now, any
+/// other address is kept (without its last `/`).
+pub fn current_pinakes_base(saved: &str) -> &str {
+    let base = saved.trim().trim_end_matches('/');
+    if FORMER_PINAKES_BASES.iter().any(|f| f.eq_ignore_ascii_case(base)) {
+        DEFAULT_PINAKES_BASE
+    } else {
+        base
+    }
+}
+
 /// Configuration for every upstream this crate talks to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -40,7 +63,7 @@ pub struct PmPubkyConfig {
 impl Default for PmPubkyConfig {
     fn default() -> Self {
         Self {
-            pinakes_base: "https://8092--main--pinakes--gil.coder.riginode.xyz".into(),
+            pinakes_base: DEFAULT_PINAKES_BASE.into(),
             nexus_base: DEFAULT_NEXUS_BASE.into(),
             passport_base: PASSPORT_BASE.into(),
             user_agent_contact: "unknown".into(),
@@ -85,12 +108,26 @@ mod tests {
     #[test]
     fn defaults_and_toml() {
         let c = PmPubkyConfig::default();
-        assert!(c.pinakes_base.starts_with("https://"));
+        assert_eq!(c.pinakes_base, DEFAULT_PINAKES_BASE);
         assert!(c.user_agent().starts_with("pubky-music-node/"));
         let partial: PmPubkyConfig = serde_json::from_str(r#"{"network":"testnet"}"#).unwrap();
         assert_eq!(partial.network, Network::Testnet);
         assert_eq!(partial.nexus_base, c.nexus_base);
         assert_eq!(partial.passport_base, "https://passport.pubky.app");
+    }
+
+    #[test]
+    fn a_former_default_pinakes_moves_and_any_other_address_stays() {
+        for old in [
+            "https://8092--main--pinakes--gil.coder.riginode.xyz",
+            " https://pinakes.pubky.org/ ",
+            DEFAULT_PINAKES_BASE,
+        ] {
+            assert_eq!(current_pinakes_base(old), DEFAULT_PINAKES_BASE, "{old}");
+        }
+        for own in ["https://pinakes.example.org", "http://192.168.1.5:8092"] {
+            assert_eq!(current_pinakes_base(&format!("{own}/")), own);
+        }
     }
 
     #[test]

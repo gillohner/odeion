@@ -21,6 +21,7 @@ pub mod lyrics;
 pub mod qobuz;
 pub mod search;
 pub mod smart;
+pub mod song_ids;
 pub mod songs;
 pub mod store;
 pub mod stream;
@@ -159,10 +160,17 @@ pub struct Phone {
     pub(crate) tidal_unsaved: std::sync::Mutex<Option<tidal::Unsaved>>,
     /// How long one TIDAL renewal request may take ([`tidal::RENEW_FOR`]; tests shorten it).
     pub(crate) tidal_renew_for_ms: std::sync::atomic::AtomicU64,
-    /// Pinakes base URL (`"https://pinakes.pubky.org"`; tests override) and epoch behind ONE lock.
+    /// MusicBrainz web service origin (tests point it at a mock server).
+    pub(crate) mb_base: std::sync::RwLock<String>,
+    /// Pinakes base URL (the default, or the person's; tests override) and epoch behind ONE lock.
     pinakes: std::sync::RwLock<PinakesState>,
     /// Prevents concurrent background suggested-tag passes.
     pub(crate) suggested_busy: std::sync::atomic::AtomicBool,
+    /// The slow resolves for suggested tags since the app started.
+    pub(crate) suggested_resolves: std::sync::atomic::AtomicU32,
+    /// The app is off the screen ([`Phone::set_on_screen`]), and suggested tags wait for it.
+    pub(crate) off_screen: std::sync::atomic::AtomicBool,
+    pub(crate) suggested_waits: std::sync::atomic::AtomicBool,
     /// Whether phone mode was left, and whether its sync runs.
     life: std::sync::Mutex<Life>,
     /// Last data sync failure message (e.g. homeserver unreachable or missing permission).
@@ -258,11 +266,15 @@ impl Phone {
             copier: Default::default(),
             tidal_unsaved: Default::default(),
             tidal_renew_for_ms: (tidal::RENEW_FOR.as_millis() as u64).into(),
+            mb_base: std::sync::RwLock::new(pm_library::musicbrainz::DEFAULT_BASE.into()),
             pinakes: std::sync::RwLock::new(PinakesState {
                 epoch: 0,
-                base: "https://pinakes.pubky.org".into(),
+                base: pm_pubky::config::DEFAULT_PINAKES_BASE.into(),
             }),
             suggested_busy: std::sync::atomic::AtomicBool::new(false),
+            suggested_resolves: Default::default(),
+            off_screen: Default::default(),
+            suggested_waits: Default::default(),
             life: Default::default(),
             sync_error: Default::default(),
             missing_caps: Default::default(),
@@ -292,7 +304,7 @@ impl Phone {
             if let Some(saved) = l
                 .suggested_pinakes_base
                 .as_deref()
-                .map(|s| s.trim().trim_end_matches('/'))
+                .map(pm_pubky::config::current_pinakes_base)
                 .filter(|s| !s.is_empty())
             {
                 p.pinakes.write().unwrap().base = saved.to_string();
@@ -336,6 +348,18 @@ impl Phone {
         *self.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
         // A sync waiting for its next pass sees it now
         self.sync_now.notify_one();
+    }
+
+    /// The app left the screen, or is back on it (only Android says so): off the screen nothing is
+    /// asked for suggested tags, and what was left goes on when it is back. That starts a task:
+    /// call it with `true` inside the async runtime.
+    pub fn set_on_screen(self: &Arc<Self>, on: bool) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.off_screen.store(!on, SeqCst);
+        // (a pass still running goes on by itself)
+        if on && !self.suggested_busy.load(SeqCst) && suggested::resumed(self) {
+            suggested::spawn_if_idle(self);
+        }
     }
 
     /// Whether phone mode was left ([`Phone::close`]).
@@ -525,6 +549,11 @@ impl Phone {
     /// Point LRCLIB lookups for this phone instance at a mock server (tests).
     pub fn set_lrclib_base(&self, url: &str) {
         *self.lrclib_base.write().unwrap_or_else(|e| e.into_inner()) = url.trim_end_matches('/').to_string();
+    }
+
+    /// Point MusicBrainz lookups for this phone instance at a mock server (tests).
+    pub fn set_musicbrainz_base(&self, url: &str) {
+        *self.mb_base.write().unwrap_or_else(|e| e.into_inner()) = url.trim_end_matches('/').to_string();
     }
 }
 

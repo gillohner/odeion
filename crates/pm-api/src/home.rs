@@ -605,6 +605,8 @@ async fn build_for(
                 type_: Some("MusicRecording".into()),
                 facet: Some("tags".into()),
                 limit: Some(1),
+                // The tags people gave, not the genres of an imported catalogue
+                referenced: true,
                 ..Default::default()
             },
             "Nobody on Pubky has tagged music yet. Tag something to start exploring.",
@@ -633,6 +635,8 @@ async fn build_for(
             SearchQuery {
                 sort: Some("recent".into()),
                 limit: Some(limit * 3),
+                // (newer versions of Pinakes list catalogue cards here too, after the others)
+                referenced: true,
                 ..Default::default()
             },
             "Nothing new on Pubky yet.",
@@ -2093,26 +2097,31 @@ mod social_tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let asked: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let noted = asked.clone();
         let mock = Router::new()
             .route(
                 "/v1/search",
-                get(|Query(q): Query<HashMap<String, String>>| async move {
-                    if q.get("reach").map(String::as_str) == Some("following")
-                        || q.get("tags").map(String::as_str) == Some("dub")
-                    {
-                        return Json(serde_json::json!({
-                            "items": [{
-                                "id": "c1",
-                                "uri": SONG_URI,
-                                "status": "ok",
-                                "type": "MusicRecording",
-                                "name": "King Tubby Meets Rockers Uptown",
-                                "artist": "Augustus Pablo"
-                            }]
-                        }));
-                    }
-                    Json(serde_json::json!({"items":[]}))
-                }),
+                get(
+                    |uri: axum::http::Uri, Query(q): Query<HashMap<String, String>>| async move {
+                        noted.lock().unwrap().push(uri.query().unwrap_or_default().into());
+                        if q.get("reach").map(String::as_str) == Some("following")
+                            || q.get("tags").map(String::as_str) == Some("dub")
+                        {
+                            return Json(serde_json::json!({
+                                "items": [{
+                                    "id": "c1",
+                                    "uri": SONG_URI,
+                                    "status": "ok",
+                                    "type": "MusicRecording",
+                                    "name": "King Tubby Meets Rockers Uptown",
+                                    "artist": "Augustus Pablo"
+                                }]
+                            }));
+                        }
+                        Json(serde_json::json!({"items":[]}))
+                    },
+                ),
             )
             .route(
                 "/nexus/v0/stream/posts",
@@ -2207,6 +2216,8 @@ mod social_tests {
         let seeds = owner_taste_seeds(&s).await;
         let sim = build_similar_people(&s, &d, Some(ME.into()), seeds, 12).await;
         assert!(!sim.people.is_empty(), "{sim:?}");
+        let by_tag = "tags=dub&sort=recent&referenced=true&limit=10".to_string();
+        assert!(asked.lock().unwrap().contains(&by_tag), "{asked:?}");
         assert!(sim
             .people
             .iter()
