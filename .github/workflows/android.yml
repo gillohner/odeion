@@ -20,7 +20,7 @@ name: android
 # - sources-arm64: pm-sources (TIDAL and Qobuz, shared by the node and phone mode) builds and links
 #   for aarch64-linux-android.
 # On a pull request each check runs only when what it covers changed (the `changes` job), on one
-# Android version (API 35). On main, every night and for a release tag (release.yml) each runs on
+# Android version (API 35). Every night on main and for a release tag (release.yml) each runs on
 # all its versions: 30 (the oldest the app supports), 35 and Android 17 (37.0; phone-as-zone on 30
 # and 35, the update check on 35 and 37.0). Android 17 runs on
 # the google_atd image: on the runners the google_apis 37.0 and 37.1 images crash-loop
@@ -61,10 +61,9 @@ on:
       - tools/release/android-sign.sh
       - .github/workflows/release.yml
       - .github/workflows/android.yml
-  push:
-    branches: [main]
   schedule:
-    # Every night (UTC), all checks on all their versions
+    # Every night (UTC), all checks on all their versions. A push to main runs nothing here: the commit
+    # was checked on its pull request
     - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
@@ -78,9 +77,7 @@ on:
         type: boolean
         default: true
 concurrency:
-  # A pull request's newer push replaces its older run. Anything else runs per commit: on main each
-  # push's run finishes, and is not replaced while it waits (the next push checks only the files it
-  # changed).
+  # A pull request's newer push replaces its older run. Anything else runs per commit.
   group: android-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
@@ -90,8 +87,8 @@ env:
   CARGO_INCREMENTAL: 0
 jobs:
   # Which checks run, and on which versions: on a pull request, each check whose files changed on
-  # API 35; on a push to main, each check whose files changed on all its versions; every night, by
-  # hand and from release.yml, every check (on all versions unless `full` is off).
+  # API 35; every night, by hand and from release.yml, every check (on all versions unless `full` is
+  # off).
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -121,17 +118,16 @@ jobs:
       - id: pick
         env:
           EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           FULL: ${{ inputs.full }}
         run: |
           case "$EVENT" in
             pull_request) full=false ;;
-            push) full=true ;;
             schedule) full=true ;;
             *) if [ "$FULL" = false ]; then full=false; else full=true; fi ;;
           esac
           all=false
-          if [ "$EVENT" != pull_request ] && [ "$EVENT" != push ]; then all=true; fi
+          if [ "$EVENT" != pull_request ]; then all=true; fi
           if [ "$all" = false ] && { [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; }; then all=true; fi
           files=""
           [ "$all" = true ] || files=$(git diff --name-only "$BASE" "$GITHUB_SHA")

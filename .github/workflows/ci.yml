@@ -1,8 +1,10 @@
 name: ci
 on:
-  push:
-    branches: [main]
   pull_request:
+  schedule:
+    # Every night (UTC), everything on main. A push to main runs nothing here: main only moves to a
+    # commit whose own pull request was green, so its checks are already on that commit.
+    - cron: "37 0 * * *"
   workflow_dispatch:
 concurrency:
   # One run per branch; a new push replaces the older run. Keyed by the event and the PR's
@@ -27,7 +29,7 @@ jobs:
   # Docs-only changes (docs/, Markdown, NOTICE, LICENSE) skip every other job but deploy-docs and
   # branding. `docker` (the release image built from source, ~15 min) runs on pull requests only
   # when what the image is made of changes: the Dockerfile, Cargo manifests or lock, deploy/docker,
-  # the release tooling or a workflow; always on main and by hand. A code change that breaks the
+  # the release tooling or a workflow; always at night and by hand. A code change that breaks the
   # build fails `check` and `node` on the same pull request.
   # `rust` is false for a pull request that changes the web UI alone: nothing but the page's files
   # (crates/pm-web/static and the script's parts in crates/pm-web/ui/app), the fixture pages
@@ -35,7 +37,7 @@ jobs:
   # base, apart from the tests that read the page's files,
   # so the jobs that only build and test Rust are skipped (check, desktop, alsa-loopback, slimproto,
   # plex, audiobookshelf, bundle, webdav) and `pages` runs those tests. The node is still built
-  # (the files are compiled into it) and every browser job runs. Main and runs by hand do everything.
+  # (the files are compiled into it) and every browser job runs. The nightly run and runs by hand do everything.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -50,10 +52,10 @@ jobs:
           fetch-depth: 0
       - id: diff
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" = workflow_dispatch ] || [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+          if [ "$EVENT" != pull_request ] || [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             printf 'code=true\nrust=true\ndocker=true\n' >> "$GITHUB_OUTPUT"; exit 0
           fi
           # (--no-renames: a moved file counts at its old place too, e.g. a doc a Rust test reads)
@@ -67,9 +69,9 @@ jobs:
           # (docs/APP-DATA.md, docs/access.md and a crate's own README are read by Rust tests, so they are not "docs" here)
           rust=$(printf '%s\n' "$files" | sed -E 's#^docs/(APP-DATA|access)\.md$#rust:&#' | grep -Ev '^(crates/pm-web/static/|crates/pm-web/ui/app/[^/]+\.js$|tools/ui-[^/]+\.js$|tools/ui-fixtures\.list$|docs/|NOTICE$|LICENSE$|[^/]+\.md$)' | grep -c . || true)
           echo "$rust outside the web UI's files, the fixture pages and the docs"
-          if [ "$EVENT" = push ] || [ "$rust" -gt 0 ]; then echo "rust=true" >> "$GITHUB_OUTPUT"; else echo "rust=false" >> "$GITHUB_OUTPUT"; fi
+          if [ "$rust" -gt 0 ]; then echo "rust=true" >> "$GITHUB_OUTPUT"; else echo "rust=false" >> "$GITHUB_OUTPUT"; fi
           image=$(printf '%s\n' "$files" | grep -Ec '^(Dockerfile|\.dockerignore|Cargo\.(toml|lock)|crates/[^/]+/Cargo\.toml|rust-toolchain(\.toml)?|deploy/docker/|tools/release/|\.github/workflows/)' || true)
-          if [ "$EVENT" = push ] || [ "$image" -gt 0 ]; then echo "docker=true" >> "$GITHUB_OUTPUT"; else echo "docker=false" >> "$GITHUB_OUTPUT"; fi
+          if [ "$image" -gt 0 ]; then echo "docker=true" >> "$GITHUB_OUTPUT"; else echo "docker=false" >> "$GITHUB_OUTPUT"; fi
           echo "$image files the image is built from"
   check:
     needs: changes
