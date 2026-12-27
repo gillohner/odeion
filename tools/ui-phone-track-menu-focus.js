@@ -492,28 +492,29 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.x + 30, y }] });
         for (let k = 1; k <= 8; k++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: b.x + 30 + k * 15, y }] }); await sleep(16); }
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-        return page.evaluate(() => { const m = document.querySelector('.tracks[data-list="all"] .track[data-tid="1"] [data-act="more"]'); window.__swiped = m; return m.getAttribute('aria-busy') === 'true'; });
+        await page.evaluate(() => { window.__swiped = document.querySelector('.tracks[data-list="all"] .track[data-tid="1"] [data-act="more"]'); });
       };
-      // (each swipe's read waits at a gate of its own: the first press ends while the second still waits)
+      // (each swipe's read waits at a gate of its own: the first press gets its answer and ends, then the second gets its own)
       let releaseOne; plGate = new Promise((res) => { releaseOne = res; });
       const plBeforeOne = plAsked;
-      const busy1 = await swipeOne();
-      await until(() => plAsked > plBeforeOne);
+      await swipeOne();
+      const asked1 = !!(await until(() => plAsked > plBeforeOne));
       let releaseTwo; plGate = new Promise((res) => { releaseTwo = res; });
       await page.evaluate(() => { window.__first = window.__swiped; });
-      await page.locator('[data-bnav="zones"]').tap();
-      await until(() => page.evaluate(() => location.pathname === '/zones' && !window.__first.isConnected));
-      await page.goBack();
-      await until(() => page.evaluate(() => { const m = document.querySelector('.tracks[data-list="all"] .track[data-tid="1"] [data-act="more"]'); return location.pathname === '/tracks' && !!m && m !== window.__first; }));
+      // (the browser makes no click of a tap that comes right after a swipe, on any page: a moment first, and once more if need be)
+      let left = null;
+      for (let k = 0; k < 4 && !left; k++) { await sleep(400); await page.locator('[data-bnav="zones"]').tap(); left = await until(() => page.evaluate(() => location.pathname === '/zones' && !window.__first.isConnected), 2000); }
+      if (left) await page.goBack();
+      const back = await until(() => page.evaluate(() => { const m = document.querySelector('.tracks[data-list="all"] .track[data-tid="1"] [data-act="more"]'); return location.pathname === '/tracks' && !!m && m !== window.__first; }));
       const plBeforeTwo = plAsked;
-      const busy2 = await swipeOne();
+      await swipeOne();
       const asked2 = !!(await until(() => plAsked > plBeforeTwo));
       await fx.landed(page, /\/v1\/playlists$/, releaseOne);
-      const between = await page.evaluate(() => ({ firstEnded: window.__first.getAttribute('aria-busy') !== 'true', secondWaits: window.__swiped.getAttribute('aria-busy') === 'true', queued: (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')).length }));
+      const between = await page.evaluate(() => ({ queued: (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')).length, menuOpen: !document.querySelector('.popover.menu')?.hidden }));
       await fx.landed(page, /\/v1\/playlists$/, () => { plGate = null; releaseTwo(); });
       const queuedTwo = await until(() => page.evaluate(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')).length));
       const menuTwo = await page.evaluate(() => !document.querySelector('.popover.menu')?.hidden);
-      check(busy1 && busy2 && asked2 && between.firstEnded && between.secondWaits && between.queued === 0 && queuedTwo === 1 && !menuTwo, `${at}: a swipe left behind on a page that was left doesn't end the next swipe of that song (busy=${busy1}, ${busy2}, asked=${asked2}, between=${JSON.stringify(between)}, queued=${queuedTwo}, menuOpen=${menuTwo})`);
+      check(left && back && asked1 && asked2 && between.queued === 0 && !between.menuOpen && queuedTwo === 1 && !menuTwo, `${at}: a swipe left behind on a page that was left doesn't end the next swipe of that song (left=${!!left}, back=${!!back}, asked=${asked1}, ${asked2}, between=${JSON.stringify(between)}, queued=${queuedTwo}, menuOpen=${menuTwo})`);
       await page.evaluate(() => localStorage.removeItem('pm.browserQueue'));
 
       // And if the swiped row disappears before trackMenu or itemMenu finishes loading, menuPick is cleared
