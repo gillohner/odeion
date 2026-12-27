@@ -238,19 +238,21 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     touch: true,
     tracks: [fx.track],
     fixtures: {
+      '/me': { body: { role: 'owner', key: null, zones: null, pubky: PK1 } },
       '/pubky': { body: { user: { pubky: PK1.slice(3), name: 'Ana Collector' } } },
     },
   });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
   await page.route('**/v1/info', async (r) => {
     infoAsked++;
+    const snapErr = syncError;
     if (infoGate) await infoGate;
     if (infoFail) return r.fulfill({ status: 503, json: { error: 'busy' } });
     return r.fulfill({
       json: {
         mode: 'phone',
-        capabilities: ['search', 'items', 'sources', 'songs', 'bookmarks', 'collections', 'tags', 'home'],
-        sync_error: syncError,
+        capabilities: ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'tags', 'home'],
+        sync_error: snapErr,
       },
     });
   });
@@ -288,6 +290,15 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
   });
   let cSyncPlayPfGate = null;
   let cSyncPlayGets = 0; let cSyncPlaySongs = [fx.track];
+  await page.route('**/v1/playlists/c_sync/visibility', async (r) => {
+    const body = JSON.parse(r.request().postData() || '{}');
+    pub = !!body.public;
+    return r.fulfill({
+      json: {
+        summary: { id: 'c_sync', name: 'Syncing Mix', items: 0, covers: [], visibility: pub ? 'public' : 'private', synced, layout: 'list' },
+      },
+    });
+  });
   await page.route('**/v1/playlists/c_sync_play', (r) => {
     if (r.request().method() === 'GET') cSyncPlayGets++;
     return r.fulfill({
@@ -467,6 +478,34 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
     await page.keyboard.press('Escape');
     const caughtUp = await page.waitForFunction(() => /Public on Pubky/.test(document.querySelector('#plsyncnote')?.textContent || ''), null, { timeout: 15000 }).then(() => true, () => false);
     check(caughtUp, `${at}: and the note is up to date once the menu is closed (${caughtUp})`);
+
+    // 4b. An older bindSyncRetry GET /info landing after a newer applyVis GET /info is dropped instead of restoring an old sync_error
+    syncError = 'Old stale error';
+    synced = false;
+    pub = false;
+    await fx.go(page, '/playlist/c_sync');
+    await page.locator('#plsyncretry').waitFor({ timeout: 5000 });
+    let freeStaleInfo;
+    infoGate = new Promise((res) => { freeStaleInfo = res; });
+    const askedAtStale = infoAsked;
+    await page.locator('#plsyncretry').click();
+    for (let i = 0; i < 100 && infoAsked === askedAtStale; i++) await page.waitForTimeout(20);
+    // Let applyVis's newer GET /info answer immediately while bindSyncRetry's older GET /info stays held on freeStaleInfo
+    infoGate = null;
+    syncError = null;
+    await page.locator('#plshare').click();
+    await page.locator('dialog[open] button.primary').waitFor({ timeout: 5000 });
+    await page.locator('dialog[open] button.primary').click();
+    await page.waitForFunction(() => /Sharing…/.test(document.querySelector('#plsyncnote')?.textContent || ''), null, { timeout: 5000 });
+    freeStaleInfo();
+    await page.waitForTimeout(300);
+    const staleReapplied = await page.evaluate(() => ({
+      hasRetry: !!document.querySelector('#plsyncretry'),
+      note: document.querySelector('#plsyncnote')?.textContent || '',
+    }));
+    check(!staleReapplied.hasRetry && /Sharing…/.test(staleReapplied.note), `${at}: older bindSyncRetry GET /info after newer GET /info does not restore old sync_error (${JSON.stringify(staleReapplied)})`);
+    pub = true;
+    syncError = null;
 
     // 5. The poll's own redraw takes Try again away while it has the focus: Share has it then
     syncError = '507 storage full';
@@ -650,6 +689,123 @@ async function checkPhonePlWriteTimeout(browser) {
   }
 }
 
+async function checkPhoneAskPfTimeout(browser) {
+  const TIDAL_URI = 'https://tidal.com/track/12345';
+  const { page, context, state } = await fx.create(browser, 360, { mobile: true, touch: true, tracks: [] });
+  let syncError = '507 storage full';
+  let synced = false;
+  await context.route('**/v1/info', (r) => r.fulfill({
+    json: { mode: 'phone', capabilities: ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'tags', 'home'], sync_error: syncError },
+  }));
+  await context.route('**/v1/playlists/c_pf_to', (r) => r.fulfill({
+    json: {
+      summary: { id: 'c_pf_to', name: 'Slow PF Mix', items: 1, covers: [], visibility: 'public', synced, layout: 'list' },
+      playlist: { id: 'c_pf_to', name: 'Slow PF Mix', items: [{ uri: TIDAL_URI }], updated_at: 10 },
+      tracks: [null],
+      entries: [{ index: 0, uri: TIDAL_URI, kind: 'track' }],
+      local_tracks: [],
+    },
+  }));
+  let pfHits = 0;
+  let releaseHangPf = null;
+  await context.route('**/v1/playlists/c_pf_to/play-from', async (r) => {
+    pfHits++;
+    if (pfHits === 1) {
+      await new Promise((res) => { releaseHangPf = res; });
+      return r.abort().catch(() => {});
+    }
+    return r.fulfill({ json: { order: { order: ['tidal'], services: [] }, own_order: false, items: [{ index: 0, uri: TIDAL_URI, title: 'Tidal Track', artist: 'Artist', plays_from: null, reason: 'Not on your connected services' }] } });
+  });
+  try {
+    await fx.go(page, '/playlists');
+    await page.waitForSelector('#plnew', { timeout: 5000 });
+    await page.clock.install();
+    await page.evaluate(() => { const st = { v: 'playlist', arg: 'c_pf_to' }; history.pushState(st, '', '/playlist/c_pf_to'); dispatchEvent(new PopStateEvent('popstate', { state: st })); });
+    for (let i = 0; i < 40 && pfHits === 0; i++) await page.clock.fastForward(100);
+    await page.clock.fastForward(1500);
+    await page.locator('#plplay').waitFor({ timeout: 5000 });
+    await page.locator('#plplay').click();
+    await page.clock.fastForward(200);
+    const spinningBefore = await page.locator('#plplay').evaluate((b) => b.classList.contains('is-spinning'));
+    // Clear sync error on backend while Play is waiting; pollSync must stay held while Play spins, then catch up once play-from times out
+    syncError = null;
+    synced = true;
+    await page.clock.fastForward(2500);
+    const heldWhileSpinning = await page.locator('#plsyncnote').innerText();
+    await page.clock.fastForward(15500);
+    await page.clock.fastForward(1200);
+    const afterTimeout = await page.evaluate(() => ({
+      hasRetry: !!document.querySelector('#pfretry'),
+      playBusy: !!document.querySelector('#plplay')?.classList.contains('is-busy'),
+      note: document.querySelector('#plsyncnote')?.textContent || '',
+    }));
+    check(spinningBefore && /Sync paused/.test(heldWhileSpinning) && afterTimeout.hasRetry && !afterTimeout.playBusy && /Public on Pubky/.test(afterTimeout.note),
+      `360-phone askPf timeout unblocks Play, syncHeld, and shows #pfretry (${JSON.stringify({ spinningBefore, heldWhileSpinning, afterTimeout })})`);
+    check(!state.errors.length, '360-phone askPf timeout: no page errors');
+  } finally {
+    if (releaseHangPf) releaseHangPf();
+    await context.close();
+  }
+}
+
+async function checkListenerCollectionLibGen(browser) {
+  let wsSend = null;
+  let curTitle = 'Old Collection Track';
+  let t1Calls = 0;
+  let colCalls = 0;
+  let holdNextCol = false;
+  let releaseCol = null;
+  const { page, context, state } = await fx.create(browser, 360, {
+    mobile: true,
+    touch: true,
+    role: 'listener',
+    zone: 'browser',
+    tracks: [{ ...fx.track, id: 1, title: 'Old Collection Track' }],
+  });
+  await context.routeWebSocket(/\/v1\/events/, (w) => {
+    wsSend = (m) => w.send(JSON.stringify(m));
+    w.onMessage((m0) => { let j; try { j = JSON.parse(m0); } catch { return; } if (j.type === 'ping') w.send(JSON.stringify({ type: 'pong', id: j.id })); });
+    w.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+  });
+  await context.route('**/v1/playlists/c_list', async (r) => {
+    colCalls++;
+    if (holdNextCol) {
+      holdNextCol = false;
+      await new Promise((res) => { releaseCol = res; });
+    }
+    return r.fulfill({
+      json: {
+        summary: { id: 'c_list', name: 'Listener Mix', items: 1, covers: [], visibility: 'private', synced: true, layout: 'list' },
+        playlist: { id: 'c_list', name: 'Listener Mix', items: [{ uri: fx.SONG }], updated_at: 10 },
+        tracks: [{ ...fx.track, id: 1, title: 'Old Collection Track' }],
+        entries: [{ index: 0, uri: fx.SONG, kind: 'track' }],
+        local_tracks: [],
+      },
+    });
+  });
+  await context.route('**/v1/library/tracks/1', (r) => {
+    t1Calls++;
+    return r.fulfill({ json: { ...fx.track, id: 1, title: curTitle } });
+  });
+  try {
+    await fx.go(page, '/playlist/c_list');
+    await page.locator('#plplay').waitFor({ timeout: 5000 });
+    const infoBefore = state.hits.filter((h) => h.m === 'GET' && h.v === '/info').length;
+    curTitle = 'Renamed Collection Track';
+    holdNextCol = true;
+    wsSend({ type: 'library_changed', library_rev: 2 });
+    for (let i = 0; i < 100 && state.hits.filter((h) => h.m === 'GET' && h.v === '/info').length === infoBefore; i++) await page.waitForTimeout(20);
+    await page.locator('#plplay').click();
+    await page.waitForFunction(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0] || {}).title, null, { timeout: 5000 }).catch(() => {});
+    const playedTitle = await page.evaluate(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')[0] || {}).title || '');
+    check(t1Calls >= 1 && playedTitle === 'Renamed Collection Track', `360-listener playAll re-reads tracks after library_changed instead of marking stale d.tracks fresh (t1Calls=${t1Calls}, colCalls=${colCalls}, playedTitle="${playedTitle}")`);
+    check(!state.errors.length, '360-listener playAll libGen: no page errors');
+  } finally {
+    if (releaseCol) releaseCol();
+    await context.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({ args: ZOOM_ARGS });
   try {
@@ -666,6 +822,8 @@ async function checkPhonePlWriteTimeout(browser) {
     await checkPhoneSyncAndItems(browser, { width: 412, android: true });
     await checkPhoneAskPlaylistsTimeout(browser);
     await checkPhonePlWriteTimeout(browser);
+    await checkPhoneAskPfTimeout(browser);
+    await checkListenerCollectionLibGen(browser);
   } finally {
     await browser.close();
   }

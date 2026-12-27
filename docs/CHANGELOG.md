@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-27
+
+- **On a phone, opening a collection whose source lookup stalls no longer keeps *Play* spinning or blocks sync status updates;** after 15 s the collection shows *Try again* and clears the spinner. Retrying a paused Pubky sync also ignores stale status replies, and playing a listener's collection re-reads songs renamed since the page opened. Test: `tools/ui-phone-collections-rows.js`.
+
 ### 2026-12-26
 
 - **Volume in *Now playing* and the volume panel now uses Mute and the slider without *−* and *+* buttons,** giving the slider the full width while keeping touch targets and safe first-touch behaviour. Tests: `tools/ui-nowplaying-phone.js`, `tools/ui-safari-remote.js`, `tools/ui-sound-pill-idle.js`, `tools/ui-zone-card-mute.js`.
