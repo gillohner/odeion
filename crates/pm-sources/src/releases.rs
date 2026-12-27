@@ -169,10 +169,24 @@ pub fn sort_releases(releases: &mut [ArtistRelease]) {
     });
 }
 
-/// The releases an artist's Play takes songs from when the service gives no top songs, at most `max`:
-/// albums first, then EPs and singles, then the rest (compilations last), each in the list's order.
-pub fn to_play(releases: &[ArtistRelease], max: usize) -> Vec<&ArtistRelease> {
-    let mut out: Vec<&ArtistRelease> = releases.iter().collect();
+/// Whether a release is credited to `artist` (alone or among others); one that names nobody counts.
+fn credited(r: &ArtistRelease, artist: &str) -> bool {
+    let artist = artist.trim().to_lowercase();
+    r.hit.creator.as_deref().is_none_or(|by| {
+        let by = by.to_lowercase();
+        by.trim() == artist || by.split(", ").any(|name| name.trim() == artist)
+    })
+}
+
+/// The releases the Play of `artist` takes songs from when the service gives no top songs, at most
+/// `max`: albums first, then EPs and singles, then the rest (compilations last), each in the list's
+/// order. A service may also list releases of others the artist only appears on: those only when
+/// none is credited to the artist.
+pub fn to_play<'a>(releases: &'a [ArtistRelease], artist: &str, max: usize) -> Vec<&'a ArtistRelease> {
+    let mut out: Vec<&ArtistRelease> = releases.iter().filter(|r| credited(r, artist)).collect();
+    if out.is_empty() {
+        out = releases.iter().collect();
+    }
     out.sort_by_key(|r| match r.release.release_type.as_deref() {
         _ if r.release.compilation => 3,
         Some("album") => 0,
@@ -335,5 +349,33 @@ mod tests {
         ] {
             assert!(ok(bad).is_err(), "{bad} must be refused");
         }
+    }
+
+    #[test]
+    fn play_takes_the_artists_own_releases_before_others() {
+        let release = |title: &str, by: Option<&str>, kind: &str| {
+            let hit = serde_json::from_value(serde_json::json!({
+                "id": title, "title": title, "creator": by, "url": title, "kind": "item",
+            }));
+            ArtistRelease {
+                hit: hit.unwrap(),
+                release: super::kind(Some(kind), None, false),
+            }
+        };
+        let list = [
+            release("theirs", Some("Someone Else"), "album"),
+            release("single", Some("Band"), "single"),
+            release("shared", Some("Someone Else, band"), "album"),
+            release("unnamed", None, "album"),
+            release("near", Some("Bandits"), "album"),
+        ];
+        let titles = |l: &[ArtistRelease], max| {
+            let out = to_play(l, "Band", max);
+            out.iter().map(|r| r.hit.title.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(&list, 9), ["shared", "unnamed", "single"]);
+        assert_eq!(titles(&list, 1), ["shared"]);
+        // None credited to them: what the service lists
+        assert_eq!(titles(&list[..1], 3), ["theirs"]);
     }
 }

@@ -191,7 +191,17 @@ pub async fn get(
         .await
         .map_err(|e| SourceError::new(StatusCode::BAD_GATEWAY, format!("TIDAL: {}", e.without_url())))?;
     let status = resp.status();
-    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    let v: Value = match resp.json().await {
+        Ok(v) => v,
+        // (an answer cut off on its way is a failed read, never an item without a name or songs)
+        Err(_) if status.is_success() => {
+            return Err(SourceError::new(
+                StatusCode::BAD_GATEWAY,
+                "TIDAL's answer did not arrive whole",
+            ))
+        }
+        Err(_) => Value::Null,
+    };
     match status.as_u16() {
         200..=299 => Ok(v),
         404 => Err(SourceError::not_found("not on TIDAL")),

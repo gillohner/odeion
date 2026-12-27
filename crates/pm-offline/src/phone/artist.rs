@@ -26,18 +26,22 @@ const PLAY_WAIT: Duration = Duration::from_secs(5);
 const TOP_FOR: Duration = Duration::from_secs(20);
 /// One release's songs are given up after this.
 const RELEASE_FOR: Duration = Duration::from_secs(4);
+/// How long Play waits for them, from its start, when the releases gave nothing.
+const LAST_WAIT: Duration = Duration::from_secs(17);
 /// How long an artist and their songs are kept.
 const KEEP: Duration = Duration::from_secs(10 * 60);
-/// No top songs, or a failed read of them, is asked again after this.
+/// No top songs is asked again after this.
 const NONE_FOR: Duration = Duration::from_secs(60);
+/// A failed read of them is asked again after this: the cause (no network, say) may be gone.
+const FAILED_FOR: Duration = Duration::from_secs(3);
 
 type Songs = Result<Vec<SourceHit>, SourceError>;
 
 /// A read of an artist's top songs, running or ended: whoever asks meanwhile takes its answer.
 #[derive(Clone)]
 struct Top {
-    at: Instant,
-    songs: watch::Receiver<Option<Songs>>,
+    /// The answer, and when it came.
+    songs: watch::Receiver<Option<(Instant, Songs)>>,
 }
 
 impl Top {
@@ -46,8 +50,9 @@ impl Top {
         match &*self.songs.borrow() {
             // (a read cut off before it ended has no sender any more)
             None => self.songs.has_changed().is_ok(),
-            Some(Ok(songs)) if !songs.is_empty() => self.at.elapsed() < KEEP,
-            Some(_) => self.at.elapsed() < NONE_FOR,
+            Some((at, Ok(songs))) if !songs.is_empty() => at.elapsed() < KEEP,
+            Some((at, Ok(_))) => at.elapsed() < NONE_FOR,
+            Some((at, Err(_))) => at.elapsed() < FAILED_FOR,
         }
     }
 
@@ -56,7 +61,7 @@ impl Top {
         let mut songs = self.songs.clone();
         let ended = tokio::time::timeout(wait, songs.wait_for(Option::is_some)).await;
         match ended {
-            Ok(Ok(songs)) => songs.clone(),
+            Ok(Ok(songs)) => songs.as_ref().map(|(_, songs)| songs.clone()),
             Ok(Err(_)) => Some(Err(SourceError::new(
                 StatusCode::BAD_GATEWAY,
                 "The top songs did not load",
@@ -73,6 +78,19 @@ pub(crate) struct Artists {
     top: Mutex<HashMap<String, Top>>,
     /// The songs Play took from an artist's releases.
     releases: Mutex<HashMap<String, (Instant, Vec<Value>)>>,
+    /// The reads under way that a second press waits for instead of asking again.
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// The turn for reading `what`, held until it is dropped: one read at a time, and the next looks
+/// at what that one kept.
+async fn turn(p: &Phone, what: String) -> tokio::sync::OwnedMutexGuard<()> {
+    let turn = {
+        let mut map = p.artists.turns.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, t| Arc::strong_count(t) > 1);
+        map.entry(what).or_default().clone()
+    };
+    turn.lock_owned().await
 }
 
 fn kept<T: Clone>(map: &Mutex<HashMap<String, (Instant, T)>>, key: &str) -> Option<T> {
@@ -113,30 +131,24 @@ async fn read_top(p: &Arc<Phone>, svc: &str, id: &str) -> Songs {
 /// failed doesn't stand.
 fn top_of(p: &Arc<Phone>, key: &str, svc: &'static str, id: &str, refresh: bool) -> Top {
     let mut map = p.artists.top.lock().unwrap_or_else(|e| e.into_inner());
-    map.retain(|k, t| t.stands() && !(refresh && k == key && matches!(&*t.songs.borrow(), Some(Err(_)))));
+    map.retain(|k, t| {
+        t.stands() && !(refresh && k == key && matches!(&*t.songs.borrow(), Some((_, Err(_)))))
+    });
     if let Some(t) = map.get(key) {
         return t.clone();
     }
     let (tx, songs) = watch::channel(None);
-    let top = Top {
-        at: Instant::now(),
-        songs,
-    };
+    let top = Top { songs };
     map.insert(key.to_string(), top.clone());
     let (p, id) = (p.clone(), id.to_string());
     tokio::spawn(async move {
         let songs = tokio::time::timeout(TOP_FOR, read_top(&p, svc, &id))
             .await
-            .unwrap_or_else(|_| {
-                Err(SourceError::new(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    format!("{} did not answer in time", item::label(svc)),
-                ))
-            });
+            .unwrap_or_else(|_| Err(too_late(svc)));
         if let Err(e) = &songs {
             tracing::info!("phone mode: an artist's top songs did not load: {}", e.message);
         }
-        let _ = tx.send(Some(songs));
+        let _ = tx.send(Some((Instant::now(), songs)));
     });
     top
 }
@@ -181,16 +193,26 @@ fn hit_of(t: &SourceTrack, it: &pm_sources::types::SourceItem) -> Option<SourceH
     })
 }
 
-/// Songs from the artist's own releases, one release at a time, until there are enough. The error is
-/// the first one, when nothing at all could be read.
-async fn from_releases(p: &Arc<Phone>, svc: &str, a: &SourceArtist) -> Result<Vec<Value>, SourceError> {
+/// What is said when a service took too long.
+fn too_late(svc: &str) -> SourceError {
+    SourceError::new(
+        StatusCode::GATEWAY_TIMEOUT,
+        format!("{} did not answer in time", item::label(svc)),
+    )
+}
+
+/// Songs from the artist's own releases, one release at a time, until there are enough, and whether
+/// every release answered. The error is the first one, when there are no songs.
+async fn from_releases(
+    p: &Arc<Phone>,
+    svc: &str,
+    a: &SourceArtist,
+) -> Result<(Vec<Value>, bool), SourceError> {
     let mut songs = Vec::new();
     let mut failed = None;
-    let mut read = false;
-    for r in pm_sources::releases::to_play(&a.albums, RELEASES) {
+    for r in pm_sources::releases::to_play(&a.albums, &a.name, RELEASES) {
         match tokio::time::timeout(RELEASE_FOR, item::read_item(p, svc, &r.hit.id)).await {
             Ok(Ok(it)) => {
-                read = true;
                 songs.extend(
                     it.tracks
                         .iter()
@@ -199,12 +221,7 @@ async fn from_releases(p: &Arc<Phone>, svc: &str, a: &SourceArtist) -> Result<Ve
                 );
             }
             Ok(Err(e)) => failed = failed.or(Some(e)),
-            Err(_) => {
-                failed = failed.or(Some(SourceError::new(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    format!("{} did not answer in time", item::label(svc)),
-                )))
-            }
+            Err(_) => failed = failed.or(Some(too_late(svc))),
         }
         if songs.len() >= SONGS {
             break;
@@ -212,8 +229,8 @@ async fn from_releases(p: &Arc<Phone>, svc: &str, a: &SourceArtist) -> Result<Ve
     }
     songs.truncate(SONGS);
     match failed {
-        Some(e) if !read => Err(e),
-        _ => Ok(songs),
+        Some(e) if songs.is_empty() => Err(e),
+        failed => Ok((songs, failed.is_none())),
     }
 }
 
@@ -227,8 +244,10 @@ pub(crate) async fn page(
     play: bool,
     refresh: bool,
 ) -> Result<Value, SourceError> {
+    let from = Instant::now();
     let key = key_of(p, svc, id).await?;
     let top = top_of(p, &key, svc, id, refresh);
+    let reading = turn(p, format!("{key}|artist")).await;
     let a = match kept(&p.artists.read, &key).filter(|_| !refresh) {
         Some(a) => a,
         None => {
@@ -240,28 +259,44 @@ pub(crate) async fn page(
             a
         }
     };
+    drop(reading);
     let got = top.within(if play { PLAY_WAIT } else { TOP_WAIT }).await;
     let pending = got.is_none();
+    let rows = |songs: Vec<SourceHit>| songs.iter().map(|h| row(h, &a.name)).collect::<Vec<_>>();
     let (mut songs, failed) = match got {
-        Some(Ok(songs)) => (songs.iter().map(|h| row(h, &a.name)).collect::<Vec<_>>(), None),
+        Some(Ok(songs)) => (rows(songs), None),
         Some(Err(e)) => (Vec::new(), Some(e)),
         None => (Vec::new(), None),
     };
     let songs_failed = failed.is_some();
     if play && songs.is_empty() {
-        songs = match kept(&p.artists.releases, &key) {
-            Some(songs) => songs,
-            None => {
-                let songs = from_releases(p, svc, &a).await?;
-                if !songs.is_empty() {
+        let _reading = turn(p, format!("{key}|releases")).await;
+        let releases = match kept(&p.artists.releases, &key) {
+            Some(songs) => Ok(songs),
+            None => from_releases(p, svc, &a).await.map(|(songs, whole)| {
+                if whole && !songs.is_empty() {
                     keep(&p.artists.releases, &key, songs.clone());
                 }
                 songs
-            }
+            }),
         };
-        // Neither list there because the service didn't answer: that is said, not "nothing plays"
-        if let Some(e) = failed.filter(|_| songs.is_empty() && a.albums.is_empty()) {
-            return Err(e);
+        let (found, missed) = match releases {
+            Ok(songs) => (songs, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        songs = found;
+        // Nothing there: the top songs still on their way are waited for after all
+        if songs.is_empty() && pending {
+            let left = LAST_WAIT.saturating_sub(from.elapsed());
+            songs = rows(top.within(left).await.unwrap_or_else(|| Err(too_late(svc)))?);
+        }
+        // "Nothing plays" is only said when the service answered: what failed is said instead
+        if songs.is_empty() {
+            let listed = a.catalogue.as_ref().and_then(|c| c.error.clone());
+            let unlisted = listed.map(|e| SourceError::new(StatusCode::BAD_GATEWAY, e));
+            if let Some(e) = failed.or(missed).or(unlisted) {
+                return Err(e);
+            }
         }
     }
     let mut v = item::artist_page(page_id, svc, &a);

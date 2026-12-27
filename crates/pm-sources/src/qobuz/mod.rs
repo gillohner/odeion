@@ -1482,6 +1482,10 @@ pub async fn artist_top_tracks(
         CallError::Ended(_) => upstream("artist/page answered 401"),
         CallError::Other(e) => e,
     })?;
+    // (an answer cut off on its way, not an artist without songs)
+    if page.is_null() {
+        return Err(upstream("the artist's top songs did not arrive whole"));
+    }
     Ok(top_tracks(&page, limit))
 }
 

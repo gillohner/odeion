@@ -24,6 +24,8 @@ enum Top {
     Fails,
     /// 401, as for an ended session, while the other calls work.
     Refused,
+    /// An answer cut off on its way.
+    Cut,
     /// They come once the test says (`go`).
     Late,
 }
@@ -34,6 +36,10 @@ struct Service {
     no_releases: std::sync::atomic::AtomicBool,
     /// `artist/get` answers 401: the session has ended.
     ended: std::sync::atomic::AtomicBool,
+    /// TIDAL's next answer about the artist is cut off on its way.
+    cut: std::sync::atomic::AtomicBool,
+    /// The first album has nothing Qobuz streams, and the others' reads fail.
+    no_albums: std::sync::atomic::AtomicBool,
     go: tokio::sync::Notify,
     asked: Mutex<Vec<String>>,
     albums_now: AtomicUsize,
@@ -52,7 +58,7 @@ impl Service {
         match top {
             Top::Songs => Some(songs),
             Top::None => Some(json!([])),
-            Top::Fails | Top::Refused => None,
+            Top::Fails | Top::Refused | Top::Cut => None,
             Top::Late => {
                 self.go.notified().await;
                 Some(songs)
@@ -75,6 +81,10 @@ fn failure() -> Response {
         Json(json!({"message": "down"})),
     )
         .into_response()
+}
+
+fn cut() -> Response {
+    ([("content-type", "application/json")], r#"{"id": 9, "na"#).into_response()
 }
 
 fn refused() -> Response {
@@ -126,11 +136,21 @@ async fn qobuz(
             match s.top_songs(songs).await {
                 Some(songs) => Json(json!({"id": 99, "top_tracks": songs, "releases": []})).into_response(),
                 None if *s.top.lock().unwrap() == Top::Refused => refused(),
+                None if *s.top.lock().unwrap() == Top::Cut => cut(),
                 None => failure(),
             }
         }
         "album/get" => {
             s.album().await;
+            if s.no_albums.load(Ordering::SeqCst) {
+                let off = json!({"id": 1, "title": "Off", "track_number": 1, "streamable": false});
+                let first = json!({"id": "a14", "title": "Release 14", "tracks": {"items": [off]}});
+                return if q["album_id"] == "a14" {
+                    Json(first).into_response()
+                } else {
+                    failure()
+                };
+            }
             let id = q["album_id"].clone();
             let n: u32 = id[1..].parse().unwrap();
             Json(json!({"id": id, "title": format!("Release {n}"), "artist": {"name": "Band"},
@@ -154,6 +174,7 @@ async fn tidal(
                "streamReady": true, "album": {"id": album, "title": format!("Release {album}"), "cover": "ab-cd"}})
     };
     match path.as_str() {
+        "artists/9" if s.cut.swap(false, Ordering::SeqCst) => cut(),
         "artists/9" => Json(json!({"id": 9, "name": "Band"})).into_response(),
         "artists/9/albums" => {
             let items: Vec<Value> = RELEASES
@@ -379,7 +400,8 @@ async fn without_top_songs_play_reads_at_most_three_albums_one_at_a_time() {
         }
         assert_eq!(f.service.count("album/get"), 3, "kept for the next Play");
         assert_eq!(f.service.albums_peak.load(Ordering::SeqCst), 1);
-        assert_eq!(f.service.count("artist/page"), 1);
+        // (a failed read is asked again after a few seconds)
+        assert!(top == Top::Fails || f.service.count("artist/page") == 1);
         assert_eq!(f.service.count("artist/get"), 1);
     }
 }
@@ -459,4 +481,72 @@ async fn an_artist_with_nothing_to_play_is_told_apart_from_a_service_that_is_dow
     *f.service.top.lock().unwrap() = Top::Songs;
     let (_, page) = f.get(&format!("{}?refresh=1", qobuz_page())).await;
     assert_eq!(uris(&page), ["qobuz:track:501", "qobuz:track:503"]);
+}
+
+#[tokio::test]
+async fn play_waits_for_slow_top_songs_when_there_is_nothing_else() {
+    let f = Fixture::new(Top::Late).await;
+    f.service.no_releases.store(true, Ordering::SeqCst);
+    let service = f.service.clone();
+    // Later than Play waits before it goes to the releases, and there are none
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(6500)).await;
+        service.go.notify_one();
+    });
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 200, "{play}");
+    assert_eq!(uris(&play), ["qobuz:track:501", "qobuz:track:503"]);
+    assert_eq!(f.service.count("artist/page"), 1);
+}
+
+#[tokio::test]
+async fn releases_that_fail_are_not_nothing_to_play() {
+    let f = Fixture::new(Top::None).await;
+    f.service.no_albums.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 502, "{play}");
+}
+
+#[tokio::test]
+async fn an_answer_cut_off_on_its_way_is_not_kept() {
+    let f = Fixture::new(Top::Songs).await;
+    f.service.cut.store(true, Ordering::SeqCst);
+    let (status, page) = f.get(TIDAL_PAGE).await;
+    assert_eq!(status, 502, "{page}");
+    let (status, page) = f.get(TIDAL_PAGE).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["title"], "Band");
+    drop(f);
+
+    // Top songs cut off are not "no top songs"
+    let f = Fixture::new(Top::Cut).await;
+    f.service.no_releases.store(true, Ordering::SeqCst);
+    let (_, page) = f.get(&qobuz_page()).await;
+    assert_eq!(page["songs_failed"], true, "{page}");
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 502, "{play}");
+}
+
+#[tokio::test]
+async fn failed_top_songs_are_asked_again_soon() {
+    let f = Fixture::new(Top::Fails).await;
+    let (_, page) = f.get(&qobuz_page()).await;
+    assert_eq!(page["songs_failed"], true);
+    *f.service.top.lock().unwrap() = Top::Songs;
+    tokio::time::sleep(Duration::from_millis(3300)).await;
+    let (_, page) = f.get(&qobuz_page()).await;
+    assert_eq!(page["songs_failed"], false);
+    assert_eq!(uris(&page), ["qobuz:track:501", "qobuz:track:503"]);
+}
+
+#[tokio::test]
+async fn a_double_press_reads_everything_once() {
+    let f = Fixture::new(Top::None).await;
+    let play = format!("{}?play=1", qobuz_page());
+    let ((_, one), (_, two)) = tokio::join!(f.get(&play), f.get(&play));
+    assert_eq!(uris(&one).len(), 3);
+    assert_eq!(uris(&one), uris(&two));
+    assert_eq!(f.service.count("artist/get"), 1);
+    assert_eq!(f.service.count("album/get"), 3);
+    assert_eq!(f.service.albums_peak.load(Ordering::SeqCst), 1);
 }

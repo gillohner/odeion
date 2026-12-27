@@ -1998,7 +1998,10 @@ async fn expand_link(
         };
         if l.service == "qobuz" && top.is_empty() {
             let a = svc.artist(s, &format!("artist:{}", l.id)).await?;
-            let Some(first) = pm_sources::releases::to_play(&a.albums, 1).into_iter().next() else {
+            let Some(first) = pm_sources::releases::to_play(&a.albums, &a.name, 1)
+                .into_iter()
+                .next()
+            else {
                 return Ok(Vec::new());
             };
             let al = svc.item(s, &first.hit.id).await?;
