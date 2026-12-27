@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **On a phone (and narrow windows) with *Now playing* open, notifications (*Added to queue*, *Added to Bookmarks*, and errors) now appear above the song title over the cover instead of covering *Up next*, *Lyrics*, *More*, or the volume slider.** Tests: `tools/ui-toasts.js`, `tools/ui-np-one-transport.js`.
+
 ### 2026-12-28
 
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.
