@@ -169,6 +169,20 @@ pub fn sort_releases(releases: &mut [ArtistRelease]) {
     });
 }
 
+/// The releases an artist's Play takes songs from when the service gives no top songs, at most `max`:
+/// albums first, then EPs and singles, then the rest (compilations last), each in the list's order.
+pub fn to_play(releases: &[ArtistRelease], max: usize) -> Vec<&ArtistRelease> {
+    let mut out: Vec<&ArtistRelease> = releases.iter().collect();
+    out.sort_by_key(|r| match r.release.release_type.as_deref() {
+        _ if r.release.compilation => 3,
+        Some("album") => 0,
+        Some(_) => 1,
+        None => 2,
+    });
+    out.truncate(max);
+    out
+}
+
 pub fn sort_albums(albums: &mut [ItemAlbum]) {
     albums.sort_by(|a, b| {
         newest_first_key(b.release.released.as_deref(), b.year)

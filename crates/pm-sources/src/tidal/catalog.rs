@@ -1,6 +1,6 @@
 //! TIDAL's catalogue with a full-tracks session: TIDAL's v1 API, as python-tidal reads it
 //! (`/search`, `/albums/{id}`, `/albums/{id}/tracks`, `/tracks/{id}`, `/artists/{id}`,
-//! `/artists/{id}/albums`). The phone uses it: it signs in only the full-tracks ways, and the
+//! `/artists/{id}/albums`, `/artists/{id}/toptracks`). The phone uses it: it signs in only the full-tracks ways, and the
 //! official API answers a signed-in person only after its own sign-in (or the app's secret,
 //! which never ships). Hits and items have the node's ids (`track:<id>`, `album:<id>`,
 //! `artist:<id>`, queue URI `tidal:track:<id>`), so pages and queues are the same everywhere.
@@ -445,6 +445,38 @@ pub async fn artist(
     })
 }
 
+/// An artist's most played songs (`artist:<id>` or the bare id), those TIDAL streams: one call.
+pub async fn artist_top_tracks(
+    http: &reqwest::Client,
+    v1_base: &str,
+    sess: &Session,
+    id: &str,
+    limit: usize,
+) -> Result<Vec<SourceHit>, SourceError> {
+    let aid = numeric(id.strip_prefix("artist:").unwrap_or(id))?;
+    let v = get(
+        http,
+        v1_base,
+        sess,
+        &format!("/artists/{aid}/toptracks"),
+        &[("limit", limit.to_string()), ("offset", "0".into())],
+    )
+    .await?;
+    Ok(top_tracks(&v, limit))
+}
+
+/// The songs of one `/artists/{id}/toptracks` answer.
+pub fn top_tracks(v: &Value, limit: usize) -> Vec<SourceHit> {
+    v["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| streams(t))
+        .filter_map(track_hit)
+        .take(limit)
+        .collect()
+}
+
 /// An artist's releases from the albums page and the EPs-and-singles page, honest about what
 /// they hold: more listed than arrived is `truncated`; a page that failed makes the list
 /// incomplete with the reason.
@@ -562,6 +594,23 @@ mod tests {
             Some("https://resources.tidal.com/images/12ab/34cd/640x640.jpg")
         );
         assert_eq!(hits[1].year, Some(2001));
+    }
+
+    #[test]
+    fn top_songs_are_the_ones_tidal_streams() {
+        let v = json!({"items": [
+            {"id": 1, "title": "One", "duration": 100, "artists": [{"name": "Band"}],
+             "album": {"id": 10, "title": "First", "cover": "ab-cd"}},
+            {"id": 2, "title": "Not here", "streamReady": false},
+            {"id": 3, "title": "Two", "duration": 90}
+        ]});
+        let uris = |n| {
+            let songs = top_tracks(&v, n);
+            songs.into_iter().filter_map(|s| s.uri).collect::<Vec<_>>()
+        };
+        assert_eq!(uris(20), ["tidal:track:1", "tidal:track:3"]);
+        assert_eq!(uris(1), ["tidal:track:1"]);
+        assert!(top_tracks(&json!({}), 20).is_empty());
     }
 
     #[test]

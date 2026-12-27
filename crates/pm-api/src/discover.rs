@@ -1830,6 +1830,7 @@ async fn fetch_contents(
                         let top_f = async {
                             match l.service {
                                 "tidal" => crate::tidal::artist_top_tracks(s, &l.id, 10).await.ok(),
+                                "qobuz" => crate::qobuz::artist_top_songs(s, &l.id, 10).await.ok(),
                                 "deezer" => crate::deezer::artist_top_tracks(s, &l.id, 10).await.ok(),
                                 _ => None,
                             }
@@ -1986,9 +1987,18 @@ async fn expand_link(
         }]);
     }
     if l.kind == "artist" {
-        if l.service == "qobuz" {
+        // An artist plays its top songs.
+        let top = match l.service {
+            "tidal" => crate::tidal::artist_top_tracks(s, &l.id, 20).await?,
+            // (without them, below: songs of an album)
+            "qobuz" => crate::qobuz::artist_top_songs(s, &l.id, 20)
+                .await
+                .unwrap_or_default(),
+            _ => crate::deezer::artist_top_tracks(s, &l.id, 20).await?,
+        };
+        if l.service == "qobuz" && top.is_empty() {
             let a = svc.artist(s, &format!("artist:{}", l.id)).await?;
-            let Some(first) = a.albums.first() else {
+            let Some(first) = pm_sources::releases::to_play(&a.albums, 1).into_iter().next() else {
                 return Ok(Vec::new());
             };
             let al = svc.item(s, &first.hit.id).await?;
@@ -2012,11 +2022,6 @@ async fn expand_link(
                 })
                 .collect());
         }
-        // An artist plays its top songs.
-        let top = match l.service {
-            "tidal" => crate::tidal::artist_top_tracks(s, &l.id, 20).await?,
-            _ => crate::deezer::artist_top_tracks(s, &l.id, 20).await?,
-        };
         return Ok(top
             .into_iter()
             .filter_map(|h| {

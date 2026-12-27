@@ -464,6 +464,48 @@ pub(crate) fn source_track(t: &Value, album: &Value) -> Option<SourceTrack> {
     })
 }
 
+/// How many songs of an artist's own list are looked at (Qobuz decides how many it sends).
+const TOP_TRACKS: usize = 100;
+
+/// One of the `top_tracks` of an `artist/page` answer as a song hit, when Qobuz streams it. Its shape
+/// is read from the web player's code (8.4.1-b002): the song's artist is `{id, name: {display}}` and
+/// what it allows is under `rights`. An entry in the shape of `track/get` (`performer`, `streamable`)
+/// is read too.
+fn top_track(t: &Value) -> Option<SourceHit> {
+    let streams = t["rights"]["streamable"]
+        .as_bool()
+        .or(t["streamable"].as_bool())
+        .unwrap_or(true);
+    if !streams {
+        return None;
+    }
+    let mut t = t.clone();
+    if let Some(id) = t["id"].as_str().and_then(|i| i.parse::<u64>().ok()) {
+        t["id"] = id.into();
+    }
+    if artist_of(&t).is_none() {
+        if let Some(name) = t["artist"]["name"]["display"].as_str().map(str::to_string) {
+            t["performer"] = serde_json::json!({ "name": name });
+        }
+    }
+    track_hit(&t)
+}
+
+/// The songs in one `artist/page` answer, the most played first, at most `limit`, each once.
+pub fn top_tracks(page: &Value, limit: usize) -> Vec<SourceHit> {
+    let list = &page["top_tracks"];
+    let mut seen = std::collections::HashSet::new();
+    list.as_array()
+        .or_else(|| list["items"].as_array())
+        .into_iter()
+        .flatten()
+        .take(TOP_TRACKS)
+        .filter_map(top_track)
+        .filter(|h| seen.insert(h.id.clone()))
+        .take(limit)
+        .collect()
+}
+
 /// An artist's releases from one `artist/get` answer (one page of 50: the unofficial API's paging
 /// here is not documented, so no more is asked). Honest about what the page holds against Qobuz's
 /// own count: more listed than arrived is `truncated`; no count, or rows the node can't use
@@ -1417,6 +1459,27 @@ pub async fn artist(
     })
 }
 
+/// An artist's most played songs (`artist:<id>` or the bare id), as the web player's artist page
+/// lists them: one call.
+pub async fn artist_top_tracks(
+    http: &reqwest::Client,
+    app: &App,
+    token: &str,
+    id: &str,
+    limit: usize,
+) -> Result<Vec<SourceHit>, CallError> {
+    let aid = numeric(id.strip_prefix("artist:").unwrap_or(id))?.to_string();
+    let page = get_json(
+        http,
+        app,
+        token,
+        "artist/page",
+        &[("artist_id", aid), ("sort", "relevant".into())],
+    )
+    .await?;
+    Ok(top_tracks(&page, limit))
+}
+
 // ---- sign-in ---------------------------------------------------------------------------------
 
 /// App ID and `privateKey` to build Qobuz's browser sign-in URL. Discovers from the web player if
@@ -1776,6 +1839,56 @@ mod tests {
         assert_eq!(sig, &want);
         let dbg = format!("{app:?}");
         assert!(dbg.contains("<set>") && !dbg.contains("abc123") && !dbg.contains("priv-secret-val"));
+    }
+
+    #[test]
+    fn top_songs_are_read_in_the_web_players_shape_and_the_older_one() {
+        let page = serde_json::json!({
+            "id": 99, "name": {"display": "Band"},
+            "top_tracks": [
+                // As the web player reads them
+                {"id": 1, "title": "New Shape", "duration": 200, "isrc": "QZFIX2600001",
+                 "artist": {"id": 99, "name": {"display": "Band"}},
+                 "audio_info": {"maximum_bit_depth": 24, "maximum_sampling_rate": 96},
+                 "rights": {"streamable": true}, "physical_support": {"media_number": 1, "track_number": 3},
+                 "album": {"id": "abc1", "title": "First", "image": {"large": "https://img/a.jpg"}}},
+                // As track/get answers
+                {"id": 2, "title": "Old Shape", "duration": 100, "performer": {"name": "Band"},
+                 "streamable": true, "album": {"id": 77, "title": "Second"}},
+                {"id": 3, "title": "Not streamed", "rights": {"streamable": false}},
+                {"id": 4, "title": "Not streamed either", "streamable": false},
+                {"id": 1, "title": "Listed twice"},
+                {"title": "No id"},
+                {"id": "5", "title": "Bare"}
+            ]
+        });
+        let songs = top_tracks(&page, 20);
+        let uris: Vec<_> = songs.iter().map(|s| s.uri.as_deref().unwrap()).collect();
+        assert_eq!(uris, ["qobuz:track:1", "qobuz:track:2", "qobuz:track:5"]);
+        assert_eq!(songs[0].creator.as_deref(), Some("Band"));
+        assert_eq!(songs[0].duration_ms, Some(200_000));
+        assert_eq!(songs[0].album.as_deref(), Some("First"));
+        assert_eq!(
+            songs[0].album_url.as_deref(),
+            Some("https://open.qobuz.com/album/abc1")
+        );
+        assert_eq!(songs[0].image.as_deref(), Some("https://img/a.jpg"));
+        assert_eq!(songs[1].creator.as_deref(), Some("Band"));
+        assert_eq!(
+            songs[1].album_url.as_deref(),
+            Some("https://open.qobuz.com/album/77")
+        );
+        assert_eq!(songs[2].creator, None);
+        assert_eq!(top_tracks(&page, 1).len(), 1);
+        let paged = serde_json::json!({"top_tracks": {"items": [{"id": 6, "title": "Paged"}]}});
+        assert_eq!(top_tracks(&paged, 20).len(), 1);
+        for none in [
+            serde_json::json!({}),
+            serde_json::json!({"top_tracks": null}),
+            serde_json::json!({"top_tracks": []}),
+        ] {
+            assert!(top_tracks(&none, 20).is_empty());
+        }
     }
 
     #[test]

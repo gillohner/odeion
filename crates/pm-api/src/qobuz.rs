@@ -265,6 +265,19 @@ impl StreamingService for Qobuz {
     }
 }
 
+/// An artist's most played songs on Qobuz, as hits with queue URIs.
+pub(crate) async fn artist_top_songs(
+    s: &NodeState,
+    id: &str,
+    limit: usize,
+) -> Result<Vec<SourceHit>, ApiError> {
+    numeric(id)?;
+    let (app, sess) = ready(s, &crate::accounts::asking())?;
+    pm_sources::qobuz::artist_top_tracks(&s.http_client(), &app, &sess.token, id, limit)
+        .await
+        .map_err(|e| failed(s, e))
+}
+
 // ---- status, settings, sign-in ---------------------------------------------------------------------
 
 const MAX_PENDING: usize = 256;
