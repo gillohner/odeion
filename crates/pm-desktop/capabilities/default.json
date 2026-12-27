@@ -12,6 +12,7 @@
     "allow-follow-moved",
     "allow-discover-nodes",
     "allow-sign-in",
+    "allow-sign-in-there",
     "allow-retry-sign-in",
     "allow-use-phone-for-now",
     "allow-clear-sign-in",

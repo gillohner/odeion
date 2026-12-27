@@ -68,6 +68,17 @@
       </div>
     </section>
 
+    <!-- A node of someone else's, or one found by its address: whose it is, before Pubky Ring is asked -->
+    <section id="others" hidden>
+      <h2 id="others-title"></h2>
+      <p id="others-msg" class="small"></p>
+      <p id="others-help" class="small"></p>
+      <div class="row">
+        <button id="others-go" class="primary" type="button"></button>
+        <button id="others-back" class="secondary" type="button">Back</button>
+      </div>
+    </section>
+
     <section id="connect" hidden>
       <p>Sign in to start listening.</p>
       <div class="row">
@@ -94,8 +105,8 @@
         <form id="manual">
           <label>Node address<input id="url" autocomplete="url" inputmode="url" placeholder="192.168.1.10:7788" required></label>
           <label>API token<input id="tok" type="password" autocomplete="current-password"></label>
-          <p id="tok-hint" class="small" hidden>This node needs its API token (<code>[api] token</code> in its config). Or sign in with Pubky Ring above.</p>
-          <button class="primary" type="submit">Connect</button>
+          <p id="tok-hint" class="small" hidden><span id="tok-hint-signin">This node wants a sign-in. Leave the token empty and press Connect to sign in with Pubky Ring, or enter the node's API token (<code>[api] token</code> in its config).</span><span id="tok-hint-none" hidden>This node has no API token yet, so it answers only on its own computer. Set one there (<code>[api] token</code> in its config) and enter it here.</span></p>
+          <button id="manual-go" class="primary" type="submit">Connect</button>
         </form>
       </details>
     </section>

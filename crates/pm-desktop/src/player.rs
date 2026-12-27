@@ -108,9 +108,16 @@ fn local_ip_towards(u: &url::Url) -> Option<IpAddr> {
 }
 
 /// Tell the node where this machine's player is, and its key. An old address from a previous
-/// network is forgotten first. Failures are logged, never fatal.
+/// network is forgotten first. Failures are logged, never fatal. Only the node's owner adds
+/// speakers: on someone else's node this player is no zone, and it takes no new connection from the
+/// node it was registered with before.
 pub async fn register(mut s: Settings, player: Option<Arc<Player>>) -> Settings {
     let Some(player) = player else { return s };
+    if s.listener() {
+        *player.serving.lock().expect("player listener") = None;
+        OUTPUT_IDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        return s;
+    }
     let Some((bind, ip)) = plan(&s.node_url) else {
         tracing::warn!("player not registered: no route to the node");
         return s;
@@ -249,6 +256,22 @@ mod tests {
         assert!(matches!(wrong, pm_stream::Frame::Error { .. }), "{wrong:?}");
         let right = hello_answer(addr, &player.key);
         assert!(matches!(right, pm_stream::Frame::Welcome { .. }), "{right:?}");
+    }
+
+    /// Someone else's node: the player isn't offered to it (adding speakers is its owner's), and a
+    /// node it was registered with before gets no new connection.
+    #[tokio::test]
+    async fn on_someone_elses_node_the_player_is_no_zone() {
+        let node = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        node.set_nonblocking(true).unwrap();
+        let mut s = Settings::new(&format!("http://{}", node.local_addr().unwrap()), "t");
+        (s.owner, s.account) = ("olga".into(), "anna".into());
+        let player = Player::new(pm_endpoint::local_outputs());
+        player.listen(IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
+        let kept = register(s.clone(), Some(player.clone())).await;
+        assert_eq!(kept, s);
+        assert!(node.accept().is_err(), "the node was asked to add a speaker");
+        assert!(player.serving.lock().unwrap().is_none(), "still serving");
     }
 
     /// What the player answers a node's Hello with this key.

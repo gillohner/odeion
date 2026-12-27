@@ -66,14 +66,23 @@ enum PendingSignIn {
         node: Settings,
         node_name: String,
     },
+    /// The node belongs to someone else than who signs in, or nobody said who signs in: the page
+    /// names its owner (`node.owner`) and Pubky Ring is asked only after the person says yes there
+    /// ([`sign_in_there`]). No session when there was no Step 1 (by address, a saved node).
+    OthersNode {
+        session: Option<pm_pubky::homeserver::PubkySession>,
+        node: Settings,
+        node_name: String,
+    },
 }
 
 impl PendingSignIn {
-    fn session(self) -> pm_pubky::homeserver::PubkySession {
+    fn session(self) -> Option<pm_pubky::homeserver::PubkySession> {
         match self {
             PendingSignIn::NeedsRecord { session, .. } | PendingSignIn::NodeUnreachable { session, .. } => {
-                session
+                Some(session)
             }
+            PendingSignIn::OthersNode { session, .. } => session,
         }
     }
 }
@@ -118,7 +127,7 @@ impl AppState {
         store_in(&self.settings, &self.path, s);
     }
 
-    /// Store `s` only while the current settings still name `node_url`: the check and the store
+    /// Store `s` only while the current settings still name `node_url` and its person: the check and the store
     /// under one lock, so a registration that finishes after the app connected to another node
     /// never writes that node's settings over the new one's. Whether it was stored.
     fn store_if_node(&self, node_url: &str, s: Settings) -> bool {
@@ -145,7 +154,11 @@ fn store_if_node(
     let Ok(mut cur) = cell.lock() else {
         return false;
     };
-    if cur.as_ref().map(|c| c.node_url.as_str()) != Some(node_url) {
+    // (the same node with another person since is another connection, with a token of its own)
+    if !cur
+        .as_ref()
+        .is_some_and(|c| c.node_url == node_url && c.account == s.account)
+    {
         return false;
     }
     if let Err(e) = settings::save(path, Some(&s)) {
@@ -331,8 +344,8 @@ fn show_node(app: &AppHandle, s: &Settings) -> Result<(), String> {
 
 /// How the player service runs for a connection: its notification's text, and whether the phone
 /// is a zone of the node (the node reaches its player directly: the service runs while connected)
-/// or the app plays the music itself (through the tunnel, or without a player: the service ends
-/// after a while with nothing playing out of sight). Started either way.
+/// or the app plays the music itself (through the tunnel, on someone else's node, or without a
+/// player: the service ends after a while with nothing playing out of sight). Started either way.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn player_service(node_name: &str, direct: bool, native_player: bool) -> (String, bool) {
     let node = if node_name.is_empty() {
@@ -384,14 +397,16 @@ fn connected(app: &AppHandle, state: &AppState, mut s: Settings, info: &node::In
     // seconds after leaving the app (TASK-android-background-playback-1105).
     #[cfg(target_os = "android")]
     {
-        let (text, zone) = player_service(&info.name, s.via.is_empty(), state.player.is_some());
+        let direct = s.via.is_empty() && !s.listener();
+        let (text, zone) = player_service(&info.name, direct, state.player.is_some());
         android::start_player_service(app, text, zone);
         // The system's media controls follow this node's zones
         media_live::connected(s.clone());
     }
-    // Through the tunnel the node is far away and cannot reach this machine's player.
+    // Through the tunnel the node is far away and cannot reach this machine's player. (Someone
+    // else's node gets no player: `player::register` ends the one of a node before it.)
     #[cfg(any(desktop, target_os = "android"))]
-    if s.via.is_empty() {
+    if s.via.is_empty() || s.listener() {
         tauri::async_runtime::spawn(register_player(app.clone(), s));
     }
     Ok(())
@@ -417,13 +432,13 @@ async fn register_player(app: AppHandle, s: Settings) {
 /// Whether this device keeps any music (the connect page offers it while the node is away).
 #[tauri::command]
 fn has_downloads(state: State<'_, AppState>) -> bool {
-    let node_id = state.current().map(|s| s.node_id).unwrap_or_default();
+    let node_id = state.current().map(|s| s.downloads_id()).unwrap_or_default();
     state.offline.as_ref().is_some_and(|o| o.has_downloads(&node_id))
 }
 
 /// Whether the node remembered `now` is still the one the offline page waits for (`then`).
 fn waits_for_node(now: Option<&Settings>, then: &Settings) -> bool {
-    now.is_some_and(|n| n.node_url == then.node_url && n.node_id == then.node_id)
+    now.is_some_and(|n| n.node_url == then.node_url && n.node_id == then.node_id && n.account == then.account)
 }
 
 /// What the offline page's wait does every 30 s.
@@ -482,7 +497,7 @@ async fn open_offline(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
         .offline
         .clone()
         .ok_or("Offline music is off on this device")?;
-    let node_id = state.current().map(|s| s.node_id).unwrap_or_default();
+    let node_id = state.current().map(|s| s.downloads_id()).unwrap_or_default();
     if !o.has_downloads(&node_id) {
         return Err("Nothing is downloaded to this device yet".into());
     }
@@ -622,7 +637,7 @@ fn saved(state: State<'_, AppState>) -> Option<Saved> {
 /// device's sign-in (it ended there: Make a new token, or the node signed in as someone else) gets
 /// a new one, with one approval in Pubky Ring, instead of a dead end.
 #[tauri::command]
-async fn open_saved(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+async fn open_saved(app: AppHandle, state: State<'_, AppState>) -> Result<SignInOutcome, String> {
     let s = state.current().ok_or("No node yet")?;
     let again = s.clone();
     // From here on another choice (Connect to another node, an address, a new sign-in) ends this
@@ -631,19 +646,20 @@ async fn open_saved(app: AppHandle, state: State<'_, AppState>) -> Result<String
     match ring_wait::unless_stopped(&stop, reach(&app, &state, s)).await? {
         Ok((s, info)) => {
             connected(&app, &state, s, &info)?;
-            Ok(info.name)
+            Ok(SignInOutcome::Connected)
         }
         // The node refused this device's sign-in, or now asks for one it never had: a new one
         Err(e) if needs_new_sign_in(&e) => {
-            if again.owner.is_empty() {
-                // Saved before the app knew whose node it is (or connected by address): find the
+            if again.account.is_empty() {
+                // Saved before the app knew who signs in (or connected with a token): find the
                 // node again, so its sign-in is checked against them
                 return find_and_connect(&app, &state, &stop).await;
             }
             let mut s = again;
             s.token.clear();
             s.via.clear();
-            sign_in_and_connect(&app, &state, &stop, s, None).await
+            // (a node that belongs to someone else now is asked about first)
+            connect_found_node(&app, &state, &stop, None, s, String::new()).await
         }
         Err(e) => Err(e),
     }
@@ -776,7 +792,8 @@ async fn discover_nodes(app: AppHandle) -> Vec<pm_discovery::FoundNode> {
     discover(&app).await
 }
 
-/// An address and token typed by hand.
+/// An address and token typed by hand. Without a token, a node that wants a sign-in says whose it
+/// is, and the page asks before Pubky Ring is.
 #[tauri::command]
 async fn connect_manual(
     app: AppHandle,
@@ -784,12 +801,24 @@ async fn connect_manual(
     node_url: String,
     token: String,
     expect_id: Option<String>,
-) -> Result<String, String> {
+) -> Result<SignInOutcome, String> {
     if node_url.trim().is_empty() {
         return Err("Enter the node's address".into());
     }
     let s = Settings::new(&node_url, &token);
-    let info = node::probe(&s).await?;
+    let info = if s.token.is_empty() && expect_id.is_none() {
+        // This may become a sign-in, so it is one from the start: it ends an earlier one, and one
+        // begun after it ends this one, however late the node answers
+        let stop = ring_wait::Stop::begin(ring_wait::DEADLINE);
+        match ring_wait::unless_stopped(&stop, node::probe(&s)).await? {
+            Err(node::ProbeError::NeedsSignIn) => {
+                return connect_found_node(&app, &state, &stop, None, s, String::new()).await;
+            }
+            r => r?,
+        }
+    } else {
+        node::probe(&s).await?
+    };
     // The node found on the network, tried at 127.0.0.1: only when the node there is that one
     if let Some(want) = expect_id.as_deref() {
         if !same_node(want, &info.id) {
@@ -797,7 +826,7 @@ async fn connect_manual(
         }
     }
     connected(&app, &state, s, &info)?;
-    Ok(info.name)
+    Ok(SignInOutcome::Connected)
 }
 
 /// What `connect_manual` answers when the node at the address isn't the one asked for.
@@ -840,6 +869,18 @@ enum SignInOutcome {
     },
     RecordFailed {
         message: String,
+    },
+    /// The node belongs to someone else, or the app doesn't know who signs in: the page says whose
+    /// it is and asks ([`sign_in_there`]).
+    OthersNode {
+        node_name: String,
+        node_url: String,
+        /// The owner's key, for [`sign_in_there`], and how the page names them.
+        owner: String,
+        owner_name: String,
+        owner_key: String,
+        /// Who signs in (their name, else the short key); empty when the app doesn't know.
+        account: String,
     },
 }
 
@@ -981,7 +1022,8 @@ fn clear_pending_sign_in(state: &AppState) {
 
 /// Ends a sign-in's session on the homeserver, in the background: the page never waits for a
 /// homeserver that doesn't answer (best effort, one try of at most a minute).
-fn end_homeserver_session(session: pm_pubky::homeserver::PubkySession) {
+fn end_homeserver_session(session: impl Into<Option<pm_pubky::homeserver::PubkySession>>) {
+    let Some(session) = session.into() else { return };
     tauri::async_runtime::spawn(async move {
         match tokio::time::timeout(std::time::Duration::from_secs(60), session.signout()).await {
             Ok(Ok(_)) => {}
@@ -1085,27 +1127,34 @@ async fn finish_after_session(
             drop(hs);
             let mut s = Settings::new(&record.api_url, "");
             s.iroh = record.iroh.clone();
-            s.owner = session.public_key().z32();
-            connect_found_node(app, state, stop, session, s, record.name).await
+            s.account = session.public_key().z32();
+            connect_found_node(app, state, stop, Some(session), s, record.name).await
         }
     }
 }
 
+/// Sign in at the node in `s` and show it, or say what the page asks or shows instead. `session` is
+/// Step 1's, when there was one.
 async fn connect_found_node(
     app: &AppHandle,
     state: &AppState,
     stop: &ring_wait::Stop,
-    session: pm_pubky::homeserver::PubkySession,
+    session: Option<pm_pubky::homeserver::PubkySession>,
     s: Settings,
     node_name: String,
 ) -> Result<SignInOutcome, String> {
-    match sign_in_and_connect(app, state, stop, s.clone(), Some(&node_name)).await {
-        Ok(_) => {
+    let step2 = session.is_some().then_some(node_name.as_str());
+    match (
+        sign_in_and_connect(app, state, stop, s.clone(), step2).await,
+        session,
+    ) {
+        (Ok(None), session) => {
             // D1: end the wider Step 1 session once the node is connected (best effort).
             end_homeserver_session(session);
             Ok(SignInOutcome::Connected)
         }
-        Err(e) if is_node_unreachable_error(&e) => {
+        (Ok(Some(whose)), session) => ask_whose_node(state, stop, session, s, node_name, whose).await,
+        (Err(e), Some(session)) if is_node_unreachable_error(&e) => {
             let node_url = s.node_url.clone();
             set_pending_sign_in(
                 state,
@@ -1122,9 +1171,101 @@ async fn connect_found_node(
                 phone_available: phone::AVAILABLE,
             })
         }
-        Err(e) => {
+        (Err(e), session) => {
             end_homeserver_session(session);
             Err(e)
+        }
+    }
+}
+
+/// The page names the node's owner and asks; the sign-in waits for the answer ([`sign_in_there`])
+/// or Back. Nothing went to Pubky Ring for this node.
+async fn ask_whose_node(
+    state: &AppState,
+    stop: &ring_wait::Stop,
+    session: Option<pm_pubky::homeserver::PubkySession>,
+    mut node: Settings,
+    mut node_name: String,
+    whose: node::SignInStarted,
+) -> Result<SignInOutcome, String> {
+    let account = match node.account.as_str() {
+        "" => String::new(),
+        key => match ring_wait::unless_stopped(stop, profile_name(key)).await {
+            Ok(name) => name.unwrap_or_else(|| node::short(key)),
+            Err(stopped) => {
+                end_homeserver_session(session);
+                return Err(stopped);
+            }
+        },
+    };
+    if node_name.trim().is_empty() {
+        node_name = whose.node_name.clone();
+    }
+    node_name = node::one_line(&node_name);
+    node.owner = whose.owner.clone();
+    let ask = SignInOutcome::OthersNode {
+        node_name: node_name.clone(),
+        node_url: node.node_url.clone(),
+        owner: node.owner.clone(),
+        owner_name: whose.owner_name(),
+        owner_key: node::short(&node.owner),
+        account,
+    };
+    set_pending_sign_in(
+        state,
+        PendingSignIn::OthersNode {
+            session,
+            node,
+            node_name,
+        },
+    );
+    Ok(ask)
+}
+
+/// The name on someone's public Pubky profile, when their homeserver says it within a few seconds.
+async fn profile_name(key: &str) -> Option<String> {
+    const PATHS: [&str; 2] = ["/pub/social/v1/profile.json", "/pub/pubky.app/profile.json"];
+    let hs = pm_pubky::homeserver::NodeHomeserver::new(pm_pubky::Network::Mainnet).ok()?;
+    let read = async {
+        for path in PATHS {
+            let Ok(body) = hs.get_bytes(key, path, pm_pubky::Visibility::Public, None).await else {
+                continue;
+            };
+            let profile: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let name = node::one_line(profile["name"].as_str().unwrap_or_default());
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+        None
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(4), read)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The person said yes to signing in at `node_url`, the node of `owner`, as the page showed it: now Pubky Ring
+/// is asked. A node that names yet another owner by then is asked about again.
+#[tauri::command]
+async fn sign_in_there(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    owner: String,
+    node_url: String,
+) -> Result<SignInOutcome, String> {
+    let stop = ring_wait::Stop::begin(ring_wait::DEADLINE);
+    match take_pending_sign_in(&state) {
+        Some(PendingSignIn::OthersNode {
+            session,
+            node,
+            node_name,
+        }) if node.owner == owner && node.node_url == node_url => {
+            connect_found_node(&app, &state, &stop, session, node, node_name).await
+        }
+        other => {
+            end_homeserver_session(other.and_then(PendingSignIn::session));
+            Err("No sign-in is waiting; sign in again".into())
         }
     }
 }
@@ -1141,7 +1282,12 @@ async fn retry_sign_in(app: AppHandle, state: State<'_, AppState>) -> Result<Sig
             session,
             node,
             node_name,
-        }) => connect_found_node(&app, &state, &stop, session, node, node_name).await,
+        }) => connect_found_node(&app, &state, &stop, Some(session), node, node_name).await,
+        // (that one waits for its own answer, `sign_in_there`)
+        Some(asked @ PendingSignIn::OthersNode { .. }) => {
+            end_homeserver_session(asked.session());
+            sign_in(app, state).await
+        }
         None => sign_in(app, state).await,
     }
 }
@@ -1174,7 +1320,7 @@ fn clear_sign_in(state: State<'_, AppState>) {
 /// the URL goes to the page as a `ring-url` event; on approval the owner's
 /// node gives the address and token.
 #[tauri::command]
-async fn ring_connect(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+async fn ring_connect(app: AppHandle, state: State<'_, AppState>) -> Result<SignInOutcome, String> {
     let stop = ring_wait::Stop::begin(ring_wait::DEADLINE);
     find_and_connect(&app, &state, &stop).await
 }
@@ -1184,7 +1330,7 @@ async fn find_and_connect(
     app: &AppHandle,
     state: &AppState,
     stop: &ring_wait::Stop,
-) -> Result<String, String> {
+) -> Result<SignInOutcome, String> {
     let (hs, session) = ring_session(app, state, RING_CAPS, stop).await?;
     let record = match node_record(stop, &hs, &session).await.and_then(|r| r) {
         Ok(Some(r)) => r,
@@ -1204,11 +1350,15 @@ async fn find_and_connect(
     // to the node itself with Pubky Ring and gets a credential of its own (ADR 0008)
     let mut s = Settings::new(&record.api_url, "");
     s.iroh = record.iroh;
-    // Only the owner whose node this is signs this device in
-    s.owner = session.public_key().z32();
-    let res = sign_in_and_connect(app, state, stop, s, Some(&record.name)).await;
-    end_homeserver_session(session);
-    res
+    // Only they sign this device in, on their own node or on someone's who gave them music access
+    s.account = session.public_key().z32();
+    match sign_in_and_connect(app, state, stop, s.clone(), Some(&record.name)).await {
+        Ok(Some(whose)) => ask_whose_node(state, stop, Some(session), s, record.name, whose).await,
+        res => {
+            end_homeserver_session(session);
+            res.map(|_| SignInOutcome::Connected)
+        }
+    }
 }
 
 /// A Pubky Ring sign-in asking for `caps`: the address goes to the page as `ring-url` (and its
@@ -1234,7 +1384,7 @@ async fn ring_session(
     // known), so the grant exchange routes on them and not on the first record a node answered
     let identity = state
         .current()
-        .and_then(|c| pm_pubky::homeserver::PublicKey::try_from(c.owner.as_str()).ok());
+        .and_then(|c| pm_pubky::homeserver::PublicKey::try_from(c.account.as_str()).ok());
     let records =
         ring_wait::unless_stopped(stop, hs.fresh_for_sign_in(identity.as_ref(), None, false)).await??;
     tracing::info!(?records, "Ring: homeserver records before the sign-in");
@@ -1267,20 +1417,21 @@ async fn ring_session(
 }
 
 /// Reach the node at `s` (its address, else through the iroh tunnel) without a token, sign this
-/// device in with Pubky Ring, and show it. A node that asks for no token (on this computer) is
-/// shown at once. Nothing is shown once `stop` ended the sign-in.
+/// device in with Pubky Ring, and show it (`None`). A node that asks for no token (on this computer)
+/// is shown at once. A node of an owner the person doesn't know of yet: whose it is, for the page to
+/// ask; Pubky Ring is not. Nothing is shown once `stop` ended the sign-in.
 async fn sign_in_and_connect(
     app: &AppHandle,
     state: &AppState,
     stop: &ring_wait::Stop,
     mut s: Settings,
     step2_name: Option<&str>,
-) -> Result<String, String> {
+) -> Result<Option<node::SignInStarted>, String> {
     match ring_wait::unless_stopped(stop, node::probe(&s)).await? {
         Ok(info) => {
             state.tunnel.lock().await.take();
             connected(app, state, s, &info)?;
-            return Ok(info.name);
+            return Ok(None);
         }
         Err(node::ProbeError::NeedsSignIn) => {
             state.tunnel.lock().await.take();
@@ -1290,10 +1441,23 @@ async fn sign_in_and_connect(
         }
         Err(e) => return Err(e.into()),
     }
-    s.token = sign_in_at_node(app, stop, &s, step2_name).await?;
+    let ring = |url, step, auto_open| emit_ring_url(app, url, step, auto_open);
+    match sign_in_at_node(stop, &s, step2_name, ring).await? {
+        AtNode::SignedIn(done) => s = done,
+        AtNode::Ask(whose) => return Ok(Some(whose)),
+    }
     let info = ring_wait::unless_stopped(stop, node::probe(&s)).await??;
     connected(app, state, s, &info)?;
-    Ok(info.name)
+    Ok(None)
+}
+
+/// How [`sign_in_at_node`] ends.
+#[derive(Debug)]
+enum AtNode {
+    /// The settings with this device's own credential, who it is for and whose node it is.
+    SignedIn(Settings),
+    /// An owner the person doesn't know of yet ([`node::SignInStarted::expected`]).
+    Ask(node::SignInStarted),
 }
 
 /// The node found through the homeserver, reached over iroh when its address doesn't answer from
@@ -1322,21 +1486,24 @@ async fn tunnel_for_sign_in(state: &AppState, mut s: Settings, msg: String) -> R
 }
 
 /// Signs this device in to the node with Pubky Ring (the node's own sign-in, as its web page
-/// does): the QR and link go to the page as a `ring-url` event, like the homeserver step's. Waits
-/// until the owner approves, the page's Cancel, or [`ring_wait::DEADLINE`]; polls only while the
-/// app is on screen (Android cuts a backgrounded app's network).
+/// does): `ring` puts the QR and link on the page (a `ring-url` event, like the homeserver step's),
+/// only for a node whose owner the person expects. Waits until they approve, the page's Cancel, or
+/// [`ring_wait::DEADLINE`]; polls only while the app is on screen (Android cuts a backgrounded app's
+/// network).
 async fn sign_in_at_node(
-    app: &AppHandle,
     stop: &ring_wait::Stop,
     s: &Settings,
     step2_name: Option<&str>,
-) -> Result<String, String> {
+    ring: impl FnOnce(String, Option<String>, bool),
+) -> Result<AtNode, String> {
     stop.next(ring_wait::DEADLINE);
     // (Cancel pressed meanwhile: Pubky Ring isn't opened for a request nobody waits for)
-    let started = ring_wait::unless_stopped(stop, node::start_sign_in(s, &s.owner)).await??;
+    let started = ring_wait::unless_stopped(stop, node::start_sign_in(s)).await??;
+    if !started.expected(s) {
+        return Ok(AtNode::Ask(started));
+    }
     let step = step2_name.map(|n| step2_label(n, cfg!(target_os = "android")));
-    emit_ring_url(
-        app,
+    ring(
         started.url.clone(),
         step,
         step2_name.is_some() && cfg!(target_os = "android"),
@@ -1346,12 +1513,17 @@ async fn sign_in_at_node(
             return Err(why.to_string());
         }
         if ring_wait::on_screen() {
-            if let Some(token) = node::poll_sign_in(s, &started).await? {
+            if let Some((token, who)) = node::poll_sign_in(s, &started).await? {
                 // Cancel pressed while that answer was on its way: not connected
                 if let Some(why) = stop.reason() {
                     return Err(why.to_string());
                 }
-                return Ok(token);
+                return Ok(AtNode::SignedIn(Settings {
+                    token,
+                    account: who,
+                    owner: started.owner.clone(),
+                    ..s.clone()
+                }));
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -1492,6 +1664,7 @@ pub fn run() {
             follow_moved,
             discover_nodes,
             sign_in,
+            sign_in_there,
             retry_sign_in,
             use_phone_for_now,
             clear_sign_in,
@@ -1867,6 +2040,11 @@ mod tests {
         ));
         assert_eq!(cell.lock().unwrap().as_ref().unwrap().node_url, "http://b:7788");
         assert!(!path.exists(), "nothing written");
+        // B's own, from when someone else was signed in there: refused
+        let mut before = node("http://b:7788", "b-player");
+        before.account = "olga".into();
+        assert!(!store_if_node(&cell, &path, "http://b:7788", before));
+        assert!(!path.exists(), "nothing written");
         // B's own: stored
         assert!(store_if_node(
             &cell,
@@ -2063,6 +2241,11 @@ mod tests {
         same.player_address = "192.168.1.5:9000".into();
         assert!(waits_for_node(Some(&same), &then));
         assert!(!waits_for_node(None, &then), "the node was forgotten");
+        same.account = "anna".into();
+        assert!(
+            !waits_for_node(Some(&same), &then),
+            "someone else signed in there"
+        );
         for (url, id) in [
             ("http://192.168.1.30:7788", "node-1"),
             ("http://192.168.1.20:7788", "node-2"),
@@ -2117,6 +2300,93 @@ mod tests {
         assert!(!needs_new_sign_in("The node answered 503"));
         assert!(is_app_page(&connect_page()), "the connect page is the app's own");
         assert!(connect_page().path().ends_with("/index.html"));
+    }
+
+    /// A node of `owner` that signs in `who` as `role`, once Pubky Ring's request was shown.
+    fn node_of(owner: &str, who: &str, role: &str) -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let mut ring = url::Url::parse("pubkyauth://signin").unwrap();
+        ring.query_pairs_mut()
+            .append_pair("caps", pm_pubky::homeserver::CONTROLLER_CAPABILITIES);
+        let start =
+            serde_json::json!({"id": "s1", "url": ring.as_str(), "owner": owner, "node_name": "Living room"});
+        let poll = serde_json::json!({"status": "ok", "token": "theirs", "user": who, "role": role});
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = c.read(&mut buf).unwrap_or(0);
+                let poll_asked = String::from_utf8_lossy(&buf[..n]).starts_with("GET /v1/auth/pubky/poll");
+                let body = if poll_asked {
+                    poll.to_string()
+                } else {
+                    start.to_string()
+                };
+                let _ = c.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        url
+    }
+
+    /// Someone else's node: the first look names its owner and Pubky Ring is not asked; after the
+    /// yes on the page it is, and the settings then keep the person apart from the owner. The
+    /// owner's own sign-in asks Ring at once, as before.
+    #[tokio::test]
+    async fn pubky_ring_is_asked_for_someone_elses_node_only_after_the_yes() {
+        const OLGA: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        const ANNA: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        async fn go(s: &Settings) -> (Result<AtNode, String>, Vec<(String, Option<String>, bool)>) {
+            let stop = ring_wait::Stop::begin(std::time::Duration::from_secs(20));
+            let mut asked = Vec::new();
+            let ring = |url, step, auto| asked.push((url, step, auto));
+            let r = sign_in_at_node(&stop, s, Some("Living room"), ring).await;
+            (r, asked)
+        }
+        // (the sign-in counter is shared)
+        let _one = ring_wait::tests::SERIAL.lock().await;
+        let mut s = Settings::new(&node_of(OLGA, ANNA, "listener"), "");
+        s.account = ANNA.into();
+        let (r, asked) = go(&s).await;
+        match r {
+            Ok(AtNode::Ask(whose)) => assert_eq!(
+                (whose.owner.as_str(), whose.node_name.as_str()),
+                (OLGA, "Living room")
+            ),
+            other => panic!("the page asks first, got {other:?}"),
+        }
+        assert!(asked.is_empty(), "Pubky Ring was asked before the yes: {asked:?}");
+        // The yes keeps the owner the page named
+        s.owner = OLGA.into();
+        let (r, asked) = go(&s).await;
+        assert_eq!(asked.len(), 1);
+        match r {
+            Ok(AtNode::SignedIn(done)) => {
+                assert_eq!(
+                    (done.token.as_str(), done.account.as_str(), done.owner.as_str()),
+                    ("theirs", ANNA, OLGA)
+                );
+                assert!(done.listener());
+            }
+            other => panic!("signed in as someone with music access, got {other:?}"),
+        }
+        // The owner: at once
+        let mut s = Settings::new(&node_of(OLGA, OLGA, "owner"), "");
+        s.account = OLGA.into();
+        let (r, asked) = go(&s).await;
+        assert_eq!(asked.len(), 1);
+        assert!(matches!(r, Ok(AtNode::SignedIn(done)) if !done.listener() && done.owner == OLGA));
+        // Saved as the owner, and the node is someone else's now: asked about, not signed in to
+        let mut s = Settings::new(&node_of(OLGA, ANNA, "listener"), "");
+        (s.account, s.owner) = (ANNA.into(), ANNA.into());
+        let (r, asked) = go(&s).await;
+        assert!(matches!(r, Ok(AtNode::Ask(_))) && asked.is_empty());
     }
 
     #[test]

@@ -9,6 +9,7 @@ const COMMANDS: &[&str] = &[
     "follow_moved",
     "discover_nodes",
     "sign_in",
+    "sign_in_there",
     "retry_sign_in",
     "use_phone_for_now",
     "clear_sign_in",

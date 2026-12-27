@@ -967,12 +967,16 @@ impl Media {
     }
 
     async fn load_scales(&self, s: &Settings) {
+        // Only the owner sees the outputs: for anyone else the scales come from the levels themselves
+        if s.listener() {
+            self.state().scales.clear();
+            return;
+        }
         let url = format!("{}/v1/outputs", s.base().trim_end_matches('/'));
         let Some(c) = client() else { return };
         let Ok(r) = c.get(url).bearer_auth(&s.token).send().await else {
             return;
         };
-        // A listener sees no outputs: the scales then come from the levels themselves
         let Ok(r) = r.error_for_status() else {
             return;
         };

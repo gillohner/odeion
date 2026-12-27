@@ -31,7 +31,7 @@
   const fail = (e) => { $('err').textContent = String(e); show('err'); $('err').scrollIntoView({ block: 'nearest' }); };
   const clearErr = () => show('err', false);
 
-  const SECTIONS = ['saved', 'aside', 'node-down', 'no-node-desktop', 'record-err', 'connect'];
+  const SECTIONS = ['saved', 'aside', 'node-down', 'no-node-desktop', 'record-err', 'others', 'connect'];
   function showOnly(id) {
     for (const s of SECTIONS) show(s, s === id);
   }
@@ -90,7 +90,7 @@
       name.textContent = n.name || n.url;
       const addr = document.createElement('span');
       addr.className = 'addr';
-      addr.textContent = n.url.replace(/^https?:\/\//, '') + (n.token_required ? ' · needs a token' : '');
+      addr.textContent = n.url.replace(/^https?:\/\//, '') + (n.token_required ? ' · needs a sign-in' : '');
       b.append(name, addr);
       b.onclick = () => pickNode(n, b);
       li.append(b);
@@ -98,20 +98,33 @@
     }
   }
 
+  // Under the address form: a node that wants a sign-in, or one without a token of its own (`none`),
+  // which answers nobody but its own computer
+  function tokHint(none) {
+    $('tok-hint-signin').hidden = none;
+    $('tok-hint-none').hidden = !none;
+    show('tok-hint');
+  }
+
   async function pickNode(n, btn) {
     clearErr();
     if (n.token_required) {
       $('url').value = n.url;
       $('manual-box').open = true;
-      show('tok-hint');
-      $('tok').focus();
+      tokHint(false);
+      $('manual-go').focus();
       $('manual-box').scrollIntoView({ block: 'nearest' });
       return;
     }
     btn.disabled = true;
+    const before = signing;
     try {
-      await invoke('connect_manual', { nodeUrl: n.url, token: '' });
+      const res = await invoke('connect_manual', { nodeUrl: n.url, token: '' });
+      // (it wants a sign-in after all)
+      if (before === signing) handleOutcome(res);
     } catch (e) {
+      // (another sign-in was started meanwhile: that one goes on)
+      if (String(e) === 'Sign-in cancelled') return;
       // A node without a token answers only at 127.0.0.1: the node on this computer, else it
       // needs a token (its config, [api] token) to be reached from here
       if (/no API token/.test(String(e))) {
@@ -126,7 +139,7 @@
         }
         $('url').value = n.url;
         $('manual-box').open = true;
-        show('tok-hint');
+        tokHint(true);
         $('tok').focus();
         $('manual-box').scrollIntoView({ block: 'nearest' });
       }
@@ -191,8 +204,9 @@
       }, SLOW_MS);
       try {
         asking = true;
-        await invoke('open_saved');
+        const res = await invoke('open_saved');
         clearTimeout(slow);
+        if (mine === attempt) handleOutcome(res);
         return;
       } catch (e) {
         clearTimeout(slow);
@@ -322,6 +336,31 @@
     $('node-down-retry').focus();
   }
 
+  // The node belongs to someone else than who signs in, or the app doesn't know who does (by
+  // address): the page names its owner, and Pubky Ring is asked only after the press here
+  // (sign_in_there). What a node says about itself is its own claim, so the words say who says it.
+  let othersNode = null;
+  function showOthers(res) {
+    // (whatever asked before this is over: its late answer changes nothing here)
+    signing++;
+    attempt++;
+    asking = false;
+    resetRingUi();
+    showOnly('others');
+    othersNode = { owner: res.owner, nodeUrl: res.node_url };
+    const node = res.node_name ? `${res.node_name} (${res.node_url})` : `The node at ${res.node_url}`;
+    // (a name that is only the short key isn't said twice)
+    const owner = res.owner_name === res.owner_key ? res.owner_name : `${res.owner_name} (${res.owner_key})`;
+    $('others-title').textContent = `This node says it belongs to ${res.owner_name}`;
+    $('others-msg').textContent = `${node}: the owner is ${owner}.${res.account ? ` You are signing in as ${res.account}.` : ''}`;
+    $('others-help').textContent = (res.account ? `This works if ${res.owner_name} gave you music access.` : `Sign in as ${res.owner_name}, or as someone they gave music access.`)
+      + ' With music access you play their library on this device and in the zones they opened to you; this device doesn’t become a zone.';
+    $('others-go').textContent = res.account ? `Sign in as ${res.account}` : 'Sign in with Pubky Ring';
+    $('others-go').disabled = false;
+    announce(`${$('others-title').textContent}. ${$('others-msg').textContent}`);
+    $('others-go').focus();
+  }
+
   function showNoNodeDesktop() {
     show('ring-out', false);
     showOnly('no-node-desktop');
@@ -345,6 +384,7 @@
       case 'no_node_desktop': showNoNodeDesktop(); return;
       case 'node_unreachable': showNodeDown(res); return;
       case 'record_failed': showRecordErr(res.message); return;
+      case 'others_node': showOthers(res); return;
       default: return;
     }
   }
@@ -397,18 +437,20 @@
     invoke('ring_cancel').catch(fail);
   };
 
-  // Try again with the approval at hand (retry_sign_in): its answer, unless Back was pressed since
-  async function trySignInAgain() {
+  // Go on with the approval at hand (retry_sign_in, sign_in_there): its answer, unless Back was
+  // pressed since
+  async function goOn(command, args) {
     const mine = ++signing;
     asking = true;
     try {
-      const res = await invoke('retry_sign_in');
+      const res = await invoke(command, args);
       if (mine === signing) { asking = false; handleOutcome(res); }
     } catch (e) {
       if (mine !== signing) return;
       asking = false;
       if (String(e) === 'Sign-in cancelled') {
-        connectView();
+        // (an address tried meanwhile on this page may have said why it failed: that stays)
+        if ($('connect').hidden) connectView(); else resetRingUi();
       } else if (!askMoved(e)) {
         connectView();
         fail(e);
@@ -422,7 +464,7 @@
     $('node-down-phone').disabled = true;
     $('node-down-retry').textContent = 'Trying again…';
     try {
-      await trySignInAgain();
+      await goOn('retry_sign_in');
     } finally {
       $('node-down-retry').disabled = false;
       $('node-down-phone').disabled = false;
@@ -448,6 +490,16 @@
   };
   $('node-down-back').onclick = backToStart;
 
+  $('others-go').onclick = async () => {
+    clearErr();
+    $('others-go').disabled = true;
+    $('others-go').textContent = 'Starting…';
+    // (a Passport log in from before isn't this one's)
+    usedPassport = false;
+    await goOn('sign_in_there', othersNode);
+  };
+  $('others-back').onclick = backToStart;
+
   $('no-node-address').onclick = () => {
     connectView();
     $('manual-box').open = true;
@@ -461,7 +513,7 @@
     $('record-err-retry').disabled = true;
     $('record-err-retry').textContent = 'Trying again…';
     try {
-      await trySignInAgain();
+      await goOn('retry_sign_in');
     } finally {
       $('record-err-retry').disabled = false;
       $('record-err-retry').textContent = 'Try again';
@@ -474,10 +526,13 @@
     clearErr();
     const btn = ev.submitter || $('manual').querySelector('button');
     btn.disabled = true;
+    const before = signing;
     try {
-      await invoke('connect_manual', { nodeUrl: $('url').value, token: $('tok').value });
+      const res = await invoke('connect_manual', { nodeUrl: $('url').value, token: $('tok').value });
+      if (before === signing) handleOutcome(res);
     } catch (e) {
-      fail(e);
+      // (another sign-in was started meanwhile: that one goes on)
+      if (String(e) !== 'Sign-in cancelled') fail(e);
     } finally {
       btn.disabled = false;
     }

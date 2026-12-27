@@ -16,10 +16,14 @@ pub struct Settings {
     /// The node's iroh key (from its record, ADR 0013): reach it from anywhere.
     #[serde(default)]
     pub iroh: String,
-    /// Whose node it is (z32), from the identity whose record named it: a sign-in to the node is
-    /// only ever approved by them. Empty for a node connected by address.
+    /// Whose node it is (z32), as the node said when the person agreed to sign in there. Empty for
+    /// a node connected with a token typed by hand, and until the node has said it.
     #[serde(default)]
     pub owner: String,
+    /// The person this device signs in as (z32): the owner, or someone with music access on their
+    /// node. Only they approve its next sign-in. Empty for a node connected with a token.
+    #[serde(default)]
+    pub account: String,
     /// This run only: the local end of the iroh tunnel (`http://127.0.0.1:<port>`) when the node is
     /// reached through it; empty when `node_url` answers directly.
     #[serde(skip)]
@@ -35,6 +39,7 @@ impl Settings {
             node_id: String::new(),
             iroh: String::new(),
             owner: String::new(),
+            account: String::new(),
             via: String::new(),
         }
     }
@@ -46,6 +51,24 @@ impl Settings {
         } else {
             &self.via
         }
+    }
+
+    /// Whether this device signs in as someone with music access on another person's node, not as
+    /// its owner: the owner's routes are not for it.
+    pub fn listener(&self) -> bool {
+        !self.owner.is_empty() && !self.account.is_empty() && self.owner != self.account
+    }
+
+    /// Which of this device's download folders is this connection's: the node's, and on someone
+    /// else's node one per person. What is kept there and waits to be sent (bookmarks, plays) is
+    /// that person's alone, and the node knows a device as one person's.
+    pub fn downloads_id(&self) -> String {
+        if self.node_id.is_empty() || !self.listener() {
+            return self.node_id.clone();
+        }
+        // (the person first: a folder's name is cut at 64 characters, `pm_offline::node_dir`)
+        let person: String = self.account.chars().take(26).collect();
+        format!("{person}-{}", self.node_id)
     }
 
     /// `scheme://host:port` of the node, as the web UI's page origin.
@@ -67,7 +90,11 @@ pub fn normalize_url(input: &str) -> String {
 }
 
 pub fn load(path: &Path) -> Option<Settings> {
-    let s: Settings = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let mut s: Settings = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    // Saved when only a node's owner could sign in: the owner is the person
+    if s.account.is_empty() {
+        s.account = s.owner.clone();
+    }
     (!s.node_url.trim().is_empty()).then_some(s)
 }
 
@@ -154,6 +181,60 @@ mod tests {
         save(&path, None).unwrap();
         assert_eq!(load(&path), None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file from before the app told the person and the node's owner apart: the owner it names
+    /// is who signed in, so they still are the ones to approve. Someone else on that node is kept
+    /// apart from its owner.
+    #[test]
+    fn the_person_and_the_nodes_owner_are_kept_apart() {
+        let dir = std::env::temp_dir().join(format!("pm-desktop-person-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("node.json");
+        std::fs::write(&path, br#"{"node_url":"http://b:2","token":"x","owner":"olga"}"#).unwrap();
+        let old = load(&path).unwrap();
+        assert_eq!((old.account.as_str(), old.owner.as_str()), ("olga", "olga"));
+        assert!(!old.listener(), "the owner");
+        let mut s = old.clone();
+        s.account = "anna".into();
+        save(&path, Some(&s)).unwrap();
+        let again = load(&path).unwrap();
+        assert_eq!((again.account.as_str(), again.owner.as_str()), ("anna", "olga"));
+        assert!(again.listener());
+        assert!(
+            !Settings::new("http://b:2", "tok").listener(),
+            "a token typed by hand"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two people on one node and one device: the owner keeps the folder from before, the other one
+    /// gets their own, on disk too.
+    #[test]
+    fn downloads_are_kept_apart_per_person() {
+        const OLGA: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        const ANNA: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const OTTO: &str = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty";
+        let node = "7f1c3a52-93f0-4d0e-8a5e-0c9a4be1d001";
+        let s = |account: &str, node: &str| Settings {
+            node_id: node.into(),
+            owner: OLGA.into(),
+            account: account.into(),
+            ..Settings::new("http://a:1", "t")
+        };
+        let dir = |s: &Settings| pm_offline::node_dir(Path::new("/d"), &s.downloads_id());
+        assert_eq!(s(OLGA, node).downloads_id(), node);
+        assert_eq!(s("", node).downloads_id(), node, "a token typed by hand");
+        assert_eq!(s(ANNA, "").downloads_id(), "", "no node, no folder");
+        let other = "7f1c3a52-93f0-4d0e-8a5e-0c9a4be1d002";
+        let all = [
+            dir(&s(OLGA, node)),
+            dir(&s(ANNA, node)),
+            dir(&s(OTTO, node)),
+            dir(&s(ANNA, other)),
+        ];
+        let apart: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(apart.len(), all.len(), "{all:?}");
     }
 
     /// The file holds the node's token. Written in place and then chmod'ed, it was readable by

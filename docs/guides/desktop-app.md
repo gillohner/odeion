@@ -40,9 +40,13 @@ The app opens on a connect page. Use one of these:
 - **Sign in with Pubky Ring:** once the node is signed in to Pubky (**Settings › Account**
   on the node), the app finds it through your Pubky account, at home or away. You approve twice: once
   for your account, once for the node.
-- **Connect to a node by address:** open it to see the nodes on your home network. Click yours and
-  enter the access token once, or type the node's address (for example `192.168.1.10:7788`) and the
-  token.
+- **Connect to a node by address:** open it to see the nodes on your home network. Click one, or type
+  its address (for example `192.168.1.10:7788`), and press **Connect** to sign in with Pubky Ring. With
+  the node's API token you need no Pubky Ring.
+
+**On someone else's node** the app says whose node it is and asks before it opens Pubky Ring. You need
+music access there: the owner gives it in **Settings › This node**. You then play their library
+on your device and in the zones they opened to you; your device doesn't become a zone of their node.
 
 The app remembers the node. If the node's address changes (a new IP from the router), the app
 finds it again on the network by itself.
