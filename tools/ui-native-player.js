@@ -45,7 +45,7 @@ const FAKE_APP = ({ nativePlayer, len, slow, nolen, platform, noPlaybackLog }) =
   const send = () => { const { ahead, ...st } = s; window.dispatchEvent(new CustomEvent('pmdesktop:native', { detail: JSON.parse(JSON.stringify(st)) })); };
   window.__send = send;
   const path = { stages: [{ name: 'decode', in_format: fmt, out_format: fmt, quality: 'bit_perfect', note: null }, { name: 'output', in_format: fmt, out_format: fmt, quality: 'bit_perfect', note: null }] };
-  const start = (url, at) => { Object.assign(s, { url, transport: 'playing', position_ms: at, duration_ms: nolen || /radio/.test(url) ? null : len, error: null, refused: null, taken: false, now_playing: { source_format: fmt, output_format: fmt, signal_path: path, format: { codec: 'FLAC', lossless: true, service: 'library', preview: false } } }); send(); };
+  const start = (url, at) => { Object.assign(s, { url, transport: 'playing', position_ms: at, duration_ms: nolen || /radio/.test(url) ? null : len, error: null, refused: null, taken: false, now_playing: { source_format: fmt, output_format: fmt, signal_path: path, format: { codec: 'FLAC', lossless: true, service: 'stream' /* (as the app's player says of every http address) */, preview: false } } }); send(); };
   setInterval(() => {
     if (s.transport !== 'playing') return;
     if (!window.__stay) s.position_ms += 100; // (__stay: the song plays on without coming to its end)
@@ -168,6 +168,27 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       await p.evaluate(() => window.dispatchEvent(new CustomEvent('pmdesktop:media', { detail: { action: 'pause' } }))); await sleep(200);
       check((await calls(p, 'native_pause')).length > 0, `${at}: without a Media Session API the session's pause reaches the engine`);
       await r.context.close();
+    }
+    {
+      // Where a song comes from: the app's player only says "stream", its address says TIDAL or the library
+      const r = await open(browser, w, { nativePlayer: true, len: 60000 });
+      const p = r.page;
+      const from = async (item) => {
+        await p.evaluate((q) => window.pmPlayer.play(q), [item]); await sleep(500);
+        if (await p.evaluate(() => document.querySelector('#nowplaying').hidden)) await detailsOutput(p);
+        return p.evaluate(() => { const o = document.querySelector('#nowplaying'); const b = o.querySelector('.np-big .src-badge'); const d = o.querySelector('[data-npfrom]'); return { pill: (o.querySelector('#npquality') || {}).textContent, badge: b && b.title, details: d && d.textContent }; });
+      };
+      const tidal = await from({ uri: 'tidal:track:42', title: 'Drift', artist: 'Rival Consoles', duration_ms: 190000 });
+      const mini = await p.evaluate(() => { const b = document.querySelector('.player .np-art .src-badge'); return b && { title: b.title, shown: getComputedStyle(b).display !== 'none' }; });
+      check(!!mini && mini.title === 'From TIDAL' && mini.shown, `${at}: and on the small player's cover (${JSON.stringify(mini)})`);
+      check(/ · TIDAL$/.test(tidal.pill || '') && tidal.badge === 'From TIDAL' && tidal.details === 'TIDAL', `${at}: a TIDAL song in the app says TIDAL on its cover, its quality and in Details (${JSON.stringify(tidal)})`);
+      check(!r.state.errors.length, `${at}: where from: no page errors (${r.state.errors.join(' | ')})`);
+      await r.context.close();
+      const r2 = await open(browser, w, { nativePlayer: true, len: 60000 });
+      await r2.page.evaluate((q) => window.pmPlayer.play(q), queue(1)); await sleep(500); await detailsOutput(r2.page);
+      const own = await r2.page.evaluate(() => { const o = document.querySelector('#nowplaying'); return { pill: (o.querySelector('#npquality') || {}).textContent, details: (o.querySelector('[data-npfrom]') || {}).textContent }; });
+      check(/ · local file$/.test(own.pill || '') && own.details === 'Your library', `${at}: a library song says so (${JSON.stringify(own)})`);
+      await r2.context.close();
     }
     {
       const r = await open(browser, w, { nativePlayer: true, len: 60000, mirror: true });

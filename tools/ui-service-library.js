@@ -217,6 +217,9 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     check(!!why && why.subs.length >= 2 && /Because you saved/.test(why.subs[why.subs.length - 1]) && !/Because you saved/.test(why.subs[0]) && !why.outside, `${at} phone Home: Discover's reason is its own line under the song (${JSON.stringify(why)})`);
     check(!!why && /^\/song\/tidal/.test(why.href || ''), `${at} phone Home: a Discover song opens its TIDAL song page (${why && why.href})`);
     check(await p.evaluate(() => [...document.querySelectorAll('#h-svc-new .tile, #h-svc-lists .tile')].every((t) => t.querySelector('img[src]'))), `${at} phone Home: a cover on every tile`);
+    check(await p.evaluate(() => { const t = [...document.querySelectorAll('#h-svc-new .tile, #h-svc-lists .tile')]; return t.length > 0 && t.every((x) => { const b = x.querySelector('.art .src-badge'); return !!b && b.title === 'From TIDAL' && b.getBoundingClientRect().width > 0 && /, from TIDAL$/.test(x.textContent); }); }), `${at} phone Home: every service cover says it is from TIDAL`);
+    const newLine = await p.locator('#h-svc-new .tile .a').first().innerText();
+    check(newLine === 'Fixture Band · 2026', `${at} phone Home: a new album names its artist (${newLine})`);
     await p.screenshot({ path: path.join(SHOTS, `phone-home-${w}.png`), fullPage: true });
     await p.click('#h-trending-songs [data-srow]').catch(() => {});
     await sleep(600);

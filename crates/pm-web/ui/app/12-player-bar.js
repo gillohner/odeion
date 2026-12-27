@@ -32,12 +32,13 @@
   const kHz = (hz) => String(Math.round(hz / 100) / 10);
   const streamLabel = (np, long = false) => {
     const f = np && np.format; if (!f) return null;
+    const svc = f.service === 'stream' ? npSvc(np) : f.service;
     const sf = np.source_format; const of = np.output_format;
     const what = sf && sf.kind === 'dsd' ? `DSD${Math.round(sf.rate_hz / 44100)}`
       : f.lossless && sf ? (long ? `${f.codec} ${kHz(sf.rate_hz)} kHz / ${sf.bits} bit` : `${f.codec} ${kHz(sf.rate_hz)}/${sf.bits}`)
       : `${f.codec}${f.bitrate_kbps ? ` ${f.bitrate_kbps} kbps` : ''}`;
     const tier = f.tier ? ` ${f.tier.charAt(0).toUpperCase()}${f.tier.slice(1)}` : '';
-    const from = f.preview ? 'preview' : f.service === 'library' ? 'local file' : f.service === 'stream' ? 'stream' : f.service === 'download' ? 'downloaded' : `${SERVICE_NAMES[f.service] || srcName(f.service)}${tier}`;
+    const from = f.preview ? 'preview' : svc === 'library' ? 'local file' : svc === 'stream' ? 'stream' : svc === 'download' ? 'downloaded' : `${SERVICE_NAMES[svc] || srcName(svc)}${tier}`;
     const conv = sf && of && sf.kind !== 'dsd' && of.kind !== 'dsd' ? (of.rate_hz !== sf.rate_hz ? ` → ${kHz(of.rate_hz)} kHz` : f.lossless && of.bits < sf.bits ? ` → ${of.bits} bit` : '') : '';
     return `${what}${conv} · ${from}`;
   };
@@ -239,7 +240,7 @@
   const setSourceColour = (np) => {
     const root = document.documentElement;
     // the node's own word on the service once now-playing carries it (#94), else the item's uri
-    const svc = np && colourOn('pm.srcColour') ? (np.format && np.format.service ? srcSvc(np.format.service) : svcOfItem(np.item)) : null;
+    const svc = np && colourOn('pm.srcColour') ? (np.format && np.format.service && np.format.service !== 'stream' ? srcSvc(np.format.service) : svcOfItem(np.item)) : null;
     if (svc === lastSrc) return; // renderBar runs several times a second: touch <html> only on a change
     lastSrc = svc;
     const a = svc && SRC_ACCENT[svc];

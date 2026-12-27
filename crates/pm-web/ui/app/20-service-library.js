@@ -15,7 +15,14 @@
   const svcLibAny = () => offers('service-library') && !isOffline() && SVC_LIB.some(([svc]) => svcLibHas(svcLibKept(svc)));
   // (a song's link is its service page's, as a played song's: track:<id> is no page id)
   const svcSong = (h) => ({ ...h, artist: h.creator || '', album: h.album || '', album_id: h.album_id || (h.album_url ? idOf(h.album_url) : null) || (h.library_album_id != null ? 'lib-' + h.library_album_id : null), id: npPageId(h.uri) || undefined });
-  const svcTile = (h) => ({ ...h, year: h.kind === 'playlist' ? (h.downloads ? countOf(h.downloads, 'songs') : h.creator || '') : (h.year || h.creator || '') });
+  const svcTile = (h) => ({
+    ...h,
+    year: h.kind === 'playlist'
+      ? (h.downloads ? countOf(h.downloads, 'songs') : h.creator || '')
+      : h.kind === 'artist'
+        ? (h.creator || h.year || '')
+        : [h.creator || h.artist, h.year].filter(Boolean).join(' · '),
+  });
   const svcLibSection = (svc, name, lib) => {
     if (!svcLibHas(lib)) return `<div data-svclib="${svc}" hidden></div>`;
     const parts = SVC_KINDS.filter(([k]) => Array.isArray(lib[k]) && lib[k].length).map(([k, label]) => {

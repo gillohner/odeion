@@ -72,10 +72,10 @@
     }));
   };
 
-  const smartRowUnder = (t) => {
+  // (where a song plays from is the badge on its cover; in words only in a list without covers)
+  const smartRowUnder = (songs) => (t) => {
     const bits = [];
-    if (t.sites && t.sites.length > 1) bits.push(`<span class="muted small">${esc(t.sites.join(' · '))}</span>`);
-    else if (t.plays && t.plays.service && t.plays.service !== 'library') bits.push(`<span class="muted small">${esc(srcName(t.plays.service))}</span>`);
+    if (!songs.some((x) => x.image) && t.plays && t.plays.service && t.plays.service !== 'library') bits.push(`<span class="muted small">${esc(srcName(t.plays.service))}</span>`);
     if (t.unavailable) bits.push(`<span class="muted small">${esc(t.unavailable)}</span>`);
     if (t.tagged_by && t.tagged_by.length) {
       const who = t.tagged_by.slice(0, 3).map((x) => x.name || shortKey(x.key)).join(', ');
@@ -114,7 +114,7 @@
     const smartWhat = smartSummary(d.playlist);
     main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}
         <div class="actions" style="margin-top:12px"><button class="btn primary" id="smplay" ${playable.length ? '' : `disabled title="${esc(songs.length ? 'None of these songs is on your services' : 'Nothing to play yet')}"`}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="smshuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn ghost" id="smedit">${icon('settings')} Edit</button></div></div></div>`
-      + `<section class="section" id="smsongs"><div class="section-head"><h3>Songs</h3></div>${songs.length ? songRows(songs, { numbers: 'index', under: smartRowUnder }) : '<p class="muted small">No song matches these rules right now.</p>'}</section>`;
+      + `<section class="section" id="smsongs"><div class="section-head"><h3>Songs</h3></div>${songs.length ? songRows(songs, { numbers: 'index', badge: true, under: smartRowUnder(songs) }) : '<p class="muted small">No song matches these rules right now.</p>'}</section>`;
     $('[data-back]', main).onclick = () => goBack('playlists');
     $$('[data-smtaggo]', main).forEach((b) => b.onclick = () => setView('tag', b.dataset.smtaggo));
     if (songs.length) { bindSongRows($('#smsongs'), songs, {}); enableSelect($('#smsongs'), songs); }
@@ -379,7 +379,7 @@
           if (notes) notes.innerHTML = noteBits.join('');
           if (cnt) cnt.textContent = `${countOf(r.matched, 'songs')} match${r.unchecked ? ` · ${countOf(r.unchecked, 'songs')} left out` : ''}`;
           const songs = smartSongsOf(r);
-          box.innerHTML = songs.length ? songRows(songs, { numbers: 'index', under: smartRowUnder }) : '<p class="muted small">No song matches yet.</p>';
+          box.innerHTML = songs.length ? songRows(songs, { numbers: 'index', badge: true, under: smartRowUnder(songs) }) : '<p class="muted small">No song matches yet.</p>';
           if (songs.length) bindSongRows(box, songs, {});
           if (had && !(act && act.acted()) && lostFocus()) {
             const to = $('[data-srow] [data-smore], [data-srow] [data-cmore]', box) || $('#smsave', main);

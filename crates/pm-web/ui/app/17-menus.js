@@ -518,12 +518,12 @@
   // "plays from" answer), else its library id, else the service in its id or uri.
   const coverSvc = (x) => {
     if (!x) return null;
-    const said = x.service || x.site || (typeof x.source === 'string' ? x.source : null) || (x.plays && x.plays.service);
+    const said = x.service || x.site || (typeof x.source === 'string' ? x.source : null) || x._svc || (x.plays && x.plays.service);
     const k = said && knownSvc(srcSvc(said)); if (k) return k;
     if (x.track_id != null) return 'library';
     const id = String(x.id || ''); if (/^lib-/.test(id)) return 'library';
     let m = /^([a-z]+)-/.exec(id); if (m && knownSvc(m[1])) return m[1];
-    const u = String(x.uri || x.page || ''); if (/^track:\d+$/.test(u)) return 'library';
+    const u = String(x.uri || x.page || x.url || ''); if (/^track:\d+$/.test(u)) return 'library';
     // 'tidal:…' or an id 'tidal-41' (as svcOfItem), not a host 'spotify-1.com/x' or a server's
     // name and port 'spotify:8080/x'
     m = /^([a-z]+)(?::(?!\d+\/)|-[^./:]+$)/.exec(u); if (m && !/^https?$/.test(m[1])) return knownSvc(m[1]);
@@ -531,7 +531,8 @@
     return null;
   };
   // Now playing: the node's own word on the service once it carries it (#94), else the item.
-  const npSvc = (np) => (np && np.format && np.format.service ? srcSvc(np.format.service) : coverSvc(np && np.item));
+  // (the app's own player reads every song from the app's or node's server and only says "stream": the song's address says whose it is)
+  const npSvc = (np) => { const said = np && np.format && np.format.service; return said && said !== 'stream' ? srcSvc(said) : coverSvc(np && np.item) || (said ? srcSvc(said) : null); };
   // A row's name: the title, never a URL ("Untitled on TIDAL" when unknown; a library song's,
   // track:<id>, is "Untitled", as on Songs). With no site (a queue item), the service is the one in
   // its id or address (tidal:…, plex:…), so "another service" is only for an address we can't name.
