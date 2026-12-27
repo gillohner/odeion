@@ -1427,6 +1427,16 @@ mod tests {
         assert!(p.search(&bad).await.is_err());
         assert!(p.search(&SearchQuery::tags("techno")).await.is_ok());
         assert_eq!(asked.lock().unwrap().last().unwrap(), first);
+
+        // Nor does a cursor of a search made without it, which only that search takes
+        let (p, asked) = searched(&["cursor=c1&referenced"]).await;
+        let next = SearchQuery {
+            cursor: Some("c1".into()),
+            ..SearchQuery::tags("techno")
+        };
+        assert!(p.search(&next).await.is_ok());
+        assert!(p.search(&SearchQuery::tags("techno")).await.is_ok());
+        assert_eq!(asked.lock().unwrap().last().unwrap(), first);
     }
 
     /// A stand-in Pinakes: its `/v1/info`, the labels its lookup gives every link (`Err`: a

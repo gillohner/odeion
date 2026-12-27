@@ -403,6 +403,10 @@ mod tests {
         /// The phone, whose app leaves the screen at a resolve when `leaves` is set
         phone: std::sync::OnceLock<std::sync::Weak<Phone>>,
         leaves: std::sync::atomic::AtomicBool,
+        /// ... or leaves it and is back at once when `blinks` is set
+        blinks: std::sync::atomic::AtomicBool,
+        /// How often `/v1/info` was asked: once a pass
+        passes: std::sync::atomic::AtomicUsize,
         /// Whether `data.json` had an ISRC when MusicBrainz was asked
         saved_before: Mutex<Vec<bool>>,
     }
@@ -474,14 +478,25 @@ mod tests {
         if w.leaves.load(std::sync::atomic::Ordering::SeqCst) {
             w.phone().set_on_screen(false);
         }
+        if w.blinks.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let p = w.phone();
+            p.set_on_screen(false);
+            assert!(suggested::halted(&p));
+            p.set_on_screen(true);
+        }
         StatusCode::NOT_FOUND
+    }
+
+    async fn info(State(w): State<Arc<World>>) -> Json<Value> {
+        w.passes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Json(json!({ "version": "0.2.0" }))
     }
 
     async fn phone(world: Arc<World>, dir: &tempfile::TempDir) -> Arc<Phone> {
         let app = Router::new()
             .route("/v1/tracks/{id}", get(track))
             .route("/isrc/{isrc}", get(isrc))
-            .route("/v1/info", get(|| async { Json(json!({ "version": "0.2.0" })) }))
+            .route("/v1/info", get(info))
             .route("/v1/resources/lookup", post(lookup))
             .route("/v1/resolve", post(resolve))
             .with_state(world.clone());
@@ -672,6 +687,164 @@ mod tests {
         data::change(&p, |l| l.suggested_day_window -= 86_400).unwrap();
         suggested::pass(&p).await;
         assert_eq!(resolved(), 36);
+    }
+
+    /// The app is back while the pass that saw it away still runs: that pass goes round once more.
+    #[tokio::test]
+    async fn back_on_the_screen_while_a_pass_stops_goes_on() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let world: Arc<World> = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world.clone(), &dir).await;
+        data::change(&p, |l| {
+            l.bookmarks.insert("https://tidal.com/album/1".into(), 1);
+        })
+        .unwrap();
+        world.blinks.store(true, SeqCst);
+        suggested::spawn_if_idle(&p);
+        for _ in 0..500 {
+            if world.passes.load(SeqCst) == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!world.blinks.load(SeqCst), "the app left and came back");
+        assert_eq!(world.passes.load(SeqCst), 2);
+    }
+
+    fn recording_no(n: usize) -> String {
+        format!("11111111-1111-4111-8111-{n:012}")
+    }
+
+    /// Bookmarked TIDAL songs 1, 2, …, each with an ISRC of its own that names these recordings, and
+    /// the labels Pinakes has for recordings 1 to 4.
+    async fn songs_naming(dir: &tempfile::TempDir, named: &[&[usize]]) -> Arc<Phone> {
+        let p = phone(Default::default(), dir).await;
+        data::change(&p, |l| {
+            l.suggested_wanted.clear();
+            for (n, recordings) in (1..).zip(named) {
+                let (link, isrc) = (format!("https://tidal.com/track/{n}"), format!("NLABC12{n:05}"));
+                l.bookmarks.insert(link.clone(), 1);
+                let row = SongIsrc {
+                    isrc: Some(isrc.clone()),
+                    next_retry_at: 0,
+                };
+                l.suggested_song_isrc.insert(link, row);
+                let ids = IsrcIds {
+                    recordings: recordings.iter().map(|r| recording_no(*r)).collect(),
+                    ..Default::default()
+                };
+                l.suggested_isrc_ids.insert(isrc, ids);
+            }
+            for (n, label) in (1..).zip(["acid", "dub", "house", "techno"]) {
+                let uri = recording_uri(&recording_no(n));
+                let row = data::StoredSuggested {
+                    uri: uri.clone(),
+                    kind: "track".into(),
+                    labels: vec![label.into()],
+                    status: "ok".into(),
+                    ..Default::default()
+                };
+                l.suggested_cache.insert(uri, row);
+            }
+        })
+        .unwrap();
+        p
+    }
+
+    fn tag(l: &mut data::Local, uri: &str, label: &str) {
+        let tag = data::StoredTag {
+            uri: uri.into(),
+            label: label.into(),
+            created_at: 1,
+            synced: false,
+            path: None,
+        };
+        l.tags.insert(label.into(), tag);
+    }
+
+    /// Each song's link, with the person's tags and the suggested ones.
+    fn rows(p: &Phone) -> Vec<(String, Vec<String>, Vec<String>)> {
+        let sorted = |mut v: Vec<String>| {
+            v.sort();
+            v
+        };
+        let songs = suggested::merged_songs(p, &data::load(p).unwrap());
+        let mut rows: Vec<_> = songs
+            .into_iter()
+            .map(|s| {
+                let own = sorted(s.user_tags.into_iter().collect());
+                (s.primary_uri, own, sorted(s.suggested_tags))
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// MusicBrainz has such ISRCs (AEA2M2298352 to -54, shifted by one along an album): each names two
+    /// recordings and shares one with the next. They are three songs.
+    #[tokio::test]
+    async fn isrcs_that_share_a_recording_stay_songs_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = songs_naming(&dir, &[&[1, 2], &[2, 3], &[3, 4]]).await;
+        data::change(&p, |l| tag(l, "https://tidal.com/track/1", "mine")).unwrap();
+        let row = |n: usize, own: &[&str], suggested: &[&str]| {
+            let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            (
+                format!("https://tidal.com/track/{n}"),
+                strings(own),
+                strings(suggested),
+            )
+        };
+        let want = [
+            row(1, &["mine"], &["acid", "dub"]),
+            row(2, &[], &["dub", "house"]),
+            row(3, &[], &["house", "techno"]),
+        ];
+        assert_eq!(rows(&p), want);
+    }
+
+    #[tokio::test]
+    async fn isrcs_that_name_the_same_one_recording_are_one_song() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = songs_naming(&dir, &[&[1], &[1], &[1, 2]]).await;
+        assert_eq!(rows(&p).len(), 2);
+    }
+
+    /// Pinakes's own cards name recordings and ISRCs too: those of an ISRC with several recordings
+    /// join nothing either.
+    #[tokio::test]
+    async fn a_cards_ids_dont_join_songs_whose_isrc_names_several_recordings() {
+        let dir = tempfile::tempdir().unwrap();
+        // (no recording in common: only the cards could join these)
+        let p = songs_naming(&dir, &[&[1, 2], &[3, 4]]).await;
+        let recording = recording_uri(&recording_no(9));
+        data::change(&p, |l| {
+            let card = |uri: &str| data::StoredSuggested {
+                uri: uri.into(),
+                kind: "track".into(),
+                mbid: Some(recording_no(9)),
+                isrcs: vec!["NLABC1200001".into(), "NLABC1200002".into()],
+                status: "none".into(),
+                ..Default::default()
+            };
+            for uri in [
+                "https://tidal.com/track/1",
+                "https://tidal.com/track/2",
+                &recording,
+            ] {
+                l.suggested_cache.insert(uri.into(), card(uri));
+            }
+            tag(l, &recording, "mine");
+        })
+        .unwrap();
+        let own: Vec<_> = rows(&p).into_iter().map(|(uri, own, _)| (uri, own)).collect();
+        let want = [
+            (recording.clone(), vec!["mine".to_string()]),
+            ("https://tidal.com/track/1".to_string(), vec![]),
+            ("https://tidal.com/track/2".to_string(), vec![]),
+        ];
+        assert_eq!(own, want);
     }
 
     #[tokio::test]
