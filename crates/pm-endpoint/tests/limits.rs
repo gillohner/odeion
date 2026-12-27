@@ -9,7 +9,7 @@ use pm_endpoint::{Endpoint, Limits};
 use pm_stream::{read_frame, write_frame, Frame, Incoming, Key};
 use pm_zones::outputs::NullOutput;
 use pm_zones::OutputRegistry;
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -87,6 +87,16 @@ fn refusal(f: Frame) -> String {
     }
 }
 
+/// The reason a `Hello` is turned away with, once the endpoint has closed the connection. It gives
+/// the place in the waiting room back after the reason and before the close, so only then does the
+/// next connection surely find it free.
+fn turned_away(addr: SocketAddr, version: u32, key: &Key) -> String {
+    let (f, mut r, _w) = hello_as(addr, version, key);
+    let why = refusal(f);
+    assert_eq!(r.read(&mut [0]).unwrap(), 0, "closed after the reason");
+    why
+}
+
 #[test]
 fn silent_peers_are_closed() {
     let short = Duration::from_millis(300);
@@ -137,15 +147,16 @@ fn a_trickled_hello_cannot_stretch_the_deadline() {
 #[test]
 fn missing_wrong_and_old_hellos_are_refused() {
     let (addr, key) = start(Limits::default());
-    let m = refusal(hello_as(addr, 1, &Key::default()).0);
+    let m = turned_away(addr, 1, &Key::default());
     assert_eq!(m, "endpoint speaks protocol 2, this node 1; update the node");
-    let m = refusal(hello_as(addr, 3, &key).0);
+    let m = turned_away(addr, 3, &key);
     assert!(
         m.contains("protocol 2, this node 3; update the Odeion app"),
         "{m}"
     );
-    assert!(refusal(hello(addr, &Key::default()).0).starts_with("no key"));
-    assert!(refusal(hello(addr, &Key::random()).0).starts_with("wrong key"));
+    let v = pm_stream::PROTOCOL_VERSION;
+    assert!(turned_away(addr, v, &Key::default()).starts_with("no key"));
+    assert!(turned_away(addr, v, &Key::random()).starts_with("wrong key"));
     // Not even a Hello
     let (mut r, mut w) = connect(addr);
     write_frame(&mut w, &Frame::Close).unwrap();
@@ -174,7 +185,8 @@ fn bad_keys_never_take_a_session_slot() {
     });
     // Many wrong keys, one after another: each is turned away, none counts as a session
     for _ in 0..20 {
-        assert!(refusal(hello(addr, &Key::random()).0).starts_with("wrong key"));
+        let why = turned_away(addr, pm_stream::PROTOCOL_VERSION, &Key::random());
+        assert!(why.starts_with("wrong key"), "{why}");
     }
     // Silent connections fill only the waiting room, and leave by the Hello deadline
     let silent: Vec<_> = (0..3).map(|_| connect(addr)).collect();

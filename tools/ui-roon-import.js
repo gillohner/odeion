@@ -429,7 +429,8 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
         check(await tabTo(page, 'plnew'), `${width}: Tab reaches Collections' New menu button`);
         // And Settings › Backup's Choose a backup file.
         await fx.go(page, '/settings/backup');
-        const rs = await page.waitForSelector('#rsfile', { state: 'attached', timeout: 8000 }).then(() => true, () => false);
+        const rs = await page.waitForSelector('#rsfile', { state: 'attached', timeout: 30000 }).then(() => true, () => false); // (a busy machine took over 8 s)
+        check(rs, `${width}: Settings › Backup is drawn`);
         check(rs && await tabTo(page, 'rsfile'), `${width}: Tab reaches Settings › Backup's Choose a backup file`);
         check(!state.errors.length, `${width}: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }

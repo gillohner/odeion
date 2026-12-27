@@ -52,7 +52,7 @@ async function run(browser, width, android) {
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android' }; });
   const lists = { k1: ['A', 'B', 'C', 'D'], k2: ['A'], k3: ['A', 'B', 'C'], k4: ['A', 'B', 'C', 'D'], k5: ['A', 'B', 'C', 'D'], k6: ['A', 'B', 'C', 'D'], k7: ['A', 'B', 'C'], k8: ['A', 'L', 'C'], k9: [...Array(20).fill('C'), 'A', 'B', ...Array(24).fill('D')], k10: ['A', 'B', 'C', 'D'], k11: ['A', 'B', 'C', 'D'], k12: ['A'], k13: [] };
   const locals = { k1: [], k2: ['E', 'F'], k3: ['E'], k4: [], k5: [], k6: [], k7: ['E'], k8: [], k9: [], k10: [], k11: [], k12: [], k13: ['E'] };
-  const writes = []; let pfSlow = 0; let pfStale = null; // (pfStale: the next play-from answer is for this list, not the one the node has)
+  const writes = []; let pfHold = null; let pfStale = null; // (pfHold: play-from answers asked now wait until the step lets them go, however slow the machine is; pfStale: the next play-from answer is for this list, not the one the node has)
   const keyOf = (u) => (u === fx.LINK ? 'L' : Object.keys(SONGS).find((k) => SONGS[k].canonical_uri === u));
   await page.route('**/v1/pubky', (r) => json(r, { user: null, sync: { running: false } }));
   await page.route('**/v1/storage', (r) => json(r, { homeserver: { mode: 'none' }, saving: { state: 'saved' } }));
@@ -63,7 +63,7 @@ async function run(browser, width, android) {
     if (m === 'DELETE' && sub.startsWith('local/')) { const k = Number(sub.split('/')[1]); writes.push(`${id} DELETE local ${k}`); locals[id].splice(k, 1); return json(r, {}); }
     if (m === 'PUT' && !sub) { const { uris } = JSON.parse(r.request().postData()); writes.push(`${id} PUT`); lists[id] = uris.map(keyOf); return json(r, {}); }
     if (m !== 'GET') return r.fallback();
-    if (sub === 'play-from') { const keys = pfStale || [...lists[id]]; pfStale = null; const wait = pfSlow; if (wait) await sleep(wait); return json(r, pfOf(keys)); }
+    if (sub === 'play-from') { const keys = pfStale || [...lists[id]]; pfStale = null; const hold = pfHold; if (hold) await hold.wait; return json(r, pfOf(keys)); }
     if (!sub) return json(r, detailOf(id, lists[id], locals[id]));
     return r.fallback();
   });
@@ -121,7 +121,7 @@ async function run(browser, width, android) {
       check(await open(id, 'Alpha,Bravo,Charlie,Delta'), `${t2}: the collection opens (${await all()})`);
       await page.click(`#plsongs [data-pfilter="${chip}"]`);
       check(await until(async () => (await shown()) === (chip === 'tidal' ? 'Bravo,Delta' : 'Alpha,Charlie'), 3000), `${t2}: the ${chip} chip shows ${await shown()}`);
-      pfSlow = 3500; if (stale) pfStale = [...lists[id]];
+      const hold = pfHold = fx.held(); if (stale) pfStale = [...lists[id]];
       check(await keyRemove(out), `${t2}: ${out}'s Remove from collection from the keyboard`);
       // (a TIDAL song reads Loading… until the answer comes: the rows go by their places)
       const left = ['Alpha', 'Bravo', 'Charlie', 'Delta'].filter((n) => n !== out); const k = left.indexOf(at);
@@ -131,28 +131,28 @@ async function run(browser, width, android) {
       if (on === 'row') await row.focus(); else await row.locator(`[data-${on}]`).focus();
       const at2 = (await focused()).replace(/^Loading…/, at);
       check(at2 === `${at}:${on}`, `${t2}: the focus is on ${at}'s ${on}, a song the chip hides (${await focused()})`);
-      return true;
+      // (the focus is where the step wants it: only now may the answer come. Reads asked from here on answer at once)
+      return () => { pfHold = null; hold.go(); };
     };
     const chipBack = [['k1', kind], ['k4', 'row']].concat(phone ? [] : [['k5', 'pdown']]);
     for (const [id, on] of chipBack) {
       const want = 'smore'; const t2 = `${tag} (${on})`;
-      await pendingFocus(id, 'tidal', 'Bravo', on, 'Alpha', t2);
+      const answer = await pendingFocus(id, 'tidal', 'Bravo', on, 'Alpha', t2);
       if (id === 'k1') await page.screenshot({ path: path.join(SHOTS, `after-chip-pending-${tag}.png`) });
+      answer();
       check(await until(async () => !(await pending()) && (await shown()) === 'Delta', 6000), `${t2}: the answer comes and the TIDAL chip hides Alpha again (${await shown()}; chip ${await chipOn()})`);
       await until(async () => (await focused()) === `Delta:${want}`, 2000);
       check((await focused()) === `Delta:${want}`, `${t2}: the focus goes on to Delta, the next song that shows, its ${want} (${await focused()})`);
       check(!/:(rm|lrm|pup|pdown|row)$/.test(await focused()), `${t2}: the focus is on no other song's row, × or Move (${await focused()})`);
       check(await inSight(), `${t2}: the focus is in sight`);
       if (id === 'k1') await page.screenshot({ path: path.join(SHOTS, `after-chip-back-on-${tag}.png`) });
-      pfSlow = 0;
     }
     {
       const t2 = `${tag} (before)`;
-      await pendingFocus('k6', 'library', 'Alpha', kind, 'Delta', t2);
+      (await pendingFocus('k6', 'library', 'Alpha', kind, 'Delta', t2))();
       check(await until(async () => !(await pending()) && (await shown()) === 'Charlie', 6000), `${t2}: the answer comes and the library chip hides Bravo and Delta (${await shown()}; chip ${await chipOn()})`);
       await until(async () => (await focused()) === 'Charlie:smore', 2000);
       check((await focused()) === 'Charlie:smore', `${t2}: no song shows after Delta: the focus goes to Charlie, the shown one before, its ⋯ (${await focused()})`);
-      pfSlow = 0;
     }
 
     // 1a. The answer for where the songs play comes and doesn't fit the list (it is for the list
@@ -160,8 +160,7 @@ async function run(browser, width, android) {
     // hides: the rows hold while it is asked again, then the chip hides Alpha: Delta's ⋯
     {
       const t2 = `${tag} (no fit)`;
-      await pendingFocus('k11', 'tidal', 'Bravo', kind, 'Alpha', t2, true);
-      pfSlow = 0;
+      (await pendingFocus('k11', 'tidal', 'Bravo', kind, 'Alpha', t2, true))();
       check(await until(async () => !(await pending()) && (await shown()) === 'Delta', 7000), `${t2}: the answer that doesn't fit is asked again, and the chip hides Alpha (${await shown()}; chip ${await chipOn()})`);
       await until(async () => (await focused()) === 'Delta:smore', 2000);
       check((await focused()) === 'Delta:smore', `${t2}: the focus goes on to Delta, its ⋯ (${await focused()})`);
@@ -173,15 +172,15 @@ async function run(browser, width, android) {
     // the ⋯ menu, the focus on Alpha's ⋯)
     {
       const t2 = `${tag} (move)`; const on = phone ? 'smore' : 'pdown';
-      await pendingFocus('k10', 'tidal', 'Bravo', on, 'Alpha', t2);
-      pfSlow = 0;
+      const answer = await pendingFocus('k10', 'tidal', 'Bravo', on, 'Alpha', t2);
+      pfHold = null; // (the read after the move answers at once, the one asked at the Remove only below)
       if (phone) check(await keyMenu('Alpha', 'Move down'), `${t2}: Alpha's Move down in the ⋯ menu`); else await page.keyboard.press('Enter');
       check(await until(async () => lists.k10.join(',') === 'C,A,D', 3000), `${t2}: Alpha moves down (${lists.k10})`);
       check(await until(async () => !(await pending()) && (await shown()) === 'Delta', 5000), `${t2}: the read after the move answers at once and the chip hides Alpha (${await shown()})`);
       await until(async () => (await focused()) === 'Delta:smore', 2000);
       check((await focused()) === 'Delta:smore', `${t2}: the focus goes on to Delta, its ⋯, not its Move (${await focused()})`);
       // (the slow answer asked at the Remove comes after: the focus stays)
-      await sleep(3800);
+      await fx.landed(page, /\/playlists\/k10\/play-from$/, answer);
       check((await focused()) === 'Delta:smore', `${t2}: the late answer leaves the focus on Delta's ⋯ (${await focused()})`);
     }
 
@@ -193,18 +192,18 @@ async function run(browser, width, android) {
       check(await open('k9', lists.k9.map((k) => ({ A: 'Alpha', B: 'Bravo', C: 'Charlie', D: 'Delta' })[k]).join(',')), `${t2}: the collection opens`);
       await page.click('#plsongs [data-pfilter="tidal"]');
       check(await until(async () => (await count('#plsongs .srow')) === 25, 3000), `${t2}: the TIDAL chip shows 25 songs (${await count('#plsongs .srow')})`);
-      pfSlow = 3500;
+      const hold = pfHold = fx.held();
       check(await keyRemove('Bravo'), `${t2}: Bravo's Remove from collection from the keyboard`);
       check(await until(async () => (await pending()) && (await count('#plsongs .srow')) === 45, 4000), `${t2}: Bravo is removed, every row shows while the answer is on its way (${await count('#plsongs .srow')})`);
       await until(async () => !(await page.evaluate(() => !!document.querySelector('#plsongs[inert]'))), 2000);
       await page.locator(`#plsongs .srow[data-srow="20"] [data-${kind}]`).focus();
       check((await focused()) === `Alpha:${kind}` && (await inSight()), `${t2}: the focus is on Alpha, far down the list, in sight (${await focused()})`);
+      pfHold = null; hold.go();
       check(await until(async () => !(await pending()) && (await count('#plsongs .srow')) === 24, 6000), `${t2}: the answer comes and the chip hides Alpha and the 20 above it (${await count('#plsongs .srow')})`);
       await until(async () => (await focused()) === 'Delta:smore', 2000);
       check((await focused()) === 'Delta:smore', `${t2}: the focus goes on to the first Delta, its ⋯ (${await focused()})`);
       check(await inSight(), `${t2}: the focus is scrolled into sight`);
       await page.screenshot({ path: path.join(SHOTS, `after-long-${tag}.png`) });
-      pfSlow = 0;
     }
 
     // 2. The Songs card's only song removed, two songs on this node only below: the focus goes to the first of those

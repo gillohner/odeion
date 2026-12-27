@@ -259,7 +259,7 @@ async function run(browser, width, { phone, android }) {
       await sleep(back ? Math.max(600, back - 2400) : back === null ? 1000 : 600);
       check(want(at()), `${tag}: ${label}: and stays (at ${at()})`);
       if (back === null) await page.screenshot({ path: path.join(shots, `${width}${android ? '-android' : ''}${phone ? '-phone' : ''}-no-back-${typed ? 'typed' : 'emptied'}.png`) });
-      check(!(await page.locator('#main .skeleton').count()), `${tag}: ${label}: no page is left on its loading skeleton`);
+      check(await until(async () => !(await page.locator('#main .skeleton').count())), `${tag}: ${label}: no page is left on its loading skeleton`);
       check(await page.locator('#search').inputValue() !== 'Night', `${tag}: ${label}: the old query is not put back in the box (${await page.locator('#search').inputValue()})`);
       if (typed === 'Sefa') check(await page.locator('#search').inputValue() === 'Sefa', `${tag}: ${label}: the box keeps what was typed`);
       // (the typing's own search waiting 250 ms is not run as well: once for the new text, nothing for a link, key or empty box)

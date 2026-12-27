@@ -2844,6 +2844,12 @@ mod tests {
                 && s.transport == Transport::Playing
                 && s.now_playing.is_some()
         });
+        // (told from the player's own thread, a moment after `status()` says so)
+        wait(&p, "the page told of the second song", |_| {
+            let told = seen.lock().unwrap();
+            told.iter()
+                .any(|s| s.url.as_deref() == Some(ub.as_str()) && !s.opening && s.now_playing.is_some())
+        });
         p.stop();
         let updates = seen.lock().unwrap();
         let during_switch: Vec<_> = updates
@@ -3241,6 +3247,13 @@ mod tests {
                 && s.now_playing.is_some()
         });
         assert!(!st.opening && st.advanced == 1, "{st:?}");
+        // The page is told from the player's own thread, a moment after `status()` says so: a stop
+        // before that would leave nothing to tell
+        wait(&p, "the page told of the ahead song", |_| {
+            let told = seen.lock().unwrap();
+            told.iter()
+                .any(|s| s.url.as_deref() == Some(ub.as_str()) && s.now_playing.is_some())
+        });
         p.stop();
 
         let updates = seen.lock().unwrap();

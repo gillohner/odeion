@@ -119,6 +119,7 @@ async function create(browser, width, opts={}) {
  await context.routeWebSocket(/\/v1\/events/, ws=>{ws.onMessage(m=>{let j;try{j=JSON.parse(m);}catch{return;}if(j.type==='ping')ws.send(JSON.stringify({type:'pong',id:j.id}));});ws.send(JSON.stringify({type:'snapshot',seq:0,boot:'fixture-boot',library_rev:0,zones:[]}));});
  const page=await context.newPage();page.on('pageerror',e=>state.errors.push(e.message));
  page.setDefaultTimeout(15000); // (a busy machine takes seconds for one step)
+ const shot=page.screenshot.bind(page);page.screenshot=(o={})=>shot({timeout:60000,...o}); // (and a picture needs the whole browser: over 15 s when it gets hardly any processor time)
  return {context,page,state};
 }
 const go = async (page,p) => {await page.goto(ORIGIN+p);};

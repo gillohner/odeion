@@ -119,11 +119,11 @@ const colours = (page, sel) => page.evaluate((s) => { const el = document.queryS
       const spin = getComputedStyle(btn, '::after');
       return {
         lblScroll: Math.round(lbl.scrollWidth), lblClient: Math.round(lbl.clientWidth),
-        btnRight: Math.round(br.right), dlgRight: Math.round(dr.right),
+        lblRight: Math.round(lbl.getBoundingClientRect().right), btnRight: Math.round(br.right), dlgRight: Math.round(dr.right),
         spinW: parseFloat(spin.width), spinH: parseFloat(spin.height),
       };
     });
-    check(fit.lblScroll <= fit.lblClient + 1 && fit.btnRight <= fit.dlgRight + 1 && fit.spinW >= 13.5 && fit.spinH >= 13.5, `320px 200% single-row choice wraps long word and keeps spinner size (${JSON.stringify(fit)})`);
+    check(fit.lblScroll <= fit.lblClient + 1 && fit.lblRight <= fit.btnRight && fit.btnRight <= fit.dlgRight + 1 && fit.spinW >= 13.5 && fit.spinH >= 13.5, `320px 200% single-row choice wraps long word and keeps spinner size (${JSON.stringify(fit)})`);
     check(state.errors.length === 0, `320px 200% choice: no script errors (${state.errors.join(' | ')})`);
     await context.close();
   }
