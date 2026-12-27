@@ -16,12 +16,14 @@ use axum::{Extension, Json};
 use pm_library::Library;
 use pm_model::{MusicUri, Track};
 use pm_pubky::ai::{
-    apply_settings_update, build_http_client, normalize_reach, parse_synthetic_track_uri,
-    resolve_test_target, run_ask_loop, run_tag_proposals_loop, test_connection, AiConfig, AiSecret,
-    AiSettingsUpdate, AiSettingsView, AiStatusView, AiTestRequest, AiTestResponse, AskCandidate,
-    AskLibrarySummary, AskRequest, AskResponse, AskSearchQuery, CandidateTag, TagBatchApplyRequest,
-    TagBatchUndoRequest, TagBatchUndoResponse, TagProposalHttpRequest, TagProposalResponse, TagTargetItem,
-    TagVocabCounts, UriTagsMap, AI_API_KEY_SECRET, AI_CONFIG_KEY, AI_DISCLOSURE, AI_MAX_TAG_ITEMS,
+    append_dismiss_key, apply_not_this_filter, apply_settings_update, build_http_client,
+    build_non_ai_library_review, filter_ai_review_dismissed, normalize_reach, parse_synthetic_track_uri,
+    resolve_test_target, run_ask_loop, run_library_review_ask_loop, run_tag_proposals_loop, test_connection,
+    AiConfig, AiLibraryReviewResponse, AiSecret, AiSettingsUpdate, AiSettingsView, AiStatusView,
+    AiTestRequest, AiTestResponse, AskCandidate, AskLibrarySummary, AskRequest, AskResponse, AskSearchQuery,
+    CandidateTag, LibraryReviewResponse, ReviewSourceTrack, TagBatchApplyRequest, TagBatchUndoRequest,
+    TagBatchUndoResponse, TagProposalHttpRequest, TagProposalResponse, TagTargetItem, TagVocabCounts,
+    UriTagsMap, AI_API_KEY_SECRET, AI_CONFIG_KEY, AI_DISCLOSURE, AI_MAX_TAG_ITEMS,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -705,6 +707,36 @@ async fn execute_searches(
     out
 }
 
+fn viewer_for_caller(s: &NodeState, caller: &Caller) -> Option<String> {
+    match caller.role {
+        Role::Listener => caller
+            .key
+            .as_deref()
+            .map(|k| k.trim_start_matches("pubky").to_string()),
+        _ => {
+            #[allow(unused_mut)]
+            let mut owner_viewer = s
+                .sync_handle()
+                .map(|h| h.z32().trim_start_matches("pubky").to_string())
+                .or_else(|| {
+                    s.library
+                        .lock()
+                        .ok()
+                        .and_then(|l| l.get_setting(crate::sync::OWNER_Z32_KEY).ok().flatten())
+                        .map(|k| k.trim_start_matches("pubky").to_string())
+                });
+            #[cfg(test)]
+            {
+                owner_viewer = owner_viewer.or_else(|| {
+                    s.test_owner_z32()
+                        .map(|k| k.trim_start_matches("pubky").to_string())
+                });
+            }
+            owner_viewer
+        }
+    }
+}
+
 /// `POST /v1/ai/ask` (owner + listeners).
 pub(crate) async fn ask(
     State(s): State<Arc<NodeState>>,
@@ -744,33 +776,7 @@ pub(crate) async fn ask(
 
     let who = Who::of(&caller);
     let reach = normalize_reach(req.reach.as_deref());
-    let viewer = match caller.role {
-        Role::Listener => caller
-            .key
-            .as_deref()
-            .map(|k| k.trim_start_matches("pubky").to_string()),
-        _ => {
-            #[allow(unused_mut)]
-            let mut owner_viewer = s
-                .sync_handle()
-                .map(|h| h.z32().trim_start_matches("pubky").to_string())
-                .or_else(|| {
-                    s.library
-                        .lock()
-                        .ok()
-                        .and_then(|l| l.get_setting(crate::sync::OWNER_Z32_KEY).ok().flatten())
-                        .map(|k| k.trim_start_matches("pubky").to_string())
-                });
-            #[cfg(test)]
-            {
-                owner_viewer = owner_viewer.or_else(|| {
-                    s.test_owner_z32()
-                        .map(|k| k.trim_start_matches("pubky").to_string())
-                });
-            }
-            owner_viewer
-        }
-    };
+    let viewer = viewer_for_caller(&s, &caller);
 
     let summary = ASKING
         .scope(who.clone(), async {
@@ -1064,4 +1070,286 @@ pub(crate) async fn tags_undo(
     Json(req): Json<TagBatchUndoRequest>,
 ) -> ApiResult<TagBatchUndoResponse> {
     Ok(Json(crate::tags::batch_undo(&s, &caller, &req.pairs).await?))
+}
+
+fn review_dismiss_key(caller: &Caller) -> String {
+    match caller.key.as_deref() {
+        Some(key) if caller.role == Role::Listener => {
+            let clean = key.trim_start_matches("pubky");
+            format!("person.{clean}.ai.review_dismissed_tracks")
+        }
+        _ => "ai.review_dismissed_tracks".into(),
+    }
+}
+
+fn review_not_this_key(caller: &Caller) -> String {
+    match caller.key.as_deref() {
+        Some(key) if caller.role == Role::Listener => {
+            let clean = key.trim_start_matches("pubky");
+            format!("person.{clean}.ai.review_not_this")
+        }
+        _ => "ai.review_not_this".into(),
+    }
+}
+
+fn load_not_this_items(lib: &Library, key: &str) -> Vec<String> {
+    lib.get_setting(key)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+        .unwrap_or_default()
+}
+
+async fn collect_caller_review(
+    s: &Arc<NodeState>,
+    caller: &Caller,
+    who: &Who,
+) -> (
+    LibraryReviewResponse,
+    Vec<ReviewSourceTrack>,
+    Vec<TagTargetItem>,
+    TagVocabCounts,
+) {
+    let (uri_tags, user_vocab) = caller_tags_with_counts(s, caller);
+    let acc = ASKING
+        .scope(who.clone(), async { crate::discover::service_access(s) })
+        .await;
+    let mut services = Vec::new();
+    for svc in ["tidal", "qobuz", "spotify"] {
+        if crate::discover::access(&acc, svc) != crate::discover::Access::No {
+            services.push(svc.into());
+        }
+    }
+
+    let is_listener = caller.role == Role::Listener;
+    let dismiss_key = review_dismiss_key(caller);
+    let not_this_key = review_not_this_key(caller);
+    let (source_tracks, albums_count, artists_count, dismissed_at, not_this_items) = {
+        let lib = s.library.lock().expect("library poisoned");
+        let stats = lib.stats().unwrap_or_default();
+        let dismissed_at = lib
+            .get_setting(&dismiss_key)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<usize>().ok());
+        let not_this_items = load_not_this_items(&lib, &not_this_key);
+
+        let mut source_tracks = Vec::new();
+        let mut after = None;
+        loop {
+            let Ok(page) = lib.list_tracks(after, 1000) else {
+                break;
+            };
+            if page.is_empty() {
+                break;
+            }
+            after = page.last().and_then(|t| t.id);
+            for t in page {
+                let tid = t.id.map(|id| id.0);
+                let pub_url = t.publishable_uri().map(|u| u.to_url());
+                if is_listener && pub_url.is_none() {
+                    continue;
+                }
+                let uri = pub_url.clone().or_else(|| tid.map(|id| format!("track:{id}")));
+                let mut existing_tags: Vec<String> = pub_url
+                    .as_ref()
+                    .and_then(|u| uri_tags.get(&u.to_ascii_lowercase()))
+                    .map(|v| v.iter().map(|c| c.label.clone()).collect())
+                    .unwrap_or_default();
+                if !is_listener && pub_url.is_none() {
+                    if let Some(id) = tid {
+                        for l in crate::tags::pending_for_track(&lib, id) {
+                            if !existing_tags.iter().any(|e| e == &l) {
+                                existing_tags.push(l);
+                            }
+                        }
+                    }
+                }
+                let mut catalogue_tags = Vec::new();
+                for g in &t.genres {
+                    if let Ok(lbl) = pm_pubky::tags_util::normal_label(g) {
+                        catalogue_tags.push(CandidateTag {
+                            label: lbl,
+                            who: vec!["genre".into()],
+                        });
+                    }
+                }
+                let artist = t
+                    .artists
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                source_tracks.push(ReviewSourceTrack {
+                    uri,
+                    track_id: tid,
+                    title: t.title.clone(),
+                    artist,
+                    album_id: t.album.as_ref().and_then(|a| a.id),
+                    album: t.album.as_ref().map(|a| a.title.clone()),
+                    disc_no: t.disc_no,
+                    track_no: t.track_no,
+                    year: t.album.as_ref().and_then(|a| a.year),
+                    genres: t.genres.clone(),
+                    existing_tags,
+                    catalogue_tags,
+                });
+            }
+        }
+        (
+            source_tracks,
+            stats.albums as usize,
+            stats.artists as usize,
+            dismissed_at,
+            not_this_items,
+        )
+    };
+
+    let (mut review, untagged_samples) = build_non_ai_library_review(
+        &source_tracks,
+        &user_vocab,
+        albums_count,
+        artists_count,
+        services,
+        dismissed_at,
+    );
+    apply_not_this_filter(&mut review, &not_this_items);
+    (review, source_tracks, untagged_samples, user_vocab)
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct LibraryReviewNotThisReq {
+    key: String,
+}
+
+/// `POST /v1/ai/library-review/not-this` (owner + listeners). Remembers a dismissed review
+/// proposal so it stays hidden when `/ideas` re-opens.
+pub(crate) async fn library_review_not_this(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+    Json(req): Json<LibraryReviewNotThisReq>,
+) -> ApiResult<serde_json::Value> {
+    let storage_key = review_not_this_key(&caller);
+    let (stored_key, total) = {
+        let lib = s.library.lock().expect("library poisoned");
+        let mut items = load_not_this_items(&lib, &storage_key);
+        let stored_key = append_dismiss_key(&mut items, &req.key)
+            .map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
+        let raw = serde_json::to_string(&items)
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        lib.set_setting(&storage_key, &raw)?;
+        (stored_key, items.len())
+    };
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "key": stored_key,
+        "count": total,
+    })))
+}
+
+/// `GET /v1/ai/library-review` (owner + listeners). Works even when AI is off/unconfigured
+/// by returning non-AI groups by tag, genre, and decade alongside incomplete albums.
+pub(crate) async fn library_review(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+) -> ApiResult<LibraryReviewResponse> {
+    let who = Who::of(&caller);
+    let (review, _, _, _) = collect_caller_review(&s, &caller, &who).await;
+    Ok(Json(review))
+}
+
+/// `POST /v1/ai/library-review/dismiss` (owner + listeners). Remembers "Not now" until substantial
+/// new music is added to the library.
+pub(crate) async fn library_review_dismiss(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+) -> ApiResult<serde_json::Value> {
+    let key = review_dismiss_key(&caller);
+    let tracks_count = {
+        let lib = s.library.lock().expect("library poisoned");
+        let count = lib.stats()?.tracks as usize;
+        lib.set_setting(&key, &count.to_string())?;
+        count
+    };
+    Ok(Json(serde_json::json!({
+        "dismissed": true,
+        "tracks_at_dismissal": tracks_count,
+    })))
+}
+
+/// `POST /v1/ai/library-review/ask` (owner + listeners).
+pub(crate) async fn library_review_ask(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+) -> ApiResult<AiLibraryReviewResponse> {
+    let slot = caller_slot(&caller);
+    let (cfg, sec, timeout) = {
+        let lib = s.library.lock().expect("library poisoned");
+        let timeout = *s.ai_timeout.read().expect("ai_timeout poisoned");
+        (load_config(&lib), load_secret(&lib), timeout)
+    };
+    if !cfg.enabled || !is_configured(&cfg, sec.as_ref()) {
+        return Err(ApiError::new(
+            StatusCode::PRECONDITION_FAILED,
+            "AI assistant is not set up on this node.",
+        ));
+    }
+
+    let (stop_tx, mut stop_rx) = watch::channel(false);
+    let req_id = s.ai_req_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    {
+        let mut map = s.ai_inflight.lock().expect("ai_inflight poisoned");
+        if map.contains_key(&slot) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "An AI request is already running. Stop it or wait for it to finish.",
+            ));
+        }
+        map.insert(slot.clone(), (req_id, stop_tx));
+    }
+    let _guard = InFlightGuard {
+        state: s.clone(),
+        slot,
+        req_id,
+    };
+
+    let who = Who::of(&caller);
+    let viewer = viewer_for_caller(&s, &caller);
+    let (review, source_tracks, untagged_samples, user_vocab) =
+        collect_caller_review(&s, &caller, &who).await;
+
+    let target = pm_pubky::ai::ChatTarget {
+        provider: cfg.provider,
+        base_url: &cfg.base_url,
+        model: &cfg.model,
+        secret: sec.as_ref(),
+    };
+    let http = build_http_client(timeout);
+
+    let s_clone = s.clone();
+    let caller_clone = caller.clone();
+    let who_clone = who.clone();
+    let viewer_clone = viewer.clone();
+
+    let mut res = run_library_review_ask_loop(
+        &http,
+        target,
+        &review,
+        &source_tracks,
+        &untagged_samples,
+        &user_vocab,
+        Some(&mut stop_rx),
+        move |queries| {
+            let s = s_clone.clone();
+            let caller = caller_clone.clone();
+            let who = who_clone.clone();
+            let viewer = viewer_clone.clone();
+            async move { execute_searches(&s, &caller, &who, viewer.as_deref(), "all", queries).await }
+        },
+    )
+    .await
+    .map_err(|msg| format_ai_err(&caller, msg))?;
+
+    filter_ai_review_dismissed(&mut res, &review.dismissed_items);
+    Ok(Json(res))
 }

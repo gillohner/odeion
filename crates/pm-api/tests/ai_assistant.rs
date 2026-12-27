@@ -87,6 +87,11 @@ async fn handle_openai(State(st): State<Arc<FakeAiState>>, req: Request) -> Resp
             .filter_map(|m| m["content"].as_str())
             .any(|c| c.contains("\"targets\":"))
     });
+    let is_review_req = body["messages"].as_array().is_some_and(|msgs| {
+        msgs.iter()
+            .filter_map(|m| m["content"].as_str())
+            .any(|c| c.contains("\"untagged_samples\":"))
+    });
 
     if let Some(msgs) = body["messages"].as_array() {
         let joined = msgs
@@ -168,6 +173,34 @@ async fn handle_openai(State(st): State<Arc<FakeAiState>>, req: Request) -> Resp
             Json(json!({ "choices": [{ "message": { "content": content } }] })).into_response()
         }
         AiMode::NormalOpenAi | AiMode::NormalAnthropic => {
+            if is_review_req {
+                let content = json!({
+                    "reply": "Reviewed your library summary with #dnb and incomplete albums.",
+                    "collections": [
+                        {
+                            "title": "Liquid #dnb",
+                            "rules": { "tags": ["dnb"], "match": "any", "limit": 40 }
+                        },
+                        {
+                            "title": "Empty bad rule",
+                            "rules": { "tags": [], "limit": 10 }
+                        }
+                    ],
+                    "tag_groups": [
+                        {
+                            "title": "Review tag picks",
+                            "items": [
+                                { "id": "t1", "tags": ["drum-and-bass", "<script>bad</script>", "dub"] }
+                            ]
+                        }
+                    ],
+                    "missing_music": [
+                        { "kind": "album", "query": "dub", "artist": "Alice" }
+                    ]
+                })
+                .to_string();
+                return Json(json!({ "choices": [{ "message": { "content": content } }] })).into_response();
+            }
             if is_tag_req {
                 let content = json!({
                     "reply": "Proposed tags using your spelling.",
@@ -234,11 +267,24 @@ async fn handle_anthropic(State(st): State<Arc<FakeAiState>>, req: Request) -> R
             .filter_map(|m| m["content"].as_str())
             .any(|c| c.contains("\"targets\":"))
     });
+    let is_review_req = body["messages"].as_array().is_some_and(|msgs| {
+        msgs.iter()
+            .filter_map(|m| m["content"].as_str())
+            .any(|c| c.contains("\"untagged_samples\":"))
+    });
     let step = st.calls.fetch_add(1, Ordering::SeqCst);
     if *st.mode.lock().unwrap() == AiMode::CutOffJson {
         return Json(json!({ "content": [{ "type": "text", "text": "{\"items\": [" }] })).into_response();
     }
-    let content = if is_tag_req {
+    let content = if is_review_req {
+        json!({
+            "reply": "Anthropic reviewed library",
+            "collections": [{ "title": "Anthropic #dnb", "rules": { "tags": ["dnb"], "match": "any", "limit": 40 } }],
+            "tag_groups": [],
+            "missing_music": []
+        })
+        .to_string()
+    } else if is_tag_req {
         json!({
             "reply": "Anthropic proposed tags",
             "items": [{ "id": "t1", "tags": ["roots", "dub-plate"] }]
@@ -1322,4 +1368,302 @@ async fn ai_tags_proposals_apply_and_undo_work_for_owner_and_listener() {
     let conn_msg = conn_err["error"].as_str().unwrap_or("");
     assert_eq!(conn_msg, "Couldn't reach the AI server.");
     assert!(!conn_msg.contains(&closed_addr.to_string()));
+}
+
+#[tokio::test]
+async fn ai_library_review_non_ai_dismiss_threshold_and_ai_proposals() {
+    let (ai_state, ai_url, _ai_task) = spawn_fake_ai().await;
+    let (disc_url, _hits, _ptask) = spawn_fake_discovery().await;
+    let (s, app, _dir) = setup_node(&disc_url).await;
+
+    let app_tok = pm_api::app_passwords::make(&s, "test-app").unwrap().password;
+    let listener = pm_api::accounts::mint(&s, ALICE).unwrap();
+    let uri2 = format!("https://musicbrainz.org/recording/{MBID_PINAKES}");
+
+    // Seed an incomplete album (track 1 & track 3 present, track 2 missing), plus owner #dnb vocab
+    {
+        let lib = s.library.lock().unwrap();
+        let make_track = |title: &str, path: &str, track_no: u32, genres: Vec<String>| Track {
+            id: None,
+            title: title.into(),
+            artists: vec![Artist {
+                id: None,
+                name: "Calibre".into(),
+                mbid: None,
+            }],
+            album: Some(Album {
+                id: None,
+                title: "Shelflife".into(),
+                album_artist: Some("Calibre".into()),
+                release_mbid: None,
+                release_group_mbid: None,
+                year: Some(2016),
+                upc: None,
+                total_discs: None,
+            }),
+            track_no: Some(track_no),
+            disc_no: Some(1),
+            duration_ms: Some(180_000),
+            file: AudioFile {
+                path: path.into(),
+                size_bytes: 1234,
+                mtime_unix: 10,
+                container: "flac".into(),
+                format: AudioFormat::pcm(44_100, 16, 2),
+                duration_ms: Some(180_000),
+            },
+            recording_mbid: None,
+            isrc: None,
+            acoustid: None,
+            canonical: None,
+            replaygain_track_gain_db: None,
+            replaygain_album_gain_db: None,
+            genres,
+        };
+        lib.upsert_track(&make_track(
+            "Shelflife 1",
+            "/music/sh1.flac",
+            1,
+            vec!["Electronic".into()],
+        ))
+        .unwrap();
+        lib.upsert_track(&make_track(
+            "Shelflife 3",
+            "/music/sh3.flac",
+            3,
+            vec!["Electronic".into()],
+        ))
+        .unwrap();
+        lib.add_tag("tag-rev-dnb", &uri2, "dnb", 1).unwrap();
+    }
+
+    // 1. Works EVEN WITHOUT AI configured: returns groups, decades, incomplete album (track 2 missing)
+    let (st, rev) = call(&app, Some(OWNER), Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK, "non-AI review: {rev}");
+    assert_eq!(rev["offer_review"], true);
+    assert_eq!(rev["dismissed"], false);
+    assert!(
+        rev["missing_albums"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["album_title"] == "Shelflife"
+                && m["missing_tracks"].as_array().unwrap().contains(&json!(2))),
+        "expected Shelflife missing track 2: {rev}"
+    );
+    assert!(
+        rev["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["kind"] == "genre" || g["kind"] == "decade" || g["kind"] == "tag"),
+        "expected non-AI collection groups: {rev}"
+    );
+
+    // Ask fails when AI is off
+    let (st, _) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/library-review/ask",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
+
+    // 2. Dismiss ("Not now") hides offer until substantial new music (>= 25 tracks) arrives
+    let (st, dis) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/library-review/dismiss",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dis["dismissed"], true);
+
+    let (st, after_dis) = call(&app, Some(OWNER), Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(after_dis["dismissed"], true);
+    assert_eq!(after_dis["offer_review"], false);
+
+    // Adding 1 small song does NOT re-trigger banner; adding 25+ songs DOES re-trigger
+    {
+        let lib = s.library.lock().unwrap();
+        let make_extra = |i: usize| Track {
+            id: None,
+            title: format!("Extra Song {i}"),
+            artists: vec![Artist {
+                id: None,
+                name: "Artist X".into(),
+                mbid: None,
+            }],
+            album: None,
+            track_no: None,
+            disc_no: None,
+            duration_ms: Some(120_000),
+            file: AudioFile {
+                path: format!("/music/extra-{i}.flac").into(),
+                size_bytes: 100,
+                mtime_unix: 10,
+                container: "flac".into(),
+                format: AudioFormat::pcm(44_100, 16, 2),
+                duration_ms: Some(120_000),
+            },
+            recording_mbid: None,
+            isrc: None,
+            acoustid: None,
+            canonical: None,
+            replaygain_track_gain_db: None,
+            replaygain_album_gain_db: None,
+            genres: vec![],
+        };
+        lib.upsert_track(&make_extra(0)).unwrap();
+    }
+    let (st, one_more) = call(&app, Some(OWNER), Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(one_more["offer_review"], false, "1 track must not re-offer");
+
+    {
+        let lib = s.library.lock().unwrap();
+        for i in 1..26 {
+            lib.upsert_track(&Track {
+                id: None,
+                title: format!("Batch Song {i}"),
+                artists: vec![Artist {
+                    id: None,
+                    name: "Artist X".into(),
+                    mbid: None,
+                }],
+                album: None,
+                track_no: None,
+                disc_no: None,
+                duration_ms: Some(120_000),
+                file: AudioFile {
+                    path: format!("/music/batch-{i}.flac").into(),
+                    size_bytes: 100,
+                    mtime_unix: 10,
+                    container: "flac".into(),
+                    format: AudioFormat::pcm(44_100, 16, 2),
+                    duration_ms: Some(120_000),
+                },
+                recording_mbid: None,
+                isrc: None,
+                acoustid: None,
+                canonical: None,
+                replaygain_track_gain_db: None,
+                replaygain_album_gain_db: None,
+                genres: vec![],
+            })
+            .unwrap();
+        }
+    }
+    let (st, many_more) = call(&app, Some(OWNER), Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(many_more["offer_review"], true, "26 new tracks must re-offer");
+
+    // 3. Access control: app password cannot call library-review endpoints; listener has separate dismiss state
+    for (method, path) in [
+        (Method::GET, "/v1/ai/library-review"),
+        (Method::POST, "/v1/ai/library-review/dismiss"),
+        (Method::POST, "/v1/ai/library-review/not-this"),
+        (Method::POST, "/v1/ai/library-review/ask"),
+    ] {
+        let (st, _) = call(&app, Some(&app_tok), method, path, None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "app password must fail {path}");
+    }
+    let (st, listener_rev) = call(&app, Some(&listener), Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(listener_rev["dismissed"], false);
+
+    // Owner "Not this" persists across re-opening /v1/ai/library-review without affecting listener's dismiss list
+    let hide_key = many_more["missing_albums"][0]["dismiss_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (st, nt_res) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/library-review/not-this",
+        Some(json!({ "key": hide_key })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "owner not-this: {nt_res}");
+    let (st, owner_after_nt) = call(&app, Some(OWNER), Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        !owner_after_nt["missing_albums"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["album_title"] == "Shelflife"),
+        "dismissed album must stay hidden on re-open: {owner_after_nt}"
+    );
+    let (st, listener_still) = call(&app, Some(&listener), Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        listener_still
+            .get("dismissed_items")
+            .and_then(|v| v.as_array())
+            .is_none_or(|a| a.is_empty()),
+        "owner not-this must not leak into listener state: {listener_still}"
+    );
+
+    // 4. Enable AI -> POST /v1/ai/library-review/ask sends summary (not raw catalogue or secrets),
+    //    keeps valid smart collection with name matching rules, canonicalizes user spelling #dnb,
+    //    and verifies missing music via search
+    let (st, _) = call(
+        &app,
+        Some(OWNER),
+        Method::PUT,
+        "/v1/ai/settings",
+        Some(json!({
+            "enabled": true,
+            "provider": "openai_compatible",
+            "base_url": ai_url,
+            "model": "review-model",
+            "api_key": "sk-review-secret"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    *ai_state.mode.lock().unwrap() = AiMode::NormalOpenAi;
+
+    let (st, ai_rev) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/library-review/ask",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "AI review ask: {ai_rev}");
+    let prompt_sent = ai_state.last_user_prompt.lock().unwrap().clone();
+    assert!(prompt_sent.contains("\"summary\":"));
+    assert!(!prompt_sent.contains("sk-review-secret"));
+    assert!(
+        !prompt_sent.contains("Batch Song 25"),
+        "must send compact summary, not all raw track titles"
+    );
+
+    assert_eq!(ai_rev["collections"].as_array().unwrap().len(), 1);
+    assert_eq!(ai_rev["collections"][0]["title"], "#dnb");
+    assert_eq!(ai_rev["dropped_count"], 2);
+    let proposed_tags: Vec<&str> = ai_rev["tag_groups"][0]["items"][0]["proposed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["label"].as_str().unwrap())
+        .collect();
+    assert!(
+        proposed_tags.contains(&"dnb"),
+        "user spelling dnb kept: {proposed_tags:?}"
+    );
+    assert!(!proposed_tags.iter().any(|l| l.contains("script")));
+    assert!(
+        !ai_rev["missing_music"].as_array().unwrap().is_empty(),
+        "verified search result returned: {ai_rev}"
+    );
 }

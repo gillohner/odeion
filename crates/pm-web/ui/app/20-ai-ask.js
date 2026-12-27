@@ -17,6 +17,10 @@
     const h = $('#h-ask'); if (h) h.hidden = !show;
     const q = $('#qask'); if (q) q.hidden = !show;
     const qu = $('#qundo'); if (qu) qu.hidden = !aiUndoAvailable(state.zone);
+    const iSec = $('#ideas-ai'); if (iSec) iSec.hidden = !show;
+    $$('[data-untaggedai]').forEach((b) => { b.hidden = !show; });
+    const hRev = $('#h-aireview');
+    if (hRev && typeof mountAiReviewBanner === 'function') mountAiReviewBanner(hRev);
     if (typeof state.onAiControlsSync === 'function') state.onAiControlsSync();
   };
 

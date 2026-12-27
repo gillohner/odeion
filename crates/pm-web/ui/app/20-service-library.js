@@ -265,8 +265,9 @@
     const pubky = (name) => `<section class="section" id="h-${name}" ${homeCount('f:' + name, undefined, 0) ? 'hidden' : ''}><div class="section-head"><h3>${esc(HOME_TITLES[name] || name)}</h3></div><div class="hbody"><div class="skeleton" style="height:${homeCount('h:' + name, undefined, 160)}px"></div></div></section>`;
     // No music yet: one focused "Connect your music" card (TIDAL, Qobuz) with no node copy.
     const none = '<section class="section fadein" id="h-none" hidden><div class="card setup-card connect-music-card"><div class="section-head"><h3>Connect your music</h3></div><p class="muted small">Sign in to a streaming service to start listening here.</p><div class="connect-music-btns"><button class="btn primary" type="button" data-connect-svc="tidal">TIDAL</button><button class="btn" type="button" data-connect-svc="qobuz">Qobuz</button></div></div></section>';
-    main.innerHTML = pageHead('Home', null, `<button class="btn sm" id="h-ask" ${aiReady() ? '' : 'hidden'}>${icon('ai')} Ask</button>` + shuffleMineBtn()) + none + SVC_HOME_ROWS.map(([k]) => svcHomeSec(k)).join('') + PHONE_HOME_PUBKY.map(pubky).join('');
+    main.innerHTML = pageHead('Home', null, `<button class="btn sm" id="h-ask" ${aiReady() ? '' : 'hidden'}>${icon('ai')} Ask</button>` + shuffleMineBtn()) + none + '<div id="h-aireview"></div>' + SVC_HOME_ROWS.map(([k]) => svcHomeSec(k)).join('') + PHONE_HOME_PUBKY.map(pubky).join('');
     { const ha = $('#h-ask', main); if (ha) ha.onclick = () => openAskDialog(); }
+    mountAiReviewBanner($('#h-aireview', main));
     $$('[data-connect-svc]', main).forEach((b) => b.onclick = () => setView('settings', { tab: 'services', source: b.dataset.connectSvc }));
     bindShuffleMine(main);
     const anySvcShown = () => SVC_HOME_ROWS.some(([k]) => { const el = document.getElementById('h-' + k); return el && !el.hidden; });

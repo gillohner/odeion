@@ -9,12 +9,14 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pm_pubky::ai::{
-    apply_settings_update, build_http_client, normalize_reach, parse_synthetic_track_uri,
-    resolve_test_target, run_ask_loop, run_tag_proposals_loop, test_connection, AiConfig, AiSecret,
-    AiSettingsUpdate, AiSettingsView, AiStatusView, AiTestRequest, AiTestResponse, AskCandidate,
-    AskLibrarySummary, AskRequest, AskSearchQuery, CandidateTag, TagBatchApplyRequest, TagBatchUndoRequest,
-    TagProposalHttpRequest, TagTargetItem, TagVocabCounts, UriTagsMap, AI_API_KEY_SECRET, AI_CONFIG_KEY,
-    AI_DISCLOSURE, AI_MAX_TAG_ITEMS, AI_TEST_TIMEOUT,
+    append_dismiss_key, apply_not_this_filter, apply_settings_update, build_http_client,
+    build_non_ai_library_review, filter_ai_review_dismissed, normalize_reach, parse_synthetic_track_uri,
+    resolve_test_target, run_ask_loop, run_library_review_ask_loop, run_tag_proposals_loop, test_connection,
+    AiConfig, AiSecret, AiSettingsUpdate, AiSettingsView, AiStatusView, AiTestRequest, AiTestResponse,
+    AskCandidate, AskLibrarySummary, AskRequest, AskSearchQuery, CandidateTag, LibraryReviewResponse,
+    ReviewSourceTrack, TagBatchApplyRequest, TagBatchUndoRequest, TagProposalHttpRequest, TagTargetItem,
+    TagVocabCounts, UriTagsMap, AI_API_KEY_SECRET, AI_CONFIG_KEY, AI_DISCLOSURE, AI_MAX_TAG_ITEMS,
+    AI_TEST_TIMEOUT,
 };
 use pm_sources::SessionStore;
 use std::collections::{HashMap, HashSet};
@@ -752,4 +754,213 @@ pub(crate) async fn tags_apply(
 /// `POST /v1/ai/tags/undo`.
 pub(crate) async fn tags_undo(State(p): State<Arc<Phone>>, Json(req): Json<TagBatchUndoRequest>) -> Response {
     super::tags::batch_undo(&p, &req.pairs).await
+}
+
+fn collect_phone_review(
+    p: &Phone,
+) -> (
+    LibraryReviewResponse,
+    Vec<ReviewSourceTrack>,
+    Vec<TagTargetItem>,
+    TagVocabCounts,
+) {
+    let (uri_tags, user_vocab) = phone_tags_with_counts(p);
+    let local_opt = data::load(p).ok();
+    let dismissed_at = local_opt.as_ref().and_then(|l| l.ai_review_dismissed_tracks);
+
+    let mut services = Vec::new();
+    if tidal::streams(p) {
+        services.push("tidal".into());
+    }
+    if qobuz::streams(p) {
+        services.push("qobuz".into());
+    }
+
+    let songs = p.songs.list();
+    let mut albums = HashSet::new();
+    let mut artists = HashSet::new();
+    let mut source_tracks = Vec::with_capacity(songs.len());
+    for s in songs {
+        if let Some(ref al) = s.album {
+            albums.insert(al.to_ascii_lowercase());
+        }
+        for ar in &s.artists {
+            artists.insert(ar.to_ascii_lowercase());
+        }
+        let existing_tags: Vec<String> = s
+            .canonical
+            .as_ref()
+            .and_then(|u| uri_tags.get(&u.to_ascii_lowercase()))
+            .map(|v| v.iter().map(|c| c.label.clone()).collect())
+            .unwrap_or_default();
+        let catalogue_tags = match (local_opt.as_ref(), s.canonical.as_deref()) {
+            (Some(local), Some(u)) => {
+                let arefs: Vec<&str> = s.artists.iter().map(String::as_str).collect();
+                super::suggested::tags_for_sources_excluding(local, &[("song", u)], &arefs)
+                    .into_iter()
+                    .map(|sg| CandidateTag {
+                        label: sg.label,
+                        who: vec!["catalogue".into()],
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        source_tracks.push(ReviewSourceTrack {
+            uri: s.canonical.clone(),
+            track_id: Some(s.id),
+            title: s.title.clone(),
+            artist: s.artists.join(", "),
+            album_id: None,
+            album: s.album.clone(),
+            disc_no: None,
+            track_no: s.track_no,
+            year: s.year,
+            genres: Vec::new(),
+            existing_tags,
+            catalogue_tags,
+        });
+    }
+
+    let (mut review, samples) = build_non_ai_library_review(
+        &source_tracks,
+        &user_vocab,
+        albums.len(),
+        artists.len(),
+        services,
+        dismissed_at,
+    );
+    let not_this_items = local_opt
+        .as_ref()
+        .map(|l| l.ai_review_not_this.clone())
+        .unwrap_or_default();
+    apply_not_this_filter(&mut review, &not_this_items);
+    (review, source_tracks, samples, user_vocab)
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct PhoneReviewNotThisReq {
+    key: String,
+}
+
+/// `POST /v1/ai/library-review/not-this`.
+pub(crate) async fn library_review_not_this(
+    State(p): State<Arc<Phone>>,
+    Json(req): Json<PhoneReviewNotThisReq>,
+) -> Response {
+    let mut stored_key = String::new();
+    let mut bad_msg: Option<String> = None;
+    let mut count = 0usize;
+    if let Err(e) = data::change(&p, |l| {
+        match append_dismiss_key(&mut l.ai_review_not_this, &req.key) {
+            Ok(k) => {
+                stored_key = k;
+                count = l.ai_review_not_this.len();
+            }
+            Err(m) => bad_msg = Some(m),
+        }
+    }) {
+        return data::not_kept(e);
+    }
+    if let Some(m) = bad_msg {
+        return err(StatusCode::BAD_REQUEST, &m);
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "key": stored_key,
+        "count": count,
+    }))
+    .into_response()
+}
+
+/// `GET /v1/ai/library-review`.
+pub(crate) async fn library_review(State(p): State<Arc<Phone>>) -> Response {
+    let (review, _, _, _) = collect_phone_review(&p);
+    Json(review).into_response()
+}
+
+/// `POST /v1/ai/library-review/dismiss`.
+pub(crate) async fn library_review_dismiss(State(p): State<Arc<Phone>>) -> Response {
+    let count = p.songs.list().len();
+    if let Err(e) = data::change(&p, |l| {
+        l.ai_review_dismissed_tracks = Some(count);
+    }) {
+        return data::not_kept(e);
+    }
+    Json(serde_json::json!({
+        "dismissed": true,
+        "tracks_at_dismissal": count,
+    }))
+    .into_response()
+}
+
+/// `POST /v1/ai/library-review/ask`.
+pub(crate) async fn library_review_ask(State(p): State<Arc<Phone>>) -> Response {
+    let cfg = load_config(&p);
+    let sec = load_secret(&p);
+    if !cfg.enabled || !is_configured(&cfg, sec.as_ref()) {
+        return err(
+            StatusCode::PRECONDITION_FAILED,
+            "AI assistant is not set up on this phone.",
+        );
+    }
+
+    let timeout = *p.ai_timeout.read().unwrap_or_else(|e| e.into_inner());
+    let (stop_tx, mut stop_rx) = watch::channel(false);
+    let req_id = p.ai_req_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    {
+        let mut g = p.ai_inflight.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_some() {
+            return err(
+                StatusCode::CONFLICT,
+                "An AI request is already running. Stop it or wait for it to finish.",
+            );
+        }
+        *g = Some((req_id, stop_tx));
+    }
+    let _guard = InFlightGuard {
+        phone: p.clone(),
+        req_id,
+    };
+
+    let (review, source_tracks, samples, user_vocab) = collect_phone_review(&p);
+    let target = pm_pubky::ai::ChatTarget {
+        provider: cfg.provider,
+        base_url: &cfg.base_url,
+        model: &cfg.model,
+        secret: sec.as_ref(),
+    };
+    let http = build_http_client(timeout);
+    let p_clone = p.clone();
+
+    match run_library_review_ask_loop(
+        &http,
+        target,
+        &review,
+        &source_tracks,
+        &samples,
+        &user_vocab,
+        Some(&mut stop_rx),
+        move |queries| {
+            let p = p_clone.clone();
+            async move { execute_searches(&p, "all", queries).await }
+        },
+    )
+    .await
+    {
+        Ok(mut res) => {
+            filter_ai_review_dismissed(&mut res, &review.dismissed_items);
+            Json(res).into_response()
+        }
+        Err(msg) => {
+            let st = if msg == "Stopped." {
+                StatusCode::REQUEST_TIMEOUT
+            } else if msg.contains("took too long") {
+                StatusCode::GATEWAY_TIMEOUT
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            err(st, &msg)
+        }
+    }
 }

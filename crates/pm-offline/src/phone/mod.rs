@@ -688,6 +688,13 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/ai/tag-proposals", post(ai::tag_proposals))
         .route("/v1/ai/tags/apply", post(ai::tags_apply))
         .route("/v1/ai/tags/undo", post(ai::tags_undo))
+        .route("/v1/ai/library-review", get(ai::library_review))
+        .route("/v1/ai/library-review/ask", post(ai::library_review_ask))
+        .route("/v1/ai/library-review/dismiss", post(ai::library_review_dismiss))
+        .route(
+            "/v1/ai/library-review/not-this",
+            post(ai::library_review_not_this),
+        )
         .route(
             "/v1/{*rest}",
             any(|| async {

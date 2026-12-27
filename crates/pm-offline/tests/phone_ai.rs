@@ -52,6 +52,11 @@ async fn handle_openai(State(st): State<Arc<FakeAi>>, Json(body): Json<Value>) -
             .filter_map(|m| m["content"].as_str())
             .any(|c| c.contains("\"targets\":"))
     });
+    let is_review_req = body["messages"].as_array().is_some_and(|msgs| {
+        msgs.iter()
+            .filter_map(|m| m["content"].as_str())
+            .any(|c| c.contains("\"untagged_samples\":"))
+    });
     match mode {
         Mode::CutOff => Json(json!({
             "choices": [{ "message": { "content": "{\"action\": \"pick\"" } }]
@@ -66,6 +71,22 @@ async fn handle_openai(State(st): State<Arc<FakeAi>>, Json(body): Json<Value>) -
             .into_response()
         }
         Mode::OkOpenAi | Mode::OkAnthropic => {
+            if is_review_req {
+                let content = json!({
+                    "reply": "Reviewed your phone library summary.",
+                    "collections": [{
+                        "title": "Phone #dub",
+                        "rules": { "tags": ["dub"], "match": "any", "limit": 25 }
+                    }],
+                    "tag_groups": [{
+                        "title": "Phone picks",
+                        "items": [{ "id": "t1", "tags": ["dub", "drum-and-bass"] }]
+                    }],
+                    "missing_music": [{ "kind": "album", "query": "Mono", "artist": "Phone Artist" }]
+                })
+                .to_string();
+                return Json(json!({ "choices": [{ "message": { "content": content } }] })).into_response();
+            }
             if is_tag_req {
                 let content = json!({
                     "reply": "Phone tag proposals.",
@@ -643,5 +664,96 @@ async fn phone_ai_tag_proposals_apply_and_undo() {
         .collect();
     assert!(!final_labels.contains(&"should-rollback"));
     assert_eq!(final_labels, vec!["jungle"]);
+
+    // 7. Phone library review works with >=3 songs, persists "Not now" dismiss, and supports AI ask
+    for (fname, title, date) in [
+        ("extra2.flac", "Phone Dub 2", "2020"),
+        ("extra3.flac", "Phone Dub 3", "2021"),
+    ] {
+        let flac = tagged_flac(&[
+            &format!("TITLE={title}"),
+            "ARTIST=Phone Artist",
+            "GENRE=Electronic",
+            &format!("DATE={date}"),
+        ]);
+        let (st, up) = call_json(
+            &http,
+            &base,
+            &key,
+            Method::POST,
+            "/v1/library/uploads",
+            Some(json!({ "name": fname, "size": flac.len() })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let uid = up["id"].as_str().unwrap().to_string();
+        let put_resp = http
+            .put(format!("{base}/v1/library/uploads/{uid}?offset=0"))
+            .bearer_auth(&key)
+            .body(flac)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_resp.status().as_u16(), 200);
+    }
+
+    let (st, p_rev) = call_json(&http, &base, &key, Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK, "phone library review: {p_rev}");
+    assert_eq!(p_rev["offer_review"], true);
+    assert_eq!(p_rev["dismissed"], false);
+    assert!(!p_rev["groups"].as_array().unwrap().is_empty());
+
+    let (st, _) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/ai/library-review/dismiss",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, p_rev_dis) = call_json(&http, &base, &key, Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(p_rev_dis["dismissed"], true);
+    assert_eq!(p_rev_dis["offer_review"], false);
+
+    let hide_key = p_rev["groups"][0]["dismiss_key"].as_str().unwrap().to_string();
+    let (st, nt_res) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/ai/library-review/not-this",
+        Some(json!({ "key": hide_key })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "phone not-this: {nt_res}");
+    let (st, p_rev_after_nt) =
+        call_json(&http, &base, &key, Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        !p_rev_after_nt["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["dismiss_key"] == hide_key),
+        "phone not-this must stay hidden on re-open: {p_rev_after_nt}"
+    );
+
+    *ai_state.mode.lock().unwrap() = Mode::OkOpenAi;
+    let (st, p_ai_rev) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/ai/library-review/ask",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "phone AI library review: {p_ai_rev}");
+    assert_eq!(p_ai_rev["collections"][0]["title"], "#dub");
+    assert!(!p_ai_rev["missing_music"].as_array().unwrap().is_empty());
+
     drop(phone);
 }

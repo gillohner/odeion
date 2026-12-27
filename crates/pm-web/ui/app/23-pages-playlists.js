@@ -49,7 +49,7 @@
             const a11y = [x.name || 'Smart collection', 'Smart', what].filter(Boolean).join(', ');
             return `<div class="tile" data-smart="${esc(x.id)}" tabindex="0" role="button" aria-label="${esc(a11y)}">${tileArt(x.covers || [], x.name, '<span class="pill tile-pill">Smart</span>', play)}<div class="t">${esc(x.name)}</div>${what ? `<div class="a sub">${esc(what)}</div>` : '<div class="a"></div>'}</div>`;
           };
-          const newAction = `${phoneMode() && offers('tags') ? `<button class="btn" id="pltagsview">${icon('tag')} Your tags</button>` : ''}<button class="btn primary" id="plnew" aria-haspopup="menu">${icon('plus')} New</button>${mine ? '' : '<input type="file" id="plimport" accept=".m3u,.m3u8,.csv,.xlsx" hidden><span id="plimportout" class="sr-only" aria-live="polite"></span>'}`;
+          const newAction = `${phoneMode() && offers('tags') ? `<button class="btn" id="pltagsview">${icon('tag')} Your tags</button>` : ''}<button class="btn" id="plideas">${icon('playlist')} Ideas</button><button class="btn primary" id="plnew" aria-haspopup="menu">${icon('plus')} New</button>${mine ? '' : '<input type="file" id="plimport" accept=".m3u,.m3u8,.csv,.xlsx" hidden><span id="plimportout" class="sr-only" aria-live="polite"></span>'}`;
           const colHeadHtml = hasFilter
             ? `<div class="section-head" id="plhead"><h3>Your collections</h3><span class="count" data-filtered=""></span>${filterBox('Filter collections')}</div>`
             : `<div id="plcolhead">${!mine || (cachedFol && cachedFol.length) ? '<div class="section-head"><h3>Your collections</h3></div>' : ''}</div>`;
@@ -69,6 +69,7 @@
             if (f.value.trim()) apply(); else none('', 0);
           } }
           const tv = $('#pltagsview'); if (tv) tv.onclick = () => setView('tags');
+          const pib = $('#plideas'); if (pib) pib.onclick = () => setView('ideas');
           const hc = $('[data-hsconnect]', main); if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) render(); };
           const sn = $('#smartnew'); if (sn) sn.onclick = () => setView('smart-edit', 'new');
           const createEmpty = async () => {

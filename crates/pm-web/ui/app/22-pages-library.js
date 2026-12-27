@@ -27,9 +27,10 @@
           const rowHtml = (k) => { const [, title, opts] = rowOf(k); if (k.startsWith('svc-')) return svcHomeSec(k); if (k === 'lb') return '<div id="h-lbwrap"></div>'; if (k === 'listening') return '<div id="h-listenwrap"></div>'; if (['played', 'added', 'forgotten'].includes(k)) return localSec(k, title); return sec(k, title, opts || {}); };
           const editPanel = state.homeEdit ? `<section class="section homeedit" id="h-edit"><div class="section-head"><h3>Rows on Home</h3><button class="btn sm primary" id="hdone">Done</button></div><div class="list compact">${ordered.map((k, i) => `<div class="list-row"><label class="grow"><input type="checkbox" data-hshow="${k}" ${showRow(k) ? 'checked' : ''}> ${esc(rowOf(k)[1])}</label><button class="icon-btn" data-hup="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move ${esc(rowOf(k)[1])} up">${icon('chevron', 'ic up')}</button><button class="icon-btn" data-hdown="${i}" ${i === ordered.length - 1 ? 'disabled' : ''} aria-label="Move ${esc(rowOf(k)[1])} down">${icon('chevron')}</button></div>`).join('')}</div></section>` : '';
           if (redrawing('home')) saveCityDraft(main);
-          main.innerHTML = pageHead('Home', null, `<button class="btn sm" id="h-ask" ${aiReady() ? '' : 'hidden'}>${icon('ai')} Ask</button><button class="btn ghost sm" id="hedit" aria-pressed="${!!state.homeEdit}">${icon('settings')} Edit Home</button>` + shuffleMineBtn()) + editPanel + '<div id="h-setup"></div>'
+          main.innerHTML = pageHead('Home', null, `<button class="btn sm" id="h-ask" ${aiReady() ? '' : 'hidden'}>${icon('ai')} Ask</button><button class="btn ghost sm" id="hedit" aria-pressed="${!!state.homeEdit}">${icon('settings')} Edit Home</button>` + shuffleMineBtn()) + editPanel + '<div id="h-setup"></div><div id="h-aireview"></div>'
             + ordered.filter(showRow).map(rowHtml).join('');
           { const ha = $('#h-ask', main); if (ha) ha.onclick = () => openAskDialog(); }
+          mountAiReviewBanner($('#h-aireview', main));
           state.drawnPage = 'home';
           loadSvcHome(main, 'home', ordered.filter(showRow));
           bindShuffleMine(main);
@@ -1288,5 +1289,9 @@
         }
         case 'smart-edit': {
           await renderSmartEdit(api);
+          break;
+        }
+        case 'ideas': {
+          await renderIdeasPage(main, api);
           break;
         }

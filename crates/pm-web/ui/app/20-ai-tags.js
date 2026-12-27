@@ -7,6 +7,7 @@
     const q = (isBrowser() ? state.browserQueue : (state.queueZone === state.zone ? state.queue : (z && z.queue) || [])) || [];
     const qt = $('#qtag'); if (qt) qt.hidden = !show || !q.length;
     const qu = $('#qtagundo'); if (qu) qu.hidden = !aiTagUndoAvailable();
+    const itu = $('#ideas-tag-undo'); if (itu) itu.hidden = !aiTagUndoAvailable();
     const pt = $('#pltagai'); if (pt) pt.hidden = !show || pt.dataset.empty === '1';
     const st = $('#smtagai'); if (st) st.hidden = !show || st.dataset.empty === '1';
     const nt = $('#nptagai'); if (nt) nt.hidden = !show;

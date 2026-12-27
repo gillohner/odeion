@@ -248,6 +248,10 @@ pub struct Local {
     #[serde(default)]
     pub suggested_pinakes_base: Option<String>,
     #[serde(default)]
+    pub ai_review_dismissed_tracks: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_review_not_this: Vec<String>,
+    #[serde(default)]
     pub suggested_source_sig: Option<String>,
     #[serde(default)]
     pub suggested_catalogue_on: Option<bool>,

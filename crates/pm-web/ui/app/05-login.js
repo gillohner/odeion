@@ -50,6 +50,9 @@
     if (state.aiUndoByZone) state.aiUndoByZone.clear();
     if (state.aiSessionsByZone) state.aiSessionsByZone.clear();
     state.aiTagUndo = null;
+    state.aiReviewCache = null;
+    state.aiLibraryResult = null;
+    state.aiLibraryAutoRun = false;
     if (typeof syncAiControls === 'function') syncAiControls();
     if (window.PM_FEEDBACK) PM_FEEDBACK.reset(); // a draft or open report goes with the sign-in
     if (window.PM_USAGE) PM_USAGE.end(); // and anything usage insights still had (never sent after)
