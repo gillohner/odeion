@@ -171,7 +171,7 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
               playlist: { id: 's1', name: '#dub', reach: 'me', tags: ['dub'], match: 'any', rules: [] },
               matched: 1,
               unchecked: 0,
-              items: [{ uri: TIDAL_TRACK, title: 'Midnight Echo', artist: 'Rhythm & Sound', duration_ms: 210000, stream_uri: 'tidal:track:123', plays_from: { service: 'tidal', label: 'TIDAL' }, sites: ['TIDAL'], tags: ['dub'] }],
+              items: [{ uri: TIDAL_TRACK, title: 'Midnight Echo', artist: 'Rhythm & Sound', duration_ms: 210000, image: 'https://resources.tidal.com/images/ab12/cd31/640x640.jpg', stream_uri: 'tidal:track:123', plays_from: { service: 'tidal', label: 'TIDAL' }, sites: ['TIDAL'], tags: ['dub'] }],
               tracks: [],
             },
           },
@@ -346,6 +346,9 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
 
         // 2b. Smart collection page opens and Play updates #np + records /library/history cleanly
         await fx.go(page, '/smart/s1');
+        await page.waitForSelector('#smsongs [data-srow]');
+        const from = await page.evaluate(() => { const r = document.querySelector('#smsongs [data-srow]'); const b = r.querySelector('.thumbwrap .src-badge'); return { badge: b && b.title, words: [...r.querySelectorAll('.sub')].map((x) => x.textContent.trim()) }; });
+        check(from.badge === 'From TIDAL' && !from.words.some((x) => /TIDAL/.test(x)), `${at}: a smart collection's song has TIDAL on its cover, not in a line under it (${JSON.stringify(from)})`);
         await page.locator('#smplay').waitFor();
         await fx.cleanCopy(page);
         await page.locator('#smplay').click();

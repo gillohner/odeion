@@ -2627,7 +2627,6 @@ html[data-shell="phone"] .page-head > .actions:has(> #favplay) > #filter { order
 /* A file button with a long label (Playlists' Import) wraps rather than running off the screen at a
    large font size */
 html[data-shell="phone"] #main .btn.file-btn { white-space: normal; max-width: 100%; }
-html[data-shell="phone"] .player .np-art .src-badge, html[data-shell="phone"] .player .np-art .src-badges { display: none; }
 html[data-shell="phone"] .player .zone-btn { min-height: 44px; }
 html[data-shell="phone"] body.np-open .player { display: none; }
 /* (a selection's bar waits unseen while Now playing covers the page: it lay on Up next, Lyrics and More.

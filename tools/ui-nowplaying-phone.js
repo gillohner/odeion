@@ -409,7 +409,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       await fx.go(page, '/albums'); await page.waitForSelector('#main .grid .tile');
       await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) #npquality'); await sleep(500);
       const q = await page.$eval('#npquality', (e) => { const s = e.lastElementChild; const b = e.getBoundingClientRect(); const r = s.getBoundingClientRect(); const pad = parseFloat(getComputedStyle(e).paddingRight); return { text: s.textContent, inside: r.left >= b.left && r.right <= b.right - pad + 1, spill: Math.round(e.scrollWidth - e.clientWidth), cut: s.scrollWidth > s.clientWidth, right: Math.round(b.right), box: Math.round(b.width) }; });
-      check(q.inside && q.spill <= 0 && q.right <= w - 16 && q.cut === !whole && (!whole || q.text === 'FLAC 96/24 → 48 kHz · stream'), `${w}: the quality line's words stay inside its box, ${whole ? 'whole' : 'the end as "…"'} (${JSON.stringify(q)})`);
+      check(q.inside && q.spill <= 0 && q.right <= w - 16 && q.cut === !whole && (!whole || q.text === 'FLAC 96/24 → 48 kHz · local file'), `${w}: the quality line's words stay inside its box, ${whole ? 'whole' : 'the end as "…"'} (${JSON.stringify(q)})`);
       await page.screenshot({ path: path.join(SHOTS, `quality-${whole ? 'stream' : 'long'}-${w}.png`) });
       await context.close();
     }
