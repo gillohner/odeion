@@ -823,11 +823,28 @@
           const askPf = () => {
             const seq = state.plPfSeq = (state.plPfSeq || 0) + 1;
             const staleAns = () => seq <= (state.plPfAns || 0);
-            return api('GET', `/playlists/${encodeURIComponent(plId)}/play-from`, undefined, phoneMode() ? { signal: null } : {})
+            const req = api('GET', `/playlists/${encodeURIComponent(plId)}/play-from`, undefined, phoneMode() ? { signal: null } : {});
+            let timer = null;
+            const bounded = phoneMode()
+              ? (req.catch(() => {}), Promise.race([req, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), PL_READ_MS); })]))
+              : req;
+            return bounded
               .then((x) => { if (!staleAns()) { state.plPfAns = seq; state.plPf = { id: plId, at: Date.now(), data: x, prev: prevPf() }; } return x; })
-              .catch(() => { if (seq === state.plPfSeq && !staleAns()) { state.plPfAns = seq; state.plPf = { id: plId, at: Date.now(), data: null, failed: true, prev: prevPf() }; } return null; });
+              .catch(() => { if (seq === state.plPfSeq && !staleAns()) { state.plPfAns = seq; state.plPf = { id: plId, at: Date.now(), data: null, failed: true, prev: prevPf() }; } return null; })
+              .finally(() => clearTimeout(timer));
+          };
+          const readPlInfo = () => {
+            const seq = state.plInfoSeq = (state.plInfoSeq || 0) + 1;
+            return api('GET', '/info').then((inf) => (inf && seq > (state.plInfoAns || 0) ? { seq, inf } : null)).catch(() => null);
+          };
+          const applyPlInfo = (got) => {
+            if (!got || got.seq <= (state.plInfoAns || 0)) return false;
+            state.plInfoAns = got.seq;
+            state.info = got.inf;
+            return true;
           };
           let pfP = mine ? Promise.resolve(null) : cachedPf ? Promise.resolve(cachedPf) : pfFailed ? Promise.resolve(null) : askPf();
+          const dLibGen = state.libGen || 0;
           let d;
           try { d = await api('GET', `/playlists/${encodeURIComponent(plId)}`, undefined, plCut ? { signal: plCut.signal } : {}).finally(plCutDone); } catch (e) {
             if (drawStale()) throw e;
@@ -872,7 +889,7 @@
           let pf = (pfFits && cachedPf) || (pfMoved ? undefined : await Promise.race([pfP, new Promise((r) => setTimeout(() => r(undefined), 1200))]));
           if (drawStale()) return;
           // (its library songs are known now: Play, Shuffle and Add ask for none of them again, playSongs)
-          rememberTracks(d.tracks); rememberTracks(d.local_tracks);
+          rememberTracks(d.tracks, dLibGen); rememberTracks(d.local_tracks, dLibGen);
           // (an answer asked before the list was read may be for the old places, another device having
           // changed it meanwhile: the rows wait for one that fits. One asked after the read that
           // doesn't fit says the list moved past this read: each row takes its own song's answer, by
@@ -1116,7 +1133,7 @@
                 if (!onBrowser(o) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
                 const rw = readWait(zoneOf(o), o.shuffle ? '' : d.summary.name || '', o.turn && o.turn.signal);
                 try {
-                  const { songs: list, out } = await listenerSongs(d, rw.signal, rw.read);
+                  const { songs: list, out } = await listenerSongs(d, rw.signal, rw.read, dLibGen);
                   if (overtaken(o.ask)) return false;
                   if (!list.length) { toast('None of its songs is in this library', 'error'); return false; }
                   if (out) toast(`${countOf(out, 'items')} not in this library; left out of the queue`);
@@ -1282,8 +1299,7 @@
                       : 'Private again: the public copy is removed' + (mine ? ' once your homeserver answers' : ' on the next sync'),
             );
             if (phoneMode()) {
-              const inf = await api('GET', '/info').catch(() => null);
-              if (inf) state.info = inf;
+              applyPlInfo(await readPlInfo());
             }
             if (gen === navGen && state.view === 'playlist' && state.viewArg === plId) {
               await render();
@@ -1446,14 +1462,14 @@
                 const p = (async () => {
                   try {
                     await api('POST', '/pubky/sync').catch(() => null);
-                    const [inf, cur] = await Promise.all([
-                      api('GET', '/info').catch(() => null),
+                    const [gotInf, cur] = await Promise.all([
+                      readPlInfo(),
                       api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),
                     ]);
                     if (syncGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
                     if (cur) {
                       if (state.plSyncRetry && state.plSyncRetry.p === p) state.plSyncRetry = null;
-                      if (inf) state.info = inf;
+                      applyPlInfo(gotInf);
                       await render();
                       if (had && !act.acted() && syncGen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
                         const to = $('#plsyncretry', main) || $('#plshare', main) || $('#plmore', main);
@@ -1475,12 +1491,12 @@
             const syncHeld = () => !menuEl.hidden || !!$('dialog[open]') || !zonePop.hidden || !qPanel.hidden || !volPop().hidden || !jobPop().hidden
               || (main.contains(document.activeElement) && document.activeElement.matches('input, textarea, select'))
               || !!$('.is-busy', main);
-            const applySyncRedraw = async (inf) => {
+            const applySyncRedraw = async (gotInf) => {
               const retryBtn = $('#plsyncretry', main);
               const hadRetry = !!retryBtn && document.activeElement === retryBtn;
               const act = watchAct(hadRetry, retryBtn);
               try {
-                if (inf) state.info = inf;
+                applyPlInfo(gotInf);
                 await render();
                 if (hadRetry && !act.acted() && syncGen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
                   const to = $('#plsyncretry', main) || $('#plshare', main) || $('#plmore', main);
@@ -1496,15 +1512,16 @@
                 state.plSyncTimer = null;
                 if (drawStale()) return;
                 if (syncHeld()) { pollSync(500); return; }
-                const [inf, cur] = await Promise.all([
-                  api('GET', '/info').catch(() => null),
+                const [gotInf, cur] = await Promise.all([
+                  readPlInfo(),
                   api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),
                 ]);
                 if (drawStale()) return;
                 const prevErr = state.info && state.info.sync_error;
-                if ((cur && cur.summary && cur.summary.synced) || (inf && ((inf.sync_error || '') !== (prevErr || '')))) {
+                const freshInf = gotInf && gotInf.seq > (state.plInfoAns || 0) ? gotInf : null;
+                if ((cur && cur.summary && cur.summary.synced) || (freshInf && ((freshInf.inf.sync_error || '') !== (prevErr || '')))) {
                   if (syncHeld()) { pollSync(500); return; } // (asked again then: this answer is old by that time)
-                  await applySyncRedraw(inf);
+                  await applySyncRedraw(freshInf);
                   return;
                 }
                 if (!cur || !cur.summary || !cur.summary.synced) { tries += 1; pollSync(); }
