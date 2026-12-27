@@ -14,7 +14,7 @@ use crate::types::{ItemPage, TagRef};
 use crate::{ApiError, ApiResult};
 use axum::extract::{Query, State};
 use axum::Json;
-use pm_library::musicbrainz::{MusicBrainzClient, MusicBrainzConfig};
+use pm_library::musicbrainz::{gap_after, MusicBrainzClient, MusicBrainzConfig};
 pub(crate) use pm_library::suggested_tags::recording_uri;
 use pm_library::suggested_tags::{
     isrc_uri, IsrcMbRow, PinakesCardWrite, SuggestedCredit, SuggestedStatus, SuggestedTag, ERROR_RETRY_SECS,
@@ -24,7 +24,8 @@ use pm_library::{db::now_unix, Library};
 use pm_model::ids::parse_pinakes_uri;
 use pm_model::{Isrc, MusicUri, TrackId};
 use pm_pubky::pinakes::{
-    Card as PinakesCard, Credit as PinakesCredit, PinakesError, ResourceDetail, CATALOGUE_LOOKUP_CHUNK,
+    Card as PinakesCard, Credit as PinakesCredit, LabelsCheck, PinakesError, ResourceDetail,
+    CATALOGUE_LOOKUP_CHUNK,
 };
 use pm_pubky::tags_util::{extract_pinakes_tags, kind_of_music_uri};
 use serde::{Deserialize, Serialize};
@@ -38,6 +39,8 @@ pub(crate) const COOLDOWN_KEY: &str = "suggested_tags.cooldown_until";
 pub(crate) const HOUR_BUDGET_KEY: &str = "suggested_tags.hour_budget";
 pub(crate) const SOURCE_SIG_KEY: &str = "suggested_tags.source_sig";
 pub(crate) const CATALOGUE_ON_KEY: &str = "suggested_tags.catalogue_on";
+/// The last [`LabelsCheck`], as JSON.
+pub(crate) const LABELS_CHECK_KEY: &str = "suggested_tags.labels_check";
 
 /// Paced background resolve rate: 200/hr (well under 300/hr shared cap; 1 every 18s).
 pub const RESOLVES_PER_HOUR: u32 = 200;
@@ -49,18 +52,6 @@ const WAKE_COOLDOWN_SECS: Duration = Duration::from_secs(10);
 const MAX_BULK_BATCHES_PER_PASS: usize = 8;
 const MAX_RESOLVES_PER_PASS: usize = 25;
 const MAX_ISRC_MB_PER_PASS: usize = 25;
-
-/// The gap the filler leaves before its next MusicBrainz question. MusicBrainz counts the requests
-/// of the whole address, so at one a second it can refuse every question once, and each is then
-/// sent twice. After a refusal the filler waits between questions: twice the usual interval, and
-/// twice as long again after each further refusal, up to ten intervals.
-fn gap_after(gap: Duration, refused: bool, interval: Duration) -> Duration {
-    if refused {
-        (gap * 2).clamp(interval * 2, interval * 10)
-    } else {
-        gap
-    }
-}
 
 /// Signal a node's background suggested-tags filler that wanted items or settings changed.
 pub(crate) fn wake(s: &NodeState) {
@@ -80,6 +71,11 @@ pub(crate) fn cached_catalogue_on(lib: &Library) -> bool {
         .ok()
         .flatten()
         .is_some_and(|v| v == "1")
+}
+
+fn kept_labels_check(lib: &Library) -> Option<LabelsCheck> {
+    let kept = lib.get_setting(LABELS_CHECK_KEY).ok().flatten()?;
+    serde_json::from_str(&kept).ok()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -548,40 +544,61 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
     }
     let _reset = ResetRunning(&s.suggested_running);
 
+    let pinakes = d.pinakes().clone();
+    let base = pinakes.base().trim_end_matches('/').to_string();
+
     let now = now_unix();
-    let (en, cooled, prev_cat, prev_sig) = on_library(s, move |lib| {
+    let here = base.clone();
+    let (en, cooled, prev_cat, prev_sig, labels_check) = on_library_epoch(s, start_epoch, move |lib| {
+        let mut sig = lib.get_setting(SOURCE_SIG_KEY).ok().flatten();
+        // The default address changed since the last pass: what the old one asked for (a wait, its
+        // hourly budget) and had (its catalogue) says nothing about this one, and it is asked for
+        // everything once
+        let moved = sig
+            .as_deref()
+            .is_some_and(|old| old.split("|cat:").next() != Some(here.as_str()));
+        if moved && enabled(lib) && lib.renew_pinakes_cache().is_ok() {
+            for key in [COOLDOWN_KEY, HOUR_BUDGET_KEY, CATALOGUE_ON_KEY] {
+                let _ = lib.delete_setting(key);
+            }
+            let new = format!("{here}|cat:?");
+            let _ = lib.set_setting(SOURCE_SIG_KEY, &new);
+            sig = Some(new);
+        }
         (
             enabled(lib),
             read_cooldown(lib) > now,
             cached_catalogue_on(lib),
-            lib.get_setting(SOURCE_SIG_KEY).ok().flatten(),
+            sig,
+            kept_labels_check(lib),
         )
     })
     .await
-    .unwrap_or((false, false, false, None));
+    .unwrap_or((false, false, false, None, None));
     if !en || cooled {
         report.cooled_down = cooled;
         report.catalogue_on = prev_cat;
         return report;
     }
 
-    let pinakes = d.pinakes().clone();
-
-    // Check Pinakes `/v1/info` to detect whether MusicBrainz catalogue is enabled and whether
-    // Pinakes address or catalogues changed since last pass.
-    let catalogue_on = match pinakes.info_once().await {
-        Ok(info) => {
+    // Whether this Pinakes has MusicBrainz's labels, and whether its address or that changed since
+    // the last pass; and whether finding out took a lookup.
+    let (catalogue_on, asked_labels) = match pinakes.musicbrainz_labels(labels_check.as_ref(), now).await {
+        Ok(check) => {
             if s.pinakes_epoch() != start_epoch {
                 return report;
             }
-            let on = info.has_musicbrainz_catalogue();
+            let (on, asked) = (check.on, check.asked);
             let _ = on_library_epoch(s, start_epoch, move |lib| {
                 if enabled(lib) {
                     let _ = lib.set_setting(CATALOGUE_ON_KEY, if on { "1" } else { "0" });
+                    if let Some(json) = check.asked.then(|| serde_json::to_string(&check).ok()).flatten() {
+                        let _ = lib.set_setting(LABELS_CHECK_KEY, &json);
+                    }
                 }
             })
             .await;
-            on
+            (on, asked)
         }
         Err(PinakesError::RateLimited { retry_after })
         | Err(PinakesError::ServiceUnavailable { retry_after }) => {
@@ -600,7 +617,7 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
             return report;
         }
         Err(PinakesError::Transport(e)) if !e.is_timeout() => {
-            tracing::debug!("suggested_tags /v1/info transport error: {e}");
+            tracing::debug!("suggested_tags labels check transport error: {e}");
             report.catalogue_on = prev_cat;
             return report;
         }
@@ -608,17 +625,13 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
             if s.pinakes_epoch() != start_epoch {
                 return report;
             }
-            tracing::debug!("suggested_tags /v1/info check failed: {e}");
-            prev_cat
+            tracing::debug!("suggested_tags labels check failed: {e}");
+            (prev_cat, true)
         }
     };
     report.catalogue_on = catalogue_on;
 
-    let sig = format!(
-        "{}|cat:{}",
-        pinakes.base().trim_end_matches('/'),
-        if catalogue_on { "1" } else { "0" }
-    );
+    let sig = format!("{base}|cat:{}", if catalogue_on { "1" } else { "0" });
     if prev_sig.as_deref() != Some(sig.as_str()) {
         let had_prev = prev_sig.is_some();
         let sig_owned = sig.clone();
@@ -786,7 +799,7 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
         if s.is_scanning() || !on_library_epoch(s, start_epoch, enabled).await.unwrap_or(false) {
             return report;
         }
-        if chunk_idx > 0 && !pace.is_zero() {
+        if (chunk_idx > 0 || asked_labels) && !pace.is_zero() {
             tokio::time::sleep(CATALOGUE_LOOKUP_PACE).await;
             if s.is_scanning() || !on_library_epoch(s, start_epoch, enabled).await.unwrap_or(false) {
                 return report;
@@ -911,10 +924,17 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
     }
 
     // Phase 2: Slow resolve for wanted items (skips MB entities when `catalogue_on` is true).
+    // While more lookups wait, one a pass: a pass of lookups takes as long as the wait between two
+    // resolves, so neither holds the other up (25 of them would hold the labels up for 7 minutes).
+    let max_resolves = if (bulk_full || isrc_full) && catalogue_on {
+        1
+    } else {
+        MAX_RESOLVES_PER_PASS
+    };
     let mut consecutive_errors = 0u32;
     let mut resolves_attempted = 0usize;
     if !transport_aborted {
-        for i in 0..MAX_RESOLVES_PER_PASS {
+        for i in 0..max_resolves {
             if s.is_scanning() || s.pinakes_epoch() != start_epoch {
                 break;
             }

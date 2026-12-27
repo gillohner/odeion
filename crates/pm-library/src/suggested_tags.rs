@@ -511,6 +511,15 @@ impl Library {
         Ok((dropped, reset))
     }
 
+    /// The node's default Pinakes is another one now: ask it for everything once. Entries without tags
+    /// go, those with tags stay on screen and are due, until its answer replaces them.
+    pub fn renew_pinakes_cache(&self) -> Result<()> {
+        self.invalidate_catalogue_cache()?;
+        self.lock()
+            .execute("UPDATE pinakes_tag_cache SET next_retry_at = 0", [])?;
+        Ok(())
+    }
+
     /// Wipe the local Pinakes cache when the configured Pinakes base address changes so results from
     /// the previous server never mix with or hide results from the new server.
     pub fn clear_pinakes_cache(&self) -> Result<u64> {

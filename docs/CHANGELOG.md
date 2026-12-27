@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-27
+
+- **Suggested tags now come for most known music: the genres and styles MusicBrainz's community gave a song, its album or its artist.** Odeion asks Pubky's staging Pinakes for them instead of a development server that had none, and the app without a node, which asked an address that never existed, gets them too, also for TIDAL and Qobuz songs. They stay suggestions: nothing is tagged until you tap one. A library is filled in slowly, one and a half to two hours for 16,000 songs, and what is suggested now stays until there is something new. A Pinakes address you set yourself is kept. Tests: `crates/pm-pubky/src/pinakes.rs`, `crates/pm-api/src/tests/suggested_tags.rs`, `crates/pm-offline/src/phone/song_ids.rs`.
+
 ### 2026-12-26
 
 - **Service errors now name Last.fm, the Internet Archive, YouTube, and your homeserver cleanly without sending you to *Music services* for services set up elsewhere, and tapping between tag suggestions or scrolling them closes an empty tag box.** Keeping focus in a hero tag box while suggestions finish loading no longer lets suggestions steal focus, and a second tap on *Try again* for an artist's releases or bookmarked albums keeps keyboard focus on the page even when focus started elsewhere. Tests: `tools/ui-failed-reads.js`, `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-item-match-and-relretry-focus.js`, `tools/ui-library-sort.js`.

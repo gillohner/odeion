@@ -177,6 +177,18 @@ pub fn retry_after(headers: &reqwest::header::HeaderMap, fallback: Duration) -> 
         .min(MAX_BACK_OFF)
 }
 
+/// The gap a background job leaves before its next MusicBrainz question. MusicBrainz counts the requests
+/// of the whole address, so at one a second it can refuse every question once, and each is then
+/// sent twice. After a refusal it waits between questions: twice the usual interval, and
+/// twice as long again after each further refusal, up to ten intervals.
+pub fn gap_after(gap: Duration, refused: bool, interval: Duration) -> Duration {
+    if refused {
+        (gap * 2).clamp(interval * 2, interval * 10)
+    } else {
+        gap
+    }
+}
+
 pub const DEFAULT_BASE: &str = "https://musicbrainz.org/ws/2";
 
 #[derive(Debug, Clone)]
@@ -186,19 +198,34 @@ pub struct MusicBrainzConfig {
     pub contact: String,
     pub min_interval: Duration,
     pub timeout: Duration,
+    /// The whole User-Agent, when it isn't made from `contact` ([`Self::for_app`]).
+    agent: Option<String>,
 }
 
 impl MusicBrainzConfig {
+    /// For the app without a node, which has no operator to give a contact: `user_agent` names the
+    /// app, its version and the page that says how to reach its maintainer.
+    pub fn for_app(user_agent: impl Into<String>) -> Self {
+        Self {
+            agent: Some(user_agent.into()),
+            ..Self::new("")
+        }
+    }
+
     pub fn new(contact: impl Into<String>) -> Self {
         Self {
             base_url: DEFAULT_BASE.to_string(),
             contact: contact.into(),
             min_interval: Duration::from_millis(1000),
             timeout: Duration::from_secs(20),
+            agent: None,
         }
     }
 
     pub fn user_agent(&self) -> String {
+        if let Some(agent) = &self.agent {
+            return agent.clone();
+        }
         format!(
             "pubky-music-node/{} ({})",
             env!("CARGO_PKG_VERSION"),
@@ -231,11 +258,11 @@ impl MusicBrainzClient {
     /// and blocks agents that name a code host.
     pub fn new(config: MusicBrainzConfig) -> Result<Self> {
         let c = config.contact.trim().to_ascii_lowercase();
-        if c.is_empty()
+        let unusable = c.is_empty()
             || c == "unknown"
             || c.contains("github")
-            || !(c.contains('@') || c.starts_with("http"))
-        {
+            || !(c.contains('@') || c.starts_with("http"));
+        if config.agent.is_none() && unusable {
             return Err(LibraryError::MusicBrainz(
                 "MusicBrainz needs a contact (email or URL, not a github link) in the User-Agent".into(),
             ));

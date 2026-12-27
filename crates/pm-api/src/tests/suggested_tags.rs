@@ -2726,3 +2726,236 @@ async fn a_kept_name_is_found_under_any_address_of_the_song() {
         lib.set_setting(&key, "").unwrap();
     }
 }
+
+const REC: &str = "11111111-1111-4111-8111-111111111111";
+const ART: &str = "22222222-2222-4222-8222-222222222222";
+const ALB: &str = "33333333-3333-4333-8333-333333333333";
+
+/// A stand-in Pinakes of a version that doesn't list its catalogues. It has labels for the
+/// well-known links and for [`ART`], none for [`REC`]; `down` is the status its lookup answers
+/// instead, when set. Every looked up and resolved link is noted.
+#[derive(Default)]
+struct Unlisted {
+    down: AtomicUsize,
+    looked_up: Mutex<Vec<String>>,
+    resolved: Mutex<Vec<String>>,
+}
+
+impl Unlisted {
+    fn asked(&self, uri: &str) -> usize {
+        let all = self.looked_up.lock().unwrap();
+        all.iter().filter(|u| u.contains(uri)).count()
+    }
+
+    async fn serve(self: &Arc<Self>) -> String {
+        async fn lookup(
+            AxumState(me): AxumState<Arc<Unlisted>>,
+            Json(body): Json<serde_json::Value>,
+        ) -> axum::response::Response {
+            let uris: Vec<String> = serde_json::from_value(body["uris"].clone()).unwrap();
+            me.looked_up.lock().unwrap().extend(uris.iter().cloned());
+            let down = me.down.load(Ordering::SeqCst);
+            if down != 0 {
+                let status = StatusCode::from_u16(down as u16).unwrap();
+                return (status, [(header::RETRY_AFTER, "600")]).into_response();
+            }
+            let known = pm_pubky::pinakes::WELL_KNOWN_LABELLED;
+            let labelled = |u: &String| u.contains(ART) || known.contains(&u.as_str());
+            let card =
+                |u| serde_json::json!({ "id": "c", "uri": u, "status": "ok", "labels": ["hard-techno"] });
+            Json(uris.into_iter().filter(labelled).map(card).collect::<Vec<_>>()).into_response()
+        }
+        async fn resolve(
+            AxumState(me): AxumState<Arc<Unlisted>>,
+            Json(body): Json<serde_json::Value>,
+        ) -> StatusCode {
+            let uri = body["uri"].as_str().unwrap().to_string();
+            me.resolved.lock().unwrap().push(uri);
+            StatusCode::NOT_FOUND
+        }
+        let info = || async { Json(serde_json::json!({ "version": "0.2.0", "api_shape": 2 })) };
+        let app = Router::new()
+            .route("/v1/info", axum::routing::get(info))
+            .route("/v1/resources/lookup", post(lookup))
+            .route("/v1/resolve", post(resolve));
+        serve(app.with_state(self.clone())).await
+    }
+}
+
+async fn node_at(dir: &std::path::Path, pinakes_base: String) -> Arc<NodeState> {
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base,
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir, Some("s3cret"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    s
+}
+
+fn one_song(s: &NodeState) -> TrackId {
+    let song = mk_track("/m/1.flac", "One", ("Dr. X", ART), ("LP", ALB), Some(REC), None);
+    TrackId(s.library.lock().unwrap().upsert_track(&song).unwrap().0)
+}
+
+fn labels_of(s: &NodeState, song: TrackId) -> Vec<String> {
+    let tags = s.library.lock().unwrap().suggested_tags_for_track(song).unwrap();
+    tags.into_iter().map(|t| t.label).collect()
+}
+
+/// Staging's Pinakes has MusicBrainz's labels and doesn't list its catalogues: the node finds out
+/// with one lookup and takes the fast way. A song it doesn't know is not asked for again and again.
+#[tokio::test]
+async fn an_unlisted_catalogue_is_found_by_asking_and_a_failed_check_keeps_the_yes() {
+    let pinakes: Arc<Unlisted> = Default::default();
+    let dir = tempfile::tempdir().unwrap();
+    let s = node_at(dir.path(), pinakes.serve().await).await;
+    let song = one_song(&s);
+    let probe = pm_pubky::pinakes::WELL_KNOWN_LABELLED[0];
+
+    let first = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert!(first.catalogue_on, "{first:?}");
+    assert_eq!(
+        labels_of(&s, song),
+        ["hard-techno"],
+        "the artist's: the song has none"
+    );
+    assert_eq!((pinakes.asked(probe), pinakes.asked(REC)), (1, 1));
+    assert!(pinakes.resolved.lock().unwrap().is_empty(), "no slow resolves");
+
+    crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert_eq!(
+        (pinakes.asked(probe), pinakes.asked(REC)),
+        (1, 1),
+        "not again today"
+    );
+
+    // A day later the check fails, then is refused: the yes stays, and the wait is kept to
+    let later = |s: &NodeState| {
+        let lib = s.library.lock().unwrap();
+        let kept = lib
+            .get_setting(crate::suggested_tags::LABELS_CHECK_KEY)
+            .unwrap()
+            .unwrap();
+        let mut kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+        kept["at"] = (pm_library::db::now_unix() - 90_000).into();
+        lib.set_setting(crate::suggested_tags::LABELS_CHECK_KEY, &kept.to_string())
+            .unwrap();
+    };
+    later(&s);
+    for (status, cooled) in [(500, false), (429, true)] {
+        pinakes.down.store(status, Ordering::SeqCst);
+        let r = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+        assert!(r.catalogue_on && r.cooled_down == cooled, "{status}: {r:?}");
+    }
+    assert_eq!(pinakes.asked(probe), 3);
+    let waiting = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert!(waiting.cooled_down && waiting.catalogue_on);
+    assert_eq!(pinakes.asked(probe), 3, "nothing is asked during the wait");
+    assert_eq!(labels_of(&s, song), ["hard-techno"]);
+}
+
+/// Slow resolves (18 s apart) of service links don't hold up the labels of a large library: while
+/// lookups wait, a pass does one.
+#[tokio::test]
+async fn slow_resolves_wait_while_labels_are_looked_up() {
+    let pinakes: Arc<Unlisted> = Default::default();
+    let dir = tempfile::tempdir().unwrap();
+    let s = node_at(dir.path(), pinakes.serve().await).await;
+    {
+        let lib = s.library.lock().unwrap();
+        for n in 1..=80 {
+            let recording = format!("11111111-1111-4111-8111-1111111111{n:02}");
+            let (path, title) = (format!("/m/{n}.flac"), format!("Song {n}"));
+            let song = mk_track(&path, &title, ("Dr. X", ART), ("LP", ALB), Some(&recording), None);
+            lib.upsert_track(&song).unwrap();
+        }
+        for n in 1..=5 {
+            let link = format!("https://tidal.com/track/{n}");
+            lib.mark_wanted_uri(&link, "", "track", "open", None, None, &[], n)
+                .unwrap();
+        }
+    }
+    let first = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert!(first.has_more, "{first:?}");
+    assert_eq!(pinakes.resolved.lock().unwrap().len(), 1);
+    // The last lookups are done: the others follow
+    let second = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert!(!second.has_more, "{second:?}");
+    assert_eq!(pinakes.resolved.lock().unwrap().len(), 5);
+}
+
+/// A saved former default moves to the present one; an address of the admin's own stays.
+#[tokio::test]
+async fn a_former_default_pinakes_moves_and_an_admins_own_is_kept() {
+    let old = "https://8092--main--pinakes--gil.coder.riginode.xyz";
+    let now = pm_pubky::config::DEFAULT_PINAKES_BASE;
+    let own = "https://pinakes.example.org";
+    for (config, saved, used) in [
+        (None, None, now),
+        (None, Some(old), now),
+        (Some(old), None, now),
+        (None, Some("https://pinakes.pubky.org/"), now),
+        (None, Some(own), own),
+        (Some(own), None, own),
+        (Some(own), Some(""), own),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        if let Some(saved) = saved {
+            let lib = pm_library::Library::open(&dir.path().join("lib.sqlite")).unwrap();
+            lib.set_setting("discover.pinakes_base", saved).unwrap();
+        }
+        let config = config.unwrap_or(now).to_string();
+        let s = node_at(dir.path(), config.clone()).await;
+        assert_eq!(s.pinakes_base(), used, "config {config}, saved {saved:?}");
+        assert_eq!(s.discovery().unwrap().pinakes().base(), used);
+    }
+}
+
+/// The first pass after the default changed: every label is asked for once more, what the old address
+/// wanted (a wait) doesn't hold it up, and labels stay on screen until there are new ones.
+#[tokio::test]
+async fn a_changed_default_renews_the_labels_once_and_leaves_the_persons_tags() {
+    let pinakes: Arc<Unlisted> = Default::default();
+    let dir = tempfile::tempdir().unwrap();
+    let s = node_at(dir.path(), pinakes.serve().await).await;
+    let song = one_song(&s);
+    let now = pm_library::db::now_unix();
+    let kept = |uri: String, labels: &[&str]| pm_library::suggested_tags::PinakesCardWrite {
+        uri,
+        kind: "track".into(),
+        mbid: None,
+        isrcs: Vec::new(),
+        labels: labels.iter().map(|l| l.to_string()).collect(),
+        genres: Vec::new(),
+        credits: Vec::new(),
+        status: if labels.is_empty() { "none" } else { "ok" }.into(),
+        fetched_at: now,
+        next_retry_at: now + 86_400,
+    };
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(crate::suggested_tags::SOURCE_SIG_KEY, "https://old.example|cat:0")
+            .unwrap();
+        lib.set_setting(crate::suggested_tags::COOLDOWN_KEY, &(now + 9_000).to_string())
+            .unwrap();
+        let recording = format!("https://musicbrainz.org/recording/{REC}");
+        lib.upsert_pinakes_card(&kept(recording.clone(), &["from-before"]))
+            .unwrap();
+        lib.upsert_pinakes_card(&kept(format!("https://musicbrainz.org/artist/{ART}"), &[]))
+            .unwrap();
+        lib.add_tag("t1", &recording, "mine", 1).unwrap();
+    }
+    let r = crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert!(r.catalogue_on && !r.cooled_down, "{r:?}");
+    assert_eq!((pinakes.asked(REC), pinakes.asked(ART)), (1, 1));
+    assert_eq!(labels_of(&s, song), ["from-before", "hard-techno"]);
+    let mine = s.library.lock().unwrap().list_tags(None).unwrap();
+    assert_eq!(
+        mine.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
+        ["mine"]
+    );
+
+    crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert_eq!((pinakes.asked(REC), pinakes.asked(ART)), (1, 1), "once");
+}

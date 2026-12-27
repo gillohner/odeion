@@ -1,13 +1,14 @@
 //! Suggested tags in phone mode: asks Pinakes under the plain `"Odeion app"` name for songs
 //! opened, bookmarked, or tagged on the phone and keeps everything inside `data.json`.
 
-use super::{data, err, item, source_err, Phone};
+use super::{data, err, item, song_ids, source_err, Phone};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pm_model::ids::{parse_pinakes_uri, Isrc, Mbid, MusicUri};
 use pm_model::{ServiceLink, ServiceLinkKind};
+use pm_pubky::config::{current_pinakes_base, DEFAULT_PINAKES_BASE};
 use pm_pubky::pinakes::{Card, PinakesClient, PinakesError, ResourceDetail, CATALOGUE_LOOKUP_CHUNK};
 use pm_pubky::smart_rules::norm_tag;
 use pm_pubky::tags_util::{
@@ -23,13 +24,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const WANTED_TOUCH_SECS: i64 = 3_600;
 const MAX_WANTED: usize = 500;
-const MAX_CACHE: usize = 2_000;
+/// (with room for the MusicBrainz links of the songs `song_ids` looks after)
+const MAX_CACHE: usize = 2_000 + song_ids::MAX_SONGS * (1 + song_ids::MAX_ARTISTS);
 const MAX_BULK_CHUNKS_PER_PASS: usize = 8;
 const MAX_RESOLVES_PER_PASS: usize = 12;
 const RESOLVES_PER_HOUR: u32 = 200;
-const DEFAULT_PHONE_PINAKES_BASE: &str = "https://pinakes.pubky.org";
 
-fn now_unix() -> i64 {
+pub(super) fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -43,10 +44,10 @@ pub(crate) fn enabled(l: &data::Local) -> bool {
 pub(crate) fn effective_pinakes_base_from(mem_base: &str, l: &data::Local) -> String {
     l.suggested_pinakes_base
         .as_deref()
-        .map(str::trim)
+        .map(current_pinakes_base)
         .filter(|s| !s.is_empty())
-        .map(|s| s.trim_end_matches('/').to_string())
-        .unwrap_or_else(|| mem_base.to_string())
+        .unwrap_or(mem_base)
+        .to_string()
 }
 
 pub(crate) fn effective_pinakes_base(p: &Phone, l: &data::Local) -> String {
@@ -110,6 +111,12 @@ pub(crate) fn song_keys(l: &data::Local, uri: &str) -> Vec<String> {
                 push_key(format!("isrc:{isrc}"));
             }
         }
+    }
+    if let Some(isrc) = song_ids::isrc_of(l, &canon) {
+        push_key(format!("isrc:{isrc}"));
+    }
+    if let Some(recording) = song_ids::ids_of(l, &canon).and_then(|ids| ids.recording.as_deref()) {
+        push_key(format!("mb:{recording}"));
     }
     push_key(format!("uri:{}", canon.trim_end_matches('/')));
     keys
@@ -226,9 +233,12 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
             uri_info.entry(canon).or_default();
         }
     }
+    let of_other_links = song_ids::recordings(l);
     for (u, r) in &l.suggested_cache {
         if r.status == "ok" {
-            if let Some(canon) = canon_track(u, Some(r.kind.as_str())) {
+            let canon = canon_track(u, Some(r.kind.as_str()))
+                .filter(|c| uri_info.contains_key(c) || !of_other_links.contains(c));
+            if let Some(canon) = canon {
                 let ent = uri_info.entry(canon).or_default();
                 ent.has_ok = true;
                 for a in &r.artist_names {
@@ -345,6 +355,7 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
                 .into_iter()
                 .map(|t| t.label)
                 .collect();
+            entry.has_ok_suggested |= !entry.suggested_tags.is_empty();
         }
     }
 
@@ -535,7 +546,8 @@ pub(crate) fn record_wanted_in_local(l: &mut data::Local, uri: &str, kind: &str)
         .suggested_cache
         .get(&canon)
         .is_some_and(|c| c.status == "ok" && c.next_retry_at > now);
-    if fresh_ok {
+    let ids_due = song_ids::due(l, &canon, now);
+    if fresh_ok && !ids_due {
         return false;
     }
     let recently_wanted = l
@@ -558,7 +570,7 @@ pub(crate) fn record_wanted_in_local(l: &mut data::Local, uri: &str, kind: &str)
         }
         l.suggested_wanted.insert(canon.clone(), (kind.to_string(), now));
     }
-    !l.suggested_cache.contains_key(&canon)
+    ids_due || !l.suggested_cache.contains_key(&canon)
 }
 
 /// Spawn paced background fetching when phone mode is open and not already busy.
@@ -578,7 +590,8 @@ pub(crate) fn spawn_if_idle(p: &Arc<Phone>) {
                 break;
             }
             if has_more {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                // (the next pass begins with a lookup: as far from the last one as any two)
+                tokio::time::sleep(prod_lookup_pace()).await;
                 continue;
             }
             if pending > 0 {
@@ -606,7 +619,7 @@ pub(crate) fn mark_wanted(p: &Arc<Phone>, uri: &str, kind: &str) {
         }
         let now = now_unix();
         if let Some(c) = l.suggested_cache.get(&canon) {
-            if c.status == "ok" && c.next_retry_at > now {
+            if c.status == "ok" && c.next_retry_at > now && !song_ids::due(l, &canon, now) {
                 return Err(());
             }
         }
@@ -643,7 +656,7 @@ fn prod_resolve_pace() -> Duration {
 
 /// Fetch unseen/due wanted URIs for this phone in tests without multi-second waits.
 #[cfg(test)]
-pub async fn pass(p: &Phone) -> usize {
+pub async fn pass(p: &Arc<Phone>) -> usize {
     pass_internal(p, Duration::ZERO, Duration::ZERO).await.0
 }
 
@@ -656,7 +669,11 @@ fn bump_hour_in_local(l: &mut data::Local, now: i64) {
     }
 }
 
-async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration) -> (usize, usize, bool) {
+async fn pass_internal(
+    p: &Arc<Phone>,
+    lookup_pace: Duration,
+    resolve_pace: Duration,
+) -> (usize, usize, bool) {
     if p.closed() || p.suggested_busy.swap(true, Ordering::SeqCst) {
         return (0, 0, false);
     }
@@ -667,7 +684,7 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
         }
     }
     let _reset = Reset(p);
-    let (local_snap, start_epoch, mem_base) = {
+    let (mut local_snap, start_epoch, mem_base) = {
         let _g = p.data_lock.lock().unwrap_or_else(|e| e.into_inner());
         let snap = match data::load(p) {
             Ok(l) => l,
@@ -676,32 +693,63 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
         let (ep, base) = p.pinakes_snapshot();
         (snap, ep, base)
     };
+    let active_base = effective_pinakes_base_from(&mem_base, &local_snap);
+    // A test's phone never asks the real Pinakes
+    #[cfg(any(test, feature = "test-hooks"))]
+    if active_base == DEFAULT_PINAKES_BASE {
+        return (0, 0, false);
+    }
     let now = now_unix();
+    let asked_before = local_snap.suggested_source_sig.as_deref();
+    let moved = asked_before.is_some_and(|s| s.split("|cat:").next() != Some(active_base.as_str()));
+    if moved && enabled(&local_snap) {
+        // The default address changed since the last pass: what the old one said, had and asked for
+        // (a wait, its hourly budget) goes, and the new one is asked for everything once
+        let _ = data::try_change(p, |l| {
+            if !enabled(l) || p.pinakes_epoch() != start_epoch {
+                return Err(());
+            }
+            l.suggested_cache.clear();
+            l.suggested_cooldown_until = 0;
+            l.suggested_hour_window = 0;
+            l.suggested_hour_used = 0;
+            l.suggested_catalogue_on = None;
+            l.suggested_source_sig = Some(format!("{active_base}|cat:?"));
+            Ok(())
+        });
+        local_snap = match data::load(p) {
+            Ok(l) => l,
+            Err(_) => return (0, 0, false),
+        };
+    }
     if !enabled(&local_snap) || local_snap.suggested_cooldown_until > now {
         return (0, 0, false);
     }
-    let active_base = effective_pinakes_base_from(&mem_base, &local_snap);
     let Some(client) = pinakes_client_for_base(&active_base) else {
         return (0, 0, false);
     };
 
     let prev_cat = local_snap.suggested_catalogue_on.unwrap_or(false);
-    let catalogue_on = match client.info_once().await {
-        Ok(info) => {
+    let kept_check = local_snap.suggested_labels_check.as_ref();
+    let (catalogue_on, asked_labels) = match client.musicbrainz_labels(kept_check, now).await {
+        Ok(check) => {
             if p.pinakes_epoch() != start_epoch || p.closed() {
                 return (0, 0, false);
             }
-            let on = info.has_musicbrainz_catalogue();
-            if local_snap.suggested_catalogue_on != Some(on) {
+            let (on, asked) = (check.on, check.asked);
+            if asked || local_snap.suggested_catalogue_on != Some(on) {
                 let _ = data::try_change(p, |l| {
                     if !enabled(l) || p.pinakes_epoch() != start_epoch {
                         return Err(());
                     }
                     l.suggested_catalogue_on = Some(on);
+                    if asked {
+                        l.suggested_labels_check = Some(check);
+                    }
                     Ok(())
                 });
             }
-            on
+            (on, asked)
         }
         Err(PinakesError::RateLimited { retry_after })
         | Err(PinakesError::ServiceUnavailable { retry_after }) => {
@@ -721,7 +769,7 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
         Err(PinakesError::Transport(e)) if !e.is_timeout() => {
             return (0, 0, false);
         }
-        Err(_) => prev_cat,
+        Err(_) => (prev_cat, true),
     };
 
     let sig = format!(
@@ -731,24 +779,12 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
     );
     if local_snap.suggested_source_sig.as_deref() != Some(sig.as_str()) {
         let had_prev = local_snap.suggested_source_sig.is_some();
-        let prev_base = local_snap
-            .suggested_source_sig
-            .as_deref()
-            .and_then(|s| s.split("|cat:").next())
-            .map(str::to_string);
-        let new_base = client.base().trim_end_matches('/').to_string();
-        let base_changed = had_prev && prev_base.as_deref() != Some(new_base.as_str());
         let sig_owned = sig.clone();
         let _ = data::try_change(p, |l| {
             if !enabled(l) || p.pinakes_epoch() != start_epoch {
                 return Err(());
             }
-            if base_changed {
-                l.suggested_cache.clear();
-                l.suggested_cooldown_until = 0;
-                l.suggested_hour_window = 0;
-                l.suggested_hour_used = 0;
-            } else if had_prev {
+            if had_prev {
                 invalidate_local_cache(l, catalogue_on);
             }
             l.suggested_source_sig = Some(sig_owned);
@@ -758,6 +794,10 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
 
     let mut updated = 0usize;
     let mut pending_count = 0usize;
+
+    // The songs' MusicBrainz IDs, for the labels kept under them
+    let ids_have_more =
+        catalogue_on && song_ids::look_up(p, start_epoch, lookup_pace.min(Duration::from_secs(1))).await;
 
     // Gather unseen or due URIs sorted newest wanted_at DESC, capped per pass.
     let bulk_cap = CATALOGUE_LOOKUP_CHUNK * MAX_BULK_CHUNKS_PER_PASS;
@@ -784,6 +824,16 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
                     out.push((canon, k.clone()));
                 }
             }
+            let of_songs = if catalogue_on {
+                song_ids::links(&l)
+            } else {
+                Vec::new()
+            };
+            for (u, k) in of_songs {
+                if is_due_for_lookup(&u, l.suggested_cache.get(&u)) && seen.insert(u.clone()) {
+                    out.push((u, k.to_string()));
+                }
+            }
             for u in l.tags.values().map(|t| &t.uri).chain(l.bookmarks.keys()) {
                 let Some(canon) = parse_pinakes_uri(u) else {
                     continue;
@@ -807,7 +857,7 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
         if p.closed() || p.pinakes_epoch() != start_epoch || data::load(p).is_ok_and(|l| !enabled(&l)) {
             return (updated, pending_count, false);
         }
-        if chunk_idx > 0 && !lookup_pace.is_zero() {
+        if (chunk_idx > 0 || asked_labels) && !lookup_pace.is_zero() {
             tokio::time::sleep(lookup_pace).await;
             if p.closed() || p.pinakes_epoch() != start_epoch || data::load(p).is_ok_and(|l| !enabled(&l)) {
                 return (updated, pending_count, false);
@@ -975,8 +1025,14 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
         }
     };
 
-    let mut resolve_has_more = due.len() > MAX_RESOLVES_PER_PASS;
-    due.truncate(MAX_RESOLVES_PER_PASS);
+    // (one a pass while labels wait: 12 of them would hold those up for minutes)
+    let max_resolves = if (bulk_has_more || ids_have_more) && catalogue_on {
+        1
+    } else {
+        MAX_RESOLVES_PER_PASS
+    };
+    let mut resolve_has_more = due.len() > max_resolves;
+    due.truncate(max_resolves);
 
     let mut consecutive_errors = 0u32;
     for (idx, (uri, kind)) in due.into_iter().enumerate() {
@@ -1160,7 +1216,7 @@ async fn pass_internal(p: &Phone, lookup_pace: Duration, resolve_pace: Duration)
             }
         }
     }
-    let has_more = (bulk_has_more || resolve_has_more)
+    let has_more = (bulk_has_more || resolve_has_more || ids_have_more)
         && !cooled_down
         && !transport_aborted
         && p.pinakes_epoch() == start_epoch
@@ -1193,11 +1249,17 @@ pub(crate) fn tags_for_sources_excluding(
     }
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for (from, uri) in sources {
+    let (sources, more_artists) = song_ids::with_ids(l, sources);
+    let artist_names: Vec<&str> = artist_names
+        .iter()
+        .copied()
+        .chain(more_artists.iter().map(String::as_str))
+        .collect();
+    for (from, uri) in &sources {
         let canon = parse_pinakes_uri(uri);
         let row = l
             .suggested_cache
-            .get(*uri)
+            .get(uri)
             .or_else(|| canon.as_deref().and_then(|c| l.suggested_cache.get(c)));
         let Some(row) = row else {
             continue;
@@ -1205,7 +1267,7 @@ pub(crate) fn tags_for_sources_excluding(
         if row.status != "ok" {
             continue;
         }
-        let mut combined_artists: Vec<&str> = artist_names.to_vec();
+        let mut combined_artists: Vec<&str> = artist_names.clone();
         for a in &row.artist_names {
             if !a.trim().is_empty() && !combined_artists.contains(&a.as_str()) {
                 combined_artists.push(a.as_str());
@@ -1216,7 +1278,7 @@ pub(crate) fn tags_for_sources_excluding(
                 if seen.insert(clean.clone()) {
                     out.push(PhoneSuggestedTag {
                         label: clean,
-                        from: (*from).to_string(),
+                        from: from.clone(),
                         source_uri: row.uri.clone(),
                         credit: merge_credit(&row.credits, false),
                     });
@@ -1228,7 +1290,7 @@ pub(crate) fn tags_for_sources_excluding(
                 if seen.insert(clean.clone()) {
                     out.push(PhoneSuggestedTag {
                         label: clean,
-                        from: (*from).to_string(),
+                        from: from.clone(),
                         source_uri: row.uri.clone(),
                         credit: merge_credit(&row.credits, true),
                     });
@@ -1338,7 +1400,7 @@ pub(crate) struct ToggleBody {
 /// `PUT /v1/tags/suggested/settings { enabled?, pinakes_base? }`
 pub(crate) async fn set_enabled(State(p): State<Arc<Phone>>, Json(b): Json<ToggleBody>) -> Response {
     if let Some(ref base) = b.pinakes_base {
-        let trimmed = base.trim().trim_end_matches('/');
+        let trimmed = current_pinakes_base(base);
         if !trimmed.is_empty()
             && !url::Url::parse(trimmed)
                 .ok()
@@ -1357,9 +1419,9 @@ pub(crate) async fn set_enabled(State(p): State<Arc<Phone>>, Json(b): Json<Toggl
         }
         if let Some(ref base) = b.pinakes_base {
             let prev_base = effective_pinakes_base(&p, l);
-            let trimmed = base.trim().trim_end_matches('/');
+            let trimmed = current_pinakes_base(base);
             let next_base = if trimmed.is_empty() {
-                DEFAULT_PHONE_PINAKES_BASE
+                DEFAULT_PINAKES_BASE
             } else {
                 trimmed
             };
@@ -2525,7 +2587,7 @@ mod tests {
             .await
             .unwrap();
         let st_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
-        assert_eq!(st_json["pinakes_base"], DEFAULT_PHONE_PINAKES_BASE);
+        assert_eq!(st_json["pinakes_base"], DEFAULT_PINAKES_BASE);
         assert!(st_json.get("cooldown_until").is_none() || st_json["cooldown_until"].is_null());
         let l_after = data::load(&phone).unwrap();
         assert!(

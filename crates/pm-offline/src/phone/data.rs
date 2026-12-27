@@ -245,6 +245,14 @@ pub struct Local {
     pub suggested_source_sig: Option<String>,
     #[serde(default)]
     pub suggested_catalogue_on: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_labels_check: Option<pm_pubky::pinakes::LabelsCheck>,
+    /// The ISRCs of TIDAL and Qobuz songs, by canonical link (`song_ids`).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub suggested_song_isrc: HashMap<String, super::song_ids::SongIsrc>,
+    /// What MusicBrainz has under an ISRC (`song_ids`).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub suggested_isrc_ids: HashMap<String, super::song_ids::IsrcIds>,
 }
 
 /// Queue a collection operation while coalescing redundant pending entries for the same `id`

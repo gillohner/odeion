@@ -271,6 +271,17 @@ pub async fn describe_item(
     }
 }
 
+/// A song's ISRC, when TIDAL has one.
+pub async fn track_isrc(
+    http: &reqwest::Client,
+    v1_base: &str,
+    sess: &Session,
+    id: &str,
+) -> Result<Option<String>, SourceError> {
+    let t = get(http, v1_base, sess, &format!("/tracks/{}", numeric(id)?), &[]).await?;
+    Ok(t["isrc"].as_str().map(str::to_string))
+}
+
 /// Search: an artist of exactly that name first (at most one), then albums, then songs.
 pub async fn search(
     http: &reqwest::Client,

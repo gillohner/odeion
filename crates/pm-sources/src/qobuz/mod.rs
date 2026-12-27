@@ -1322,6 +1322,18 @@ pub async fn search(
     Ok(out)
 }
 
+/// A song's ISRC, when Qobuz has one.
+pub async fn track_isrc(
+    http: &reqwest::Client,
+    app: &App,
+    token: &str,
+    id: &str,
+) -> Result<Option<String>, CallError> {
+    let query = [("track_id", numeric(id)?.to_string())];
+    let t = get_json(http, app, token, "track/get", &query).await?;
+    Ok(t["isrc"].as_str().map(str::to_string))
+}
+
 /// An album (`album:<id>`, its streamable tracks) or a track (`track:<id>`).
 pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> Result<SourceItem, CallError> {
     if let Some(pid) = id.strip_prefix("playlist:") {

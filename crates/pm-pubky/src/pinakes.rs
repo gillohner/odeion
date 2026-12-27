@@ -79,6 +79,15 @@ pub const LOOKUP_CHUNK: usize = 500;
 /// Maximum URIs returned with MusicBrainz catalogue `labels` by `POST /v1/resources/lookup`.
 /// Beyond 8 URIs Pinakes silently skips the rest without distinguishing skipped from unknown.
 pub const CATALOGUE_LOOKUP_CHUNK: usize = 8;
+
+/// Links every copy of the MusicBrainz catalogue has with labels (Queen; Radiohead's OK Computer):
+/// what [`PinakesClient::musicbrainz_labels`] asks an instance that doesn't list its catalogues.
+pub const WELL_KNOWN_LABELLED: [&str; 2] = [
+    "https://musicbrainz.org/artist/0383dadf-2a4e-4d10-a46a-e9e041da8eb3",
+    "https://musicbrainz.org/release-group/b1392450-e666-3926-a536-22c65f834433",
+];
+/// How long the answer to that question is good for.
+const LABELS_CHECK_SECS: i64 = 86_400;
 const BUDGET_PER_MINUTE: usize = 120;
 
 #[derive(Debug, thiserror::Error)]
@@ -626,19 +635,35 @@ pub struct Info {
     pub counts: Option<InfoCounts>,
     #[serde(default)]
     pub ingestion: Vec<Value>,
+    /// `None` from an instance that doesn't list its catalogues (0.2.0), which says nothing about
+    /// them.
     #[serde(default)]
-    pub catalogues: Vec<InfoCatalogue>,
+    pub catalogues: Option<Vec<InfoCatalogue>>,
     #[serde(flatten, default)]
     pub extra: Map<String, Value>,
 }
 
 impl Info {
-    /// True when this Pinakes instance serves the pre-loaded MusicBrainz catalogue (`labels`).
-    pub fn has_musicbrainz_catalogue(&self) -> bool {
-        self.catalogues
-            .iter()
-            .any(|c| c.name == "musicbrainz" && c.enabled)
+    /// Whether this Pinakes instance serves the pre-loaded MusicBrainz catalogue (`labels`);
+    /// `None` when it doesn't say.
+    pub fn has_musicbrainz_catalogue(&self) -> Option<bool> {
+        let listed = self.catalogues.as_ref()?;
+        Some(listed.iter().any(|c| c.name == "musicbrainz" && c.enabled))
     }
+}
+
+/// Whether the Pinakes at `base` has MusicBrainz's labels, as [`PinakesClient::musicbrainz_labels`]
+/// found it; kept by the caller, for that address only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelsCheck {
+    pub base: String,
+    pub on: bool,
+    /// When it was found (Unix seconds).
+    pub at: i64,
+    /// Found by asking for [`WELL_KNOWN_LABELLED`] just now: that was a lookup, so the caller's next
+    /// one waits its turn.
+    #[serde(skip)]
+    pub asked: bool,
 }
 
 /// `GET /v1/search` parameters. `None` fields are not sent.
@@ -983,6 +1008,36 @@ impl PinakesClient {
         Self::json(resp).await
     }
 
+    /// Whether this instance has MusicBrainz's labels: what `/v1/info` says, and when it doesn't list
+    /// its catalogues, whether one of [`WELL_KNOWN_LABELLED`] comes back with labels. That question
+    /// is asked about once a day: `kept`, the last answer, is good until then. An error says nothing
+    /// new, so the caller goes on with `kept`. Every request is sent once (`429`/`503` come back).
+    pub async fn musicbrainz_labels(
+        &self,
+        kept: Option<&LabelsCheck>,
+        now: i64,
+    ) -> Result<LabelsCheck, PinakesError> {
+        let found = |on, asked| LabelsCheck {
+            base: self.base.clone(),
+            on,
+            at: now,
+            asked,
+        };
+        if let Some(on) = self.info_once().await?.has_musicbrainz_catalogue() {
+            return Ok(found(on, false));
+        }
+        // (a clock set back doesn't keep an answer for longer)
+        let good = |k: &&LabelsCheck| k.base == self.base && (0..LABELS_CHECK_SECS).contains(&(now - k.at));
+        if let Some(k) = kept.filter(good) {
+            return Ok(k.clone());
+        }
+        let cards = self
+            .lookup_catalogue_once(&WELL_KNOWN_LABELLED.map(String::from))
+            .await?;
+        let labelled = |c: &Card| c.labels.as_ref().is_some_and(|l| !l.is_empty());
+        Ok(found(cards.iter().any(labelled), true))
+    }
+
     pub async fn search(&self, query: &SearchQuery) -> Result<SearchResponse, PinakesError> {
         let pairs = query.to_pairs();
         let borrowed: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -1265,6 +1320,77 @@ mod tests {
         b.acquire().await;
         b.acquire().await;
         assert!(t.elapsed() < Duration::from_millis(50));
+    }
+
+    /// A stand-in Pinakes: its `/v1/info`, the labels its lookup gives every link (`Err`: a
+    /// status), and how many lookups it was asked.
+    async fn stand_in(
+        info: Value,
+        labels: Result<Vec<&'static str>, u16>,
+    ) -> (PinakesClient, Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::{http, response::IntoResponse, routing, Json, Router};
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let lookup = move |Json(body): Json<Value>| async move {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let labels = match labels {
+                Ok(l) => l,
+                Err(status) => return http::StatusCode::from_u16(status).unwrap().into_response(),
+            };
+            let uris = body["uris"].as_array().cloned().unwrap_or_default();
+            let card = |u| serde_json::json!({ "id": "c", "uri": u, "status": "ok", "labels": labels });
+            Json(uris.into_iter().map(card).collect::<Vec<_>>()).into_response()
+        };
+        let app = Router::new()
+            .route("/v1/info", routing::get(|| async { Json(info) }))
+            .route("/v1/resources/lookup", routing::post(lookup));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (PinakesClient::with_user_agent(&base, "test").unwrap(), asked)
+    }
+
+    #[tokio::test]
+    async fn listed_catalogues_say_whether_musicbrainzs_labels_are_there() {
+        let one = |on: bool| serde_json::json!({ "catalogues": [{ "name": "musicbrainz", "enabled": on }] });
+        for (info, on) in [
+            (one(true), true),
+            (one(false), false),
+            (serde_json::json!({ "catalogues": [] }), false),
+        ] {
+            // (what the lookup would say doesn't count)
+            let (p, asked) = stand_in(info, Ok(vec!["rock"])).await;
+            assert_eq!(p.musicbrainz_labels(None, 100).await.unwrap().on, on);
+            assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "no lookup");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_the_list_a_well_known_link_is_looked_up_once_a_day() {
+        let asked_of = |n: &Arc<std::sync::atomic::AtomicUsize>| n.load(std::sync::atomic::Ordering::SeqCst);
+        let old = || serde_json::json!({ "version": "0.2.0", "api_shape": 2 });
+        let (p, asked) = stand_in(old(), Ok(vec!["rock"])).await;
+        let first = p.musicbrainz_labels(None, 1_000).await.unwrap();
+        assert!(first.on && first.asked);
+        // Kept through JSON, as the callers keep it; good for a day, and only for this address
+        let kept: LabelsCheck = serde_json::from_str(&serde_json::to_string(&first).unwrap()).unwrap();
+        let again = p.musicbrainz_labels(Some(&kept), 1_000 + 86_399).await.unwrap();
+        assert!(again.on && !again.asked);
+        assert_eq!(asked_of(&asked), 1);
+        let next_day = p.musicbrainz_labels(Some(&kept), 1_000 + 86_400).await.unwrap();
+        assert!(next_day.asked && next_day.at == 1_000 + 86_400);
+        assert_eq!(asked_of(&asked), 2);
+
+        let (bare, asked) = stand_in(old(), Ok(vec![])).await;
+        assert!(!bare.musicbrainz_labels(Some(&kept), 1_001).await.unwrap().on);
+        assert_eq!(asked_of(&asked), 1, "another address is asked for itself");
+
+        // A check that fails says nothing: the caller keeps its yes
+        let (busy, _) = stand_in(old(), Err(429)).await;
+        let err = busy.musicbrainz_labels(None, 1_000).await.unwrap_err();
+        assert!(matches!(err, PinakesError::RateLimited { .. }), "{err}");
+        let (broken, _) = stand_in(old(), Err(500)).await;
+        assert!(broken.musicbrainz_labels(None, 1_000).await.is_err());
     }
 
     #[test]

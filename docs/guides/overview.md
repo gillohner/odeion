@@ -57,8 +57,8 @@ for access away from home you use Tailscale or a Cloudflare Tunnel ([Remote acce
 ## Pinakes
 
 Optional. Pinakes is the music index Odeion reads for the social side. It is public, read-only
-and needs no account. By default the node uses `https://8092--main--pinakes--gil.coder.riginode.xyz`,
-a development instance run by the project's maintainer, so it can be slow or away at times.
+and needs no account. By default the node, and the app without a node, use
+`https://pinakes.staging.pubky.app`, Pubky's staging instance, so it can be slow or away at times.
 
 These parts come from Pinakes:
 
@@ -70,6 +70,9 @@ These parts come from Pinakes:
   where else a song can play from.
 - Titles and covers for web links kept in a collection.
 - Podcast search (when Pinakes has nothing, the node asks Apple's podcast directory).
+- Suggested tags: the genres and styles MusicBrainz's community gave a song, its album or its artist.
+  They are only suggestions: nothing is tagged until you choose one. A TIDAL or Qobuz song is found by
+  its ISRC, which Odeion looks up at MusicBrainz (the app without a node too).
 
 Pinakes, MusicBrainz and Wikipedia each ask every app for a way to reach whoever runs it. So the
 node asks for nothing from them until it has one: an email address or a website you add on Home's

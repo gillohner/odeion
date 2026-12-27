@@ -542,14 +542,16 @@ impl NodeState {
             std::sync::RwLock::new(load_sources_off(&library.lock().expect("library poisoned")));
         // A contact saved through the API wins over an unset config value.
         let mut pubky = settings.pubky;
-        let default_pinakes_base = pubky.pinakes_base.trim().trim_end_matches('/').to_string();
+        // (a former default, in the config or saved, is the present one: `current_pinakes_base`)
+        let default_pinakes_base = pm_pubky::config::current_pinakes_base(&pubky.pinakes_base).to_string();
+        pubky.pinakes_base = default_pinakes_base.clone();
         let saved_pinakes_base = library
             .lock()
             .expect("library poisoned")
             .get_setting(PINAKES_BASE_KEY)
             .ok()
             .flatten()
-            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .map(|s| pm_pubky::config::current_pinakes_base(&s).to_string())
             .filter(|s| valid_http_url(s));
         if let Some(base) = saved_pinakes_base {
             pubky.pinakes_base = base;
@@ -1228,7 +1230,7 @@ impl NodeState {
 
     /// Set the Pinakes base URL at runtime (empty resets to the node config default).
     pub fn set_pinakes_base(&self, raw: &str) -> Result<(), String> {
-        let trimmed = raw.trim().trim_end_matches('/');
+        let trimmed = pm_pubky::config::current_pinakes_base(raw);
         let (store, effective) = if trimmed.is_empty() {
             (String::new(), self.default_pinakes_base.clone())
         } else {
@@ -1268,6 +1270,7 @@ impl NodeState {
                 drop(slot);
                 let _ = lib.delete_setting(crate::suggested_tags::COOLDOWN_KEY);
                 let _ = lib.delete_setting(crate::suggested_tags::CATALOGUE_ON_KEY);
+                let _ = lib.delete_setting(crate::suggested_tags::LABELS_CHECK_KEY);
                 let _ = lib.delete_setting(crate::suggested_tags::HOUR_BUDGET_KEY);
                 let _ = lib.delete_setting(crate::suggested_tags::SOURCE_SIG_KEY);
                 let _ = lib.clear_pinakes_cache();
