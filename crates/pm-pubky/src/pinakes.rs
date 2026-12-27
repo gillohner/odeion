@@ -721,7 +721,7 @@ pub struct SearchQuery {
     pub cursor: Option<String>,
     pub limit: Option<usize>,
     /// Only what someone referenced on Pubky, no card that only an imported catalogue has. A search
-    /// by `tags` always asks so ([`Self::only_referenced`]): Pinakes also finds a catalogue's own
+    /// by `tags` always asks so (`only_referenced`): Pinakes also finds a catalogue's own
     /// labels by them, which nobody on Pubky gave.
     pub referenced: bool,
 }

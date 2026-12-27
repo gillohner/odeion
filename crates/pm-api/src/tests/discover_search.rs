@@ -6456,7 +6456,7 @@ async fn searches_by_tags_ask_only_for_what_people_tagged() {
     let app = router(s.clone());
     let types = pm_pubky::pinakes::music_types().replace(',', "%2C");
     let friends = format!("/v1/discover/friends/{ME}?limit=5");
-    let everyone = serde_json::json!({ "reach": "all", "tags": ["techno", "dub"], "tags_match": "all" });
+    let everyone = serde_json::json!({ "reach": "all", "tags": ["techno", "dub"], "match": "all" });
     let cases: Vec<(&str, &str, Option<serde_json::Value>, String)> = vec![
         (
             "GET",
