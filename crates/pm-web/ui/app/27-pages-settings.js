@@ -127,6 +127,7 @@
               + renderAiSettingsCard({ phone: true })
               + group('', row('Connect to a node', 'Connect to your home music library and control its speakers.', '<button class="btn primary" id="phoneleave">Connect to a node</button>'));
             const placed = put(tabs.page(`${panel('accounts', phoneAcc + phoneSug)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`));
+            const wantAiJump = argJump() === 'ai';
             tabs.wire(main, onTab);
             markConsumed(); placed();
             state.drawnPage = 'settings';
@@ -159,8 +160,9 @@
             if (hasPhoneSources) mountMusicServices($('#servicesbox', main), { api, phoneOnly: true, askedSource: askedSource(), sameSettings, onDrawn: (listOk) => markConsumed(listOk, true) });
             bindDac(phoneOut);
             wireAppDiag(main);
-            mountAiSettingsCard(main, { phone: true });
-            if (argJump() === 'ai') requestAnimationFrame(() => { const el = $('#set-ai', main); if (el) el.scrollIntoView({ block: 'start' }); });
+            mountAiSettingsCard(main, { phone: true }).then(() => {
+              if (wantAiJump && !drawStale()) requestAnimationFrame(() => { const el = $('#set-ai', main); if (el) el.scrollIntoView({ block: 'start' }); });
+            });
             $('#phoneleave').onclick = (e) => phoneCmd(e.currentTarget, 'phone_leave', true);
             const ps = $('#phonestore', main); if (ps) {
               const draw = (st) => {

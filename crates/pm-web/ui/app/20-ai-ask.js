@@ -305,6 +305,11 @@
     if (!snap) return false;
     await restoreZoneSnapshot(snap);
     aiUndoMap().delete(zid);
+    const sess = aiSessionMap().get(zid);
+    if (sess) {
+      sess.applied = false;
+      sess.appliedHow = null;
+    }
     syncAiControls();
     toast('Restored the previous queue');
     return true;

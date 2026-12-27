@@ -119,13 +119,19 @@ const PICKS_UPBEAT = [
         },
       });
       const { page: p } = run;
-      await fx.go(p, '/settings/device');
-      await p.waitForSelector('#set-ai', { timeout: 5000 });
-      const phoneSet = await p.evaluate(() => ({
-        text: document.querySelector('#set-ai').textContent,
-        overflow: document.documentElement.scrollWidth > window.innerWidth,
-      }));
-      check(/stays on this phone/i.test(phoneSet.text) && !phoneSet.overflow, '[412 phone] Settings > AI renders in This device without overflow');
+      await fx.go(p, '/settings/ai');
+      await p.waitForSelector('#set-ai #aiform', { timeout: 5000 });
+      const phoneSet = await p.evaluate(() => {
+        const el = document.querySelector('#set-ai');
+        const r = el.getBoundingClientRect();
+        return {
+          text: el.textContent,
+          activeTab: document.querySelector('.set-tab.on, [data-tab].on, [aria-selected="true"]')?.textContent?.trim() || '',
+          inView: r.top >= -4 && r.top < window.innerHeight,
+          overflow: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      });
+      check(/stays on this phone/i.test(phoneSet.text) && phoneSet.inView && !phoneSet.overflow, `[412 phone] /settings/ai opens This device and scrolls Settings > AI into view (${JSON.stringify({ inView: phoneSet.inView, tab: phoneSet.activeTab })})`);
       await run.context.close();
     }
 
