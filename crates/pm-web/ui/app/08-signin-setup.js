@@ -385,7 +385,7 @@
     if (no !== qobuzLookNo) return; // (a newer look is on its way)
     // (an answer counts only for the box it was asked for, and not while a press is on its way)
     if (u && qobuzWaits() === asked && !qobuzPressed()) {
-      if (u.signed_in) { toast('Signed in to Qobuz'); state.sources = null; render(); return; }
+      if (u.signed_in) { delete asked.dataset.wait; toast('Signed in to Qobuz'); state.sources = null; render(); return; }
       if (!u.browser_pending) state.qobuzDraw(u);
     }
     if (qobuzWaits()) qobuzLookSoon();

@@ -357,6 +357,15 @@ const PHONE_INFO = {
       const there = await until(() => page.locator('#qbpastedet').count().then((n) => n === 1));
       const tabs = await page.evaluate(() => window.tabs.map((t) => [t.url, t.closed]));
       check(there && tabs.length === 1 && tabs[0][0].endsWith('n=1') && !tabs[0][1], `started again: Qobuz's page is open and the box waits (${JSON.stringify(tabs)})`);
+      // The same with the older look landing after the start has answered: the new box waits on
+      await page.evaluate(() => { document.querySelector('#qbactions').dataset.before = '1'; });
+      q.set({ browser_pending: undefined }); q.start = null;
+      const older = q.hold = fx.held(); const n = q.reads; await look();
+      const askedOld = await until(async () => q.reads > n);
+      await page.locator('#qbin').click();
+      const fresh = await until(() => page.locator('#qbactions[data-wait]:not([data-before])').count().then((c) => c === 1));
+      await fx.landed(page, /\/sources\/qobuz\/unofficial$/, older.go);
+      check(askedOld && fresh && await page.locator('#qbpastedet').count() === 1, `started again: a look asked before the start doesn't end the new wait (asked ${askedOld}, new box ${fresh})`);
       check(!state.errors.length, `started again: no page error (${state.errors.join('; ')})`);
       await context.close();
     }
@@ -367,12 +376,12 @@ const PHONE_INFO = {
       const { context, page, state, q } = await waitingBox(1280, { fixtures: { '/info': scan(true) } });
       await fx.go(page, '/sources/qobuz');
       await page.locator('#qbin').waitFor({ timeout: 5000 });
-      await page.evaluate(() => { document.querySelector('.set-panel').dataset.before = '1'; });
+      await page.evaluate(() => { document.querySelector('.set-panel').dataset.before = '1'; document.querySelector('#qbin').dataset.before = '1'; });
       q.start = fx.held();
       await page.locator('#qbin').click();
       const started = await until(async () => q.starts === 1);
       state.fixtures['/info'] = scan(false); // (the scan's end draws the page again)
-      const redrawn = await page.waitForFunction(() => { const p = document.querySelector('.set-panel'); return p && !p.dataset.before && document.querySelector('#qbin'); }, null, { timeout: 10000 }).then(() => true, () => false);
+      const redrawn = await page.waitForFunction(() => { const p = document.querySelector('.set-panel'); return p && !p.dataset.before && document.querySelector('#qbin:not([data-before])'); }, null, { timeout: 10000 }).then(() => true, () => false);
       q.start.go();
       const there = await until(() => page.locator('#qbpastedet').count().then((n) => n === 1));
       const tabs = await page.evaluate(() => window.tabs.map((t) => [t.url, t.closed]));
@@ -401,7 +410,7 @@ const PHONE_INFO = {
       q.set({ signed_in: true, enabled: true, user: 'qobuz-user', hires: true, browser_pending: undefined });
       const shown = await until(() => page.locator('#qbout').count().then((n) => n === 1), 15000);
       check(shown && await page.locator('#qbfinish').count() === 0, 'started again beside a paste: the sign-in that ends in the other tab is shown');
-      const later = q.reads; await sleep(3500);
+      const later = q.reads; await sleep(7000); // (two looks' time; one read more can be a redraw's)
       check(q.reads - later <= 1, `signed in: the page stops asking (${q.reads - later} more)`);
       check(!state.errors.length, `started again beside a paste: no page error (${state.errors.join('; ')})`);
       await context.close();
