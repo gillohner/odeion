@@ -75,8 +75,8 @@ async fn handle_openai(State(st): State<Arc<FakeAi>>, Json(body): Json<Value>) -
                 let content = json!({
                     "reply": "Reviewed your phone library summary.",
                     "collections": [{
-                        "title": "Phone #dub",
-                        "rules": { "tags": ["dub"], "match": "any", "limit": 25 }
+                        "title": "Phone #jungle",
+                        "rules": { "tags": ["jungle"], "match": "any", "limit": 25 }
                     }],
                     "tag_groups": [{
                         "title": "Phone picks",
@@ -752,7 +752,7 @@ async fn phone_ai_tag_proposals_apply_and_undo() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "phone AI library review: {p_ai_rev}");
-    assert_eq!(p_ai_rev["collections"][0]["title"], "#dub");
+    assert_eq!(p_ai_rev["collections"][0]["title"], "#jungle");
     assert!(
         p_ai_rev["missing_music"].as_array().unwrap().is_empty(),
         "library song 'Mono Dub' must not be offered as missing_music: {p_ai_rev}"
@@ -813,6 +813,14 @@ async fn phone_library_review_drops_library_hits_and_leaves_out_genres() {
                     {
                         "title": "Genre only",
                         "rules": { "rules": [{ "field": "genre", "op": "is", "value": "Dub" }], "limit": 50 }
+                    },
+                    {
+                        "title": "Zero matches 1920s",
+                        "rules": {
+                            "rules": [{ "field": "year", "op": "between", "value": 1920, "to": 1925 }],
+                            "matches": "all",
+                            "limit": 50
+                        }
                     },
                     {
                         "title": "Dub 1975-1985",

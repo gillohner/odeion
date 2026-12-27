@@ -425,6 +425,7 @@
       const seenAiRuleSigs = new Set(groupRuleSigs);
       const cols = (Array.isArray(ar.collections) ? ar.collections : [])
         .filter((c) => {
+          if (!Number(c.matched_count)) return false;
           const ck = keyOf(c, 'ai_col', c.title);
           if (dismissedSet.has(ck)) return false;
           const sig = ruleSignature(c.rules);

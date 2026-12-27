@@ -3045,12 +3045,16 @@ where
             dropped_count += 1;
             continue;
         };
+        let matched_count = count_rule_matches(source_tracks, &rules, allow_genres);
+        if matched_count == 0 {
+            dropped_count += 1;
+            continue;
+        }
         let sig = rule_signature(&rules);
         if !seen_rule_sigs.insert(sig) {
             continue;
         }
         let title = name_from_rules(&rules);
-        let matched_count = count_rule_matches(source_tracks, &rules, allow_genres);
         let reason = reason_from_rules(&rules);
         let want_tags: Vec<String> = rules
             .tags
@@ -3875,6 +3879,14 @@ mod tests {
             "reply": "Lots of 1975-1985 Dub.",
             "collections": [
                 { "title": "#dub", "rules": { "tags": ["dub"], "match": "any", "limit": 50 } },
+                {
+                    "title": "Zero match misspelled genre",
+                    "rules": {
+                        "rules": [{ "field": "genre", "op": "is", "value": "Dubb" }],
+                        "matches": "all",
+                        "limit": 50
+                    }
+                },
                 {
                     "title": "Ignored custom title",
                     "rules": {

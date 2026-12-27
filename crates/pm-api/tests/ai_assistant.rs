@@ -1780,6 +1780,14 @@ async fn ai_library_review_drops_library_tracks_from_missing_music_and_supports_
                 "reply": "Dub from 1975 to 1985.",
                 "collections": [
                     {
+                        "title": "Empty misspelled genre",
+                        "rules": {
+                            "rules": [{ "field": "genre", "op": "is", "value": "Dubb" }],
+                            "matches": "all",
+                            "limit": 50
+                        }
+                    },
+                    {
                         "title": "Anything",
                         "rules": {
                             "rules": [
