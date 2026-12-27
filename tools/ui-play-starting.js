@@ -788,6 +788,9 @@ async function runNodeZoneStaleAndSwitch(browser) {
 }
 
 async function runStartupTransportBeforeZones(browser) {
+  // (a slow machine's page has its buttons before it has asked for /zones: an answer is let go only once it was asked
+  // for, or it is held for good and the press ends in "Still connecting to the node")
+  const until = async (page, cond) => { for (let k = 0; k < 400 && !cond(); k++) await page.waitForTimeout(25); };
   const living = { id: 'living', name: 'Living Room', output: 'upnp:living', transport: 'stopped', queue: [], queue_index: 0, queue_version: 1, repeat: 'off', radio: false, shuffle: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: 40, muted: false, now_playing: null };
 
   // 1. App (pmDesktop) and desktop web (without pmDesktop) with no room ever picked: pressing Play/Next/Prev
@@ -833,10 +836,11 @@ async function runStartupTransportBeforeZones(browser) {
       const navP = fx.go(page, '/').catch(() => {});
       await page.waitForSelector(btnSel, { state: 'visible' });
       await page.waitForFunction((s) => typeof document.querySelector(s)?.onclick === 'function', btnSel);
+      await until(page, () => releaseZ);
       await page.click(btnSel);
       await page.waitForTimeout(50);
       if (wsSock) wsSock.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'app-startup', library_rev: 0, zones: [living] }));
-      if (releaseZ) releaseZ();
+      releaseZ();
       await navP;
       const re = new RegExp(`/library/tracks/${wantTrack}/`);
       await page.waitForFunction((pat) => new RegExp(pat).test((document.querySelector('audio') || {}).getAttribute?.('src') || ''), re.source, { timeout: 5000 }).catch(() => {});
@@ -900,19 +904,20 @@ async function runStartupTransportBeforeZones(browser) {
       const navP = fx.go(page, '/').catch(() => {});
       await page.waitForSelector('#toggle', { state: 'visible' });
       await page.waitForFunction(() => typeof document.querySelector('#toggle')?.onclick === 'function');
+      await until(page, () => releaseZ);
       if (pressAfterZones) {
         if (wsSock) wsSock.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'missing-startup', library_rev: 0, zones: [living] }));
-        if (releaseZ) releaseZ();
-        for (let k = 0; k < 40 && !pAsked; k++) await page.waitForTimeout(25);
+        releaseZ();
+        await until(page, () => pAsked);
         await page.click('#toggle');
       } else {
         await page.click('#toggle');
         await page.waitForTimeout(50);
         if (wsSock) wsSock.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'missing-startup', library_rev: 0, zones: [living] }));
-        if (releaseZ) releaseZ();
+        releaseZ();
       }
       if (presenceBody) {
-        for (let k = 0; k < 40 && !pAsked; k++) await page.waitForTimeout(25);
+        await until(page, () => pAsked);
         await page.waitForTimeout(80);
         const beforeRelease = await page.evaluate(() => ({
           popOpen: !!(document.querySelector('#zonepop') && !document.querySelector('#zonepop').hidden),
