@@ -296,7 +296,7 @@ function installLibraryRoutes(page, opts = {}) {
       const cols = [
         {
           title: 'Dub, 1975 to 1985',
-          reason: 'Genre: Dub · 1975 to 1985',
+          reason: 'Stays up to date',
           matched_count: 15,
           image: '/v1/library/albums/1/cover',
           dismiss_key: 'ai_col:dub, 1975 to 1985',
@@ -682,6 +682,8 @@ function installLibraryRoutes(page, opts = {}) {
       check(ideasText.includes('Tag suggestions'), `${tag} shows Tag suggestions heading`);
       check(ideasText.includes('Stays up to date'), `${tag} shows Stays up to date note`);
       check((await p.locator('[data-aicolcard="0"] .name').textContent()).trim() === 'Dub, 1975 to 1985', `${tag} AI smart collection title matches rules`);
+      const aiColSub = (await p.locator('[data-aicolcard="0"] .sub').textContent()).trim();
+      check(aiColSub === 'Stays up to date', `${tag} AI smart collection sub line is only Stays up to date (${aiColSub})`);
       const aiTagSub = (await p.locator('[data-aitagcard="0"] .sub').textContent()).trim();
       check(aiTagSub === '#roots-dub #dub' && !/Uses your tag spelling/i.test(aiTagSub), `${tag} AI tag card shows proposed tags (${aiTagSub})`);
       check((await p.locator('[data-aicolcard="0"] [data-ideanotthis]').count()) === 1, `${tag} AI collection card has Not this`);

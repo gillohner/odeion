@@ -2416,42 +2416,6 @@ fn name_from_rules(rules: &crate::smart_rules::Rules) -> String {
     }
 }
 
-fn reason_from_rules(rules: &crate::smart_rules::Rules) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if !rules.tags.is_empty() {
-        let tags_line = rules
-            .tags
-            .iter()
-            .map(|t| format!("#{t}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        parts.push(format!("Tags: {tags_line}"));
-    }
-    for r in &rules.rules {
-        match r.field.as_str() {
-            "genre" => {
-                let g = r.value.as_str().unwrap_or_default().trim();
-                if !g.is_empty() {
-                    parts.push(format!("Genre: {g}"));
-                }
-            }
-            "year" => {
-                let lo = crate::smart_rules::num_val(&r.value);
-                let hi = r.to.as_ref().and_then(crate::smart_rules::num_val);
-                match (lo, hi) {
-                    (Some(l), Some(h)) if l == h => parts.push(l.to_string()),
-                    (Some(l), Some(h)) => parts.push(format!("{l} to {h}")),
-                    (Some(l), None) => parts.push(format!("from {l}")),
-                    (None, Some(h)) => parts.push(format!("up to {h}")),
-                    (None, None) => {}
-                }
-            }
-            _ => {}
-        }
-    }
-    parts.join(" · ")
-}
-
 /// Ensure a proposed smart collection's title matches what its rules actually filter on
 /// (never e.g. "Late-night #dnb" when `rules` only include `#dnb`).
 pub fn align_collection_title_with_rules(raw_title: &str, rules: &crate::smart_rules::Rules) -> String {
@@ -2494,7 +2458,7 @@ pub fn align_collection_title_with_rules(raw_title: &str, rules: &crate::smart_r
 /// track samples — all locally in O(N) without shipping full catalogues upstream.
 pub fn build_non_ai_library_review(
     tracks: &[ReviewSourceTrack],
-    vocab_counts: &[(String, usize)],
+    _vocab_counts: &[(String, usize)],
     album_count: usize,
     artist_count: usize,
     services: Vec<String>,
@@ -2650,25 +2614,14 @@ pub fn build_non_ai_library_review(
     top_artists.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
     top_artists.truncate(20);
 
-    let summary_tags: Vec<LibraryCountItem> = if vocab_counts.is_empty() {
-        tags_vec
-            .iter()
-            .take(30)
-            .map(|(name, list)| LibraryCountItem {
-                name: name.clone(),
-                count: list.len(),
-            })
-            .collect()
-    } else {
-        vocab_counts
-            .iter()
-            .take(30)
-            .map(|(name, count)| LibraryCountItem {
-                name: name.clone(),
-                count: *count,
-            })
-            .collect()
-    };
+    let summary_tags: Vec<LibraryCountItem> = tags_vec
+        .iter()
+        .take(30)
+        .map(|(name, list)| LibraryCountItem {
+            name: name.clone(),
+            count: list.len(),
+        })
+        .collect();
 
     let summary = LibraryReviewSummary {
         tracks: tracks.len(),
@@ -3120,7 +3073,7 @@ where
             continue;
         }
         let title = name_from_rules(&rules);
-        let reason = reason_from_rules(&rules);
+        let reason = "Stays up to date".to_string();
         let want_tags: Vec<String> = rules
             .tags
             .iter()
@@ -3543,10 +3496,25 @@ mod tests {
         ];
 
         let (mut rev, untagged) =
-            build_non_ai_library_review(&tracks, &[("dub".into(), 2)], 1, 1, vec!["tidal".into()], None);
+            build_non_ai_library_review(&tracks, &[("dub".into(), 9)], 1, 1, vec!["tidal".into()], None);
         assert!(rev.offer_review);
         assert_eq!(rev.summary.tracks, 3);
-        assert!(rev.groups.iter().any(|g| g.kind == "tag" && g.title == "#dub"));
+        let dub_chip = rev
+            .summary
+            .tags
+            .iter()
+            .find(|t| t.name == "dub")
+            .expect("dub chip");
+        let dub_grp = rev
+            .groups
+            .iter()
+            .find(|g| g.kind == "tag" && g.title == "#dub")
+            .expect("#dub group");
+        assert_eq!(
+            dub_chip.count, 2,
+            "tag chip must count library songs, not all targets"
+        );
+        assert_eq!(dub_chip.count, dub_grp.count);
         let genre_grp = rev
             .groups
             .iter()
