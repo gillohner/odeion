@@ -36,6 +36,10 @@ it as a client.
   release groups and recordings: Odeion's suggested tags. `lookup` gives them for at most 8 links a
   request. `/v1/info` can list `catalogues`; version 0.2.0 doesn't, so Odeion then looks up two
   well-known links, about once a day (`PinakesClient::musicbrainz_labels`).
+- **Labels aren't tags people gave:** `tags=` and the `tags` facet also find a catalogue's labels, on
+  music nobody on Pubky referenced. Whatever means "tagged on Pubky" sends `referenced=true`:
+  `SearchQuery` does it for every search by `tags`; without `tags`, set its `referenced`. Searches for
+  words don't send it, so they find all the music Pinakes knows.
 - **Join with Nexus by URL,** never by id. Each side keeps its own ids.
 
 ## What Pinakes indexes

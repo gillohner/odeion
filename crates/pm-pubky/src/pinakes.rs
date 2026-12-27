@@ -37,8 +37,8 @@ use crate::config::PmPubkyConfig;
 use reqwest::StatusCode;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const MAX_LIMIT: usize = 500;
@@ -86,8 +86,17 @@ pub const WELL_KNOWN_LABELLED: [&str; 2] = [
     "https://musicbrainz.org/artist/0383dadf-2a4e-4d10-a46a-e9e041da8eb3",
     "https://musicbrainz.org/release-group/b1392450-e666-3926-a536-22c65f834433",
 ];
-/// How long the answer to that question is good for.
+/// How long a yes to that question is good for, and a no (the catalogue can be off for a while).
 const LABELS_CHECK_SECS: i64 = 86_400;
+const NO_LABELS_CHECK_SECS: i64 = 3_600;
+
+/// Instances that refused `referenced` (older ones), by address, with when: asked without it for
+/// [`NO_REFERENCED_TTL`].
+fn no_referenced() -> &'static Mutex<HashMap<String, Instant>> {
+    static NO_REFERENCED: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    NO_REFERENCED.get_or_init(Default::default)
+}
+const NO_REFERENCED_TTL: Duration = Duration::from_secs(3_600);
 const BUDGET_PER_MINUTE: usize = 120;
 
 #[derive(Debug, thiserror::Error)]
@@ -711,9 +720,17 @@ pub struct SearchQuery {
     pub collapse: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<usize>,
+    /// Only what someone referenced on Pubky, no card that only an imported catalogue has. A search
+    /// by `tags` always asks so ([`Self::only_referenced`]): Pinakes also finds a catalogue's own
+    /// labels by them, which nobody on Pubky gave.
+    pub referenced: bool,
 }
 
 impl SearchQuery {
+    fn only_referenced(&self) -> bool {
+        self.referenced || self.tags.is_some()
+    }
+
     pub fn tags(tags: &str) -> Self {
         Self {
             tags: Some(tags.to_string()),
@@ -769,6 +786,9 @@ impl SearchQuery {
         push("radius", &self.radius);
         push("collapse", &self.collapse);
         push("cursor", &self.cursor);
+        if self.only_referenced() {
+            v.push(("referenced", "true".to_string()));
+        }
         if let Some(l) = self.limit {
             v.push(("limit", l.clamp(1, MAX_LIMIT).to_string()));
         }
@@ -1010,8 +1030,8 @@ impl PinakesClient {
 
     /// Whether this instance has MusicBrainz's labels: what `/v1/info` says, and when it doesn't list
     /// its catalogues, whether one of [`WELL_KNOWN_LABELLED`] comes back with labels. That question
-    /// is asked about once a day: `kept`, the last answer, is good until then. An error says nothing
-    /// new, so the caller goes on with `kept`. Every request is sent once (`429`/`503` come back).
+    /// is asked about once a day, after a no once an hour: `kept`, the last answer, is good until
+    /// then. An error says nothing new, so the caller goes on with `kept`. Every request is sent once (`429`/`503` come back).
     pub async fn musicbrainz_labels(
         &self,
         kept: Option<&LabelsCheck>,
@@ -1027,7 +1047,14 @@ impl PinakesClient {
             return Ok(found(on, false));
         }
         // (a clock set back doesn't keep an answer for longer)
-        let good = |k: &&LabelsCheck| k.base == self.base && (0..LABELS_CHECK_SECS).contains(&(now - k.at));
+        let good = |k: &&LabelsCheck| {
+            let secs = if k.on {
+                LABELS_CHECK_SECS
+            } else {
+                NO_LABELS_CHECK_SECS
+            };
+            k.base == self.base && (0..secs).contains(&(now - k.at))
+        };
         if let Some(k) = kept.filter(good) {
             return Ok(k.clone());
         }
@@ -1038,8 +1065,28 @@ impl PinakesClient {
         Ok(found(cards.iter().any(labelled), true))
     }
 
+    /// `GET /v1/search`. An older instance refuses `referenced` (400): asked once more without it,
+    /// and when that works, without it from then on.
     pub async fn search(&self, query: &SearchQuery) -> Result<SearchResponse, PinakesError> {
-        let pairs = query.to_pairs();
+        let mut pairs = query.to_pairs();
+        let refused = |at: &Instant| at.elapsed() < NO_REFERENCED_TTL;
+        let memo = || no_referenced().lock().expect("referenced memo");
+        let with = query.only_referenced() && !memo().get(&self.base).is_some_and(refused);
+        if with {
+            match self.search_pairs(&pairs).await {
+                Err(PinakesError::BadRequest(_)) => {}
+                answer => return answer,
+            }
+        }
+        pairs.retain(|(k, _)| *k != "referenced");
+        let answer = self.search_pairs(&pairs).await;
+        if with && answer.is_ok() {
+            memo().insert(self.base.clone(), Instant::now());
+        }
+        answer
+    }
+
+    async fn search_pairs(&self, pairs: &[(&'static str, String)]) -> Result<SearchResponse, PinakesError> {
         let borrowed: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let url = crate::nexus::with_query(&self.url("/search"), &borrowed);
         let resp = self.send(|| self.http.get(&url)).await?;
@@ -1291,6 +1338,7 @@ mod tests {
             collapse: x(),
             cursor: x(),
             limit: Some(1),
+            referenced: true,
         };
         let taken: Vec<String> =
             serde_json::from_str(include_str!("../tests/fixtures/pinakes/search-parameters.json")).unwrap();
@@ -1320,6 +1368,65 @@ mod tests {
         b.acquire().await;
         b.acquire().await;
         assert!(t.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn a_search_by_tags_asks_only_for_what_people_referenced() {
+        let sent = |q: SearchQuery| q.to_pairs().iter().any(|p| *p == ("referenced", "true".into()));
+        assert!(sent(SearchQuery::tags("techno")));
+        assert!(sent(SearchQuery {
+            sort: Some("recent".into()),
+            referenced: true,
+            ..Default::default()
+        }));
+        // A search for words also finds music nobody on Pubky knows yet
+        assert!(!sent(SearchQuery {
+            q: Some("techno".into()),
+            ..Default::default()
+        }));
+        assert!(!sent(SearchQuery::key("isrc:GBUM71029604")));
+    }
+
+    /// A stand-in Pinakes that answers 400 to a search with one of `refused`, and the searches it
+    /// was asked.
+    async fn searched(refused: &'static [&'static str]) -> (PinakesClient, Arc<Mutex<Vec<String>>>) {
+        use axum::{extract::RawQuery, http, response::IntoResponse, routing, Json, Router};
+        let asked: Arc<Mutex<Vec<String>>> = Default::default();
+        let noted = asked.clone();
+        let search = move |RawQuery(q): RawQuery| async move {
+            let q = q.unwrap_or_default();
+            noted.lock().unwrap().push(q.clone());
+            if refused.iter().any(|r| q.contains(r)) {
+                let e = Json(serde_json::json!({ "error": "a query parameter could not be read" }));
+                return (http::StatusCode::BAD_REQUEST, e).into_response();
+            }
+            Json(serde_json::json!({ "items": [] })).into_response()
+        };
+        let app = Router::new().route("/v1/search", routing::get(search));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (PinakesClient::with_user_agent(&base, "test").unwrap(), asked)
+    }
+
+    #[tokio::test]
+    async fn an_older_pinakes_is_asked_once_more_without_referenced() {
+        let (p, asked) = searched(&["referenced"]).await;
+        for _ in 0..2 {
+            assert!(p.search(&SearchQuery::tags("techno")).await.is_ok());
+        }
+        let first = "tags=techno&referenced=true";
+        assert_eq!(*asked.lock().unwrap(), [first, "tags=techno", "tags=techno"]);
+
+        // A query refused for another reason says nothing about `referenced`
+        let (p, asked) = searched(&["window"]).await;
+        let bad = SearchQuery {
+            window: Some("x".into()),
+            ..SearchQuery::tags("techno")
+        };
+        assert!(p.search(&bad).await.is_err());
+        assert!(p.search(&SearchQuery::tags("techno")).await.is_ok());
+        assert_eq!(asked.lock().unwrap().last().unwrap(), first);
     }
 
     /// A stand-in Pinakes: its `/v1/info`, the labels its lookup gives every link (`Err`: a
@@ -1382,8 +1489,14 @@ mod tests {
         assert_eq!(asked_of(&asked), 2);
 
         let (bare, asked) = stand_in(old(), Ok(vec![])).await;
-        assert!(!bare.musicbrainz_labels(Some(&kept), 1_001).await.unwrap().on);
+        let no = bare.musicbrainz_labels(Some(&kept), 1_001).await.unwrap();
+        assert!(!no.on);
         assert_eq!(asked_of(&asked), 1, "another address is asked for itself");
+        // A no is asked again after an hour
+        for (later, asked_then) in [(3_599, 1), (3_600, 2)] {
+            bare.musicbrainz_labels(Some(&no), 1_001 + later).await.unwrap();
+            assert_eq!(asked_of(&asked), asked_then, "{later} s later");
+        }
 
         // A check that fails says nothing: the caller keeps its yes
         let (busy, _) = stand_in(old(), Err(429)).await;

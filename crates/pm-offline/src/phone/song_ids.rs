@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use pm_library::musicbrainz::{gap_after, MusicBrainzClient, MusicBrainzConfig};
 use pm_library::suggested_tags::{artist_uri, recording_uri};
 use pm_library::LibraryError;
-use pm_model::ids::{parse_pinakes_uri, Isrc, MusicUri};
+use pm_model::ids::{parse_pinakes_uri, Isrc, Mbid, MusicUri};
 use pm_pubky::tags_util::{ERROR_RETRY_SECS, NONE_RETRY_SECS, OK_REFRESH_SECS};
 use pm_sources::SourceError;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,9 @@ use std::time::Duration;
 
 /// The newest songs of the person's that are looked up.
 pub(super) const MAX_SONGS: usize = 500;
-/// Of a recording's artists, the first ones (as MusicBrainz credits them).
+/// Of an ISRC's recordings, the first ones: MusicBrainz can have several, and Pinakes labels for any.
+pub(super) const MAX_RECORDINGS: usize = 3;
+/// Of their artists, the first ones (as MusicBrainz credits them).
 pub(super) const MAX_ARTISTS: usize = 3;
 const MAX_PER_PASS: usize = 25;
 /// How long a service may take to name a song's ISRC.
@@ -37,14 +39,37 @@ pub struct SongIsrc {
 /// What MusicBrainz has under an ISRC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct IsrcIds {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recording: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recordings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artists: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artist_names: Vec<String>,
     #[serde(default)]
     pub next_retry_at: i64,
+}
+
+impl IsrcIds {
+    fn of(found: Vec<(Mbid, Vec<(Mbid, String)>)>) -> Self {
+        let mut ids = Self::default();
+        for (recording, artists) in found.into_iter().take(MAX_RECORDINGS) {
+            ids.recordings.push(recording.to_string());
+            for (id, name) in artists {
+                let id = id.to_string();
+                if ids.artists.len() < MAX_ARTISTS && !ids.artists.contains(&id) {
+                    ids.artists.push(id);
+                    ids.artist_names.push(name);
+                }
+            }
+        }
+        ids
+    }
+
+    /// Their MusicBrainz links, with their kinds.
+    fn links(&self) -> impl Iterator<Item = (String, &'static str)> + '_ {
+        let recordings = self.recordings.iter().map(|r| (recording_uri(r), "track"));
+        recordings.chain(self.artists.iter().map(|a| (artist_uri(a), "artist")))
+    }
 }
 
 /// `uri` (canonical) as a song this looks up: a TIDAL or Qobuz song, or an ISRC's MusicBrainz link.
@@ -74,6 +99,12 @@ pub(super) fn isrc_of(l: &data::Local, uri: &str) -> Option<String> {
 /// What MusicBrainz said of the song behind a canonical link.
 pub(super) fn ids_of<'a>(l: &'a data::Local, uri: &str) -> Option<&'a IsrcIds> {
     l.suggested_isrc_ids.get(&isrc_of(l, uri)?)
+}
+
+/// Whether Pinakes gave labels under the song's MusicBrainz IDs.
+pub(super) fn labelled(l: &data::Local, uri: &str) -> bool {
+    let has = |u: &str| l.suggested_cache.get(u).is_some_and(|r| r.status == "ok");
+    ids_of(l, uri).is_some_and(|ids| ids.links().any(|(u, _)| has(&u)))
 }
 
 /// Whether the song's ISRC or its MusicBrainz IDs are still to be asked for, or again. Without
@@ -120,18 +151,15 @@ pub(super) fn songs(l: &data::Local) -> Vec<String> {
 
 /// The MusicBrainz links of those songs, with their kinds: what to ask Pinakes for.
 pub(super) fn links(l: &data::Local) -> Vec<(String, &'static str)> {
-    let mut out = Vec::new();
-    for ids in songs(l).iter().filter_map(|u| ids_of(l, u)) {
-        out.extend(ids.recording.iter().map(|r| (recording_uri(r), "track")));
-        out.extend(ids.artists.iter().map(|a| (artist_uri(a), "artist")));
-    }
-    out
+    let songs = songs(l);
+    let ids = songs.iter().filter_map(|u| ids_of(l, u));
+    ids.flat_map(IsrcIds::links).collect()
 }
 
 /// The recordings known only as another link's song: no songs of their own.
 pub(super) fn recordings(l: &data::Local) -> HashSet<String> {
     let ids = l.suggested_isrc_ids.values();
-    ids.filter_map(|i| i.recording.as_deref().map(recording_uri))
+    ids.flat_map(|i| i.recordings.iter().map(|r| recording_uri(r)))
         .collect()
 }
 
@@ -150,7 +178,7 @@ pub(super) fn with_ids(l: &data::Local, sources: &[(&str, &str)]) -> (Vec<(Strin
         push(from, (*uri).to_string());
         let canon = parse_pinakes_uri(uri).unwrap_or_else(|| (*uri).to_string());
         if let Some(ids) = (*from == "song").then(|| ids_of(l, &canon)).flatten() {
-            if let Some(r) = &ids.recording {
+            for r in &ids.recordings {
                 push("song", recording_uri(r));
             }
             artists.extend(ids.artists.iter().map(|a| artist_uri(a)));
@@ -200,18 +228,32 @@ async fn ask_service(p: &Arc<Phone>, svc: &str, id: &str) -> Result<Option<Strin
     }
 }
 
-/// Keeps what was learnt about a song, and forgets songs that are no longer among [`songs`].
-fn keep(p: &Phone, f: impl FnOnce(&mut data::Local)) -> bool {
+/// Saves what a pass learnt (`from`), and forgets songs that are no longer among [`songs`], with the
+/// labels of recordings that were only theirs (each would count as a song of its own).
+fn keep(p: &Phone, from: data::Local) -> bool {
     data::change(p, |l| {
-        f(l);
+        l.suggested_song_isrc = from.suggested_song_isrc;
+        l.suggested_isrc_ids = from.suggested_isrc_ids;
         if l.suggested_song_isrc.len() > MAX_SONGS || l.suggested_isrc_ids.len() > MAX_SONGS {
+            let before = recordings(l);
             let songs: HashSet<String> = songs(l).into_iter().collect();
             l.suggested_song_isrc.retain(|u, _| songs.contains(u));
             let isrcs: HashSet<String> = songs.iter().filter_map(|u| isrc_of(l, u)).collect();
             l.suggested_isrc_ids.retain(|i, _| isrcs.contains(i));
+            let (after, own) = (recordings(l), own_links(l));
+            for gone in before.difference(&after).filter(|u| !own.contains(*u)) {
+                l.suggested_cache.remove(gone);
+            }
         }
     })
     .is_ok()
+}
+
+/// The canonical links the person opened, tagged or bookmarked themselves.
+fn own_links(l: &data::Local) -> HashSet<String> {
+    let tagged = l.tags.values().map(|t| &t.uri);
+    let all = l.suggested_wanted.keys().chain(l.bookmarks.keys()).chain(tagged);
+    all.filter_map(|u| parse_pinakes_uri(u)).collect()
 }
 
 fn musicbrainz(p: &Phone, interval: Duration) -> Option<MusicBrainzClient> {
@@ -229,17 +271,30 @@ fn musicbrainz(p: &Phone, interval: Duration) -> Option<MusicBrainzClient> {
 }
 
 /// Asks for the ISRCs and MusicBrainz IDs that are due, newest songs first, `interval` apart (longer
-/// once MusicBrainz asks for it). Whether more wait that can be asked now.
+/// once MusicBrainz asks for it), and saves them together. Whether more wait that can be asked now.
 pub(super) async fn look_up(p: &Arc<Phone>, start_epoch: u64, interval: Duration) -> bool {
-    let (Some(mb), Ok(l)) = (musicbrainz(p, interval), data::load(p)) else {
+    let (Some(mb), Ok(mut l)) = (musicbrainz(p, interval), data::load(p)) else {
         return false;
     };
-    let now = super::suggested::now_unix();
-    let mut todo = songs(&l);
-    todo.retain(|u| due(&l, u, now) && (isrc_of(&l, u).is_some() || answers(p, u)));
+    let mut learnt = false;
+    let more = ask(p, &mb, &mut l, &mut learnt, start_epoch, interval).await;
+    (!learnt || keep(p, l)) && more
+}
+
+/// One pass of [`look_up`], into `l`; `learnt` once there is something to save.
+async fn ask(
+    p: &Arc<Phone>,
+    mb: &MusicBrainzClient,
+    l: &mut data::Local,
+    learnt: &mut bool,
+    start_epoch: u64,
+    interval: Duration,
+) -> bool {
+    let now = super::suggested::now_unix;
+    let mut todo = songs(l);
+    todo.retain(|u| due(l, u, now()) && (isrc_of(l, u).is_some() || answers(p, u)));
     let mut more = todo.len() > MAX_PER_PASS;
     todo.truncate(MAX_PER_PASS);
-    drop(l);
 
     let mut silent: HashSet<&'static str> = HashSet::new();
     let (mut gap, mut refusals, mut errors) = (Duration::ZERO, 0, 0);
@@ -249,15 +304,15 @@ pub(super) async fn look_up(p: &Arc<Phone>, start_epoch: u64, interval: Duration
             refusals = mb.refusals();
             tokio::time::sleep(gap.max(interval)).await;
         }
-        let Ok(l) = data::load(p) else { return false };
-        if p.closed() || p.pinakes_epoch() != start_epoch || !super::suggested::enabled(&l) {
+        let on = data::load(p).is_ok_and(|l| super::suggested::enabled(&l));
+        if super::suggested::halted(p) || p.pinakes_epoch() != start_epoch || !on {
             return false;
         }
         // (another song of this pass can have had the same ISRC)
-        if !due(&l, uri, super::suggested::now_unix()) {
+        if !due(l, uri, now()) {
             continue;
         }
-        let isrc = match (isrc_of(&l, uri), song_of(uri)) {
+        let isrc = match (isrc_of(l, uri), song_of(uri)) {
             (Some(isrc), _) => isrc,
             (None, Some(Song::Service(svc, id))) if !silent.contains(svc) => {
                 let answer = ask_service(p, svc, &id).await;
@@ -276,13 +331,10 @@ pub(super) async fn look_up(p: &Arc<Phone>, start_epoch: u64, interval: Duration
                 let isrc = isrc.and_then(|i| Isrc::parse(&i).ok()).map(|i| i.to_string());
                 let row = SongIsrc {
                     isrc: isrc.clone(),
-                    next_retry_at: super::suggested::now_unix() + wait,
+                    next_retry_at: now() + wait,
                 };
-                if !keep(p, |l| {
-                    l.suggested_song_isrc.insert(uri.clone(), row);
-                }) {
-                    return false;
-                }
+                l.suggested_song_isrc.insert(uri.clone(), row);
+                *learnt = true;
                 match isrc {
                     Some(isrc) => isrc,
                     None => continue,
@@ -291,37 +343,29 @@ pub(super) async fn look_up(p: &Arc<Phone>, start_epoch: u64, interval: Duration
             _ => continue,
         };
         // (the ISRC just learnt can be one that is known)
-        if data::load(p).is_ok_and(|l| !due(&l, uri, super::suggested::now_unix())) {
+        if !due(l, uri, now()) {
             continue;
         }
         let Ok(code) = Isrc::parse(&isrc) else { continue };
-        let (found, wait) = match mb.isrc_recording_and_artists(&code).await {
-            Ok(Some(found)) => (Some(found), OK_REFRESH_SECS),
-            Ok(None) => (None, NONE_RETRY_SECS),
+        let (found, wait) = match mb.isrc_recordings_and_artists(&code).await {
+            Ok(found) if found.is_empty() => (found, NONE_RETRY_SECS),
+            Ok(found) => (found, OK_REFRESH_SECS),
             // Not reachable: the next pass asks
             Err(LibraryError::MusicBrainzNetwork(_)) => return false,
             Err(e) => {
                 tracing::debug!(%isrc, "phone mode: MusicBrainz did not answer: {e}");
-                (None, ERROR_RETRY_SECS)
+                (Vec::new(), ERROR_RETRY_SECS)
             }
         };
         errors = if wait == ERROR_RETRY_SECS { errors + 1 } else { 0 };
-        let kept = keep(p, |l| {
-            let ids = l.suggested_isrc_ids.entry(isrc).or_default();
-            ids.next_retry_at = super::suggested::now_unix() + wait;
-            // (what was known stays when there is no new answer)
-            if let Some((recording, artists)) = found {
-                let (artists, names): (Vec<_>, Vec<_>) = artists
-                    .into_iter()
-                    .take(MAX_ARTISTS)
-                    .map(|(id, name)| (id.to_string(), name))
-                    .unzip();
-                ids.recording = Some(recording.to_string());
-                ids.artists = artists;
-                ids.artist_names = names;
-            }
-        });
-        if !kept || errors >= 3 {
+        let ids = l.suggested_isrc_ids.entry(isrc).or_default();
+        // (what was known stays when there is no new answer)
+        if !found.is_empty() {
+            *ids = IsrcIds::of(found);
+        }
+        ids.next_retry_at = now() + wait;
+        *learnt = true;
+        if errors >= 3 {
             return false;
         }
     }
@@ -351,8 +395,22 @@ mod tests {
         tidal: Mutex<Vec<String>>,
         musicbrainz: Mutex<Vec<String>>,
         looked_up: Mutex<Vec<String>>,
+        resolved: Mutex<Vec<String>>,
         /// MusicBrainz knows no ISRC
         unknown: bool,
+        /// ... or three more recordings of it, and Pinakes has labels for the second
+        several: bool,
+        /// The phone, whose app leaves the screen at a resolve when `leaves` is set
+        phone: std::sync::OnceLock<std::sync::Weak<Phone>>,
+        leaves: std::sync::atomic::AtomicBool,
+        /// Whether `data.json` had an ISRC when MusicBrainz was asked
+        saved_before: Mutex<Vec<bool>>,
+    }
+
+    impl World {
+        fn phone(&self) -> Arc<Phone> {
+            self.phone.get().unwrap().upgrade().unwrap()
+        }
     }
 
     impl World {
@@ -367,28 +425,56 @@ mod tests {
     }
 
     async fn track(State(w): State<Arc<World>>, Path(id): Path<String>) -> Json<Value> {
+        let isrc = match id.as_str() {
+            "42" => "NL-ABC-12-34567".to_string(),
+            id => format!("NLABC12{id:0>5}"),
+        };
         w.tidal.lock().unwrap().push(id);
         // (the title is another artist's: nothing goes by it)
-        Json(json!({ "id": 42, "title": "Bohemian Rhapsody", "isrc": "NL-ABC-12-34567" }))
+        Json(json!({ "id": 42, "title": "Bohemian Rhapsody", "isrc": isrc }))
     }
 
     async fn isrc(State(w): State<Arc<World>>, Path(isrc): Path<String>) -> Response {
         w.musicbrainz.lock().unwrap().push(isrc);
+        let saved = data::load(&w.phone()).unwrap();
+        let saved = !saved.suggested_song_isrc.is_empty() || !saved.suggested_isrc_ids.is_empty();
+        w.saved_before.lock().unwrap().push(saved);
         if w.unknown {
             return StatusCode::NOT_FOUND.into_response();
         }
         let artist = json!({ "name": "Dr. X", "artist": { "id": ART, "name": "Dr. X" } });
-        Json(json!({ "recordings": [{ "id": REC, "artist-credit": [artist] }] })).into_response()
+        let mut ids = vec![REC.to_string()];
+        if w.several {
+            ids.extend((2..=4).map(|n| REC.replace("11111111-", &format!("1111111{n}-"))));
+        }
+        let recording = |id| json!({ "id": id, "artist-credit": [artist] });
+        Json(json!({ "recordings": ids.iter().map(recording).collect::<Vec<_>>() })).into_response()
     }
 
     async fn lookup(State(w): State<Arc<World>>, Json(body): Json<Value>) -> Json<Vec<Value>> {
         let uris: Vec<String> = serde_json::from_value(body["uris"].clone()).unwrap();
         w.looked_up.lock().unwrap().extend(uris.iter().cloned());
         let known = pm_pubky::pinakes::WELL_KNOWN_LABELLED;
-        let labelled = |u: &String| u.contains(ART) || known.contains(&u.as_str());
-        let card =
-            |u| json!({ "id": "c", "uri": u, "status": "ok", "labels": ["hard-techno", "dr-x", "gabber"] });
+        let second = |u: &str| u.contains("11111112-");
+        let labelled = |u: &String| u.contains(ART) || second(u) || known.contains(&u.as_str());
+        let card = |u: String| {
+            let labels: &[&str] = if second(&u) {
+                &["acid"]
+            } else {
+                &["hard-techno", "dr-x", "gabber"]
+            };
+            json!({ "id": "c", "uri": u, "status": "ok", "labels": labels })
+        };
         Json(uris.into_iter().filter(labelled).map(card).collect())
+    }
+
+    async fn resolve(State(w): State<Arc<World>>, Json(body): Json<Value>) -> StatusCode {
+        let uri = body["uri"].as_str().unwrap().to_string();
+        w.resolved.lock().unwrap().push(uri);
+        if w.leaves.load(std::sync::atomic::Ordering::SeqCst) {
+            w.phone().set_on_screen(false);
+        }
+        StatusCode::NOT_FOUND
     }
 
     async fn phone(world: Arc<World>, dir: &tempfile::TempDir) -> Arc<Phone> {
@@ -397,8 +483,8 @@ mod tests {
             .route("/isrc/{isrc}", get(isrc))
             .route("/v1/info", get(|| async { Json(json!({ "version": "0.2.0" })) }))
             .route("/v1/resources/lookup", post(lookup))
-            .route("/v1/resolve", post(|| async { StatusCode::NOT_FOUND }))
-            .with_state(world);
+            .route("/v1/resolve", post(resolve))
+            .with_state(world.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -413,6 +499,7 @@ mod tests {
             },
         })
         .unwrap();
+        world.phone.set(Arc::downgrade(&p)).unwrap();
         p.set_pinakes_base(&base);
         p.set_musicbrainz_base(&base);
         let session = pm_sources::tidal::full::Session {
@@ -498,6 +585,134 @@ mod tests {
         assert_eq!((asked, world.asked()), ((1, 1, 1), (1, 1, 1)));
         // A suggestion is no tag of the person's, and nothing waits to be written for it
         assert!(l.tags.is_empty() && l.pending.is_empty());
+        // It has what it needs: its link isn't resolved too, and it isn't waiting
+        assert!(world.resolved.lock().unwrap().is_empty());
+        let status = suggested::status(State(p.clone())).await.into_body();
+        let status = axum::body::to_bytes(status, usize::MAX).await.unwrap();
+        let status: Value = serde_json::from_slice(&status).unwrap();
+        assert_eq!((&status["with_tags"], &status["waiting"]), (&json!(1), &json!(0)));
+    }
+
+    #[tokio::test]
+    async fn an_isrcs_second_recording_gives_its_labels_too() {
+        let world = Arc::new(World {
+            several: true,
+            ..Default::default()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world, &dir).await;
+        suggested::pass(&p).await;
+        let l = data::load(&p).unwrap();
+        assert_eq!(ids_of(&l, LINK).unwrap().recordings.len(), MAX_RECORDINGS);
+        assert_eq!(ids_of(&l, LINK).unwrap().artists, [ART]);
+        let got = labels(&p);
+        assert_eq!(got[0], ("song".to_string(), "acid".to_string()), "{got:?}");
+        assert_eq!(suggested::merged_songs(&p, &l).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn what_a_pass_learns_is_saved_once() {
+        let world: Arc<World> = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world.clone(), &dir).await;
+        data::change(&p, |l| {
+            l.bookmarks.insert("https://tidal.com/track/7".into(), 1);
+            l.bookmarks.insert("https://tidal.com/track/8".into(), 1);
+        })
+        .unwrap();
+        suggested::pass(&p).await;
+        assert_eq!(*world.saved_before.lock().unwrap(), [false; 3]);
+        assert_eq!(data::load(&p).unwrap().suggested_isrc_ids.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn slow_resolves_are_few_and_wait_for_the_screen() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let world: Arc<World> = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world.clone(), &dir).await;
+        data::change(&p, |l| {
+            for n in 1..=60 {
+                l.bookmarks.insert(format!("https://tidal.com/album/{n}"), n);
+            }
+        })
+        .unwrap();
+        let resolved = || world.resolved.lock().unwrap().len();
+
+        // The app leaves the screen: nothing more is asked, also not for a song played meanwhile
+        world.leaves.store(true, SeqCst);
+        suggested::pass(&p).await;
+        assert_eq!(resolved(), 1);
+        let looked_up = world.looked_up.lock().unwrap().len();
+        suggested::mark_wanted(&p, "https://tidal.com/track/9", "track");
+        suggested::pass(&p).await;
+        let now = world.looked_up.lock().unwrap().len();
+        assert_eq!((resolved(), now), (1, looked_up));
+
+        // Back on it: the rest goes on by itself, up to the few of one start of the app
+        world.leaves.store(false, SeqCst);
+        p.set_on_screen(true);
+        for _ in 0..500 {
+            if resolved() == 12 && !p.suggested_busy.load(SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(world.looked_up.lock().unwrap().len() > looked_up);
+        suggested::pass(&p).await;
+        assert_eq!(resolved(), 12);
+
+        // The app started again, twice: the day has its own few
+        for _ in 0..2 {
+            p.suggested_resolves.store(0, SeqCst);
+            suggested::pass(&p).await;
+            suggested::pass(&p).await;
+            assert_eq!(resolved(), 24);
+        }
+        data::change(&p, |l| l.suggested_day_window -= 86_400).unwrap();
+        suggested::pass(&p).await;
+        assert_eq!(resolved(), 36);
+    }
+
+    #[tokio::test]
+    async fn a_song_no_longer_looked_after_leaves_no_song_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(Default::default(), &dir).await;
+        let recording = |n: usize| format!("11111111-1111-4111-8111-{n:012}");
+        data::change(&p, |l| {
+            l.suggested_wanted.clear();
+            for n in 0..=MAX_SONGS {
+                let link = format!("https://tidal.com/track/{}", 1_000 + n);
+                let isrc = format!("NLABC12{n:05}");
+                l.bookmarks.insert(link.clone(), 1_000_000 * n as i64);
+                let row = SongIsrc {
+                    isrc: Some(isrc.clone()),
+                    next_retry_at: 0,
+                };
+                l.suggested_song_isrc.insert(link, row);
+                let ids = IsrcIds {
+                    recordings: vec![recording(n)],
+                    ..Default::default()
+                };
+                l.suggested_isrc_ids.insert(isrc, ids);
+                let uri = recording_uri(&recording(n));
+                let row = data::StoredSuggested {
+                    uri: uri.clone(),
+                    kind: "track".into(),
+                    status: "ok".into(),
+                    ..Default::default()
+                };
+                l.suggested_cache.insert(uri, row);
+            }
+        })
+        .unwrap();
+        assert!(keep(&p, data::load(&p).unwrap()));
+        let l = data::load(&p).unwrap();
+        assert_eq!(l.suggested_isrc_ids.len(), MAX_SONGS);
+        assert!(!l.suggested_cache.contains_key(&recording_uri(&recording(0))));
+        assert_eq!(l.suggested_cache.len(), MAX_SONGS);
+        // (its bookmark is still a song: 501 of them, not 502)
+        assert_eq!(suggested::merged_songs(&p, &l).len(), MAX_SONGS + 1);
     }
 
     #[tokio::test]
@@ -513,6 +728,7 @@ mod tests {
         }
         assert!(labels(&p).is_empty());
         assert_eq!(world.asked(), (1, 1, 0));
+        assert_eq!(*world.resolved.lock().unwrap(), [LINK], "the second way, once");
         // Weeks later: MusicBrainz again, TIDAL not (an ISRC doesn't change)
         data::change(&p, |l| {
             for ids in l.suggested_isrc_ids.values_mut() {

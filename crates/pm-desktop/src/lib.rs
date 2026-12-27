@@ -1695,10 +1695,12 @@ pub fn run() {
                 match event {
                     tauri::WindowEvent::Suspended => {
                         ring_wait::left();
+                        phone::screen_changed();
                         page_event(app, "pmdesktop:suspended");
                     }
                     tauri::WindowEvent::Resumed => {
                         ring_wait::back();
+                        phone::screen_changed();
                         // The page hears it too: the WebView doesn't always tell it it was out of
                         // sight (the in-app player checks its sound came back, app.js)
                         page_event(app, "pmdesktop:resumed");

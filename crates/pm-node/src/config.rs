@@ -521,6 +521,8 @@ impl NodeConfig {
     /// when no usable contact is set, since every upstream requires one.
     pub fn pubky_config(&self) -> anyhow::Result<PmPubkyConfig> {
         let mut c = self.pubky.clone();
+        // (a former default in the file is the present one, for the commands as for the node)
+        c.pinakes_base = pm_pubky::config::current_pinakes_base(&c.pinakes_base).to_string();
         if !self.contact.is_empty() {
             c.user_agent_contact = self.contact.clone();
         }
@@ -568,6 +570,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_commands_leave_a_former_default_pinakes_too() {
+        let asked = |base: &str| {
+            let mut cfg = NodeConfig {
+                contact: "test@example.org".into(),
+                ..Default::default()
+            };
+            cfg.pubky.pinakes_base = base.into();
+            cfg.pubky_config().unwrap().pinakes_base
+        };
+        let now = pm_pubky::config::DEFAULT_PINAKES_BASE;
+        assert_eq!(asked("https://pinakes.pubky.org"), now);
+        assert_eq!(
+            asked("https://pinakes.example.org"),
+            "https://pinakes.example.org"
+        );
+    }
 
     #[test]
     fn a_restored_config_fills_only_empty_service_keys() {

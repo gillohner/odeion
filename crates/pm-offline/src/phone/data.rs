@@ -235,10 +235,11 @@ pub struct Local {
     pub suggested_enabled: Option<bool>,
     #[serde(default)]
     pub suggested_cooldown_until: i64,
+    /// The slow resolves of the day that began then.
     #[serde(default)]
-    pub suggested_hour_window: i64,
+    pub suggested_day_window: i64,
     #[serde(default)]
-    pub suggested_hour_used: u32,
+    pub suggested_day_used: u32,
     #[serde(default)]
     pub suggested_pinakes_base: Option<String>,
     #[serde(default)]
@@ -477,7 +478,8 @@ pub(crate) fn discovery() -> Option<Arc<pm_pubky::Discovery>> {
     static D: OnceLock<Option<Arc<pm_pubky::Discovery>>> = OnceLock::new();
     D.get_or_init(|| {
         let cfg = pubky_config();
-        let pinakes = pm_pubky::PinakesClient::new(&cfg).ok()?;
+        let agent = pm_sources::lyrics::phone_user_agent();
+        let pinakes = pm_pubky::PinakesClient::with_user_agent(&cfg.pinakes_base, &agent).ok()?;
         let nexus = pm_pubky::NexusClient::new(&cfg).ok()?;
         Some(Arc::new(pm_pubky::Discovery::new(pinakes, nexus)))
     })

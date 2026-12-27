@@ -163,6 +163,11 @@ pub struct Phone {
     pinakes: std::sync::RwLock<PinakesState>,
     /// Prevents concurrent background suggested-tag passes.
     pub(crate) suggested_busy: std::sync::atomic::AtomicBool,
+    /// The slow resolves for suggested tags since the app started.
+    pub(crate) suggested_resolves: std::sync::atomic::AtomicU32,
+    /// The app is off the screen ([`Phone::set_on_screen`]), and suggested tags wait for it.
+    pub(crate) off_screen: std::sync::atomic::AtomicBool,
+    pub(crate) suggested_waits: std::sync::atomic::AtomicBool,
     /// Whether phone mode was left, and whether its sync runs.
     life: std::sync::Mutex<Life>,
     /// Last data sync failure message (e.g. homeserver unreachable or missing permission).
@@ -263,6 +268,9 @@ impl Phone {
                 base: pm_pubky::config::DEFAULT_PINAKES_BASE.into(),
             }),
             suggested_busy: std::sync::atomic::AtomicBool::new(false),
+            suggested_resolves: Default::default(),
+            off_screen: Default::default(),
+            suggested_waits: Default::default(),
             life: Default::default(),
             sync_error: Default::default(),
             missing_caps: Default::default(),
@@ -336,6 +344,17 @@ impl Phone {
         *self.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
         // A sync waiting for its next pass sees it now
         self.sync_now.notify_one();
+    }
+
+    /// The app left the screen, or is back on it (only Android says so): off the screen nothing is
+    /// asked for suggested tags, and what was left goes on when it is back. That starts a task:
+    /// call it with `true` inside the async runtime.
+    pub fn set_on_screen(self: &Arc<Self>, on: bool) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.off_screen.store(!on, SeqCst);
+        if on && self.suggested_waits.swap(false, SeqCst) {
+            suggested::spawn_if_idle(self);
+        }
     }
 
     /// Whether phone mode was left ([`Phone::close`]).

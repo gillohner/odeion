@@ -10,7 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use pm_pubky::pinakes::{Card, PinakesClient, SearchQuery};
+use pm_pubky::pinakes::{Card, SearchQuery};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -34,19 +34,6 @@ pub(crate) struct HomeQuery {
     window: Option<String>,
     limit: Option<usize>,
     labels: Option<String>,
-}
-
-fn client() -> Option<&'static PinakesClient> {
-    static C: OnceLock<Option<PinakesClient>> = OnceLock::new();
-    C.get_or_init(|| {
-        // No contact of the person's goes out: the app's plain name
-        let cfg = pm_pubky::PmPubkyConfig {
-            user_agent_contact: "Odeion app".into(),
-            ..Default::default()
-        };
-        PinakesClient::new(&cfg).ok()
-    })
-    .as_ref()
 }
 
 type Kept = Mutex<HashMap<String, (Instant, Value)>>;
@@ -136,7 +123,7 @@ pub(crate) async fn section(
                 return Json(v.clone()).into_response();
             }
         }
-        let Some(c) = client() else {
+        let Some(d) = super::data::discovery() else {
             return Json(json!({
                 "section": "tag",
                 "items": [],
@@ -153,7 +140,7 @@ pub(crate) async fn section(
             limit: Some(limit * 3),
             ..Default::default()
         };
-        let v = match c.search(&query).await {
+        let v = match d.pinakes().search(&query).await {
             Ok(page) => {
                 let tags: Vec<(String, i64)> = page
                     .facets
@@ -202,7 +189,7 @@ pub(crate) async fn section(
     if !tidal_on && !qobuz_on {
         return Json(json!({"section": name, "items": []})).into_response();
     }
-    let Some(c) = client() else {
+    let Some(d) = super::data::discovery() else {
         return Json(
             json!({"section": name, "items": [], "error": "Pinakes can't be reached from this phone"}),
         )
@@ -220,10 +207,12 @@ pub(crate) async fn section(
             type_: Some("MusicRecording,MusicAlbum,MusicGroup".into()),
             sort: Some("recent".into()),
             limit: Some(limit * 3),
+            // (newer versions of Pinakes list catalogue cards here too, after the others)
+            referenced: true,
             ..Default::default()
         },
     };
-    let v = match c.search(&query).await {
+    let v = match d.pinakes().search(&query).await {
         Ok(page) => {
             let items: Vec<Value> = page
                 .items

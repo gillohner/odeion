@@ -365,8 +365,14 @@ impl MusicBrainzClient {
         &self,
         isrc: &Isrc,
     ) -> Result<Option<(Mbid, Vec<(Mbid, String)>)>> {
+        Ok(self.isrc_recordings_and_artists(isrc).await?.into_iter().next())
+    }
+
+    /// Every recording carrying the ISRC, in MusicBrainz's order, each with its credited artists.
+    pub async fn isrc_recordings_and_artists(&self, isrc: &Isrc) -> Result<Vec<(Mbid, Vec<(Mbid, String)>)>> {
         let v = self.get(&format!("isrc/{isrc}"), &[("inc", "artists")]).await?;
-        Ok(v.and_then(|v| parse_isrc_recording_and_artists(&v)))
+        Ok(v.map(|v| parse_isrc_recordings_and_artists(&v))
+            .unwrap_or_default())
     }
 
     /// Entities linked to a URL in MusicBrainz's URL relationships. Empty if
@@ -485,9 +491,14 @@ pub fn parse_isrc_recordings(v: &Value) -> Vec<Mbid> {
         .unwrap_or_default()
 }
 
-pub fn parse_isrc_recording_and_artists(v: &Value) -> Option<(Mbid, Vec<(Mbid, String)>)> {
-    let recs = v.get("recordings").and_then(Value::as_array)?;
-    for rec in recs {
+pub fn parse_isrc_recordings_and_artists(v: &Value) -> Vec<(Mbid, Vec<(Mbid, String)>)> {
+    let mut out = Vec::new();
+    for rec in v
+        .get("recordings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let Some(rec_mbid) = mbid_at(rec, "id") else {
             continue;
         };
@@ -508,9 +519,9 @@ pub fn parse_isrc_recording_and_artists(v: &Value) -> Option<(Mbid, Vec<(Mbid, S
                     .collect()
             })
             .unwrap_or_default();
-        return Some((rec_mbid, artists));
+        out.push((rec_mbid, artists));
     }
-    None
+    out
 }
 
 pub fn parse_url_relations(v: &Value) -> Vec<(MusicEntity, Mbid)> {
