@@ -2,14 +2,14 @@
 //! source as it answers (`pm_sources::search::SourceAnswer`), with `x-pm-sources` naming the ones
 //! that will.
 
-use super::{qobuz, tidal, Phone};
+use super::{err, qobuz, source_err, tidal, Phone};
 use axum::body::Body;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use pm_sources::search::{hit_of, SearchHit, SourceAnswer};
 use pm_sources::types::SourceHit;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -61,34 +61,100 @@ fn tag_labels(q: &str, tags_param: Option<&str>) -> Vec<String> {
 }
 
 /// The phone's sources that answer a search in `scope` now.
+/// Internet Archive and Audius are non-unified (searched only when chosen in `in=…`), matching the
+/// node so slow free services never hold up everyday `everywhere` search.
 pub(crate) fn sources_for(p: &Phone, scope: &str) -> Vec<&'static str> {
     let songs = !p.songs.list().is_empty();
+    let active = p.active_sources();
     [
-        ("library", songs),
-        ("tidal", tidal::streams(p)),
-        ("qobuz", qobuz::streams(p)),
+        ("library", songs, true),
+        ("tidal", active.tidal, true),
+        ("qobuz", active.qobuz, true),
+        ("jamendo", active.jamendo, true),
+        ("audius", active.audius, false),
+        ("archive", active.archive, false),
     ]
     .into_iter()
-    .filter(|(id, on)| *on && (scope == "everywhere" || scope == *id))
-    .map(|(id, _)| id)
+    .filter(|(id, on, unified)| *on && (scope == *id || (scope == "everywhere" && *unified)))
+    .map(|(id, _, _)| id)
     .collect()
 }
 
-async fn one(p: &Arc<Phone>, source: &str, q: &str, limit: u32) -> Result<Vec<SourceHit>, String> {
+fn phone_audius_hit(mut h: SourceHit) -> SourceHit {
+    h.uri = Some(super::item::audius_queue_uri(&h.id, Some(&h.url)));
+    h
+}
+
+async fn one_source(
+    p: &Arc<Phone>,
+    source: &str,
+    q: &str,
+    limit: u32,
+) -> Result<Vec<SourceHit>, pm_sources::SourceError> {
+    p.ensure_source_on(source)?;
     match source {
         "tidal" => {
-            let sess = tidal::session(p).await.map_err(|e| e.message)?;
-            pm_sources::tidal::catalog::search(&p.http, &p.tidal.v1_base, &sess, q, limit)
-                .await
-                .map_err(|e| e.message)
+            let sess = tidal::session(p).await?;
+            pm_sources::tidal::catalog::search(&p.http, &p.tidal.v1_base, &sess, q, limit).await
         }
         "qobuz" => {
-            let (app, sess) = qobuz::ready(p).map_err(|e| e.message)?;
+            let (app, sess) = qobuz::ready(p)?;
             pm_sources::qobuz::search(&p.http, &app, &sess.token, q, limit)
                 .await
-                .map_err(|e| qobuz::failed(p, e).message)
+                .map_err(|e| qobuz::failed(p, e))
         }
-        _ => Err("not on this phone".into()),
+        "jamendo" => {
+            let e = p.jamendo.read().unwrap().clone();
+            pm_sources::jamendo::search(&p.guarded_http, &e, q, limit).await
+        }
+        "audius" => {
+            let base = p.audius_base.read().unwrap().clone();
+            let hits = pm_sources::audius::search(&p.guarded_http, &base, q, limit).await?;
+            Ok(hits.into_iter().map(phone_audius_hit).collect())
+        }
+        "archive" => {
+            let base = p.archive_base.read().unwrap().clone();
+            pm_sources::archive::search(&p.guarded_http, &base, q, limit).await
+        }
+        _ => Err(pm_sources::SourceError::not_found("not on this phone")),
+    }
+}
+
+async fn one(p: &Arc<Phone>, source: &str, q: &str, limit: u32) -> Result<Vec<SourceHit>, String> {
+    one_source(p, source, q, limit).await.map_err(|e| e.message)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SourceSearchParams {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct SourceSearchResults {
+    source: String,
+    items: Vec<SourceHit>,
+}
+
+/// `GET /v1/sources/{source}/search?q=&limit=`.
+pub(crate) async fn source_search(
+    State(p): State<Arc<Phone>>,
+    Path(source): Path<String>,
+    Query(q): Query<SourceSearchParams>,
+) -> Response {
+    if let Err(e) = p.ensure_source_on(&source) {
+        return source_err(e);
+    }
+    let term = q.q.trim();
+    if term.is_empty() {
+        return err(axum::http::StatusCode::BAD_REQUEST, "q is required");
+    }
+    let limit = q.limit.unwrap_or(30).clamp(1, 100);
+    match one_source(&p, &source, term, limit).await {
+        Ok(items) => axum::Json(SourceSearchResults { source, items }).into_response(),
+        Err(e) => source_err(e),
     }
 }
 

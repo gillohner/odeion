@@ -90,7 +90,7 @@ update-feed-fixture = []
 # Android emulator CI only (.github/workflows/android.yml, phone mode): phone mode is chosen and a
 # TIDAL session seeded at the first start, and TIDAL is the runner's stand-in at
 # ODEION_PHONE_FIXTURE_TIDAL (tools/android-phone-mode.py). Never in releases.
-phone-mode-fixture = []
+phone-mode-fixture = ["pm-offline/test-hooks"]
 
 [profile.release]
 lto = "thin"

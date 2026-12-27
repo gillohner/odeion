@@ -563,7 +563,7 @@ pub fn open_http_stream_with(
 
 /// Whether a fetch for `limit` (an item someone other than the owner queued) may connect to `ip`.
 pub fn allows(limit: FetchLimit, ip: std::net::IpAddr) -> bool {
-    pm_renderer::ip_allowed(ip, limit.peer, limit.lan)
+    pm_model::net::ip_allowed(ip, limit.peer, limit.lan)
 }
 
 /// DNS for a guarded fetch: only the addresses its [`FetchLimit`] allows.
@@ -1641,6 +1641,14 @@ mod tests {
             "0.1.2.3",
             "198.18.0.1",
             "240.0.0.1",
+            "192.0.0.170",
+            "192.0.2.1",
+            "fec0::1",
+            "::127.0.0.1",
+            "::ffff:0:a9fe:a9fe",
+            "100::1",
+            "2001::1",
+            "2001:db8::1",
             "64:ff9b::a9fe:a9fe",
             "2002:a9fe:a9fe::1",
             "64:ff9b::a01:203",
@@ -1650,6 +1658,12 @@ mod tests {
         }
         assert!(allows(lan, "10.1.2.3".parse().unwrap()));
         assert!(!allows(lan, "169.254.169.254".parse().unwrap()));
+        assert!(!allows(lan, "fec0::1".parse().unwrap()));
+        assert!(!allows(lan, "::127.0.0.1".parse().unwrap()));
+        assert!(!allows(lan, "::ffff:0:a9fe:a9fe".parse().unwrap()));
+        assert!(!allows(here.and(lan), "fec0::1".parse().unwrap()));
+        assert!(!allows(here.and(lan), "::127.0.0.1".parse().unwrap()));
+        assert!(!allows(here.and(lan), "::ffff:0:a9fe:a9fe".parse().unwrap()));
         assert!(
             !allows(lan, "64:ff9b::a9fe:a9fe".parse().unwrap()),
             "NAT64 to the metadata address"

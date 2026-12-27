@@ -134,17 +134,65 @@ pub(crate) async fn start(
     Path(source): Path<String>,
     Json(body): Json<Start>,
 ) -> Response {
-    if source != "tidal" && source != "qobuz" {
-        return err(StatusCode::NOT_FOUND, "downloads are from TIDAL or Qobuz");
+    if !matches!(source.as_str(), "tidal" | "qobuz" | "archive") {
+        return err(
+            StatusCode::NOT_FOUND,
+            "downloads are from TIDAL, Qobuz or Internet Archive",
+        );
     }
-    let it = match item::read_item(&p, &source, &body.id).await {
-        Ok(it) => it,
-        Err(e) => return source_err(e),
-    };
-    let songs = songs_of(&it);
-    if songs.is_empty() {
-        return err(StatusCode::NOT_FOUND, "nothing here can be downloaded");
+    if let Err(e) = p.ensure_source_on(&source) {
+        return source_err(e);
     }
+    if source == "archive" {
+        if let Some(tok) = body.id.strip_prefix("track:") {
+            let Some((item_id, file)) = pm_sources::archive::parse_track_token(tok) else {
+                return err(StatusCode::BAD_REQUEST, "bad Internet Archive track token");
+            };
+            let it = match item::read_item(&p, "archive", &item_id).await {
+                Ok(it) => it,
+                Err(e) => return source_err(e),
+            };
+            let want_uri = pm_sources::archive::track_uri(&item_id, &file);
+            let mut one_songs: Vec<(SourceTrack, Meta)> = songs_of(&it)
+                .into_iter()
+                .filter(|(t, _)| t.url == want_uri)
+                .collect();
+            if one_songs.is_empty() {
+                return err(StatusCode::NOT_FOUND, "track not found in Internet Archive item");
+            }
+            one_songs.truncate(1);
+            enqueue_job(p, source, body.id, one_songs[0].1.title.clone(), one_songs)
+        } else {
+            let it = match item::read_item(&p, "archive", &body.id).await {
+                Ok(it) => it,
+                Err(e) => return source_err(e),
+            };
+            let songs = songs_of(&it);
+            if songs.is_empty() {
+                return err(StatusCode::NOT_FOUND, "nothing here can be downloaded");
+            }
+            enqueue_job(p, source, body.id, it.title, songs)
+        }
+    } else {
+        let it = match item::read_item(&p, &source, &body.id).await {
+            Ok(it) => it,
+            Err(e) => return source_err(e),
+        };
+        let songs = songs_of(&it);
+        if songs.is_empty() {
+            return err(StatusCode::NOT_FOUND, "nothing here can be downloaded");
+        }
+        enqueue_job(p, source, body.id, it.title, songs)
+    }
+}
+
+fn enqueue_job(
+    p: Arc<Phone>,
+    source: String,
+    item_id: String,
+    title: String,
+    songs: Vec<(SourceTrack, Meta)>,
+) -> Response {
     let waiting = {
         let jobs = p.downloads.jobs.lock().unwrap_or_else(|e| e.into_inner());
         jobs.iter()
@@ -160,8 +208,8 @@ pub(crate) async fn start(
     let job = Job {
         id: new_id(),
         source: source.clone(),
-        item: body.id.clone(),
-        title: it.title.clone(),
+        item: item_id,
+        title,
         total: songs.len(),
         done: 0,
         failed: 0,
@@ -233,10 +281,12 @@ async fn run(p: Arc<Phone>, id: String, source: String, songs: Vec<(SourceTrack,
             (Some((u, c)), Some(m)) if u == m => c.clone(),
             (_, Some(m)) => {
                 let m2 = m.clone();
-                let c = tokio::task::spawn_blocking(move || download::fetch_cover_blocking(&m2))
-                    .await
-                    .ok()
-                    .flatten();
+                let allow = p.test_origins.clone();
+                let c =
+                    tokio::task::spawn_blocking(move || download::fetch_cover_blocking_guarded(&m2, &allow))
+                        .await
+                        .ok()
+                        .flatten();
                 cover = Some((m.clone(), c.clone()));
                 c
             }
@@ -317,7 +367,7 @@ async fn one(
                 Ok((f.reader, f.ext))
             })
         })
-    } else {
+    } else if source == "qobuz" {
         let (app, sess) = qobuz::ready(p).map_err(|e| e.message)?;
         let format = pm_sources::qobuz::format_id(&qobuz::state(p));
         let store = p.store.clone();
@@ -354,6 +404,53 @@ async fn one(
             };
             Ok((Box::new(resp) as Box<dyn std::io::Read + Send>, ext))
         })
+    } else if source == "archive" {
+        let (item_id, file) = pm_sources::archive::parse_track_token(&tid)
+            .ok_or_else(|| "bad Internet Archive track".to_string())?;
+        let base = p.archive_base.read().unwrap().clone();
+        let url = pm_sources::archive::stream_url(&base, &item_id, &file);
+        pm_sources::guarded::parse_public_http_url(&url, &p.test_origins).map_err(|e| e.message)?;
+        let ext_hint = std::path::Path::new(&file)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        let p_dl = p.clone();
+        Box::new(move || {
+            if stop() {
+                return Err("cancelled".into());
+            }
+            let resp = p_dl
+                .guarded_blocking_client()
+                .get(&url)
+                .send()
+                .map_err(|e| format!("Internet Archive: {}", e.without_url()))?;
+            if !resp.status().is_success() {
+                return Err(format!("Internet Archive answered {}", resp.status()));
+            }
+            let ct = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok());
+            let fallback: &'static str = match ext_hint.as_deref() {
+                Some("flac") => "audio/flac",
+                Some("ogg" | "oga") => "audio/ogg",
+                Some("m4a" | "mp4") => "audio/mp4",
+                _ => "audio/mpeg",
+            };
+            let safe = pm_sources::guarded::safe_audio_mime(ct, fallback)
+                .map_err(|m| format!("Internet Archive: {m}"))?;
+            let ext: &'static str = match safe {
+                "audio/flac" => "flac",
+                "audio/opus" => "opus",
+                "audio/ogg" => "ogg",
+                "audio/mp4" => "m4a",
+                "audio/aac" | "audio/aacp" => "aac",
+                _ => "mp3",
+            };
+            Ok((Box::new(resp) as Box<dyn std::io::Read + Send>, ext))
+        })
+    } else {
+        return Err("downloads are from TIDAL, Qobuz or Internet Archive".into());
     };
     let fallback_duration_ms = t.duration_ms.filter(|&d| d > 0);
     let p3 = p.clone();
@@ -366,7 +463,10 @@ async fn one(
                 e
             }
         };
-        let (mut reader, ext) = opened().map_err(left)?;
+        let (mut reader, ext) = match opened() {
+            Ok(v) => v,
+            Err(e) => return Err(left(e)),
+        };
         let dir = p3.songs().dir().to_path_buf();
         // (a hi-res album song is up to a few hundred MB: room for one is asked first)
         if !p3.songs().room_for(500 << 20) {
@@ -385,7 +485,9 @@ async fn one(
         let name = download::file_name(&named, ext);
         let part = dir.join(format!("dl-{}.part", new_id()));
         let keep_on = || !p3.downloads.cancelled(&job);
-        download::write_new(&mut reader, &part, &keep_on, &|_| {})?;
+        if let Err(e) = download::write_new(&mut reader, &part, &keep_on, &|_| {}) {
+            return Err(left(e));
+        }
         // A song whose tags can't be written is not kept (a damaged file never joins the songs)
         if let Err(e) = download::tag(&part, ext, &meta, cover.as_ref()) {
             let _ = std::fs::remove_file(&part);

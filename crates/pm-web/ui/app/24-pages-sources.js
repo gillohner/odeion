@@ -76,7 +76,7 @@
             { label: 'Play next', icon: 'playnext', run: () => playSourceItems(playable, false, 'next') },
             { label: 'Add to queue', icon: 'plus', run: () => playSourceItems(playable, false, 'end') },
             ...(offers('collections') && colUris.length ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, colUris, it.title)) }] : []),
-            ...((source === 'tidal' || source === 'qobuz') ? svcDlItems({ svc: source, id }, it.title) : [])]); };
+            ...((source === 'tidal' || source === 'qobuz' || (source === 'archive' && phoneMode())) ? svcDlItems({ svc: source, id }, it.title) : [])]); };
           const ah = $('#aheart'); if (ah) ah.onclick = async () => {
             const on = state.favUris.has(it.url);
             try {

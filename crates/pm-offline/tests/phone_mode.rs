@@ -964,10 +964,26 @@ async fn your_tidal_songs_albums_and_collections_are_listed_live_and_open() {
 /// A TIDAL song started by hand while a download of the account holds its turn plays beside it
 /// after the urgent wait (it waited for the download's song to be whole, past the player's 30 s);
 /// the player's early ask for the next song (`x-pm-ahead: 1`) still waits its turn.
+fn urgent_wait_guard(d: std::time::Duration) -> (std::sync::MutexGuard<'static, ()>, impl Drop) {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let g = LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    pm_sources::readahead::set_urgent_wait_for_tests(d);
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            pm_sources::readahead::set_urgent_wait_for_tests(pm_sources::readahead::URGENT_WAIT);
+        }
+    }
+    (g, Reset)
+}
+
 #[tokio::test]
 async fn a_song_by_hand_plays_beside_a_download_and_the_next_songs_early_ask_waits() {
     let f = Fixture::new().await;
-    pm_sources::readahead::set_urgent_wait_for_tests(std::time::Duration::from_millis(300));
+    let _uw = urgent_wait_guard(std::time::Duration::from_millis(300));
     // A download of the fixture's TIDAL account (user 42) under way: its turn held, busy
     let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let b2 = busy.clone();
@@ -1400,6 +1416,7 @@ async fn bytes_of(mock: &FastClickMock, id: &str) -> usize {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fast_clicks_cancel_past_songs_and_play_the_last_at_once() {
+    let _uw = urgent_wait_guard(pm_sources::readahead::URGENT_WAIT);
     // ~2.5 MB FLAC (~300 frames) streamed at ~500 KB/s (25 KB every 50 ms = ~5 s full download)
     let flac = Arc::new(synthetic_flac(300));
     let full_len = flac.len();

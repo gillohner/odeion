@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **Phone mode now plays, searches, bookmarks and collects from Audius, the Internet Archive, and Jamendo (in builds with a Jamendo key; omitted everywhere without one), and downloads Internet Archive recordings to your phone.** Everyday search stays fast by querying the Internet Archive and Audius only when you pick their search chips; every service in *Settings › Music services* can also be switched on and off on a phone so disabled services are never contacted. Tests: `crates/pm-offline/tests/free_sources.rs`, `tools/ui-phone-free-sources.js`.
+
 ### 2026-12-28
 
 - **Homeserver listings and external service lookups cap each answer's size,** so an oversized answer stops cleanly instead of filling memory. Tests: `crates/pm-pubky/tests/list_bounds.rs`, `crates/pm-pubky/src/pinakes.rs`, `crates/pm-pubky/src/nexus.rs`, `crates/pm-sources/src/qobuz/mod.rs`, `crates/pm-sources/src/tidal/catalog.rs`, `crates/pm-sources/src/lrclib.rs`, `crates/pm-library/src/musicbrainz.rs`, `crates/pm-library/src/identify.rs`.

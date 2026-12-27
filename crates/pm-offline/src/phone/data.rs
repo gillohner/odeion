@@ -681,10 +681,26 @@ pub(crate) fn not_kept(e: std::io::Error) -> Response {
 }
 
 /// The canonical URL of what the page names (a queue URI, a service link, a MusicBrainz link).
-fn canonical(uri: &str) -> Result<pm_model::MusicUri, SourceError> {
-    // A queue URI (`tidal:track:1`) is its service page
-    let link = super::item::song_page(uri.trim()).unwrap_or_else(|| uri.trim().to_string());
+pub(crate) fn canonical(uri: &str) -> Result<pm_model::MusicUri, SourceError> {
+    let trimmed = uri.trim();
+    // A queue URI (`tidal:track:1`, `archive:track:<tok>`) maps to its canonical service page
+    let link = pm_sources::pages::page_of_queue_uri(trimmed)
+        .or_else(|| super::item::song_page(trimmed))
+        .unwrap_or_else(|| trimmed.to_string());
     pm_model::MusicUri::parse(&link).map_err(|e| SourceError::bad_request(format!("{uri}: {e}")))
+}
+
+/// Maps internal queue URIs (`archive:track:<tok>`, `jamendo:track:<id>`, etc.) to their
+/// canonical web URL before `parse_item_uris`, leaving external URLs untouched so web links and
+/// Pubky post links work alongside queue URIs.
+pub(crate) fn normalize_collection_uri(uri: &str) -> String {
+    let trimmed = uri.trim();
+    if pm_sources::pages::page_of_queue_uri(trimmed).is_some() || super::item::song_page(trimmed).is_some() {
+        if let Ok(mu) = canonical(trimmed) {
+            return mu.to_url();
+        }
+    }
+    trimmed.to_string()
 }
 
 #[derive(Default, Deserialize)]

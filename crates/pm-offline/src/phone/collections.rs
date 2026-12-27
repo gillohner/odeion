@@ -1,7 +1,7 @@
 //! Collections, shared collections, profiles, and Follow in phone mode, using `pm_pubky` shared
 //! readers, parsers, validators, and homeserver sync (`data.json`).
 
-use super::{data, err, item, qobuz, songs, tidal, Phone};
+use super::{data, err, item, songs, Phone};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -129,7 +129,8 @@ async fn hydrate_service_tracks_bounded(
             let (svc, "track", sid) = item::service_item_of_url(&it.uri)? else {
                 return None;
             };
-            (!out.contains_key(&it.uri)
+            (p.is_source_active(svc)
+                && !out.contains_key(&it.uri)
                 && !item::recently_failed_service_track(svc, &sid)
                 && seen.insert(it.uri.clone()))
             .then(|| (it.uri.clone(), svc.to_string(), sid))
@@ -244,7 +245,7 @@ fn detail_json(p: &Phone, col: &data::StoredCollection) -> Value {
 fn resolve_inputs(p: &Phone, uris: &[String], track_ids: &[i64]) -> Result<Vec<PlaylistItem>, Box<Response>> {
     let normalized: Vec<String> = uris
         .iter()
-        .map(|u| item::song_page(u.trim()).unwrap_or_else(|| u.clone()))
+        .map(|u| item::song_page(u.trim()).unwrap_or_else(|| data::normalize_collection_uri(u)))
         .collect();
     let mut items = parse_item_uris(&normalized).map_err(|e| Box::new(err(StatusCode::BAD_REQUEST, &e)))?;
     for id in track_ids {
@@ -410,7 +411,11 @@ pub(crate) async fn update(
         Ok(l) => l,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
-    let parsed_uris = match b.uris.as_deref().map(parse_item_uris).transpose() {
+    let normalized_uris: Option<Vec<String>> = b
+        .uris
+        .as_ref()
+        .map(|us| us.iter().map(|u| data::normalize_collection_uri(u)).collect());
+    let parsed_uris = match normalized_uris.as_deref().map(parse_item_uris).transpose() {
         Ok(u) => u,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
@@ -607,8 +612,7 @@ fn play_from_items_with_meta(
     items: &[PlaylistItem],
     svc_meta: &HashMap<String, SvcTrackMeta>,
 ) -> Value {
-    let tidal_on = tidal::streams(p);
-    let qobuz_on = qobuz::streams(p);
+    let active = p.active_sources();
     let by_url = song_by_canonical(p);
     let mut out = Vec::with_capacity(items.len());
     for (index, it) in items.iter().enumerate() {
@@ -630,8 +634,9 @@ fn play_from_items_with_meta(
             continue;
         }
         if let Some((svc, "track", sid)) = item::service_item_of_url(&it.uri) {
-            let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
+            let on = active.has(svc);
             let meta = svc_meta.get(&it.uri);
+            let label = item::label(svc);
             out.push(json!({
                 "index": index,
                 "uri": it.uri,
@@ -641,9 +646,9 @@ fn play_from_items_with_meta(
                 "album_id": meta.and_then(|m| m.album_id.clone()),
                 "image": meta.and_then(|m| m.image.clone()),
                 "duration_ms": meta.and_then(|m| m.duration_ms),
-                "stream_uri": on.then(|| format!("{svc}:track:{sid}")),
-                "plays_from": on.then(|| json!({ "service": svc, "label": svc.to_uppercase() })),
-                "reason": (!on).then(|| format!("Connect {} in Sources to play", svc.to_uppercase())),
+                "stream_uri": on.then(|| item::playable_uri(svc, "track", &sid)).flatten(),
+                "plays_from": on.then(|| json!({ "service": svc, "label": label })),
+                "reason": (!on).then(|| item::unplayable_reason(p, svc)),
                 "sources": [],
             }));
             continue;
@@ -655,14 +660,21 @@ fn play_from_items_with_meta(
             "sources": [],
         }));
     }
+    let stored = super::visible_play_order(p, super::stored_play_order(p.store.as_ref()));
+    let mut order = vec!["library".to_string()];
+    let mut services = vec![json!({ "id": "library", "name": "This phone", "connected": true })];
+    for id in stored {
+        services.push(json!({
+            "id": id,
+            "name": item::label(&id),
+            "connected": active.has(&id),
+        }));
+        order.push(id);
+    }
     json!({
         "order": {
-            "order": ["library", "tidal", "qobuz"],
-            "services": [
-                { "id": "library", "name": "This phone", "connected": true },
-                { "id": "tidal", "name": "TIDAL", "connected": tidal_on },
-                { "id": "qobuz", "name": "Qobuz", "connected": qobuz_on },
-            ]
+            "order": order,
+            "services": services,
         },
         "own_order": false,
         "items": out,

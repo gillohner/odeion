@@ -23,6 +23,9 @@ pub(crate) async fn page(
     Path((source, kind)): Path<(String, String)>,
     Query(q): Query<PageQuery>,
 ) -> Response {
+    if let Err(e) = p.ensure_source_on(&source) {
+        return source_err(e);
+    }
     let Some(kind) = Kind::parse(&kind) else {
         return source_err(SourceError::not_found(
             "tracks, albums, artists, playlists or new",
@@ -72,7 +75,7 @@ pub(crate) async fn page(
         },
         _ => (
             String::new(),
-            Err(SourceError::not_found("phone mode has TIDAL and Qobuz")),
+            Err(SourceError::not_found("library pages are on TIDAL and Qobuz")),
         ),
     };
     match r {
@@ -103,6 +106,9 @@ fn new_kept() -> &'static NewKept {
 /// `GET /v1/sources/tidal/discover`: Discover with this phone's TIDAL (the newest saved songs'
 /// radios, nothing saved, each with its reason), the same all week.
 pub(crate) async fn discover(State(p): State<Arc<Phone>>, Path(source): Path<String>) -> Response {
+    if let Err(e) = p.ensure_source_on(&source) {
+        return source_err(e);
+    }
     if source != "tidal" {
         return source_err(SourceError::not_found("Discover reads TIDAL"));
     }
