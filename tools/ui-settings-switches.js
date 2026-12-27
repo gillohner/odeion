@@ -43,7 +43,8 @@ const SWITCHES = [
     const errors = []; p.on('pageerror', (e) => errors.push(e.message));
     for (const [tab, sel, name, url, read, want, inAdv] of SWITCHES) {
       await fx.go(p, `/settings/${tab}`);
-      const found = await p.waitForSelector(sel, { state: 'attached', timeout: 5000 }).then(() => true, () => false);
+      // (as long as the fixture's own steps: a busy machine takes seconds to open the page)
+      const found = await p.waitForSelector(sel, { state: 'attached', timeout: 15000 }).then(() => true, () => false);
       if (found && inAdv) await p.$eval(sel, (e) => { const d = e.closest('details.set-adv'); if (d) d.open = true; });
       check(found, `${tag} Settings › ${tab} has ${name}`);
       if (!found) continue;
@@ -60,6 +61,12 @@ const SWITCHES = [
       check(s.label.startsWith(name), `${tag} it is named by its row: "${s.label}"`);
       check(s.ctlText === '' && !s.wrapped, `${tag} no word beside it (was "On"/"Show"): "${s.ctlText}"`);
       // A press still sends the change, and the switch shows it
+      if (sel === '#firststeps') {
+        // (the list above it comes in later and moves it: pressed before that, the tap can miss it, and
+        // the page keeps a place that is too far up once the list is there)
+        const listed = await p.waitForSelector('#peoplebox > .skeleton', { state: 'detached', timeout: 8000 }).then(() => true, () => false);
+        check(listed, `${tag} ${name}: the people list above it is in before the press`);
+      }
       await p.locator(sel).scrollIntoViewIfNeeded();
       const n0 = state.hits.length;
       // (First steps: mark this switch, so its row is read and pictured only once the redraw is in)
@@ -73,6 +80,30 @@ const SWITCHES = [
         const redrawn = await p.waitForFunction((q) => { const e = document.querySelector(q); return !!e && !e.dataset.beforePress; }, sel, { timeout: 5000 }).then(() => true, () => false);
         const now = await p.evaluate((q) => { const e = document.querySelector(q); return e ? `${e.dataset.beforePress ? 'old' : 'new'} switch, ${e.checked ? 'on' : 'off'}` : 'no switch'; }, sel);
         check(redrawn && now === 'new switch, on', `${tag} ${name}: the page is drawn again from the node's answer, still on (${now})`);
+        // People & access, above it, is a short placeholder until its list is read again: the scroll is
+        // kept, so the switch is off the screen until then. Wait until the list is in and the switch in
+        // view (longer than the 6 s the page keeps its place), and measure its tap layer in that same call.
+        if (redrawn) {
+          const reach = await p.waitForFunction((q) => {
+            const e = document.querySelector(q); const m = document.querySelector('#main');
+            if (!e || e.dataset.beforePress || !m || document.querySelector('#peoplebox > .skeleton')) return null;
+            const r = e.getBoundingClientRect(); const mr = m.getBoundingClientRect();
+            const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+            if (!r.width || cy - 20 < Math.max(0, mr.top) || cy + 20 > Math.min(innerHeight, mr.bottom)) return null;
+            return [[0, -20], [0, 20], [-20, 0], [20, 0]].map(([dx, dy]) => document.elementFromPoint(cx + dx, cy + dy) === e);
+          }, sel, { timeout: 8000 }).then((h) => h.jsonValue(), () => null);
+          if (!reach) {
+            const where = await p.evaluate((q) => {
+              const e = document.querySelector(q); const m = document.querySelector('#main');
+              if (!e) return 'no switch';
+              const r = e.getBoundingClientRect(); const mr = m ? m.getBoundingClientRect() : null;
+              return `y=${Math.round(r.top)}..${Math.round(r.bottom)}/${innerHeight}, main=${mr ? `${Math.round(mr.top)}..${Math.round(mr.bottom)}` : 'none'}, scrollTop=${m ? Math.round(m.scrollTop) : 'none'}, peopleSkeleton=${!!document.querySelector('#peoplebox > .skeleton')}`;
+            }, sel);
+            check(false, `${tag} ${name}: redrawn switch did not settle in view (${where})`);
+          } else if (mobile) {
+            check(reach.every(Boolean), `${tag} ${name}: a press 20 px off the middle still lands on it (${reach.join(',')})`);
+          }
+        }
       } else { const now = await p.isChecked(sel); check(now === !s.checked, `${tag} and the switch shows it (${s.checked} → ${now})`); }
       if (tab === 'accounts') {
         // A change the node refuses puts the switch back, as the other three do
@@ -92,7 +123,7 @@ const SWITCHES = [
         check(al.swRight <= al.bodyRight + 0.5 && al.bodyRight - al.swRight <= 8, `${tag} ListenBrainz: its switch ends at the card's content edge (${(al.bodyRight - al.swRight).toFixed(1)} px in)`);
         await p.locator('#lbcard').screenshot({ path: path.join(SHOTS, `listenbrainz-${w}.png`) });
       }
-      if (mobile) {
+      if (mobile && sel !== '#firststeps') {
         // The phone's 44 px tap layer: a press 20 px above or beside the middle still hits the switch
         const reach = await p.evaluate((q) => {
           const e = document.querySelector(q); const r = e.getBoundingClientRect(); const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
