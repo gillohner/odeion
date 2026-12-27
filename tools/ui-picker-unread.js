@@ -206,6 +206,21 @@ const gets = (state) => state.hits.filter((h) => h.m === 'GET' && h.v === '/play
         const reachTry = () => page.evaluate(() => { const b = document.querySelector('dialog[open] [data-ppretry]'); b.scrollIntoView({ block: 'nearest', behavior: 'instant' }); const r = b.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { fail: Math.round(document.querySelector('dialog[open] #ppfail').getBoundingClientRect().height), hit: !!hit && b.contains(hit) }; });
         const r0 = await reachTry();
         check(r0.fail >= 44 && r0.hit, `${cfg.label} unread: Try again can be reached (message ${r0.fail} px, ${r0.hit ? 'pressable' : 'covered'})`);
+        await page.focus('dialog[open] #ppq');
+        await page.keyboard.press('Tab');
+        const ring = await page.evaluate(() => {
+          const f = document.querySelector('dialog[open] #ppfail');
+          const b = f && f.querySelector('[data-ppretry]');
+          if (!f || !b || document.activeElement !== b) return null;
+          const cs = getComputedStyle(f); const bs = getComputedStyle(b);
+          const fr = f.getBoundingClientRect(); const br = b.getBoundingClientRect();
+          const pad = parseFloat(bs.outlineWidth || 0) + parseFloat(bs.outlineOffset || 0);
+          return {
+            pt: parseFloat(cs.paddingTop), pb: parseFloat(cs.paddingBottom), pl: parseFloat(cs.paddingLeft), pr: parseFloat(cs.paddingRight), pad,
+            fits: br.left - pad >= fr.left - 0.5 && br.top - pad >= fr.top - 0.5 && br.right + pad <= fr.right + 0.5 && br.bottom + pad <= fr.bottom + 0.5,
+          };
+        });
+        check(ring && ring.pt >= 4 && ring.pb >= 4 && ring.pl >= 4 && ring.pr >= 4 && ring.fits, `${cfg.label} unread: #ppfail pads Try again's focus ring (${JSON.stringify(ring)})`);
         check(m.listHidden && m.failMb === 8 && !m.dlgScrolls && m.cancelInView, `${cfg.label} unread: empty #pplist hidden, #ppfail mb=${m.failMb}, Cancel inside without scroll (${JSON.stringify(m)})`);
         await page.screenshot({ path: path.join(SHOTS, `picker-unread-${cfg.label}.png`) });
         await page.fill('dialog[open] #ppq', 'Road');
