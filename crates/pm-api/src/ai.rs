@@ -1187,6 +1187,7 @@ async fn collect_caller_review(
                     artist,
                     album_id: t.album.as_ref().and_then(|a| a.id),
                     album: t.album.as_ref().map(|a| a.title.clone()),
+                    album_artist: t.album.as_ref().and_then(|a| a.album_artist.clone()),
                     disc_no: t.disc_no,
                     track_no: t.track_no,
                     year: t.album.as_ref().and_then(|a| a.year),
@@ -1338,6 +1339,7 @@ pub(crate) async fn library_review_ask(
         &source_tracks,
         &untagged_samples,
         &user_vocab,
+        true,
         Some(&mut stop_rx),
         move |queries| {
             let s = s_clone.clone();

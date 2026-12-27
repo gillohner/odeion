@@ -813,7 +813,8 @@ fn collect_phone_review(
             artist: s.artists.join(", "),
             album_id: None,
             album: s.album.clone(),
-            disc_no: None,
+            album_artist: s.album_artist.clone(),
+            disc_no: s.disc_no,
             track_no: s.track_no,
             year: s.year,
             genres: Vec::new(),
@@ -940,6 +941,7 @@ pub(crate) async fn library_review_ask(State(p): State<Arc<Phone>>) -> Response 
         &source_tracks,
         &samples,
         &user_vocab,
+        false,
         Some(&mut stop_rx),
         move |queries| {
             let p = p_clone.clone();

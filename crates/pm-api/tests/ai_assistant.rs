@@ -347,24 +347,43 @@ async fn spawn_fake_discovery() -> (String, Arc<AtomicUsize>, tokio::task::JoinH
     let app = Router::new()
         .route(
             "/v1/search",
-            get(move || {
-                let u = pinakes_uri.clone();
-                let hits = pinakes_hits_c.clone();
-                async move {
-                    hits.fetch_add(1, Ordering::SeqCst);
-                    Json(json!({
-                        "items": [{
+            get(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    std::collections::HashMap<String, String>,
+                >| {
+                    let u = pinakes_uri.clone();
+                    let hits = pinakes_hits_c.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        let q_low = params
+                            .get("q")
+                            .map(|s| s.to_ascii_lowercase())
+                            .unwrap_or_default();
+                        let mut items = vec![json!({
                             "id": "card-pinakes-1",
                             "uri": u,
                             "type": "MusicRecording",
                             "name": "Channel One Echo",
                             "artist": "King Tubby",
                             "collections": 2
-                        }],
-                        "cursor": null
-                    }))
-                }
-            }),
+                        })];
+                        if q_low.contains("dub") {
+                            items.push(json!({
+                                "id": "card-pinakes-archive-1",
+                                "uri": "https://archive.org/download/natural-mystic/natural-mystic.flac",
+                                "type": "MusicRecording",
+                                "name": "Natural Mystic",
+                                "artist": "King Tubby",
+                                "collections": 1
+                            }));
+                        }
+                        Json(json!({
+                            "items": items,
+                            "cursor": null
+                        }))
+                    }
+                },
+            ),
         )
         .route(
             "/v0/stream/resources/by_ids",
@@ -521,6 +540,24 @@ async fn setup_node(disc_base: &str) -> (Arc<NodeState>, Router, tempfile::TempD
         Library::open(&db).unwrap(),
         OutputRegistry::new(),
     );
+    for src in [
+        "deezer",
+        "jamendo",
+        "youtube",
+        "soundcloud",
+        "bandcamp",
+        "radio",
+        "podcasts",
+        "tidal",
+        "qobuz",
+        "spotify",
+        "plex",
+        "jellyfin",
+        "subsonic",
+        "audiobookshelf",
+    ] {
+        s.set_source_enabled(src, false).unwrap();
+    }
     {
         let lib = s.library.lock().unwrap();
         lib.set_setting("pubky.owner_z32", OWNER_KEY).unwrap();
@@ -1666,4 +1703,141 @@ async fn ai_library_review_non_ai_dismiss_threshold_and_ai_proposals() {
         !ai_rev["missing_music"].as_array().unwrap().is_empty(),
         "verified search result returned: {ai_rev}"
     );
+}
+
+#[tokio::test]
+async fn ai_library_review_drops_library_tracks_from_missing_music_and_supports_genre_year_rules() {
+    let (_ai_state, ai_url, _ai_task) = spawn_fake_ai().await;
+    let (disc_url, _hits, _ptask) = spawn_fake_discovery().await;
+    let (s, app, _dir) = setup_node(&disc_url).await;
+
+    // Seed two tracks in library: "Shelflife 1" (Calibre) and "Channel One Echo" (King Tubby, matching Pinakes hit!)
+    {
+        let lib = s.library.lock().unwrap();
+        let make_track =
+            |title: &str, artist: &str, path: &str, mbid: Option<&str>, year: i32, genre: &str| Track {
+                id: None,
+                title: title.into(),
+                artists: vec![Artist {
+                    id: None,
+                    name: artist.into(),
+                    mbid: None,
+                }],
+                album: Some(Album {
+                    id: None,
+                    title: "Test Album".into(),
+                    album_artist: Some(artist.into()),
+                    release_mbid: None,
+                    release_group_mbid: None,
+                    year: Some(year),
+                    upc: None,
+                    total_discs: None,
+                }),
+                track_no: Some(1),
+                disc_no: Some(1),
+                duration_ms: Some(180_000),
+                file: AudioFile {
+                    path: path.into(),
+                    size_bytes: 1234,
+                    mtime_unix: 10,
+                    container: "flac".into(),
+                    format: AudioFormat::pcm(44_100, 16, 2),
+                    duration_ms: Some(180_000),
+                },
+                recording_mbid: mbid.and_then(|m| Mbid::parse(m).ok()),
+                isrc: None,
+                acoustid: None,
+                canonical: None,
+                replaygain_track_gain_db: None,
+                replaygain_album_gain_db: None,
+                genres: vec![genre.into()],
+            };
+        lib.upsert_track(&make_track(
+            "Shelflife 1",
+            "Calibre",
+            "/music/sh1.flac",
+            None,
+            1980,
+            "Dub",
+        ))
+        .unwrap();
+        lib.upsert_track(&make_track(
+            "Channel One Echo",
+            "King Tubby",
+            "/music/cho.flac",
+            Some(MBID_PINAKES),
+            1979,
+            "Dub",
+        ))
+        .unwrap();
+    }
+
+    // Custom fake AI that proposes a genre+year collection and searches for library songs in missing_music
+    let custom_ai = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            let content = json!({
+                "reply": "Dub from 1975 to 1985.",
+                "collections": [
+                    {
+                        "title": "Anything",
+                        "rules": {
+                            "rules": [
+                                { "field": "genre", "op": "is", "value": "Dub" },
+                                { "field": "year", "op": "between", "value": 1975, "to": 1985 }
+                            ],
+                            "matches": "all",
+                            "limit": 50
+                        }
+                    }
+                ],
+                "tag_groups": [],
+                "missing_music": [
+                    { "kind": "song", "query": "Shelflife", "artist": "Calibre" },
+                    { "kind": "song", "query": "Channel One Echo", "artist": "King Tubby" }
+                ]
+            })
+            .to_string();
+            Json(json!({ "choices": [{ "message": { "content": content } }] }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let custom_addr = listener.local_addr().unwrap();
+    let _custom_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, custom_ai).await;
+    });
+
+    let _ = ai_url;
+    let (st, _) = call(
+        &app,
+        Some(OWNER),
+        Method::PUT,
+        "/v1/ai/settings",
+        Some(json!({
+            "enabled": true,
+            "provider": "openai_compatible",
+            "base_url": format!("http://{custom_addr}/v1"),
+            "model": "m1",
+            "api_key": "sk-test"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, ai_rev) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/library-review/ask",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "AI review ask: {ai_rev}");
+    assert!(
+        ai_rev["missing_music"].as_array().unwrap().is_empty(),
+        "songs already in library must not be offered as missing_music: {ai_rev}"
+    );
+    assert_eq!(ai_rev["collections"].as_array().unwrap().len(), 1);
+    assert_eq!(ai_rev["collections"][0]["title"], "Dub, 1975 to 1985");
+    assert_eq!(ai_rev["collections"][0]["matched_count"], 4);
 }

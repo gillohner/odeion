@@ -753,7 +753,204 @@ async fn phone_ai_tag_proposals_apply_and_undo() {
     .await;
     assert_eq!(st, StatusCode::OK, "phone AI library review: {p_ai_rev}");
     assert_eq!(p_ai_rev["collections"][0]["title"], "#dub");
-    assert!(!p_ai_rev["missing_music"].as_array().unwrap().is_empty());
+    assert!(
+        p_ai_rev["missing_music"].as_array().unwrap().is_empty(),
+        "library song 'Mono Dub' must not be offered as missing_music: {p_ai_rev}"
+    );
 
     drop(phone);
+}
+
+#[tokio::test]
+async fn phone_library_review_drops_library_hits_and_leaves_out_genres() {
+    let (_ai_state, ai_url, _ai_task) = spawn_fake_ai().await;
+
+    // Fake TIDAL catalog server returning both a song already on the phone ("Mono Dub" by "Phone Artist")
+    // and a genuinely missing song ("LesAlpx" by "Floating Points").
+    let tidal_app = Router::new().route(
+        "/v1/search",
+        get(|| async {
+            Json(json!({
+                "tracks": {
+                    "items": [
+                        {
+                            "id": 1001,
+                            "title": "Mono Dub",
+                            "duration": 180,
+                            "artist": { "id": 10, "name": "Phone Artist" },
+                            "artists": [{ "id": 10, "name": "Phone Artist" }],
+                            "album": { "id": 20, "title": "Mono Album", "cover": null },
+                            "audioQuality": "LOSSLESS"
+                        },
+                        {
+                            "id": 777,
+                            "title": "LesAlpx",
+                            "duration": 281,
+                            "artist": { "id": 11, "name": "Floating Points" },
+                            "artists": [{ "id": 11, "name": "Floating Points" }],
+                            "album": { "id": 21, "title": "Crush", "cover": null },
+                            "audioQuality": "LOSSLESS"
+                        }
+                    ]
+                }
+            }))
+        }),
+    );
+    let tidal_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tidal_addr = tidal_listener.local_addr().unwrap();
+    let _tidal_task = tokio::spawn(async move {
+        let _ = axum::serve(tidal_listener, tidal_app).await;
+    });
+
+    // Custom AI returning a genre rule (must be dropped on phone), a year-range+tag rule (must be kept),
+    // and missing_music query matching both the library song and the missing TIDAL song.
+    let custom_ai = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            let content = json!({
+                "reply": "Phone library review.",
+                "collections": [
+                    {
+                        "title": "Genre only",
+                        "rules": { "rules": [{ "field": "genre", "op": "is", "value": "Dub" }], "limit": 50 }
+                    },
+                    {
+                        "title": "Dub 1975-1985",
+                        "rules": {
+                            "tags": ["dub"],
+                            "rules": [{ "field": "year", "op": "between", "value": 1975, "to": 1985 }],
+                            "matches": "all",
+                            "limit": 50
+                        }
+                    }
+                ],
+                "tag_groups": [],
+                "missing_music": [{ "kind": "song", "query": "Mono", "artist": "Phone Artist" }]
+            })
+            .to_string();
+            Json(json!({ "choices": [{ "message": { "content": content } }] }))
+        }),
+    );
+    let ai_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let custom_ai_addr = ai_listener.local_addr().unwrap();
+    let _custom_ai_task = tokio::spawn(async move {
+        let _ = axum::serve(ai_listener, custom_ai).await;
+    });
+    let _ = ai_url;
+
+    let dir = tempfile::tempdir().unwrap();
+    let phone = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "test".into(),
+        pubky: Some(PUBKY.into()),
+        tidal: pm_offline::phone::TidalConf {
+            auth_base: format!("http://{tidal_addr}"),
+            login_base: format!("http://{tidal_addr}"),
+            v1_base: format!("http://{tidal_addr}/v1"),
+            browser: None,
+            device: None,
+        },
+    })
+    .unwrap();
+    let sess: pm_sources::tidal::full::Session = serde_json::from_value(json!({
+        "access_token": "tok",
+        "refresh_token": "ref",
+        "expires_at": pm_sources::now_unix() + 3600,
+        "user_id": "u1",
+        "country": "GB",
+    }))
+    .unwrap();
+    pm_sources::tidal::full::update(phone.store().as_ref(), |st| {
+        st.enabled = true;
+        st.session = Some(sess);
+    });
+
+    let key = phone.key().to_string();
+    let (addr, _srv) = pm_offline::phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+
+    // Upload "Mono Dub" by "Phone Artist" (year 1980) and tag it #dub
+    let flac = tagged_flac(&[
+        "TITLE=Mono Dub",
+        "ARTIST=Phone Artist",
+        "DATE=1980",
+        &format!("MUSICBRAINZ_TRACKID={MBID_PHONE}"),
+    ]);
+    let (st, up) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/library/uploads",
+        Some(json!({ "name": "mono.flac", "size": flac.len() })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let uid = up["id"].as_str().unwrap().to_string();
+    let put_resp = http
+        .put(format!("{base}/v1/library/uploads/{uid}?offset=0"))
+        .bearer_auth(&key)
+        .body(flac)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status().as_u16(), 200);
+
+    let (st, _) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": format!("https://musicbrainz.org/recording/{MBID_PHONE}"), "label": "dub" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/ai/settings",
+        Some(json!({
+            "enabled": true,
+            "provider": "openai_compatible",
+            "base_url": format!("http://{custom_ai_addr}/v1"),
+            "model": "m1",
+            "api_key": "sk-test"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, p_ai_rev) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/ai/library-review/ask",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "phone review: {p_ai_rev}");
+    assert_eq!(
+        p_ai_rev["collections"].as_array().unwrap().len(),
+        1,
+        "genre-only rule must be left out on phone: {p_ai_rev}"
+    );
+    assert_eq!(p_ai_rev["collections"][0]["title"], "#dub, 1975 to 1985");
+    assert_eq!(p_ai_rev["collections"][0]["matched_count"], 1);
+    let missing = p_ai_rev["missing_music"].as_array().unwrap();
+    assert_eq!(
+        missing.len(),
+        1,
+        "only LesAlpx kept, Mono Dub dropped: {p_ai_rev}"
+    );
+    assert_eq!(missing[0]["title"], "LesAlpx");
 }

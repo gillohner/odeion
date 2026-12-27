@@ -24,6 +24,10 @@ const ALBUM_COVERS = {
   '6': svgCover('#0f2027', '#2c5364', 'DB'),
   '7': svgCover('#3a1c71', '#d76d77', 'JH'),
   '8': svgCover('#134e5e', '#71b280', 'BC'),
+  '9': svgCover('#3b4371', '#f3904f', 'HA'),
+  '10': svgCover('#2c3e50', '#4ca1af', 'UP'),
+  '11': svgCover('#42275a', '#734b6d', 'MO'),
+  '12': svgCover('#1f4037', '#99f2c8', 'FT'),
   missing: svgCover('#41295a', '#2f0743', 'FP'),
 };
 
@@ -36,7 +40,12 @@ const REAL_TRACKS = [
   { id: 6, title: 'Babylon Correction', artists: [{ id: 6, name: 'Deadbeat' }], album: { id: 6, title: 'Roots and Wire', year: 2008 }, duration_ms: 296000, mbid: '6b3c6df1-6e29-4847-b15e-50f8cd5b1234', canonical_uri: 'https://musicbrainz.org/recording/6b3c6df1-6e29-4847-b15e-50f8cd5b1234' },
   { id: 7, title: 'Open Eye Signal', artists: [{ id: 7, name: 'Jon Hopkins' }], album: { id: 7, title: 'Immunity', year: 2013 }, duration_ms: 469000, mbid: '4c2bb8f3-8d17-4231-936e-c9d5c0b6f202', canonical_uri: 'https://musicbrainz.org/recording/4c2bb8f3-8d17-4231-936e-c9d5c0b6f202' },
   { id: 8, title: 'Glue', artists: [{ id: 8, name: 'Bicep' }], album: { id: 8, title: 'Bicep', year: 2017 }, duration_ms: 269000, mbid: '89f8ad45-6427-44a4-aa48-8d2f0a5c1d33', canonical_uri: 'https://musicbrainz.org/recording/89f8ad45-6427-44a4-aa48-8d2f0a5c1d33' },
+  { id: 9, title: 'Do You Love My Music', artists: [{ id: 9, name: 'Horace Andy' }], album: { id: 9, title: 'In the Light', year: 1977 }, duration_ms: 215000, mbid: '44444444-4444-4444-8444-444444444444', canonical_uri: 'https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444' },
+  { id: 10, title: 'Curly Dub', artists: [{ id: 10, name: 'The Upsetters' }], album: { id: 10, title: 'Super Ape', year: 1976 }, duration_ms: 255000, mbid: '55555555-5555-4555-8555-555555555555', canonical_uri: 'https://musicbrainz.org/recording/55555555-5555-4555-8555-555555555555' },
+  { id: 11, title: 'Pattern 1', artists: [{ id: 11, name: 'Moritz von Oswald Trio' }], album: { id: 11, title: 'Vertical Ascent', year: 2009 }, duration_ms: 312000, mbid: '33333333-3333-4333-8333-333333333333', canonical_uri: 'https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333' },
+  { id: 12, title: 'Two Thousand and Seventeen', artists: [{ id: 12, name: 'Four Tet' }], album: { id: 12, title: 'New Energy', year: 2017 }, duration_ms: 252000, mbid: '77777777-7777-4777-8777-777777777773', canonical_uri: 'https://musicbrainz.org/recording/77777777-7777-4777-8777-777777777773' },
 ];
+const LIB_COUNTS = { tracks: 24, albums: 12, artists: 12 };
 
 const toRef = (t) => ({
   uri: t.canonical_uri,
@@ -102,37 +111,57 @@ function sampleReviewBody(dismissed = false, notThis = []) {
       kind: 'tag',
       title: '#dub',
       reason: 'Your personal tag',
-      count: 3,
+      count: 9,
       dismiss_key: 'tag:#dub',
       suggested_rules: {
         tags: ['dub'],
         match: 'any',
         reach: 'me',
-        limit: 50,
+        limit: 1000,
       },
-      tracks: [REAL_TRACKS[0], REAL_TRACKS[2], REAL_TRACKS[4]].map(toRef),
+      tracks: [REAL_TRACKS[0], REAL_TRACKS[2], REAL_TRACKS[4], REAL_TRACKS[9]].map(toRef),
+    },
+    {
+      kind: 'genre',
+      title: 'Dub',
+      reason: 'Catalogue genre',
+      count: 18,
+      dismiss_key: 'genre:dub',
+      suggested_rules: {
+        rules: [{ field: 'genre', op: 'is', value: 'Dub' }],
+        matches: 'all',
+        reach: 'me',
+        limit: 1000,
+      },
+      tracks: [REAL_TRACKS[0], REAL_TRACKS[3], REAL_TRACKS[4], REAL_TRACKS[8]].map(toRef),
     },
     {
       kind: 'genre',
       title: 'Electronic',
       reason: 'Catalogue genre',
-      count: 3,
+      count: 6,
       dismiss_key: 'genre:electronic',
       suggested_rules: {
         rules: [{ field: 'genre', op: 'is', value: 'Electronic' }],
         matches: 'all',
         reach: 'me',
-        limit: 50,
+        limit: 1000,
       },
-      tracks: [REAL_TRACKS[1], REAL_TRACKS[6], REAL_TRACKS[7]].map(toRef),
+      tracks: [REAL_TRACKS[1], REAL_TRACKS[6], REAL_TRACKS[7], REAL_TRACKS[11]].map(toRef),
     },
     {
       kind: 'decade',
       title: '1970s',
       reason: 'Release decade',
-      count: 2,
+      count: 8,
       dismiss_key: 'decade:1970s',
-      tracks: [REAL_TRACKS[0], REAL_TRACKS[3]].map(toRef),
+      suggested_rules: {
+        rules: [{ field: 'year', op: 'between', value: 1970, to: 1979 }],
+        matches: 'all',
+        reach: 'me',
+        limit: 1000,
+      },
+      tracks: [REAL_TRACKS[0], REAL_TRACKS[3], REAL_TRACKS[8], REAL_TRACKS[9]].map(toRef),
     },
   ].filter((g) => !hidden.has(g.dismiss_key));
 
@@ -154,26 +183,31 @@ function sampleReviewBody(dismissed = false, notThis = []) {
     {
       title: 'Untagged Dub',
       reason: 'Songs without your tags',
-      count: 2,
+      count: 4,
       dismiss_key: 'untagged:untagged dub',
-      tracks: [REAL_TRACKS[3], REAL_TRACKS[5]].map(toRef),
+      tracks: [REAL_TRACKS[3], REAL_TRACKS[5], REAL_TRACKS[8], REAL_TRACKS[4]].map(toRef),
     },
   ].filter((u) => !hidden.has(u.dismiss_key));
 
   return {
     summary: {
-      tracks: 8,
-      albums: 8,
-      artists: 8,
+      tracks: LIB_COUNTS.tracks,
+      albums: LIB_COUNTS.albums,
+      artists: LIB_COUNTS.artists,
       services: ['tidal'],
-      tags: [{ name: 'dub', count: 3 }, { name: 'ambient-techno', count: 2 }],
-      genres: [{ name: 'Dub', count: 5 }, { name: 'Electronic', count: 3 }],
-      decades: [{ decade: 2010, label: '2010s', count: 3 }, { decade: 1970, label: '1970s', count: 2 }],
-      top_artists: [{ name: 'Augustus Pablo', count: 1 }, { name: 'Scientist', count: 1 }],
+      tags: [{ name: 'dub', count: 9 }, { name: 'ambient-techno', count: 4 }],
+      genres: [{ name: 'Dub', count: 18 }, { name: 'Electronic', count: 6 }],
+      decades: [
+        { decade: 1970, label: '1970s', count: 8 },
+        { decade: 1980, label: '1980s', count: 7 },
+        { decade: 2010, label: '2010s', count: 5 },
+        { decade: 2000, label: '2000s', count: 4 },
+      ],
+      top_artists: [{ name: 'Scientist', count: 7 }, { name: 'Augustus Pablo', count: 2 }],
     },
     offer_review: !dismissed,
     dismissed,
-    tracks_at_dismissal: dismissed ? 8 : null,
+    tracks_at_dismissal: dismissed ? LIB_COUNTS.tracks : null,
     dismissed_items: notThis,
     groups,
     missing_albums,
@@ -227,10 +261,11 @@ function installLibraryRoutes(page, opts = {}) {
       });
     }
     if (url.pathname === '/v1/ai/library-review' && m === 'GET') {
+      const body = opts.reviewBody ? opts.reviewBody(dismissed, notThisList) : sampleReviewBody(dismissed, notThisList);
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify(sampleReviewBody(dismissed, notThisList)),
+        body: JSON.stringify(body),
       });
     }
     if (url.pathname === '/v1/ai/library-review/dismiss' && m === 'POST') {
@@ -239,7 +274,7 @@ function installLibraryRoutes(page, opts = {}) {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ dismissed: true, tracks_at_dismissal: 8 }),
+        body: JSON.stringify({ dismissed: true, tracks_at_dismissal: LIB_COUNTS.tracks }),
       });
     }
     if (url.pathname === '/v1/ai/library-review/not-this' && m === 'POST') {
@@ -259,20 +294,37 @@ function installLibraryRoutes(page, opts = {}) {
       const hidden = new Set(notThisList);
       const cols = [
         {
+          title: 'Dub, 1975 to 1985',
+          reason: 'Genre: Dub · 1975 to 1985',
+          matched_count: 15,
+          image: '/v1/library/albums/1/cover',
+          dismiss_key: 'ai_col:dub, 1975 to 1985',
+          rules: {
+            rules: [
+              { field: 'genre', op: 'is', value: 'Dub' },
+              { field: 'year', op: 'between', value: 1975, to: 1985 },
+            ],
+            matches: 'all',
+            reach: 'me',
+            limit: 1000,
+          },
+        },
+        // Duplicate of non-AI #dub below: must be suppressed by UI dedup so it is shown once!
+        {
           title: '#dub',
           reason: 'Tags: #dub',
-          matched_count: 3,
+          matched_count: 9,
           image: '/v1/library/albums/1/cover',
           dismiss_key: 'ai_col:#dub',
-          rules: { tags: ['dub'], match: 'any', reach: 'me', limit: 50 },
+          rules: { tags: ['dub'], match: 'any', reach: 'me', limit: 1000 },
         },
       ].filter((c) => !hidden.has(c.dismiss_key));
       const tagGroups = [
         {
-          title: 'Untagged Dub songs',
+          title: '1970s Roots Dub',
           reason: 'Uses your tag spelling',
           image: '/v1/library/albums/4/cover',
-          dismiss_key: 'ai_tag:untagged dub songs',
+          dismiss_key: 'ai_tag:1970s roots dub',
           items: [
             {
               uri: REAL_TRACKS[3].canonical_uri,
@@ -283,14 +335,29 @@ function installLibraryRoutes(page, opts = {}) {
               proposed: [{ label: 'roots-dub', reason: 'genre in the music catalogue; you use this tag', grounded: true }],
             },
             {
-              uri: REAL_TRACKS[5].canonical_uri,
-              track_id: REAL_TRACKS[5].id,
-              title: REAL_TRACKS[5].title,
-              artist: REAL_TRACKS[5].artists[0].name,
+              uri: REAL_TRACKS[8].canonical_uri,
+              track_id: REAL_TRACKS[8].id,
+              title: REAL_TRACKS[8].title,
+              artist: REAL_TRACKS[8].artists[0].name,
               existing_tags: [],
               proposed: [{ label: 'dub', reason: 'genre in the music catalogue; you use this tag', grounded: true }],
             },
           ],
+        },
+        // Duplicate of non-AI Untagged Dub below (same 4 songs): must be shown once!
+        {
+          title: 'Untagged Dub songs',
+          reason: 'Uses your tag spelling',
+          image: '/v1/library/albums/4/cover',
+          dismiss_key: 'ai_tag:untagged dub songs',
+          items: [REAL_TRACKS[3], REAL_TRACKS[5], REAL_TRACKS[8], REAL_TRACKS[4]].map((t) => ({
+            uri: t.canonical_uri,
+            track_id: t.id,
+            title: t.title,
+            artist: t.artists[0].name,
+            existing_tags: [],
+            proposed: [{ label: 'dub', reason: 'genre in the music catalogue; you use this tag', grounded: true }],
+          })),
         },
       ].filter((t) => !hidden.has(t.dismiss_key));
       const missingMusic = [
@@ -311,11 +378,11 @@ function installLibraryRoutes(page, opts = {}) {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          reply: 'Your 8 songs center on Dub and Electronic, with missing tracks on Scientist.',
+          reply: 'Your 24 songs center on 1970s–80s Dub and Electronic, with 3 songs missing on Scientist.',
           collections: cols,
           tag_groups: tagGroups,
           missing_music: missingMusic,
-          dropped_count: 1,
+          dropped_count: 0,
         }),
       });
     }
@@ -423,7 +490,7 @@ function installLibraryRoutes(page, opts = {}) {
               name: 'Fixture node',
               offline: false,
               capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'ai'],
-              library: { tracks: REAL_TRACKS.length, albums: REAL_TRACKS.length, artists: REAL_TRACKS.length, files: REAL_TRACKS.length, missing_files: 0 },
+              library: { tracks: LIB_COUNTS.tracks, albums: LIB_COUNTS.albums, artists: LIB_COUNTS.artists, files: LIB_COUNTS.tracks, missing_files: 0 },
             },
           },
           '/ai/status': { body: { available: true, enabled: false, configured: false, model: '', running: false, disclosure: '' } },
@@ -466,14 +533,34 @@ function installLibraryRoutes(page, opts = {}) {
       }
       await noOverflow(p, `${width}px non-AI /ideas`);
 
-      // Save smart (genre & tag), save static decade collection, and Not this + persistence across reopen
+      // Phone layout check: below 600 px album row buttons sit under text and album name is not truncated
+      if (mobile) {
+        const albumBox = await p.evaluate(() => {
+          const row = document.querySelector('.ideas-album-row');
+          const grow = row?.querySelector('.grow')?.getBoundingClientRect();
+          const name = row?.querySelector('.name');
+          const act = row?.querySelector('.ai-actions')?.getBoundingClientRect();
+          return {
+            below: !!(grow && act && act.y >= grow.y + grow.height - 2),
+            notCut: !!(name && name.scrollWidth <= name.clientWidth + 1),
+          };
+        });
+        check(albumBox.below, `[${width}] album row buttons sit below text on phone`);
+        check(albumBox.notCut, `[${width}] album name is not cut horizontally on phone`);
+      }
+
+      // 1970s decade card shows Stays up to date and saves via /v1/smart
+      const decadeSub = await p.locator('[data-ideagroup="3"] .sub').textContent();
+      check(decadeSub.includes('Stays up to date'), `[${width}] non-AI: 1970s card shows Stays up to date`);
+
+      // Save smart (tag, genre, decade), and Not this + persistence across reopen
       await p.locator('[data-groupsmart="0"]').click();
       await p.locator('.toast').first().waitFor({ state: 'visible' });
-      check(tr.smartCreates.length === 1 && tr.smartCreates[0].name === '#dub', `[${width}] non-AI: Save collection saves tag smart collection`);
+      check(tr.smartCreates.length === 1 && tr.smartCreates[0].name === '#dub' && tr.smartCreates[0].limit === 1000, `[${width}] non-AI: Save collection saves tag smart collection with limit 1000`);
       await p.locator('[data-groupsmart="1"]').click();
       check(tr.smartCreates.length === 2 && tr.smartCreates[1].rules?.[0]?.field === 'genre', `[${width}] non-AI: genre group saves with smart genre rule`);
-      await p.locator('[data-groupsave="2"]').click();
-      check(tr.colCreates.length === 1 && tr.colCreates[0].name === '1970s', `[${width}] non-AI: Save collection saves static decade group`);
+      await p.locator('[data-groupsmart="3"]').click();
+      check(tr.smartCreates.length === 3 && tr.smartCreates[2].name === '1970s' && tr.smartCreates[2].rules?.[0]?.field === 'year', `[${width}] non-AI: decade group saves with smart year rule`);
 
       await p.locator('.ideas-album-row [data-ideanotthis]').click();
       await p.locator('.ideas-album-row').waitFor({ state: 'detached' });
@@ -498,7 +585,7 @@ function installLibraryRoutes(page, opts = {}) {
             name: 'Fixture node',
             offline: false,
             capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'ai'],
-            library: { tracks: REAL_TRACKS.length, albums: REAL_TRACKS.length, artists: REAL_TRACKS.length, files: REAL_TRACKS.length, missing_files: 0 },
+            library: { tracks: LIB_COUNTS.tracks, albums: LIB_COUNTS.albums, artists: LIB_COUNTS.artists, files: LIB_COUNTS.tracks, missing_files: 0 },
           },
         },
         '/ai/status': {
@@ -571,8 +658,17 @@ function installLibraryRoutes(page, opts = {}) {
       await p.locator('#aireview-go').click();
       await p.locator('[data-aicolcard="0"]').waitFor({ state: 'visible' });
       check(tr.askCalls.length === 1, `${tag} Yes takes a look -> /ideas auto-runs AI review`);
-      check((await p.locator('#ideas-ai-res .ai-reply').textContent()).includes('8 songs'), `${tag} AI review reply rendered`);
+      check((await p.locator('#ideas-ai-res .ai-reply').textContent()).includes('24 songs'), `${tag} AI review reply rendered`);
       check((await p.locator('[data-aimiss="0"]').textContent()).includes('LesAlpx'), `${tag} verified missing music item rendered`);
+
+      // Service name appears only once on missing music row (not both meta line and reason)
+      const missText = await p.locator('[data-aimiss="0"]').textContent();
+      const tidalMatches = (missText.match(/TIDAL/g) || []).length;
+      check(tidalMatches === 1, `${tag} missing music row mentions TIDAL once (got ${tidalMatches})`);
+
+      // Duplicate AI collection (#dub) and duplicate AI tag group (same 4 songs as Untagged Dub) are suppressed
+      check(await p.locator('[data-aicolcard]').count() === 1, `${tag} duplicate AI collection #dub is not shown twice`);
+      check(await p.locator('[data-aitagcard]').count() === 1, `${tag} duplicate AI tag group is not shown twice`);
 
       // Truthful UI & Continuation 2 checks before taking screenshot
       const ideasText = await p.locator('#ideas-body').textContent();
@@ -581,7 +677,7 @@ function installLibraryRoutes(page, opts = {}) {
       check(!/&/.test(chromeText), `${tag} /ideas avoids & in UI controls and headings`);
       check(ideasText.includes('Tag suggestions'), `${tag} shows Tag suggestions heading`);
       check(ideasText.includes('Stays up to date'), `${tag} shows Stays up to date note`);
-      check((await p.locator('[data-aicolcard="0"] .name').textContent()).trim() === '#dub', `${tag} AI smart collection title matches rules`);
+      check((await p.locator('[data-aicolcard="0"] .name').textContent()).trim() === 'Dub, 1975 to 1985', `${tag} AI smart collection title matches rules`);
       check((await p.locator('[data-aicolcard="0"] [data-ideanotthis]').count()) === 1, `${tag} AI collection card has Not this`);
       check((await p.locator('[data-aitagcard="0"] [data-ideanotthis]').count()) === 1, `${tag} AI tag group has Not this`);
       check((await p.locator('[data-aimiss="0"] [data-ideanotthis]').count()) === 1, `${tag} AI missing music has Not this`);
@@ -594,7 +690,7 @@ function installLibraryRoutes(page, opts = {}) {
 
       // Save AI smart collection
       await p.locator('[data-aicol="0"]').click();
-      check(tr.smartCreates.length === 1 && tr.smartCreates[0].name === '#dub', `${tag} Save AI smart collection`);
+      check(tr.smartCreates.length === 1 && tr.smartCreates[0].name === 'Dub, 1975 to 1985' && tr.smartCreates[0].limit === 1000, `${tag} Save AI smart collection`);
 
       // Open PR 2 Tag proposals dialog from AI tag group -> Publish -> Undo
       await p.locator('[data-aitaggrp="0"]').click();
@@ -625,6 +721,65 @@ function installLibraryRoutes(page, opts = {}) {
       }
 
       check(errors.length === 0, `${tag} zero page errors (${errors.join('; ')})`);
+      await run.context.close();
+    }
+
+    // 3. Large collection (> 1000 limit) notice + "Not this" holds for both AI and non-AI cards
+    {
+      const run = await fx.create(browser, 1280, {
+        mobile: false,
+        tracks: REAL_TRACKS,
+        fixtures: {
+          '/info': {
+            body: {
+              name: 'Fixture node',
+              offline: false,
+              capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'ai'],
+              library: { tracks: 1200, albums: 100, artists: 80, files: 1200, missing_files: 0 },
+            },
+          },
+          '/ai/status': { body: { available: true, enabled: true, configured: true, provider: 'openai_compatible', model: 'library-model', running: false, disclosure: '' } },
+          ...fx.twoSongs,
+        },
+      });
+      const p = run.page;
+      const tr = await installLibraryRoutes(p, {
+        enabled: true,
+        configured: true,
+        reviewBody: (dis, nt) => {
+          const hidden = new Set(nt.map((k) => k.toLowerCase()));
+          const base = sampleReviewBody(dis, nt);
+          return {
+            ...base,
+            groups: [
+              {
+                kind: 'tag',
+                title: '#dub',
+                reason: 'Your personal tag',
+                count: 1200,
+                dismiss_key: 'tag:#dub',
+                suggested_rules: { tags: ['dub'], match: 'any', reach: 'me', limit: 1000 },
+                tracks: [REAL_TRACKS[0], REAL_TRACKS[2]].map(toRef),
+              },
+            ].filter((g) => !hidden.has(g.dismiss_key)),
+          };
+        },
+      });
+      await fx.go(p, '/collections');
+      await p.locator('#plideas').click();
+      await p.locator('[data-ideagroup="0"]').waitFor({ state: 'visible' });
+      const cardText = await p.locator('[data-ideagroup="0"]').textContent();
+      check(cardText.includes('1,200 songs') && cardText.includes('Keeps up to 1,000 songs'), 'large collection (>1000) shows full count and editor limit note');
+
+      // Run AI review; then click Not this on #dub -> verify both tag:#dub and ai_col:#dub are hidden/dismissed
+      await p.locator('#ideas-ai-run').click();
+      await p.locator('[data-aicolcard="0"]').waitFor({ state: 'visible' });
+      await p.locator('[data-ideagroup="0"] [data-ideanotthis]').click();
+      await p.locator('[data-ideagroup="0"]').waitFor({ state: 'detached' });
+      check(
+        tr.notThisList().includes('tag:#dub') && tr.notThisList().includes('ai_col:#dub'),
+        'Not this on #dub dismisses both non-AI and AI peer keys',
+      );
       await run.context.close();
     }
   } finally {

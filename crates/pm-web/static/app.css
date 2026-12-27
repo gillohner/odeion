@@ -4326,9 +4326,20 @@ html[data-shell="phone"] #nptagai { min-height: 44px; }
 .ideas-album-row, .ideas-missing-row { align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
 .ideas-album-row .ai-actions, .ideas-missing-row .ai-actions { margin-bottom: 0; }
 html[data-shell="phone"] .ideas-cards { grid-template-columns: 1fr; }
+html[data-shell="phone"] .ideas-album-row,
+html[data-shell="phone"] .ideas-missing-row { align-items: flex-start; }
+html[data-shell="phone"] .ideas-album-row .name,
+html[data-shell="phone"] .ideas-missing-row .name { white-space: normal; }
+html[data-shell="phone"] .ideas-album-row .ai-actions,
+html[data-shell="phone"] .ideas-missing-row .ai-actions { flex: 0 0 100%; margin-left: 0; }
 html[data-shell="phone"] .ideas-item-actions .btn,
 html[data-shell="phone"] .ideas-album-row .btn,
 html[data-shell="phone"] .ideas-missing-row .btn { min-height: 44px; }
+@media (max-width: 599px) {
+  .ideas-album-row, .ideas-missing-row { align-items: flex-start; }
+  .ideas-album-row .name, .ideas-missing-row .name { white-space: normal; }
+  .ideas-album-row .ai-actions, .ideas-missing-row .ai-actions { flex: 0 0 100%; margin-left: 0; }
+}
 @media (max-width: 720px), (hover: none) and (pointer: coarse) {
   .ideas-item-actions .btn, .ideas-album-row .btn, .ideas-missing-row .btn { min-height: 44px; }
 }

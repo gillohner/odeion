@@ -23,6 +23,35 @@
       .join(' · ');
   };
 
+  const ruleSignature = (rules) => {
+    if (!rules || typeof rules !== 'object') return '';
+    const reach = String(rules.reach || 'me').trim().toLowerCase();
+    const tags = [...new Set((Array.isArray(rules.tags) ? rules.tags : [])
+      .map((t) => String(t || '').trim().replace(/^#+/, '').toLowerCase())
+      .filter(Boolean))].sort();
+    const tm = tags.length <= 1 ? 'any' : (rules.match === 'all' ? 'all' : 'any');
+    const preds = (Array.isArray(rules.rules) ? rules.rules : []).map((r) => {
+      const f = String(r.field || '').trim().toLowerCase();
+      const op = String(r.op || '').trim().toLowerCase();
+      const v = r.value == null ? '' : String(r.value).trim().toLowerCase();
+      const to = r.to == null ? '' : String(r.to).trim().toLowerCase();
+      return `${f}:${op}:${v}:${to}`;
+    }).sort();
+    const matches = preds.length <= 1 ? 'all' : (rules.matches === 'any' ? 'any' : 'all');
+    if (!tags.length && !preds.length) return '';
+    return `${reach}|tags:${tags.join(',')}|tm:${tm}|ta:${!!rules.tag_albums}|tr:${!!rules.tag_artists}|m:${matches}|r:${preds.join(';')}`;
+  };
+
+  const songSetSignature = (items) => {
+    const keys = [...new Set((Array.isArray(items) ? items : []).map((it) => {
+      if (!it) return '';
+      if (it.track_id != null) return `id:${it.track_id}`;
+      if (it.uri) return `uri:${String(it.uri).trim().toLowerCase().replace(/\/+$/, '')}`;
+      return '';
+    }).filter(Boolean))].sort();
+    return keys.join('|');
+  };
+
   const mountAiReviewBanner = (box) => {
     if (!box) return;
     if (!aiReady()) {
@@ -138,6 +167,21 @@
     const untaggedGroups = (Array.isArray(rev.untagged_groups) ? rev.untagged_groups : [])
       .filter((u) => !dismissedSet.has(keyOf(u, 'untagged', u.title)));
 
+    const groupRuleSigs = new Set(groups.map((g) => ruleSignature(g.suggested_rules)).filter(Boolean));
+    const untaggedSongSigs = new Set(untaggedGroups.map((u) => songSetSignature(u.tracks)).filter(Boolean));
+    const peerKeysBySig = new Map();
+    const addPeerKey = (sig, k) => {
+      if (!sig || !k) return;
+      if (!peerKeysBySig.has(sig)) peerKeysBySig.set(sig, new Set());
+      peerKeysBySig.get(sig).add(k);
+    };
+    groups.forEach((g) => addPeerKey(`rule:${ruleSignature(g.suggested_rules)}`, keyOf(g, g.kind || 'group', g.title)));
+    untaggedGroups.forEach((u) => addPeerKey(`songs:${songSetSignature(u.tracks)}`, keyOf(u, 'untagged', u.title)));
+    if (state.aiLibraryResult) {
+      (state.aiLibraryResult.collections || []).forEach((c) => addPeerKey(`rule:${ruleSignature(c.rules)}`, keyOf(c, 'ai_col', c.title)));
+      (state.aiLibraryResult.tag_groups || []).forEach((t) => addPeerKey(`songs:${songSetSignature(t.items)}`, keyOf(t, 'ai_tag', t.title)));
+    }
+
     // Build cover lookup by track_id / uri for AI cards that reference review tracks
     const trackCoverIndex = new Map();
     const indexTracks = (list) => {
@@ -178,16 +222,19 @@
       const uris = tracks.map((t) => t.uri).filter(Boolean);
       const isSmart = Boolean(g.suggested_rules && canSaveSmart);
       const cardCount = isSmart ? (g.count ?? uris.length) : uris.length;
+      const rulesLimit = isSmart ? (g.suggested_rules.limit || 1000) : 0;
+      const cappedNote = isSmart && rulesLimit && cardCount > rulesLimit ? ` · Keeps up to ${fmtCount(rulesLimit)} songs` : '';
       const samples = formatSampleTracks(tracks);
       const cover = reviewTrackCover(tracks[0]);
       const dKey = keyOf(g, g.kind || 'group', g.title);
+      const sig = ruleSignature(g.suggested_rules);
       return `<article class="card ideas-item-card" data-ideagroup="${idx}">`
-        + `<div class="ideas-item-head">${aiCoverHtml(g.title, cover)}<div class="grow"><div class="name">${esc(g.title)}</div><div class="sub">${esc(g.reason)}${isSmart ? ' · Stays up to date' : ''}</div></div><span class="pill">${countOf(cardCount, 'songs')}</span></div>`
+        + `<div class="ideas-item-head">${aiCoverHtml(g.title, cover)}<div class="grow"><div class="name">${esc(g.title)}</div><div class="sub">${esc(g.reason)}${isSmart ? ` · Stays up to date${esc(cappedNote)}` : ''}</div></div><span class="pill">${countOf(cardCount, 'songs')}</span></div>`
         + (samples ? `<p class="muted small ideas-samples">${esc(samples)}</p>` : '')
         + `<div class="ai-actions ideas-item-actions">`
         + (isSmart ? `<button class="btn sm primary" type="button" data-groupsmart="${idx}">${icon('playlist')} Save collection</button>` : '')
         + (!isSmart && canSaveCol && uris.length ? `<button class="btn sm primary" type="button" data-groupsave="${idx}">${icon('playlist')} Save collection</button>` : '')
-        + `<button class="btn sm ghost" type="button" data-ideanotthis="${esc(dKey)}">Not this</button>`
+        + `<button class="btn sm ghost" type="button" data-ideanotthis="${esc(dKey)}"${sig ? ` data-ideasig="${esc(`rule:${sig}`)}"` : ''}>Not this</button>`
         + `</div></article>`;
     };
 
@@ -208,13 +255,14 @@
       const samples = formatSampleTracks(tracks);
       const cover = reviewTrackCover(tracks[0]);
       const dKey = keyOf(u, 'untagged', u.title);
+      const sig = songSetSignature(tracks);
       return `<article class="card ideas-item-card" data-untagged="${idx}">`
         + `<div class="ideas-item-head">${aiCoverHtml(u.title, cover)}<div class="grow"><div class="name">${esc(u.title)}</div><div class="sub">${esc(u.reason)}</div></div><span class="pill">${countOf(tracks.length || u.count || 0, 'songs')}</span></div>`
         + (samples ? `<p class="muted small ideas-samples">${esc(samples)}</p>` : '')
         + `<div class="ai-actions ideas-item-actions">`
         + (canTag() ? `<button class="btn sm primary" type="button" data-untaggedai="${idx}" ${aiReady() ? '' : 'hidden'}>${icon('ai')} Tag these</button>` : '')
         + (canTag() ? `<button class="btn sm" type="button" data-untaggedman="${idx}">${icon('tag')} Tag…</button>` : '')
-        + `<button class="btn sm ghost" type="button" data-ideanotthis="${esc(dKey)}">Not this</button>`
+        + `<button class="btn sm ghost" type="button" data-ideanotthis="${esc(dKey)}"${sig ? ` data-ideasig="${esc(`songs:${sig}`)}"` : ''}>Not this</button>`
         + `</div></article>`;
     };
 
@@ -258,15 +306,22 @@
         b.onclick = (ev) => busy(b, async () => {
           const key = b.dataset.ideanotthis || '';
           if (!key) return;
-          await apiCall('POST', '/ai/library-review/not-this', { key });
+          const sig = b.dataset.ideasig || '';
+          const allKeys = new Set([key]);
+          if (sig && peerKeysBySig.has(sig)) {
+            peerKeysBySig.get(sig).forEach((pk) => allKeys.add(pk));
+          }
+          for (const k of allKeys) {
+            await apiCall('POST', '/ai/library-review/not-this', { key: k });
+          }
           invalidateAiReviewCache();
           if (state.aiLibraryResult) {
-            const lk = key.toLowerCase();
+            const lkSet = new Set([...allKeys].map((k) => k.toLowerCase()));
             state.aiLibraryResult = {
               ...state.aiLibraryResult,
-              collections: (state.aiLibraryResult.collections || []).filter((c) => keyOf(c, 'ai_col', c.title) !== lk),
-              tag_groups: (state.aiLibraryResult.tag_groups || []).filter((t) => keyOf(t, 'ai_tag', t.title) !== lk),
-              missing_music: (state.aiLibraryResult.missing_music || []).filter((m) => keyOf(m, 'ai_missing', m.uri) !== lk),
+              collections: (state.aiLibraryResult.collections || []).filter((c) => !lkSet.has(keyOf(c, 'ai_col', c.title))),
+              tag_groups: (state.aiLibraryResult.tag_groups || []).filter((t) => !lkSet.has(keyOf(t, 'ai_tag', t.title))),
+              missing_music: (state.aiLibraryResult.missing_music || []).filter((m) => !lkSet.has(keyOf(m, 'ai_missing', m.uri))),
             };
           }
           if (state.view === 'ideas') await renderIdeasPage(main, apiCall);
@@ -367,10 +422,32 @@
         resEl.innerHTML = '';
         return;
       }
+      const seenAiRuleSigs = new Set(groupRuleSigs);
       const cols = (Array.isArray(ar.collections) ? ar.collections : [])
-        .filter((c) => !dismissedSet.has(keyOf(c, 'ai_col', c.title)));
+        .filter((c) => {
+          const ck = keyOf(c, 'ai_col', c.title);
+          if (dismissedSet.has(ck)) return false;
+          const sig = ruleSignature(c.rules);
+          if (sig) {
+            addPeerKey(`rule:${sig}`, ck);
+            if (seenAiRuleSigs.has(sig)) return false;
+            seenAiRuleSigs.add(sig);
+          }
+          return true;
+        });
+      const seenAiSongSigs = new Set(untaggedSongSigs);
       const tagGroups = (Array.isArray(ar.tag_groups) ? ar.tag_groups : [])
-        .filter((t) => !dismissedSet.has(keyOf(t, 'ai_tag', t.title)));
+        .filter((t) => {
+          const tk = keyOf(t, 'ai_tag', t.title);
+          if (dismissedSet.has(tk)) return false;
+          const sig = songSetSignature(t.items);
+          if (sig) {
+            addPeerKey(`songs:${sig}`, tk);
+            if (seenAiSongSigs.has(sig)) return false;
+            seenAiSongSigs.add(sig);
+          }
+          return true;
+        });
       const missing = (Array.isArray(ar.missing_music) ? ar.missing_music : [])
         .filter((m) => !dismissedSet.has(keyOf(m, 'ai_missing', m.uri)));
 
@@ -379,7 +456,10 @@
           ? `<div class="ideas-subsec"><h4>Smart collection ideas</h4><div class="ideas-cards">${cols.map((c, idx) => {
             const cKey = keyOf(c, 'ai_col', c.title);
             const cov = reviewTrackCover(c);
-            return `<article class="card ideas-item-card" data-aicolcard="${idx}"><div class="ideas-item-head">${aiCoverHtml(c.title, cov)}<div class="grow"><div class="name">${esc(c.title)}</div><div class="sub">${esc(c.reason)}${canSaveSmart ? ' · Stays up to date' : ''}</div></div>${c.matched_count ? `<span class="pill">${countOf(c.matched_count, 'songs')}</span>` : ''}</div><div class="ai-actions ideas-item-actions">${canSaveSmart ? `<button class="btn sm primary" type="button" data-aicol="${idx}">${icon('playlist')} Save collection</button>` : ''}<button class="btn sm ghost" type="button" data-ideanotthis="${esc(cKey)}">Not this</button></div></article>`;
+            const sig = ruleSignature(c.rules);
+            const rulesLimit = c.rules && c.rules.limit ? c.rules.limit : 1000;
+            const cappedNote = canSaveSmart && c.matched_count && c.matched_count > rulesLimit ? ` · Keeps up to ${fmtCount(rulesLimit)} songs` : '';
+            return `<article class="card ideas-item-card" data-aicolcard="${idx}"><div class="ideas-item-head">${aiCoverHtml(c.title, cov)}<div class="grow"><div class="name">${esc(c.title)}</div><div class="sub">${esc(c.reason)}${canSaveSmart ? ` · Stays up to date${esc(cappedNote)}` : ''}</div></div>${c.matched_count ? `<span class="pill">${countOf(c.matched_count, 'songs')}</span>` : ''}</div><div class="ai-actions ideas-item-actions">${canSaveSmart ? `<button class="btn sm primary" type="button" data-aicol="${idx}">${icon('playlist')} Save collection</button>` : ''}<button class="btn sm ghost" type="button" data-ideanotthis="${esc(cKey)}"${sig ? ` data-ideasig="${esc(`rule:${sig}`)}"` : ''}>Not this</button></div></article>`;
           }).join('')}</div></div>`
           : '')
         + (tagGroups.length
@@ -387,13 +467,17 @@
             const tgKey = keyOf(tg, 'ai_tag', tg.title);
             const firstItem = Array.isArray(tg.items) ? tg.items[0] : null;
             const cov = reviewTrackCover(tg) || lookupItemCover(firstItem);
-            return `<article class="card ideas-item-card" data-aitagcard="${idx}"><div class="ideas-item-head">${aiCoverHtml(tg.title, cov)}<div class="grow"><div class="name">${esc(tg.title)}</div><div class="sub">${esc(tg.reason)}</div></div><span class="pill">${countOf((tg.items || []).length, 'songs')}</span></div><div class="ai-actions ideas-item-actions">${canTag() ? `<button class="btn sm primary" type="button" data-aitaggrp="${idx}">${icon('tag')} Review and publish tags</button>` : ''}<button class="btn sm ghost" type="button" data-ideanotthis="${esc(tgKey)}">Not this</button></div></article>`;
+            const sig = songSetSignature(tg.items);
+            return `<article class="card ideas-item-card" data-aitagcard="${idx}"><div class="ideas-item-head">${aiCoverHtml(tg.title, cov)}<div class="grow"><div class="name">${esc(tg.title)}</div><div class="sub">${esc(tg.reason)}</div></div><span class="pill">${countOf((tg.items || []).length, 'songs')}</span></div><div class="ai-actions ideas-item-actions">${canTag() ? `<button class="btn sm primary" type="button" data-aitaggrp="${idx}">${icon('tag')} Review and publish tags</button>` : ''}<button class="btn sm ghost" type="button" data-ideanotthis="${esc(tgKey)}"${sig ? ` data-ideasig="${esc(`songs:${sig}`)}"` : ''}>Not this</button></div></article>`;
           }).join('')}</div></div>`
           : '')
         + (missing.length
           ? `<div class="ideas-subsec"><h4>Missing music near your albums</h4><div class="list">${missing.map((m, idx) => {
             const mKey = keyOf(m, 'ai_missing', m.uri);
-            return `<div class="list-row ideas-missing-row" data-aimiss="${idx}">${aiCoverHtml(m.title, m.image)}<div class="grow"><div class="name">${esc(m.title)}</div><div class="sub">${esc(m.artist)}${m.album ? ` · ${esc(m.album)}` : ''}${m.service ? ` · ${esc(srcName(m.service))}` : ''}</div><div class="sub ai-pick-reason">${esc(m.reason)}</div></div><div class="ai-actions"><button class="btn sm" type="button" data-aimissplay="${idx}" aria-label="Play ${esc(m.title)}">${icon('play')} Play</button>${canSaveCol ? `<button class="btn sm" type="button" data-aimisssave="${idx}">Add to collection…</button>` : ''}<button class="btn sm ghost" type="button" data-ideanotthis="${esc(mKey)}">Not this</button></div></div>`;
+            const svcLabel = m.service ? srcName(m.service) : '';
+            const reasonHasSvc = svcLabel && m.reason && m.reason.toLowerCase().includes(svcLabel.toLowerCase());
+            const metaLine = [m.artist, m.album, (!reasonHasSvc && svcLabel) ? svcLabel : ''].filter(Boolean).join(' · ');
+            return `<div class="list-row ideas-missing-row" data-aimiss="${idx}">${aiCoverHtml(m.title, m.image)}<div class="grow"><div class="name">${esc(m.title)}</div><div class="sub">${esc(metaLine)}</div><div class="sub ai-pick-reason">${esc(m.reason)}</div></div><div class="ai-actions"><button class="btn sm" type="button" data-aimissplay="${idx}" aria-label="Play ${esc(m.title)}">${icon('play')} Play</button>${canSaveCol ? `<button class="btn sm" type="button" data-aimisssave="${idx}">Add to collection…</button>` : ''}<button class="btn sm ghost" type="button" data-ideanotthis="${esc(mKey)}">Not this</button></div></div>`;
           }).join('')}</div></div>`
           : '');
 
