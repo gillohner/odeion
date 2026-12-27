@@ -767,6 +767,12 @@
       for (const t of $$(`[data-vollevel="${cssStr(z.id)}"]`)) t.textContent = now;
     };
     const done = (keepMark = false) => { if (!keepMark) delete el.dataset.dragging; touchDrag = null; };
+    el.addEventListener('pm-drag-cancel', () => {
+      clearTimeout(dragClearTimer); dragClearTimer = null;
+      dragZoneId = null;
+      if (touchDrag && touchDrag.axis !== 'x') { el.value = String(touchDrag.startVal); setFill(el); }
+      done();
+    });
     const guardFarTouch = () => el.id === 'npvol' || el.id === 'volpopvol' || !!el.closest('#volpop');
     const guardScrollTouch = () => el.hasAttribute('data-zvol');
     const farFromThumb = (clientX) => {

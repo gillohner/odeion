@@ -123,16 +123,151 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       await context.close();
     }
   }
-  // A tablet keeps the player beside the open sheet
+  // A tablet keeps the player beside the open sheet, and switching speakers resets Up next and Lyrics scroll
   {
-    const { page, context } = await fx.create(browser, 1024, { fixtures });
+    const longQueue = Array.from({ length: 24 }, (_, i) => ({ id: i + 1, uri: `track:${i + 1}`, title: `Song ${i + 1}`, artist: 'Dr. Peacock, Sefa', duration_ms: 210000 }));
+    const zLinn = { ...zone, queue: longQueue, now_playing: { ...np, item: longQueue[0] } };
+    const zStudy = { ...zone, id: 'study', name: 'Study', output: 'upnp:study', queue: longQueue, now_playing: { ...np, item: { ...longQueue[1], id: 2, uri: 'track:2' } } };
+    const tabFixtures = { ...fixtures, '/zones': { body: [zLinn, zStudy] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }, { id: 'upnp:study', name: 'Study', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/linn/queue': { body: longQueue }, '/zones/study/queue': { body: longQueue }, '/library/tracks/2/lyrics': { body: lyrics } };
+    const { page, context } = await fx.create(browser, 1024, { fixtures: tabFixtures });
     await page.setViewportSize({ width: 1024, height: 768 });
-    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zLinn, zStudy] })); });
     await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); });
     await fx.go(page, '/albums'); await page.waitForSelector('#np'); await sleep(600);
     await page.click('#npart'); await page.waitForSelector('#nowplaying:not([hidden]) .np-player', { timeout: 5000 });
     const t = await page.evaluate(() => { const ov = document.querySelector('#nowplaying'); const p = ov.querySelector('.np-player').getBoundingClientRect(); const sh = ov.querySelector('.np-sheet:not([hidden])'); const r = sh && sh.getBoundingClientRect(); return { open: !ov.hidden, sheet: !!r && r.width > 0, beside: !!r && p.right <= r.left + 1 && r.top < p.bottom, one: !!ov.querySelector('.np-dock, .np-bsheet') }; });
     check(t.open && t.sheet && t.beside && !t.one, `1024: a tablet keeps the player beside the open sheet (open ${t.open}, sheet ${t.sheet}, beside ${t.beside}, one screen ${t.one})`);
+    await page.$eval('#nowplaying .np-sheet-body', (b) => { b.scrollTop = 180; });
+    const qScrolled = await page.$eval('#nowplaying .np-sheet-body', (b) => b.scrollTop);
+    await page.click('#npzone');
+    await page.waitForSelector('#zonepop:not([hidden]) [data-zone="study"]');
+    await page.click('#zonepop [data-zone="study"]');
+    await page.waitForFunction(() => document.querySelector('#nowplaying .np-zone-name')?.textContent?.trim() === 'Study', null, { timeout: 5000 });
+    const qAfterSwitch = await page.$eval('#nowplaying .np-sheet-body', (b) => b.scrollTop);
+    check(qScrolled > 0 && qAfterSwitch === 0, `1024: switching speakers with Up next open resets sheet scroll (${qScrolled} -> ${qAfterSwitch})`);
+    await page.click('#nowplaying .np-sheet-tabs [data-npsheet="lyrics"]');
+    await page.waitForSelector('#nowplaying .lyric-lines .lyric-line');
+    await page.$eval('#nowplaying .lyric-lines', (l) => { l.scrollTop = 200; });
+    const lyScrolled = await page.$eval('#nowplaying .lyric-lines', (l) => l.scrollTop);
+    await page.click('#npzone');
+    await page.waitForSelector('#zonepop:not([hidden]) [data-zone="linn"]');
+    await page.click('#zonepop [data-zone="linn"]');
+    await page.waitForFunction(() => document.querySelector('#nowplaying .np-zone-name')?.textContent?.trim() === 'Linn Klimax DS3:UPnP AV', null, { timeout: 5000 });
+    await page.waitForSelector('#nowplaying .lyric-lines .lyric-line');
+    const lyAfterSwitch = await page.$eval('#nowplaying .lyric-lines', (l) => l.scrollTop);
+    check(lyScrolled > 0 && lyAfterSwitch === 0, `1024: switching speakers with Lyrics open resets lyrics scroll (${lyScrolled} -> ${lyAfterSwitch})`);
+    await context.close();
+  }
+  // Two-finger touches (by identifier), swipe pointerId, and background visibilitychange clearing [data-dragging]
+  {
+    let sock = null;
+    const { page, context, state } = await fx.create(browser, 360, { mobile: true, touch: true, fixtures });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { sock = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+    await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+    await page.setViewportSize({ width: 360, height: 800 });
+    await fx.go(page, '/albums'); await page.waitForSelector('#np');
+    await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) .np-big');
+    await waitNpSettled(page);
+    const cdp = await context.newCDPSession(page);
+    const big = await page.$eval('#nowplaying .np-big', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    // 1. Two fingers: finger 1 swipes while finger 2 rests on .np-big; swipe end must NOT clear finger 2's hold
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 11, x: big.x - 40, y: big.y, radiusX: 10, radiusY: 10, force: 1 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 11, x: big.x - 40, y: big.y, radiusX: 10, radiusY: 10, force: 1 }, { id: 12, x: big.x + 40, y: big.y, radiusX: 10, radiusY: 10, force: 1 }] });
+    for (let i = 1; i <= 6; i++) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ id: 11, x: big.x - 40 - i * 12, y: big.y, radiusX: 10, radiusY: 10, force: 1 }, { id: 12, x: big.x + 40, y: big.y, radiusX: 10, radiusY: 10, force: 1 }] });
+      await sleep(16);
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ id: 12, x: big.x + 40, y: big.y, radiusX: 10, radiusY: 10, force: 1 }] });
+    await sleep(100);
+    sock.send(JSON.stringify({ type: 'zone', seq: 1, state: { ...zone, queue_index: 1, now_playing: { ...np, index: 1, item: { ...np.item, id: 2, uri: 'track:2', title: 'Flowing River' } } } }));
+    await page.waitForFunction(() => /Flowing River/.test(document.querySelector('#np .np-title')?.textContent || ''), null, { timeout: 5000 });
+    await sleep(150);
+    const heldBySecondFinger = await page.$eval('#nowplaying .np-titles h1', (h) => h.textContent);
+    check(/Come On/.test(heldBySecondFinger), `360x800 two fingers: swipe ending keeps second resting finger holding background redraw ("${heldBySecondFinger}")`);
+    // 2. While finger 2 still rests, tapping a dock button and sheet tab draws at once
+    await page.evaluate(() => document.querySelector('#nowplaying .np-dock [data-npsheet="queue"]').click());
+    const sheetAtOnce = await page.evaluate(() => { const sh = document.querySelector('#nowplaying .np-bsheet'); return !!sh && !sh.hidden && sh.dataset.tab === 'queue'; });
+    check(sheetAtOnce, `360x800 two fingers: tapping Up next while a finger rests draws the sheet at once`);
+    await page.evaluate(() => document.querySelector('#nowplaying .np-stabs [data-npsheet="lyrics"]').click());
+    const tabAtOnce = await page.evaluate(() => document.querySelector('#nowplaying .np-bsheet')?.dataset.tab === 'lyrics');
+    check(tabAtOnce, `360x800 two fingers: tapping Lyrics tab while a finger rests draws it at once`);
+    await page.evaluate(() => document.querySelector('#nowplaying #npgrab').click());
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.waitForFunction(() => document.querySelector('#nowplaying .np-bsheet')?.hidden, null, { timeout: 3000 });
+    await page.waitForFunction(() => /Flowing River/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
+    // 3. onNpSwipeDone compares pointerId instead of only isPrimary
+    await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying')?.dataset.swiped || 0) >= 420, null, { timeout: 2000 });
+    await page.evaluate(({ x, y }) => {
+      const t = document.querySelector('#nowplaying .np-big');
+      t.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 31, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y }));
+      t.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerId: 31, pointerType: 'touch', isPrimary: true, clientX: x - 15, clientY: y }));
+      document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 32, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y }));
+    }, big);
+    sock.send(JSON.stringify({ type: 'zone', seq: 2, state: { ...zone, queue_index: 2, now_playing: { ...np, index: 2, item: { ...np.item, id: 3, uri: 'track:3', title: 'Illusions' } } } }));
+    await page.waitForFunction(() => /Illusions/.test(document.querySelector('#np .np-title')?.textContent || ''), null, { timeout: 5000 });
+    await sleep(150);
+    const stillSwipingTitle = await page.$eval('#nowplaying .np-titles h1', (h) => h.textContent);
+    check(/Flowing River/.test(stillSwipingTitle), `360x800 swipe pointerId: another pointerup does not clear active swipe hold ("${stillSwipingTitle}")`);
+    await page.evaluate(({ x, y }) => {
+      const t = document.querySelector('#nowplaying .np-big');
+      t.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 31, pointerType: 'touch', isPrimary: true, clientX: x - 15, clientY: y }));
+    }, big);
+    const drawnAfterOwnUp = await page.waitForFunction(() => /Illusions/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || ''), null, { timeout: 3000 }).then(() => true, () => false);
+    check(drawnAfterOwnUp, '360x800 swipe pointerId: own pointerup releases the swipe hold');
+    // 4. Real touch drag on #npvol far from thumb without a pending track redraw, then visibilitychange hidden:
+    // clears both [data-dragging] and internal touchDrag so a later near-thumb touch does not snap back
+    const volBox = await page.$eval('#nowplaying #npvol', (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; });
+    const farX = Math.round(volBox.left + volBox.width * 0.85);
+    const volY = Math.round(volBox.top + volBox.height / 2);
+    await page.evaluate(({ x, y }) => {
+      const v = document.querySelector('#nowplaying #npvol');
+      const t = typeof Touch === 'function' ? new Touch({ identifier: 41, target: v, clientX: x, clientY: y }) : { identifier: 41, target: v, clientX: x, clientY: y };
+      v.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [t], targetTouches: [t], changedTouches: [t] }));
+      v.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 41, pointerType: 'touch', isPrimary: true, button: 0, clientX: x, clientY: y }));
+    }, { x: farX, y: volY });
+    const volDraggingBeforeVis = await page.$eval('#nowplaying #npvol', (el) => !!el.dataset.dragging);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete document.hidden;
+      delete document.visibilityState;
+    });
+    const volDraggingAfterVis = await page.$eval('#nowplaying #npvol', (el) => !!el.dataset.dragging);
+    // Remote update sets volume to 60; touching near 60% later must not reuse stale touchDrag (startVal 20)
+    sock.send(JSON.stringify({ type: 'zone', seq: 3, state: { ...zone, queue_index: 2, volume: { percent: 60, muted: false }, now_playing: { ...np, index: 2, item: { ...np.item, id: 3, uri: 'track:3', title: 'Illusions' } } } }));
+    await page.waitForFunction(() => document.querySelector('#nowplaying #npvol')?.value === '60', null, { timeout: 5000 });
+    const nearX = Math.round(volBox.left + volBox.width * 0.6);
+    const nearDragPrevented = await page.evaluate(({ x, y }) => {
+      const v = document.querySelector('#nowplaying #npvol');
+      const down = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 42, pointerType: 'touch', isPrimary: true, button: 0, clientX: x, clientY: y });
+      v.dispatchEvent(down);
+      v.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerId: 42, pointerType: 'touch', isPrimary: true, clientX: x + 15, clientY: y }));
+      v.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 42, pointerType: 'touch', isPrimary: true, clientX: x + 15, clientY: y }));
+      return { prevented: down.defaultPrevented, val: Number(v.value) };
+    }, { x: nearX, y: volY });
+    check(volDraggingBeforeVis && !volDraggingAfterVis && !nearDragPrevented.prevented && nearDragPrevented.val === 60, `360x800 visibilitychange: real touch drag on #npvol clears touchDrag and data-dragging without track redraw (${JSON.stringify({ volDraggingBeforeVis, volDraggingAfterVis, nearDragPrevented })})`);
+    // 5. visibilitychange hidden also clears [data-dragging] on #npseek and #npvol and flushes held song redraw
+    await page.evaluate(() => {
+      document.querySelector('#nowplaying #npseek').dataset.dragging = '1';
+      document.querySelector('#nowplaying #npvol').dataset.dragging = '1';
+    });
+    sock.send(JSON.stringify({ type: 'zone', seq: 4, state: { ...zone, queue_index: 3, volume: { percent: 60, muted: false }, now_playing: { ...np, index: 3, item: { ...np.item, id: 4, uri: 'track:4', title: 'Bad Dreams' } } } }));
+    await page.waitForFunction(() => /Bad Dreams/.test(document.querySelector('#np .np-title')?.textContent || ''), null, { timeout: 5000 });
+    await sleep(100);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete document.hidden;
+      delete document.visibilityState;
+    });
+    const afterVis = await page.evaluate(() => ({
+      dragging: document.querySelectorAll('#nowplaying [data-dragging]').length,
+      title: document.querySelector('#nowplaying .np-titles h1')?.textContent || '',
+    }));
+    check(afterVis.dragging === 0 && /Bad Dreams/.test(afterVis.title), `360x800 visibilitychange: clears [data-dragging] and draws held song (${JSON.stringify(afterVis)})`);
+    check(!state.errors.length, `360x800 two-finger/visibility: no page errors`);
     await context.close();
   }
   {
