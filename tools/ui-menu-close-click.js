@@ -79,6 +79,13 @@ async function run(browser, width) {
       if (!q) continue;
       await page.mouse.click(q.x, q.y); await second(page, q); await page.waitForTimeout(600);
       check(JSON.stringify(await starts(page)) === JSON.stringify([String(tracks[2].id)]), `${label}: a double click on a row starts its song once (${JSON.stringify(await starts(page))})`);
+      // A non-menu route change while a ⋯ menu is open (e.g. a debounced search firing) closes the menu
+      await row.hover(); await row.locator(pg.more).click();
+      check(await menuOpens(page), `${label}: ⋯ opens before non-menu navigation`);
+      await page.evaluate(() => { const s = document.getElementById('search'); s.value = 'sefa'; s.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForFunction(() => location.pathname === '/search', null, { timeout: 5000 });
+      await page.waitForTimeout(100);
+      check(!(await menuOpen(page)), `${label}: non-menu setView closes open ⋯ menu`);
       check(state.errors.length === 0, `${label}: no page errors (${state.errors.join('; ')})`);
     } finally { await context.close(); }
   }

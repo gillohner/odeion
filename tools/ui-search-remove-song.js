@@ -263,12 +263,47 @@ async function failed(browser, width) {
   } finally { await context.close(); }
 }
 
+// Removing a song clears state.trackCache for that song so stale cached credits aren't reused if /library/tracks/:id 404s
+async function clearsTrackCache(browser, width) {
+  const { page, context, state, lib } = await setup(browser, width);
+  let plCalls = 0;
+  await context.route('**/v1/playlists/c1', (r) => {
+    plCalls++;
+    const body = plCalls === 1 ? fx.detail : { ...fx.detail, tracks: [null, null] };
+    return r.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await context.route('**/v1/playlists/c1/play-from', (r) => r.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify({ ...fx.pf2, items: [{ index: 0, uri: fx.SONG, title: fx.track.title, artist: 'Flat Credit', track_id: 1, plays_from: { service: 'library', label: 'Your library' }, sources: [] }] }),
+  }));
+  await context.route('**/v1/library/tracks/1', (r) => {
+    if (r.request().method() === 'DELETE') return r.fallback();
+    if (lib.removed.has(1)) return r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'no track 1' }) });
+    return r.fulfill({ contentType: 'application/json', body: JSON.stringify(fx.track) });
+  });
+  try {
+    await fx.go(page, '/playlist/c1');
+    await page.locator('#plsongs [data-artist-credit]').first().waitFor();
+    assert.deepEqual(await page.locator('#plsongs [data-artist-credit]').allTextContents(), ['Sefa', 'Dr. Peacock'], `${width}: initial collection row caches structured credits`);
+    await page.evaluate(() => { history.pushState({}, '', '/search?q=journey'); dispatchEvent(new PopStateEvent('popstate')); });
+    await until(page, (t) => [...document.querySelectorAll('#sresults .srow')].some((r) => r.innerText.includes(t)), 'results drawn', OTHER);
+    await remove(page, fx.track.title);
+    await until(page, () => /Removed from the library/.test(document.body.innerText), 'removed');
+    await sleep(200);
+    await page.evaluate(() => { history.pushState({}, '', '/playlist/c1'); dispatchEvent(new PopStateEvent('popstate')); });
+    await page.locator('#plsongs [data-artist-credit]').first().waitFor();
+    assert.deepEqual(await page.locator('#plsongs [data-artist-credit]').allTextContents(), ['Flat Credit'], `${width}: after Remove from library, deleted track cache is cleared so stale artist credits are not shown`);
+    assert.deepEqual(state.errors, []);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
     for (const [width, android] of [[360, false], [360, true], [412, false], [1280, false]]) {
       await removed(browser, width, android);
       await failed(browser, width);
+      if (!android) await clearsTrackCache(browser, width);
       if (!android) await service(browser, width);
       if (!android) await service(browser, width, true);
       if (!android) await keyboard(browser, width);
