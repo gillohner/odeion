@@ -163,7 +163,7 @@
       if (reqGen !== navGen || state.view !== 'ideas') return;
       const bodyEl = $('#ideas-body', main);
       if (bodyEl) {
-        bodyEl.innerHTML = `<div class="notice warn" role="alert">${esc((er && er.message) || 'Could not inspect library.')} <button class="btn sm ghost" type="button" id="ideas-retry">Try again</button></div>`;
+        bodyEl.innerHTML = `<div class="notice warn retry" role="alert">${esc((er && er.message) || 'Could not inspect library.')} <button class="btn sm ghost" type="button" id="ideas-retry">Try again</button></div>`;
         const rb = $('#ideas-retry', bodyEl);
         if (rb) rb.onclick = () => renderIdeasPage(main, apiCall);
       }
@@ -305,7 +305,7 @@
       + `<p class="muted small">${esc(AI_REVIEW_DISCLOSURE_SHORT())}</p>`
       + `<div class="ai-actions"><button class="btn primary sm" type="button" id="ideas-ai-run">${icon('ai')} ${state.aiLibraryResult ? 'Review again' : 'Ask AI to review'}</button></div>`
       + `<div class="ai-loading" id="ideas-ai-load" role="status" hidden><span class="spin" aria-hidden="true"></span><span>Reviewing your library summary…</span><button class="btn ghost sm" type="button" id="ideas-ai-stop">Stop</button></div>`
-      + `<div class="notice warn" id="ideas-ai-err" role="alert" hidden></div>`
+      + `<div class="notice warn retry" id="ideas-ai-err" role="alert" hidden></div>`
       + `<div id="ideas-ai-res"></div>`
       + `</div></section>`;
 

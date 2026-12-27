@@ -556,6 +556,13 @@ html[data-shell="phone"] .actions > :is(.hero-zone, #imore, #plmore, #qmenu) { m
 /* Songs' Shuffle beside Play all: its icon under 900 px (as Play on…), so the head stays one row on a
    tablet. */
 @media (max-width: 900px) { #allshuffle > .lbl { display: none; } .page-head .actions > #allshuffle { min-width: 40px; padding-left: var(--sp-2h); padding-right: var(--sp-2h); justify-content: center; } }
+@media (max-width: 720px) {
+  html:not([data-shell="phone"]) #plideas > .lbl { display: none; }
+  html:not([data-shell="phone"]) .page-head .actions > #plideas { min-width: 36px; padding-left: var(--sp-2); padding-right: var(--sp-2); justify-content: center; }
+  html:not([data-shell="phone"]) .page-head:has(> .actions > #plideas) { gap: var(--sp-2); }
+  html:not([data-shell="phone"]) .page-head:has(> .actions > #plideas) .count { margin-left: var(--sp-1h); }
+  html:not([data-shell="phone"]) .page-head:has(> .actions > #plideas) .actions { gap: var(--sp-1h); flex-wrap: nowrap; }
+}
 /* A phone: a 44 px square icon. Its head keeps the filter, Play all, Shuffle and Add music on one row
    while the filter keeps 120 px to type; on a narrower head (a 320 px phone, a large font size) Shuffle
    steps out (the player's Shuffle is still there). Measured: the row needs 232 px + Play all, which is
