@@ -2200,6 +2200,11 @@ mod tests {
         same.player_address = "192.168.1.5:9000".into();
         assert!(waits_for_node(Some(&same), &then));
         assert!(!waits_for_node(None, &then), "the node was forgotten");
+        same.account = "anna".into();
+        assert!(
+            !waits_for_node(Some(&same), &then),
+            "someone else signed in there"
+        );
         for (url, id) in [
             ("http://192.168.1.30:7788", "node-1"),
             ("http://192.168.1.20:7788", "node-2"),

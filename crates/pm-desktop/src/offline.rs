@@ -1,6 +1,7 @@
 //! Music kept on this device (STEWARD-DOWNLOADS.md), through `pm-offline`: a sync with the node
 //! while it is reachable, and the web UI from a local server while it isn't. Each node keeps its
-//! own folder (`offline/<node id>/`), so one node's plays, hearts and keeps never reach another.
+//! own folder (`offline/<node id>/`), and on someone else's node each person their own
+//! ([`Settings::downloads_id`]), so one node's or person's plays, hearts and keeps never reach another.
 
 use crate::settings::Settings;
 use std::collections::HashMap;

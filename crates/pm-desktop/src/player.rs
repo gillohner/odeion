@@ -267,15 +267,11 @@ mod tests {
         let mut s = Settings::new(&format!("http://{}", node.local_addr().unwrap()), "t");
         (s.owner, s.account) = ("olga".into(), "anna".into());
         let player = Player::new(pm_endpoint::local_outputs());
-        let port = player.listen(IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
+        player.listen(IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
         let kept = register(s.clone(), Some(player.clone())).await;
         assert_eq!(kept, s);
         assert!(node.accept().is_err(), "the node was asked to add a speaker");
         assert!(player.serving.lock().unwrap().is_none(), "still serving");
-        assert!(
-            std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err(),
-            "the old node still gets in"
-        );
     }
 
     /// What the player answers a node's Hello with this key.

@@ -191,11 +191,13 @@ impl SignInStarted {
         name_of(self.owner_face.as_ref(), &self.owner)
     }
 
-    /// Whether the person knows whose node this is: it is their own (`s.account`), or the one they
-    /// agreed to sign in to (`s.owner`). Else they are asked first, before Pubky Ring is.
+    /// Whether the person knows whose node this is: the one they agreed to or signed in at before
+    /// (`s.owner`), else, the first time, their own (`s.account`). Else they are asked first, before
+    /// Pubky Ring is; also when someone else's node now calls itself theirs.
     pub fn expected(&self, s: &Settings) -> bool {
         let owner = bare(&self.owner);
-        !owner.is_empty() && (owner == bare(&s.account) || owner == bare(&s.owner))
+        let known = if s.owner.is_empty() { &s.account } else { &s.owner };
+        !owner.is_empty() && owner == bare(known)
     }
 }
 
@@ -538,6 +540,10 @@ mod tests {
             "was theirs, has another owner now"
         );
         assert!(!olgas().expected(&s(ANNA, OTTO)), "another owner than agreed to");
+        assert!(
+            !olgas().expected(&s(OLGA, OTTO)),
+            "was someone else's, says it is theirs now"
+        );
     }
 
     /// No music access: who has none, and who can give it. Refused with another account: which one

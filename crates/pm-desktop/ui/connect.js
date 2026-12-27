@@ -449,7 +449,8 @@
       if (mine !== signing) return;
       asking = false;
       if (String(e) === 'Sign-in cancelled') {
-        connectView();
+        // (an address tried meanwhile on this page may have said why it failed: that stays)
+        if ($('connect').hidden) connectView(); else resetRingUi();
       } else if (!askMoved(e)) {
         connectView();
         fail(e);
