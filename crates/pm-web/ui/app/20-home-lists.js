@@ -356,13 +356,13 @@
         return ok;
       }
       if (stale() || (!add && overtaken(o.ask))) return false;
-      const liveStart = o.start && state.startAnchor === o.start && state.startAnchor.el && state.startAnchor.el.isConnected ? state.startAnchor.el : null;
+      const pressed = o.start && state.startAnchor === o.start ? o.start : null; const liveStart = pressed ? pressEl(pressed) : null; // (a row drawn anew: its Play as it is on screen now)
       const liveRow = anchor && !anchor.isConnected ? liveMenuAnchor(anchor) : null;
       const anchorEl = anchor && anchor.isConnected ? anchor : (liveStart || (liveRow && liveRow.isConnected ? liveRow : null));
       const options = [{ title: 'Not on your services' }, ...(plan.connect || []).map((c) => ({ label: `Connect ${SERVICE_NAMES[c] || c}`, icon: 'zone', run: () => setView('sources', { source: c }) }))];
       if (plan.preview) {
         if (rw && !stale()) rw.keep();
-        options.push({ label: `Play a 30 s preview (${SERVICE_NAMES[plan.preview.service] || plan.preview.service})`, icon: 'play', run: pressFor(() => playSourceItems([{ uri: plan.preview.id.startsWith('track:') ? `${plan.preview.service}:${plan.preview.id}` : plan.preview.id, title: it.title || '', artist: it.artist || '', album: `30 s preview · ${SERVICE_NAMES[plan.preview.service] || plan.preview.service}`, duration_ms: 30000, image: it.image || null }], false, 'now'), anchorEl || anchor) });
+        options.push({ label: `Play a 30 s preview (${SERVICE_NAMES[plan.preview.service] || plan.preview.service})`, icon: 'play', run: pressFor(() => playSourceItems([{ uri: plan.preview.id.startsWith('track:') ? `${plan.preview.service}:${plan.preview.id}` : plan.preview.id, title: it.title || '', artist: it.artist || '', album: `30 s preview · ${SERVICE_NAMES[plan.preview.service] || plan.preview.service}`, duration_ms: 30000, image: it.image || null }], false, 'now'), pressed ? pressed.el : anchor) });
       }
       if (rw) rw.drop();
       if (anchorEl) showMenu(anchorEl, options);
