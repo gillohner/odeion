@@ -62,6 +62,63 @@
     const done = () => { b.disabled = false; b.removeAttribute('aria-busy'); b.classList.remove('is-busy', 'is-spinning'); };
     return Promise.resolve().then(() => f(cmd, {})).then(() => { if (!keep) done(); return true; }, (e) => { done(); toast(String((e && e.message) || e || 'That didn’t work; try again.'), 'error'); return false; });
   };
+  // The Odeion app itself (Settings › This device): which build it is, and its updates where it
+  // installs them (the Android APK: `pmDesktop.updates`). The app finds, checks and installs a version by
+  // itself; the page says "check" and "install", nothing more, and shows what the app says
+  // (`pmdesktop:update`, crates/pm-desktop/src/update_flow.rs). An app without `channel` gives another
+  // number as its version, so nothing is said there; one without `updates` has no button.
+  const appBuild = () => { const d = window.pmDesktop; return d && typeof d.channel === 'string' && d.version ? { version: String(d.version), channel: d.channel } : null; };
+  const appUpdates = () => !!(appBuild() && window.pmDesktop.updates && tauriInvoke());
+  let appUp = { state: 'idle' };
+  const appUpBusy = () => ['checking', 'downloading', 'installing'].includes(appUp.state);
+  // The button's words, what it asks the app, and the line above it
+  const appUpdateWords = () => {
+    const v = appUp.version ? `Version ${appUp.version}` : 'A new version';
+    const check = ['Check for updates', 'update_check']; const install = ['Install', 'update_install'];
+    return {
+      checking: [...check, 'Checking…'],
+      newest: [...check, 'You have the newest version.'],
+      available: [...install, `${v} is available.`],
+      downloading: [...install, `Downloading ${v.replace(/^[AV]/, (c) => c.toLowerCase())}…`],
+      installing: [...install, `${v} is downloaded. Follow Android’s steps to install it.`],
+      handed: [...install, `${v} is downloaded. Confirm when Android asks.`],
+      nocheck: ['Try again', 'update_check', 'Couldn’t check for updates. Are you online?'],
+      nodownload: ['Try again', 'update_install', `${v} couldn’t be downloaded.`],
+      noinstall: ['Try again', 'update_install', `Odeion was not updated${appUp.why ? `: ${appUp.why}` : ''}.`],
+    }[appUp.state] || [...check, ''];
+  };
+  const drawAppUpdate = () => {
+    const say = $('#appupsay'); const b = $('#appupdate'); if (!say || !b) return;
+    if (appUp.state === 'off') { b.closest('.set-ctl').remove(); say.remove(); return; }
+    const [label, cmd, words] = appUpdateWords();
+    if (say.textContent !== words) say.textContent = words;
+    if (b.textContent !== label) b.textContent = label;
+    b.dataset.cmd = cmd; b.classList.toggle('primary', cmd === 'update_install');
+  };
+  const appUpSet = (st) => { if (st && typeof st.state === 'string') { appUp = st; drawAppUpdate(); } };
+  window.addEventListener('pmdesktop:update', (e) => appUpSet(e.detail));
+  const appUpAsk = async (cmd) => {
+    try { appUpSet(await tauriInvoke()(cmd)); } catch { appUpSet(cmd === 'update_state' && !appUpBusy() ? { state: 'idle' } : { state: 'nocheck' }); }
+  };
+  // Until the app is done with what it does: its events say so, and it is asked now and then in case one was missed
+  const appUpDone = async () => {
+    while (appUpBusy()) {
+      await new Promise((r) => { const on = () => { clearTimeout(t); window.removeEventListener('pmdesktop:update', on); r(); }; const t = setTimeout(on, 3000); window.addEventListener('pmdesktop:update', on); });
+      if (appUpBusy()) await appUpAsk('update_state');
+    }
+  };
+  const appVersionRow = () => {
+    const a = appBuild(); if (!a) return '';
+    const from = { edge: 'Edge: built from the newest code.', latest: 'Stable: a released version.' }[a.channel];
+    return `<div class="set-row"><div class="set-label"><div class="set-name">Version ${esc(a.version)}</div>${from ? `<p class="set-help">${from}</p>` : ''}${appUpdates() ? '<p class="set-help" id="appupsay" role="status"></p>' : ''}</div>${appUpdates() ? '<div class="set-ctl"><button class="btn" id="appupdate">Check for updates</button></div>' : ''}</div>`;
+  };
+  const wireAppUpdate = () => {
+    const b = $('#appupdate'); if (!b) return;
+    b.onclick = async () => { await appUpAsk(b.dataset.cmd); await appUpDone(); };
+    drawAppUpdate();
+    // What it does already (its own check at start, a download begun before the person left Settings)
+    appUpAsk('update_state').then(() => { if (appUpBusy() && b.isConnected) busy(b, appUpDone); });
+  };
   // Add songs (phone mode): the app picks them; the library page shows them after
   const nativeOk = () => !!(window.pmDesktop && window.pmDesktop.nativePlayer && tauriInvoke());
   const nat = (() => {

@@ -34,9 +34,10 @@
           const block = (label, h, body, id = '') => `<div class="set-row set-block"${id ? ` id="${id}"` : ''}>${label || h ? `<div class="set-label">${label ? `<div class="set-name">${label}</div>` : ''}${help(h)}</div>` : ''}<div class="set-body">${body}</div></div>`;
           const group = (title, body, id = '') => `<div class="set-group"${id ? ` id="${id}"` : ''}>${title ? `<h3 class="set-h">${title}</h3>` : ''}<div class="set-rows">${body}</div></div>`;
           const appDiagRow = () => (window.pmDesktop && window.pmDesktop.platform === 'android' && window.pmDesktop.playbackLog && tauriInvoke() ? row('Playback log', 'Recent service, session, focus and transport times on this device (no addresses or tokens).', `<div class="toolbar"><button class="btn sm" id="pmdlogcopy">Copy</button><button class="btn sm ghost" id="pmdlogshare">Share</button></div>`) : '');
-          const wireAppDiag = (root) => {
+          const wireAppGroup = (root) => {
             const copy = $('#pmdlogcopy', root);
             const share = $('#pmdlogshare', root);
+            wireAppUpdate();
             if (!copy && !share) return;
             const inv = tauriInvoke();
             if (!inv) return;
@@ -55,7 +56,8 @@
               try { await inv('playback_share'); } catch (er) { toast(diagErr(er), 'error'); }
             }, ev);
           };
-          const diagGroup = () => { const r = appDiagRow(); return r ? group('', r) : ''; };
+          // The app itself: which version it is, its updates, its playback log
+          const appGroup = () => { const v = appVersionRow(); const r = v + appDiagRow(); return r ? group(v ? 'Odeion app' : '', r, 'odeionapp') : ''; };
           const themeGroup = () => group('Theme', row('Light or dark', 'Or follow this device.', `<div class="chips themeswitch" role="radiogroup" aria-label="Theme">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<button class="chip scope ${themePref() === v ? 'on' : ''}" role="radio" aria-checked="${themePref() === v}" data-theme-pick="${v}">${icon(v === 'dark' ? 'moon' : v === 'light' ? 'sun' : 'settings')} ${l}</button>`).join('')}</div>`));
           const renderDac = () => {
             const myOut = appOutput(); const dv = myOut && myOut.device; state.dacDrawn = appDevice();
@@ -78,12 +80,11 @@
             if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; }
             main.innerHTML = pageHead('Settings', null)
               + group('This device', row('Offline', `Your node is out of reach, so this app plays what it keeps. It reconnects by itself.${d && d.synced_at ? ` Last synced ${esc(ago(d.synced_at))}.` : ''}`, '')
-                + (d ? row('Kept here', `${countOf(d.tracks.length, 'songs')} · ${esc(fileSize(d.bytes))}${d.queued ? ` · ${countOf(d.queued, 'plays and hearts', 'play or heart')} waiting to be sent` : ''}`, '<button class="btn" data-view-go="downloads">Downloads</button>') : '')
-                + appDiagRow())
-              + themeGroup();
+                + (d ? row('Kept here', `${countOf(d.tracks.length, 'songs')} · ${esc(fileSize(d.bytes))}${d.queued ? ` · ${countOf(d.queued, 'plays and hearts', 'play or heart')} waiting to be sent` : ''}`, '<button class="btn" data-view-go="downloads">Downloads</button>') : ''))
+              + themeGroup() + appGroup();
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
             $$('[data-view-go]', main).forEach((b) => b.onclick = () => setView(b.dataset.viewGo));
-            wireAppDiag(main);
+            wireAppGroup(main);
             break;
           }
           if (phoneMode()) {
@@ -110,18 +111,20 @@
               + (phoneSyncErr ? `<div class="notice warn" id="phonesyncerr" role="alert"><p>Sync paused: ${esc(phoneSyncErr)}</p></div>` : '')
               + (offers('homeserver-files') ? '<div id="phonestore"></div>' : ''));
             const phonePlay = group('', block('Where songs play from', 'Which service plays first when a song is on more than one.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:100px"></div></div></div>'));
-            const phoneDev = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + phoneDac + diagGroup()
+            const phoneDev = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + phoneDac + appGroup()
               + group('', row('Connect to a node', 'Connect to your home music library and control its speakers.', '<button class="btn primary" id="phoneleave">Connect to a node</button>'));
+            const wantJump = argJump();
             const placed = put(tabs.page(`${panel('accounts', phoneAcc)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`));
             tabs.wire(main, onTab);
             markConsumed(); placed();
+            { const a = wantJump === 'app' && $('#odeionapp', main); if (a) a.scrollIntoView({ block: 'start', behavior: 'instant' }); }
             state.drawnPage = 'settings';
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
             bindLayoutPick();
             loadOrder();
             if (hasPhoneSources) mountMusicServices($('#servicesbox', main), { api, phoneOnly: true, askedSource: askedSource(), sameSettings, onDrawn: (listOk) => markConsumed(listOk, true) });
             bindDac(phoneOut);
-            wireAppDiag(main);
+            wireAppGroup(main);
             $('#phoneleave').onclick = (e) => phoneCmd(e.currentTarget, 'phone_leave', true);
             const ps = $('#phonestore', main); if (ps) {
               const draw = (st) => {
@@ -160,7 +163,7 @@
               + group('Privacy', '<div id="usageme"></div>')
               + '</details>';
             const playPanel = group('', block('Where songs play from', 'Your personal source order applies to every collection.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
-            const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + diagGroup();
+            const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + appGroup();
             const placed = put(tabs.page(`${panel('accounts', accPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playPanel)}${panel('device', devPanel)}`));
             tabs.wire(main, onTab);
             markConsumed(!(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services') && (!window.PM_USAGE || wantJump !== 'privacy')); placed();
@@ -182,7 +185,7 @@
             if (window.PM_USAGE) Promise.resolve(PM_USAGE.renderPersonal($('#usageme', main))).finally(() => { jumpPrivacy(); unbindMove(); if (sDraw === settingsDraw && wantJump === 'privacy') state.argJumpGen = navGen; });
             else unbindMove();
             wireLogOut($('#lsignout'));
-            wireAppDiag(main);
+            wireAppGroup(main);
             mountSignIns($('#mysignins', main), { kept: keptSignIns() });
             mountMusicServices($('#servicesbox', main), { api, listener: true, askedSource: askedSource(), sameSettings, onDrawn: (listOk) => markConsumed(listOk, !!(viewArgObj && viewArgObj.tab === 'services')) });
             const hon = $('#hson'); if (hon) hon.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) { loadFavourites().catch(() => {}); render(); } };
@@ -258,7 +261,7 @@
             + homeTab
             + group('Privacy', '<div id="usageme"></div>')
             + '</details>';
-          const devicePanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + ownerDac + diagGroup()
+          const devicePanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + ownerDac + appGroup()
             + group('Keyboard', block('', '', '<p class="muted small">Shortcuts: <kbd>/</kbd> search · <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> previous/next · <kbd>N</kbd> now playing · <kbd>Esc</kbd> close</p>'));
           const unreadWhy = ns.unread ? String(ns.unread).trim().replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase()) : '';
           const typedContact = (() => { const i = $('#contact'); return i && i.value.trim() && i.value !== i.defaultValue && i.value.trim() !== (ns.contact || '').trim() ? i.value : null; })();
@@ -310,7 +313,7 @@
           };
           const jumpOwner = () => {
             if (wantJump) {
-              const jSel = { home: '#sethomeedit', privacy: '#usageme', restore: '#backupcard', usage: '#usagenode', nodehome: '#sethomedefault', people: '#peoplebox', remote: '#remotebox', discover: '#set-discover', homeserver: '#set-homeserver' }[wantJump];
+              const jSel = { home: '#sethomeedit', privacy: '#usageme', restore: '#backupcard', usage: '#usagenode', nodehome: '#sethomedefault', people: '#peoplebox', remote: '#remotebox', discover: '#set-discover', homeserver: '#set-homeserver', app: '#odeionapp' }[wantJump];
               const blk = ['people', 'remote', 'discover', 'homeserver'].includes(wantJump) ? 'start' : 'nearest';
               if (jSel) jumpEl($(jSel, main), blk);
             }
@@ -342,7 +345,7 @@
             onSetTab: (k) => { showTab(k); const t = $(`#settab-${k}`, main); if (t && !phone) t.focus(); },
           });
           bindDac(myOut);
-          wireAppDiag(main);
+          wireAppGroup(main);
           $$('[data-view-go]', main).forEach((b) => b.onclick = () => setView(b.dataset.viewGo, b.dataset.viewArg || null));
           const he = $('#sethomeedit'); if (he) he.onclick = () => { state.homeEdit = true; setView('home'); };
           const hd = $('#sethomedefault'); if (hd) hd.onclick = async () => { hd.disabled = true; try { await api('PUT', '/home/layout', { order: mine.order || [], hidden: mine.hidden || [] }); toast('Your Home is the default for everyone now'); render(); } catch (e) { hd.disabled = false; toast(e.message, 'error'); } };

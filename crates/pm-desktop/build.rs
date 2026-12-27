@@ -1,6 +1,6 @@
 // The app's commands, each allowed by name: the connect page (capabilities/default.json) gets
-// the connect page's; the node's page (and the offline page) only the player's and the
-// downloads', through a capability the app adds for their origin (src/native.rs,
+// the connect page's; the node's page (and the offline page) only the player's, the update's and
+// the downloads', through a capability the app adds for their origin (src/native.rs,
 // `PAGE_COMMANDS`); phone mode's page also `phone_leave` (src/phone.rs, `PHONE_COMMANDS`).
 const COMMANDS: &[&str] = &[
     "saved",
@@ -28,6 +28,9 @@ const COMMANDS: &[&str] = &[
     "crash_share",
     "playback_log",
     "playback_share",
+    "update_state",
+    "update_check",
+    "update_install",
     "native_load",
     "native_ahead",
     "native_play",

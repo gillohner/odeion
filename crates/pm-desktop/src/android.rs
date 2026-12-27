@@ -723,8 +723,14 @@ impl Updater {
         u64::try_from(code).map_err(|_| anyhow::anyhow!("a negative versionCode"))
     }
 
-    /// Asks; true for `yes`.
-    pub async fn ask(self: &std::sync::Arc<Self>, title: &str, message: &str, yes: &str, no: &str) -> bool {
+    /// Asks; true for `yes`. An error when the question could not be shown.
+    pub async fn ask(
+        self: &std::sync::Arc<Self>,
+        title: &str,
+        message: &str,
+        yes: &str,
+        no: &str,
+    ) -> anyhow::Result<bool> {
         use jni021::objects::JValue;
         let texts = [title, message, yes, no].map(str::to_owned);
         self.call(move |env, class, activity| {
@@ -745,10 +751,6 @@ impl Updater {
             .z()
         })
         .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("updates: no question ({e})");
-            false
-        })
     }
 
     /// A short message at the bottom of the screen.

@@ -55,7 +55,7 @@ the encrypted sign-ins are described in [VAULT.md](../crates/pm-appdata/VAULT.md
 | Backups leave sign-ins out, or encrypt them with a passphrase | `crates/pm-api/src/backup.rs` |
 | Sign-ins on the homeserver are encrypted to the person's devices and signed by the writer | `crates/pm-pubky/src/vault.rs`, `crates/pm-appdata` ([ADR 0017](adr/0017-vault-blobs-signed-by-writer.md)) |
 | The app's local servers need their key on every `/v1` request | `crates/pm-offline/src/server.rs`, `crates/pm-offline/src/phone/` |
-| A node's page can call only the player and download commands of the app | `crates/pm-desktop/src/native.rs` (`PAGE_COMMANDS`, `allow_page`) |
+| A node's page can call only the player, download, playback log and update commands of the app; to the update it can say only "check" and "install", never which address, version or file | `crates/pm-desktop/src/native.rs` (`PAGE_COMMANDS`, `allow_page`) |
 | Updates: a signature on desktops; on Android the feed's SHA-256, and the signing key | `crates/pm-desktop/src/`, [RELEASING.md](RELEASING.md#app-updates) |
 | No secret in the repository or the node's binary; every action pinned to a commit | `tools/secret-scan.py`, `tools/workflow-pins-check.py`, in CI |
 

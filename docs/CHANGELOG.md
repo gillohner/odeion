@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-27
+
+- **The Odeion app now says which version it is, and the Android app has *Check for updates*: *Settings › This device › Odeion app*,** with or without a node. A new version shows there with *Install*, and a check or download that fails says so with *Try again*. The Android app also looks for a new version when you come back to it after 12 hours, not only when it starts; after *Later* it asks about that version again a day later at the earliest. Android still asks you to confirm every install. Tests: `tools/ui-app-version.js`, `crates/pm-desktop/src/update_flow.rs`.
+
 ### 2026-12-26
 
 - **Service errors now name Last.fm, the Internet Archive, YouTube, and your homeserver cleanly without sending you to *Music services* for services set up elsewhere, and tapping between tag suggestions or scrolling them closes an empty tag box.** Keeping focus in a hero tag box while suggestions finish loading no longer lets suggestions steal focus, and a second tap on *Try again* for an artist's releases or bookmarked albums keeps keyboard focus on the page even when focus started elsewhere. Tests: `tools/ui-failed-reads.js`, `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-item-match-and-relretry-focus.js`, `tools/ui-library-sort.js`.

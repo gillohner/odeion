@@ -14,11 +14,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Manager};
 
 /// Commands always safe to allow on the app's node/offline/phone page, even without `PLAYER`.
-const DIAG_COMMANDS: &[&str] = &["playback_log", "playback_share"];
+const DIAG_COMMANDS: &[&str] = &[
+    "playback_log",
+    "playback_share",
+    "update_state",
+    "update_check",
+    "update_install",
+];
 
-/// The commands the node's page (and the offline page) may call: the player's and the
-/// downloads' (src/offline.rs). build.rs lists them with the connect page's in the app's
-/// manifest; [`allow_page`] allows only these for the page's origin.
+/// The commands the node's page (and the offline page) may call: the player's, the playback log's,
+/// the app's own update's (src/update.rs) and the downloads' (src/offline.rs). build.rs lists them
+/// with the connect page's in the app's manifest; [`allow_page`] allows only these for the page's
+/// origin.
 pub const PAGE_COMMANDS: &[&str] = &[
     "native_load",
     "native_ahead",
@@ -29,6 +36,9 @@ pub const PAGE_COMMANDS: &[&str] = &[
     "native_status",
     "playback_log",
     "playback_share",
+    "update_state",
+    "update_check",
+    "update_install",
     "downloads_state",
     "downloads_keep",
     "downloads_remove_all",
@@ -343,7 +353,7 @@ pub(crate) fn check_page(webview: &tauri::Webview) -> Result<(), String> {
     if page_allowed(&page) {
         Ok(())
     } else {
-        Err("this page cannot read the app's playback log".into())
+        Err("this page cannot use this part of the app".into())
     }
 }
 
@@ -635,6 +645,7 @@ mod tests {
         let cmds = commands_for(Page::Phone, false);
         assert!(cmds.contains(&"playback_log"));
         assert!(cmds.contains(&"playback_share"));
+        assert!(cmds.contains(&"update_check"), "updates don't need the player");
         assert!(cmds.contains(&"phone_leave"));
         assert!(!cmds.contains(&"native_load"));
         let node_cmds = commands_for(Page::Node, false);
@@ -845,7 +856,11 @@ mod tests {
     #[test]
     fn the_manifest_lists_the_page_commands() {
         let build = include_str!("../build.rs");
-        for c in PAGE_COMMANDS.iter().chain(crate::phone::PHONE_COMMANDS) {
+        for c in PAGE_COMMANDS
+            .iter()
+            .chain(DIAG_COMMANDS)
+            .chain(crate::phone::PHONE_COMMANDS)
+        {
             assert!(build.contains(&format!("\"{c}\"")), "{c} missing from build.rs");
         }
     }
