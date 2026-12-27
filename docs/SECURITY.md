@@ -56,6 +56,7 @@ the encrypted sign-ins are described in [VAULT.md](../crates/pm-appdata/VAULT.md
 | Sign-ins on the homeserver are encrypted to the person's devices and signed by the writer | `crates/pm-pubky/src/vault.rs`, `crates/pm-appdata` ([ADR 0017](adr/0017-vault-blobs-signed-by-writer.md)) |
 | The app's local servers need their key on every `/v1` request | `crates/pm-offline/src/server.rs`, `crates/pm-offline/src/phone/` |
 | A node's page can call only the player, download, playback log and update commands of the app; to the update it can say only "check" and "install", never which address, version or file | `crates/pm-desktop/src/native.rs` (`PAGE_COMMANDS`, `allow_page`) |
+| A page can't make the app download or ask over and over: an install needs a press the app's own window saw (with TalkBack or another accessibility service on, the page's word), Android's permission before the download, a longer wait after each try, and 5 tries per version until the app starts again or its own dialog is answered; 5 checks a minute. It can't keep the app's own check and question away either | `crates/pm-desktop/src/update_flow.rs`, `tools/release/android/AppUpdate.kt` |
 | Updates: a signature on desktops; on Android the feed's SHA-256, and the signing key | `crates/pm-desktop/src/`, [RELEASING.md](RELEASING.md#app-updates) |
 | No secret in the repository or the node's binary; every action pinned to a commit | `tools/secret-scan.py`, `tools/workflow-pins-check.py`, in CI |
 

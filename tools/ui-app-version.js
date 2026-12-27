@@ -8,6 +8,7 @@
 //     version and Install, downloading, Android's steps, and each failure with Try again;
 //   * the page only names the command: no address, version, path or hash goes to the app;
 //   * a press while it works asks nothing more; a missed event doesn't leave it checking for ever;
+//   * an install the app refuses is a failed install, not a failed check; too many say to try later;
 //   * what the app does by itself shows too, also when Settings is opened in the middle of it;
 //   * /settings/about in phone mode opens it (a node's own About stays the node's);
 //   * a browser and an app from before this: nothing; a build that doesn't update itself and the
@@ -118,7 +119,10 @@ const asked = (page) => page.evaluate(() => window.__app.calls.filter(([c]) => c
         u = await until(page, 'Version 0.2.4-742 couldn’t be downloaded.', 'Try again', false);
         check(u.ok, `${who}: a download that failed says so (${JSON.stringify(u.b)})`);
         await shot(page, '412-phone-7-not-downloaded');
-        await page.click('#appupdate'); await say(page, { state: 'installing', version: '0.2.4-742' });
+        await page.click('#appupdate'); await say(page, { state: 'allowing', version: '0.2.4-742' });
+        u = await until(page, 'To install version 0.2.4-742, allow it when Odeion asks.', 'Install', true);
+        check(u.ok, `${who}: Android's permission comes first (${JSON.stringify(u.b)})`);
+        await say(page, { state: 'installing', version: '0.2.4-742' });
         u = await until(page, 'Version 0.2.4-742 is downloaded. Follow Android’s steps to install it.', 'Install', true);
         check(u.ok, `${who}: Try again downloads again, then Android's steps (${JSON.stringify(u.b)})`);
         await say(page, { state: 'noinstall', version: '0.2.4-742', why: 'installing apps from Odeion is not allowed' });
@@ -150,6 +154,22 @@ const asked = (page) => page.evaluate(() => window.__app.calls.filter(([c]) => c
         await page.evaluate(() => { window.__app.refuse = true; }); await page.click('#appupdate');
         const n = await until(page, 'Couldn’t check for updates. Are you online?', 'Try again', false);
         check(n.ok, `${who}: an app that refuses is a failed check, not an endless one (${JSON.stringify(n.b)})`);
+        // A refused install says so: it is no failed check, and Try again installs
+        await say(page, { state: 'available', version: '0.2.4-742' }); await until(page, 'Version 0.2.4-742 is available.', 'Install', false);
+        await page.click('#appupdate');
+        const i = await until(page, 'Version 0.2.4-742 couldn’t be downloaded.', 'Try again', false);
+        const cmd = await page.evaluate(() => { window.__app.refuse = false; return document.querySelector('#appupdate').dataset.cmd; });
+        check(i.ok && cmd === 'update_install', `${who}: an install the app refuses is a failed install, with Try again for it (${cmd}, ${JSON.stringify(i.b)})`);
+        // Too many: the app's answer to this press alone; what it does itself is unchanged
+        await page.evaluate(() => { window.__app.answers.update_install = { state: 'waitinstall', version: '0.2.4-742' }; }); await page.click('#appupdate');
+        const w = await until(page, 'Version 0.2.4-742 was tried several times. Try again later, or after you restart your phone.', 'Try again', false);
+        check(w.ok, `${who}: too many installs says to try later (${JSON.stringify(w.b)})`);
+        await shot(page, '412-phone-9-too-many-installs');
+        await say(page, { state: 'idle' }); await until(page, '', 'Check for updates', false);
+        await page.evaluate(() => { window.__app.answers.update_check = { state: 'waitcheck' }; }); await page.click('#appupdate');
+        const c = await until(page, 'That was checked several times just now. Try again in a minute.', 'Try again', false);
+        check(c.ok, `${who}: too many checks says to try in a minute (${JSON.stringify(c.b)})`);
+        await shot(page, '412-phone-10-too-many-checks');
       } else check(false, `${who}: no button`);
       await done(run, who);
     }

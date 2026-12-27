@@ -1,12 +1,18 @@
-//! What the app's update check is doing, when it checks by itself, and when it asks: the decisions
-//! alone, so they are tested on every host. The steps are Android's (`update::apk`); desktops check
-//! once at start and ask in their own dialog.
+//! What the app's update check is doing, when it checks by itself, when it asks, and what a page may
+//! start: the decisions alone, so they are tested on every host. The steps are Android's
+//! (`update::apk`); desktops check once at start and ask in their own dialog.
 //!
-//! The app checks by itself at start, and when it comes back to the screen with the last answer over
-//! [`CHECK_AGAIN`] old: Android keeps the app's process for days, so the start alone rarely comes. It
-//! then asks in a dialog, but not for a version the person said *Later* to within [`LATER`].
-//! Settings › This device shows [`Status`] and has the button; a press there always checks, and its
-//! answer shows in Settings instead of a dialog.
+//! The app checks by itself at start, and when it comes back to the screen with the last such answer
+//! over [`CHECK_AGAIN`] old: Android keeps the app's process for days, so the start alone rarely
+//! comes. It then asks in a dialog, but not for a version the person said *Later* to within [`LATER`].
+//!
+//! Settings › This device shows [`Status`] and has the button. That page can be a node's, and a node
+//! can be hostile, so what it asks for is limited, and changes nothing about the app's own check and
+//! question:
+//! - an install needs a press the app's own window saw (`AppUpdate.takePress`), never runs while the
+//!   app's dialog is open, waits longer after each try ([`WAITS`]) and ends after [`TRIES`] for a
+//!   version, until the app starts again or the person answers the app's own dialog;
+//! - a check is made [`CHECKS`] times a minute at most.
 //!
 //! Times are seconds of the wall clock: Android's monotonic clock stands still while the phone sleeps.
 
@@ -14,12 +20,19 @@
 
 use serde::{Deserialize, Serialize};
 
-/// How old the last answer may be before the app, back on the screen, checks again.
+/// How old the app's own last answer may be before the app, back on the screen, checks again.
 pub const CHECK_AGAIN: u64 = 12 * 60 * 60;
 /// How long *Later* keeps the dialog away, for that version.
 pub const LATER: u64 = 24 * 60 * 60;
 /// How long "the newest version" is said: an answer from this morning says nothing about now.
 pub const NEWEST_FOR: u64 = 10 * 60;
+/// Installs of one version a page may start.
+pub const TRIES: usize = 5;
+/// The wait after a page's first, second, … install has ended. None after the first: *Try again*
+/// after one failure works at once.
+pub const WAITS: [u64; TRIES - 1] = [0, 30, 2 * 60, 10 * 60];
+/// Checks a page may start within a minute.
+pub const CHECKS: usize = 5;
 
 /// What the page is told (`pmdesktop:update`, `update_state`), as `{"state": "available", "version": …}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -32,6 +45,10 @@ pub enum Status {
     Checking,
     Newest,
     Available {
+        version: String,
+    },
+    /// The app asks for Android's "Install unknown apps" before it downloads.
+    Allowing {
         version: String,
     },
     Downloading {
@@ -60,6 +77,14 @@ pub enum Status {
         version: String,
         why: String,
     },
+    /// Only an answer to a page, never the flow's own state: too many checks just now.
+    #[serde(rename = "waitcheck")]
+    WaitCheck,
+    /// Only an answer to a page, never the flow's own state: too many tries for this version.
+    #[serde(rename = "waitinstall")]
+    WaitInstall {
+        version: String,
+    },
 }
 
 /// The version the person said *Later* to, and when. Kept in a file: a start is a check too.
@@ -69,23 +94,87 @@ pub struct Later {
     pub at: u64,
 }
 
+/// What came of the app's own dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Install,
+    Later,
+    /// Nobody saw it, or nobody could answer it any more: no answer at all.
+    NotShown,
+}
+
+impl Answer {
+    /// `AppUpdate.ask`'s number (tools/release/android/AppUpdate.kt).
+    pub fn from_code(code: i32) -> Self {
+        match code {
+            1 => Answer::Install,
+            0 => Answer::Later,
+            _ => Answer::NotShown,
+        }
+    }
+}
+
+/// What to do after the dialog.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Next {
+    Nothing,
+    /// Keep this, so the question stays away.
+    Keep(Later),
+    /// The install of this version has begun.
+    Install(String),
+}
+
+/// The installs a page started for one version.
+#[derive(Debug, Clone, Copy)]
+struct Tries {
+    code: u64,
+    count: usize,
+    ended_at: Option<u64>,
+}
+
+const NO_TRIES: Tries = Tries {
+    code: 0,
+    count: 0,
+    ended_at: None,
+};
+
+impl Tries {
+    fn may(&self, now: u64) -> bool {
+        match self.count {
+            0 => true,
+            TRIES.. => false,
+            n => !self.ended_at.is_some_and(|at| within(now, at, WAITS[n - 1])),
+        }
+    }
+}
+
 /// Whether less than `limit` went by since `at`. A clock set back in between counts as time gone by.
 fn within(now: u64, at: u64, limit: u64) -> bool {
     now.checked_sub(at).is_some_and(|gone| gone < limit)
 }
 
-/// One check or download at a time: every `begin_*` refuses while one runs, and whoever got `true`
-/// (or a version) ends it with the matching result.
+/// One check or download at a time: every `begin_*` refuses while one runs, and whoever began one
+/// ends it with the matching result.
 #[derive(Debug)]
 pub struct Flow {
     status: Status,
     /// What showed before a check the app started by itself: back to it when that check fails.
     before: Status,
-    by_itself: bool,
+    /// The running check is the app's own: it asks, and the next one counts from it.
+    own: bool,
+    /// Somebody at the page waits for the running check: its failure shows.
+    watched: bool,
     /// The dialog is open.
     asking: bool,
     answered_at: Option<u64>,
+    own_at: Option<u64>,
     later: Option<Later>,
+    /// The versionCode the feed had last.
+    code: u64,
+    page_checks: Vec<u64>,
+    /// The running install is a page's.
+    by_page: bool,
+    tries: Tries,
 }
 
 impl Flow {
@@ -93,10 +182,16 @@ impl Flow {
         Flow {
             status: Status::Idle,
             before: Status::Idle,
-            by_itself: false,
+            own: false,
+            watched: false,
             asking: false,
             answered_at: None,
+            own_at: None,
             later: None,
+            code: 0,
+            page_checks: Vec::new(),
+            by_page: false,
+            tries: NO_TRIES,
         }
     }
 
@@ -115,76 +210,114 @@ impl Flow {
     fn free(&self) -> bool {
         !matches!(
             self.status,
-            Status::Off | Status::Checking | Status::Downloading { .. } | Status::Installing { .. }
+            Status::Off
+                | Status::Checking
+                | Status::Allowing { .. }
+                | Status::Downloading { .. }
+                | Status::Installing { .. }
         )
     }
 
-    fn begin(&mut self, by_itself: bool) {
-        self.before = std::mem::replace(&mut self.status, Status::Checking);
-        self.by_itself = by_itself;
-    }
-
-    /// The app started, or is on the screen again: whether to check now.
+    /// The app started, or is on the screen again: whether to check now. A page's check that runs
+    /// just then becomes the app's own too, so a page can't keep the question away by checking first.
     pub fn begin_by_itself(&mut self, now: u64) -> bool {
-        let fresh = self.answered_at.is_some_and(|at| within(now, at, CHECK_AGAIN));
-        if fresh || self.asking || !self.free() {
+        if self.asking || self.own_at.is_some_and(|at| within(now, at, CHECK_AGAIN)) {
             return false;
         }
-        self.begin(true);
+        if self.status == Status::Checking {
+            self.own = true;
+            return false;
+        }
+        if !self.free() {
+            return false;
+        }
+        self.before = std::mem::replace(&mut self.status, Status::Checking);
+        self.own = true;
         true
     }
 
-    /// The button: whether to check now. A check the app already runs by itself becomes the
-    /// person's: its answer, a failure too, shows in Settings, with no dialog over it.
-    pub fn begin_check(&mut self) -> bool {
-        if self.free() {
-            self.begin(false);
-            return true;
-        }
+    /// The page's button: whether to check now, or what to tell the page instead. During the app's
+    /// own check that one's failure shows too, but it stays the app's own.
+    pub fn page_check(&mut self, now: u64) -> Result<bool, Status> {
         if self.status == Status::Checking {
-            self.by_itself = false;
+            self.watched = true;
+            return Ok(false);
         }
-        false
+        if self.asking || !self.free() {
+            return Err(self.status(now));
+        }
+        self.page_checks.retain(|at| within(now, *at, 60));
+        if self.page_checks.len() >= CHECKS {
+            return Err(Status::WaitCheck);
+        }
+        self.page_checks.push(now);
+        self.status = Status::Checking;
+        self.watched = true;
+        Ok(true)
     }
 
     /// The feed was read: the newer version it has (versionCode and name), if any. Whether to ask
-    /// about it in the dialog now; then [`Flow::asked`] ends that.
+    /// about it in the dialog now; then [`Flow::answered`] ends that.
     pub fn checked(&mut self, now: u64, newer: Option<(u64, &str)>) -> bool {
+        let own = std::mem::take(&mut self.own);
+        self.watched = false;
         self.answered_at = Some(now);
+        if own {
+            self.own_at = Some(now);
+        }
         let Some((code, version)) = newer else {
             self.status = Status::Newest;
             return false;
         };
+        self.code = code;
         self.status = Status::Available {
             version: version.into(),
         };
         let later = self
             .later
             .is_some_and(|l| l.version_code == code && within(now, l.at, LATER));
-        self.asking = self.by_itself && !later;
+        self.asking = own && !later;
         self.asking
     }
 
     /// The feed could not be read.
     pub fn check_failed(&mut self) {
-        self.status = if self.by_itself {
-            std::mem::take(&mut self.before)
-        } else {
+        self.own = false;
+        self.status = if std::mem::take(&mut self.watched) {
             Status::NoCheck
+        } else {
+            std::mem::take(&mut self.before)
         };
     }
 
-    /// The dialog is gone. On *Later*, what to keep so it stays away.
-    pub fn asked(&mut self, now: u64, version_code: u64, install: bool) -> Option<Later> {
+    /// The dialog is gone. An answer also gives the page its tries back. One that was not shown
+    /// is still to be asked: the next return to the screen checks again.
+    pub fn answered(&mut self, now: u64, version_code: u64, answer: Answer) -> Next {
         self.asking = false;
-        if install {
-            return None;
+        match answer {
+            Answer::NotShown => {
+                self.own_at = None;
+                Next::Nothing
+            }
+            Answer::Later => {
+                self.tries = NO_TRIES;
+                let later = Later {
+                    version_code,
+                    at: now,
+                };
+                self.later = Some(later);
+                Next::Keep(later)
+            }
+            Answer::Install => {
+                self.tries = NO_TRIES;
+                let Status::Available { version } = &self.status else {
+                    return Next::Nothing;
+                };
+                let version = version.clone();
+                self.downloading(version_code, &version);
+                Next::Install(version)
+            }
         }
-        self.later = Some(Later {
-            version_code,
-            at: now,
-        });
-        self.later
     }
 
     /// The *Later* from an earlier start.
@@ -192,20 +325,59 @@ impl Flow {
         self.later = later;
     }
 
-    /// Install: only a version the app itself found, and one at a time. Its name when it may begin.
-    pub fn begin_install(&mut self) -> Option<String> {
+    /// The page asks to install: only a version the app itself found, one at a time, after a press
+    /// (`pressed`: the app's own window saw it), and within the tries. The version that begins, or
+    /// what to tell the page instead.
+    pub fn page_install(&mut self, now: u64, pressed: bool) -> Result<String, Status> {
         let version = match &self.status {
             Status::Available { version }
             | Status::Handed { version }
             | Status::NoDownload { version }
-            | Status::NoInstall { version, .. } => version.clone(),
-            _ => return None,
+            | Status::NoInstall { version, .. }
+                if !self.asking =>
+            {
+                version.clone()
+            }
+            _ => return Err(self.status(now)),
         };
-        self.downloading(&version);
-        Some(version)
+        if !pressed {
+            return Err(Status::NoInstall {
+                version,
+                why: "the app saw no press on the button".into(),
+            });
+        }
+        if self.code > self.tries.code {
+            self.tries = Tries {
+                code: self.code,
+                ..NO_TRIES
+            };
+        }
+        if !self.tries.may(now) {
+            return Err(Status::WaitInstall { version });
+        }
+        self.tries.count += 1;
+        self.by_page = true;
+        self.downloading(self.code, &version);
+        Ok(version)
     }
 
-    pub fn downloading(&mut self, version: &str) {
+    pub fn allowing(&mut self, version: &str) {
+        self.status = Status::Allowing {
+            version: version.into(),
+        };
+    }
+
+    /// Allowed: on to the download.
+    pub fn allowed(&mut self, version: &str) {
+        self.downloading(self.code, version);
+    }
+
+    /// The version it downloads now: a newer one can have come since it was found.
+    pub fn downloading(&mut self, code: u64, version: &str) {
+        self.code = code;
+        if self.by_page {
+            self.tries.code = self.tries.code.max(code);
+        }
         self.status = Status::Downloading {
             version: version.into(),
         };
@@ -217,7 +389,14 @@ impl Flow {
         };
     }
 
-    pub fn download_failed(&mut self) {
+    fn install_ended(&mut self, now: u64) {
+        if std::mem::take(&mut self.by_page) {
+            self.tries.ended_at = Some(now);
+        }
+    }
+
+    pub fn download_failed(&mut self, now: u64) {
+        self.install_ended(now);
         if let Status::Downloading { version } = &self.status {
             self.status = Status::NoDownload {
                 version: version.clone(),
@@ -225,8 +404,16 @@ impl Flow {
         }
     }
 
+    /// The feed, read once more for an install, had nothing newer any more.
+    pub fn nothing_newer(&mut self, now: u64) {
+        self.install_ended(now);
+        self.answered_at = Some(now);
+        self.status = Status::Newest;
+    }
+
     /// Android's installer answered: `None` when it has the file, else why not.
-    pub fn handed(&mut self, version: &str, why_not: Option<String>) {
+    pub fn handed(&mut self, now: u64, version: &str, why_not: Option<String>) {
+        self.install_ended(now);
         let version = version.into();
         self.status = match why_not {
             None => Status::Handed { version },
@@ -249,9 +436,19 @@ mod tests {
 
     const T: u64 = 1_800_000_000;
     const HOUR: u64 = 60 * 60;
+    const V: &str = "0.3.0-11";
 
     fn available(v: &str) -> Status {
         Status::Available { version: v.into() }
+    }
+
+    /// The app's own check found version 11, and the person said Later.
+    fn found() -> Flow {
+        let mut f = Flow::new();
+        assert!(f.begin_by_itself(T));
+        assert!(f.checked(T, Some((11, V))));
+        assert!(matches!(f.answered(T, 11, Answer::Later), Next::Keep(_)));
+        f
     }
 
     /// Android keeps the process: coming back to the screen checks again, once the last answer is
@@ -278,25 +475,20 @@ mod tests {
     fn later_keeps_the_question_away_for_that_version_for_24_hours() {
         let mut f = Flow::new();
         assert!(f.begin_by_itself(T));
-        assert!(f.checked(T, Some((11, "0.3.0-11"))), "asks");
-        let kept = f.asked(T, 11, false);
+        assert!(f.checked(T, Some((11, V))), "asks");
+        let Next::Keep(kept) = f.answered(T, 11, Answer::Later) else {
+            panic!("Later is kept");
+        };
         assert_eq!(
             kept,
-            Some(Later {
+            Later {
                 version_code: 11,
                 at: T
-            })
+            }
         );
         assert!(f.begin_by_itself(T + 13 * HOUR));
-        assert!(
-            !f.checked(T + 13 * HOUR, Some((11, "0.3.0-11"))),
-            "the same version"
-        );
-        assert_eq!(
-            f.status(T + 13 * HOUR),
-            available("0.3.0-11"),
-            "Settings still offers it"
-        );
+        assert!(!f.checked(T + 13 * HOUR, Some((11, V))), "the same version");
+        assert_eq!(f.status(T + 13 * HOUR), available(V), "Settings still offers it");
 
         // A new start within the day remembers it (update.json); a newer version is asked about
         let json = serde_json::to_string(&kept).unwrap();
@@ -314,28 +506,41 @@ mod tests {
     }
 
     #[test]
-    fn install_in_the_dialog_is_no_later() {
+    fn install_in_the_dialog_begins_at_once() {
         let mut f = Flow::new();
         f.begin_by_itself(T);
-        assert!(f.checked(T, Some((11, "0.3.0-11"))));
+        assert!(f.checked(T, Some((11, V))));
         assert!(
             !f.begin_by_itself(T + 13 * HOUR),
             "no second dialog over an open one"
         );
-        assert_eq!(f.asked(T, 11, true), None);
-        assert_eq!(f.begin_install().as_deref(), Some("0.3.0-11"));
+        assert_eq!(f.answered(T, 11, Answer::Install), Next::Install(V.into()));
+        assert_eq!(f.status(T), Status::Downloading { version: V.into() });
     }
 
-    /// The button works whatever *Later* or the 12 hours say, and answers in Settings.
+    /// A dialog that could not be shown is no Later: nothing is kept, and the next return to the
+    /// screen asks.
     #[test]
-    fn the_button_always_checks_and_never_opens_the_dialog() {
+    fn a_question_nobody_saw_is_no_later() {
+        assert_eq!(Answer::from_code(1), Answer::Install);
+        assert_eq!(Answer::from_code(0), Answer::Later);
+        assert_eq!(Answer::from_code(-1), Answer::NotShown);
         let mut f = Flow::new();
         f.begin_by_itself(T);
-        f.checked(T, Some((11, "0.3.0-11")));
-        f.asked(T, 11, false);
-        assert!(f.begin_check());
+        assert!(f.checked(T, Some((11, V))));
+        assert_eq!(f.answered(T, 11, Answer::NotShown), Next::Nothing);
+        assert_eq!(f.status(T), available(V), "Settings offers it meanwhile");
+        assert!(f.begin_by_itself(T + 5));
+        assert!(f.checked(T + 5, Some((11, V))), "asked again");
+    }
+
+    /// The button works whatever *Later* or the 12 hours say, and a check of its own opens no dialog.
+    #[test]
+    fn the_button_checks_whenever_and_opens_no_dialog() {
+        let mut f = found();
+        assert_eq!(f.page_check(T), Ok(true));
         assert_eq!(f.status(T), Status::Checking);
-        assert!(!f.begin_check(), "one at a time");
+        assert_eq!(f.page_check(T), Ok(false), "one at a time");
         assert!(!f.checked(T + 5, Some((12, "0.3.0-12"))));
         assert_eq!(f.status(T + 5), available("0.3.0-12"));
     }
@@ -347,23 +552,73 @@ mod tests {
         f.begin_by_itself(T);
         f.check_failed();
         assert_eq!(f.status(T), Status::Idle);
-        assert!(f.begin_check());
+        assert_eq!(f.page_check(T), Ok(true));
         f.check_failed();
         assert_eq!(f.status(T), Status::NoCheck);
         // Pressed while the app's own check runs: that check answers the press
         f.begin_by_itself(T);
-        assert!(!f.begin_check());
+        assert_eq!(f.page_check(T), Ok(false));
         f.check_failed();
         assert_eq!(f.status(T), Status::NoCheck);
+    }
+
+    /// A page that checks at the moment the app does, before it, or all the time: the app's own
+    /// question comes all the same, and its 12 hours count from its own checks.
+    #[test]
+    fn a_pages_check_never_keeps_the_apps_question_away() {
+        // During the app's own check
+        let mut f = Flow::new();
+        assert!(f.begin_by_itself(T));
+        assert_eq!(f.page_check(T), Ok(false));
+        assert!(f.checked(T, Some((11, V))), "still asked");
+        // Just before it (the page hears `pmdesktop:resumed` first)
+        let mut f = Flow::new();
+        assert_eq!(f.page_check(T), Ok(true));
+        assert!(!f.begin_by_itself(T), "one at a time");
+        assert!(f.checked(T, Some((11, V))), "still asked");
+        // All day long
+        let mut f = Flow::new();
         f.begin_by_itself(T);
-        f.begin_check();
-        assert!(!f.checked(T, Some((11, "0.3.0-11"))), "no dialog over Settings");
+        f.checked(T, None);
+        for h in 1..12 {
+            assert_eq!(f.page_check(T + h * HOUR), Ok(true));
+            f.checked(T + h * HOUR, Some((11, V)));
+        }
+        assert!(f.begin_by_itself(T + 12 * HOUR), "12 hours after its own check");
+        assert!(f.checked(T + 12 * HOUR, Some((11, V))));
+        // While the dialog is open nothing of the page's gets under it
+        assert_eq!(f.page_check(T + 12 * HOUR), Err(available(V)));
+        assert_eq!(f.page_install(T + 12 * HOUR, true), Err(available(V)));
+        assert_eq!(
+            f.answered(T + 12 * HOUR, 11, Answer::Install),
+            Next::Install(V.into())
+        );
+    }
+
+    #[test]
+    fn a_page_checks_a_few_times_a_minute_at_most() {
+        let mut f = Flow::new();
+        let mut run = 0;
+        for s in 0..60 {
+            match f.page_check(T + s) {
+                Ok(true) => {
+                    run += 1;
+                    f.checked(T + s, None);
+                }
+                other => assert_eq!(other, Err(Status::WaitCheck)),
+            }
+        }
+        assert_eq!(run, CHECKS);
+        assert_eq!(f.status(T + 59), Status::Newest, "the last answer stays");
+        assert!(f.begin_by_itself(T + 59), "the app's own check is not counted");
+        f.checked(T + 59, None);
+        assert_eq!(f.page_check(T + 60), Ok(true), "a minute later it works again");
     }
 
     #[test]
     fn the_newest_version_is_said_only_while_it_is_news() {
         let mut f = Flow::new();
-        f.begin_check();
+        f.page_check(T).unwrap();
         f.checked(T, None);
         assert_eq!(f.status(T + 60), Status::Newest);
         assert_eq!(f.status(T + NEWEST_FOR), Status::Idle);
@@ -373,40 +628,141 @@ mod tests {
     #[test]
     fn install_needs_a_version_the_app_found_and_runs_once() {
         let mut f = Flow::new();
-        assert_eq!(f.begin_install(), None);
-        f.begin_check();
-        assert_eq!(f.begin_install(), None, "while checking");
+        assert_eq!(f.page_install(T, true), Err(Status::Idle));
+        f.page_check(T).unwrap();
+        assert_eq!(f.page_install(T, true), Err(Status::Checking));
         f.checked(T, None);
-        assert_eq!(f.begin_install(), None, "nothing newer");
-        f.begin_check();
-        f.checked(T, Some((11, "0.3.0-11")));
-        assert_eq!(f.begin_install().as_deref(), Some("0.3.0-11"));
-        assert_eq!(f.begin_install(), None, "one download at a time");
-        assert!(!f.begin_check() && !f.begin_by_itself(T + 13 * HOUR));
-        // Failed: again from the same button
-        f.download_failed();
-        assert_eq!(f.begin_install().as_deref(), Some("0.3.0-11"));
-        f.installing("0.3.0-11");
-        assert_eq!(f.begin_install(), None);
-        f.handed("0.3.0-11", Some("not allowed".into()));
-        assert!(f.begin_install().is_some());
-        // Android has it, and the person said no there
-        f.handed("0.3.0-11", None);
-        assert!(f.begin_install().is_some());
+        assert_eq!(f.page_install(T, true), Err(Status::Newest));
+        f.page_check(T).unwrap();
+        f.checked(T, Some((11, V)));
+        assert_eq!(f.page_install(T, true).as_deref(), Ok(V));
+        let busy = Status::Downloading { version: V.into() };
+        assert_eq!(f.page_install(T, true), Err(busy.clone()), "one at a time");
+        assert_eq!(f.page_check(T), Err(busy));
+        assert!(!f.begin_by_itself(T + 13 * HOUR));
+        f.allowing(V);
+        assert!(f.page_install(T, true).is_err() && f.page_check(T).is_err());
+        // Allowed, and then the feed can't be read: it has an end
+        f.allowed(V);
+        f.download_failed(T);
+        assert_eq!(f.status(T), Status::NoDownload { version: V.into() });
+        assert_eq!(f.page_install(T, true).as_deref(), Ok(V), "Try again, at once");
+        f.installing(V);
+        assert!(f.page_install(T, true).is_err() && f.page_check(T).is_err());
+    }
+
+    /// Without a press the app's own window saw, nothing begins and no try is used up.
+    #[test]
+    fn a_page_cannot_install_without_a_press() {
+        let mut f = found();
+        for s in 0..100 {
+            let r = f.page_install(T + s, false);
+            assert!(matches!(r, Err(Status::NoInstall { .. })), "{r:?}");
+            assert_eq!(f.status(T + s), available(V));
+        }
+        assert_eq!(f.page_install(T + 100, true).as_deref(), Ok(V));
+    }
+
+    /// One failure: Try again works at once. Then it takes longer each time, and ends.
+    #[test]
+    fn each_try_of_a_page_waits_longer_and_they_end() {
+        let mut f = found();
+        let mut at = T;
+        let wait = || Err(Status::WaitInstall { version: V.into() });
+        for (n, after) in [0, 30, 120, 600].into_iter().enumerate() {
+            assert_eq!(f.page_install(at, true).as_deref(), Ok(V), "try {}", n + 1);
+            at += 40; // (the wait counts from its end, not its start)
+            match n {
+                0 => f.download_failed(at),
+                1 => f.handed(at, V, None),
+                _ => f.handed(at, V, Some("not allowed".into())),
+            }
+            if after > 0 {
+                assert_eq!(f.page_install(at, true), wait(), "at once after try {}", n + 1);
+                assert_eq!(f.page_install(at + after - 1, true), wait());
+            }
+            at += after;
+        }
+        assert_eq!(f.page_install(at, true).as_deref(), Ok(V), "the last try");
+        f.handed(at, V, None);
+        assert_eq!(f.page_install(at + 1000 * HOUR, true), wait(), "no more");
+        assert_eq!(
+            f.status(at),
+            Status::Handed { version: V.into() },
+            "what shows stays"
+        );
+        // A check, which finds the same version, gives none back
+        f.page_check(at).unwrap();
+        f.checked(at, Some((11, V)));
+        assert_eq!(f.page_install(at, true), wait());
+        // The person's answer in the app's own dialog does, and so does a newer version
+        let mut newer = Flow { ..f };
+        newer.checked(at, Some((12, "0.3.0-12")));
+        assert_eq!(newer.page_install(at, true).as_deref(), Ok("0.3.0-12"));
+    }
+
+    #[test]
+    fn an_answer_in_the_apps_dialog_gives_the_tries_back() {
+        let mut f = found();
+        for _ in 0..2 {
+            f.page_install(T, true).unwrap();
+            f.handed(T, V, None);
+        }
+        assert!(f.page_install(T, true).is_err());
+        let day = T + 25 * HOUR;
+        assert!(f.begin_by_itself(day));
+        assert!(f.checked(day, Some((11, V))));
+        f.answered(day, 11, Answer::NotShown);
+        f.tries.ended_at = Some(day);
+        assert!(f.page_install(day, true).is_err(), "not shown is no answer");
+        assert!(f.begin_by_itself(day));
+        assert!(f.checked(day, Some((11, V))));
+        f.answered(day, 11, Answer::Later);
+        assert_eq!(f.page_install(day, true).as_deref(), Ok(V));
+    }
+
+    /// The review's hostile page: it asks for a check and an install every second for a day, whatever
+    /// the last one came to, even with every press it could wish for.
+    #[test]
+    fn a_hostile_page_gets_a_handful_of_installs_and_no_more() {
+        let mut f = found();
+        let mut begun = Vec::new();
+        for s in 0..24 * HOUR {
+            let now = T + s;
+            if f.page_check(now) == Ok(true) {
+                f.checked(now, Some((11, V)));
+            }
+            if f.page_install(now, true).is_ok() {
+                match begun.len() % 4 {
+                    0 => f.handed(now, V, None),
+                    1 => f.download_failed(now),
+                    2 => f.handed(now, V, Some("not allowed".into())),
+                    _ => f.nothing_newer(now),
+                }
+                begun.push(s);
+            }
+        }
+        assert_eq!(begun.len(), TRIES, "{begun:?}");
+        assert!(begun[4] - begun[0] >= 30 + 120 + 600, "{begun:?}");
+        // One that waits for no press gets none at all
+        let mut f = found();
+        assert!((0..HOUR).all(|s| f.page_install(T + s, false).is_err()));
     }
 
     #[test]
     fn a_build_without_updates_never_begins() {
         let mut f = Flow::new();
         f.off();
-        assert!(!f.begin_by_itself(T) && !f.begin_check() && f.begin_install().is_none());
+        assert!(!f.begin_by_itself(T));
+        assert_eq!(f.page_check(T), Err(Status::Off));
+        assert_eq!(f.page_install(T, true), Err(Status::Off));
         assert_eq!(f.status(T), Status::Off);
     }
 
     /// The words the page reads (`appUpdateWords`, crates/pm-web/ui/app/06-engines.js).
     #[test]
     fn the_page_is_told_in_these_words() {
-        let v = || "0.3.0-11".to_string();
+        let v = || V.to_string();
         for (st, json) in [
             (Status::Idle, r#"{"state":"idle"}"#),
             (Status::Off, r#"{"state":"off"}"#),
@@ -415,6 +771,10 @@ mod tests {
             (
                 Status::Available { version: v() },
                 r#"{"state":"available","version":"0.3.0-11"}"#,
+            ),
+            (
+                Status::Allowing { version: v() },
+                r#"{"state":"allowing","version":"0.3.0-11"}"#,
             ),
             (
                 Status::Downloading { version: v() },
@@ -439,6 +799,11 @@ mod tests {
                     why: "x".into(),
                 },
                 r#"{"state":"noinstall","version":"0.3.0-11","why":"x"}"#,
+            ),
+            (Status::WaitCheck, r#"{"state":"waitcheck"}"#),
+            (
+                Status::WaitInstall { version: v() },
+                r#"{"state":"waitinstall","version":"0.3.0-11"}"#,
             ),
         ] {
             assert_eq!(serde_json::to_string(&st).unwrap(), json);

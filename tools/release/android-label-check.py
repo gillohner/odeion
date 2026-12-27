@@ -116,6 +116,8 @@ try:
     check("package to.synonym.pubkymusic" in ring_return, "RingReturn keeps its package")
     main_act = (java / "MainActivity.kt").read_text()
     check("RingReturn.handle(intent)" in main_act and "onNewIntent" in main_act, "MainActivity passes new intents to RingReturn")
+    check("fun takePress(" in main_act and "dispatchTouchEvent" in main_act and "dispatchKeyEvent" in main_act,
+          "MainActivity notes the presses an update from Settings needs")
     again = subprocess.run([sys.executable, "-I", str(HERE / "android-patch.py"), str(root)], capture_output=True, text=True)
     check(again.returncode == 0 and "already patched" in again.stdout, "a second run changes nothing")
     check((app / "src" / "main" / "AndroidManifest.xml").read_text() == manifest, "the manifest unchanged by it")

@@ -89,7 +89,8 @@ the app explains it and opens that setting. The `.aab` is built without the upda
 (`android-patch.py --without-updater`: no `REQUEST_INSTALL_PACKAGES`, no update check), because
 an app from Google Play may update only through Play. CI: `android.yml` (its update check) installs build N
 on Android 15 and 17 emulators, updates it to N+1 from a local feed and checks that a tampered
-download is refused.
+download is refused, that a page asking for the install by itself gets nothing, and that the button in
+Settings works.
 
 ## Android version codes
 

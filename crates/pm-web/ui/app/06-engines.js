@@ -70,7 +70,7 @@
   const appBuild = () => { const d = window.pmDesktop; return d && typeof d.channel === 'string' && d.version ? { version: String(d.version), channel: d.channel } : null; };
   const appUpdates = () => !!(appBuild() && window.pmDesktop.updates && tauriInvoke());
   let appUp = { state: 'idle' };
-  const appUpBusy = () => ['checking', 'downloading', 'installing'].includes(appUp.state);
+  const appUpBusy = () => ['checking', 'allowing', 'downloading', 'installing'].includes(appUp.state);
   // The button's words, what it asks the app, and the line above it
   const appUpdateWords = () => {
     const v = appUp.version ? `Version ${appUp.version}` : 'A new version';
@@ -79,12 +79,16 @@
       checking: [...check, 'Checking…'],
       newest: [...check, 'You have the newest version.'],
       available: [...install, `${v} is available.`],
+      allowing: [...install, `To install ${v.replace(/^[AV]/, (c) => c.toLowerCase())}, allow it when Odeion asks.`],
       downloading: [...install, `Downloading ${v.replace(/^[AV]/, (c) => c.toLowerCase())}…`],
       installing: [...install, `${v} is downloaded. Follow Android’s steps to install it.`],
       handed: [...install, `${v} is downloaded. Confirm when Android asks.`],
       nocheck: ['Try again', 'update_check', 'Couldn’t check for updates. Are you online?'],
       nodownload: ['Try again', 'update_install', `${v} couldn’t be downloaded.`],
       noinstall: ['Try again', 'update_install', `Odeion was not updated${appUp.why ? `: ${appUp.why}` : ''}.`],
+      // (the app limits what a page may ask for; these two are only answers, never what it is doing)
+      waitcheck: ['Try again', 'update_check', 'That was checked several times just now. Try again in a minute.'],
+      waitinstall: ['Try again', 'update_install', `${v} was tried several times. Try again later, or after you restart your phone.`],
     }[appUp.state] || [...check, ''];
   };
   const drawAppUpdate = () => {
@@ -98,7 +102,11 @@
   const appUpSet = (st) => { if (st && typeof st.state === 'string') { appUp = st; drawAppUpdate(); } };
   window.addEventListener('pmdesktop:update', (e) => appUpSet(e.detail));
   const appUpAsk = async (cmd) => {
-    try { appUpSet(await tauriInvoke()(cmd)); } catch { appUpSet(cmd === 'update_state' && !appUpBusy() ? { state: 'idle' } : { state: 'nocheck' }); }
+    try { appUpSet(await tauriInvoke()(cmd)); } catch {
+      // The app refused or didn't answer: what was asked for, or was going on, has failed
+      const install = cmd === 'update_install' || (cmd === 'update_state' && appUpBusy() && appUp.state !== 'checking');
+      appUpSet(install ? { state: 'nodownload', version: appUp.version } : { state: cmd === 'update_state' && !appUpBusy() ? 'idle' : 'nocheck' });
+    }
   };
   // Until the app is done with what it does: its events say so, and it is asked now and then in case one was missed
   const appUpDone = async () => {

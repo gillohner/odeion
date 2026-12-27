@@ -176,6 +176,9 @@ fn init_script(s: Option<&Settings>, version: &str) -> String {
     // mirrored to the system's media controls (`media::BRIDGE_JS`), and the playback log feature flag.
     #[cfg(target_os = "android")]
     let (bridge, extra) = (media::BRIDGE_JS, ",playbackLog:true");
+    // CI's update test: a page that asks for the install all the time, with no press
+    #[cfg(all(target_os = "android", feature = "update-feed-fixture"))]
+    let bridge = format!("{bridge}{}", update::HOSTILE_PAGE_JS);
     #[cfg(not(target_os = "android"))]
     let (bridge, extra) = ("", "");
     #[cfg(any(desktop, target_os = "android"))]
