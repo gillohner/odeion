@@ -442,7 +442,8 @@ pub fn decide_why(song: &Song) -> (Verdict, Option<String>) {
         let unanimous = if one_song(&near) { "unanimous" } else { "split" };
         // R7: the audio knows one song only and it has the file's title and version: an artist's
         // other name, another script, a composer for a performer
-        if unanimous == "unanimous" && album.is_empty() && song.answer && o.artist.is_some() {
+        // (every sure recording, also one of another length: any other song there is a question)
+        if one_song(&strong) && album.is_empty() && song.answer && o.artist.is_some() {
             return settle_group(tags, &near, song.folder_release, Rule::R7);
         }
         match o.artist.as_deref().map(|a| artist_match(&tags.artist, a)) {
@@ -505,7 +506,13 @@ pub fn decide_why(song: &Song) -> (Verdict, Option<String>) {
             .options
             .iter()
             .filter(|o| {
-                let enough = if tags_searched { R4_AUDIO } else { R4_ALONE };
+                let enough = if tags_searched {
+                    R4_AUDIO
+                } else if strong.is_empty() {
+                    R4_ALONE
+                } else {
+                    return false;
+                };
                 o.source == "fingerprint" && o.score >= enough && agrees(tags, o) && length_fits(o, tags)
             })
             .collect();
@@ -539,7 +546,7 @@ pub fn decide_why(song: &Song) -> (Verdict, Option<String>) {
         }
     }
     // R8: the audio surely names the file's title, version and artist, only its length is a little off
-    if album.is_empty() {
+    if near.is_empty() && album.is_empty() {
         let mut close: Vec<(&Opt, f64)> = strong
             .iter()
             .filter(|o| agrees(tags, o) && !other_take(tags, o))
@@ -905,11 +912,11 @@ fn artist_match(file: &str, credit: &str) -> ArtistMatch {
     ArtistMatch::Different
 }
 
-/// Settle on one of a group of the file's song's recordings (R1, R1b, R2, R4, R5). An album that
-/// names a version needs one on a release named so. A group with another take in it (only on
-/// live releases for a file that isn't live, on a release whose name says another version) stays.
-/// Only a recording whose length is known to fit can be picked (as a run's own rule for one audio
-/// under several recordings requires).
+/// Settle on one of a group of the file's song's recordings (R1, R1b, R2, R4, R5, R7). An album
+/// that names a version needs one on a release named so. Another take in the group (only on live
+/// releases for a file that isn't live, on a release whose name says another version) is left out
+/// while another recording isn't one. A recording whose length is known to fit comes first; for a
+/// sure fingerprint one of an unknown length is taken when there is none.
 fn settle_group(
     tags: &FileTags,
     group: &[&Opt],
@@ -982,6 +989,25 @@ fn other_take(tags: &FileTags, o: &Opt) -> bool {
     (o.live_only == Some(true) && !file_is_live(tags)) || release_says_other_version(tags, o)
 }
 
+/// Every word of the qualifiers only one of the two titles has, and the version each names.
+fn version_words(tags: &FileTags, title: &str, credit: &str) -> Vec<String> {
+    let credits = [tags.artist.as_str(), credit];
+    let file = qualifiers_credited(&tags.title, &credits);
+    let cand = qualifiers_credited(title, &credits);
+    let text = cand
+        .iter()
+        .filter(|q| !file.contains(q))
+        .chain(file.iter().filter(|q| !cand.contains(q)))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty());
+    words.chain(marks_in(&text)).map(str::to_string).collect()
+}
+
 /// R6: the audio knows the file's title and artist, but only in a version the file's tags don't
 /// mention (or without one they do): that recording, the closest in length. Not a take that is
 /// never just missing from a tag (a cover, karaoke, an instrumental), nor when the file names a
@@ -1012,17 +1038,21 @@ fn only_version(tags: &FileTags, near: &[&Opt], folder: Option<&str>) -> Option<
             if plain_title(t) != plain || !artist_match(&tags.artist, a).agrees() {
                 return false;
             }
-            let gap = version_gap(tags, t, Some(a));
+            let words = version_words(tags, t, a);
+            let any = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
             match version_side(tags, t, Some(a)) {
-                "rows" => !NOT_BY_ACCIDENT.contains(&gap),
-                "tag" => !NOT_BY_ACCIDENT.contains(&gap) && !FILE_MEANS_IT.contains(&gap),
+                "rows" => !any(NOT_BY_ACCIDENT),
+                "tag" => !any(NOT_BY_ACCIDENT) && !any(FILE_MEANS_IT),
                 _ => false,
             }
         })
-        .min_by_key(|o| {
-            let on_folder = folder.is_some() && o.release.as_deref() == folder;
-            let off = off_by(o, tags).map_or(u64::MAX, |(secs, _)| secs.round() as u64);
-            (!on_folder, !named(o, tags), off, o.recording.as_str())
+        .min_by(|a, b| {
+            let on_folder = |o: &Opt| folder.is_some() && o.release.as_deref() == folder;
+            let off = |o: &Opt| off_by(o, tags).map_or(f64::INFINITY, |(secs, _)| secs);
+            (!on_folder(a), !named(a, tags))
+                .cmp(&(!on_folder(b), !named(b, tags)))
+                .then_with(|| off(a).total_cmp(&off(b)))
+                .then_with(|| a.recording.cmp(&b.recording))
         })?;
     Some(Verdict::Pick {
         recording: best.recording.clone(),
@@ -1757,8 +1787,8 @@ mod tests {
         assert_eq!(d.as_deref(), Some("title:live:tag:len_fit"));
     }
 
-    /// Review r2 (final review): R2 only when the tags' song scores at least as well as the
-    /// other sure options; a sure recording kept as a search's or the folder's option is sure.
+    /// Review r2 (final review): among sure options the tags decide, whatever each scores; a sure
+    /// recording kept as a search's or the folder's option is sure.
     #[test]
     fn review_r2_final() {
         let t = tags("Song", "Band", "Album");
@@ -1845,6 +1875,30 @@ mod tests {
             fp(2, "Enter Sandman", "Band", 0.95),
         ];
         assert_eq!(run(&typo, &opts, None), Verdict::Stay(Stay::DifferentSongs));
+        // Review of #1529: a sure recording of another song is a question, whatever its length
+        let mut off = fp(1, "Song", "Band", 0.95);
+        off.duration_secs = Some(205.0);
+        let opts = [off, fp(2, "Different Song", "Other Artist", 0.95)];
+        assert_eq!(run(&t, &opts, None), Verdict::Stay(Stay::DifferentSongs));
+        let mut long = fp(2, "Different Song", "Third Artist", 0.95);
+        long.duration_secs = Some(260.0);
+        let opts = [fp(1, "Song", "Other Artist", 0.95), long.clone()];
+        assert_eq!(run(&t, &opts, None), Verdict::Stay(Stay::Artist));
+        assert_eq!(
+            run(&t, &[fp(1, "Song", "Band", 0.85), long], None),
+            Verdict::Stay(Stay::DifferentSongs)
+        );
+        // ... and every word of a version counts, not the first alone
+        for title in ["Song (Acoustic Cover)", "Song (Live Karaoke Version)"] {
+            let v = run(&t, &[fp(1, title, "Band", 0.95)], None);
+            assert_eq!(v, Verdict::Stay(Stay::Version), "{title}");
+        }
+        // The closest in length, to the tenth of a second
+        let mut later = fp(1, "Song (Club Mix)", "Band", 0.95);
+        later.duration_secs = Some(202.9);
+        let mut sooner = fp(2, "Song (Radio Edit)", "Band", 0.95);
+        sooner.duration_secs = Some(197.4);
+        assert_eq!(picked(&run(&t, &[later, sooner], None)).0, rec(2));
         // A recording the owner rejected for the song: still theirs to decide
         let v = decide(&Song {
             tags: &t,

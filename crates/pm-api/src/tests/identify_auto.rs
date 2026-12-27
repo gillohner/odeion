@@ -2419,7 +2419,8 @@ async fn a_folder_move_waits_for_a_correction_going() {
 /// [`identify_replay_resettle`]): it decides every song whose recording is already known from
 /// its kept AcoustID answer alone, and the answer is compared with what is known. Per rule and
 /// how it is known: `same` recording, `twin` (another entry of the same title and artist),
-/// `version` (its title in another version), `other`, `unheard` (the known recording isn't among the
+/// `credit` (its title, the artist written another way or another artist), `version` (its title in
+/// another version), `other`, `unheard` (the known recording isn't among the
 /// audio's). Counts only.
 #[tokio::test]
 #[ignore = "replay: PM_REPLAY_DB=<a copy of library.sqlite>"]
@@ -2476,17 +2477,26 @@ async fn identify_replay_known() {
                     x.as_ref().map(|(t, _)| pm_library::matching::plain_title(t))
                 };
                 let one = |x: &Option<(String, String)>, y: &Option<(String, String)>| match (x, y) {
-                    (Some((t, a)), Some((t2, a2))) => pm_library::same_song::same_song_as(
-                        &pm_library::same_song::FileTags {
-                            title: t.clone(),
-                            artist: a.clone(),
-                            album: None,
-                            duration_ms: None,
-                        },
-                        t2,
-                        None,
-                        Some(a2),
-                    ),
+                    (Some((t, a)), Some((t2, a2))) => {
+                        pm_library::same_song::same_artist(a, a2)
+                            && pm_library::same_song::same_song_as(
+                                &pm_library::same_song::FileTags {
+                                    title: t.clone(),
+                                    artist: a.clone(),
+                                    album: None,
+                                    duration_ms: None,
+                                },
+                                t2,
+                                None,
+                                Some(a2),
+                            )
+                    }
+                    _ => false,
+                };
+                let artist = |x: &Option<(String, String)>, y: &Option<(String, String)>| match (x, y) {
+                    (Some((_, a)), Some((_, a2))) => {
+                        pm_library::same_song::same_artist(a, a2) || pm_library::same_song::same_artist(a2, a)
+                    }
                     _ => false,
                 };
                 // Which of the two the file's own title names, when they differ
@@ -2497,6 +2507,8 @@ async fn identify_replay_known() {
                     "unheard"
                 } else if one(&a, &b) {
                     "twin"
+                } else if plain(&a) == plain(&b) && !artist(&a, &b) {
+                    "credit"
                 } else if plain(&a) == plain(&b) {
                     "version"
                 } else if plain(&a).as_deref() == Some(file.as_str()) {
