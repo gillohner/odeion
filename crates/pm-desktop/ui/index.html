@@ -105,7 +105,7 @@
         <form id="manual">
           <label>Node address<input id="url" autocomplete="url" inputmode="url" placeholder="192.168.1.10:7788" required></label>
           <label>API token<input id="tok" type="password" autocomplete="current-password"></label>
-          <p id="tok-hint" class="small" hidden>This node wants a sign-in. Leave the token empty and press Connect to sign in with Pubky Ring, or enter the node's API token (<code>[api] token</code> in its config).</p>
+          <p id="tok-hint" class="small" hidden><span id="tok-hint-signin">This node wants a sign-in. Leave the token empty and press Connect to sign in with Pubky Ring, or enter the node's API token (<code>[api] token</code> in its config).</span><span id="tok-hint-none" hidden>This node has no API token yet, so it answers only on its own computer. Set one there (<code>[api] token</code> in its config) and enter it here.</span></p>
           <button id="manual-go" class="primary" type="submit">Connect</button>
         </form>
       </details>

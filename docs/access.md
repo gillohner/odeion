@@ -76,7 +76,7 @@ another listener's. What they read of the library shows file names, not the owne
   apps for the owner and 10 sign-ins for each person; one more ends the oldest.
 - The app signs in only the account the person started with. On a node that belongs to someone else,
   or found by its address, it first names the owner (as the node says it) and asks Pubky Ring after
-  the person agrees; a node that has another owner later is asked about again. As a listener's, the
+  the person agrees; a node that names another owner at a later sign-in is asked about again. As a listener's, the
   app adds no zone for its device: that is the owner's (`zone_manage`).
 - `GET /v1/me/sign-ins` lists the caller's own; `DELETE /v1/me/sign-ins/{id}` ends one and
   `DELETE /v1/me/sign-ins` all but the one asking. The owner ends a person's with

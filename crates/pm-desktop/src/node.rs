@@ -152,17 +152,37 @@ pub fn short(key: &str) -> String {
     format!("{}…{}", part(&letters[..4]), part(&letters[letters.len() - 4..]))
 }
 
+/// A name someone else wrote, for one line of the page: no control characters or direction marks
+/// (they could reorder the words around it), at most 60 letters.
+pub fn one_line(name: &str) -> String {
+    let marks = |c: char| matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let line: String = name
+        .chars()
+        .filter(|&c| !c.is_control() && !marks(c))
+        .take(60)
+        .collect();
+    line.trim().to_string()
+}
+
 /// The name the node gives `key`, else the key's short form. A node can write anything there: only
-/// the face of that very key counts, without control characters and cut to a line's length.
+/// the face of that very key counts.
 fn name_of(face: Option<&Face>, key: &str) -> String {
-    let name: String = face
+    let name = face
         .filter(|f| bare(&f.id) == bare(key))
-        .map(|f| f.name.chars().filter(|c| !c.is_control()).take(60).collect())
+        .map(|f| one_line(&f.name))
         .unwrap_or_default();
-    match name.trim() {
-        "" => short(key),
-        name => name.to_string(),
+    if name.is_empty() {
+        short(key)
+    } else {
+        name
     }
+}
+
+/// A key as the app compares and keeps it (z32), if `text` is one.
+fn key_of(text: &str) -> Option<String> {
+    pm_pubky::homeserver::PublicKey::try_from(bare(text))
+        .ok()
+        .map(|k| k.z32())
 }
 
 impl SignInStarted {
@@ -189,7 +209,8 @@ fn accepted(
     account: &str,
 ) -> Result<Option<(String, String)>, String> {
     let (owner, account) = (bare(&started.owner), bare(account));
-    let who = st.user.as_deref().map(bare).unwrap_or_default();
+    let who = st.user.as_deref().and_then(key_of).unwrap_or_default();
+    let who = who.as_str();
     let other_account = || {
         format!(
             "You approved as {}. Pick {} in Pubky Ring and try again",
@@ -262,11 +283,9 @@ pub async fn start_sign_in(s: &Settings) -> Result<SignInStarted, String> {
             .map(str::to_string)
             .unwrap_or_else(|| format!("The node answered {code}")));
     }
-    let started: SignInStarted = resp.json().await.map_err(|e| e.to_string())?;
-    // (a key, so what the app shows, compares and keeps as the owner is one)
-    if pm_pubky::homeserver::PublicKey::try_from(bare(&started.owner)).is_err() {
-        return Err("The node didn't say whose it is; update the node".into());
-    }
+    let mut started: SignInStarted = resp.json().await.map_err(|e| e.to_string())?;
+    started.owner = key_of(&started.owner)
+        .ok_or_else(|| "The node didn't say whose it is; update the node".to_string())?;
     ring_request_is_a_sign_in(&started.url)?;
     Ok(started)
 }
@@ -549,9 +568,12 @@ mod tests {
         assert_eq!(name_of(Some(&other), OLGA), short(OLGA), "another key's name");
         let long = Face {
             id: OLGA.into(),
-            name: format!("Ol\nga{}", "a".repeat(200)),
+            name: format!("Ol\nga\u{202e}{}", "a".repeat(200)),
         };
         let name = name_of(Some(&long), OLGA);
-        assert!(!name.contains('\n') && name.chars().count() == 60, "{name}");
+        assert!(
+            name.starts_with("Olgaaa") && name.chars().count() == 60,
+            "{name:?}"
+        );
     }
 }

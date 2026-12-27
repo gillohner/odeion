@@ -98,20 +98,33 @@
     }
   }
 
+  // Under the address form: a node that wants a sign-in, or one without a token of its own (`none`),
+  // which answers nobody but its own computer
+  function tokHint(none) {
+    $('tok-hint-signin').hidden = none;
+    $('tok-hint-none').hidden = !none;
+    show('tok-hint');
+  }
+
   async function pickNode(n, btn) {
     clearErr();
     if (n.token_required) {
       $('url').value = n.url;
       $('manual-box').open = true;
-      show('tok-hint');
+      tokHint(false);
       $('manual-go').focus();
       $('manual-box').scrollIntoView({ block: 'nearest' });
       return;
     }
     btn.disabled = true;
+    const before = signing;
     try {
-      await invoke('connect_manual', { nodeUrl: n.url, token: '' });
+      const res = await invoke('connect_manual', { nodeUrl: n.url, token: '' });
+      // (it wants a sign-in after all)
+      if (before === signing) handleOutcome(res);
     } catch (e) {
+      // (another sign-in was started meanwhile: that one goes on)
+      if (String(e) === 'Sign-in cancelled') return;
       // A node without a token answers only at 127.0.0.1: the node on this computer, else it
       // needs a token (its config, [api] token) to be reached from here
       if (/no API token/.test(String(e))) {
@@ -126,7 +139,7 @@
         }
         $('url').value = n.url;
         $('manual-box').open = true;
-        show('tok-hint');
+        tokHint(true);
         $('tok').focus();
         $('manual-box').scrollIntoView({ block: 'nearest' });
       }
@@ -326,18 +339,20 @@
   // The node belongs to someone else than who signs in, or the app doesn't know who does (by
   // address): the page names its owner, and Pubky Ring is asked only after the press here
   // (sign_in_there). What a node says about itself is its own claim, so the words say who says it.
-  let othersOwner = '';
+  let othersNode = null;
   function showOthers(res) {
+    // (whatever asked before this is over: its late answer changes nothing here)
     signing++;
+    attempt++;
     asking = false;
     resetRingUi();
     showOnly('others');
-    othersOwner = res.owner;
+    othersNode = { owner: res.owner, nodeUrl: res.node_url };
     const node = res.node_name ? `${res.node_name} (${res.node_url})` : `The node at ${res.node_url}`;
     // (a name that is only the short key isn't said twice)
     const owner = res.owner_name === res.owner_key ? res.owner_name : `${res.owner_name} (${res.owner_key})`;
-    $('others-title').textContent = `This node belongs to ${res.owner_name}`;
-    $('others-msg').textContent = `${node} says it belongs to ${owner}.${res.account ? ` You are signing in as ${res.account}.` : ''}`;
+    $('others-title').textContent = `This node says it belongs to ${res.owner_name}`;
+    $('others-msg').textContent = `${node}: the owner is ${owner}.${res.account ? ` You are signing in as ${res.account}.` : ''}`;
     $('others-help').textContent = (res.account ? `This works if ${res.owner_name} gave you music access.` : `Sign in as ${res.owner_name}, or as someone they gave music access.`)
       + ' With music access you play their library on this device and in the zones they opened to you; this device doesn’t become a zone.';
     $('others-go').textContent = res.account ? `Sign in as ${res.account}` : 'Sign in with Pubky Ring';
@@ -480,7 +495,7 @@
     $('others-go').textContent = 'Starting…';
     // (a Passport log in from before isn't this one's)
     usedPassport = false;
-    await goOn('sign_in_there', { owner: othersOwner });
+    await goOn('sign_in_there', othersNode);
   };
   $('others-back').onclick = backToStart;
 

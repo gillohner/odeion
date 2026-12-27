@@ -109,8 +109,8 @@ fn local_ip_towards(u: &url::Url) -> Option<IpAddr> {
 
 /// Tell the node where this machine's player is, and its key. An old address from a previous
 /// network is forgotten first. Failures are logged, never fatal. Only the node's owner adds
-/// speakers: on someone else's node this player is no zone, and it stops serving the node it was
-/// registered with before.
+/// speakers: on someone else's node this player is no zone, and it takes no new connection from the
+/// node it was registered with before.
 pub async fn register(mut s: Settings, player: Option<Arc<Player>>) -> Settings {
     let Some(player) = player else { return s };
     if s.listener() {
@@ -259,7 +259,7 @@ mod tests {
     }
 
     /// Someone else's node: the player isn't offered to it (adding speakers is its owner's), and a
-    /// node it was registered with before can't play here any more.
+    /// node it was registered with before gets no new connection.
     #[tokio::test]
     async fn on_someone_elses_node_the_player_is_no_zone() {
         let node = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

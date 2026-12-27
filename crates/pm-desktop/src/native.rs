@@ -113,7 +113,7 @@ pub fn play_downloads(app: &AppHandle) {
     p.sources().set_local(Some(Box::new(move |url: &str| {
         let (id, offline) = kept_track_id(url, &ORIGINS.lock().unwrap_or_else(|e| e.into_inner()))?;
         let state = app.state::<crate::AppState>();
-        let node_id = state.current()?.node_id;
+        let node_id = state.current()?.downloads_id();
         // While the node answers, only an original stands in for its stream (a smaller copy is
         // what plays offline)
         state.offline.as_ref()?.track_file(&node_id, id, !offline)

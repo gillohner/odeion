@@ -204,7 +204,8 @@ impl Offline {
         Ok(())
     }
 
-    /// The store of the node with this id, opened once. `None` without an id (a node that never
+    /// The store with this id (here and below `node_id` is [`Settings::downloads_id`]: the node's, and
+    /// a person's own on someone else's node), opened once. `None` without an id (a node that never
     /// answered) or when it can't be opened.
     fn store(&self, node_id: &str) -> Option<Arc<pm_offline::Store>> {
         if node_id.is_empty() {
@@ -402,12 +403,13 @@ impl Offline {
     }
 
     async fn sync_once(&self, s: &Settings, generation: u64) {
-        let Some(store) = self.store(&s.node_id) else {
+        let node_id = s.downloads_id();
+        let Some(store) = self.store(&node_id) else {
             tracing::info!("offline: no sync without the node's id");
             return;
         };
         match pm_offline::Node::new(s.base(), &s.token) {
-            Ok(node) => match pm_offline::sync(&store, &node, &self.options(&s.node_id, generation)).await {
+            Ok(node) => match pm_offline::sync(&store, &node, &self.options(&node_id, generation)).await {
                 Ok(r) => tracing::info!(
                     downloaded = r.downloaded.len(),
                     removed = r.removed.len(),
@@ -426,7 +428,7 @@ impl Offline {
 /// The node in use and this device's downloads from it.
 fn offline_of(state: &crate::AppState) -> Result<(Arc<Offline>, String), String> {
     let o = state.offline.clone().ok_or("Downloads are off on this device")?;
-    let node_id = state.current().map(|s| s.node_id).unwrap_or_default();
+    let node_id = state.current().map(|s| s.downloads_id()).unwrap_or_default();
     if node_id.is_empty() {
         return Err("Connect to your node first".into());
     }

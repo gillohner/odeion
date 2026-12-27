@@ -124,7 +124,7 @@ impl AppState {
         store_in(&self.settings, &self.path, s);
     }
 
-    /// Store `s` only while the current settings still name `node_url`: the check and the store
+    /// Store `s` only while the current settings still name `node_url` and its person: the check and the store
     /// under one lock, so a registration that finishes after the app connected to another node
     /// never writes that node's settings over the new one's. Whether it was stored.
     fn store_if_node(&self, node_url: &str, s: Settings) -> bool {
@@ -151,7 +151,11 @@ fn store_if_node(
     let Ok(mut cur) = cell.lock() else {
         return false;
     };
-    if cur.as_ref().map(|c| c.node_url.as_str()) != Some(node_url) {
+    // (the same node with another person since is another connection, with a token of its own)
+    if !cur
+        .as_ref()
+        .is_some_and(|c| c.node_url == node_url && c.account == s.account)
+    {
         return false;
     }
     if let Err(e) = settings::save(path, Some(&s)) {
@@ -414,13 +418,13 @@ async fn register_player(app: AppHandle, s: Settings) {
 /// Whether this device keeps any music (the connect page offers it while the node is away).
 #[tauri::command]
 fn has_downloads(state: State<'_, AppState>) -> bool {
-    let node_id = state.current().map(|s| s.node_id).unwrap_or_default();
+    let node_id = state.current().map(|s| s.downloads_id()).unwrap_or_default();
     state.offline.as_ref().is_some_and(|o| o.has_downloads(&node_id))
 }
 
 /// Whether the node remembered `now` is still the one the offline page waits for (`then`).
 fn waits_for_node(now: Option<&Settings>, then: &Settings) -> bool {
-    now.is_some_and(|n| n.node_url == then.node_url && n.node_id == then.node_id)
+    now.is_some_and(|n| n.node_url == then.node_url && n.node_id == then.node_id && n.account == then.account)
 }
 
 /// What the offline page's wait does every 30 s.
@@ -479,7 +483,7 @@ async fn open_offline(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
         .offline
         .clone()
         .ok_or("Offline music is off on this device")?;
-    let node_id = state.current().map(|s| s.node_id).unwrap_or_default();
+    let node_id = state.current().map(|s| s.downloads_id()).unwrap_or_default();
     if !o.has_downloads(&node_id) {
         return Err("Nothing is downloaded to this device yet".into());
     }
@@ -788,12 +792,18 @@ async fn connect_manual(
         return Err("Enter the node's address".into());
     }
     let s = Settings::new(&node_url, &token);
-    let info = match node::probe(&s).await {
-        Err(node::ProbeError::NeedsSignIn) if expect_id.is_none() => {
-            let stop = ring_wait::Stop::begin(ring_wait::DEADLINE);
-            return connect_found_node(&app, &state, &stop, None, s, String::new()).await;
+    let info = if s.token.is_empty() && expect_id.is_none() {
+        // This may become a sign-in, so it is one from the start: it ends an earlier one, and one
+        // begun after it ends this one, however late the node answers
+        let stop = ring_wait::Stop::begin(ring_wait::DEADLINE);
+        match ring_wait::unless_stopped(&stop, node::probe(&s)).await? {
+            Err(node::ProbeError::NeedsSignIn) => {
+                return connect_found_node(&app, &state, &stop, None, s, String::new()).await;
+            }
+            r => r?,
         }
-        r => r?,
+    } else {
+        node::probe(&s).await?
     };
     // The node found on the network, tried at 127.0.0.1: only when the node there is that one
     if let Some(want) = expect_id.as_deref() {
@@ -1177,7 +1187,8 @@ async fn ask_whose_node(
     if node_name.trim().is_empty() {
         node_name = whose.node_name.clone();
     }
-    node.owner = node::bare(&whose.owner).to_string();
+    node_name = node::one_line(&node_name);
+    node.owner = whose.owner.clone();
     let ask = SignInOutcome::OthersNode {
         node_name: node_name.clone(),
         node_url: node.node_url.clone(),
@@ -1207,9 +1218,9 @@ async fn profile_name(key: &str) -> Option<String> {
                 continue;
             };
             let profile: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-            let name = profile["name"].as_str().unwrap_or_default().trim();
+            let name = node::one_line(profile["name"].as_str().unwrap_or_default());
             if !name.is_empty() {
-                return Some(name.chars().filter(|c| !c.is_control()).take(60).collect());
+                return Some(name);
             }
         }
         None
@@ -1220,13 +1231,14 @@ async fn profile_name(key: &str) -> Option<String> {
         .flatten()
 }
 
-/// The person said yes to signing in at the node of `owner`, as the page showed it: now Pubky Ring
+/// The person said yes to signing in at `node_url`, the node of `owner`, as the page showed it: now Pubky Ring
 /// is asked. A node that names yet another owner by then is asked about again.
 #[tauri::command]
 async fn sign_in_there(
     app: AppHandle,
     state: State<'_, AppState>,
     owner: String,
+    node_url: String,
 ) -> Result<SignInOutcome, String> {
     let stop = ring_wait::Stop::begin(ring_wait::DEADLINE);
     match take_pending_sign_in(&state) {
@@ -1234,7 +1246,9 @@ async fn sign_in_there(
             session,
             node,
             node_name,
-        }) if node.owner == owner => connect_found_node(&app, &state, &stop, session, node, node_name).await,
+        }) if node.owner == owner && node.node_url == node_url => {
+            connect_found_node(&app, &state, &stop, session, node, node_name).await
+        }
         other => {
             end_homeserver_session(other.and_then(PendingSignIn::session));
             Err("No sign-in is waiting; sign in again".into())
@@ -1493,7 +1507,7 @@ async fn sign_in_at_node(
                 return Ok(AtNode::SignedIn(Settings {
                     token,
                     account: who,
-                    owner: node::bare(&started.owner).to_string(),
+                    owner: started.owner.clone(),
                     ..s.clone()
                 }));
             }
@@ -2003,6 +2017,11 @@ mod tests {
             node("http://a:7788", "a-player")
         ));
         assert_eq!(cell.lock().unwrap().as_ref().unwrap().node_url, "http://b:7788");
+        assert!(!path.exists(), "nothing written");
+        // B's own, from when someone else was signed in there: refused
+        let mut before = node("http://b:7788", "b-player");
+        before.account = "olga".into();
+        assert!(!store_if_node(&cell, &path, "http://b:7788", before));
         assert!(!path.exists(), "nothing written");
         // B's own: stored
         assert!(store_if_node(

@@ -59,6 +59,18 @@ impl Settings {
         !self.owner.is_empty() && !self.account.is_empty() && self.owner != self.account
     }
 
+    /// Which of this device's download folders is this connection's: the node's, and on someone
+    /// else's node one per person. What is kept there and waits to be sent (bookmarks, plays) is
+    /// that person's alone, and the node knows a device as one person's.
+    pub fn downloads_id(&self) -> String {
+        if self.node_id.is_empty() || !self.listener() {
+            return self.node_id.clone();
+        }
+        // (the person first: a folder's name is cut at 64 characters, `pm_offline::node_dir`)
+        let person: String = self.account.chars().take(26).collect();
+        format!("{person}-{}", self.node_id)
+    }
+
     /// `scheme://host:port` of the node, as the web UI's page origin.
     pub fn origin(&self) -> Option<String> {
         let u = url::Url::parse(self.base()).ok()?;
@@ -194,6 +206,35 @@ mod tests {
             "a token typed by hand"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two people on one node and one device: the owner keeps the folder from before, the other one
+    /// gets their own, on disk too.
+    #[test]
+    fn downloads_are_kept_apart_per_person() {
+        const OLGA: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        const ANNA: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const OTTO: &str = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty";
+        let node = "7f1c3a52-93f0-4d0e-8a5e-0c9a4be1d001";
+        let s = |account: &str, node: &str| Settings {
+            node_id: node.into(),
+            owner: OLGA.into(),
+            account: account.into(),
+            ..Settings::new("http://a:1", "t")
+        };
+        let dir = |s: &Settings| pm_offline::node_dir(Path::new("/d"), &s.downloads_id());
+        assert_eq!(s(OLGA, node).downloads_id(), node);
+        assert_eq!(s("", node).downloads_id(), node, "a token typed by hand");
+        assert_eq!(s(ANNA, "").downloads_id(), "", "no node, no folder");
+        let other = "7f1c3a52-93f0-4d0e-8a5e-0c9a4be1d002";
+        let all = [
+            dir(&s(OLGA, node)),
+            dir(&s(ANNA, node)),
+            dir(&s(OTTO, node)),
+            dir(&s(ANNA, other)),
+        ];
+        let apart: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(apart.len(), all.len(), "{all:?}");
     }
 
     /// The file holds the node's token. Written in place and then chmod'ed, it was readable by
