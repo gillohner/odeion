@@ -265,6 +265,28 @@ impl StreamingService for Qobuz {
     }
 }
 
+/// How long an artist's top songs are waited for: a Play then still has time for an album instead.
+const TOP_SONGS_FOR: Duration = Duration::from_secs(5);
+
+/// An artist's most played songs on Qobuz, as hits with queue URIs.
+pub(crate) async fn artist_top_songs(
+    s: &NodeState,
+    id: &str,
+    limit: usize,
+) -> Result<Vec<SourceHit>, ApiError> {
+    numeric(id)?;
+    let (app, sess) = ready(s, &crate::accounts::asking())?;
+    let http = s.http_client();
+    let songs = pm_sources::qobuz::artist_top_tracks(&http, &app, &sess.token, id, limit);
+    match tokio::time::timeout(TOP_SONGS_FOR, songs).await {
+        Ok(songs) => Ok(songs?),
+        Err(_) => Err(ApiError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Qobuz did not answer in time",
+        )),
+    }
+}
+
 // ---- status, settings, sign-in ---------------------------------------------------------------------
 
 const MAX_PENDING: usize = 256;
