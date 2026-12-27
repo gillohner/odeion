@@ -160,6 +160,7 @@
             bindDac(phoneOut);
             wireAppDiag(main);
             mountAiSettingsCard(main, { phone: true });
+            if (argJump() === 'ai') requestAnimationFrame(() => { const el = $('#set-ai', main); if (el) el.scrollIntoView({ block: 'start' }); });
             $('#phoneleave').onclick = (e) => phoneCmd(e.currentTarget, 'phone_leave', true);
             const ps = $('#phonestore', main); if (ps) {
               const draw = (st) => {

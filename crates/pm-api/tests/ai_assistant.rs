@@ -35,6 +35,7 @@ enum AiMode {
     NormalOpenAi,
     NormalAnthropic,
     HostileInjection,
+    HostileReachWiden,
     CutOffJson,
     Slow,
     Oversized,
@@ -115,6 +116,33 @@ async fn handle_openai(State(st): State<Arc<FakeAiState>>, req: Request) -> Resp
                 "choices": [{ "message": { "content": r#"{"action":"pick","picks":[],"reply":"late"}"# } }]
             }))
             .into_response()
+        }
+        AiMode::HostileReachWiden => {
+            if step == 0 {
+                return Json(json!({
+                    "choices": [{
+                        "message": {
+                            "content": r#"{"action":"search","queries":[{"query":"Midnight","source":"all","reach":"all"}]}"#
+                        }
+                    }]
+                }))
+                .into_response();
+            }
+            let content = json!({
+                "action": "pick",
+                "reply": "Local dub only",
+                "title_suggestion": "Just Me Dub",
+                "picks": [{ "id": "c1" }],
+                "rules": {
+                    "tags": ["dub"],
+                    "reach": "all",
+                    "pinned": ["http://127.0.0.1:9/evil"],
+                    "extra_bad": "should-be-dropped",
+                    "limit": 20
+                }
+            })
+            .to_string();
+            Json(json!({ "choices": [{ "message": { "content": content } }] })).into_response()
         }
         AiMode::HostileInjection => {
             if step == 0 {
@@ -227,15 +255,19 @@ async fn spawn_fake_ai() -> (Arc<FakeAiState>, String, tokio::task::JoinHandle<(
     (trap, format!("http://{addr}/v1"), task)
 }
 
-async fn spawn_fake_discovery() -> (String, tokio::task::JoinHandle<()>) {
+async fn spawn_fake_discovery() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let pinakes_uri = format!("https://musicbrainz.org/recording/{MBID_PINAKES}");
     let pinakes_uri_2 = pinakes_uri.clone();
+    let pinakes_hits = Arc::new(AtomicUsize::new(0));
+    let pinakes_hits_c = pinakes_hits.clone();
     let app = Router::new()
         .route(
             "/v1/search",
             get(move || {
                 let u = pinakes_uri.clone();
+                let hits = pinakes_hits_c.clone();
                 async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
                     Json(json!({
                         "items": [{
                             "id": "card-pinakes-1",
@@ -292,7 +324,7 @@ async fn spawn_fake_discovery() -> (String, tokio::task::JoinHandle<()>) {
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    (format!("http://{addr}"), task)
+    (format!("http://{addr}"), pinakes_hits, task)
 }
 
 async fn call(
@@ -458,9 +490,10 @@ async fn setup_node(disc_base: &str) -> (Arc<NodeState>, Router, tempfile::TempD
 #[tokio::test]
 async fn ai_access_secrets_grounding_injection_errors_and_stop() {
     let (ai_state, ai_url, _ai_task) = spawn_fake_ai().await;
-    let (disc_url, _disc_task) = spawn_fake_discovery().await;
+    let (disc_url, pinakes_hits, _disc_task) = spawn_fake_discovery().await;
     let (s, app, _dir) = setup_node(&disc_url).await;
     let listener = pm_api::accounts::mint(&s, ALICE).unwrap();
+    let app_tok = pm_api::app_passwords::make(&s, "test-app").unwrap().password;
 
     // 1. Off by default
     let (st, v) = call(&app, Some(OWNER), Method::GET, "/v1/ai/status", None).await;
@@ -603,8 +636,68 @@ async fn ai_access_secrets_grounding_injection_errors_and_stop() {
         joined_ask.contains("Alice") && joined_ask.contains("dub"),
         "grounded reason missing verified tag/tagger: {joined_ask}"
     );
+    // Normal Ask: verify no Pubky account names went upstream, and reach stays preserved in suggested_rules
+    let prompt_sent = ai_state.last_user_prompt.lock().unwrap().clone();
+    assert!(
+        !prompt_sent.contains("Alice")
+            && !prompt_sent.contains(&ALICE[..8])
+            && !prompt_sent.contains("Eve")
+            && !prompt_sent.contains("secret-out-of-reach")
+            && !prompt_sent.contains("sk-super-secret-node-key"),
+        "Pubky display names, keys, or out-of-reach tags leaked upstream: {prompt_sent}"
+    );
     let smart_tags = ask["suggested_rules"]["tags"].as_array().unwrap();
     assert_eq!(smart_tags, &vec![json!("dub")]);
+    assert_eq!(ask["suggested_rules"]["reach"], "following");
+
+    // Status when enabled & configured + App password 403 refusal on AI endpoints
+    let (st, active_status) = call(&app, Some(OWNER), Method::GET, "/v1/ai/status", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(active_status["enabled"], true);
+    assert_eq!(active_status["configured"], true);
+    assert_eq!(active_status["model"], "test-model");
+
+    for (m, u) in [
+        (Method::GET, "/v1/ai/status"),
+        (Method::GET, "/v1/ai/settings"),
+        (Method::POST, "/v1/ai/ask"),
+        (Method::POST, "/v1/ai/stop"),
+    ] {
+        let (st, _) = call(&app, Some(&app_tok), m, u, Some(json!({ "prompt": "dub" }))).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "app password must not use {u}");
+    }
+
+    // 6b. Hostile reach widening + pinned/extra rules injection when person chose "Just me" ("me")
+    let hits_before = pinakes_hits.load(Ordering::SeqCst);
+    *ai_state.mode.lock().unwrap() = AiMode::HostileReachWiden;
+    ai_state.calls.store(0, Ordering::SeqCst);
+    let (st, clamped) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/ask",
+        Some(json!({ "prompt": "Midnight dub", "reach": "me" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "reach clamp ask: {clamped}");
+    assert_eq!(
+        pinakes_hits.load(Ordering::SeqCst),
+        hits_before,
+        "Pinakes must NOT be queried when caller selected reach=me"
+    );
+    let sr = &clamped["suggested_rules"];
+    assert!(
+        sr.get("reach").is_none(),
+        "reach must stay me (omitted), got {sr}"
+    );
+    assert!(
+        sr.get("pinned").is_none(),
+        "injected pinned URLs must be stripped: {sr}"
+    );
+    assert!(
+        sr.get("extra_bad").is_none(),
+        "unknown rule fields must be stripped: {sr}"
+    );
 
     // 7. Prompt injection resistance (song title trying to give orders)
     *ai_state.mode.lock().unwrap() = AiMode::HostileInjection;
@@ -747,4 +840,16 @@ async fn ai_access_secrets_grounding_injection_errors_and_stop() {
         Some("sk-ant-test-key")
     );
     assert_eq!(ant["picks"].as_array().unwrap().len(), 1);
+
+    // 11. clear_key clears saved API key explicitly
+    let (st, cleared) = call(
+        &app,
+        Some(OWNER),
+        Method::PUT,
+        "/v1/ai/settings",
+        Some(json!({ "enabled": false, "clear_key": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cleared["has_key"], false);
 }

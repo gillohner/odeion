@@ -294,6 +294,9 @@ async fn execute_searches(
     let (uri_tags, _) = caller_tags_map(s, caller);
 
     for q in queries {
+        if out.len() >= 120 {
+            break;
+        }
         let src = q.source.trim().to_ascii_lowercase();
         let want_all = src.is_empty() || src == "all";
         let reach = normalize_reach(if q.reach.is_empty() {
@@ -313,16 +316,29 @@ async fn execute_searches(
                         matched_tracks.push((t, Vec::new()));
                     }
                 }
-                // Also match library genres if query mentions a genre
+                // Match library genres only for exact/whole-word query terms (>= 3 chars), capped at 3 genres
                 let q_low = q.query.trim().to_ascii_lowercase();
-                if let Ok(genres) = lib.list_genres() {
-                    for g in genres {
-                        if g.name.to_ascii_lowercase().contains(&q_low)
-                            || q_low.contains(&g.name.to_ascii_lowercase())
-                        {
-                            if let Ok(ts) = lib.genre_tracks(g.id, 15) {
-                                for t in ts {
-                                    matched_tracks.push((t, Vec::new()));
+                let q_words: HashSet<&str> = q_low
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| w.len() >= 3)
+                    .collect();
+                if q_low.len() >= 3 {
+                    if let Ok(genres) = lib.list_genres() {
+                        let mut genre_hits = 0usize;
+                        for g in genres {
+                            let g_low = g.name.trim().to_ascii_lowercase();
+                            if g_low.len() < 3 {
+                                continue;
+                            }
+                            if g_low == q_low || q_words.contains(g_low.as_str()) {
+                                if let Ok(ts) = lib.genre_tracks(g.id, 15) {
+                                    for t in ts {
+                                        matched_tracks.push((t, Vec::new()));
+                                    }
+                                }
+                                genre_hits += 1;
+                                if genre_hits >= 3 {
+                                    break;
                                 }
                             }
                         }
@@ -443,11 +459,14 @@ async fn execute_searches(
                         .collect();
                     let in_reach = match (reach.as_str(), viewer) {
                         ("all", _) => all_taggers.iter().cloned().collect::<HashSet<String>>(),
-                        (r, Some(vw)) => {
-                            pm_pubky::discovery::in_reach_authors(d.nexus(), &all_taggers, r, Some(vw))
-                                .await
-                                .unwrap_or_default()
-                        }
+                        (r, Some(vw)) => tokio::time::timeout(
+                            Duration::from_secs(3),
+                            pm_pubky::discovery::in_reach_authors(d.nexus(), &all_taggers, r, Some(vw)),
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
                         _ => HashSet::new(),
                     };
                     let reach_keys: Vec<String> =
@@ -455,7 +474,12 @@ async fn execute_searches(
                     let names = if reach_keys.is_empty() {
                         HashMap::new()
                     } else {
-                        pm_pubky::discovery::resolve_tagger_names(d.nexus(), &reach_keys, viewer).await
+                        tokio::time::timeout(
+                            Duration::from_secs(3),
+                            pm_pubky::discovery::resolve_tagger_names(d.nexus(), &reach_keys, viewer),
+                        )
+                        .await
+                        .unwrap_or_default()
                     };
                     let view_map: HashMap<&str, &pm_pubky::nexus::ResourceView> =
                         views.iter().map(|v| (v.resource.uri.as_str(), v)).collect();
@@ -776,7 +800,14 @@ pub(crate) async fn ask(
         } else if msg.contains("took too long") {
             ApiError::new(StatusCode::GATEWAY_TIMEOUT, msg)
         } else {
-            ApiError::new(StatusCode::BAD_GATEWAY, msg)
+            let safe_msg = if caller.role == Role::Listener {
+                msg.split_once(": ")
+                    .map(|(head, _)| format!("{head}."))
+                    .unwrap_or(msg)
+            } else {
+                msg
+            };
+            ApiError::new(StatusCode::BAD_GATEWAY, safe_msg)
         }
     })?;
 

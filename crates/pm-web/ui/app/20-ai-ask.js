@@ -71,7 +71,7 @@
         + `<label class="field"><span>Model</span><input class="input" id="aimodel" value="${esc(cfg.model || '')}" placeholder="gpt-4o-mini or llama3.2" autocomplete="off" spellcheck="false" aria-label="AI model"></label>`
         + `<label class="field"><span>API key</span><input class="input" id="aikey" type="password" autocomplete="new-password" placeholder="${cfg.has_key ? 'Key saved (enter to replace)' : cfg.provider === 'openai_compatible' ? 'Optional for local Ollama' : 'API key'}" aria-label="AI API key"></label>`
         + `<p class="muted small" id="aikeynote" hidden></p>`
-        + `<p class="muted small">${esc(cfg.disclosure || 'Sends only song titles, artists, years and tags to this server. Never sends listening history, account names or sign-ins.')}</p>`
+        + `<p class="muted small">${esc(cfg.disclosure || 'Sends only song titles, artists, albums, years, durations, tags and library summary (or current queue) to this server. Never sends listening history, Pubky account names or sign-ins.')}</p>`
         + `<div class="actions"><button class="btn primary" id="aisave" type="submit">Save</button><button class="btn" id="aitest" type="button">Test</button>${cfg.has_key ? '<button class="btn ghost sm" id="aiclear" type="button">Remove key</button>' : ''}</div>`
         + `<p class="small" id="aitestout" role="status" hidden></p>`
         + `</div></div></form>`;
@@ -108,6 +108,7 @@
       urlEl.oninput = syncAddrChange;
 
       const saveWith = async (enabledOverride = null, clearKey = false) => {
+        const activeId = box.contains(document.activeElement) ? document.activeElement.id : null;
         const p = provEl.value;
         const body = {
           enabled: enabledOverride !== null ? enabledOverride : sw.checked,
@@ -119,6 +120,10 @@
         const updated = await api('PUT', '/ai/settings', body);
         await loadAiStatus();
         paint(updated);
+        if (activeId) {
+          const target = $(`#${activeId}`, box) || $('#aisave', box);
+          if (target) target.focus({ preventScroll: true });
+        }
         return updated;
       };
 
@@ -192,12 +197,23 @@
 
   const snapshotZoneQueue = async (zid) => {
     if (zid === BROWSER) {
+      let index = state.browserIndex;
+      let position_sec = browserTime();
+      let paused = audio.paused && !state.ytOn;
+      if (index < 0 && state.restoredAt) {
+        const at = savedBrowserAt();
+        if (at) {
+          index = at.index;
+          position_sec = state.restoredAt.pos || at.pos || 0;
+          paused = true;
+        }
+      }
       return {
         zone: BROWSER,
         queue: state.browserQueue.map((it) => ({ ...it })),
-        index: state.browserIndex,
-        position_sec: browserTime(),
-        paused: audio.paused && !state.ytOn,
+        index,
+        position_sec,
+        paused,
         shuffle: browserShuffle(),
         repeat: browserRepeat(),
       };
@@ -231,17 +247,27 @@
         if (audioEl.getAttribute('src')) { audioEl.removeAttribute('src'); audioEl.load(); }
         state.browserIndex = -1;
         state.restoredAt = null;
+        saveBrowserQueue();
         renderBar();
         renderModes();
       } else {
         const idx = snap.index >= 0 && snap.index < state.browserQueue.length ? snap.index : 0;
+        const it = state.browserQueue[idx];
+        const pos = Math.max(0, Number(snap.position_sec) || 0);
         if (snap.paused) {
-          browserPlay(idx, snap.position_sec || 0, false);
           audio.pause();
-          state.restoredAt = { it: state.browserQueue[idx], pos: snap.position_sec || 0 };
+          state.browserIndex = idx;
+          if (typeof ytOf === 'function' && ytOf(it.uri)) {
+            browserPlay(idx, pos, false);
+          } else {
+            holdPlace(it, pos);
+            audio.preload = 'metadata';
+            browserSrc(it);
+          }
+          saveBrowserQueue();
           renderBar();
         } else {
-          browserPlay(idx, snap.position_sec || 0, true);
+          browserPlay(idx, pos, true);
         }
         renderModes();
       }
@@ -300,9 +326,8 @@
   const applyAiPicks = async (zid, picks, how = 'replace') => {
     const items = picksToQueueItems(picks);
     if (!items.length) return false;
+    if (zid !== BROWSER && !needZone(zid, { play: how === 'replace' })) return false;
     const snap = await snapshotZoneQueue(zid);
-    aiUndoMap().set(zid, snap);
-    syncAiControls();
 
     if (zid === BROWSER) {
       if (how === 'replace') {
@@ -312,6 +337,8 @@
         browserAppend(items);
         if (wasEmpty) browserPlay(0, 0, true);
       }
+      aiUndoMap().set(zid, snap);
+      syncAiControls();
       if (state.view === 'queue') render();
       toast(how === 'replace' ? `Queued ${countOf(items.length, 'songs')}` : `Added ${countOf(items.length, 'songs')} to end of queue`, '', {
         label: 'Undo',
@@ -320,7 +347,6 @@
       return true;
     }
 
-    if (!needZone(zid, { play: how === 'replace' })) return false;
     const wait = how === 'replace' ? startWait('play', zid, items[0].title || '', true, true) : null;
     try {
       await zoneOp(zid, async (t) => {
@@ -346,6 +372,8 @@
           }, { signal: t.signal });
         }
       });
+      aiUndoMap().set(zid, snap);
+      syncAiControls();
       if (how === 'replace') startSent(wait);
       refreshQueue();
       if (state.view === 'queue') render();
@@ -375,7 +403,7 @@
     const zid = state.zone || BROWSER;
     const zObj = zid === BROWSER ? null : state.zones[zid];
     const zLabel = zid === BROWSER ? hereName() : ((zObj && zObj.name) || 'Zone');
-    const sess = aiSessionMap().get(zid) || { reach: 'me', history: [], last: null, applied: false };
+    const sess = aiSessionMap().get(zid) || { reach: 'me', history: [], last: null, applied: false, appliedHow: null };
     aiSessionMap().set(zid, sess);
 
     const d = document.createElement('dialog');
@@ -461,6 +489,7 @@
       if (pn) pn.onclick = (ev) => busy(pn, async () => {
         if (await applyAiPicks(zid, r.picks, 'replace')) {
           sess.applied = true;
+          sess.appliedHow = 'replace';
           paintResult();
         }
       }, ev);
@@ -468,6 +497,7 @@
       if (ae) ae.onclick = (ev) => busy(ae, async () => {
         if (await applyAiPicks(zid, r.picks, 'end')) {
           sess.applied = true;
+          sess.appliedHow = 'end';
           paintResult();
         }
       }, ev);
@@ -481,20 +511,21 @@
         const nameInp = $('#aisavename', resEl);
         const name = (nameInp && nameInp.value.trim()) || r.title_suggestion || 'AI Queue';
         const items = picksToQueueItems(r.picks);
-        const body = sess.applied && zid !== BROWSER
+        const body = sess.applied && sess.appliedHow === 'replace' && zid !== BROWSER
           ? { zone: zid, name }
           : { uris: items.map((it) => it.uri), name };
         const res = await api('POST', '/playlists/from-queue', body);
         if (res && res.playlist && res.playlist.summary) {
           await collectionMade(res.playlist.summary);
-          toast(`Saved private collection “${res.playlist.summary.name}”`);
+          const skipped = Array.isArray(res.skipped) ? res.skipped.length : 0;
+          toast(skipped ? `Saved “${res.playlist.summary.name}”; ${countOf(skipped, 'songs')} left out` : `Saved private collection “${res.playlist.summary.name}”`);
         }
       }, ev);
       const ss = $('#aisavesmart', resEl);
       if (ss) ss.onclick = (ev) => busy(ss, async () => {
         const nameInp = $('#aisavename', resEl);
         const name = (nameInp && nameInp.value.trim()) || r.title_suggestion || 'AI Smart Collection';
-        const created = await api('POST', '/smart', { name, ...r.suggested_rules });
+        const created = await api('POST', '/smart', { ...r.suggested_rules, name });
         toast(`Saved “${(created && created.name) || name}” (keeps fresh)`);
       }, ev);
     };
@@ -542,11 +573,18 @@
         if (sess.history.length > 8) sess.history = sess.history.slice(-8);
         sess.last = res;
         sess.applied = false;
+        sess.appliedHow = null;
         inp.value = '';
         inp.placeholder = 'Change it… e.g. fewer vocals, swap the third one';
         if (queueEmpty(zid)) {
-          await applyAiPicks(zid, res.picks, 'replace');
-          sess.applied = true;
+          try {
+            if (await applyAiPicks(zid, res.picks, 'replace')) {
+              sess.applied = true;
+              sess.appliedHow = 'replace';
+            }
+          } catch (applyErr) {
+            toast((applyErr && applyErr.message) || 'Could not queue songs', 'error');
+          }
         }
         paintResult();
       } catch (er) {
@@ -564,5 +602,5 @@
     showFieldDialog(d, inp, {});
   };
 
-  const AI_DISCLOSURE_SHORT = () => 'Sends titles, artists and tags only';
+  const AI_DISCLOSURE_SHORT = () => 'Sends titles, artists, albums, tags & summary only';
   { const ao = $('#askopen'); if (ao) ao.onclick = () => openAskDialog(); }

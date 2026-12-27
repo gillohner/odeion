@@ -205,6 +205,17 @@ async fn phone_ai_stays_local_works_with_both_formats_and_stops() {
     assert_eq!(status["enabled"], false);
     assert_eq!(status["configured"], false);
 
+    let (st, _) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/ai/ask",
+        Some(json!({ "prompt": "mono" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
+
     // Upload a song and tag it on the phone
     let flac = tagged_flac(&[
         "TITLE=Mono Dub",
@@ -342,6 +353,16 @@ async fn phone_ai_stays_local_works_with_both_formats_and_stops() {
     tokio::time::timeout(Duration::from_secs(5), ai_state.started.notified())
         .await
         .expect("phone fake AI WaitStop started");
+    let (st_busy, _) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/ai/ask",
+        Some(json!({ "prompt": "concurrent" })),
+    )
+    .await;
+    assert_eq!(st_busy, StatusCode::CONFLICT);
     let (st_stop, stop_v) = call_json(&http, &base, &key, Method::POST, "/v1/ai/stop", None).await;
     assert_eq!(st_stop, StatusCode::OK);
     assert_eq!(stop_v["stopped"], true);

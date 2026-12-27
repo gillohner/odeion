@@ -34,7 +34,7 @@ proxy that marks what it forwards (a forwarding header).
 | `zone_list` | the list of zones (each caller sees the ones they may use) | yes | yes | yes | |
 | `zone_use` | a zone's queue, transport, volume, sleep timer | yes | on the zones the owner opened | every zone | |
 | `collections` | their bookmarks and collections, and the order they play in | yes | yes | yes | |
-| `own` | their own tags, preferences, devices, presence, problem reports, sign-ins on this node, making a collection public | yes | yes | | |
+| `own` | their own tags, preferences, devices, presence, problem reports, sign-ins on this node, making a collection public, AI assistant queries | yes | yes | | |
 | `own_play` | play with their own streaming sign-ins | yes | yes | yes | |
 | `own_sign_in_state` | see their own streaming sign-ins, sign out of them | yes | yes | | |
 | `own_sign_in` | sign in to their own TIDAL, Qobuz or Spotify | yes | unless the node plays everyone through its own sign-ins | | |
@@ -42,7 +42,7 @@ proxy that marks what it forwards (a forwarding header).
 | `zone_manage` | add, remove and tune zones and speakers | yes | | | |
 | `zone_group` | see the speakers, group them into a zone and ungroup it | yes | | yes | |
 | `library_manage` | folders, scans, uploads, edits, hiding and deleting songs, identification, homeserver files | yes | | | |
-| `settings` | the node's settings and service apps | yes | | | |
+| `settings` | the node's settings, service apps, and AI server setup | yes | | | |
 | `service_logins` | the node's own sign-ins at services and media servers | yes | | | |
 | `people` | invites, music access, sign-ins of people, the zones open to them | yes | | | |
 | `tokens` | the API token and the app passwords | yes | | | |

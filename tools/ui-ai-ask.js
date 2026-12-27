@@ -132,7 +132,7 @@ const PICKS_UPBEAT = [
     // 3. Full owner workflow at 1280 and 412: Settings > AI + Test + address change warning,
     //    empty-queue Ask, non-empty Play now vs Add to end, Undo restoring position,
     //    follow-up, Stop, cut-off error, Save as collection, Keep it fresh.
-    for (const [w, mobile] of [[1280, false], [412, true]]) {
+    for (const [w, mobile] of [[1280, false], [412, true], [375, true]]) {
       const tag = `[${w}]`;
       let aiCfg = {
         enabled: false,
@@ -140,13 +140,16 @@ const PICKS_UPBEAT = [
         base_url: 'http://127.0.0.1:11434/v1',
         model: 'llama3.2',
         has_key: true,
-        disclosure: 'Sends only song titles, artists, years and tags to this server.',
+        disclosure: 'Sends only song titles, artists, albums, years, durations, tags and library summary (or current queue) to this server.',
       };
       let savedColCalls = 0;
+      let savedColBodies = [];
       let savedSmartCalls = 0;
+      let savedSmartBodies = [];
       let askCalls = 0;
       let askMode = 'normal';
       let stopPosts = 0;
+      let clearKeyPosts = 0;
       const zoneQueuePosts = [];
       let releaseSlowAsk = null;
 
@@ -185,6 +188,7 @@ const PICKS_UPBEAT = [
         }
         if (url.pathname === '/v1/ai/settings' && m === 'PUT') {
           const b = JSON.parse(req.postData() || '{}');
+          if (b.clear_key) clearKeyPosts++;
           aiCfg = {
             ...aiCfg,
             enabled: b.enabled ?? aiCfg.enabled,
@@ -241,6 +245,7 @@ const PICKS_UPBEAT = [
       });
       await p.route('**/v1/playlists/from-queue', async (route) => {
         savedColCalls++;
+        savedColBodies.push(JSON.parse(route.request().postData() || '{}'));
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -249,13 +254,14 @@ const PICKS_UPBEAT = [
               summary: { id: 'p-ai-1', name: 'Midnight Dub', visibility: 'private', count: 2 },
               items: [],
             },
-            skipped: 0,
+            skipped: [],
           }),
         });
       });
       await p.route('**/v1/smart', async (route) => {
         if (route.request().method() === 'POST') {
           savedSmartCalls++;
+          savedSmartBodies.push(JSON.parse(route.request().postData() || '{}'));
           return route.fulfill({
             status: 200,
             contentType: 'application/json',
@@ -265,7 +271,7 @@ const PICKS_UPBEAT = [
         return route.fallback();
       });
 
-      // Settings > This node > AI setup + address change key note + Test + Save
+      // Settings > This node > AI setup + address change key note + Test + Save + Remove key + Switch
       await fx.go(p, '/settings/node');
       await p.waitForSelector('#set-ai', { timeout: 5000 });
       await p.fill('#aiurl', 'https://example.invalid/v1');
@@ -278,6 +284,11 @@ const PICKS_UPBEAT = [
       await p.click('#aitest');
       await p.waitForFunction(() => /Connected/.test(document.querySelector('#aitestout')?.textContent || ''), null, { timeout: 3000 });
       check(true, `${tag} Test button verifies server and displays connection status`);
+      await p.click('#aiclear');
+      await p.waitForFunction(() => !document.querySelector('#aiclear'), null, { timeout: 3000 });
+      check(clearKeyPosts === 1, `${tag} Remove key button clears stored key (${clearKeyPosts})`);
+      await p.click('#aisave');
+      await sleep(100);
       await p.click('#aiswitch');
       await p.waitForFunction(() => !document.querySelector('#h-ask')?.hidden || !document.querySelector('#askopen')?.hidden, null, { timeout: 4000 });
       check(true, `${tag} Enabling AI reveals Ask buttons`);
@@ -338,7 +349,7 @@ const PICKS_UPBEAT = [
         await p.screenshot({ path: path.join(SHOTS, `pr1-queue-undo-${w}.png`) });
       }
 
-      // Now queue is non-empty (Kiasmos at track 0): open Ask again and verify it asks "Play now" or "Add to end"
+      // Now queue is non-empty (Kiasmos at track 0): advance index/save position, then Add to end & Save as collection
       await p.click('#qask');
       await p.waitForSelector('#aiinput', { timeout: 4000 });
       await p.fill('#aiinput', 'back to King Tubby dub');
@@ -347,6 +358,10 @@ const PICKS_UPBEAT = [
       check(!!(await p.$('#aiaddend')), `${tag} Non-empty queue offers Play now and Add to end instead of overwriting`);
       await p.click('#aiaddend');
       await sleep(100);
+      await p.click('#aisavecol');
+      await sleep(100);
+      const lastColBody = savedColBodies[savedColBodies.length - 1] || {};
+      check(Array.isArray(lastColBody.uris) && !lastColBody.zone, `${tag} Save as collection after Add to end sends picked URIs only, never whole zone queue`);
 
       // Cut-off error leaves queue untouched
       askMode = 'cutoff';

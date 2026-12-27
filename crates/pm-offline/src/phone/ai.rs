@@ -221,6 +221,9 @@ async fn execute_searches(
         .collect();
 
     for q in queries {
+        if out.len() >= 120 {
+            break;
+        }
         let src = q.source.trim().to_ascii_lowercase();
         let want_all = src.is_empty() || src == "all";
         let reach = normalize_reach(if q.reach.is_empty() {
@@ -338,11 +341,14 @@ async fn execute_searches(
                         .collect();
                     let in_reach = match (reach.as_str(), viewer.as_deref()) {
                         ("all", _) => all_taggers.iter().cloned().collect::<HashSet<String>>(),
-                        (r, Some(vw)) => {
-                            pm_pubky::discovery::in_reach_authors(d.nexus(), &all_taggers, r, Some(vw))
-                                .await
-                                .unwrap_or_default()
-                        }
+                        (r, Some(vw)) => tokio::time::timeout(
+                            Duration::from_secs(3),
+                            pm_pubky::discovery::in_reach_authors(d.nexus(), &all_taggers, r, Some(vw)),
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
                         _ => HashSet::new(),
                     };
                     let reach_keys: Vec<String> =
@@ -350,8 +356,16 @@ async fn execute_searches(
                     let names = if reach_keys.is_empty() {
                         HashMap::new()
                     } else {
-                        pm_pubky::discovery::resolve_tagger_names(d.nexus(), &reach_keys, viewer.as_deref())
-                            .await
+                        tokio::time::timeout(
+                            Duration::from_secs(3),
+                            pm_pubky::discovery::resolve_tagger_names(
+                                d.nexus(),
+                                &reach_keys,
+                                viewer.as_deref(),
+                            ),
+                        )
+                        .await
+                        .unwrap_or_default()
                     };
                     let view_map: HashMap<&str, &pm_pubky::nexus::ResourceView> =
                         views.iter().map(|v| (v.resource.uri.as_str(), v)).collect();
