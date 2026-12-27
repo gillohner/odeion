@@ -207,7 +207,8 @@ const armGate = (sim, kind) => {
     sim.delFail = true;
     await p.focus('[data-svcdlcancel="j1"]');
     await p.keyboard.press('Enter');
-    await sleep(200);
+    const heldDel = async () => { if (!(await until(() => sim.delHold && sim.delHold.length === 1))) throw new Error('DELETE of a download not seen'); };
+    await heldDel();
     sim.jobs.push({ id: 'j3', source: 'tidal', item: 'album:2', title: 'Third Album', total: 2, done: 0, failed: 0, state: 'queued', current: '' });
     await p.waitForSelector('[data-svcdlcancel="j3"]', { timeout: 6000 });
     const busyRedrawn = await p.evaluate(() => {
@@ -224,23 +225,26 @@ const armGate = (sim, kind) => {
     check(sim.delCount === 1 && !!stillBusyAfterDup && stillBusyAfterDup.dis === 'true' && stillBusyAfterDup.busy === 'true' && stillBusyAfterDup.hasBusy && stillBusyAfterDup.hasSpin, `${at} svcdl: clicking redrawn busy Cancel does not send duplicate DELETE or drop busy classes (${sim.delCount}, ${JSON.stringify(stillBusyAfterDup)})`);
 
     // Resolve failed DELETE -> button re-enables and keeps focus for retry
+    // (the refusal can take a while to reach the page: wait for the button, not for a fixed time)
     sim.delHold.forEach((res) => res());
     sim.delHold = null;
-    await sleep(150);
-    const afterFail = await p.evaluate(() => {
+    const cancelState = () => p.evaluate(() => {
       const b = document.querySelector('[data-svcdlcancel="j1"]');
-      return !!b && !b.hasAttribute('aria-disabled') && !b.hasAttribute('aria-busy') && !b.classList.contains('is-busy') && document.activeElement === b;
+      return b ? { dis: b.getAttribute('aria-disabled'), busy: b.getAttribute('aria-busy'), cls: b.className, on: document.activeElement === b } : null;
     });
-    check(afterFail, `${at} svcdl: failed Cancel clears busy state and keeps focus on j1 for retry`);
+    const isIdle = (x) => !!x && x.dis === null && x.busy === null && !/is-busy|is-spinning/.test(x.cls);
+    await until(async () => isIdle(await cancelState()));
+    const afterFail = await cancelState();
+    check(isIdle(afterFail) && afterFail.on, `${at} svcdl: failed Cancel clears busy state and keeps focus on j1 for retry (${JSON.stringify(afterFail)})`);
 
     // Navigate away and back in-app while DELETE is in flight, then fail -> redrawn button clears busy state
     if (w === 1280) {
       sim.delHold = [];
       sim.delFail = true;
       await p.click('[data-svcdlcancel="j1"]');
-      await sleep(80);
+      await heldDel();
       await p.click('.nav-item[data-view="zones"]');
-      await sleep(80);
+      await p.waitForFunction(() => location.pathname === '/zones' && !document.querySelector('#svcdl'), null, { timeout: 5000 });
       await p.click('.nav-item[data-view="library"]');
       await p.waitForSelector('[data-svcdlcancel="j1"]', { timeout: 5000 });
       const busyOnReturn = await p.evaluate(() => {
@@ -250,12 +254,9 @@ const armGate = (sim, kind) => {
       check(busyOnReturn, `${at} svcdl: returning mid-cancel shows Cancel busy on j1`);
       sim.delHold.forEach((res) => res());
       sim.delHold = null;
-      await sleep(150);
-      const afterNavFail = await p.evaluate(() => {
-        const b = document.querySelector('[data-svcdlcancel="j1"]');
-        return !!b && !b.hasAttribute('aria-disabled') && !b.hasAttribute('aria-busy') && !b.classList.contains('is-busy') && !b.classList.contains('is-spinning');
-      });
-      check(afterNavFail, `${at} svcdl: failed Cancel after leaving and returning clears busy state on redrawn button`);
+      await until(async () => isIdle(await cancelState()));
+      const afterNavFail = await cancelState();
+      check(isIdle(afterNavFail), `${at} svcdl: failed Cancel after leaving and returning clears busy state on redrawn button (${JSON.stringify(afterNavFail)})`);
     }
 
     // Succeed Cancel on j1 -> removes row immediately (< 400 ms) and moves focus to j2
@@ -272,9 +273,9 @@ const armGate = (sim, kind) => {
     if (w === 1280) {
       sim.delHold = [];
       await p.click('[data-svcdlcancel="j3"]');
-      await sleep(80);
+      await heldDel();
       await p.click('.nav-item[data-view="zones"]');
-      await sleep(80);
+      await p.waitForFunction(() => location.pathname === '/zones' && !document.querySelector('#svcdl'), null, { timeout: 5000 });
       await p.click('.nav-item[data-view="library"]');
       await p.waitForSelector('[data-svcdlcancel="j3"]', { timeout: 5000 });
       sim.delHold.forEach((res) => res());
