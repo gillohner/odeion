@@ -3,6 +3,7 @@
 //     (which only a node has: "This needs an Odeion node");
 //   * without top songs, Play, Shuffle, Play next and Add to queue ask the artist for songs to play
 //     (?play=1: songs of the releases); the page itself never asks that by being looked at;
+//   * while a slow Play next or Add to queue reads its songs, the player bar keeps the song that plays;
 //   * songs that are slow come into the page after it is drawn; songs that failed offer Try again;
 //   * ▶ on an artist in Search (the Top result, and a cover) plays too;
 //   * nothing to play is said in plain words.
@@ -34,9 +35,17 @@ const pageOf = (svc, extra = {}) => ({
   plays_from: { service: svc, kind: 'artist', id: '99', label: SVC[svc].name, url: SVC[svc].link, mode: 'full' }, pending: false, songs_failed: false, ...extra,
 });
 
+// A minute of silence for a song that has to play
+const WAV = (() => { const rate = 16000, n = rate * 60, b = Buffer.alloc(44 + n * 2); b.write('RIFF'); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40); return b; })();
+const serveWav = (r) => {
+  const m = /bytes=(\d+)-(\d*)/.exec(r.request().headers().range || '');
+  const a = m ? Number(m[1]) : 0, z = m && m[2] ? Math.min(Number(m[2]), WAV.length - 1) : WAV.length - 1;
+  return r.fulfill({ status: m ? 206 : 200, contentType: 'audio/wav', headers: { 'accept-ranges': 'bytes', 'content-length': String(z - a + 1), ...(m ? { 'content-range': `bytes ${a}-${z}/${WAV.length}` } : {}) }, body: WAV.subarray(a, z + 1) });
+};
+
 // `item(q)`: the answer to the artist's page (q: its query), in the shape of crates/pm-offline/src/phone/artist.rs
-async function open(browser, svc, item, route = `/artist/${SVC[svc].page}`, hits = []) {
-  const run = await fx.create(browser, 412, { mobile: true, touch: true, fixtures: {
+async function open(browser, svc, item, route = `/artist/${SVC[svc].page}`, hits = [], opts = {}) {
+  const run = await fx.create(browser, 412, { mobile: true, touch: true, ...opts, fixtures: {
     '/info': { body: { name: 'This phone', mode: 'phone', capabilities: CAPS, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } },
     '/sources': { body: Object.entries(SVC).map(([id, s]) => ({ id, name: s.name, description: '', status: 'signed in', enabled: true, features: ['search', 'play', 'artists'], stage: 'unofficial', healthy: true })) },
     '/play-order': { body: { order: ['tidal', 'qobuz'], services: [] } },
@@ -47,7 +56,7 @@ async function open(browser, svc, item, route = `/artist/${SVC[svc].page}`, hits
   run.asked = [];
   await run.page.route((u) => u.pathname === `/v1/item/artist/${SVC[svc].page}`, async (r) => {
     const q = new URL(r.request().url()).searchParams; run.asked.push(q.toString());
-    const a = item(q, run.asked.length); return r.fulfill({ status: a.status || 200, contentType: 'application/json', body: JSON.stringify(a.body || a) });
+    const a = await item(q, run.asked.length); return r.fulfill({ status: a.status || 200, contentType: 'application/json', body: JSON.stringify(a.body || a) });
   });
   await run.page.route((u) => u.pathname === '/v1/search', (r) => r.fulfill({ contentType: 'application/x-ndjson', headers: { 'x-pm-sources': svc }, body: JSON.stringify({ source: svc, status: 'ok', hits, counts: [] }) + '\n' }));
   await fx.go(run.page, route);
@@ -130,6 +139,32 @@ const sorted = (a) => [...a].sort();
           await noNode(run, tag);
         } finally { await context.close(); }
       }
+    }
+    // 4b. An add that is slow: the bar keeps the playing song, nothing says it is starting
+    for (const name of ['Play next', 'Add to queue']) {
+      const first = songsOf('qobuz', 100, ['Playing Now']); const more = songsOf('qobuz', 200, ['Album One', 'Album Two']);
+      const slow = fx.held(); let plays = 0;
+      const run = await open(browser, 'qobuz', async (q) => { if (!q.has('play')) return pageOf('qobuz'); plays += 1; if (plays === 1) return pageOf('qobuz', { songs: first }); await slow.wait; return pageOf('qobuz', { songs: more }); }, undefined, [], { realAudio: true });
+      const { page, context } = run; const tag = `slow ${name}`;
+      await page.route(/\/v1\/sources\/qobuz\/stream\//, serveWav);
+      const bar = () => page.evaluate(() => ({ title: [...document.querySelectorAll('.np-title')].map((e) => e.textContent.trim()).join(' | '), wait: document.querySelectorAll('.np-wait').length }));
+      try {
+        await page.waitForSelector('#iplay', { timeout: 6000 });
+        await page.locator('#iplay').tap();
+        await queued(page, 1);
+        await page.waitForFunction(() => /Playing Now/.test([...document.querySelectorAll('.np-title')].map((e) => e.textContent).join()) && !document.querySelector('.np-wait'), null, { timeout: 6000 }).catch(() => {});
+        const before = await bar();
+        await page.locator('#imore').tap(); await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: name }).tap();
+        const end = Date.now() + 5000; while (plays < 2 && Date.now() < end) await page.waitForTimeout(30);
+        await page.waitForTimeout(300);
+        const during = await bar();
+        check(/Playing Now/.test(before.title) && !before.wait, `${tag}: a song plays before it (${JSON.stringify(before)})`);
+        check(plays === 2 && /Playing Now/.test(during.title) && !during.wait, `${tag}: the bar keeps that song while the add is read (${JSON.stringify(during)})`);
+        slow.go();
+        const q = await queued(page, 3);
+        check(same(q, [...first, ...more].map((s) => s.uri)), `${tag}: the songs are added (${q.join(', ')})`);
+        await noNode(run, tag);
+      } finally { slow.go(); await context.close(); }
     }
     // 5. Slow top songs come into the page after it is drawn
     {

@@ -324,7 +324,8 @@
     if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playItemPage(it, anchor, o2)); o = { ...o, turn: hereTurn() }; }
     const kind = linkSeg(it.kind, it.page || it.uri);
     const artist = kind === 'artist';
-    const rw = readWait(zoneOf(o), o.shuffle ? '' : it.title || '', o.turn && o.turn.signal);
+    // (an add starts nothing: only the time limit, and the bar keeps the song that plays)
+    const rw = readWait(zoneOf(o), o.shuffle ? '' : it.title || '', o.turn && o.turn.signal, 20, o.how === 'next' || o.how === 'end');
     const late = () => o.how !== 'next' && o.how !== 'end' && passedOver(o);
     try {
       const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}${artist ? '?play=1' : ''}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
