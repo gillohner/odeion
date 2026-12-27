@@ -1,8 +1,8 @@
 //! An artist's page in phone mode (`GET /v1/item/artist/{id}`): what the service lists, with the
-//! artist's most played songs. The two are read side by side, and the page waits only [`TOP_WAIT`]
+//! artist's most played songs. The two are read side by side, and the page waits only a little
 //! longer for the songs than for the artist: later ones come with the page's next ask (`pending`).
 //! `?play=1` (Play pressed on a page or a cover without songs) waits for them, and takes songs from a
-//! few of the artist's releases when there are none. Both are kept for [`KEEP`], so asking again
+//! few of the artist's releases when there are none. Both are kept for a while, so asking again
 //! and Play after the page ask the service nothing more.
 
 use super::{item, qobuz, tidal, Phone};
