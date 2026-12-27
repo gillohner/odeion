@@ -10,6 +10,27 @@ const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.
 fs.mkdirSync(SHOTS, { recursive: true });
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+const holdTagPut = async (page) => {
+  let seenRes; let relRes;
+  const seen = new Promise((r) => { seenRes = r; });
+  const hold = new Promise((r) => { relRes = r; });
+  const handler = async (route) => {
+    if (route.request().method() === 'PUT' && new URL(route.request().url()).pathname === '/v1/tags') {
+      seenRes();
+      await hold;
+      await page.unroute('**/v1/tags**', handler);
+      return route.fallback();
+    }
+    return route.fallback();
+  };
+  await page.route('**/v1/tags**', handler);
+  return {
+    release: async () => {
+      await Promise.race([seen, new Promise((_, rej) => setTimeout(() => rej(new Error('PUT /v1/tags not seen')), 15000))]);
+      relRes();
+    },
+  };
+};
 
 const fmt = { kind: 'pcm', rate_hz: 44100, bits: 16, channels: 2 };
 const npItem = { id: 1, uri: 'track:1', title: fx.track.title, artist: 'Sefa', album: 'Journey', duration_ms: 240000 };
@@ -188,16 +209,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(ime.every(Boolean), `${at}: the Enter that ends a word of an input method sends nothing (${ime})`);
       await page.waitForFunction(() => !document.querySelector('#tdinput').readOnly);
       // Focus stays on suggestion chip (aria-disabled, not disabled) while tag is being saved
-      let releasePut; const holdPut = new Promise((r) => { releasePut = r; });
-      const origRoute = async (route) => {
-        if (route.request().method() === 'PUT' && new URL(route.request().url()).pathname === '/v1/tags') {
-          await holdPut;
-          await page.unroute('**/v1/tags**', origRoute);
-          return route.fallback();
-        }
-        return route.fallback();
-      };
-      await page.route('**/v1/tags**', origRoute);
+      const put1 = await holdTagPut(page);
       await page.focus('.tagdialog [data-tsugg="late-night"]');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.querySelector('.tagdialog [data-tsugg="late-night"]')?.getAttribute('aria-busy') === 'true');
@@ -208,7 +220,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(whileSaving.focused && !whileSaving.disabled && whileSaving.ariaDisabled === 'true' && whileSaving.ariaBusy === 'true', `${at}: suggestion chip keeps focus (aria-disabled/aria-busy) while tag is saving (${JSON.stringify(whileSaving)})`);
       await page.keyboard.press('Enter'); // duplicate press while busy is ignored
       await page.focus('#tdinput'); // (the person goes on to the box: it keeps the focus)
-      releasePut();
+      await put1.release();
       await page.waitForSelector('.tagdialog [data-tdopen="late-night"]');
       check(writeLog.filter((w) => w.op === 'put' && w.label === 'late-night').length === 1, `${at}: duplicate Enter while saving sends only one PUT`);
       check(await page.evaluate(() => document.activeElement?.id === 'tdinput'), `${at}: the box keeps the focus moved to it while the tag was saved`);
@@ -216,38 +228,20 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       // Typing the same tag while a suggestion is saving says it is being saved and sends no second PUT;
       // and submitting a tag via the form marks a matching suggestion chip busy and deduplicates clicks
       const putsBeforeDup = writeLog.filter((w) => w.op === 'put').length;
-      let relDup1; const holdDup1 = new Promise((r) => { relDup1 = r; });
-      const dupRoute1 = async (route) => {
-        if (route.request().method() === 'PUT' && new URL(route.request().url()).pathname === '/v1/tags') {
-          await holdDup1;
-          await page.unroute('**/v1/tags**', dupRoute1);
-          return route.fallback();
-        }
-        return route.fallback();
-      };
-      await page.route('**/v1/tags**', dupRoute1);
+      const put2 = await holdTagPut(page);
       await page.click('.tagdialog [data-tsugg="Hypnotic"]');
       await page.waitForFunction(() => document.querySelector('.tagdialog [data-tsugg="Hypnotic"]')?.getAttribute('aria-busy') === 'true');
       await page.fill('#tdinput', 'hypnotic');
       await page.click('#tdadd');
       const dupMsg = await page.textContent('#tdmsg');
       check(/#hypnotic is being saved/.test(dupMsg || ''), `${at}: typing a tag while its suggestion saves says it is being saved (${dupMsg})`);
-      relDup1();
+      await put2.release();
       await page.waitForSelector('.tagdialog [data-tdopen="hypnotic"]');
       check(writeLog.filter((w) => w.op === 'put').length - putsBeforeDup === 1 && await page.$eval('#tdinput', (el) => el.value) === 'hypnotic', `${at}: typing while suggestion saves sends only one PUT (${writeLog.filter((w) => w.op === 'put').length - putsBeforeDup})`);
       await page.fill('#tdinput', '');
 
       const putsBeforeForm = writeLog.filter((w) => w.op === 'put').length;
-      let relDup2; const holdDup2 = new Promise((r) => { relDup2 = r; });
-      const dupRoute2 = async (route) => {
-        if (route.request().method() === 'PUT' && new URL(route.request().url()).pathname === '/v1/tags') {
-          await holdDup2;
-          await page.unroute('**/v1/tags**', dupRoute2);
-          return route.fallback();
-        }
-        return route.fallback();
-      };
-      await page.route('**/v1/tags**', dupRoute2);
+      const put3 = await holdTagPut(page);
       await page.fill('#tdinput', 'hardcore');
       await page.click('#tdadd');
       await page.waitForFunction(() => document.querySelector('.tagdialog [data-tsugg="hardcore"]')?.getAttribute('aria-busy') === 'true', null, { timeout: 2000 }).catch(() => {});
@@ -257,7 +251,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       }));
       check(chipBusyOnForm.ariaBusy === 'true' && chipBusyOnForm.ariaDisabled === 'true', `${at}: submitting #tdform marks matching suggestion chip busy (${JSON.stringify(chipBusyOnForm)})`);
       await page.click('.tagdialog [data-tsugg="hardcore"]', { force: true });
-      relDup2();
+      await put3.release();
       await page.waitForSelector('.tagdialog [data-tdopen="hardcore"]');
       check(writeLog.filter((w) => w.op === 'put').length - putsBeforeForm === 1, `${at}: clicking suggestion while #tdform saves sends only one PUT (${writeLog.filter((w) => w.op === 'put').length - putsBeforeForm})`);
 
