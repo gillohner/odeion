@@ -116,7 +116,69 @@ const texts = (page, sel) => page.evaluate((s) => [...document.querySelectorAll(
           changed();
           let ticks = 0; for (let i = 0; i < 6; i++) { if (await tick() && await until(() => asks > n0 && ended - e0 >= asks - n0, 3000)) ticks++; }
           check(ticks === 6 && asks - n0 === 1 && (await text(p4, '#dash h1')) === 'New name', `${w}: a song gone from the library is asked for once, not at every tick (${asks - n0} asked in ${ticks} ticks), and keeps its name (${JSON.stringify(await text(p4, '#dash h1'))})`);
+
+          // A 500 error backs off instead of re-asking on every tick
+          gone = false; title = 'Recovered name';
+          let fail500 = true;
+          await c4.route('**/v1/library/tracks/2', async (r) => {
+            if (!fail500) return r.fallback();
+            asks++;
+            return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) });
+          });
+          const [n1, e1] = [asks, ended];
+          changed();
+          let ticks500 = 0; for (let i = 0; i < 6; i++) { if (await tick() && await until(() => asks > n1 && ended - e1 >= asks - n1, 3000)) ticks500++; }
+          check(ticks500 === 6 && asks - n1 === 1, `${w}: a 500 error on the dashboard backs off instead of asking on every tick (${asks - n1} asked in ${ticks500} ticks)`);
+          fail500 = false;
+          await c4.unroute('**/v1/library/tracks/2');
         } finally { await c4.close(); }
+
+        // Out-of-order rememberTracks across two library changes: gen=0 resolving after gen=1 does not overwrite gen=1
+        {
+          let wsO = null; let revO = 0; let releasePl0 = null; let releaseGen2 = null;
+          const atO = (ms) => [{ ...zoneOf(npOf(Q[0], { position_ms: ms }), Q), transport: 'paused' }];
+          const { context: cO, page: pO } = await fx.create(browser, w, {
+            zone: 'browser',
+            collections: [{ ...fx.summary, id: 'c-gen0', name: 'Gen 0', items: 1 }],
+            fixtures: {
+              '/zones': { body: atO(1000) },
+              '/outputs': { body: outputs },
+              '/zones/kitchen/queue': { body: Q },
+              '/playlists/c-gen0/play-from': { body: fx.pf2 },
+              '/playlists/c-gen1': { body: { summary: { ...fx.summary, id: 'c-gen1', name: 'Gen 1', items: 1 }, playlist: { ...fx.summary, id: 'c-gen1', name: 'Gen 1', items: [{ uri: fx.SONG }] }, tracks: [{ ...untitled, title: 'Gen 1 fresh' }], entries: [{ kind: 'track', uri: fx.SONG }], local_tracks: [] } },
+              '/playlists/c-gen1/play-from': { body: fx.pf2 },
+            },
+          });
+          await cO.route('**/v1/playlists/c-gen0', async (r) => {
+            await new Promise((res) => { releasePl0 = res; });
+            return r.fulfill({ json: { summary: { ...fx.summary, id: 'c-gen0', name: 'Gen 0', items: 1 }, playlist: { ...fx.summary, id: 'c-gen0', name: 'Gen 0', items: [{ uri: fx.SONG }] }, tracks: [{ ...untitled, title: 'Gen 0 stale' }], entries: [{ kind: 'track', uri: fx.SONG }], local_tracks: [] } });
+          });
+          await cO.route('**/v1/library/tracks/2', async (r) => {
+            await new Promise((res) => { releaseGen2 = res; });
+            return r.fulfill({ json: { ...untitled, title: 'Gen 2 latest' } });
+          });
+          await cO.routeWebSocket(/\/v1\/events/, (s) => { wsO = (m) => s.send(JSON.stringify(m)); s.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') s.send(JSON.stringify({ type: 'pong', id: j.id })); } catch { /* ignore */ } }); wsO({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: revO, zones: atO(1000) }); });
+          let secO = 1; const tickO = () => { secO++; wsO({ type: 'snapshot', seq: secO, boot: 'fixture-boot', library_rev: revO, zones: atO(secO * 1000) }); return until(async () => (await text(pO, '#dashpos')) === `0:${String(secO).padStart(2, '0')}`); };
+          try {
+            await fx.go(pO, '/playlists');
+            await pO.waitForSelector('[data-plplay="c-gen0"]');
+            await until(() => !!wsO, 5000);
+            await pO.click('[data-plplay="c-gen0"]');
+            await until(() => !!releasePl0, 5000);
+            revO++; wsO({ type: 'library_changed' });
+            await pO.evaluate(() => { history.pushState({}, '', '/playlist/c-gen1'); dispatchEvent(new PopStateEvent('popstate')); });
+            await pO.waitForSelector('#plplay', { timeout: 5000 });
+            revO++; wsO({ type: 'library_changed' });
+            await pO.evaluate(() => { history.pushState({}, '', '/now-playing?zone=kitchen'); dispatchEvent(new PopStateEvent('popstate')); });
+            await until(async () => (await text(pO, '#dash h1')) === 'Gen 1 fresh', 5000);
+            releasePl0();
+            await pO.waitForTimeout(150);
+            await tickO();
+            const keptTitle = await text(pO, '#dash h1');
+            check(keptTitle === 'Gen 1 fresh', `${w}: an older gen=0 read resolving after gen=1 does not overwrite newer kept metadata (${JSON.stringify(keptTitle)})`);
+            if (releaseGen2) releaseGen2();
+          } finally { if (releasePl0) releasePl0(); if (releaseGen2) releaseGen2(); await cO.close(); }
+        }
       }
 
       // A radio station with no name: "Live", not "Live · "

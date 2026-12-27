@@ -739,6 +739,7 @@
           const phoneSongs = phoneMode() && offers('songs');
           if (!isOffline() && !phoneSongs && appDl()) { await drawStorage(main); break; }
           if (!isOffline() && !phoneSongs) { main.innerHTML = pageHead('Downloads', null) + '<div id="dljob"></div><p class="muted">Songs kept for offline listening live in the Odeion app on your phone or laptop: keep an album or a collection there with its ⋯\u00a0menu, and it plays without the node.</p><p><a class="btn" href="https://github.com/gillohner/pubky-music-node/blob/main/docs/guides/desktop-app.md" target="_blank" rel="noopener">' + icon('external') + ' Get the app</a></p>'; drawJobs(); break; }
+          const libGen = state.libGen || 0;
           let d; try { d = await api('GET', '/offline'); } catch (e) { main.innerHTML = pageHead('Downloads', null) + failedHtml(e); break; }
           if (state.view !== 'downloads') return;
           const byId = new Map(d.tracks.map((t) => [t.id, t]));
@@ -760,15 +761,15 @@
           let html = head + svcDlBox() + svcLibHtml();
           if (albumOpen) {
             lists.album = songsOf(albumOpen.track_ids);
-            html += `<section class="section"><div class="section-head"><h3>${esc(albumOpen.title)}</h3><div class="actions"><button class="btn sm primary" data-dlplay="album">${icon('play')} Play</button><button class="btn sm ghost" data-dlclose>${phoneMode() ? 'All my songs' : 'All downloads'}</button></div></div>${trackRows(lists.album, { showAlbum: false, numbers: 'track', key: 'album' })}</section>`;
+            html += `<section class="section"><div class="section-head"><h3>${esc(albumOpen.title)}</h3><div class="actions"><button class="btn sm primary" data-dlplay="album">${icon('play')} Play</button><button class="btn sm ghost" data-dlclose>${phoneMode() ? 'All my songs' : 'All downloads'}</button></div></div>${trackRows(lists.album, { showAlbum: false, numbers: 'track', key: 'album', libGen })}</section>`;
           }
           if (d.albums.length) html += `<section class="section"><div class="section-head"><h3>Albums <span class="muted small">${d.albums.length}</span></h3></div><div class="grid">${d.albums.map(albumTile).join('')}</div></section>`;
           const pls = d.playlists.filter((p) => p.track_ids.length);
           if (pls.length) html += `<section class="section"><div class="section-head"><h3>Collections</h3></div><div class="list">${pls.map((p, k) => `<div class="list-row"><div class="grow"><div class="name">${esc(p.name || 'Collection')}</div><div class="sub">${p.track_ids.length === p.total ? countOf(p.total, 'songs') : `${fmtCount(p.track_ids.length)} of ${countOf(p.total, 'songs')} on this device`}</div></div><button class="btn sm" data-dlpl="${k}">${icon('play')} Play</button></div>`).join('')}</div></section>`;
           const favs = songsOf(d.favourites.track_ids || []);
-          if (favs.length) { lists.fav = favs; html += `<section class="section"><div class="section-head"><h3>Bookmarks</h3><button class="btn sm ghost" data-dlplay="fav">${icon('play')} Play</button></div>${trackRows(favs, { key: 'fav' })}</section>`; }
+          if (favs.length) { lists.fav = favs; html += `<section class="section"><div class="section-head"><h3>Bookmarks</h3><button class="btn sm ghost" data-dlplay="fav">${icon('play')} Play</button></div>${trackRows(favs, { key: 'fav', libGen })}</section>`; }
           lists.all = [...d.tracks].sort((a, b) => String(a.title).localeCompare(String(b.title)));
-          html += `<section class="section"><div class="section-head"><h3>All songs <span class="muted small">${d.tracks.length}</span></h3><button class="btn sm ghost" data-dlplay="all">${icon('shuffle')} Shuffle</button></div>${trackRows(lists.all, { key: 'all' })}</section>`;
+          html += `<section class="section"><div class="section-head"><h3>All songs <span class="muted small">${d.tracks.length}</span></h3><button class="btn sm ghost" data-dlplay="all">${icon('shuffle')} Shuffle</button></div>${trackRows(lists.all, { key: 'all', libGen })}</section>`;
           main.innerHTML = html;
           $$('[data-dlalbum]', main).forEach((b) => b.onclick = () => { state.dlAlbum = Number(b.dataset.dlalbum); render(); mainTo(0); });
           const dc = $('[data-dlclose]', main); if (dc) dc.onclick = () => { state.dlAlbum = null; render(); };

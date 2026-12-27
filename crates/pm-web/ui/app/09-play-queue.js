@@ -459,14 +459,17 @@
   window.addEventListener('pmdesktop:suspended', () => { clearTimeout(stallCheck); stallCheck = null; });
 
   const trackAskGen = new WeakMap();
+  const trackCacheGen = new Map();
   const trackRead = (id) => !state.tracksOld.has('track:' + id) && state.trackCache.get('track:' + id);
   const rememberTracks = (tracks, gen) => {
+    const curGen = state.libGen || 0;
     for (const t of tracks || []) if (t && t.id != null) {
-      if (!trackAskGen.has(t)) trackAskGen.set(t, gen ?? (state.libGen || 0));
+      if (!trackAskGen.has(t)) trackAskGen.set(t, gen ?? curGen);
       const g = gen ?? trackAskGen.get(t);
       const k = 'track:' + t.id;
-      if (g === (state.libGen || 0)) { state.trackCache.set(k, t); state.tracksOld.delete(k); }
-      else if (!state.trackCache.has(k) || state.tracksOld.has(k)) { state.trackCache.set(k, t); state.tracksOld.add(k); }
+      const prevG = trackCacheGen.get(k);
+      if (g === curGen) { state.trackCache.set(k, t); trackCacheGen.set(k, g); state.tracksOld.delete(k); }
+      else if (!state.trackCache.has(k) || (state.tracksOld.has(k) && (prevG == null || g >= prevG))) { state.trackCache.set(k, t); trackCacheGen.set(k, g); state.tracksOld.add(k); }
     }
   };
   // A node zone's new queue with a mode, in one call: the items in their order, shuffle on or off

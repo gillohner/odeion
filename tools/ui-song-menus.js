@@ -102,6 +102,42 @@ async function run(browser, width) {
     assert.equal((await menu(page)).find((m) => m.label === 'Copy link')?.icon, 'copy', `${width}: the album's Copy link has the copy icon`);
     await close(page);
 
+    // 4b. #imore redrawn while itemMenu reads /playlists opens at the new #imore with the new page's options
+    {
+      let holdPl = null;
+      let itemReads = 0;
+      const { page: p2, context: c2, state: s2 } = await fx.create(browser, width, {
+        role: 'owner',
+        tracks: [matched],
+        collections: [],
+        fixtures: { ...fixtures },
+      });
+      await c2.route('**/v1/item/album/lib-7', (r) => {
+        itemReads++;
+        const pg = fx.itemPage('album', 'lib-7', [matched]);
+        return r.fulfill({ json: itemReads === 1 ? { ...pg, title: 'Journey', pending: true } : { ...pg, title: 'Journey Deluxe', pending: false } });
+      });
+      await c2.route('**/v1/playlists', async (r) => {
+        if (r.request().method() === 'GET' && holdPl) await holdPl.wait;
+        return r.fulfill({ json: [] });
+      });
+      await fx.go(p2, '/album/lib-7');
+      await p2.waitForSelector('#imore');
+      holdPl = fx.held();
+      const plCount0 = () => s2.hits.filter((h) => h.v === '/playlists' && h.m === 'GET').length;
+      const n0 = plCount0();
+      await p2.evaluate(() => { window.__oldImore = document.querySelector('#imore'); });
+      await p2.click('#imore');
+      for (let i = 0; i < 100 && plCount0() === n0; i++) await p2.waitForTimeout(50);
+      await p2.waitForFunction(() => !window.__oldImore.isConnected && !!document.querySelector('#imore') && document.querySelector('.hero h1')?.textContent.trim() === 'Journey Deluxe', null, { timeout: 10000 });
+      const goPl = holdPl.go; holdPl = null;
+      await fx.landed(p2, /\/v1\/playlists$/, goPl);
+      await p2.waitForSelector('.popover.menu:not([hidden]) .pop-item', { timeout: 5000 });
+      const titleGot = await p2.locator('.popover.menu:not([hidden]) .pop-title').first().textContent();
+      assert.equal(titleGot.trim(), 'Journey Deluxe', `${width}: #imore redrawn during itemMenu reads uses the new page options (${JSON.stringify(titleGot)})`);
+      await c2.close();
+    }
+
     // 5. An unmatched library song's own page ⋯ (itemMenu) offers Which song is this?…, never Wrong match?…
     await fx.go(page, '/song/lib-2');
     await page.waitForSelector('#imore');

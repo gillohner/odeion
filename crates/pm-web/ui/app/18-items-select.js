@@ -328,9 +328,10 @@
   // then what is kept of the song counts.
   const trackCheck = async (tid) => {
     const cut = new AbortController(); const limit = setTimeout(() => cut.abort(), PL_READ_MS);
+    const libGen = state.libGen || 0;
     try {
       const t = await api('GET', `/library/tracks/${encodeURIComponent(tid)}`, undefined, { signal: cut.signal });
-      if (t) rememberTracks([t]);
+      if (t) rememberTracks([t], libGen);
       return { local: !!(t && !trackHasId(t)), gone: false };
     } catch (e) {
       if (e && e.status === 404) {
@@ -368,22 +369,53 @@
   const liveMore = (b) => {
     if (!b || b.isConnected) return b;
     if (b.id) return $(`#${CSS.escape(b.id)}`, main) || b;
-    const sec = b.closest('.section[id], [id][data-list], #plsongs, #pllocal, #shsongs, #isongs, #smsongs, #sresults, #favsongs, #favother, [data-skind]');
-    const scope = !sec ? main : sec.id ? ($(`#${CSS.escape(sec.id)}`, main) || main) : sec.dataset.skind ? ($(`[data-skind="${CSS.escape(sec.dataset.skind)}"]`, main) || main) : sec.dataset.list ? ($(`[data-list="${CSS.escape(sec.dataset.list)}"]`, main) || main) : main;
-    const row = b.closest('.srow, .track'); if (!row) return b;
-    const findIn = (root) => {
-      if (row.classList.contains('srow')) {
-        const ids = (r) => [r.dataset.tid, r.dataset.suri, r.dataset.card, $('[data-ssong]', r)?.getAttribute('href')]; const was = ids(row);
-        const sel = b.hasAttribute('data-cmore') ? '.srow [data-cmore]' : '.srow [data-smore]';
-        const same = $$(sel, root).filter((x) => x.getClientRects().length && ids(x.closest('.srow')).some((id, k) => id && !id.endsWith('undefined') && id === was[k]));
-        const key = b.hasAttribute('data-cmore') ? 'cmore' : 'smore';
-        return same.find((x) => x.dataset[key] === b.dataset[key]) || same[0] || null;
-      }
-      const ids = (r) => [r.dataset.tid, r.dataset.np, $('[data-act="song"]', r)?.getAttribute('href')]; const was = ids(row);
-      const same = $$('.track [data-act="more"]', root).filter((x) => x.getClientRects().length && ids(x.closest('.track')).some((id, k) => id && !id.endsWith('undefined') && id === was[k]));
-      return same.find((x) => x.dataset.i === b.dataset.i) || same[0] || null;
+    const sec = b.closest('.section[id], [id][data-list], #plsongs, #pllocal, #shsongs, #isongs, #smsongs, #sresults, #favsongs, #favother, #mmlist, .list.queue, [data-skind]');
+    const scope = !sec ? main
+      : sec.id ? $(`#${CSS.escape(sec.id)}`, main)
+      : sec.dataset.skind ? $(`[data-skind="${CSS.escape(sec.dataset.skind)}"]`, main)
+      : sec.dataset.list ? $(`[data-list="${CSS.escape(sec.dataset.list)}"]`, main)
+      : sec.classList.contains('queue') ? $('.list.queue', main)
+      : null;
+    if (!scope) return b;
+    const row = b.closest('.srow, .track, [data-qrow], [data-ditem], .mrow');
+    if (!row) return b;
+    const oldRoot = sec || row.parentElement;
+    if (!oldRoot) return b;
+    const pickCopy = (sel, rowSel, sameRow, keyName) => {
+      const oldSame = $$(sel, oldRoot).filter((x) => !x.closest('[hidden], .filtered') && sameRow(x.closest(rowSel)));
+      const newSame = $$(sel, scope).filter((x) => x.getClientRects().length && sameRow(x.closest(rowSel)));
+      const idx = oldSame.indexOf(b);
+      if (idx < 0 || idx >= newSame.length) return null;
+      if (newSame.length > oldSame.length && keyName) return newSame.find((x) => x.dataset[keyName] === b.dataset[keyName]) || newSame[idx];
+      return newSame[idx];
     };
-    return findIn(scope) || (scope !== main ? findIn(main) : null) || b;
+    if (row.classList.contains('srow')) {
+      const key = b.hasAttribute('data-cmore') ? 'cmore' : 'smore';
+      const ids = (r) => [r.dataset.tid, r.dataset.suri, r.dataset.card, r.dataset.np, $('[data-ssong]', r)?.getAttribute('href')];
+      const was = ids(row);
+      return pickCopy(`.srow [data-${key}]`, '.srow', (r) => !!r && ids(r).some((id, k) => id && !id.endsWith('undefined') && id === was[k]), key) || b;
+    }
+    if (row.classList.contains('track')) {
+      const ids = (r) => [r.dataset.tid, r.dataset.np, $('[data-act="song"]', r)?.getAttribute('href')];
+      const was = ids(row);
+      return pickCopy('.track [data-act="more"]', '.track', (r) => !!r && ids(r).some((id, k) => id && !id.endsWith('undefined') && id === was[k]), 'i') || b;
+    }
+    if (row.hasAttribute('data-qrow')) {
+      const qId = $('[data-qid]', row)?.dataset.qid;
+      const qLabel = ($('.name', row)?.textContent || '') + '\0' + ($('.sub', row)?.textContent || '');
+      return pickCopy('[data-qrow] [data-qmore]', '[data-qrow]', (r) => !!r && (qId ? $('[data-qid]', r)?.dataset.qid === qId : !$('[data-qid]', r) && (($('.name', r)?.textContent || '') + '\0' + ($('.sub', r)?.textContent || '')) === qLabel), 'qmore') || b;
+    }
+    if (row.hasAttribute('data-ditem')) {
+      const dUri = row.dataset.uri;
+      const dName = $('.name', row)?.textContent || '';
+      return pickCopy('[data-ditem] [data-dmore]', '[data-ditem]', (r) => !!r && (dUri ? r.dataset.uri === dUri : !r.dataset.uri && ($('.name', r)?.textContent || '') === dName), 'dmore') || b;
+    }
+    if (row.classList.contains('mrow')) {
+      const mPath = row.dataset.mpath;
+      const mPlay = $('[data-mplay]', row)?.dataset.mplay;
+      return pickCopy('.mrow [data-mmore]', '.mrow', (r) => !!r && (mPath ? r.dataset.mpath === mPath : !!mPlay && $('[data-mplay]', r)?.dataset.mplay === mPlay), 'mmore') || b;
+    }
+    return b;
   };
   liveMenuAnchor = liveMore;
   const itemMenu = async (anchorEl, o) => {
@@ -393,7 +425,7 @@
     if (gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(pressed); return; }
     anchorEl = liveMore(anchorEl);
     if (!anchorEl || !anchorEl.isConnected) { clearMenuPick(pressed); return; }
-    if (anchorEl && anchorEl._itemMenuOpts) o = anchorEl._itemMenuOpts();
+    if (anchorEl !== pressed && anchorEl._itemMenuOpts) o = anchorEl._itemMenuOpts();
     const col = collectionItems(o.songs, o.uri);
     const trackIds = (o.songs || []).filter((t) => t && t.track_id != null).map((t) => t.track_id); // (every library song of the list)
     const single = (o.songs || []).length === 1 ? o.songs[0] : null;

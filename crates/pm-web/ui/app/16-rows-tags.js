@@ -49,28 +49,40 @@
   const whichWait = (name) => `Still looking up “${name}”. One song at a time.`;
   const takeWhichSlot = (tid, name, still) => {
     if (whichActive) {
-      if (whichActive.still()) { whichActive.told = true; toast(whichWait(whichActive.name)); return null; }
+      if (whichActive.still()) {
+        whichActive.told = true;
+        clearTimeout(whichActive.retell);
+        toast(whichWait(whichActive.name));
+        const cur = whichActive; const said = toast.said;
+        cur.retell = setTimeout(() => {
+          if (whichActive === cur && cur.still() && !cur.ac.signal.aborted && !whichSaving.has(cur.tid) && toast.said === said) toast(cur.looking, 'wait');
+        }, 3850);
+        return null;
+      }
+      clearTimeout(whichActive.retell);
       whichActive.ac.abort();
     }
-    const slot = { tid, name, still, ac: new AbortController() };
+    const slot = { tid, name, still, ac: new AbortController(), looking: `Looking up “${name}” on MusicBrainz…`, retell: null };
     whichActive = slot;
     return slot;
   };
   const whichSaving = new Map(); // a match being saved on the node, by track: asked for again, that song waits for it
   // Saves the match picked for a song; null: not saved, and said
   const saveMatch = async (t, pick, picked) => {
+    const libGen = state.libGen || 0;
     try {
       const done = await inAMinute('The node', 'POST', `/library/suggestions/${pick}/accept?track_id=${encodeURIComponent(t.id)}${picked ? `&recording_mbid=${encodeURIComponent(picked.recording_mbid)}` : ''}`);
-      rememberTracks([done]);
+      rememberTracks([done], libGen);
       return done;
     } catch (e) {
       // Accepted on the node, answered past a minute: read the song again and take it as done if stored
       if (e && e.timedOut && t.id != null) {
         const ac = new AbortController(); const cut = setTimeout(() => ac.abort(), 10000);
+        const g2 = state.libGen || 0;
         try {
           const now = await api('GET', `/library/tracks/${encodeURIComponent(t.id)}`, undefined, { signal: ac.signal });
           const rec = [].concat((now && now.canonical) || []).find((c) => c.kind === 'recording');
-          if (rec && (!picked || rec.mbid === picked.recording_mbid)) { rememberTracks([now]); return now; }
+          if (rec && (!picked || rec.mbid === picked.recording_mbid)) { rememberTracks([now], g2); return now; }
         } catch { /* keep the original timeout message */ } finally { clearTimeout(cut); }
       }
       toast(e.message, 'error');
@@ -95,9 +107,9 @@
       }
       const who = artists(t);
       // (said only when it takes a moment: a quick answer opens its dialog with no flash of words first)
-      const looking = `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => { if (still() && !slot.ac.signal.aborted && !slot.told) toast(looking, 'wait'); }, 400);
+      const looking = slot.looking || `Looking up “${songTitle(t)}” on MusicBrainz…`; const slow = setTimeout(() => { if (still() && !slot.ac.signal.aborted && !slot.told) toast(looking, 'wait'); }, 400);
       const page = navCtl.signal; const left = () => { if (!still()) toastDone(looking); }; page.addEventListener('abort', left, { once: true }); // (its words don't stay on the next page)
-      let c; try { c = await inAMinute('MusicBrainz', 'GET', `/library/tracks/${t.id}/candidates`, slot.ac.signal); } catch (e) { if (still() && !(e && e.silent)) toast(e.message, 'error'); return null; } finally { clearTimeout(slow); page.removeEventListener('abort', left); toastDone(looking); toastDone(whichWait(slot.name)); }
+      let c; try { c = await inAMinute('MusicBrainz', 'GET', `/library/tracks/${t.id}/candidates`, slot.ac.signal); } catch (e) { if (still() && !(e && e.silent)) toast(e.message, 'error'); return null; } finally { clearTimeout(slow); clearTimeout(slot.retell); page.removeEventListener('abort', left); toastDone(looking); toastDone(whichWait(slot.name)); }
       if (!still() || slot.ac.signal.aborted) return null;
       const about = `“${songTitle(t)}”${who ? ` by ${who}` : ''}`;
       if (c.needs_contact) {
@@ -231,8 +243,8 @@
   // out (app.css)
   // The songs a row starts: from it on, without those a filter hides (Bookmarks')
   const tracksFrom = (list, tracks, i) => { const hid = new Set(list ? $$('.track.filtered[data-i]', list).map((r) => Number(r.dataset.i)) : []); return tracks.filter((_, k) => k >= i && !hid.has(k)); };
-  const trackRows = (tracks, { showAlbum = true, numbers = 'index', key = 'tr', start = 0, bare = false } = {}) => {
-    rememberTracks(tracks);
+  const trackRows = (tracks, { showAlbum = true, numbers = 'index', key = 'tr', start = 0, bare = false, libGen = state.libGen || 0 } = {}) => {
+    rememberTracks(tracks, libGen);
     const z = currentZone(); const np = z && z.now_playing;
     // A phone without a node has no artist pages or matching: its songs name their artists only
     const ownOnly = phoneMode() && !offers('library');

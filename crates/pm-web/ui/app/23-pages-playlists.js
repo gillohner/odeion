@@ -82,7 +82,7 @@
                 if (!text) { focusField(); return false; }
                 made = await api('POST', '/playlists', { name: text });
                 keepMade(made && made.summary);
-                toast(`Created “${text}”`);
+                toast(`Created “${made && made.summary && made.summary.name ? made.summary.name : text}”`);
                 if (closed && gen === navGen && state.view === 'playlists') render();
               },
             });
@@ -1231,7 +1231,8 @@
               return false;
             } finally { plBusy.delete('del:' + plId); }
           };
-          $('#plmore').onclick = (e) => itemMenu(e.currentTarget, { kind: 'playlist', title: d.summary.name, songs, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [...(pub && sharer ? [{ label: 'Copy Pubky link', icon: 'copy', run: () => copyLink() }] : []), { label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
+          const pm = $('#plmore');
+          const pmOpts = () => ({ kind: 'playlist', title: d.summary.name, songs, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [...(pub && sharer ? [{ label: 'Copy Pubky link', icon: 'copy', run: () => copyLink() }] : []), { label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
             // Delete is beside Play only in a wide desktop window (CSS, so it follows a resize); else here
             ...($('#pldel') && $('#pldel').getClientRects().length ? [] : [{ label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => {
               if (plBusy.has('del:' + plId)) { toast('Still deleting this collection…', 'wait'); return; }
@@ -1245,6 +1246,8 @@
               closed = true;
               if (ok && deleted) finishDelete();
             } }])] });
+          pm._itemMenuOpts = pmOpts;
+          pm.onclick = (e) => itemMenu(e.currentTarget, pmOpts());
           // (a held Enter arms it once: its repeats don't say Really delete? yes)
           const delBtn = $('#pldel');
           if (delBtn) {

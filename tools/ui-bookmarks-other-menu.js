@@ -300,7 +300,7 @@ const DESCR = {
             new Promise((_, rej) => setTimeout(() => rej(new Error('describe hold timed out')), 15000)),
           ]);
         }
-        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(otherUris.map((u) => DESCR[u])) });
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(otherUris.map((u) => DESCR[u] || { uri: u, page: u, title: u, artist: null, site: 'example.com', playable: null, also_on: [], kind: 'other' })) });
       });
       try {
         await fx.go(page, '/favourites');
@@ -339,6 +339,28 @@ const DESCR = {
           return !!(a && a !== document.body && a.matches('.page-head h2'));
         });
         check(recoveredAllGone, `${T} focus recovers when library_changed removes the last external bookmark while filtered`);
+
+        // Open menu on #favother [data-dmore] via keyboard survives library_changed redraw + row reordering (liveMore)
+        await page.fill('#filter', '');
+        otherUris = [TIDAL_TRACK, CONCERT, fx.LINK];
+        state.fixtures['/favourites'] = { body: favBody() };
+        eventsWs.send(JSON.stringify({ type: 'library_changed', rev: 3 }));
+        await page.locator('#favother .list-row').filter({ hasText: 'Liner notes' }).locator('[data-dmore]').waitFor({ timeout: 6000 });
+        await page.locator('#favother .list-row').filter({ hasText: 'Liner notes' }).locator('[data-dmore]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+        await page.evaluate(() => { window.__oldDmore = document.querySelector('#favother [data-dmore="2"]'); });
+        otherUris = [CONCERT, fx.LINK, TIDAL_TRACK];
+        state.fixtures['/favourites'] = { body: favBody() };
+        eventsWs.send(JSON.stringify({ type: 'library_changed', rev: 4 }));
+        const dRedrawn = await page.waitForFunction(() => !window.__oldDmore.isConnected && !!document.querySelector('#favother [data-ditem="1"] [data-dmore]') && /Liner notes/.test(document.querySelector('#favother [data-ditem="1"]')?.textContent || ''), null, { timeout: 10000 }).then(() => true, () => false);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !!document.querySelector('.popover.menu')?.hidden);
+        const focusRestored = await page.evaluate(() => {
+          const a = document.activeElement;
+          return !!(a && a.matches('#favother [data-ditem="1"] [data-dmore]') && /Liner notes/.test(a.getAttribute('aria-label') || ''));
+        });
+        check(dRedrawn && focusRestored, `${T} open #favother [data-dmore] menu tracks its moved row across redraw and returns focus on Escape (${JSON.stringify({ dRedrawn, focusRestored })})`);
         check(state.errors.length === 0, `${T} no page errors (${state.errors.join('; ')})`);
       } finally {
         if (releaseDescribe) releaseDescribe();

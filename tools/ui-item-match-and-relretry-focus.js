@@ -514,6 +514,12 @@ const artistPayload = (mode) => {
         });
         check(/Still looking up “Loose Song 1”/.test(early.first) && early.then === early.first, `row Match single-flight: a second row pressed at once is told, and those words stay (${JSON.stringify(early)})`);
         check(candCalls.length === 1 && candCalls[0] === 77, `row Match single-flight: pressed at once, only the first is looked up (${JSON.stringify(candCalls)})`);
+        // After "Still looking up …" fades at 3.8 s while the lookup still runs, "Looking up …" with its spinner returns
+        const retold = await page.waitForFunction(() => {
+          const t = document.querySelector('.toast');
+          return t && t.classList.contains('show') && t.classList.contains('wait') && /Looking up “Loose Song 1” on MusicBrainz…/.test(t.textContent || '');
+        }, null, { timeout: 7000 }).then(() => true, () => false);
+        check(retold, 'row Match single-flight: after "Still looking up …" ends while the lookup still runs, "Looking up …" with its spinner shows again');
         relCand(); candGate = null;
         await page.waitForSelector('dialog[open] [data-ci="0"]');
         check(await page.evaluate(() => !document.querySelector('.toast.show')), 'row Match single-flight: pressed at once, the words are gone once the dialog is there');

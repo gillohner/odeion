@@ -361,6 +361,29 @@ async function runZone(browser, width) {
     check(sent(n)[0] === 'POST /zones/z1/queue' && radio.join(',') === 'PUT /zones/z1/radio {"on":true}', `${width}: Start radio, then the page follows to the Living room: the Kitchen's radio goes on (${sent(n).join(', ')}; ${radio.join(', ')})`);
     check(await page.getByText('Radio from “Song 2” on Kitchen: similar music follows').count() > 0, `${width}: and the toast names the Kitchen`);
   }
+  // Open [data-qmore] menu via keyboard tracks its moved row across a live queue redraw (liveMore)
+  {
+    delete zf['/presence']; delete zf['/me/presence'];
+    zf['/zones/z1/queue'].body = items;
+    await page.evaluate(() => { localStorage.setItem('pm.zone', 'z1'); });
+    await page.reload();
+    await page.waitForSelector('.list.queue [data-qmore="1"]');
+    await page.locator('.list.queue [data-qmore="1"]').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+    await page.evaluate(() => { window.__oldQmore = document.querySelector('.list.queue [data-qmore="1"]'); });
+    const qShifted = items.slice(1);
+    zf['/zones/z1/queue'].body = qShifted;
+    ws.send(JSON.stringify({ type: 'zone', seq: 11, state: { ...z1, queue: qShifted, queue_version: 11 } }));
+    const qMoved = await page.waitForFunction(() => !window.__oldQmore.isConnected && document.querySelectorAll('.list.queue [data-qrow]').length === 2 && document.querySelector('.list.queue [data-qmore="0"]')?.getAttribute('aria-expanded') === 'true', null, { timeout: 10000 }).then(() => true, () => false);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !!document.querySelector('.popover.menu')?.hidden);
+    const qFocus = await page.evaluate(() => {
+      const a = document.activeElement;
+      return !!(a && a.matches('.list.queue [data-qmore="0"]') && /Song 2/.test(a.getAttribute('aria-label') || ''));
+    });
+    check(qMoved && qFocus, `${width}: open [data-qmore] menu tracks its moved row across queue redraw and returns focus on Escape (${JSON.stringify({ qMoved, qFocus })})`);
+  }
   check(state.errors.length === 0, `${width}: no page errors ${state.errors.join('; ')}`);
   await context.close();
 }

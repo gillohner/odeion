@@ -222,6 +222,40 @@ const toRow = async (page, n) => {
     await vis('visible'); await sleep(1300);
     check(whileHidden === 0 && reads.songs.length === 1, `${at}: a hidden tab draws nothing (${whileHidden} reads) and draws once when it is looked at again (${reads.songs.length})`);
 
+    // 4b. A collection read while library_changed fires (tab hidden so no redraw yet) marks its tracks as old (libGen)
+    {
+      let plRel; const plGate = new Promise((r) => { plRel = r; });
+      let track1Reads = 0;
+      let plTitle = 'Before change';
+      await t.context.route('**/v1/playlists/c-hidden', async (r) => {
+        await plGate;
+        const tr = { ...fx.track, id: 1, title: plTitle };
+        return r.fulfill({ json: { summary: { ...fx.summary, id: 'c-hidden', name: 'Hidden Check', items: 1 }, playlist: { ...fx.summary, id: 'c-hidden', name: 'Hidden Check', items: [{ uri: fx.SONG }] }, tracks: [tr], entries: [{ kind: 'track', uri: fx.SONG }], local_tracks: [] } });
+      });
+      await t.context.route('**/v1/playlists/c-hidden/play-from', (r) => r.fulfill({ json: { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: [{ index: 0, uri: fx.SONG, title: plTitle, artist: 'Sefa, Dr. Peacock', track_id: 1, plays_from: { service: 'library', label: 'Your library' }, sources: [] }] } }));
+      await t.context.route('**/v1/library/tracks/1', (r) => { track1Reads++; return r.fulfill({ json: { ...fx.track, id: 1, title: 'After change' } }); });
+      await page.evaluate(() => { history.pushState({}, '', '/playlist/c-hidden'); dispatchEvent(new PopStateEvent('popstate')); });
+      await sleep(150);
+      await vis('hidden');
+      t.changed();
+      await sleep(100);
+      plRel();
+      await page.waitForSelector('#plplay', { timeout: 5000 });
+      const beforePlay = track1Reads;
+      await page.click('#plplay');
+      const reRead = await page.waitForFunction(() => true, null, { timeout: 1000 }).then(async () => { for (let i = 0; i < 30 && track1Reads === beforePlay; i++) await sleep(50); return track1Reads > beforePlay; });
+      check(reRead, `${at}: collection read across library_changed while hidden marks its songs old so Play reads /library/tracks/1 (${track1Reads - beforePlay} read)`);
+      await vis('visible');
+      await sleep(200);
+      await t.context.unroute('**/v1/playlists/c-hidden');
+      await t.context.unroute('**/v1/playlists/c-hidden/play-from');
+      await t.context.unroute('**/v1/library/tracks/1');
+      await page.evaluate(() => { const a = document.querySelector('audio'); if (a) a.pause(); });
+      await page.evaluate(() => { history.pushState({}, '', '/tracks'); dispatchEvent(new PopStateEvent('popstate')); });
+      await page.waitForSelector('#tracklist .track', { timeout: 5000 });
+      await sleep(200);
+    }
+
     // 5. Opened again, Songs starts at its top with one page
     await toRow(page, 600);
     await page.evaluate(() => { history.pushState({}, '', '/albums'); dispatchEvent(new PopStateEvent('popstate')); });
