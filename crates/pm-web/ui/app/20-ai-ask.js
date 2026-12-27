@@ -651,4 +651,5 @@
 
   const aiCoverHtml = (title, img) => `<span class="thumbwrap">${rowMono(title)}${safeImg(img) ? `<img class="thumb" src="${esc(safeImg(img))}" alt="" loading="lazy" data-err="remove">` : ''}</span>`;
   const AI_DISCLOSURE_SHORT = () => 'Sends your request, queue, library summary, and matching song details (titles, artists, albums, years, lengths, tags); no Pubky names or keys.';
+  const AI_TAG_DISCLOSURE_SHORT = () => 'Sends song titles, artists, albums, years, catalogue and existing tags, and your tag spellings.';
   { const ao = $('#askopen'); if (ao) ao.onclick = () => openAskDialog(); }

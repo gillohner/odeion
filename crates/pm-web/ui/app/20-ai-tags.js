@@ -23,7 +23,7 @@
     return res;
   };
 
-  const normalizeTagTargets = (rawItems) => {
+  const normalizeTagTargets = (rawItems, coverMap = null) => {
     const list = Array.isArray(rawItems) ? rawItems : (rawItems ? [rawItems] : []);
     const out = [];
     for (const it of list) {
@@ -38,12 +38,22 @@
       const fallbackStr = rawFallback && !/^track:\d+$/.test(String(rawFallback)) ? String(rawFallback) : null;
       const uri = (target && target.uri) || fallbackStr;
       if (!uri && tid == null) continue;
+      const cached = tid != null && state.trackCache ? state.trackCache.get(`track:${tid}`) : null;
+      const rawAlbId = (it.album && it.album.id != null ? it.album.id : null)
+        ?? (it.album_id != null ? String(it.album_id).replace(/^lib-/, '') : null)
+        ?? (cached && cached.album && cached.album.id != null ? cached.album.id : null);
+      const albCover = rawAlbId != null && /^\d+$/.test(String(rawAlbId)) ? `/v1/library/albums/${rawAlbId}/cover` : null;
+      const img = safeImg(it.image || (it.album && it.album.image) || (cached && cached.image) || albCover);
+      if (coverMap && img) {
+        if (uri) coverMap.set(`u:${String(uri).toLowerCase()}`, img);
+        if (tid != null) coverMap.set(`id:${tid}`, img);
+      }
       out.push({
         uri: uri ? String(uri) : null,
         track_id: tid,
         title: itemName(it) || it.title || '',
         artist: it.artist || '',
-        album: it.album || null,
+        album: typeof it.album === 'string' ? it.album : (it.album && it.album.title) || null,
         year: it.year != null ? Number(it.year) : null,
       });
     }
@@ -58,7 +68,8 @@
       resolve(false);
       return;
     }
-    const allTargets = normalizeTagTargets(rawItems);
+    const coverByItem = new Map();
+    const allTargets = normalizeTagTargets(rawItems, coverByItem);
     if (!allTargets.length) {
       toast('Nothing to tag here yet.');
       resolve(false);
@@ -70,10 +81,11 @@
     const d = document.createElement('dialog');
     d.className = 'dialog ai-dialog aitag-dialog';
     d.innerHTML = `<div class="ai-head"><h2>Tag these</h2><button class="icon-btn" type="button" data-close aria-label="Close">${icon('close')}</button></div>`
-      + `<p class="muted small ai-zone-note">${esc(title)} · ${countOf(items.length, 'songs')}${truncated ? ' (first 50)' : ''} · ${esc(AI_DISCLOSURE_SHORT())}</p>`
+      + `<p class="muted small ai-zone-note">${esc(title)} · ${countOf(items.length, 'songs')}${truncated ? ' (first 50)' : ''} · ${esc(AI_TAG_DISCLOSURE_SHORT())}</p>`
       + `<div class="ai-loading" id="aitagload" role="status"><span class="spin" aria-hidden="true"></span><span>Looking at songs and your tag style…</span><button class="btn ghost sm" type="button" id="aitagstop">Stop</button></div>`
       + `<div class="notice warn" id="aitagerr" role="alert" hidden></div>`
       + `<div id="aitagres" hidden></div>`
+      + `<p class="muted small aitag-pubnote">Published tags are public on your account.</p>`
       + `<div class="dialog-actions" id="aitagfoot"><button class="btn ghost" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="aitagpub" disabled>Publish</button></div>`;
     document.body.appendChild(d);
 
@@ -145,22 +157,25 @@
       resEl.hidden = false;
       const groups = stateData.items || [];
       if (!groups.length) {
-        resEl.innerHTML = `<p class="ai-reply">${esc(stateData.reply || 'No new tags to propose for these songs.')}</p>`
-          + (stateData.dropped_count ? `<p class="muted small">${countOf(stateData.dropped_count, 'suggestions')} left out (already present or invalid).</p>` : '');
+        resEl.innerHTML = `<p class="ai-reply">${esc(stateData.reply || 'No new tags to propose for these songs.')}</p>`;
         syncPublishBtn();
         return;
       }
-      resEl.innerHTML = `<p class="ai-reply">${esc(stateData.reply)}</p>`
+      const coverOf = (it) => (it.uri && coverByItem.get(`u:${String(it.uri).toLowerCase()}`))
+        || (it.track_id != null && coverByItem.get(`id:${Number(it.track_id)}`))
+        || null;
+      const replyRaw = (stateData.reply || '').trim();
+      const showReply = !!replyRaw && !/^Proposed tags\b/i.test(replyRaw);
+      resEl.innerHTML = (showReply ? `<p class="ai-reply">${esc(replyRaw)}</p>` : '')
         + `<div class="ai-tag-toolbar"><span class="muted small" id="aitagcount"></span><span class="ai-tag-picks"><button class="btn ghost sm" type="button" id="aitagall">Select all</button><button class="btn ghost sm" type="button" id="aitagnone">Clear</button></span></div>`
         + `<div class="ai-tag-groups">${groups.map((it, gi) => {
           const set = checked[gi] || new Set();
           return `<div class="ai-tag-group">`
-            + `<div class="ai-tag-head"><div class="name">${esc(it.title)}</div><div class="sub">${esc(it.artist || '')}</div></div>`
+            + `<div class="ai-tag-head">${aiCoverHtml(it.title, coverOf(it))}<div class="grow"><div class="name">${esc(it.title)}</div><div class="sub">${esc(it.artist || '')}</div></div></div>`
             + (it.existing_tags && it.existing_tags.length ? `<div class="muted small ai-tag-existing">Already tagged: ${it.existing_tags.map((t) => `#${esc(t)}`).join(', ')}</div>` : '')
             + `<div class="ai-tag-list">${it.proposed.map((p, pi) => `<label class="ai-tag-row"><input type="checkbox" class="ai-tag-chk" data-gi="${gi}" data-pi="${pi}" ${set.has(pi) ? 'checked' : ''}><span class="aitag-chip">#${esc(p.label)}</span><span class="muted small aitag-why">${esc(p.reason)}</span></label>`).join('')}</div>`
             + `</div>`;
-        }).join('')}</div>`
-        + (stateData.dropped_count ? `<p class="muted small">${countOf(stateData.dropped_count, 'suggestions')} left out (already present, invalid, or noise).</p>` : '');
+        }).join('')}</div>`;
 
       $$('.ai-tag-chk', resEl).forEach((cb) => {
         cb.onchange = () => {
@@ -202,7 +217,9 @@
         inFlight = false;
         if (!d.isConnected || settled) return;
         stateData = res;
-        checked = (res.items || []).map((it) => new Set(it.proposed.map((_, pi) => pi)));
+        checked = (res.items || []).map((it) => new Set(
+          (it.proposed || []).map((p, pi) => (p.grounded ? pi : -1)).filter((pi) => pi >= 0),
+        ));
         loadEl.hidden = true;
         paintLoaded();
         const firstChk = $('.ai-tag-chk', resEl);

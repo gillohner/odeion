@@ -4278,11 +4278,18 @@ html[data-shell="phone"] .ai-form { flex-wrap: wrap; }
 html[data-shell="phone"] .ai-form .btn { min-height: 44px; min-width: 44px; }
 html[data-shell="phone"] .ai-reach .chip { min-height: 44px; }
 html[data-shell="phone"] .ai-actions .btn { min-height: 44px; min-width: 44px; }
-.ai-tag-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+#aitagres { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1 1 auto; }
+.ai-tag-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); flex: none; }
 .ai-tag-picks { display: inline-flex; gap: var(--sp-1); }
-.ai-tag-groups { max-height: 48vh; overflow-y: auto; display: flex; flex-direction: column; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+.ai-tag-groups { max-height: 46vh; min-height: 96px; overflow-y: auto; display: flex; flex-direction: column; gap: var(--sp-3); margin-bottom: var(--sp-3); flex: 1 1 auto; }
 .ai-tag-group { border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-2h) var(--sp-3); background: var(--surface-2); }
-.ai-tag-head { margin-bottom: var(--sp-1h); }
+.ai-tag-head { display: flex; align-items: center; gap: var(--sp-2h); margin-bottom: var(--sp-1h); }
+.ai-tag-head .thumbwrap { position: relative; display: block; flex: none; width: 44px; height: 44px; line-height: 0; }
+.ai-tag-head .thumbwrap .thumb { width: 44px; height: 44px; border-radius: var(--r-sm); object-fit: cover; flex: none; background: var(--surface-3); margin-right: 0; display: block; }
+.ai-tag-head .thumbwrap .thumb.mono { display: flex; align-items: center; justify-content: center; color: rgba(255, 255, 255, 0.85); font-weight: var(--fw-bold); font-size: var(--fs-sm); line-height: 1; letter-spacing: 0.02em; }
+.ai-tag-head .thumbwrap .thumb.mono + img.thumb { position: absolute; inset: 0; background: transparent; }
+.ai-tag-head .thumbwrap .thumb.mono + img.thumb.loaded { background: var(--surface-3); }
+.ai-tag-head .grow { min-width: 0; }
 .ai-tag-head .name { font-weight: var(--fw-semibold); }
 .ai-tag-existing { margin-bottom: var(--sp-1h); }
 .ai-tag-list { display: flex; flex-direction: column; gap: var(--sp-1); }
@@ -4290,7 +4297,8 @@ html[data-shell="phone"] .ai-actions .btn { min-height: 44px; min-width: 44px; }
 .ai-tag-chk { accent-color: var(--accent); width: 18px; height: 18px; flex: none; cursor: pointer; }
 .aitag-chip { display: inline-flex; align-items: center; padding: var(--sp-0h) var(--sp-2h); border-radius: var(--r-pill); background: var(--accent-soft); color: var(--fg); font-size: var(--fs-sm); font-weight: var(--fw-medium); }
 .aitag-why { flex: 1; min-width: 120px; }
-.aitag-dialog .dialog-actions { margin-top: var(--sp-2); }
+.aitag-pubnote { margin: 0 0 var(--sp-1); flex: none; text-align: right; }
+.aitag-dialog .dialog-actions { margin-top: var(--sp-1); flex: none; }
 html[data-shell="phone"] .ai-tag-row { min-height: 44px; }
 html[data-shell="phone"] .ai-tag-picks .btn { min-height: 44px; }
 html[data-shell="phone"] #nptagai { min-height: 44px; }

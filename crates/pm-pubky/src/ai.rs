@@ -1446,6 +1446,8 @@ pub struct TagProposalHttpRequest {
 pub struct ProposedTagEntry {
     pub label: String,
     pub reason: String,
+    #[serde(default)]
+    pub grounded: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1560,10 +1562,10 @@ fn canonicalize_proposed_tag(
 
 pub fn build_tag_reason(in_catalogue: bool, in_vocab: bool) -> String {
     match (in_catalogue, in_vocab) {
-        (true, true) => "matches catalogue · your spelling".into(),
-        (true, false) => "matches catalogue".into(),
-        (false, true) => "your spelling".into(),
-        (false, false) => "fits song details".into(),
+        (true, true) => "genre in the music catalogue; you use this tag".into(),
+        (true, false) => "genre in the music catalogue".into(),
+        (false, true) => "you already use this tag".into(),
+        (false, false) => "AI guess".into(),
     }
 }
 
@@ -1641,6 +1643,7 @@ pub fn parse_and_filter_tag_proposals(
             proposed.push(ProposedTagEntry {
                 label,
                 reason: build_tag_reason(in_catalogue, in_vocab),
+                grounded: in_catalogue,
             });
         }
 
@@ -1905,6 +1908,7 @@ mod tests {
                         "<script>alert(1)</script>",
                         "goldie",
                         "unknown",
+                        "ambient-techno",
                         "breakbeat",
                         "spotify"
                     ]
@@ -1916,12 +1920,16 @@ mod tests {
         let out = parse_and_filter_tag_proposals(raw, &targets, &vocab).unwrap();
         assert_eq!(out.items.len(), 1);
         let labels: Vec<&str> = out.items[0].proposed.iter().map(|p| p.label.as_str()).collect();
-        assert_eq!(labels, vec!["dnb", "breakbeat"]);
+        assert_eq!(labels, vec!["dnb", "ambient-techno", "breakbeat"]);
         assert_eq!(
             out.items[0].proposed[0].reason,
-            "matches catalogue · your spelling"
+            "genre in the music catalogue; you use this tag"
         );
-        assert_eq!(out.items[0].proposed[1].reason, "fits song details");
+        assert!(out.items[0].proposed[0].grounded);
+        assert_eq!(out.items[0].proposed[1].reason, "you already use this tag");
+        assert!(!out.items[0].proposed[1].grounded);
+        assert_eq!(out.items[0].proposed[2].reason, "AI guess");
+        assert!(!out.items[0].proposed[2].grounded);
         assert!(out.dropped_count >= 4);
     }
 }

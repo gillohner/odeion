@@ -12,6 +12,73 @@ const fx = require('./ui-fixture');
 const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'ai-tags-shots'));
 const WRITE_SHOTS = process.env.ODEION_UI_SHOTS === '1';
 
+function makeSilentWav(seconds = 198) {
+  const rate = 8000;
+  const n = Math.max(1, Math.round(rate * seconds));
+  const b = Buffer.alloc(44 + n, 128);
+  b.write('RIFF');
+  b.writeUInt32LE(b.length - 8, 4);
+  b.write('WAVEfmt ', 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate, 28);
+  b.writeUInt16LE(1, 32);
+  b.writeUInt16LE(8, 34);
+  b.write('data', 36);
+  b.writeUInt32LE(n, 40);
+  return b;
+}
+const SILENT_WAV = makeSilentWav(198);
+
+const makeCoverSvg = (bg1, bg2, label) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg1}"/><stop offset="100%" stop-color="${bg2}"/></linearGradient></defs><rect width="120" height="120" rx="12" fill="url(#g)"/><circle cx="60" cy="60" r="34" fill="rgba(255,255,255,0.14)"/><circle cx="60" cy="60" r="10" fill="rgba(0,0,0,0.35)"/><text x="12" y="106" font-family="sans-serif" font-size="14" font-weight="700" fill="rgba(255,255,255,0.9)">${label}</text></svg>`;
+const COVERS = {
+  '1': makeCoverSvg('#243b55', '#141e30', 'AP'),
+  '2': makeCoverSvg('#1e3c72', '#2a5298', 'KI'),
+  '3': makeCoverSvg('#3a1c71', '#d76d77', 'RS'),
+  '4': makeCoverSvg('#0f2027', '#2c5364', 'TC'),
+  '5': makeCoverSvg('#2c3e50', '#4ca1af', 'SC'),
+  '6': makeCoverSvg('#42275a', '#734b6d', 'DB'),
+};
+
+const REAL_TRACKS = [
+  { ...fx.track, id: 1, title: 'King Tubby Meets Rockers Uptown', artists: [{ id: 1, name: 'Augustus Pablo' }], album: { id: 1, title: 'King Tubby Meets Rockers Uptown', year: 1976 }, duration_ms: 198000, image: '/v1/art/1.svg', canonical_uri: 'https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69' },
+  { ...fx.track, id: 2, title: 'Blurred', artists: [{ id: 2, name: 'Kiasmos' }], album: { id: 2, title: 'Blurred EP', year: 2017 }, duration_ms: 306000, image: '/v1/art/2.svg', canonical_uri: 'https://musicbrainz.org/recording/0d4a6c1e-5b0f-4e9a-9f3c-2a7e8b1c6d55' },
+  { ...fx.track, id: 3, title: 'King in My Empire', artists: [{ id: 3, name: 'Rhythm & Sound' }], album: { id: 3, title: 'Rhythm & Sound w/ the Artists', year: 2003 }, duration_ms: 356000, image: '/v1/art/3.svg', canonical_uri: 'https://musicbrainz.org/recording/d4e5f6a7-b8c9-4012-9abc-def012345678' },
+  { ...fx.track, id: 4, title: 'Fisherman', artists: [{ id: 4, name: 'The Congos' }], album: { id: 4, title: 'Heart of the Congos', year: 1977 }, duration_ms: 366000, image: '/v1/art/4.svg', canonical_uri: 'https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111' },
+  { ...fx.track, id: 5, title: 'Dance of the Vampires', artists: [{ id: 5, name: 'Scientist' }], album: { id: 5, title: 'Scientist Rids the World of the Evil Curse of the Vampires', year: 1981 }, duration_ms: 229000, image: '/v1/art/5.svg', canonical_uri: 'https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222' },
+  { ...fx.track, id: 6, title: 'Babylon Correction', artists: [{ id: 6, name: 'Deadbeat' }], album: { id: 6, title: 'Roots and Wire', year: 2008 }, duration_ms: 296000, image: '/v1/art/6.svg', canonical_uri: 'https://musicbrainz.org/recording/66666666-6666-4666-8666-666666666666' },
+];
+const SIX_SUMMARY = { ...fx.summary, items: REAL_TRACKS.length };
+const SIX_DETAIL = {
+  summary: SIX_SUMMARY,
+  playlist: { ...SIX_SUMMARY, items: REAL_TRACKS.map((t) => ({ uri: t.canonical_uri })) },
+  tracks: REAL_TRACKS,
+  entries: REAL_TRACKS.map((t) => ({ kind: 'track', uri: t.canonical_uri })),
+  local_tracks: [],
+};
+const SIX_PF = {
+  order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] },
+  own_order: false,
+  items: REAL_TRACKS.map((t, index) => ({
+    index,
+    uri: t.canonical_uri,
+    title: t.title,
+    artist: t.artists[0].name,
+    album: t.album.title,
+    image: t.image,
+    track_id: t.id,
+    plays_from: { service: 'library', label: 'Your library' },
+    sources: [],
+  })),
+};
+const SIX_FIXTURES = {
+  '/playlists/c1': { body: SIX_DETAIL },
+  '/playlists/c1/play-from': { body: SIX_PF },
+  ...Object.fromEntries(REAL_TRACKS.map((t) => [`/library/tracks/${t.id}`, { body: t }])),
+};
+
 let passed = 0;
 let failed = 0;
 const check = (cond, msg) => {
@@ -39,6 +106,27 @@ function installAiTagRoutes(page, opts = {}) {
     const req = route.request();
     const url = new URL(req.url());
     const m = req.method();
+    if (url.pathname.startsWith('/v1/art/') || /^\/v1\/library\/albums\/\d+\/cover$/.test(url.pathname)) {
+      const mId = url.pathname.match(/\/(\d+)(?:\.svg|\/cover)$/);
+      const svg = COVERS[(mId && mId[1]) || '1'] || COVERS['1'];
+      return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: svg });
+    }
+    if (/^\/v1\/library\/tracks\/\d+\/file$/.test(url.pathname)) {
+      const range = req.headers().range || '';
+      const match = /bytes=(\d+)-(\d*)/.exec(range);
+      const start = match ? Number(match[1]) : 0;
+      const end = match && match[2] ? Math.min(Number(match[2]), SILENT_WAV.length - 1) : SILENT_WAV.length - 1;
+      return route.fulfill({
+        status: match ? 206 : 200,
+        contentType: 'audio/wav',
+        headers: {
+          'accept-ranges': 'bytes',
+          'content-length': String(end - start + 1),
+          ...(match ? { 'content-range': `bytes ${start}-${end}/${SILENT_WAV.length}` } : {}),
+        },
+        body: SILENT_WAV.subarray(start, end + 1),
+      });
+    }
     if (!url.pathname.startsWith('/v1/')) return route.fallback();
 
     if (url.pathname === '/v1/ai/status') {
@@ -52,7 +140,7 @@ function installAiTagRoutes(page, opts = {}) {
           provider: enabled && configured ? 'openai_compatible' : null,
           model: enabled && configured ? 'tag-model' : '',
           running: false,
-          disclosure: 'Sends only metadata & tags.',
+          disclosure: 'Sends your song details and tag spellings.',
         }),
       });
     }
@@ -67,19 +155,25 @@ function installAiTagRoutes(page, opts = {}) {
         return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: failProposal }) });
       }
       const body = JSON.parse(req.postData() || '{}');
-      const items = (body.items || []).map((it, idx) => ({
-        uri: it.uri || fx.SONG,
-        track_id: it.track_id ?? null,
-        title: it.title || `Song ${idx + 1}`,
-        artist: it.artist || 'Sefa',
-        existing_tags: idx === 0 ? ['jungle'] : [],
-        proposed: idx === 0
-          ? [
-              { label: 'dnb', reason: 'matches catalogue · your spelling' },
-              { label: 'breakbeat', reason: 'fits song details' },
-            ]
-          : [{ label: 'hardstyle', reason: 'matches catalogue' }],
-      }));
+      const presets = [
+        { existing: ['dub'], proposed: [{ label: 'roots-dub', reason: 'genre in the music catalogue; you use this tag', grounded: true }, { label: 'melodica', reason: 'AI guess', grounded: false }] },
+        { existing: [], proposed: [{ label: 'ambient-techno', reason: 'genre in the music catalogue', grounded: true }, { label: 'minimal', reason: 'AI guess', grounded: false }] },
+        { existing: [], proposed: [{ label: 'dub-techno', reason: 'you already use this tag', grounded: false }] },
+        { existing: [], proposed: [{ label: 'roots-reggae', reason: 'genre in the music catalogue', grounded: true }] },
+        { existing: [], proposed: [{ label: 'dub', reason: 'genre in the music catalogue; you use this tag', grounded: true }] },
+        { existing: [], proposed: [{ label: 'deep-dub', reason: 'you already use this tag', grounded: false }] },
+      ];
+      const items = (body.items || []).map((it, idx) => {
+        const pr = presets[idx] || { existing: [], proposed: [{ label: 'dub', reason: 'you already use this tag', grounded: false }] };
+        return {
+          uri: it.uri || fx.SONG,
+          track_id: it.track_id ?? null,
+          title: it.title || `Song ${idx + 1}`,
+          artist: it.artist || 'Various',
+          existing_tags: pr.existing,
+          proposed: pr.proposed,
+        };
+      });
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -187,17 +281,18 @@ function installAiTagRoutes(page, opts = {}) {
     // 2. Desktop (1280) & Phone (412, 375) end-to-end: Collection, Selection, Queue, Smart Collection, Now Playing, Stop, Publish & Undo
     for (const width of [1280, 412, 375]) {
       const mobile = width <= 430;
-      const songTags = new Map([[fx.SONG, new Set(['jungle'])]]);
+      const songTags = new Map([[fx.SONG, new Set(['dub'])]]);
       const run = await fx.create(browser, width, {
         mobile,
-        tracks: [fx.track, fx.track2],
+        realAudio: true,
+        tracks: REAL_TRACKS,
         fixtures: {
           '/info': {
             body: {
               name: 'Fixture node',
               offline: false,
               capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'ai'],
-              library: { tracks: 2, albums: 1, artists: 2, files: 2, missing_files: 0 },
+              library: { tracks: REAL_TRACKS.length, albums: REAL_TRACKS.length, artists: REAL_TRACKS.length, files: REAL_TRACKS.length, missing_files: 0 },
             },
           },
           '/ai/status': {
@@ -208,20 +303,18 @@ function installAiTagRoutes(page, opts = {}) {
               provider: 'openai_compatible',
               model: 'tag-model',
               running: false,
-              disclosure: 'Sends only metadata & tags.',
+              disclosure: 'Sends song details and tag spellings.',
             },
           },
-          '/library/tracks/1': { body: fx.track },
-          '/library/tracks/2': { body: fx.track2 },
           '/smart/s1/tracks': {
             body: {
               playlist: { id: 's1', name: 'Smart Dub', tags: ['dub'], reach: 'me', match: 'any' },
-              tracks: [fx.track],
-              items: [{ uri: fx.SONG, track: fx.track }],
+              tracks: [REAL_TRACKS[0]],
+              items: [{ uri: fx.SONG, track: REAL_TRACKS[0] }],
               matched: 1,
             },
           },
-          ...fx.twoSongs,
+          ...SIX_FIXTURES,
         },
       });
       const p = run.page;
@@ -243,12 +336,16 @@ function installAiTagRoutes(page, opts = {}) {
       check(await p.locator('.selbar [data-sel="tag-ai"]').isVisible(), `${tag} Selection bar shows Tag these`);
       await p.locator('.selbar [data-sel="cancel"]').click();
 
-      // Play collection so Queue and Now Playing hold the songs
+      // Play collection so Queue and Now Playing hold the songs cleanly
       await p.locator('#plplay').click();
+      await p.waitForFunction(() => {
+        const t = document.querySelector('.player')?.textContent || '';
+        return /King Tubby/i.test(t) && !/Starting on/i.test(t);
+      }, null, { timeout: 5000 });
       await p.locator('#np').waitFor({ state: 'visible' });
 
       // Now Playing "Tag these" inside More menu and Tags tab
-      await p.locator('#np').click();
+      await p.locator('#np .np-art, #np .np-text').first().click({ position: { x: 12, y: 12 } });
       await p.locator('#nowplaying #npmore').waitFor({ state: 'visible' });
       await p.locator('#nowplaying #npmore').click();
       const menuItem = p.locator('.popover.menu .pop-item', { hasText: 'Tag these' });
@@ -271,24 +368,44 @@ function installAiTagRoutes(page, opts = {}) {
       await noOverflow(p, `${tag} Queue`);
       await p.locator('#qtag').click();
       await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+      await p.waitForFunction(() => [...document.querySelectorAll('.aitag-dialog .ai-tag-head img.thumb')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 4000 }).catch(() => {});
       check(tracker.applyCalls.length === 0, `${tag} nothing published before clicking Publish`);
-      const chks = p.locator('.aitag-dialog .ai-tag-chk');
-      const chkCount = await chks.count();
-      check(chkCount === 3, `${tag} renders all checked proposed tags (${chkCount})`);
-      await chks.nth(1).uncheck();
-      check((await p.locator('.aitag-dialog #aitagpub').textContent()).includes('Publish (2)'), `${tag} Publish count updates on uncheck`);
+      const dlgInfo = await p.evaluate(() => {
+        const chks = [...document.querySelectorAll('.aitag-dialog .ai-tag-chk')];
+        const txt = document.querySelector('.aitag-dialog')?.textContent || '';
+        const imgs = [...document.querySelectorAll('.aitag-dialog .ai-tag-head .thumbwrap img.thumb')];
+        return {
+          total: chks.length,
+          checkedCount: chks.filter((c) => c.checked).length,
+          guessChecked: chks[1]?.checked,
+          covers: imgs.length,
+          coversLoaded: imgs.filter((i) => i.complete && i.naturalWidth > 0).length,
+          hasPublicNote: /Published tags are public/i.test(document.querySelector('.aitag-dialog .aitag-pubnote')?.textContent || ''),
+          hasLeftOutNoise: /left out/i.test(txt),
+          hasBoilerplateReply: /Proposed tags using your spelling/i.test(txt),
+        };
+      });
+      check(dlgInfo.total === 8 && dlgInfo.checkedCount === 4 && dlgInfo.guessChecked === false, `${tag} song-grounded pre-ticked (4), AI and vocab-only guesses unticked (${dlgInfo.checkedCount}/${dlgInfo.total})`);
+      check(dlgInfo.covers === 6 && dlgInfo.coversLoaded === 6, `${tag} all 6 song headers show loaded covers (${dlgInfo.coversLoaded}/${dlgInfo.covers})`);
+      check(!dlgInfo.hasLeftOutNoise && !dlgInfo.hasBoilerplateReply, `${tag} noise/boilerplate lines removed`);
+      check(dlgInfo.hasPublicNote, `${tag} public tag notice shown near Publish`);
 
       if (WRITE_SHOTS && width !== 375) {
-        await p.locator('.aitag-dialog').screenshot({ path: path.join(SHOTS, `pr2-tag-dialog-${width}.png`) });
+        await p.waitForFunction(() => !/Starting on/i.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
+        await p.screenshot({ path: path.join(SHOTS, `pr2-tag-dialog-${width}.png`) });
       }
       await noOverflow(p, `${tag} Tag dialog open`);
+
+      await p.locator('.aitag-dialog .ai-tag-chk').nth(2).uncheck();
+      check((await p.locator('.aitag-dialog #aitagpub').textContent()).includes('Publish (3)'), `${tag} Publish count updates on uncheck`);
 
       await p.locator('.aitag-dialog #aitagpub').click();
       await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
       check(tracker.applyCalls.length === 1, `${tag} Publish called /v1/ai/tags/apply once`);
       check(
-        tracker.applyCalls[0].pairs.length === 2 && !tracker.applyCalls[0].pairs.some((x) => x.label === 'breakbeat'),
-        `${tag} unchecked breakbeat NOT sent in apply`,
+        tracker.applyCalls[0].pairs.length === 3
+          && !tracker.applyCalls[0].pairs.some((x) => ['melodica', 'minimal', 'dub-techno', 'deep-dub', 'ambient-techno'].includes(x.label)),
+        `${tag} unticked guesses (including vocab-only) and unchecked tag NOT sent in apply`,
       );
 
       // Batch Undo via toast Undo button
@@ -299,7 +416,7 @@ function installAiTagRoutes(page, opts = {}) {
       await undoReq;
       await p.locator('#qtagundo').waitFor({ state: 'hidden' });
       check(tracker.undoCalls.length === 1, `${tag} Undo clicked calls /v1/ai/tags/undo`);
-      check(songTags.get(fx.SONG).has('jungle') && !songTags.get(fx.SONG).has('dnb'), `${tag} Undo removes newly added #dnb while keeping pre-existing #jungle`);
+      check(songTags.get(fx.SONG).has('dub') && !songTags.get(fx.SONG).has('roots-dub'), `${tag} Undo removes newly added #roots-dub while keeping pre-existing #dub`);
 
       // Smart collection detail
       await fx.go(p, '/smart/s1');
