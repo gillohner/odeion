@@ -172,7 +172,7 @@ const gets = (state) => state.hits.filter((h) => h.m === 'GET' && h.v === '/play
     for (const cfg of [
       { label: '320x568-zoom200', width: 320, height: 568, zoom: 2 },
       { label: '360x360-kbd', width: 360, height: 360, zoom: 1 },
-      { label: '360x360-zoom200', width: 360, height: 360, zoom: 2, tight: true },
+      { label: '360x360-zoom200', width: 360, height: 360, zoom: 2 },
     ]) {
       const { context, page, state } = await fx.create(browser, cfg.width, { mobile: true, collections: [fx.summary], fixtures: { '/playlists': FAIL } });
       try {

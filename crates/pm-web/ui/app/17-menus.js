@@ -131,10 +131,9 @@
   [[menuEl, closeMenu], [zonePop, closePop], [qPanel, closeQPanel], [jobPop(), closeJobPop], [volPop(), closeVolPop]].forEach(([el, close]) => { if (el) sheetSwipe(el, close); });
   const OWNER_MENU = /^tag|post about|link another|wrong match|homeserver|upload|copy to|rename|description|identify|which song|fix tags|delete|remove from library/i;
   let menuPick = null; // { label, at }: run that item of the next menu instead of showing it (row swipes)
-  const clearMenuPick = (anchor) => {
-    if (!menuPick) return;
-    if (menuPick.anchor === anchor || liveMenuAnchor(menuPick.anchor) === anchor || liveMenuAnchor(menuPick.anchor) === liveMenuAnchor(anchor)) menuPick = null;
-  };
+  // (the menu of the ⋯ pressed won't come: its swipe ends too. By that very ⋯, not the same song's on a page
+  // opened since: a second swipe there keeps its action)
+  const clearMenuPick = (pressed) => { if (menuPick && menuPick.anchor === pressed) menuPick = null; };
   // `opts.all`: every item stays for a listener too (the items are names, not owner actions)
   let menuBusyGen = -1; let menuBusyCount = 0; // (choices at work on this page: only the last one done pops the menu's entry)
   const showMenu = (anchor, items, opts = {}) => {
@@ -380,7 +379,7 @@
       // What takes the song out ends the menu, as Clear queue ends Queue's own ⋯
       ...(single && single.id != null && isOwner() && offers('library-admin') ? [{ label: 'Remove from library', icon: 'trash', run: () => keepRowFocus(() => removeFromLibrary(single.id, single.title)) }] : []),
     ];
-    const at = live(); if (!at || gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(at || anchor); return; }
+    const at = live(); if (!at || gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(anchor); return; }
     menuTarget = at instanceof Element ? at : anchor;
     showMenu(menuTarget, [...head, ...items.map((it) => (it.run ? { ...it, run: guard(it.run) } : it))]);
   };

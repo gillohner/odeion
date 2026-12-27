@@ -92,6 +92,17 @@ const stateSnapshot = (page) => page.evaluate(() => {
       const rotKb = await stateSnapshot(page);
       check(rotKb.kbOpen && rotKb.navDisp === 'none' && rotKb.playerDisp === 'none',
         `android rotate while kb open: kb-open=${rotKb.kbOpen}, nav=${rotKb.navDisp}, player=${rotKb.playerDisp}`);
+      // Pinched in and out again with the keyboard still open: the bars stay away
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2.5 });
+      const zoomedIn = await page.waitForFunction(() => window.visualViewport.scale > 2 && window.visualViewport.height < 100, null, { timeout: 5000 }).then(() => true, () => false);
+      await sleep(120);
+      await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 });
+      const zoomedOut = await page.waitForFunction(() => window.visualViewport.scale < 1.05 && window.visualViewport.height > 150, null, { timeout: 5000 }).then(() => true, () => false);
+      await sleep(120);
+      const rotPinched = await stateSnapshot(page);
+      check(zoomedIn && zoomedOut && rotPinched.kbOpen && rotPinched.navDisp === 'none',
+        `android rotated, pinched in and out with kb open: kb-open=${rotPinched.kbOpen}, nav=${rotPinched.navDisp} (${zoomedIn}, ${zoomedOut})`);
       await page.setViewportSize({ width: 844, height: 290 });
       await sleep(120);
       const rotClosed = await stateSnapshot(page);

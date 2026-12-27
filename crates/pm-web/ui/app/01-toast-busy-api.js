@@ -157,7 +157,7 @@
         baseH = ih; baseByW.set(lastW, ih); estFloor.delete(lastW);
       } else if (floorH !== undefined && unzoomed && Math.round(ih - vv.height) <= 80 && vv.height - floorH > 80) {
         baseH = ih; baseByW.set(lastW, ih); estFloor.delete(lastW);
-      } else if (floorH !== undefined && vv.height < floorH) {
+      } else if (floorH !== undefined && unzoomed && vv.height < floorH) {
         estFloor.set(lastW, vv.height);
       } else if (!kbWasOpen && !isTextInput(document.activeElement) && Math.round(ih - vv.height) <= 80 && Date.now() - kbClosedAt > 600) {
         baseH = ih; baseByW.set(lastW, ih); estFloor.delete(lastW);

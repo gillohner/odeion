@@ -489,6 +489,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           await page.click('#smadd');
           await page.fill('#smlimit', '1000');
           await page.fill('#smminutes', '1200');
+          if (await page.locator('#smexdays').count()) await page.fill('#smexdays', '365');
           await page.fill('[data-smrule="0"] [data-k="value"]', '1990');
           await page.fill('[data-smrule="0"] [data-k="to"]', '2020');
           await page.fill('[data-smrule="1"] [data-k="value"]', 'ambient');
@@ -508,6 +509,8 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
             return {
               wide: document.documentElement.scrollWidth - innerWidth,
               exart: fitPlaceholder(document.querySelector('#smexart')),
+              exgen: document.querySelector('#smexgen') ? fitPlaceholder(document.querySelector('#smexgen')) : null,
+              exdays: document.querySelector('#smexdays') ? fitVal(document.querySelector('#smexdays')) : null,
               limit: fitVal(document.querySelector('#smlimit')),
               minutes: fitVal(document.querySelector('#smminutes')),
               yFrom: fitVal(document.querySelector('[data-smrule="0"] [data-k="value"]')),
@@ -516,8 +519,8 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
             };
           });
           check(sinfo.wide <= 0, `${cfg.label} smart-edit: no horizontal overflow (${sinfo.wide})`);
-          check(sinfo.exart.fits, `${cfg.label} smart-edit: exclude artist placeholder fits without clipping (${JSON.stringify(sinfo.exart)})`);
-          check(sinfo.limit.fits && sinfo.minutes.fits && sinfo.yFrom.fits && sinfo.yTo.fits, `${cfg.label} smart-edit: number inputs fit 3–4 digits (${JSON.stringify({ limit: sinfo.limit, minutes: sinfo.minutes, yFrom: sinfo.yFrom, yTo: sinfo.yTo })})`);
+          check(sinfo.exart.fits && (!sinfo.exgen || sinfo.exgen.fits), `${cfg.label} smart-edit: exclude placeholders fit without clipping (${JSON.stringify({ exart: sinfo.exart, exgen: sinfo.exgen })})`);
+          check(sinfo.limit.fits && sinfo.minutes.fits && (!sinfo.exdays || sinfo.exdays.fits) && sinfo.yFrom.fits && sinfo.yTo.fits, `${cfg.label} smart-edit: number inputs fit 3–4 digits (${JSON.stringify({ limit: sinfo.limit, minutes: sinfo.minutes, exdays: sinfo.exdays, yFrom: sinfo.yFrom, yTo: sinfo.yTo })})`);
           check(sinfo.sameRowRm, `${cfg.label} smart-edit: text rule keeps remove button on the same row`);
           await page.locator('#smmore').screenshot({ path: path.join(SHOTS, `smart-edit-rules-${cfg.label}.png`) });
         }

@@ -478,6 +478,44 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
       check(redrawnTrack && queuedTrack && !menuOpenTrack, `${at}: /tracks swiped row redrawn before menu opens runs Play next instead of opening menu (redrawn=${redrawnTrack}, queued=${queuedTrack}, menuOpen=${menuOpenTrack})`);
       await page.evaluate(() => localStorage.removeItem('pm.browserQueue'));
 
+      // Swiped, the page left and opened again, the same song swiped there: the first swipe's menu, which ends
+      // because its page was left, doesn't take the second one's action away
+      await go(page, '/tracks');
+      const sgT = sockGen;
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await until(() => sockGen > sgT);
+      const swipeOne = async () => {
+        const row = page.locator('.tracks[data-list="all"] .track[data-tid="1"]');
+        await row.locator('[data-act="more"]').waitFor({ state: 'visible' });
+        await row.scrollIntoViewIfNeeded(); await sleep(150);
+        const b = await row.boundingBox(); const y = b.y + b.height / 2;
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.x + 30, y }] });
+        for (let k = 1; k <= 8; k++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: b.x + 30 + k * 15, y }] }); await sleep(16); }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        return page.evaluate(() => { const m = document.querySelector('.tracks[data-list="all"] .track[data-tid="1"] [data-act="more"]'); window.__swiped = m; return m.getAttribute('aria-busy') === 'true'; });
+      };
+      // (each swipe's read waits at a gate of its own: the first press ends while the second still waits)
+      let releaseOne; plGate = new Promise((res) => { releaseOne = res; });
+      const plBeforeOne = plAsked;
+      const busy1 = await swipeOne();
+      await until(() => plAsked > plBeforeOne);
+      let releaseTwo; plGate = new Promise((res) => { releaseTwo = res; });
+      await page.evaluate(() => { window.__first = window.__swiped; });
+      await page.locator('[data-bnav="zones"]').tap();
+      await until(() => page.evaluate(() => location.pathname === '/zones' && !window.__first.isConnected));
+      await page.goBack();
+      await until(() => page.evaluate(() => { const m = document.querySelector('.tracks[data-list="all"] .track[data-tid="1"] [data-act="more"]'); return location.pathname === '/tracks' && !!m && m !== window.__first; }));
+      const plBeforeTwo = plAsked;
+      const busy2 = await swipeOne();
+      const asked2 = !!(await until(() => plAsked > plBeforeTwo));
+      await fx.landed(page, /\/v1\/playlists$/, releaseOne);
+      const between = await page.evaluate(() => ({ firstEnded: window.__first.getAttribute('aria-busy') !== 'true', secondWaits: window.__swiped.getAttribute('aria-busy') === 'true', queued: (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')).length }));
+      await fx.landed(page, /\/v1\/playlists$/, () => { plGate = null; releaseTwo(); });
+      const queuedTwo = await until(() => page.evaluate(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')).length));
+      const menuTwo = await page.evaluate(() => !document.querySelector('.popover.menu')?.hidden);
+      check(busy1 && busy2 && asked2 && between.firstEnded && between.secondWaits && between.queued === 0 && queuedTwo === 1 && !menuTwo, `${at}: a swipe left behind on a page that was left doesn't end the next swipe of that song (busy=${busy1}, ${busy2}, asked=${asked2}, between=${JSON.stringify(between)}, queued=${queuedTwo}, menuOpen=${menuTwo})`);
+      await page.evaluate(() => localStorage.removeItem('pm.browserQueue'));
+
       // And if the swiped row disappears before trackMenu or itemMenu finishes loading, menuPick is cleared
       // and the gone row is neither queued nor opened, even if the same row returns within 4 s.
       await go(page, '/playlist/c1');
@@ -497,8 +535,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
       state.fixtures['/playlists/c1'] = { body: { summary: { ...fx.summary, items: 1 }, playlist: { ...fx.summary, items: [{ uri: fx.SONG2 }] }, tracks: [fx.track2], entries: [{ kind: 'track', uri: fx.SONG2 }], local_tracks: [] } };
       sock.send(JSON.stringify({ type: 'library_changed' }));
       await until(() => page.evaluate(() => !document.querySelector('#plsongs [data-np="track:1"]')));
-      plGate = null; releasePlGoneC();
-      await sleep(150);
+      await fx.landed(page, /\/v1\/playlists$/, () => { plGate = null; releasePlGoneC(); });
       const notQueuedGoneC = await page.evaluate(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')).length === 0 && document.querySelector('.popover.menu')?.hidden !== false);
       state.fixtures['/playlists/c1'] = savedC1;
       sock.send(JSON.stringify({ type: 'library_changed' }));
@@ -527,8 +564,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
       libTracks = [unmatched];
       sock.send(JSON.stringify({ type: 'library_changed' }));
       await until(() => page.evaluate(() => !document.querySelector('.tracks[data-list="all"] .track[data-tid="1"]')));
-      plGate = null; releasePlGone();
-      await sleep(150);
+      await fx.landed(page, /\/v1\/playlists$/, () => { plGate = null; releasePlGone(); });
       const notQueuedGoneT = await page.evaluate(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]')).length === 0);
       libTracks = savedTracks;
       sock.send(JSON.stringify({ type: 'library_changed' }));
