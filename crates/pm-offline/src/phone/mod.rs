@@ -352,7 +352,8 @@ impl Phone {
     pub fn set_on_screen(self: &Arc<Self>, on: bool) {
         use std::sync::atomic::Ordering::SeqCst;
         self.off_screen.store(!on, SeqCst);
-        if on && self.suggested_waits.swap(false, SeqCst) {
+        // (a pass still running goes on by itself)
+        if on && !self.suggested_busy.load(SeqCst) && suggested::resumed(self) {
             suggested::spawn_if_idle(self);
         }
     }

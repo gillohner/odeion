@@ -101,6 +101,13 @@ pub(super) fn ids_of<'a>(l: &'a data::Local, uri: &str) -> Option<&'a IsrcIds> {
     l.suggested_isrc_ids.get(&isrc_of(l, uri)?)
 }
 
+/// Whether MusicBrainz has several recordings under this ISRC. Another ISRC can name one of them too
+/// and be another song, so none of them says which song it is; they are for labels only.
+pub(super) fn names_several(l: &data::Local, isrc: &str) -> bool {
+    let ids = l.suggested_isrc_ids.get(isrc);
+    ids.is_some_and(|ids| ids.recordings.len() > 1)
+}
+
 /// Whether Pinakes gave labels under the song's MusicBrainz IDs.
 pub(super) fn labelled(l: &data::Local, uri: &str) -> bool {
     let has = |u: &str| l.suggested_cache.get(u).is_some_and(|r| r.status == "ok");
@@ -717,7 +724,7 @@ mod tests {
     }
 
     /// Bookmarked TIDAL songs 1, 2, …, each with an ISRC of its own that names these recordings, and
-    /// the labels Pinakes has for recordings 1 to 4.
+    /// the labels Pinakes has for those (recordings 1 to 4).
     async fn songs_naming(dir: &tempfile::TempDir, named: &[&[usize]]) -> Arc<Phone> {
         let p = phone(Default::default(), dir).await;
         data::change(&p, |l| {
@@ -737,6 +744,9 @@ mod tests {
                 l.suggested_isrc_ids.insert(isrc, ids);
             }
             for (n, label) in (1..).zip(["acid", "dub", "house", "techno"]) {
+                if !named.iter().any(|r| r.contains(&n)) {
+                    continue;
+                }
                 let uri = recording_uri(&recording_no(n));
                 let row = data::StoredSuggested {
                     uri: uri.clone(),

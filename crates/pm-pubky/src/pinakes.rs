@@ -1066,7 +1066,7 @@ impl PinakesClient {
     }
 
     /// `GET /v1/search`. An older instance refuses `referenced` (400): asked once more without it,
-    /// and when that works, without it from then on.
+    /// and when that works, without it from then on (a cursor is refused for reasons of its own).
     pub async fn search(&self, query: &SearchQuery) -> Result<SearchResponse, PinakesError> {
         let mut pairs = query.to_pairs();
         let refused = |at: &Instant| at.elapsed() < NO_REFERENCED_TTL;
@@ -1080,7 +1080,7 @@ impl PinakesClient {
         }
         pairs.retain(|(k, _)| *k != "referenced");
         let answer = self.search_pairs(&pairs).await;
-        if with && answer.is_ok() {
+        if with && query.cursor.is_none() && answer.is_ok() {
             memo().insert(self.base.clone(), Instant::now());
         }
         answer

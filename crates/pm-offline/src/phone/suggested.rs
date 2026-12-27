@@ -86,6 +86,7 @@ pub(crate) fn is_track_uri(uri: &str, explicit_kind: Option<&str>) -> bool {
 
 /// Canonical identity keys (`mb:<uuid>`, `isrc:<ISRC>`, `uri:<url>`) for a phone song or track
 /// link so status counts, `#tag` search, and `Suggested` collections deduplicate uniformly.
+/// An ISRC with several recordings joins only links with that same ISRC (`song_ids::names_several`).
 /// Non-track URIs and invalid IDs (`"NONE"`, `"N/A"`, malformed UUIDs/ISRCs) are rejected.
 pub(crate) fn song_keys(l: &data::Local, uri: &str) -> Vec<String> {
     let mut keys = Vec::new();
@@ -105,21 +106,26 @@ pub(crate) fn song_keys(l: &data::Local, uri: &str) -> Vec<String> {
             _ => {}
         }
     }
+    let own_isrc = song_ids::isrc_of(l, &canon);
+    let one_recording = !own_isrc.as_deref().is_some_and(|i| song_ids::names_several(l, i));
     if let Some(r) = l.suggested_cache.get(&canon).filter(|r| r.kind == "track") {
-        if let Some(m) = r.mbid.as_deref().and_then(|s| Mbid::parse(s).ok()) {
+        let mbid = r.mbid.as_deref().filter(|_| one_recording);
+        if let Some(m) = mbid.and_then(|s| Mbid::parse(s).ok()) {
             push_key(format!("mb:{m}"));
         }
-        for raw in &r.isrcs {
-            if let Ok(isrc) = Isrc::parse(raw) {
+        for isrc in r.isrcs.iter().filter_map(|raw| Isrc::parse(raw).ok()) {
+            if !song_ids::names_several(l, &isrc.to_string()) {
                 push_key(format!("isrc:{isrc}"));
             }
         }
     }
-    if let Some(isrc) = song_ids::isrc_of(l, &canon) {
+    if let Some(isrc) = own_isrc {
         push_key(format!("isrc:{isrc}"));
     }
-    for recording in song_ids::ids_of(l, &canon).iter().flat_map(|ids| &ids.recordings) {
-        push_key(format!("mb:{recording}"));
+    if one_recording {
+        for recording in song_ids::ids_of(l, &canon).iter().flat_map(|ids| &ids.recordings) {
+            push_key(format!("mb:{recording}"));
+        }
     }
     push_key(format!("uri:{}", canon.trim_end_matches('/')));
     keys
@@ -586,6 +592,11 @@ pub(super) fn halted(p: &Phone) -> bool {
     away || p.closed()
 }
 
+/// Whether the app is back on the screen after something had to wait for that; says so once.
+pub(super) fn resumed(p: &Phone) -> bool {
+    !p.off_screen.load(Ordering::SeqCst) && p.suggested_waits.swap(false, Ordering::SeqCst)
+}
+
 /// Spawn paced background fetching when phone mode is open and not already busy.
 pub(crate) fn spawn_if_idle(p: &Arc<Phone>) {
     if halted(p) || p.suggested_busy.load(Ordering::SeqCst) {
@@ -602,7 +613,7 @@ pub(crate) fn spawn_if_idle(p: &Arc<Phone>) {
             if phone.closed() {
                 break;
             }
-            if has_more {
+            if resumed(&phone) || has_more {
                 // (the next pass begins with a lookup: as far from the last one as any two)
                 tokio::time::sleep(prod_lookup_pace()).await;
                 continue;
