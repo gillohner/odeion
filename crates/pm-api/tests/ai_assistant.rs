@@ -1479,14 +1479,20 @@ async fn ai_library_review_non_ai_dismiss_threshold_and_ai_proposals() {
     assert_eq!(st, StatusCode::OK, "non-AI review: {rev}");
     assert_eq!(rev["offer_review"], true);
     assert_eq!(rev["dismissed"], false);
+    let shelflife = rev["missing_albums"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["album_title"] == "Shelflife")
+        .expect("expected Shelflife in missing_albums");
+    assert!(shelflife["missing_tracks"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(2)));
+    assert_eq!(shelflife["reason"], "2 songs saved, missing #2");
     assert!(
-        rev["missing_albums"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["album_title"] == "Shelflife"
-                && m["missing_tracks"].as_array().unwrap().contains(&json!(2))),
-        "expected Shelflife missing track 2: {rev}"
+        shelflife.get("expected_tracks").is_none(),
+        "must not guess expected_tracks: {shelflife}"
     );
     assert!(
         rev["groups"]
@@ -1679,6 +1685,7 @@ async fn ai_library_review_non_ai_dismiss_threshold_and_ai_proposals() {
     assert_eq!(st, StatusCode::OK, "AI review ask: {ai_rev}");
     let prompt_sent = ai_state.last_user_prompt.lock().unwrap().clone();
     assert!(prompt_sent.contains("\"summary\":"));
+    assert!(!prompt_sent.contains("expected_tracks"));
     assert!(!prompt_sent.contains("sk-review-secret"));
     assert!(
         !prompt_sent.contains("Batch Song 25"),

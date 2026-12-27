@@ -172,9 +172,8 @@ function sampleReviewBody(dismissed = false, notThis = []) {
       album_id: 5,
       image: '/v1/library/albums/5/cover',
       have_tracks: 7,
-      expected_tracks: 10,
       missing_tracks: [3, 5, 9],
-      reason: '7 of 10 songs saved, missing #3, #5, #9',
+      reason: '7 songs saved, missing #3, #5, #9',
       dismiss_key: 'missing_album:5:scientist rids the world of the evil curse of the vampires',
     },
   ].filter((m) => !hidden.has(m.dismiss_key));

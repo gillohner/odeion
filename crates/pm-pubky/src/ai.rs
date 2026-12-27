@@ -1803,7 +1803,6 @@ pub struct MissingAlbumHint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
     pub have_tracks: usize,
-    pub expected_tracks: usize,
     pub missing_tracks: Vec<u32>,
     pub reason: String,
     #[serde(default)]
@@ -2732,10 +2731,9 @@ pub fn build_non_ai_library_review(
             album_id,
             image,
             have_tracks: grp.present.len(),
-            expected_tracks: max_no as usize,
             missing_tracks: missing.into_iter().take(8).collect(),
             reason: format!(
-                "{} of {max_no} songs saved{disc_note}, missing {}{tail}",
+                "{} songs saved{disc_note}, missing {}{tail}",
                 grp.present.len(),
                 shown.join(", ")
             ),
@@ -2984,7 +2982,7 @@ where
             "album": sanitize_data_text(&m.album_title, 100),
             "artist": sanitize_data_text(&m.artist, 100),
             "have_tracks": m.have_tracks,
-            "expected_tracks": m.expected_tracks,
+            "missing_tracks": m.missing_tracks,
         })).collect::<Vec<_>>(),
         "user_vocab": vocab_json,
         "untagged_samples": sample_json,
@@ -3498,6 +3496,8 @@ mod tests {
         );
         assert_eq!(rev.missing_albums.len(), 1);
         assert_eq!(rev.missing_albums[0].missing_tracks, vec![2, 3]);
+        assert_eq!(rev.missing_albums[0].reason, "2 songs saved, missing #2, #3");
+        assert!(!rev.missing_albums[0].reason.contains(" of "));
         assert_eq!(untagged.len(), 1);
 
         let rules =
