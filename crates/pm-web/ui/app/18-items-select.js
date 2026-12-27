@@ -414,8 +414,8 @@
     const liveBtn = () => liveMore(anchorEl);
     const keepItemFocus = (fn) => keepMenuRowFocus(liveBtn(), { tid: song && song.track_id != null ? song.track_id : null }, fn);
     showMenu(anchorEl, [{ title: songTitle(o) },
-      { label: 'Play next', icon: 'playnext', run: () => playSongs(o.songs || [], 0, 'next', o.plays_from, liveBtn(), o.fallback) },
-      { label: 'Add to queue', icon: 'plus', run: () => playSongs(o.songs || [], 0, 'end', o.plays_from, liveBtn(), o.fallback) },
+      { label: 'Play next', icon: 'playnext', run: () => (o.playNone ? o.playNone('next', liveBtn()) : playSongs(o.songs || [], 0, 'next', o.plays_from, liveBtn(), o.fallback)) },
+      { label: 'Add to queue', icon: 'plus', run: () => (o.playNone ? o.playNone('end', liveBtn()) : playSongs(o.songs || [], 0, 'end', o.plays_from, liveBtn(), o.fallback)) },
       ...(offers('collections') && col.added > 0 ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepItemFocus(() => playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } })) }] : []),
       ...(canTag() && (tagTarget || (o.kind === 'playlist' && canBeTagged(o.songs).length)) ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || canBeTagged(o.songs), o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
@@ -942,9 +942,11 @@
   // bindItemTiles like the tiles. The cover keeps the tile's source badge, and the row's name says
   // where it is from. On a phone one album was a tile half the screen wide.
   const itemRowList = (tiles) => `<div class="list compact">${tiles.map((a, k) => { const badge = coverBadge(coverSvc(a), true); const from = coverFrom(coverSvc(a)).replace(/<[^>]*>/g, ''); return `<div class="list-row clickable" data-tile="${k}" tabindex="0" role="link" title="${esc(a.title)}" aria-label="${esc(a.title)}${a.year ? `, ${esc(a.year)}` : ''}${from}">${mosaic([a.image], a.title, `pl-thumb${badge ? ' badged' : ''}`).replace(/<\/div>$/, `${badge}</div>`)}<div class="grow"><div class="name">${esc(a.title)}</div>${a.year ? `<div class="sub">${esc(a.year)}</div>` : ''}</div><button class="icon-btn" data-tileplay="${k}" title="Play" aria-label="Play ${esc(a.title)}">${icon('play')}</button></div>`; }).join('')}</div>`;
+  // A service's artist in the app without a node, as playItemPage takes it (songs also without top songs)
+  const phoneArtistOf = (kind, h) => { const page = kind === 'artist' && phoneMode() && h && uriOf('artist', String(h.id || '')); return page ? { kind, page, title: h.title } : null; };
   const bindItemTiles = (box, tiles, kind) => {
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; setView('item', { kind, id: tiles[Number(b.dataset.tile)].id }); });
-    $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const tile = tiles[Number(b.dataset.tileplay)]; return readAndPlay((tile && tile.title) || '', (signal) => api('GET', `/item/${kind}/${encodeURIComponent(tile.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn, gen) => playSongs(pg.songs, 0, 'replace', pg.plays_from, b, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, gen, ...(turn ? { turn } : {}) })); });
+    $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const tile = tiles[Number(b.dataset.tileplay)]; const artist = phoneArtistOf(kind, tile); if (artist) return playItemPage(artist, b); return readAndPlay((tile && tile.title) || '', (signal) => api('GET', `/item/${kind}/${encodeURIComponent(tile.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn, gen) => playSongs(pg.songs, 0, 'replace', pg.plays_from, b, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, gen, ...(turn ? { turn } : {}) })); });
   };
 
   // An artist's releases (owner's report on /artist/tidal-4805908: one "Albums" grid of every

@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-27
+
+- **On a phone without a node, *Play* and *Shuffle* on a TIDAL or Qobuz artist play their music,** instead of saying *This needs an Odeion node*. The artist's page now lists their top songs, and *Play next*, *Add to queue* and *▶* on an artist in *Search*, *Home* or *Bookmarks* work too. When the service gives no top songs, *Play* takes songs from up to three of their albums, and if nothing plays, Odeion says so. On a node, a Qobuz artist now lists and plays their top songs too, instead of playing one album. Tests: `tools/ui-phone-artist-play.js`, `crates/pm-offline/tests/phone_artist.rs`, `crates/pm-sources`, `crates/pm-api/src/tests/discover_search.rs`.
+
 ### 2026-12-26
 
 - **Service errors now name Last.fm, the Internet Archive, YouTube, and your homeserver cleanly without sending you to *Music services* for services set up elsewhere, and tapping between tag suggestions or scrolling them closes an empty tag box.** Keeping focus in a hero tag box while suggestions finish loading no longer lets suggestions steal focus, and a second tap on *Try again* for an artist's releases or bookmarked albums keeps keyboard focus on the page even when focus started elsewhere. Tests: `tools/ui-failed-reads.js`, `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-item-match-and-relretry-focus.js`, `tools/ui-library-sort.js`.

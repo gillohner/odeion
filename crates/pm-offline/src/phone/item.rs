@@ -3,7 +3,7 @@
 //! node's (`tidal-<id>`, `u-<link>`; `pm_sources::pages`), so search, links and Back are the same.
 
 use super::{err, qobuz, source_err, tidal, Phone};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -35,7 +35,7 @@ pub(crate) fn song_page(uri: &str) -> Option<String> {
     }
 }
 
-fn label(svc: &str) -> &'static str {
+pub(crate) fn label(svc: &str) -> &'static str {
     if svc == "tidal" {
         "TIDAL"
     } else {
@@ -232,7 +232,7 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
     fetched
 }
 
-async fn read_artist(p: &Arc<Phone>, svc: &str, id: &str) -> Result<SourceArtist, SourceError> {
+pub(crate) async fn read_artist(p: &Arc<Phone>, svc: &str, id: &str) -> Result<SourceArtist, SourceError> {
     match svc {
         "tidal" => {
             let sess = tidal::session(p).await?;
@@ -305,7 +305,7 @@ pub(crate) fn item_page(kind: &str, id: &str, svc: &str, skind: &str, sid: &str,
     })
 }
 
-/// An artist page from the service's artist.
+/// An artist page from the service's artist; its songs are [`super::artist::page`]'s.
 pub(crate) fn artist_page(id: &str, svc: &str, a: &SourceArtist) -> Value {
     let albums: Vec<ItemAlbum> = a
         .albums
@@ -396,8 +396,20 @@ fn attach_suggested(p: &Arc<Phone>, mut v: Value, kind: &str) -> Value {
     v
 }
 
+#[derive(Debug, serde::Deserialize, Default)]
+pub(crate) struct ItemQuery {
+    /// `1`: an artist with songs to play, also when the service gives no top songs.
+    play: Option<String>,
+    /// `1`: read again (the page's Try again).
+    refresh: Option<String>,
+}
+
 /// `GET /v1/item/{kind}/{id}`.
-pub(crate) async fn item(State(p): State<Arc<Phone>>, Path((kind, id)): Path<(String, String)>) -> Response {
+pub(crate) async fn item(
+    State(p): State<Arc<Phone>>,
+    Path((kind, id)): Path<(String, String)>,
+    Query(q): Query<ItemQuery>,
+) -> Response {
     if !matches!(kind.as_str(), "song" | "album" | "artist") {
         return err(StatusCode::BAD_REQUEST, "kind is song, album or artist");
     }
@@ -411,9 +423,7 @@ pub(crate) async fn item(State(p): State<Arc<Phone>>, Path((kind, id)): Path<(St
         );
     };
     let page = if skind == "artist" {
-        read_artist(&p, svc, &sid)
-            .await
-            .map(|a| artist_page(&id, svc, &a))
+        super::artist::page(&p, &id, svc, &sid, q.play.is_some(), q.refresh.is_some()).await
     } else {
         read_item(&p, svc, &format!("{skind}:{sid}"))
             .await

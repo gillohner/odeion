@@ -9,6 +9,7 @@
 //! a node's token to the node's page. Other apps on the phone can reach `127.0.0.1` too.
 
 pub mod account;
+pub mod artist;
 pub mod collections;
 pub mod data;
 pub mod describe;
@@ -130,6 +131,8 @@ pub struct Phone {
     pub(crate) names: describe::NameCache,
     /// Cached lyrics from LRCLIB.
     pub(crate) lyrics: lyrics::Cache,
+    /// The TIDAL and Qobuz artists looked at lately, with their songs (in memory only).
+    pub(crate) artists: artist::Artists,
     /// LRCLIB origin (tests point it at a mock server).
     pub(crate) lrclib_base: std::sync::RwLock<String>,
     /// The person's Pubky account, once its session is restored.
@@ -242,6 +245,7 @@ impl Phone {
             songs,
             names,
             lyrics,
+            artists: Default::default(),
             lrclib_base: std::sync::RwLock::new(pm_sources::lrclib::DEFAULT_BASE.into()),
             account: Default::default(),
             sync_now: Default::default(),

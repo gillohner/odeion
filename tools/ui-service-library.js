@@ -61,6 +61,7 @@ const run = async (browser, w, info, role) => {
     if (v === '/home/trending-artists' && r.tidal === 'ok') return json({ section: 'trending-artists', items: [{ uri: 'https://tidal.com/browse/artist/8', page: 'https://tidal.com/browse/artist/8', title: 'Trend Artist', kind: 'artist', image: IMG(7), also_on: [] }] });
     if (v === '/sources/tidal/discover' && r.tidal === 'ok') return json({ source: 'tidal', items: [{ id: 'track:7', title: 'Near Song', creator: 'Other Band', kind: 'track', duration_ms: 61000, image: IMG(8), uri: 'tidal:track:7', url: 'https://tidal.com/browse/track/7' }], reasons: ['Because you saved “Fixture Song”'] });
     if (v.startsWith('/home/')) return json({ section: v.slice(6), items: [] });
+    if (v.startsWith('/item/artist/')) return json({ kind: 'artist', title: 'Trend Artist', source: 'TIDAL', image: IMG(7), songs: u.searchParams.has('play') ? [{ title: 'Artist Song', artist: 'Trend Artist', uri: 'tidal:track:4', duration_ms: 61000 }] : [], plays_from: { service: 'tidal', label: 'TIDAL' } });
     if (v.startsWith('/item/album/')) return json({ kind: 'album', title: 'Trend Album', image: IMG(6), songs: [{ title: 'Album Song', artist: 'Someone', uri: 'tidal:track:3', duration_ms: 61000 }], plays_from: { service: 'tidal', label: 'TIDAL' } });
     const lib = v.match(/^\/sources\/(tidal|qobuz)\/library\/(tracks|albums|artists|playlists|new)$/);
     if (lib) {
@@ -230,12 +231,13 @@ const tilesHaveCovers = (page) => page.evaluate(() => { const t = [...document.q
     await sleep(800);
     const albumPlays = await p.evaluate(() => window.__audioPlays);
     check(albumPlays.some((x) => x.includes('/v1/sources/tidal/stream/3')), `${at} phone Home: an album tile's Play plays its songs (${albumPlays.join(', ')})`);
-    // An artist tile's Play opens the artist (an artist has no one list to play)
+    // An artist tile's Play plays their songs, and the page stays Home
+    await p.evaluate(() => { window.__audioPlays = []; });
     await p.waitForSelector('#h-trending-artists:not([hidden]) [data-tileplay]', { timeout: 5000 }).catch(() => {});
     await p.click('#h-trending-artists [data-tileplay]').catch(() => {});
-    await sleep(600);
-    const artistPath = await p.evaluate(() => location.pathname);
-    check(artistPath.startsWith('/artist/') && !r.reqs.some((x) => x.startsWith('GET /discover/play')), `${at} phone Home: an artist tile's Play opens the artist, asking nothing the phone lacks (${artistPath})`);
+    await sleep(800);
+    const artistPlays = await p.evaluate(() => ({ at: location.pathname, plays: window.__audioPlays }));
+    check(artistPlays.at === '/' && artistPlays.plays.some((x) => x.includes('/v1/sources/tidal/stream/4')) && !r.reqs.some((x) => x.startsWith('GET /discover/play')), `${at} phone Home: an artist tile's Play plays their songs, asking nothing the phone lacks (${artistPlays.at}, ${artistPlays.plays.join(', ')})`);
     // The fresh answer equal to the kept row leaves it as it is: a focused tile keeps the focus
     r.slow = 600;
     await fx.go(p, '/');

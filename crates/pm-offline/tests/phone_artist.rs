@@ -1,0 +1,422 @@
+//! An artist's page in phone mode has songs to play: the real server on 127.0.0.1 with a person's
+//! sign-ins, and a stand-in for TIDAL and Qobuz that counts what it is asked.
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use pm_offline::phone::{self, Config, Phone, TidalConf};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const SECRET: &str = "person-session-token";
+
+/// What the stand-in's top songs are.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Top {
+    #[default]
+    Songs,
+    None,
+    Fails,
+    /// They come once the test says (`go`).
+    Late,
+}
+
+#[derive(Default)]
+struct Service {
+    top: Mutex<Top>,
+    no_releases: std::sync::atomic::AtomicBool,
+    go: tokio::sync::Notify,
+    asked: Mutex<Vec<String>>,
+    albums_now: AtomicUsize,
+    albums_peak: AtomicUsize,
+}
+
+impl Service {
+    fn count(&self, path: &str) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().filter(|p| p.starts_with(path)).count()
+    }
+
+    /// The top songs' answer around `songs`.
+    async fn top_songs(&self, songs: Value) -> Option<Value> {
+        let top = *self.top.lock().unwrap();
+        match top {
+            Top::Songs => Some(songs),
+            Top::None => Some(json!([])),
+            Top::Fails => None,
+            Top::Late => {
+                self.go.notified().await;
+                Some(songs)
+            }
+        }
+    }
+
+    /// One album's read, noting how many run at once.
+    async fn album(&self) {
+        let now = self.albums_now.fetch_add(1, Ordering::SeqCst) + 1;
+        self.albums_peak.fetch_max(now, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        self.albums_now.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn failure() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"message": "down"})),
+    )
+        .into_response()
+}
+
+/// The releases of the stand-in's artist, newest first: a single, then four albums.
+const RELEASES: [(u32, &str, &str); 5] = [
+    (15, "single", "2026"),
+    (14, "album", "2025"),
+    (13, "album", "2024"),
+    (12, "album", "2023"),
+    (11, "album", "2022"),
+];
+
+async fn qobuz(
+    State(s): State<Arc<Service>>,
+    Path(path): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    s.asked.lock().unwrap().push(path.clone());
+    match path.as_str() {
+        "artist/get" => {
+            let items: Vec<Value> = RELEASES
+                .iter()
+                .filter(|_| !s.no_releases.load(Ordering::SeqCst))
+                .map(|(id, kind, year)| {
+                    json!({"id": format!("a{id}"), "title": format!("Release {id}"), "product_type": kind,
+                           "release_date_original": format!("{year}-01-01"), "artist": {"id": 99, "name": "Band"}})
+                })
+                .collect();
+            Json(json!({"id": 99, "name": "Band", "albums": {"total": items.len(), "items": items}}))
+                .into_response()
+        }
+        "artist/page" => {
+            assert_eq!(q.get("artist_id").map(String::as_str), Some("99"));
+            assert_eq!(q.get("sort").map(String::as_str), Some("relevant"));
+            let songs = json!([
+                // As the web player's code reads them, and as track/get answers
+                {"id": 501, "title": "Most Played", "duration": 200,
+                 "artist": {"id": 99, "name": {"display": "Band"}}, "rights": {"streamable": true},
+                 "album": {"id": "a14", "title": "Release 14", "image": {"large": "https://img.test/14.jpg"}}},
+                {"id": 502, "title": "Not streamed", "rights": {"streamable": false}},
+                {"id": 503, "title": "Second", "duration": 100, "performer": {"name": "Band"},
+                 "album": {"id": "a13", "title": "Release 13"}}
+            ]);
+            match s.top_songs(songs).await {
+                Some(songs) => Json(json!({"id": 99, "top_tracks": songs, "releases": []})).into_response(),
+                None => failure(),
+            }
+        }
+        "album/get" => {
+            s.album().await;
+            let id = q["album_id"].clone();
+            let n: u32 = id[1..].parse().unwrap();
+            Json(json!({"id": id, "title": format!("Release {n}"), "artist": {"name": "Band"},
+                "tracks": {"items": [
+                    {"id": n * 10 + 1, "title": format!("{n} One"), "track_number": 1, "duration": 60},
+                    {"id": n * 10 + 2, "title": format!("{n} Off"), "track_number": 2, "streamable": false}]}}))
+            .into_response()
+        }
+        _ => (StatusCode::NOT_FOUND, Json(json!({"message": "no"}))).into_response(),
+    }
+}
+
+async fn tidal(
+    State(s): State<Arc<Service>>,
+    Path(path): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    s.asked.lock().unwrap().push(path.clone());
+    let track = |id: u32, title: &str, album: u32| {
+        json!({"id": id, "title": title, "duration": 60, "artists": [{"id": 9, "name": "Band"}],
+               "streamReady": true, "album": {"id": album, "title": format!("Release {album}"), "cover": "ab-cd"}})
+    };
+    match path.as_str() {
+        "artists/9" => Json(json!({"id": 9, "name": "Band"})).into_response(),
+        "artists/9/albums" => {
+            let items: Vec<Value> = RELEASES
+                .iter()
+                .filter(|(_, kind, _)| (*kind == "single") == q.contains_key("filter"))
+                .map(|(id, kind, year)| {
+                    json!({"id": id, "title": format!("Release {id}"), "type": kind.to_uppercase(),
+                           "releaseDate": format!("{year}-01-01"), "artists": [{"id": 9, "name": "Band"}]})
+                })
+                .collect();
+            Json(json!({"totalNumberOfItems": items.len(), "items": items})).into_response()
+        }
+        "artists/9/toptracks" => {
+            let mut off = track(702, "Not streamed", 14);
+            off["streamReady"] = json!(false);
+            match s
+                .top_songs(json!([
+                    track(701, "Most Played", 14),
+                    off,
+                    track(703, "Second", 13)
+                ]))
+                .await
+            {
+                Some(songs) => Json(json!({"items": songs})).into_response(),
+                None => failure(),
+            }
+        }
+        p if p.starts_with("albums/") && p.ends_with("/tracks") => {
+            s.album().await;
+            let n: u32 = p.split('/').nth(1).unwrap().parse().unwrap();
+            Json(json!({"totalNumberOfItems": 1, "items": [track(n * 10 + 1, "One", n)]})).into_response()
+        }
+        p if p.starts_with("albums/") => {
+            let n = p.split('/').nth(1).unwrap();
+            Json(json!({"id": n, "title": format!("Release {n}"), "artists": [{"id": 9, "name": "Band"}]}))
+                .into_response()
+        }
+        _ => (StatusCode::NOT_FOUND, Json(json!({"userMessage": "no"}))).into_response(),
+    }
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    _qobuz: tokio::sync::MutexGuard<'static, ()>,
+    phone: Arc<Phone>,
+    base: String,
+    service: Arc<Service>,
+}
+
+impl Fixture {
+    async fn new(top: Top) -> Self {
+        let lock = pm_sources::qobuz::API_TEST_LOCK.lock().await;
+        let service = Arc::new(Service::default());
+        *service.top.lock().unwrap() = top;
+        let app = Router::new()
+            .route("/qobuz/{*path}", get(qobuz))
+            .route("/tidal/{*path}", get(tidal))
+            .with_state(service.clone());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let there = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        pm_sources::qobuz::set_api_base(&format!("{there}/qobuz"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let phone = Phone::open(Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "0.0.0-test".into(),
+            pubky: None,
+            tidal: TidalConf {
+                auth_base: there.clone(),
+                login_base: there.clone(),
+                v1_base: format!("{there}/tidal"),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        let keep = |key: &str, v: Value| phone.store().put(key, Some(&v.to_string())).unwrap();
+        keep(
+            pm_sources::tidal::full::STATE_KEY,
+            serde_json::to_value(pm_sources::tidal::full::ModeState {
+                enabled: true,
+                session: Some(pm_sources::tidal::full::Session {
+                    access_token: SECRET.into(),
+                    expires_at: pm_sources::now_unix() + 3600,
+                    country: "CH".into(),
+                    user_id: Some("42".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        keep(
+            pm_sources::qobuz::APP_KEY,
+            json!({"id": "app1", "secret": "sec1", "from": "test"}),
+        );
+        keep(
+            pm_sources::qobuz::STATE_KEY,
+            json!({"enabled": true, "quality": "cd", "session": {"token": SECRET, "user_id": "99"}}),
+        );
+        let (addr, _task) = phone::serve(phone.clone()).await.unwrap();
+        Self {
+            _dir: dir,
+            _qobuz: lock,
+            phone,
+            base: format!("http://127.0.0.1:{}", addr.port()),
+            service,
+        }
+    }
+
+    async fn get(&self, path: &str) -> (u16, Value) {
+        let r = reqwest::Client::new()
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(self.phone.key())
+            .timeout(Duration::from_secs(25))
+            .send()
+            .await
+            .unwrap();
+        let status = r.status().as_u16();
+        let text = r.text().await.unwrap();
+        assert!(!text.contains(SECRET), "the sign-in is never in an answer");
+        assert!(!text.contains("needs an Odeion node"), "{text}");
+        (status, serde_json::from_str(&text).unwrap())
+    }
+}
+
+fn qobuz_page() -> String {
+    let id = pm_sources::pages::page_id("https://open.qobuz.com/artist/99");
+    format!("/v1/item/artist/{id}")
+}
+
+const TIDAL_PAGE: &str = "/v1/item/artist/tidal-9";
+
+fn uris(page: &Value) -> Vec<&str> {
+    let songs = page["songs"].as_array().unwrap();
+    songs.iter().map(|s| s["uri"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_qobuz_artists_page_has_the_top_songs_and_play_asks_nothing_more() {
+    let f = Fixture::new(Top::Songs).await;
+    let (status, page) = f.get(&qobuz_page()).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(uris(&page), ["qobuz:track:501", "qobuz:track:503"]);
+    let song = &page["songs"][0];
+    assert_eq!(song["title"], "Most Played");
+    assert_eq!(song["artist"], "Band");
+    assert_eq!(song["album"], "Release 14");
+    assert_eq!(song["image"], "https://img.test/14.jpg");
+    assert_eq!(
+        song["id"],
+        pm_sources::pages::page_id("https://open.qobuz.com/track/501")
+    );
+    assert_eq!(page["total_ms"], 300_000);
+    assert_eq!(page["pending"], false);
+    assert_eq!(page["plays_from"]["service"], "qobuz");
+    assert_eq!(page["albums"].as_array().unwrap().len(), 5);
+
+    let (_, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(uris(&play), uris(&page));
+    f.get(&qobuz_page()).await;
+    let mut asked = f.service.asked.lock().unwrap().clone();
+    asked.sort();
+    assert_eq!(asked, ["artist/get", "artist/page"], "each asked once");
+
+    // Signed out: nothing from what was kept
+    f.phone.store().put(pm_sources::qobuz::STATE_KEY, None).unwrap();
+    let (status, page) = f.get(&qobuz_page()).await;
+    assert_eq!(status, 412, "{page}");
+}
+
+#[tokio::test]
+async fn a_tidal_artists_page_has_the_top_songs_and_play_falls_back_to_albums() {
+    let f = Fixture::new(Top::Songs).await;
+    let (status, page) = f.get(TIDAL_PAGE).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(uris(&page), ["tidal:track:701", "tidal:track:703"]);
+    assert_eq!(page["songs"][0]["id"], "tidal-701");
+    assert_eq!(page["songs"][0]["album_id"], "tidal-14");
+    assert_eq!(f.service.count("artists/9/toptracks"), 1);
+    assert_eq!(f.service.count("albums/"), 0);
+    drop(f);
+
+    let f = Fixture::new(Top::Fails).await;
+    let (_, page) = f.get(TIDAL_PAGE).await;
+    assert!(uris(&page).is_empty());
+    assert_eq!(page["songs_failed"], true);
+    let (_, play) = f.get(&format!("{TIDAL_PAGE}?play=1")).await;
+    assert_eq!(
+        uris(&play),
+        ["tidal:track:141", "tidal:track:131", "tidal:track:121"]
+    );
+}
+
+#[tokio::test]
+async fn without_top_songs_play_reads_at_most_three_albums_one_at_a_time() {
+    for top in [Top::None, Top::Fails] {
+        let f = Fixture::new(top).await;
+        let (status, page) = f.get(&qobuz_page()).await;
+        assert_eq!(status, 200, "{page}");
+        assert!(uris(&page).is_empty());
+        assert_eq!(page["songs_failed"], top == Top::Fails);
+        assert_eq!(page["pending"], false);
+        assert_eq!(page["albums"].as_array().unwrap().len(), 5);
+        assert_eq!(
+            f.service.count("album/get"),
+            0,
+            "looking at the page reads no album"
+        );
+
+        // The newest albums, not the newer single; what Qobuz doesn't stream is left out
+        for _ in 0..2 {
+            let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+            assert_eq!(status, 200, "{play}");
+            assert_eq!(
+                uris(&play),
+                ["qobuz:track:141", "qobuz:track:131", "qobuz:track:121"]
+            );
+            assert_eq!(play["songs"][0]["album"], "Release 14");
+            assert_eq!(play["songs"][0]["artist"], "Band");
+        }
+        assert_eq!(f.service.count("album/get"), 3, "kept for the next Play");
+        assert_eq!(f.service.albums_peak.load(Ordering::SeqCst), 1);
+        assert_eq!(f.service.count("artist/page"), 1);
+        assert_eq!(f.service.count("artist/get"), 1);
+    }
+}
+
+#[tokio::test]
+async fn slow_top_songs_come_after_the_page() {
+    let f = Fixture::new(Top::Late).await;
+    let from = Instant::now();
+    let (status, page) = f.get(&qobuz_page()).await;
+    assert_eq!(status, 200, "{page}");
+    assert!(from.elapsed() < Duration::from_secs(10), "{:?}", from.elapsed());
+    assert_eq!(page["pending"], true);
+    assert_eq!(page["title"], "Band");
+    assert_eq!(page["albums"].as_array().unwrap().len(), 5);
+    assert!(uris(&page).is_empty());
+
+    f.service.go.notify_one();
+    let (_, page) = f.get(&qobuz_page()).await;
+    assert_eq!(page["pending"], false);
+    assert_eq!(uris(&page), ["qobuz:track:501", "qobuz:track:503"]);
+    assert_eq!(
+        f.service.count("artist/page"),
+        1,
+        "the read under way is waited for"
+    );
+    assert_eq!(f.service.count("artist/get"), 1);
+}
+
+#[tokio::test]
+async fn an_artist_with_nothing_to_play_is_told_apart_from_a_service_that_is_down() {
+    let f = Fixture::new(Top::None).await;
+    f.service.no_releases.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 200, "{play}");
+    assert!(uris(&play).is_empty());
+    assert_eq!(
+        (play["title"].as_str(), play["source"].as_str()),
+        (Some("Band"), Some("Qobuz"))
+    );
+    drop(f);
+
+    let f = Fixture::new(Top::Fails).await;
+    f.service.no_releases.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 502, "{play}");
+
+    // Try again asks for the songs that failed again
+    *f.service.top.lock().unwrap() = Top::Songs;
+    let (_, page) = f.get(&format!("{}?refresh=1", qobuz_page())).await;
+    assert_eq!(uris(&page), ["qobuz:track:501", "qobuz:track:503"]);
+}

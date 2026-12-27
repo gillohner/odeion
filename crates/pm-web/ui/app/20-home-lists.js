@@ -292,6 +292,8 @@
     if (v) return playSourceItems([{ uri: v.uri, title: it.title || '', artist: it.artist || '', album: '', duration_ms: null, image: it.image || null }], replace, at, { ...o, gen });
     const shared = sharedOf(it);
     if (shared) return playSharedCollection(shared, it, anchor, { ...o, gen });
+    // (the app without a node has no /discover/play: the item's own page says what plays)
+    if (phoneMode()) return playItemPage(it, anchor, { ...o, gen });
     // (no look at the zone yet: Spotify Connect plays on its own device and needs none, and only the answer says
     // so. What needs one is refused where it starts: playTracks, playSourceItems)
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, add) }; } // (the press's number: queueAsks; one from another zone stale on This browser stays so: ownAsk)

@@ -309,13 +309,13 @@
       }));
     Promise.allSettled(rows).then(() => { pubkyDone = true; evaluateHome(); });
   };
-  // An item of a Home row in phone mode plays from its page (the phone has no /discover/play)
+  // An item in phone mode plays from its page (the phone has no /discover/play); an artist's with `play`,
+  // which has songs of the releases when the service gives no top songs
   const playItemPage = async (it, anchor, o = {}) => {
     const shared = sharedOf(it);
     if (shared) return playSharedCollection(shared, it, anchor, o);
-    if (it.kind === 'artist') return openDiscovered(it);
     if (webOnly(it)) {
-      const u = webUrl(it.page || it.uri);
+      const u = o.how !== 'next' && o.how !== 'end' && webUrl(it.page || it.uri);
       if (u) { openWeb(u); return true; }
       toast('Nothing here plays on your services', 'error');
       return false;
@@ -323,14 +323,15 @@
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, o.how === 'next' || o.how === 'end') }; } // (the press's number, before the page is read: a late answer never replaces a newer queue)
     if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playItemPage(it, anchor, o2)); o = { ...o, turn: hereTurn() }; }
     const kind = linkSeg(it.kind, it.page || it.uri);
-    const rw = readWait(zoneOf(o), it.title || '', o.turn && o.turn.signal);
+    const artist = kind === 'artist';
+    const rw = readWait(zoneOf(o), o.shuffle ? '' : it.title || '', o.turn && o.turn.signal);
     const late = () => o.how !== 'next' && o.how !== 'end' && passedOver(o);
     try {
-      const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
+      const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}${artist ? '?play=1' : ''}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
       if (late()) return false;
-      if (!pg.songs || !pg.songs.length) { toast(`Nothing in “${pg.title || it.title || 'this'}” plays here`, 'error'); return false; }
+      if (!pg.songs || !pg.songs.length) { toast(artist ? `Nothing by ${pg.title || it.title || 'this artist'} plays on ${pg.source || 'your services'} here` : `Nothing in “${pg.title || it.title || 'this'}” plays here`, 'error'); return false; }
       if (!passedOver(o)) rw.keep();
-      return await playSongs(pg.songs, 0, o.how || 'replace', pg.plays_from, anchor, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, o);
+      return await playSongs(pg.songs, 0, o.how || 'replace', pg.plays_from, anchor, artist ? { artist: pg.title, image: pg.image } : { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, o);
     } catch (e) {
       if ((!e || e.name !== 'AbortError') && !late()) toast(e.message, 'error');
       return false;
