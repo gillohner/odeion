@@ -73,6 +73,9 @@ pub(crate) fn sources_for(p: &Phone, scope: &str) -> Vec<&'static str> {
         ("jamendo", active.jamendo, true),
         ("audius", active.audius, false),
         ("archive", active.archive, false),
+        ("subsonic", active.subsonic, true),
+        ("jellyfin", active.jellyfin, true),
+        ("plex", active.plex, true),
         ("podcasts", active.podcasts, false),
         ("radio", active.radio, false),
     ]
@@ -117,6 +120,23 @@ async fn one_source(
         "archive" => {
             let base = p.archive_base.read().unwrap().clone();
             pm_sources::archive::search(&p.guarded_http, &base, q, limit).await
+        }
+        "subsonic" => {
+            let srv = super::media_servers::require_subsonic(p)?;
+            let http =
+                super::media_servers::async_http_client(p, pm_sources::opensubsonic::SOURCE_ID, &srv.url)?;
+            pm_sources::opensubsonic::search(&http, &srv, q, limit).await
+        }
+        "jellyfin" => {
+            let srv = super::media_servers::require_jellyfin(p)?;
+            let http = super::media_servers::async_http_client(p, pm_sources::jellyfin::SOURCE_ID, &srv.url)?;
+            pm_sources::jellyfin::search(&http, &srv, q, limit).await
+        }
+        "plex" => {
+            let srv = super::media_servers::require_plex(p)?;
+            let cid = super::media_servers::plex_client_id(p);
+            let http = super::media_servers::plex_async_client(p, &srv)?;
+            pm_sources::plex::search(&http, &cid, &srv, q, limit).await
         }
         "radio" => {
             let dir_base = p.radio_dir_base.read().unwrap().clone();

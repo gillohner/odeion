@@ -144,6 +144,7 @@ exclusive = "-keep class **.UsbExclusive { public static *; }"
 media_control = "-keep class **.MediaControl { public static *; }"
 custom_tab = "-keep class **.CustomTab { public static *; }"
 ring_return = "-keep class **.RingReturn { public static *; }"
+network_id = "-keep class **.NetworkId { *; }"
 if player not in existing:
     existing = existing.rstrip("\n") + "\n\n# The player service's start/stop (called over JNI from src/android.rs)\n" + player + "\n"
 if crash.split("\n")[0] not in existing:
@@ -162,6 +163,8 @@ if custom_tab not in existing:
     existing = existing.rstrip("\n") + "\n\n# Pubky Passport's Custom Tab: open() is called over JNI from src/android.rs\n" + custom_tab + "\n"
 if ring_return not in existing:
     existing = existing.rstrip("\n") + "\n\n# Pubky Ring return link handler: take() is called over JNI from src/android.rs\n" + ring_return + "\n"
+if network_id not in existing:
+    existing = existing.rstrip("\n") + "\n\n# Network fingerprint: current() is called over JNI from src/android.rs\n" + network_id + "\n"
 proguard.write_text(existing)
 
 # 4. multicast permission
@@ -194,6 +197,7 @@ perms = [
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.WAKE_LOCK",
     "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.ACCESS_NETWORK_STATE",
 ]
 for p in perms:
     line = f'<uses-permission android:name="{p}" />'
@@ -396,6 +400,13 @@ rr_kt, n = re.subn(r"^package [\w.]+", f"package {pkg.group(1)}", rr_kt, count=1
 if n != 1:
     die("RingReturn.kt has no package line")
 (activities[0].parent / "RingReturn.kt").write_text(rr_kt)
+
+# 17. Coarse local-network fingerprint (LinkProperties) without location permission, next to MainActivity
+nid_kt = (Path(__file__).parent / "android" / "NetworkId.kt").read_text()
+nid_kt, n = re.subn(r"^package [\w.]+", f"package {pkg.group(1)}", nid_kt, count=1, flags=re.M)
+if n != 1:
+    die("NetworkId.kt has no package line")
+(activities[0].parent / "NetworkId.kt").write_text(nid_kt)
 mtext = manifest.read_text()
 audio_perm = '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />'
 if audio_perm not in mtext:

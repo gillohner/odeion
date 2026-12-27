@@ -360,6 +360,7 @@ pub fn playlist_item(pid: &str, p: &Value, entries: &[Value]) -> SourceItem {
             .filter_map(super::catalog::playlist_track)
             .collect(),
         library_album_id: None,
+        ..Default::default()
     }
 }
 

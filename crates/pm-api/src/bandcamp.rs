@@ -381,6 +381,7 @@ pub fn item_from(band: &str, kind: &str, slug: &str, d: &Value) -> SourceItem {
         url: public_url(band, kind, slug),
         tracks,
         library_album_id: None,
+        ..Default::default()
     }
 }
 

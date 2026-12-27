@@ -49,6 +49,8 @@ pub struct StoredCollection {
     pub base: Option<Playlist>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pub_retry: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub local_sources: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2973,6 +2975,7 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
                     priv_head: Some(head.edit_id),
                     pub_head: pub_h,
                     pub_retry: false,
+                    local_sources: Default::default(),
                 }),
                 None => non_cols.push((id, head.edit_id)),
             }
@@ -2991,7 +2994,7 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
                 for (id, eid) in non_cols {
                     l.priv_not_collections.insert(id, eid);
                 }
-                for sc in fetched {
+                for mut sc in fetched {
                     l.priv_not_collections.remove(&sc.id);
                     if !pending_ids.contains(&sc.id) && !priv_deleted.contains(&sc.id) {
                         let was_pub = l
@@ -2999,6 +3002,9 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
                             .get(&sc.id)
                             .is_some_and(|c| c.pub_head.is_some() || c.visibility == "public");
                         let turned_priv = was_pub && sc.pub_head.is_none();
+                        if let Some(prev) = l.playlists.get(&sc.id) {
+                            sc.local_sources = prev.local_sources.clone();
+                        }
                         let cid = sc.id.clone();
                         l.playlists.insert(sc.id.clone(), sc);
                         if turned_priv {

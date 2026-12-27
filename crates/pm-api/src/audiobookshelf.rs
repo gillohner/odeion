@@ -387,6 +387,7 @@ impl StreamingService for Audiobookshelf {
                 })
                 .collect(),
             library_album_id: None,
+            ..Default::default()
         })
     }
 }

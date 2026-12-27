@@ -458,7 +458,7 @@
     m = /^https:\/\/(?:open|play)\.qobuz\.com\/(track|album|playlist)\/([A-Za-z0-9]+)/.exec(u);
     if (m) return { svc: 'qobuz', id: `${m[1]}:${m[2]}` };
     if (phoneMode()) {
-      m = /^(archive|podcasts):track:([A-Za-z0-9_-]+)$/.exec(u);
+      m = /^(archive|podcasts|subsonic|jellyfin|plex):track:([A-Za-z0-9._-]+)$/.exec(u);
       if (m) return { svc: m[1], id: `track:${m[2]}` };
       m = /^https:\/\/(?:www\.)?archive\.org\/details\/([A-Za-z0-9._-]+)/.exec(u);
       if (m) return { svc: 'archive', id: m[1] };

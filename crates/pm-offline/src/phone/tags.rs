@@ -1273,6 +1273,7 @@ mod phone_ranking_tests {
                     pub_head: None,
                     base: None,
                     pub_retry: false,
+                    local_sources: Default::default(),
                 },
             );
             l.suggested_cache.insert(

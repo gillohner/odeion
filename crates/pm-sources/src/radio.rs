@@ -539,6 +539,7 @@ pub fn item_from_station(st: &Station) -> SourceItem {
             album_url: None,
         }],
         library_album_id: None,
+        ..Default::default()
     }
 }
 

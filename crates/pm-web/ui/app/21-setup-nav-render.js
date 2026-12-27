@@ -347,37 +347,51 @@
     const srcSwitch = (x, where) => `<input type="checkbox" class="switch" role="switch" data-src-on="${esc(x.id)}" ${x.enabled ? 'checked' : ''} aria-label="${esc(x.name)}${where}">`;
     const active = cur.id;
     let tidal = null; let tidalSi = null; let tidalNo; if (active === 'tidal') { tidalNo = signinAsk('tidal'); try { tidalSi = await api('GET', '/sources/tidal/signin'); tidal = tidalSi.details.status || null; } catch { tidalSi = null; tidal = null; } if (!live()) return; }
-    let sub = null; let subPls = []; if (!phone && active === 'subsonic') { try { sub = await api('GET', '/sources/subsonic/server'); if (sub.connected) subPls = await api('GET', '/sources/subsonic/playlists').catch(() => []); } catch { sub = null; } if (!live()) return; }
-    const subAccount = phone || active !== 'subsonic' ? '' : sub && sub.connected
+    const serverAddrHint = '<p class="muted small">Remote servers must start with <strong>https://</strong> so your address and sign-in stay encrypted. Plain <strong>http://</strong> is allowed only for local addresses on your network.</p>';
+    const untrustedBanner = (prefix, label, url, untrusted) => untrusted
+      ? `<div class="notice warn"><p><strong>Confirm this network before connecting to ${esc(label)}.</strong> This saved server (${esc(url || '')}) uses plain <strong>http://</strong>, so passwords and streams travel unencrypted on the local network.</p><button class="btn sm primary lineact" id="${prefix}trustnet" data-trust-net="${prefix === 'sub' ? 'subsonic' : prefix === 'jf' ? 'jellyfin' : 'plex'}" type="button">Yes, trust this network</button></div>`
+      : '';
+    let sub = null; let subPls = []; if (active === 'subsonic') { try { sub = await api('GET', '/sources/subsonic/server'); if (sub.connected && !(sub.network_untrusted || cur.network_untrusted)) subPls = await api('GET', '/sources/subsonic/playlists').catch(() => []); } catch { sub = null; } if (!live()) return; }
+    const subUntrusted = !!(active === 'subsonic' && sub && sub.connected && (sub.network_untrusted || cur.network_untrusted));
+    const subAccount = active !== 'subsonic' ? '' : sub && sub.connected
       ? row(`Signed in as ${esc(sub.user || '')}`, `${esc(sub.name || 'Your server')}${sub.version ? ' ' + esc(sub.version) : ''} · ${esc(sub.url || '')} · its music in search, its playlists below`, '<button class="btn ghost sm" id="subforget">Forget this server</button>', 'sg-in')
-        + `<section class="section"><div class="section-head"><h3>Its playlists</h3><span class="muted small">import one as a private Pubky collection (songs need a MusicBrainz id or ISRC on the server)</span></div>${subPls.length ? `<div class="list">${subPls.map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs} song${p.songs === 1 ? '' : 's'}</div></div><button class="btn sm" data-subpl="${esc(p.id)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '<p class="muted small">No playlists on the server.</p>'}</section>`
-      : `<form class="card subform" id="subform"><p class="sg-lead" data-sg="lead">Play your own music server here: Navidrome, Airsonic, Gonic, Ampache, LMS or another Odeion server. Needs its address, a user and password.</p><label class="field"><span>Server address</span><input class="input" name="url" placeholder="https://music.example.com" autocomplete="url" required></label><label class="field"><span>User</span><input class="input" name="user" autocomplete="username" required></label><label class="field"><span>Password</span><input class="input" name="password" type="password" autocomplete="current-password" required></label><div class="toolbar"><button class="btn primary" id="subconnect" type="submit">${icon('zone')} Connect</button></div></form>`;
-    let jf = null; let jfPls = []; if (!phone && active === 'jellyfin') { try { jf = await api('GET', '/sources/jellyfin/server'); if (jf.connected) jfPls = await api('GET', '/sources/jellyfin/playlists').catch(() => []); } catch { jf = null; } if (!live()) return; }
-    const jfAccount = phone || active !== 'jellyfin' ? '' : jf && jf.connected
-      ? row(`Signed in as ${esc(jf.user || '')}`, `${esc(jf.server_name || 'Jellyfin')}${jf.version ? ' ' + esc(jf.version) : ''} · its music in search, its playlists below`, '<button class="btn ghost sm" id="jfout">Sign out</button>', 'sg-in')
-        + `<section class="section"><div class="section-head"><h3>Its playlists</h3><span class="muted small">import one as a private Pubky collection (songs need a MusicBrainz recording id in Jellyfin)</span></div>${jfPls.length ? `<div class="list">${jfPls.map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs} song${p.songs === 1 ? '' : 's'}</div></div><button class="btn sm" data-jfpl="${esc(p.id)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '<p class="muted small">No music playlists.</p>'}</section>`
-      : `<form class="card subform" id="jfform"><p class="sg-lead" data-sg="lead">Play your Jellyfin or Emby music here and import its playlists. Needs its address, a user and password (used once; only Jellyfin’s token is kept).</p><label class="field"><span>Server address</span><input class="input" name="url" placeholder="https://jellyfin.example.com" autocomplete="url" required></label><label class="field"><span>User</span><input class="input" name="user" autocomplete="username" required></label><label class="field"><span>Password</span><input class="input" name="password" type="password" autocomplete="current-password"></label><div class="toolbar"><button class="btn primary" id="jfin" type="submit">${icon('zone')} Sign in</button></div></form>`;
+        + (subUntrusted ? '' : `<section class="section"><div class="section-head"><h3>Its playlists</h3><span class="muted small">import one as a private Pubky collection (songs need a MusicBrainz id or ISRC on the server)</span></div>${subPls.length ? `<div class="list">${subPls.map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs} song${p.songs === 1 ? '' : 's'}</div></div><button class="btn sm" data-subpl="${esc(p.id)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '<p class="muted small">No playlists on the server.</p>'}</section>`)
+      : `<form class="card subform" id="subform"><p class="sg-lead" data-sg="lead">Play your own music server here: Navidrome, Airsonic, Gonic, Ampache, LMS or another Odeion server. Needs its address, a user and password.</p>${serverAddrHint}<label class="field"><span>Server address</span><input class="input" name="url" placeholder="https://music.example.com" autocomplete="url" required></label><label class="field"><span>User</span><input class="input" name="user" autocomplete="username" required></label><label class="field"><span>Password</span><input class="input" name="password" type="password" autocomplete="current-password" required></label><div class="toolbar"><button class="btn primary" id="subconnect" type="submit">${icon('zone')} Connect</button></div></form>`;
+    let jf = null; let jfPls = []; if (active === 'jellyfin') { try { jf = await api('GET', '/sources/jellyfin/server'); if (jf.connected && !(jf.network_untrusted || cur.network_untrusted)) jfPls = await api('GET', '/sources/jellyfin/playlists').catch(() => []); } catch { jf = null; } if (!live()) return; }
+    const jfUntrusted = !!(active === 'jellyfin' && jf && jf.connected && (jf.network_untrusted || cur.network_untrusted));
+    const jfAccount = active !== 'jellyfin' ? '' : jf && jf.connected
+      ? row(`Signed in as ${esc(jf.user || '')}`, `${esc(jf.server_name || 'Jellyfin')}${jf.version ? ' ' + esc(jf.version) : ''} · ${esc(jf.url || '')} · its music in search, its playlists below`, '<button class="btn ghost sm" id="jfout">Sign out</button>', 'sg-in')
+        + (jfUntrusted ? '' : `<section class="section"><div class="section-head"><h3>Its playlists</h3><span class="muted small">import one as a private Pubky collection (songs need a MusicBrainz recording id in Jellyfin)</span></div>${jfPls.length ? `<div class="list">${jfPls.map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs} song${p.songs === 1 ? '' : 's'}</div></div><button class="btn sm" data-jfpl="${esc(p.id)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '<p class="muted small">No music playlists.</p>'}</section>`)
+      : `<form class="card subform" id="jfform"><p class="sg-lead" data-sg="lead">Play your Jellyfin or Emby music here and import its playlists. Needs its address, a user and password (used once; only Jellyfin’s token is kept).</p>${serverAddrHint}<label class="field"><span>Server address</span><input class="input" name="url" placeholder="https://jellyfin.example.com" autocomplete="url" required></label><label class="field"><span>User</span><input class="input" name="user" autocomplete="username" required></label><label class="field"><span>Password</span><input class="input" name="password" type="password" autocomplete="current-password"></label><div class="toolbar"><button class="btn primary" id="jfin" type="submit">${icon('zone')} Sign in</button></div></form>`;
+    let plex = null; if (active === 'plex') { try { plex = await api('GET', '/sources/plex/server'); } catch { plex = null; } if (!live()) return; }
+    const plexUntrusted = !!(active === 'plex' && plex && plex.connected && (plex.network_untrusted || cur.network_untrusted));
+    const plexAccount = active !== 'plex' ? '' : plex && plex.connected
+      ? row(`Connected to ${esc(plex.server_name || 'Plex')}`, `${esc(plex.user ? plex.user + ' · ' : '')}${esc(plex.url || '')}${plex.version ? ' · ' + esc(plex.version) : ''}`, '<button class="btn ghost sm" id="plexout">Forget this server</button>', 'sg-in')
+      : `<div class="card subform"><p class="sg-lead" data-sg="lead">Play your Plex Media Server’s music. Sign in with Plex to pick your server, or connect directly with your server’s address and Plex token.</p><div class="toolbar"><button class="btn primary" id="plexpin" type="button">${icon('external')} Sign in with Plex</button></div><div id="plexpinstatus"></div></div><form class="card subform" id="plexform"><p class="muted small">Or connect directly by address and token:</p>${serverAddrHint}<label class="field"><span>Server address</span><input class="input" name="url" placeholder="https://plex.example.com:32400" autocomplete="url" required></label><label class="field"><span>Plex token</span><input class="input" name="token" type="password" autocomplete="off" spellcheck="false" required></label><div class="toolbar"><button class="btn" id="plexconnect" type="submit">${icon('zone')} Connect</button></div></form>`;
+    const netWarn = subUntrusted ? untrustedBanner('sub', sub.name || 'Your server', sub.url, true)
+      : jfUntrusted ? untrustedBanner('jf', jf.server_name || 'Jellyfin', jf.url, true)
+      : plexUntrusted ? untrustedBanner('plex', plex.server_name || 'Plex', plex.url, true) : '';
     let jam = null; if (!phone && active === 'jamendo') { try { jam = await api('GET', '/sources/jamendo/status'); } catch { jam = null; } if (!live()) return; }
     const jamAccount = phone || active !== 'jamendo' || !jam || !jam.configured || (!jam.signed_in && !jam.can_sign_in) ? ''
       : jam.signed_in ? row(`Signed in${jam.name ? ' as ' + esc(jam.name) : ''}`, 'Your Jamendo likes can come to Bookmarks here.', `<button class="btn sm" id="jamimport">${icon('bookmark')} Add my likes to Bookmarks</button><button class="btn ghost sm" id="jamout">Sign out</button>`, 'sg-in')
       : `<p class="sg-lead" data-sg="lead">Optional: brings your Jamendo likes to Bookmarks here. Search and full tracks need no account.</p><div class="toolbar"><button class="btn" id="jamin">${icon('zone')} Sign in to Jamendo</button></div>`;
     let spot = null; if (!phone && active === 'spotify') { try { spot = await api('GET', '/sources/spotify/status'); } catch { spot = null; } if (!live()) return; }
-    const account = active === 'jamendo' ? jamAccount : active === 'subsonic' ? subAccount : active === 'jellyfin' ? jfAccount : '';
+    const account = active === 'jamendo' ? jamAccount : active === 'subsonic' ? subAccount : active === 'jellyfin' ? jfAccount : active === 'plex' ? plexAccount : '';
     const stInfo = cur.id === 'tidal' || cur.id === 'qobuz' ? null : srcState({ ...cur, enabled: true });
     const statusAndSwitch = group('',
       row(cur.enabled ? 'On' : 'Turned off', cur.enabled ? 'Shown in search, on Home, on song and album pages and in the play order.' : 'Hidden from search, Home, song and album pages and the play order. Its sign-in and settings are kept.', srcSwitch(cur, ' on'))
-      + (stInfo ? row('Status', esc(stInfo.long), `<span class="pill ${stInfo.cls === 'ok' ? 'ok' : stInfo.cls === 'bad' ? 'bad' : ''}">${esc(stInfo.label)}</span>`) : '')
+      + (stInfo ? row('Status', esc(stInfo.long), `<span class="pill ${stInfo.cls === 'ok' ? 'ok' : stInfo.cls === 'bad' ? 'bad' : stInfo.cls === 'warn' ? 'warn' : ''}">${esc(stInfo.label)}</span>`) : '')
       + (cur.features ? row('What it does', (cur.features.length ? cur.features.map((f) => (phone && f === 'play' ? 'Plays on this phone' : phone && f === 'downloads' ? 'Downloads to this phone' : FEATURE_WORDS[f]) || esc(f)).join(' · ') : 'Nothing yet') + (cur.stage === 'unofficial' ? '. Unofficial: it can stop working at any time.' : cur.stage === 'beta' ? '. New here; tell us what breaks.' : '.'), cur.stage && cur.stage !== 'stable' ? `<span class="pill ${cur.stage === 'unofficial' ? 'warn' : ''}">${esc(cur.stage === 'unofficial' ? 'Unofficial' : 'Beta')}</span>` : '') : ''));
     if (state.signinFailed && state.signinFailed.svc === cur.id && /^signed in\b/.test(String(cur.status || ''))) state.signinFailed = null;
     const failed = state.signinFailed && state.signinFailed.svc === cur.id ? `<p class="notice warn src-failed">Last sign-in failed: ${esc(state.signinFailed.why)}</p>` : '';
     const place = bodyEl.firstElementChild ? keepPlace() : null; // (drawn again: what was there stood until now)
-    bodyEl.innerHTML = failed + statusAndSwitch
+    bodyEl.innerHTML = failed + netWarn + statusAndSwitch
       + (account ? group('Sign in', /^<div class="set-row/.test(account) ? account : block('', '', account)) : '')
       + (cur.id === 'tidal' ? '<div id="tidalsignin"></div>' : '')
       + (cur.id === 'qobuz' ? '<div id="signin-qobuz"></div>' : '')
       + (!phone && cur.id === 'spotify' ? '<div id="signin-spotify"></div>' : '')
       + (!phone && cur.id === 'youtube' ? '<div id="signin-youtube"></div>' : '')
-      + (cur.enabled && (!cur.features || cur.features.includes('search')) && cur.status !== 'needs_config' && cur.status !== 'browser' && !/^not configured/.test(cur.status) && (cur.id !== 'qobuz' || cur.status === 'signed in') && (cur.id !== 'soundcloud' || /^(ready|signed in)/.test(cur.status)) && (cur.id !== 'bandcamp' || /^(ready|signed in)/.test(cur.status)) ? group('Use', row(`Search ${esc(cur.name)}`, `Opens the one search, scoped to ${esc(cur.name)}.`, `<button class="btn" id="ssearchall">${icon('search')} Search ${esc(cur.name)}</button>`) + (cur.id === 'radio' ? row('Browse and saved stations', 'Featured channels and your saved radio stations.', `<button class="btn" id="sbroweradio">${icon('radio')} Open Radio</button>`) : '')) : '')
+      + (cur.enabled && !cur.network_untrusted && (!cur.features || cur.features.includes('search')) && cur.status !== 'needs_config' && cur.status !== 'network_untrusted' && cur.status !== 'browser' && !/^not configured/.test(cur.status) && (cur.id !== 'qobuz' || cur.status === 'signed in') && (cur.id !== 'soundcloud' || /^(ready|signed in)/.test(cur.status)) && (cur.id !== 'bandcamp' || /^(ready|signed in)/.test(cur.status)) ? group('Use', row(`Search ${esc(cur.name)}`, `Opens the one search, scoped to ${esc(cur.name)}.`, `<button class="btn" id="ssearchall">${icon('search')} Search ${esc(cur.name)}</button>`) + (cur.id === 'radio' ? row('Browse and saved stations', 'Featured channels and your saved radio stations.', `<button class="btn" id="sbroweradio">${icon('radio')} Open Radio</button>`) : '')) : '')
       + (cur.enabled && cur.id === 'podcasts' ? '<div id="srcpodcasts"></div>' : '')
       + (!phone && cur.id === 'youtube' ? '<div id="ytzones"></div>' : '')
       + (!phone && cur.id === 'bandcamp' ? '<div id="bcmode"></div>' : '')
@@ -394,13 +408,41 @@
       const id = sw.dataset.srcOn; const want = sw.checked;
       try { await api('PUT', `/sources/${encodeURIComponent(id)}/enabled`, { enabled: want }); const sx = (state.sources || []).find((x) => x.id === id); if (sx) sx.enabled = want; state.svcRankGen = (state.svcRankGen || 0) + 1; state.svcRank = null; applySourcesOff(); homeCache.clear(); toast(`${srcName(id)} ${want ? 'is on' : 'is off: hidden everywhere until you switch it on'}`); render(); } catch (e) { sw.checked = !want; toast(e.message, 'error'); }
     });
-    const sf = $('#subform', bodyEl); if (sf) sf.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(sf); const b = $('#subconnect', bodyEl); b.disabled = true; try { const v = await api('PUT', '/sources/subsonic/server', { url: f.get('url'), user: f.get('user'), password: f.get('password') }); state.sources = null; toast(`Connected to ${v.name || 'your server'}`); render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } };
-    const jff = $('#jfform', bodyEl); if (jff) jff.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(jff); const b = $('#jfin', bodyEl); b.disabled = true; try { const v = await api('PUT', '/sources/jellyfin/server', { url: f.get('url'), user: f.get('user'), password: f.get('password') || '' }); state.sources = null; toast(`Signed in to ${v.server_name || 'Jellyfin'}`); render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } };
-    const jfo = $('#jfout', bodyEl); if (jfo) jfo.onclick = async () => { try { await api('DELETE', '/sources/jellyfin/server'); state.sources = null; toast('Signed out of Jellyfin'); render(); } catch (e) { toast(e.message, 'error'); } };
+    const trustBtn = $('[data-trust-net]', bodyEl);
+    if (trustBtn) trustBtn.onclick = () => busy(trustBtn, async () => { const svc = trustBtn.dataset.trustNet; await api('POST', `/sources/${encodeURIComponent(svc)}/trust-network`); state.sources = null; homeCache.clear(); toast('Network trusted for this server'); render(); });
+    const sf = $('#subform', bodyEl); if (sf) sf.onsubmit = (e) => { e.preventDefault(); const f = new FormData(sf); busy($('#subconnect', bodyEl), async () => { const v = await api('PUT', '/sources/subsonic/server', { url: f.get('url'), user: f.get('user'), password: f.get('password') }); state.sources = null; toast(`Connected to ${v.name || 'your server'}`); render(); }, e); };
+    const jff = $('#jfform', bodyEl); if (jff) jff.onsubmit = (e) => { e.preventDefault(); const f = new FormData(jff); busy($('#jfin', bodyEl), async () => { const v = await api('PUT', '/sources/jellyfin/server', { url: f.get('url'), user: f.get('user'), password: f.get('password') || '' }); state.sources = null; toast(`Signed in to ${v.server_name || 'Jellyfin'}`); render(); }, e); };
+    const jfo = $('#jfout', bodyEl); if (jfo) jfo.onclick = () => busy(jfo, async () => { await api('DELETE', '/sources/jellyfin/server'); state.sources = null; toast('Signed out of Jellyfin'); render(); });
     const importServerPl = async (b, path) => {
       const had = document.activeElement === b; const gen = navGen;
       const act = watchAct(had, b); b.disabled = true;
-      try { const r = await api('POST', path); collectionMade(r.playlist && r.playlist.summary).catch(() => {}); toast(`Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}${r.skipped ? `, ${r.skipped} without an id skipped` : ''}`); }
+      try {
+        const r = await api('POST', path);
+        collectionMade(r.playlist && r.playlist.summary).catch(() => {});
+        const skipped = r.skipped || 0;
+        const omitted = r.omitted || 0;
+        const oldWarn = $('#plimportwarn', bodyEl);
+        if (oldWarn) oldWarn.remove();
+        const sec = b.closest('section.section');
+        if (omitted > 0 && sec) {
+          const note = document.createElement('p');
+          note.id = 'plimportwarn';
+          note.className = 'notice warn';
+          note.setAttribute('role', 'status');
+          note.textContent = `“${r.playlist.summary.name}” imported only the first ${countOf(r.imported, 'songs')}; ${countOf(omitted, 'songs')} beyond the 1,000-song limit ${omitted === 1 ? 'was' : 'were'} omitted.`;
+          sec.insertBefore(note, sec.querySelector('.list'));
+        }
+        const notes = [
+          skipped ? `${skipped} without an id skipped` : '',
+          omitted ? `${countOf(omitted, 'songs')} beyond the 1,000-song limit omitted` : '',
+        ].filter(Boolean).join(', ');
+        toast(
+          omitted
+            ? `Partially imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')} (${notes})`
+            : `Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}${notes ? `, ${notes}` : ''}`,
+          omitted ? 'warn' : undefined
+        );
+      }
       catch (e) { toast(e.message, 'error'); }
       finally {
         act.stop(); b.disabled = false;
@@ -408,8 +450,40 @@
       }
     };
     $$('[data-jfpl]', bodyEl).forEach((b) => b.onclick = () => importServerPl(b, `/sources/jellyfin/playlists/${encodeURIComponent(b.dataset.jfpl)}/import`));
-    const sfg = $('#subforget', bodyEl); if (sfg) sfg.onclick = async () => { try { await api('DELETE', '/sources/subsonic/server'); state.sources = null; toast('Server forgotten'); render(); } catch (e) { toast(e.message, 'error'); } };
+    const sfg = $('#subforget', bodyEl); if (sfg) sfg.onclick = () => busy(sfg, async () => { await api('DELETE', '/sources/subsonic/server'); state.sources = null; toast('Server forgotten'); render(); });
     $$('[data-subpl]', bodyEl).forEach((b) => b.onclick = () => importServerPl(b, `/sources/subsonic/playlists/${encodeURIComponent(b.dataset.subpl)}/import`));
+    const pxf = $('#plexform', bodyEl); if (pxf) pxf.onsubmit = (e) => { e.preventDefault(); const f = new FormData(pxf); busy($('#plexconnect', bodyEl), async () => { const v = await api('PUT', '/sources/plex/server', { url: f.get('url'), token: f.get('token') }); state.sources = null; toast(`Connected to ${v.server_name || 'Plex'}`); render(); }, e); };
+    const pxo = $('#plexout', bodyEl); if (pxo) pxo.onclick = () => busy(pxo, async () => { await api('DELETE', '/sources/plex/server'); state.sources = null; toast('Plex server forgotten'); render(); });
+    const pxp = $('#plexpin', bodyEl);
+    if (pxp) pxp.onclick = async () => {
+      pxp.disabled = true;
+      const box = $('#plexpinstatus', bodyEl);
+      try {
+        const pin = await api('POST', '/sources/plex/pin');
+        if (!live() || !box) return;
+        let stopped = false; let errs = 0;
+        const authHref = webUrl(pin.auth_url);
+        box.innerHTML = `<p class="muted small">Finish signing in on Plex (code <strong>${esc(pin.code)}</strong>) ${authHref ? `<a class="btn ghost sm" id="plexpinopen" href="${esc(authHref)}" target="_blank" rel="noopener">${icon('external')} Open Plex</a> ` : ''}<button class="btn ghost sm" id="plexpinstop" type="button">Cancel</button></p>`;
+        $('#plexpinstop', box).onclick = () => { stopped = true; box.innerHTML = ''; pxp.disabled = false; pxp.focus({ preventScroll: true }); };
+        if (authHref) window.open(authHref, '_blank', 'noopener');
+        const deadline = Date.now() + 180000;
+        while (!stopped && live() && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 2000));
+          if (stopped || !live()) return;
+          const st = await api('GET', `/sources/plex/pin/${encodeURIComponent(pin.id)}`).catch((e) => (
+            e.status === 502 || (e.status >= 400 && e.status < 500 && e.status !== 429)
+              ? { status: 'failed', error: e.message }
+              : { status: 'retry', error: e.message }
+          ));
+          if (stopped || !live()) return;
+          if (st.status === 'connected') { state.sources = null; toast(`Connected to ${(st.server && st.server.server_name) || 'Plex'}`); render(); return; }
+          if (st.status === 'expired' || st.status === 'failed') { toast(st.error || 'Plex sign-in expired. Try again.', 'error'); box.innerHTML = ''; pxp.disabled = false; return; }
+          if (st.status === 'retry') { if (++errs >= 5) { toast(st.error || 'Could not finish Plex sign-in. Try again.', 'error'); box.innerHTML = ''; pxp.disabled = false; return; } }
+          else { errs = 0; }
+        }
+        if (!stopped && live()) { toast('Plex sign-in timed out. Try again.', 'error'); box.innerHTML = ''; pxp.disabled = false; }
+      } catch (er) { toast(er.message, 'error'); pxp.disabled = false; }
+    };
     const ji = $('#jamin', bodyEl); if (ji) ji.onclick = async () => { try { const r = await api('POST', '/sources/jamendo/login'); location.href = r.url; } catch (e) { toast(e.message, 'error'); } };
     const jo = $('#jamout', bodyEl); if (jo) jo.onclick = async () => { try { await api('POST', '/sources/jamendo/logout'); toast('Jamendo signed out'); render(); } catch (e) { toast(e.message, 'error'); } };
     const jm = $('#jamimport', bodyEl); if (jm) jm.onclick = async () => { jm.disabled = true; try { const r = await api('POST', '/sources/jamendo/collection/import'); toast(`${r.imported} Jamendo song${r.imported === 1 ? '' : 's'} added to Bookmarks`); } catch (e) { toast(e.message, 'error'); } jm.disabled = false; };
@@ -862,7 +936,7 @@
         ? (x.enabled === false
             ? '<span class="pill">Off</span>'
             : srcHealthy(x)
-              ? `<span class="pill ok">${(x.id === 'tidal' || x.id === 'qobuz') ? 'Signed in' : 'Ready'}</span>`
+              ? `<span class="pill ok">${(x.id === 'tidal' || x.id === 'qobuz' || x.id === 'jellyfin') ? 'Signed in' : (x.id === 'subsonic' || x.id === 'plex') ? 'Connected' : 'Ready'}</span>`
               : '')
         : `<span class="pill ${x.enabled ? (st.cls === 'ok' ? 'ok' : st.cls === 'bad' ? 'bad' : '') : ''}">${esc(x.enabled ? st.label : 'Off')}</span>`;
       return `<details class="set-row svc-own ${x.enabled === false ? 'off' : ''}" data-svc="${esc(x.id)}" id="src-${esc(x.id)}" ${state.openSvc === x.id ? 'open' : ''}><summary class="set-label"><div class="toolbar">${mark(x)}<span class="set-name">${esc(x.name)}</span>${badge}</div>${sub ? `<span class="set-help">${esc(sub)}</span>` : ''}</summary><div class="svc-body"></div></details>`;

@@ -221,6 +221,7 @@ pub fn item_from_value(host: &str, t: &serde_json::Value) -> Option<SourceItem> 
         url: h.url.clone(),
         tracks: vec![track],
         library_album_id: None,
+        ..Default::default()
     })
 }
 

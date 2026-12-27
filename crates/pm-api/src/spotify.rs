@@ -859,6 +859,7 @@ impl StreamingService for Spotify {
                 url: spotify_url("album", a),
                 tracks,
                 library_album_id: None,
+                ..Default::default()
             });
         }
         let t = valid_id(id.strip_prefix("track:").unwrap_or(id))?;
@@ -875,6 +876,7 @@ impl StreamingService for Spotify {
             url: spotify_url("track", t),
             tracks: source_track(&v, 1).into_iter().collect(),
             library_album_id: None,
+            ..Default::default()
         })
     }
 
@@ -1476,7 +1478,9 @@ pub(crate) async fn import_playlist(
         imported,
         skipped,
         kept,
+        omitted: 0,
         playlist: Some(detail),
+        ..Default::default()
     }))
 }
 

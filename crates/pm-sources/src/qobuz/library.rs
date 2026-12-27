@@ -237,6 +237,7 @@ pub fn playlist_item(id: &str, v: &Value) -> SourceItem {
             .filter_map(|t| source_track(t, &t["album"]))
             .collect(),
         library_album_id: None,
+        ..Default::default()
     }
 }
 
