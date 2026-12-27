@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-27
+
+- **On a phone, *Now playing* handles multi-finger touches and switching apps cleanly, and collection adds stay reliable offline and on *This browser*.** Holding a second finger on *Now playing* keeps background song redraws waiting after a swipe ends while letting your taps on *Up next*, *Lyrics*, and *More* open at once, stray pointer releases no longer cancel an active swipe hold, and switching away from the app mid-drag clears stuck seek or volume drag holds; adding a song to a collection while offline no longer falsely says the song was removed from the library, a collection song row's *⋯* menu keeps keyboard focus when source lookup moves it to an external service, and queueing cached songs on *This browser* stays on *This browser* even if you switch speakers right away. Tests: `tools/ui-nowplaying-phone.js`, `tools/ui-phone-playlist-empty-and-shared.js`, `tools/ui-empty-queue.js`.
+
 ### 2026-12-26
 
 - **Volume in *Now playing* and the volume panel now uses Mute and the slider without *−* and *+* buttons,** giving the slider the full width while keeping touch targets and safe first-touch behaviour. Tests: `tools/ui-nowplaying-phone.js`, `tools/ui-safari-remote.js`, `tools/ui-sound-pill-idle.js`, `tools/ui-zone-card-mute.js`.

@@ -364,6 +364,81 @@ const track2 = { ...fx.track, id: 2, title: 'Road Home', track_no: 2, mbid: SONG
       await page.waitForSelector('#shlink');
       check((await page.locator('#shlink').count()) === 1, `${cfg.label}: shared collection with summary.link shows #shlink`);
 
+      // 9. liveMore keeps row identity when play-from on a phone without a node turns a kept song into an external link
+      if (cfg.mobile) {
+        phoneModeOn = true;
+        c1State = 'tidal_stream';
+        await context.route('**/v1/playlists/c1', (r) => r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ...detailTwo,
+            tracks: [{ ...fx.track, canonical: { kind: 'recording', mbid: SONG.split('/').pop() } }, track2],
+          }),
+        }));
+        await context.route('**/v1/playlists/c1/play-from', async (r) => {
+          if (pfGate) await pfGate;
+          const body = c1State === 'tidal_stream'
+            ? { ...pfTidal, items: pfTidal.items.map((x, idx) => ({ ...x, stream_uri: `tidal:track:${idx + 10}` })) }
+            : pfNow();
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+        });
+        let relLive; pfGate = new Promise((res) => { relLive = res; });
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs [data-srow="0"] [data-smore]');
+        await page.focus('#plsongs [data-srow="0"] [data-smore]');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.menu:not([hidden]) .pop-item');
+        relLive(); pfGate = null;
+        await page.waitForFunction(() => document.querySelector('#plsongs [data-srow="0"]')?.dataset.suri === 'tidal:track:10', null, { timeout: 10000 });
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => document.querySelector('.menu')?.hidden);
+        const backMore = await until((f) => f.smore === '0');
+        check(backMore.smore === '0', `${cfg.label}: liveMore restores focus to row 0 ⋯ after play-from turns it external (${JSON.stringify(backMore)})`);
+        await context.unroute('**/v1/playlists/c1');
+        await context.route('**/v1/playlists/c1', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(detailNow()) }));
+        await context.unroute('**/v1/playlists/c1/play-from');
+        await context.route('**/v1/playlists/c1/play-from', async (r) => {
+          if (pfGate) await pfGate;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(pfNow()) });
+        });
+        phoneModeOn = false;
+      }
+
+      // 10. trackCheck when isOffline(): 404 from /library/tracks/:id does not falsely report the song removed
+      if (cfg.mobile) {
+        await context.route('**/v1/info', (r) => r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ name: 'This phone', mode: 'phone', offline: true, capabilities: ['search', 'items', 'songs', 'collections'], library: { tracks: 1, albums: 1, artists: 1, files: 1, missing_files: 0 } }),
+        }));
+        await context.route('**/v1/offline', (r) => r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ offline: true, device_id: 'dev-1', synced_at: null, bytes: 1, queued: 0, tracks: [fx.track], albums: [{ id: 7, title: 'Journey', track_ids: [1], cover: false }], playlists: [], favourites: { track_ids: [] } }),
+        }));
+        await context.route('**/v1/library/tracks/1', (r) => r.fulfill({
+          status: 404,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'not downloaded to this device' }),
+        }));
+        await fx.go(page, '/downloads');
+        await page.waitForSelector('[data-dlplay="all"]');
+        await page.click('[data-dlplay="all"]');
+        await page.waitForFunction(() => /Journey Through Time/.test(document.querySelector('#np')?.textContent || ''));
+        await page.evaluate(() => { window.__offToasts = []; const t = document.querySelector('#toast'); if (t) { t.textContent = ''; t.classList.remove('show'); new MutationObserver(() => { if (t.textContent) window.__offToasts.push(t.textContent); }).observe(t, { childList: true, characterData: true, subtree: true }); } });
+        await page.click('#np');
+        await page.waitForSelector('#nowplaying:not([hidden]) #npmore');
+        await page.click('#npmore');
+        await page.waitForSelector('.menu:not([hidden])');
+        await page.locator('.menu button', { hasText: 'Add to collection' }).click();
+        const dlgOpened = await page.waitForSelector('dialog[open] #pplist', { timeout: 4000 }).then(() => true, () => false);
+        const offToasts = await page.evaluate(() => (window.__offToasts || []).join(' | '));
+        check(dlgOpened && !/isn’t in the library/.test(offToasts), `${cfg.label}: offline trackCheck 404 opens Add to collection instead of saying song removed (${dlgOpened}, ${offToasts})`);
+        if (dlgOpened) await page.click('dialog[open] [data-ppclose]');
+        await page.click('#npclose');
+      }
+
       await fx.cleanCopy(page).then(() => check(true, `${cfg.label}: clean copy and no overflow`), (e) => check(false, `${cfg.label}: ${e.message}`));
       check(!state.errors.length, `${cfg.label}: no page errors (${state.errors.join('; ')})`);
       await context.close();

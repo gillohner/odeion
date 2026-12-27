@@ -119,9 +119,8 @@
     // (This browser's too are read in its own turn, so a switch of zone while they are read can't
     // send them to the zone switched to; before, they went there)
     if (reads && !o.turn) return withTurn(BROWSER, o, (o2) => playSongs(songs, k, how, pf, anchorEl, fallback, o2));
-    // (an add too stays on This browser when a speaker is picked while its songs are read. It has the wait's time
-    // limit only: nothing starts, so nothing spins but its own button)
-    if (unread && onBrowser(o) && !o.turn) o = { ...o, turn: hereTurn() };
+    // (every add on This browser stays on This browser across the readTracks microtask, even when all songs are cached)
+    if (onBrowser(o) && !o.turn) o = { ...o, turn: hereTurn() };
     const rw = reads || (unread && onBrowser(o)) ? readWait(zoneOf(o), o.shuffle ? '' : list[0].title || '', o.turn && o.turn.signal, 20, !reads) : null;
     try {
       const read = new Map((await readTracks(lib.map((t) => t.track_id), rw ? rw.signal : o.turn && o.turn.signal, rw ? rw.read : null)).filter((t) => t && t.id != null).map((t) => [String(t.id), t]));
@@ -331,7 +330,7 @@
       if (t) rememberTracks([t]);
       return { local: !!(t && !trackHasId(t)), gone: false };
     } catch (e) {
-      if (e && e.status === 404) {
+      if (e && e.status === 404 && !isOffline()) {
         state.trackCache.delete('track:' + tid);
         return { local: false, gone: true };
       }
@@ -371,7 +370,7 @@
     const row = b.closest('.srow, .track'); if (!row) return b;
     const findIn = (root) => {
       if (row.classList.contains('srow')) {
-        const ids = (r) => [r.dataset.tid, r.dataset.suri, r.dataset.card, $('[data-ssong]', r)?.getAttribute('href')]; const was = ids(row);
+        const ids = (r) => [r.dataset.tid, r.dataset.suri, r.dataset.sid, r.dataset.card, $('[data-ssong]', r)?.getAttribute('href')]; const was = ids(row);
         const sel = b.hasAttribute('data-cmore') ? '.srow [data-cmore]' : '.srow [data-smore]';
         const same = $$(sel, root).filter((x) => x.getClientRects().length && ids(x.closest('.srow')).some((id, k) => id && !id.endsWith('undefined') && id === was[k]));
         const key = b.hasAttribute('data-cmore') ? 'cmore' : 'smore';
@@ -850,7 +849,7 @@
   };
   // (the click before this one: clickWas, by rowSpot, above bindTrackRows)
   const bindSongRows = (box, all, ctx = {}) => {
-    $$('[data-srow]', box).forEach((r) => { const t = all[Number(r.dataset.srow)]; if (t && t.track_id != null) r.dataset.tid = t.track_id; else if (t && (t.uri || t.page || t.id)) r.dataset.suri = t.uri || t.page || t.id; });
+    $$('[data-srow]', box).forEach((r) => { const t = all[Number(r.dataset.srow)]; if (!t) return; if (t.id != null) r.dataset.sid = t.id; if (t.track_id != null) r.dataset.tid = t.track_id; else if (t.uri || t.page || t.id) r.dataset.suri = t.uri || t.page || t.id; });
     markDownloads(box);
     // Cards (web pages, posts) and unmatched lines don't play: play the songs only, from the one
     // clicked; a click on one that doesn't play does nothing

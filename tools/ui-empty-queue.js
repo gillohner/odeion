@@ -869,6 +869,35 @@ async function shuffleThenSongSameTick(browser, width) {
   } finally { await context.close(); }
 }
 
+async function knownBrowserAdd(browser, width) {
+  // 8. An add on This browser whose songs are all cached stays on This browser across the readTracks microtask when another zone is picked
+  const { page, context, state } = await twoZones(browser, width, [Z1]);
+  try {
+    state.tracks = tracks;
+    await fx.go(page, '/tracks');
+    await page.waitForSelector('#tracklist .track');
+    await page.click('#zonebtn');
+    await page.click('#zonepop [data-zone="browser"]');
+    await page.waitForFunction(() => /This browser/.test(document.querySelector('#zonebtn')?.textContent || ''));
+    await page.locator('#tracklist .track a[href="/album/lib-7"]:visible').first().click();
+    await page.waitForSelector('#isongs [data-srow="0"] [data-smore]');
+    await page.click('#isongs [data-srow="0"] [data-smore]');
+    await page.waitForSelector('.menu:not([hidden]) .pop-item');
+    await page.evaluate(() => {
+      const add = [...document.querySelectorAll('.menu [data-mi]')].find((b) => /Add to queue/.test(b.textContent || ''));
+      add.click();
+      document.querySelector('#zonebtn').click();
+      document.querySelector('#zonepop [data-zone="z1"]').click();
+    });
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').length === 1 || false, null, { timeout: 3000 }).catch(() => {});
+    await sleep(300);
+    const zPosts = state.hits.filter((h) => h.m === 'POST' && /\/zones\/z1\/queue/.test(h.v));
+    const bq = await page.evaluate(() => JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').map((q) => q.title));
+    assert.equal(zPosts.length, 0, `${width}: known browser add does not queue on switched zone z1 (${zPosts.length})`);
+    assert.deepEqual(bq, ['Song 1'], `${width}: known browser add stays on This browser (${JSON.stringify(bq)})`);
+  } finally { await context.close(); }
+}
+
 async function offline(browser, width) {
   // 7. Offline (the Android app with no node): no Shuffle my music, the downloads have no song list
   const { page } = await fx.create(browser, width, { offline: true, fixtures });
@@ -889,7 +918,7 @@ async function offline(browser, width) {
   let failed = 0;
   try {
     for (const width of (process.env.UI_WIDTHS ? process.env.UI_WIDTHS.split(',').map(Number) : [1280, 1024, 768])) {
-      for (const [name, fn] of [['empty browser queue', browserZone], ['queued then Play', queuedThenPlay], ['no songs', noSongs], ['empty node zone', nodeZone], ['node zone, late event', nodeZoneLateEvent], ['shuffle on the card\'s zone', shuffleOnTheCardsZone], ['shuffle keeps its zone', shuffleKeepsItsZone], ['paused zone, switched zone', pausedAndSwitched], ['late queue answer', lateQueueAnswer], ['Play after a reload', (b, w) => playAfterReload(b, w, '#toggle')], ['Next after a reload', (b, w) => playAfterReload(b, w, '#next')], ['Previous after a reload', (b, w) => playAfterReload(b, w, '#prev')], ['Play after a reload, node out of reach', playAfterReloadNoNode], ['Shuffle checked again', shuffleRechecked], ['Add on its way', pendingAdd], ['Radio on its way', radioOnItsWay], ['Radio on its way, Play refused', radioPlayRefused], ['Play error while a change is on its way', playErrorWhileBusy], ['Shuffle from the note, then Get started', setupShuffleTwice], ['On a node zone, Shuffle from the note, then Get started', setupShuffleTwiceNode], ['On a node zone, Shuffle, a song\'s Play, Shuffle again', shuffleAfterAnotherPlay], ['Shuffle while a shared collection is read', shuffleWhileSharedRead], ['Shuffle after a song overtook a shared collection', shuffleAfterSharedOvertaken], ['Shuffle after an album overtook a shared collection', (b, w) => shuffleAfterSharedOvertaken(b, w, 'album')], ['Shuffle after a song overtook a shuffle', shuffleAfterBrowserShuffleOvertaken], ['Shuffle after a song overtook a shuffle, its read failing', (b, w) => shuffleAfterBrowserShuffleOvertaken(b, w, true)], ['Shuffle and a song\'s Play in one clock tick', shuffleThenSongSameTick], ['offline', offline]]) {
+      for (const [name, fn] of [['empty browser queue', browserZone], ['queued then Play', queuedThenPlay], ['no songs', noSongs], ['empty node zone', nodeZone], ['node zone, late event', nodeZoneLateEvent], ['shuffle on the card\'s zone', shuffleOnTheCardsZone], ['shuffle keeps its zone', shuffleKeepsItsZone], ['paused zone, switched zone', pausedAndSwitched], ['late queue answer', lateQueueAnswer], ['Play after a reload', (b, w) => playAfterReload(b, w, '#toggle')], ['Next after a reload', (b, w) => playAfterReload(b, w, '#next')], ['Previous after a reload', (b, w) => playAfterReload(b, w, '#prev')], ['Play after a reload, node out of reach', playAfterReloadNoNode], ['Shuffle checked again', shuffleRechecked], ['Add on its way', pendingAdd], ['Radio on its way', radioOnItsWay], ['Radio on its way, Play refused', radioPlayRefused], ['Play error while a change is on its way', playErrorWhileBusy], ['Shuffle from the note, then Get started', setupShuffleTwice], ['On a node zone, Shuffle from the note, then Get started', setupShuffleTwiceNode], ['On a node zone, Shuffle, a song\'s Play, Shuffle again', shuffleAfterAnotherPlay], ['Shuffle while a shared collection is read', shuffleWhileSharedRead], ['Shuffle after a song overtook a shared collection', shuffleAfterSharedOvertaken], ['Shuffle after an album overtook a shared collection', (b, w) => shuffleAfterSharedOvertaken(b, w, 'album')], ['Shuffle after a song overtook a shuffle', shuffleAfterBrowserShuffleOvertaken], ['Shuffle after a song overtook a shuffle, its read failing', (b, w) => shuffleAfterBrowserShuffleOvertaken(b, w, true)], ['Shuffle and a song\'s Play in one clock tick', shuffleThenSongSameTick], ['known add stays on This browser', knownBrowserAdd], ['offline', offline]]) {
         try { await fn(browser, width); console.log(`PASS ${width} ${name}`); } catch (e) { failed++; console.log(`FAIL ${width} ${name}: ${e.message}`); }
       }
     }
