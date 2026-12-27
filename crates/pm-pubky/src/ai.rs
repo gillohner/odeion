@@ -32,7 +32,7 @@ pub const AI_MAX_PICKS: usize = 50;
 pub const AI_MAX_REPLY_CHARS: usize = 280;
 pub const AI_MAX_TITLE_CHARS: usize = 80;
 
-pub const AI_DISCLOSURE: &str = "Sends only song titles, artists, albums, years, durations, tags and library summary (or current queue) to this server. Never sends listening history, Pubky account names or sign-ins.";
+pub const AI_DISCLOSURE: &str = "Sends your request, current queue, library summary, and matching song details (titles, artists, albums, years, lengths, and tags) to this AI server; never sends listening history, Pubky names, or Pubky keys.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

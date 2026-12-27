@@ -14,20 +14,51 @@ fs.mkdirSync(SHOTS, { recursive: true });
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function makeSilentWav() {
+  const rate = 16000;
+  const n = rate * 10;
+  const b = Buffer.alloc(44 + n * 2);
+  b.write('RIFF');
+  b.writeUInt32LE(b.length - 8, 4);
+  b.write('WAVEfmt ', 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write('data', 36);
+  b.writeUInt32LE(n * 2, 40);
+  return b;
+}
+const SILENT_WAV = makeSilentWav();
+
+const makeCoverSvg = (bg1, bg2, label) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg1}"/><stop offset="100%" stop-color="${bg2}"/></linearGradient></defs><rect width="120" height="120" rx="12" fill="url(#g)"/><circle cx="60" cy="60" r="34" fill="rgba(255,255,255,0.14)"/><circle cx="60" cy="60" r="10" fill="rgba(0,0,0,0.35)"/><text x="12" y="106" font-family="sans-serif" font-size="14" font-weight="700" fill="rgba(255,255,255,0.9)">${label}</text></svg>`;
+const COVERS = {
+  '1': makeCoverSvg('#243b55', '#141e30', 'KT'),
+  '2': makeCoverSvg('#1e3c72', '#2a5298', 'KI'),
+  '3': makeCoverSvg('#3a1c71', '#d76d77', 'RS'),
+  '4': makeCoverSvg('#0f2027', '#2c5364', 'BT'),
+  '5': makeCoverSvg('#2c3e50', '#4ca1af', 'DR'),
+  '6': makeCoverSvg('#42275a', '#734b6d', 'MO'),
+  '7': makeCoverSvg('#1f4037', '#99f2c8', 'HJ'),
+  '8': makeCoverSvg('#232526', '#414345', 'SK'),
+};
 
 const SEED_TRACK_A = {
   ...fx.track,
   id: 1,
-  title: 'Midnight Dub (1977)',
-  artists: [{ id: 1, name: 'King Tubby' }],
-  album: { id: 1, title: 'King Tubby Meets Rockers Uptown', year: 1977 },
+  title: 'King Tubby Meets Rockers Uptown',
+  artists: [{ id: 1, name: 'Augustus Pablo' }],
+  album: { id: 1, title: 'King Tubby Meets Rockers Uptown', year: 1976 },
   duration_ms: 198000,
   canonical_uri: 'https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69',
 };
 const SEED_TRACK_B = {
   ...fx.track,
   id: 2,
-  title: 'Rain on Neon Glass',
+  title: 'Blurred',
   artists: [{ id: 2, name: 'Kiasmos' }],
   album: { id: 2, title: 'Blurred EP', year: 2017 },
   duration_ms: 245000,
@@ -36,7 +67,7 @@ const SEED_TRACK_B = {
 const SEED_TRACK_C = {
   ...fx.track,
   id: 3,
-  title: 'Submerged Delay',
+  title: 'Never Can Decide',
   artists: [{ id: 3, name: 'Rhythm & Sound' }],
   album: { id: 3, title: 'w/ the Artists', year: 2003 },
   duration_ms: 312000,
@@ -48,11 +79,12 @@ const PICKS_DUB = [
     uri: SEED_TRACK_A.canonical_uri,
     track_id: 1,
     title: SEED_TRACK_A.title,
-    artist: 'King Tubby',
+    artist: 'Augustus Pablo',
     album: SEED_TRACK_A.album.title,
-    duration_ms: SEED_TRACK_A.duration_ms,
+    duration_ms: 198000,
+    image: '/v1/art/1.svg',
     service: 'library',
-    reason: 'tagged dub by you · 1977',
+    reason: 'tagged #dub by you · 1976',
   },
   {
     uri: SEED_TRACK_C.canonical_uri,
@@ -60,9 +92,70 @@ const PICKS_DUB = [
     title: SEED_TRACK_C.title,
     artist: 'Rhythm & Sound',
     album: SEED_TRACK_C.album.title,
-    duration_ms: SEED_TRACK_C.duration_ms,
+    duration_ms: 312000,
+    image: '/v1/art/3.svg',
     service: 'library',
-    reason: 'tagged dub by Alice · in your library',
+    reason: 'tagged #dub by Alice · in your library',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111',
+    title: 'Walk Through This World With Me',
+    artist: 'The Congos',
+    album: 'Heart of the Congos',
+    duration_ms: 284000,
+    image: '/v1/art/4.svg',
+    service: 'library',
+    reason: 'tagged #roots-dub by Alice',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222',
+    title: 'Rain (Dub Version)',
+    artist: 'Scientist',
+    album: 'Scientist Rids the World of the Evil Curse of the Vampires',
+    duration_ms: 229000,
+    image: '/v1/art/5.svg',
+    service: 'library',
+    reason: 'tagged #dub by you · 1981',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333',
+    title: 'Deepchord Presents',
+    artist: 'Moritz von Oswald Trio',
+    album: 'Vertical Ascent',
+    duration_ms: 267000,
+    image: '/v1/art/6.svg',
+    service: 'library',
+    reason: 'tagged #dub-techno by Alice',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444',
+    title: 'Satya',
+    artist: 'Horace Andy',
+    album: 'In the Light',
+    duration_ms: 215000,
+    image: '/v1/art/7.svg',
+    service: 'library',
+    reason: 'tagged #dub by you · in your library',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/55555555-5555-4555-8555-555555555555',
+    title: 'Vortex Dub',
+    artist: 'Lee "Scratch" Perry',
+    album: 'Super Ape',
+    duration_ms: 243000,
+    image: '/v1/art/8.svg',
+    service: 'library',
+    reason: 'tagged #dub by Alice · 1976',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/66666666-6666-4666-8666-666666666666',
+    title: 'Still Water Dub',
+    artist: 'Deadbeat',
+    album: 'Roots and Wire',
+    duration_ms: 296000,
+    image: '/v1/art/2.svg',
+    service: 'library',
+    reason: 'tagged #dub-techno · in your library',
   },
 ];
 
@@ -73,9 +166,10 @@ const PICKS_UPBEAT = [
     title: SEED_TRACK_B.title,
     artist: 'Kiasmos',
     album: SEED_TRACK_B.album.title,
-    duration_ms: SEED_TRACK_B.duration_ms,
+    duration_ms: 245000,
+    image: '/v1/art/2.svg',
     service: 'library',
-    reason: 'tagged ambient techno · in your library',
+    reason: 'tagged #ambient-techno · in your library',
   },
 ];
 
@@ -146,7 +240,7 @@ const PICKS_UPBEAT = [
         base_url: 'http://127.0.0.1:11434/v1',
         model: 'llama3.2',
         has_key: true,
-        disclosure: 'Sends only song titles, artists, albums, years, durations, tags and library summary (or current queue) to this server.',
+        disclosure: 'Sends your request, current queue, library summary, and matching song details (titles, artists, albums, years, lengths, and tags) to this AI server; never sends listening history, Pubky names, or Pubky keys.',
       };
       let savedColCalls = 0;
       let savedColBodies = [];
@@ -161,6 +255,7 @@ const PICKS_UPBEAT = [
 
       const run = await fx.create(browser, w, {
         mobile,
+        realAudio: true,
         tracks: [SEED_TRACK_A, SEED_TRACK_B, SEED_TRACK_C],
         fixtures: {
           '/ai/status': { body: { available: true, enabled: false, configured: false, model: '', running: false, disclosure: aiCfg.disclosure } },
@@ -169,6 +264,19 @@ const PICKS_UPBEAT = [
       });
       const { page: p } = run;
       const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+
+      await p.route(/\/v1\/library\/tracks\/\d+\/file/, async (route) => route.fulfill({
+        status: 200,
+        contentType: 'audio/wav',
+        headers: { 'accept-ranges': 'bytes', 'content-length': String(SILENT_WAV.length) },
+        body: SILENT_WAV,
+      }));
+
+      await p.route('**/v1/art/**', async (route) => {
+        const m = new URL(route.request().url()).pathname.match(/\/(\d+)\.svg$/);
+        const svg = COVERS[(m && m[1]) || '1'] || COVERS['1'];
+        return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: svg });
+      });
 
       await p.route('**/v1/ai/**', async (route) => {
         const req = route.request();
@@ -299,27 +407,59 @@ const PICKS_UPBEAT = [
       await p.waitForFunction(() => !document.querySelector('#h-ask')?.hidden || !document.querySelector('#askopen')?.hidden, null, { timeout: 4000 });
       check(true, `${tag} Enabling AI reveals Ask buttons`);
       if (w === 1280) {
-        await p.locator('#set-ai').screenshot({ path: path.join(SHOTS, `pr1-settings-${w}.png`) });
+        await p.evaluate(() => {
+          document.querySelectorAll('.toast').forEach((t) => t.remove());
+          document.querySelector('#set-ai')?.scrollIntoView({ block: 'center' });
+        });
+        await sleep(80);
+        await p.screenshot({ path: path.join(SHOTS, `pr1-settings-${w}.png`) });
       }
 
       // Open Ask from Home via SPA navigation -> empty queue auto-fills
       await p.click(mobile ? '[data-bnav="home"]' : '[data-view="home"]');
       await p.waitForSelector('#h-ask:not([hidden])', { timeout: 5000 });
+      await p.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
       await p.click('#h-ask');
       await p.waitForSelector('#aiinput', { timeout: 4000 });
       await p.click('[data-aireach="following"]');
       await p.fill('#aiinput', 'rainy midnight dub');
       await p.click('#aisubmit');
       await p.waitForSelector('.ai-pick-row', { timeout: 5000 });
+      await p.waitForFunction(() => [...document.querySelectorAll('.ai-dialog .ai-pick-row img.thumb')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 4000 }).catch(() => {});
+      if (mobile) {
+        const hitSave = await p.evaluate(() => ['#aisavecol', '#aisavesmart'].every((sel) => {
+          const btn = document.querySelector(sel);
+          if (!btn) return false;
+          btn.scrollIntoView({ block: 'center', inline: 'center' });
+          const r = btn.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return !!hit && (hit === btn || btn.contains(hit));
+        }));
+        check(hitSave, `${tag} #aisavecol and #aisavesmart are uncovered at elementFromPoint`);
+      }
       const askUi = await p.evaluate(() => ({
         count: document.querySelectorAll('.ai-pick-row').length,
+        covers: document.querySelectorAll('.ai-pick-row .thumbwrap img.thumb').length,
+        coversLoaded: [...document.querySelectorAll('.ai-pick-row .thumbwrap img.thumb')].filter((i) => i.complete && i.naturalWidth > 0).length,
+        queueToastCount: [...document.querySelectorAll('.toast')].filter((t) => /Queued|Added|Undo/i.test(t.textContent || '')).length,
+        headVisible: (() => {
+          const r = document.querySelector('.ai-dialog .ai-head')?.getBoundingClientRect();
+          return !!r && r.top >= 0 && r.bottom <= window.innerHeight;
+        })(),
+        undoInSaveRow: !!document.querySelector('.ai-save-row #aiundo'),
+        askedShown: /rainy midnight dub/i.test(document.querySelector('.ai-dialog')?.textContent || ''),
         playNowBtn: !!document.querySelector('#aiplaynow'),
         overflow: document.documentElement.scrollWidth > window.innerWidth,
         text: document.querySelector('#airesult')?.textContent || '',
       }));
-      check(askUi.count === 2 && !askUi.playNowBtn, `${tag} Empty queue auto-fills directly without asking Play now vs Add (${askUi.count} rows)`);
-      check(askUi.text.includes('King Tubby') && !askUi.overflow, `${tag} Ask shows artist/reason and fits without horizontal overflow`);
-      await p.locator('.ai-dialog').screenshot({ path: path.join(SHOTS, `pr1-ask-${w}.png`) });
+      check(askUi.count === 8 && !askUi.playNowBtn, `${tag} Empty queue auto-fills directly without asking Play now vs Add (${askUi.count} rows)`);
+      check(askUi.covers === 8 && askUi.coversLoaded === 8, `${tag} Ask rows show loaded covers (${askUi.coversLoaded}/${askUi.covers})`);
+      check(askUi.queueToastCount === 0, `${tag} No queue toast over open Ask dialog (${askUi.queueToastCount})`);
+      check(askUi.headVisible, `${tag} Ask header and close button stay visible`);
+      check(!askUi.undoInSaveRow, `${tag} Undo is separated from Save row`);
+      check(askUi.askedShown, `${tag} Asked prompt stays visible in Ask dialog`);
+      check(askUi.text.includes('Augustus Pablo') && !askUi.overflow, `${tag} Ask shows artist/reason and fits without horizontal overflow`);
+      await p.screenshot({ path: path.join(SHOTS, `pr1-ask-${w}.png`) });
 
       // Save as collection & Keep it fresh
       await p.click('#aisavecol');
@@ -351,17 +491,26 @@ const PICKS_UPBEAT = [
       }
       await p.waitForSelector('#qundo', { timeout: 4000 });
       check(!(await p.locator('#qundo').isHidden()), `${tag} Queue page shows Undo after AI queue change`);
-      if (w === 1280) {
-        await p.screenshot({ path: path.join(SHOTS, `pr1-queue-undo-${w}.png`) });
+      if (w === 1280 || w === 412) {
+        // Wait for browser player to settle instead of capturing "Starting..." spinner
+        await p.waitForFunction(() => {
+          const s = document.querySelector('.bar .sub, #npbar, .bar')?.textContent || '';
+          return !/Starting on/i.test(s);
+        }, null, { timeout: 3000 }).catch(() => {});
+        await sleep(120);
+        await p.screenshot({ path: path.join(SHOTS, w === 1280 ? `pr1-queue-undo-${w}.png` : `pr1-queue-${w}.png`) });
       }
 
       // Now queue is non-empty (Kiasmos at track 0): advance index/save position, then Add to end & Save as collection
       await p.click('#qask');
       await p.waitForSelector('#aiinput', { timeout: 4000 });
-      await p.fill('#aiinput', 'back to King Tubby dub');
+      await p.fill('#aiinput', 'back to Augustus Pablo dub');
       await p.click('#aisubmit');
       await p.waitForSelector('#aiplaynow', { timeout: 4000 });
       check(!!(await p.$('#aiaddend')), `${tag} Non-empty queue offers Play now and Add to end instead of overwriting`);
+      if (w === 412) {
+        await p.screenshot({ path: path.join(SHOTS, 'pr1-ask-existing-412.png') });
+      }
       await p.click('#aiaddend');
       await sleep(100);
       await p.click('#aisavecol');

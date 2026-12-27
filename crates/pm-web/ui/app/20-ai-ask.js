@@ -71,7 +71,7 @@
         + `<label class="field"><span>Model</span><input class="input" id="aimodel" value="${esc(cfg.model || '')}" placeholder="gpt-4o-mini or llama3.2" autocomplete="off" spellcheck="false" aria-label="AI model"></label>`
         + `<label class="field"><span>API key</span><input class="input" id="aikey" type="password" autocomplete="new-password" placeholder="${cfg.has_key ? 'Key saved (enter to replace)' : cfg.provider === 'openai_compatible' ? 'Optional for local Ollama' : 'API key'}" aria-label="AI API key"></label>`
         + `<p class="muted small" id="aikeynote" hidden></p>`
-        + `<p class="muted small">${esc(cfg.disclosure || 'Sends only song titles, artists, albums, years, durations, tags and library summary (or current queue) to this server. Never sends listening history, Pubky account names or sign-ins.')}</p>`
+        + `<p class="muted small">${esc(cfg.disclosure || 'Sends your request, current queue, library summary, and matching song details (titles, artists, albums, years, lengths, and tags) to this AI server; never sends listening history, Pubky names, or Pubky keys.')}</p>`
         + `<div class="actions"><button class="btn primary" id="aisave" type="submit">Save</button><button class="btn" id="aitest" type="button">Test</button>${cfg.has_key ? '<button class="btn ghost sm" id="aiclear" type="button">Remove key</button>' : ''}</div>`
         + `<p class="small" id="aitestout" role="status" hidden></p>`
         + `</div></div></form>`;
@@ -345,11 +345,14 @@
       aiUndoMap().set(zid, snap);
       syncAiControls();
       if (state.view === 'queue') render();
-      toast(how === 'replace' ? `Queued ${countOf(items.length, 'songs')}` : `Added ${countOf(items.length, 'songs')} to end of queue`, '', {
-        label: 'Undo',
-        run: () => undoAiQueue(zid).catch((e) => toast(e.message, 'error')),
-      });
-      return true;
+      const note = how === 'replace' ? `Queued ${countOf(items.length, 'songs')}` : `Added ${countOf(items.length, 'songs')} to end of queue`;
+      if (!(askDialogOpen && askDialogOpen.isConnected && askDialogOpen.open)) {
+        toast(note, '', {
+          label: 'Undo',
+          run: () => undoAiQueue(zid).catch((e) => toast(e.message, 'error')),
+        });
+      }
+      return note;
     }
 
     const wait = how === 'replace' ? startWait('play', zid, items[0].title || '', true, true) : null;
@@ -382,11 +385,14 @@
       if (how === 'replace') startSent(wait);
       refreshQueue();
       if (state.view === 'queue') render();
-      toast(how === 'replace' ? `Playing ${countOf(items.length, 'songs')}` : `Added ${countOf(items.length, 'songs')} to end of queue`, '', {
-        label: 'Undo',
-        run: () => undoAiQueue(zid).catch((e) => toast(e.message, 'error')),
-      });
-      return true;
+      const note = how === 'replace' ? `Playing ${countOf(items.length, 'songs')}` : `Added ${countOf(items.length, 'songs')} to end of queue`;
+      if (!(askDialogOpen && askDialogOpen.isConnected && askDialogOpen.open)) {
+        toast(note, '', {
+          label: 'Undo',
+          run: () => undoAiQueue(zid).catch((e) => toast(e.message, 'error')),
+        });
+      }
+      return note;
     } catch (e) {
       if (how === 'replace') startFail(e.message, false, wait);
       else toast(e.message, 'error');
@@ -408,7 +414,7 @@
     const zid = state.zone || BROWSER;
     const zObj = zid === BROWSER ? null : state.zones[zid];
     const zLabel = zid === BROWSER ? hereName() : ((zObj && zObj.name) || 'Zone');
-    const sess = aiSessionMap().get(zid) || { reach: 'me', history: [], last: null, applied: false, appliedHow: null };
+    const sess = aiSessionMap().get(zid) || { reach: 'me', history: [], last: null, lastPrompt: '', applied: false, appliedHow: null, queueNote: '' };
     aiSessionMap().set(zid, sess);
 
     const d = document.createElement('dialog');
@@ -481,34 +487,44 @@
       const hasExisting = !queueEmpty(zid);
       const canSaveCol = !isListener() && offers('collections');
       const canSaveSmart = !isListener() && can('owner_music') && !!r.suggested_rules;
-      resEl.innerHTML = `<p class="ai-reply">${esc(r.reply)}${r.dropped_count ? ` <span class="muted small">(${countOf(r.dropped_count, 'unplayable picks')} left out)</span>` : ''}</p>`
+      const undoBtnHtml = aiUndoAvailable(zid) ? `<button class="btn ghost sm" type="button" id="aiundo">Undo</button>` : '';
+      const queueStatus = sess.queueNote || undoBtnHtml
+        ? `<div class="ai-queue-status" role="status"><span class="muted small">${esc(sess.queueNote || '')}</span>${undoBtnHtml}</div>`
+        : '';
+      resEl.innerHTML = (sess.lastPrompt ? `<p class="muted small ai-asked">You asked: “${esc(sess.lastPrompt)}”</p>` : '')
+        + `<p class="ai-reply">${esc(r.reply)}${r.dropped_count ? ` <span class="muted small">(${countOf(r.dropped_count, 'suggestions')} not shown because they didn’t match a playable song)</span>` : ''}</p>`
         + (!sess.applied && hasExisting ? `<div class="ai-actions" role="group" aria-label="How to queue these songs"><button class="btn primary" type="button" id="aiplaynow">${icon('play')} Play now</button><button class="btn" type="button" id="aiaddend">${icon('plus')} Add to end</button></div>` : '')
-        + `<div class="list ai-picks">${r.picks.map((p, k) => `<div class="list-row ai-pick-row"><span class="num">${k + 1}</span><div class="grow"><div class="name">${esc(p.title)}</div><div class="sub">${esc(p.artist)}</div><div class="sub ai-pick-reason">${esc(p.reason)}</div></div><span class="muted small">${p.duration_ms ? fmt(p.duration_ms) : ''}</span></div>`).join('')}</div>`
+        + `<div class="list ai-picks">${r.picks.map((p) => `<div class="list-row ai-pick-row">${aiCoverHtml(p.title, p.image)}<div class="grow"><div class="name">${esc(p.title)}</div><div class="sub">${esc(p.artist)}</div><div class="sub ai-pick-reason">${esc(p.reason)}</div></div><span class="muted small">${p.duration_ms ? fmt(p.duration_ms) : ''}</span></div>`).join('')}</div>`
+        + queueStatus
         + `<div class="ai-actions ai-save-row">`
-        + (aiUndoAvailable(zid) ? `<button class="btn ghost sm" type="button" id="aiundo">Undo</button>` : '')
         + (canSaveCol ? `<input class="input sm" id="aisavename" value="${esc(r.title_suggestion || '')}" placeholder="Collection name" aria-label="Collection name"><button class="btn sm" type="button" id="aisavecol">${icon('playlist')} Save as collection</button>` : '')
         + (canSaveSmart ? `<button class="btn sm" type="button" id="aisavesmart">${icon('tag')} Keep it fresh</button>` : '')
         + `</div>`;
 
       const pn = $('#aiplaynow', resEl);
       if (pn) pn.onclick = (ev) => busy(pn, async () => {
-        if (await applyAiPicks(zid, r.picks, 'replace')) {
+        const note = await applyAiPicks(zid, r.picks, 'replace');
+        if (note) {
           sess.applied = true;
           sess.appliedHow = 'replace';
+          sess.queueNote = note;
           paintResult();
         }
       }, ev);
       const ae = $('#aiaddend', resEl);
       if (ae) ae.onclick = (ev) => busy(ae, async () => {
-        if (await applyAiPicks(zid, r.picks, 'end')) {
+        const note = await applyAiPicks(zid, r.picks, 'end');
+        if (note) {
           sess.applied = true;
           sess.appliedHow = 'end';
+          sess.queueNote = note;
           paintResult();
         }
       }, ev);
       const un = $('#aiundo', resEl);
       if (un) un.onclick = (ev) => busy(un, async () => {
         await undoAiQueue(zid);
+        sess.queueNote = '';
         paintResult();
       }, ev);
       const sc = $('#aisavecol', resEl);
@@ -577,15 +593,19 @@
         sess.history.push({ role: 'user', text: prompt }, { role: 'assistant', text: res.reply });
         if (sess.history.length > 8) sess.history = sess.history.slice(-8);
         sess.last = res;
+        sess.lastPrompt = prompt;
         sess.applied = false;
         sess.appliedHow = null;
+        sess.queueNote = '';
         inp.value = '';
         inp.placeholder = 'Change it… e.g. fewer vocals, swap the third one';
         if (queueEmpty(zid)) {
           try {
-            if (await applyAiPicks(zid, res.picks, 'replace')) {
+            const note = await applyAiPicks(zid, res.picks, 'replace');
+            if (note) {
               sess.applied = true;
               sess.appliedHow = 'replace';
+              sess.queueNote = note;
             }
           } catch (applyErr) {
             toast((applyErr && applyErr.message) || 'Could not queue songs', 'error');
@@ -607,5 +627,6 @@
     showFieldDialog(d, inp, {});
   };
 
-  const AI_DISCLOSURE_SHORT = () => 'Sends titles, artists, albums, tags & summary only';
+  const aiCoverHtml = (title, img) => `<span class="thumbwrap">${rowMono(title)}${safeImg(img) ? `<img class="thumb" src="${esc(safeImg(img))}" alt="" loading="lazy" data-err="remove">` : ''}</span>`;
+  const AI_DISCLOSURE_SHORT = () => 'Sends your request, queue, library summary, and matching song details (titles, artists, albums, years, lengths, tags); no Pubky names or keys.';
   { const ao = $('#askopen'); if (ao) ao.onclick = () => openAskDialog(); }
