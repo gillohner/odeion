@@ -300,7 +300,10 @@
     return true;
   };
 
-  const undoAiQueue = async (zid = state.zone) => {
+  let askDialogOpen = null;
+  const askDialogVisible = () => !!(askDialogOpen && askDialogOpen.isConnected && askDialogOpen.open);
+
+  const undoAiQueue = async (zid = state.zone, quiet = false) => {
     const snap = aiUndoMap().get(zid);
     if (!snap) return false;
     await restoreZoneSnapshot(snap);
@@ -309,9 +312,10 @@
     if (sess) {
       sess.applied = false;
       sess.appliedHow = null;
+      sess.queueNote = '';
     }
     syncAiControls();
-    toast('Restored the previous queue');
+    if (!quiet && !askDialogVisible()) toast('Restored the previous queue');
     return true;
   };
 
@@ -346,7 +350,7 @@
       syncAiControls();
       if (state.view === 'queue') render();
       const note = how === 'replace' ? `Queued ${countOf(items.length, 'songs')}` : `Added ${countOf(items.length, 'songs')} to end of queue`;
-      if (!(askDialogOpen && askDialogOpen.isConnected && askDialogOpen.open)) {
+      if (!askDialogVisible()) {
         toast(note, '', {
           label: 'Undo',
           run: () => undoAiQueue(zid).catch((e) => toast(e.message, 'error')),
@@ -386,7 +390,7 @@
       refreshQueue();
       if (state.view === 'queue') render();
       const note = how === 'replace' ? `Playing ${countOf(items.length, 'songs')}` : `Added ${countOf(items.length, 'songs')} to end of queue`;
-      if (!(askDialogOpen && askDialogOpen.isConnected && askDialogOpen.open)) {
+      if (!askDialogVisible()) {
         toast(note, '', {
           label: 'Undo',
           run: () => undoAiQueue(zid).catch((e) => toast(e.message, 'error')),
@@ -400,7 +404,6 @@
     }
   };
 
-  let askDialogOpen = null;
   const openAskDialog = (initialPrompt = '') => {
     if (!aiReady()) {
       toast('Set up AI in Settings first', 'error');
@@ -422,7 +425,7 @@
     d.innerHTML = `<div class="ai-head"><h2>Ask for music</h2><button class="icon-btn" type="button" data-close aria-label="Close">${icon('close')}</button></div>`
       + `<p class="muted small ai-zone-note">For <strong>${esc(zLabel)}</strong> · ${esc(AI_DISCLOSURE_SHORT())}</p>`
       + (offers('pubky') || phoneMode() ? `<div class="chips ai-reach" role="radiogroup" aria-label="Tags from">${AI_REACHES.map(([k, l]) => `<button type="button" class="chip scope ${sess.reach === k ? 'on' : ''}" role="radio" aria-checked="${sess.reach === k}" data-aireach="${k}">${esc(l)}</button>`).join('')}</div>` : '')
-      + `<form class="ai-form" id="aiformask"><input class="input" id="aiinput" placeholder="${sess.last ? 'Change it… e.g. fewer vocals, swap the third one' : 'e.g. rainy evening dub, an hour, mostly my music'}" value="${esc(initialPrompt)}" autocomplete="off"><button class="btn primary" id="aisubmit" type="submit">Ask</button><button class="btn ghost" id="aistop" type="button" hidden>Stop</button></form>`
+      + `<form class="ai-form" id="aiformask"><input class="input" id="aiinput" placeholder="${sess.last ? 'e.g. fewer vocals' : 'e.g. rainy evening dub'}" value="${esc(initialPrompt)}" autocomplete="off"><button class="btn primary" id="aisubmit" type="submit">Ask</button><button class="btn ghost" id="aistop" type="button" hidden>Stop</button></form>`
       + `<div class="ai-loading" id="ailoading" hidden role="status"><span class="spin" aria-hidden="true"></span><span>Looking through your music…</span></div>`
       + `<div class="notice warn" id="aierr" role="alert" hidden></div>`
       + `<div id="airesult"></div>`;
@@ -487,13 +490,16 @@
       const hasExisting = !queueEmpty(zid);
       const canSaveCol = !isListener() && offers('collections');
       const canSaveSmart = !isListener() && can('owner_music') && !!r.suggested_rules;
-      const undoBtnHtml = aiUndoAvailable(zid) ? `<button class="btn ghost sm" type="button" id="aiundo">Undo</button>` : '';
+      const waitingChoice = !sess.applied && hasExisting;
+      const isQueueNote = /^(Queued|Playing|Added)\b/.test(sess.queueNote || '');
+      const undoLabel = isQueueNote ? 'Undo' : 'Undo last queue change';
+      const undoBtnHtml = aiUndoAvailable(zid) ? `<button class="btn ghost sm" type="button" id="aiundo">${esc(undoLabel)}</button>` : '';
       const queueStatus = sess.queueNote || undoBtnHtml
         ? `<div class="ai-queue-status" role="status"><span class="muted small">${esc(sess.queueNote || '')}</span>${undoBtnHtml}</div>`
         : '';
       resEl.innerHTML = (sess.lastPrompt ? `<p class="muted small ai-asked">You asked: “${esc(sess.lastPrompt)}”</p>` : '')
-        + `<p class="ai-reply">${esc(r.reply)}${r.dropped_count ? ` <span class="muted small">(${countOf(r.dropped_count, 'suggestions')} not shown because they didn’t match a playable song)</span>` : ''}</p>`
-        + (!sess.applied && hasExisting ? `<div class="ai-actions" role="group" aria-label="How to queue these songs"><button class="btn primary" type="button" id="aiplaynow">${icon('play')} Play now</button><button class="btn" type="button" id="aiaddend">${icon('plus')} Add to end</button></div>` : '')
+        + `<p class="ai-reply">${esc(r.reply)}</p>`
+        + (waitingChoice ? `<div class="ai-actions" role="group" aria-label="How to queue these songs"><button class="btn primary" type="button" id="aiplaynow">${icon('play')} Play now</button><button class="btn" type="button" id="aiaddend">${icon('plus')} Add to end</button></div>` : '')
         + `<div class="list ai-picks">${r.picks.map((p) => `<div class="list-row ai-pick-row">${aiCoverHtml(p.title, p.image)}<div class="grow"><div class="name">${esc(p.title)}</div><div class="sub">${esc(p.artist)}</div><div class="sub ai-pick-reason">${esc(p.reason)}</div></div><span class="muted small">${p.duration_ms ? fmt(p.duration_ms) : ''}</span></div>`).join('')}</div>`
         + queueStatus
         + `<div class="ai-actions ai-save-row">`
@@ -523,9 +529,10 @@
       }, ev);
       const un = $('#aiundo', resEl);
       if (un) un.onclick = (ev) => busy(un, async () => {
-        await undoAiQueue(zid);
-        sess.queueNote = '';
-        paintResult();
+        if (await undoAiQueue(zid, true)) {
+          sess.queueNote = 'Restored the previous queue.';
+          paintResult();
+        }
       }, ev);
       const sc = $('#aisavecol', resEl);
       if (sc) sc.onclick = (ev) => busy(sc, async () => {
@@ -539,7 +546,15 @@
         if (res && res.playlist && res.playlist.summary) {
           await collectionMade(res.playlist.summary);
           const skipped = Array.isArray(res.skipped) ? res.skipped.length : 0;
-          toast(skipped ? `Saved “${res.playlist.summary.name}”; ${countOf(skipped, 'songs')} left out` : `Saved private collection “${res.playlist.summary.name}”`);
+          const msg = skipped
+            ? `Saved “${res.playlist.summary.name}”; ${countOf(skipped, 'songs')} left out`
+            : `Saved private collection “${res.playlist.summary.name}”`;
+          if (askDialogVisible()) {
+            sess.queueNote = msg;
+            paintResult();
+          } else {
+            toast(msg);
+          }
         }
       }, ev);
       const ss = $('#aisavesmart', resEl);
@@ -547,7 +562,13 @@
         const nameInp = $('#aisavename', resEl);
         const name = (nameInp && nameInp.value.trim()) || r.title_suggestion || 'AI Smart Collection';
         const created = await api('POST', '/smart', { ...r.suggested_rules, name });
-        toast(`Saved “${(created && created.name) || name}” (keeps fresh)`);
+        const msg = `Saved “${(created && created.name) || name}”. It stays up to date.`;
+        if (askDialogVisible()) {
+          sess.queueNote = msg;
+          paintResult();
+        } else {
+          toast(msg);
+        }
       }, ev);
     };
 
@@ -598,7 +619,7 @@
         sess.appliedHow = null;
         sess.queueNote = '';
         inp.value = '';
-        inp.placeholder = 'Change it… e.g. fewer vocals, swap the third one';
+        inp.placeholder = 'e.g. fewer vocals';
         if (queueEmpty(zid)) {
           try {
             const note = await applyAiPicks(zid, res.picks, 'replace');
