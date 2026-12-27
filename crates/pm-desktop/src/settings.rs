@@ -16,10 +16,14 @@ pub struct Settings {
     /// The node's iroh key (from its record, ADR 0013): reach it from anywhere.
     #[serde(default)]
     pub iroh: String,
-    /// Whose node it is (z32), from the identity whose record named it: a sign-in to the node is
-    /// only ever approved by them. Empty for a node connected by address.
+    /// Whose node it is (z32), as the node said when the person agreed to sign in there. Empty for
+    /// a node connected with a token typed by hand, and until the node has said it.
     #[serde(default)]
     pub owner: String,
+    /// The person this device signs in as (z32): the owner, or someone with music access on their
+    /// node. Only they approve its next sign-in. Empty for a node connected with a token.
+    #[serde(default)]
+    pub account: String,
     /// This run only: the local end of the iroh tunnel (`http://127.0.0.1:<port>`) when the node is
     /// reached through it; empty when `node_url` answers directly.
     #[serde(skip)]
@@ -35,6 +39,7 @@ impl Settings {
             node_id: String::new(),
             iroh: String::new(),
             owner: String::new(),
+            account: String::new(),
             via: String::new(),
         }
     }
@@ -46,6 +51,12 @@ impl Settings {
         } else {
             &self.via
         }
+    }
+
+    /// Whether this device signs in as someone with music access on another person's node, not as
+    /// its owner: the owner's routes are not for it.
+    pub fn listener(&self) -> bool {
+        !self.owner.is_empty() && !self.account.is_empty() && self.owner != self.account
     }
 
     /// `scheme://host:port` of the node, as the web UI's page origin.
@@ -67,7 +78,11 @@ pub fn normalize_url(input: &str) -> String {
 }
 
 pub fn load(path: &Path) -> Option<Settings> {
-    let s: Settings = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let mut s: Settings = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    // Saved when only a node's owner could sign in: the owner is the person
+    if s.account.is_empty() {
+        s.account = s.owner.clone();
+    }
     (!s.node_url.trim().is_empty()).then_some(s)
 }
 
@@ -153,6 +168,31 @@ mod tests {
         assert_eq!(load(&path).unwrap().node_url, "http://b:2");
         save(&path, None).unwrap();
         assert_eq!(load(&path), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file from before the app told the person and the node's owner apart: the owner it names
+    /// is who signed in, so they still are the ones to approve. Someone else on that node is kept
+    /// apart from its owner.
+    #[test]
+    fn the_person_and_the_nodes_owner_are_kept_apart() {
+        let dir = std::env::temp_dir().join(format!("pm-desktop-person-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("node.json");
+        std::fs::write(&path, br#"{"node_url":"http://b:2","token":"x","owner":"olga"}"#).unwrap();
+        let old = load(&path).unwrap();
+        assert_eq!((old.account.as_str(), old.owner.as_str()), ("olga", "olga"));
+        assert!(!old.listener(), "the owner");
+        let mut s = old.clone();
+        s.account = "anna".into();
+        save(&path, Some(&s)).unwrap();
+        let again = load(&path).unwrap();
+        assert_eq!((again.account.as_str(), again.owner.as_str()), ("anna", "olga"));
+        assert!(again.listener());
+        assert!(
+            !Settings::new("http://b:2", "tok").listener(),
+            "a token typed by hand"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

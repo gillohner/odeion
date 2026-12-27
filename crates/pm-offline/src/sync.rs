@@ -354,15 +354,25 @@ fn ensure_node(store: &Store, info: &Value) -> Result<()> {
 /// how many were sent or refused for good.
 pub async fn flush(store: &Store, node: &Node) -> Result<usize> {
     ensure_node(store, &node.get("/v1/info").await?)?;
-    flush_queue(store, node).await
+    let me = node.get("/v1/me").await.ok();
+    flush_queue(store, node, keeps_plays(me.as_ref())).await
 }
 
-async fn flush_queue(store: &Store, node: &Node) -> Result<usize> {
+/// Whether the node keeps this person's plays (`/v1/me`): the play history is its owner's
+/// (`owner_music` in `can`). A node that doesn't say is sent them, as before.
+fn keeps_plays(me: Option<&Value>) -> bool {
+    me.and_then(|m| m.get("can")?.as_array())
+        .is_none_or(|can| can.iter().any(|c| c == "owner_music"))
+}
+
+async fn flush_queue(store: &Store, node: &Node, keeps_plays: bool) -> Result<usize> {
     let events = store.queued();
     let mut done = 0;
     let mut stop = None;
     for e in &events {
         let r = match e {
+            // Sent, it would be refused, and hold up everything queued after it
+            Event::Play { .. } if !keeps_plays => Ok(()),
             Event::Play { track_id, at } => node
                 .json(
                     Method::POST,
@@ -762,7 +772,7 @@ pub async fn sync(store: &Store, node: &Node, opts: &SyncOptions) -> Result<Sync
     )
     .await?;
     let mut report = SyncReport {
-        sent: flush_queue(store, node).await?,
+        sent: flush_queue(store, node, keeps_plays(me.as_ref())).await?,
         ..Default::default()
     };
     cache_ui(store, node).await;

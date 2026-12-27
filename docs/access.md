@@ -13,7 +13,7 @@ route that names no capability is the owner's alone, and the tests fail until it
 | Anything with the API token | `PM_TOKEN`, `[api] token` or the token the node made (`<data>/api-token`): scripts, and apps not yet given a password of their own | owner |
 | An app with an app password | one the owner made for it in Settings › This node › Apps: Home Assistant, a Subsonic app (as its password), a script | app |
 | A node without an API token (it then listens on its own machine only) | only requests from the node's own machine, addressed to `127.0.0.1` or `localhost` | owner |
-| A person you gave music access | logged in with Pubky Ring as someone in People with music on | listener |
+| A person you gave music access | logged in with Pubky Ring as someone in People with music on, in a browser or in the app | listener |
 | A party guest | joined with a party's link | guest |
 
 Remote access (iroh) and a tunnel carry the same sign-ins; they add no role.
@@ -74,6 +74,10 @@ another listener's. What they read of the library shows file names, not the owne
   hash of it, with what the browser or app said it is, when it signed in, the day it was last used and
   whether it came from outside the node's own network. The node keeps at most 20 browsers and 50
   apps for the owner and 10 sign-ins for each person; one more ends the oldest.
+- The app signs in only the account the person started with. On a node that belongs to someone else,
+  or found by its address, it first names the owner (as the node says it) and asks Pubky Ring after
+  the person agrees; a node that has another owner later is asked about again. As a listener's, the
+  app adds no zone for its device: that is the owner's (`zone_manage`).
 - `GET /v1/me/sign-ins` lists the caller's own; `DELETE /v1/me/sign-ins/{id}` ends one and
   `DELETE /v1/me/sign-ins` all but the one asking. The owner ends a person's with
   `DELETE /v1/people/{key}/sign-ins[/{id}]` (Settings › This node).

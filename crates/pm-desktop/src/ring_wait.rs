@@ -441,7 +441,7 @@ pub async fn approval<F: Pending>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
@@ -638,7 +638,7 @@ mod tests {
     }
 
     /// The tests share the screen flags and the sign-in counter: one at a time.
-    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(crate) static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn soon() -> Stop {
         Stop::begin(Duration::from_secs(60))

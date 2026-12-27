@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-27
+
+- **The desktop and Android app also signs in people with music access on someone's node, not only its owner.** The app says whose node it is and asks Pubky Ring only after you press *Sign in as …*; before, it ended with *This node says it belongs to someone else*. A node found by its address no longer needs the API token: leave it empty to sign in with Pubky Ring. Without music access, the app names both accounts and says who can give it. Your device doesn't become a zone on someone else's node, and what you play there offline no longer stops your downloads from updating. Tests: `crates/pm-desktop/src/node.rs`, `crates/pm-desktop/src/lib.rs`, `crates/pm-desktop/src/player.rs`, `crates/pm-offline/tests/offline.rs`, `tools/ui-connect-phone.js`.
+
 ### 2026-12-26
 
 - **Service errors now name Last.fm, the Internet Archive, YouTube, and your homeserver cleanly without sending you to *Music services* for services set up elsewhere, and tapping between tag suggestions or scrolling them closes an empty tag box.** Keeping focus in a hero tag box while suggestions finish loading no longer lets suggestions steal focus, and a second tap on *Try again* for an artist's releases or bookmarked albums keeps keyboard focus on the page even when focus started elsewhere. Tests: `tools/ui-failed-reads.js`, `tools/ui-phone-hero-tags-and-zone.js`, `tools/ui-item-match-and-relretry-focus.js`, `tools/ui-library-sort.js`.

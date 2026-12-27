@@ -29,6 +29,8 @@ struct Seen {
     /// A stale manifest or an unknown-length file response.
     manifest_bytes: Option<u64>,
     chunked: bool,
+    /// Who asks: someone with music access, not the node's owner.
+    listener: bool,
 }
 
 type Fake = Arc<Mutex<Seen>>;
@@ -131,6 +133,9 @@ async fn download(State(f): State<Fake>, Path(id): Path<i64>, h: HeaderMap) -> R
 }
 
 async fn history(State(f): State<Fake>, Json(b): Json<Value>) -> Response {
+    if f.lock().unwrap().listener {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "the owner's"}))).into_response();
+    }
     if b["track_id"] == 555 {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "track 555"}))).into_response();
     }
@@ -157,7 +162,13 @@ fn fake_node(f: Fake) -> Router {
         )
         .route(
             "/v1/me",
-            get(|| async { Json(json!({"role": "owner", "zones": []})) }),
+            get(|State(f): State<Fake>| async move {
+                Json(if f.lock().unwrap().listener {
+                    json!({"role": "listener", "zones": [], "can": ["session", "library", "collections", "own"]})
+                } else {
+                    json!({"role": "owner", "zones": []})
+                })
+            }),
         )
         .route(
             "/v1/devices/{id}",
@@ -589,6 +600,33 @@ async fn a_kept_playlist_goes_only_when_deleted() {
         store.index().playlists.is_empty(),
         "gone when deleted on the node"
     );
+}
+
+/// Someone with music access: the node keeps no plays of theirs (the history is its owner's), so
+/// those aren't sent. Sent, each was refused and held up the hearts after it and every later sync.
+#[tokio::test]
+async fn a_listeners_offline_plays_do_not_hold_up_the_sync() {
+    let seen: Fake = Arc::default();
+    seen.lock().unwrap().listener = true;
+    let base = start_node(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    store.push(Event::Play { track_id: 1, at: 10 }).unwrap();
+    store
+        .push(Event::Favourite {
+            track_id: 1,
+            on: true,
+            at: 11,
+        })
+        .unwrap();
+    let node = Node::new(&base, "tok").unwrap();
+    pm_offline::sync(&store, &node, &opts())
+        .await
+        .expect("the sync goes on");
+    assert!(store.queued().is_empty(), "nothing waits");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.hearts_on.len(), 1, "their bookmark arrived");
+    assert!(seen.plays.is_empty());
 }
 
 /// A raw request, to send any `Host` and path.

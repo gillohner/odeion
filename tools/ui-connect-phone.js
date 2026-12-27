@@ -1,5 +1,5 @@
 // The app's connect page (crates/pm-desktop/ui): one sign-in button, Passport, quiet address
-// toggle, all four outcomes, Step 2 announcement & auto-open, failed record read, and saved state.
+// toggle, all outcomes (someone else's node asked about first), Step 2 announcement & auto-open, failed record read, and saved state.
 //   node tools/ui-connect-phone.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -46,6 +46,9 @@ const STUB = (answers) => {
         if (cmd === 'retry_sign_in' && answers.retry_late) return new Promise((resolve) => { window.__retryDone = resolve; });
         if (cmd === 'retry_sign_in' && answers.retry_error) return Promise.reject(answers.retry_error);
         if (cmd === 'use_phone_for_now' && answers.phone_now_outcome) return Promise.resolve(answers.phone_now_outcome);
+        // Someone else's node, asked about first: the press on it answers when the test says so
+        if (cmd === 'sign_in_there') return new Promise((resolve, reject) => { window.__thereDone = resolve; window.__thereFails = reject; });
+        if (cmd === 'open_saved' && answers.saved_outcome) return Promise.resolve(answers.saved_outcome);
         const notice = answers[`${cmd}_notice`];
         if (notice && !window.__calls.slice(0, -1).includes(cmd)) return Promise.resolve(notice);
         if (cmd === 'sign_in' || cmd === 'open_phone' || cmd === 'open_saved' || cmd === 'retry_sign_in') return new Promise(() => {});
@@ -57,8 +60,8 @@ const STUB = (answers) => {
   };
 };
 
-async function open(browser, answers) {
-  const ctx = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
+async function open(browser, answers, size) {
+  const ctx = await browser.newContext(size ? { viewport: size, hasTouch: true } : { viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
   const page = await ctx.newPage();
   await page.addInitScript(STUB, answers);
   await page.goto(PAGE);
@@ -268,6 +271,72 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
     const { ctx, page } = await open(browser, { saved: { node_url: 'http://192.168.1.10:7788' }, phone_saved: { pubky: 'x' } });
     const c = await calls(page);
     check(c.includes('open_saved') && !c.includes('open_phone') && !c.includes('phone_saved'), 'saved node still comes first');
+    await ctx.close();
+  }
+
+  // 7. The node is someone else's: the page names them, and Pubky Ring is asked only after the press
+  const OWNER = 'o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo';
+  const others = { outcome: 'others_node', node_name: 'Living room', node_url: 'http://192.168.1.20:7788', owner: OWNER, owner_name: 'Olga Marchetti', owner_key: 'o1gg…1ngo', account: 'Anna' };
+  const step2 = { url: plainReq.replace('secret=abc', 'secret=def'), qr_svg: '<svg></svg>', passport_url: plainPassport, step: 'Step 2 of 2: let this phone in to Living room', auto_open: true };
+  for (const [width, height] of [[390, 844], [1280, 800]]) {
+    const { ctx, page } = await open(browser, { sign_in_outcome: others, sign_in_once: true }, { width, height });
+    const rings = () => page.evaluate(() => window.__calls.filter((c) => c === 'open_ring').length);
+    await page.tap('#ring');
+    await page.waitForSelector('#others:not([hidden])', { timeout: 3000 });
+    const title = await page.textContent('#others-title'); const msg = await page.textContent('#others-msg'); const go = await page.textContent('#others-go');
+    check(title === 'This node belongs to Olga Marchetti', `${width}: the page names whose node it is ("${title}")`);
+    check(/Living room/.test(msg) && /o1gg…1ngo/.test(msg) && /signing in as Anna\./.test(msg) && go === 'Sign in as Anna', `${width}: node, the owner's key and the account that signs in ("${msg}" / "${go}")`);
+    check(/music access/.test(await page.textContent('#others-help')) && /doesn’t become a zone/.test(await page.textContent('#others-help')), `${width}: says what is needed and that this device is no zone`);
+    // (a request on its way isn't shown either: nothing for this node reaches Ring before the press)
+    await page.evaluate((p) => window.__emit('ring-url', p), step2);
+    await page.waitForTimeout(100);
+    check(!(await calls(page)).includes('sign_in_there') && await rings() === 0 && await visible(page, '#others') && !(await visible(page, '#ring-out')), `${width}: no Pubky Ring request before the press`);
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    check(wide <= 0, `${width}: nothing runs off the side (${wide})`);
+    await page.screenshot({ path: path.join(SHOTS, `connect-others-${width}.png`), fullPage: true });
+    await page.tap('#others-go');
+    check(await page.isDisabled('#others-go') && (await page.textContent('#others-go')) === 'Starting…', `${width}: the press shows at once and fires once`);
+    const sent = await page.evaluate(() => window.__args.filter((_, i) => window.__calls[i] === 'sign_in_there'));
+    check(sent.length === 1 && sent[0].owner === OWNER, `${width}: the yes is for the owner the page named`);
+    await page.evaluate((p) => window.__emit('ring-url', p), step2);
+    check(await visible(page, '#ring-out') && (await page.textContent('#ring-step')) === step2.step, `${width}: now Pubky Ring's request shows`);
+    // Refused: back at the start, with the reason
+    await page.evaluate(() => { window.__thereFails('Anna has no music access on this node. Olga Marchetti can give it in Settings › This node'); return new Promise((r) => setTimeout(r, 50)); });
+    check(await visible(page, '#connect') && !(await visible(page, '#ring-out')) && /Olga Marchetti can give it/.test(await page.textContent('#err')) && await page.isEnabled('#ring'), `${width}: no music access: the reason, and both sign-ins work again`);
+    await page.screenshot({ path: path.join(SHOTS, `connect-others-refused-${width}.png`), fullPage: true });
+    await ctx.close();
+  }
+  // 7b. Back ends it, and a later answer changes nothing
+  {
+    const { ctx, page } = await open(browser, { sign_in_outcome: others, sign_in_once: true });
+    await page.tap('#ring');
+    await page.waitForSelector('#others:not([hidden])', { timeout: 3000 });
+    await page.tap('#others-go');
+    await page.tap('#others-back');
+    check(await visible(page, '#connect') && (await calls(page)).includes('clear_sign_in'), 'someone else\'s node: Back shows the start and ends the sign-in');
+    await page.evaluate((late) => { window.__thereDone(late); return new Promise((r) => setTimeout(r, 50)); }, others);
+    check(await visible(page, '#connect') && !(await visible(page, '#others')), 'someone else\'s node: its late answer is not shown');
+    await ctx.close();
+  }
+  // 7c. By address without a token: nobody said who signs in, so the page names the owner first
+  {
+    const { ctx, page } = await open(browser, { connect_manual: { ...others, account: '', owner_name: 'o1gg…1ngo' } });
+    await page.tap('#manual-box summary');
+    await page.fill('#url', '192.168.1.20:7788');
+    await page.tap('#manual button[type=submit]');
+    await page.waitForSelector('#others:not([hidden])', { timeout: 3000 });
+    const msg = await page.textContent('#others-msg');
+    check((await page.textContent('#others-go')) === 'Sign in with Pubky Ring' && msg.split('o1gg…1ngo').length === 2 && !/signing in as/.test(msg), `by address: names the owner's key once and asks for Pubky Ring ("${msg}")`);
+    await page.screenshot({ path: path.join(SHOTS, 'connect-others-address.png'), fullPage: true });
+    await page.tap('#others-go');
+    await page.evaluate((p) => window.__emit('ring-url', p), { ...step2, step: undefined, auto_open: false });
+    check(await visible(page, '#ring-out') && (await page.evaluate(() => window.__opened.length)) === 0, 'by address: the request shows and opens nothing by itself');
+    await ctx.close();
+  }
+  // 7d. The saved node belongs to someone else now
+  {
+    const { ctx, page } = await open(browser, { saved: { node_url: 'http://192.168.1.20:7788' }, saved_outcome: others });
+    check(await visible(page, '#others') && !(await visible(page, '#saved')) && !(await calls(page)).includes('sign_in_there'), 'saved node with another owner: the page asks before anything else');
     await ctx.close();
   }
 
