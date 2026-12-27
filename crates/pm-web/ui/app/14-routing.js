@@ -391,7 +391,7 @@
     markTabs();
     const hasOfflineNav = document.body.classList.contains('offline') || document.body.classList.contains('app-dl') || (document.body.classList.contains('phone') && !document.body.classList.contains('no-songs'));
     $$('.nav-item').forEach((b) => { const wanted = tab || v; const target = v === 'downloads' && !hasOfflineNav ? 'library' : wanted; const on = b.dataset.view === target || (b.dataset.view === 'settings' && v === 'settings'); b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
-    $('#scrim').hidden = true; closePop();
+    $('#scrim').hidden = true; closePop(); closeMenu();
     // (the page takes Now playing's history entry. What had the focus when it opened is on the page this
     // one replaces: the focus goes to the mini player, not to a row about to go, which left it nowhere)
     if (!overlay.hidden) { npReturn = null; toggleNowPlaying(false, true); }

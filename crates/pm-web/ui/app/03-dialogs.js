@@ -167,6 +167,7 @@
     if (!ok) return;
     try {
       await api('DELETE', `/library/tracks/${id}`); toast('Removed from the library');
+      state.trackCache.delete('track:' + id); state.tracksOld.delete('track:' + id);
       // (the kept searches' answers lose the song now: the search on screen is drawn again from its
       // kept answer, not asked again, so it would list the song until started again; withoutTrack)
       const mark = { id: Number(id), path: null, back: false, since: restoredPaths.length }; removedTracks.push(mark);
@@ -235,7 +236,7 @@
   // With `field` ({label, value}) it shows a text field and resolves to {value, text}.
   // A Pubky key from what someone pasted or scanned: the bare key, `pubky<key>`, `pubky://<key>/…`
   // or `pk:<key>`; null when it isn't one.
-  const keyFrom = (raw) => { const k = bareKey(String(raw || '').trim()).split(/[/?#]/)[0].toLowerCase(); return /^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/.test(k) ? k : null; };
+  const keyFrom = (raw) => { const k = bareKey(String(raw || '').trim()).split(/[/?#]/)[0].toLowerCase(); return PUBKY_KEY_RE.test(k) ? k : null; };
   // Scanning a key's QR code with the camera, where the browser reads QR codes itself (no library)
   const canScan = () => 'BarcodeDetector' in window && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   const scanKey = () => new Promise((resolve) => {

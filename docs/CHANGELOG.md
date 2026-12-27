@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-27
+
+- **Navigating to another page without picking from an open menu now closes that menu automatically, and removing a library song clears its cached details.** Before, an open *⋯* or account menu could stay visible over the next page if navigation began from a debounced search or background update, and removing a song left its old artist links in memory for fallback rows. Tests: `tools/ui-menu-close-click.js`, `tools/ui-search-remove-song.js`.
+
 ### 2026-12-26
 
 - **Volume in *Now playing* and the volume panel now uses Mute and the slider without *−* and *+* buttons,** giving the slider the full width while keeping touch targets and safe first-touch behaviour. Tests: `tools/ui-nowplaying-phone.js`, `tools/ui-safari-remote.js`, `tools/ui-sound-pill-idle.js`, `tools/ui-zone-card-mute.js`.
