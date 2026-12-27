@@ -2030,6 +2030,38 @@ pub fn filter_ai_review_dismissed(res: &mut AiLibraryReviewResponse, dismissed_i
         .retain(|m| !set.contains(&m.dismiss_key.to_ascii_lowercase()));
 }
 
+/// Build a counts-only [`LibraryReviewResponse`] for the Home offer check without
+/// scanning tracks or building collection/album/tag groups.
+pub fn library_review_offer_from_counts(
+    tracks: usize,
+    albums: usize,
+    artists: usize,
+    dismissed_at_tracks: Option<usize>,
+) -> LibraryReviewResponse {
+    let offer_review = should_offer_library_review(tracks, 0, dismissed_at_tracks);
+    LibraryReviewResponse {
+        summary: LibraryReviewSummary {
+            tracks,
+            albums,
+            artists,
+            genres: Vec::new(),
+            decades: Vec::new(),
+            tags: Vec::new(),
+            top_artists: Vec::new(),
+            services: Vec::new(),
+        },
+        offer_review,
+        dismissed: dismissed_at_tracks.is_some() && !offer_review,
+        tracks_at_dismissal: dismissed_at_tracks,
+        dismissed_items: Vec::new(),
+        groups: Vec::new(),
+        missing_albums: Vec::new(),
+        untagged_groups: Vec::new(),
+        existing_rule_sigs: std::collections::HashSet::new(),
+        existing_song_sigs: std::collections::HashSet::new(),
+    }
+}
+
 /// Whether the one-time "Want me to go through your music?" prompt should show.
 /// Never offers below 3 songs. Dismissed state stays suppressed until substantial new music
 /// arrives (`>= max(25, 20%)`).

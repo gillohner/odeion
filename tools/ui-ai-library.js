@@ -221,6 +221,7 @@ function installLibraryRoutes(page, opts = {}) {
   const notThisCalls = [];
   const askCalls = [];
   const stopCalls = [];
+  const reviewCalls = [];
   const tagApplyCalls = [];
   const tagUndoCalls = [];
   const notThisList = [...(opts.notThis || [])];
@@ -260,6 +261,7 @@ function installLibraryRoutes(page, opts = {}) {
       });
     }
     if (url.pathname === '/v1/ai/library-review' && m === 'GET') {
+      reviewCalls.push(url.search || '');
       const body = opts.reviewBody ? opts.reviewBody(dismissed, notThisList) : sampleReviewBody(dismissed, notThisList);
       return route.fulfill({
         status: 200,
@@ -466,6 +468,7 @@ function installLibraryRoutes(page, opts = {}) {
     notThisCalls,
     askCalls,
     stopCalls,
+    reviewCalls,
     tagApplyCalls,
     tagUndoCalls,
     isDismissed: () => dismissed,
@@ -652,10 +655,12 @@ function installLibraryRoutes(page, opts = {}) {
       const tag = `${width}px`;
       await fx.go(p, '/');
       await p.locator('#aireview-banner').waitFor({ state: 'visible' });
+      check(tr.reviewCalls.includes('?offer=1'), `${tag} Home banner checks offer via ?offer=1`);
       await noOverflow(p, `${tag} Home banner`);
 
       await p.locator('#aireview-go').click();
       await p.locator('[data-aicolcard="0"]').waitFor({ state: 'visible' });
+      check(tr.reviewCalls.includes(''), `${tag} /ideas loads full /ai/library-review`);
       check(tr.askCalls.length === 1, `${tag} Yes takes a look -> /ideas auto-runs AI review`);
       check((await p.locator('#ideas-ai-res .ai-reply').textContent()).includes('24 songs'), `${tag} AI review reply rendered`);
       check((await p.locator('[data-aimiss="0"]').textContent()).includes('LesAlpx'), `${tag} verified missing music item rendered`);

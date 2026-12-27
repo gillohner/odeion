@@ -10,21 +10,21 @@
 use crate::accounts::{Caller, Role, Who, ASKING};
 use crate::state::NodeState;
 use crate::{ApiError, ApiResult};
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use pm_library::Library;
 use pm_model::{MusicUri, Track};
 use pm_pubky::ai::{
     append_dismiss_key, apply_not_this_filter, apply_settings_update, build_http_client,
-    build_non_ai_library_review, filter_ai_review_dismissed, normalize_reach, parse_synthetic_track_uri,
-    resolve_test_target, run_ask_loop, run_library_review_ask_loop, run_tag_proposals_loop,
-    should_offer_library_review, test_connection, AiConfig, AiLibraryReviewResponse, AiSecret,
-    AiSettingsUpdate, AiSettingsView, AiStatusView, AiTestRequest, AiTestResponse, AskCandidate,
-    AskLibrarySummary, AskRequest, AskResponse, AskSearchQuery, CandidateTag, LibraryReviewResponse,
-    ReviewSourceTrack, TagBatchApplyRequest, TagBatchUndoRequest, TagBatchUndoResponse,
-    TagProposalHttpRequest, TagProposalResponse, TagTargetItem, TagVocabCounts, UriTagsMap,
-    AI_API_KEY_SECRET, AI_CONFIG_KEY, AI_DISCLOSURE, AI_MAX_TAG_ITEMS,
+    build_non_ai_library_review, filter_ai_review_dismissed, library_review_offer_from_counts,
+    normalize_reach, parse_synthetic_track_uri, resolve_test_target, run_ask_loop,
+    run_library_review_ask_loop, run_tag_proposals_loop, should_offer_library_review, test_connection,
+    AiConfig, AiLibraryReviewResponse, AiSecret, AiSettingsUpdate, AiSettingsView, AiStatusView,
+    AiTestRequest, AiTestResponse, AskCandidate, AskLibrarySummary, AskRequest, AskResponse, AskSearchQuery,
+    CandidateTag, LibraryReviewResponse, ReviewSourceTrack, TagBatchApplyRequest, TagBatchUndoRequest,
+    TagBatchUndoResponse, TagProposalHttpRequest, TagProposalResponse, TagTargetItem, TagVocabCounts,
+    UriTagsMap, AI_API_KEY_SECRET, AI_CONFIG_KEY, AI_DISCLOSURE, AI_MAX_TAG_ITEMS,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1125,7 +1125,7 @@ async fn collect_caller_review(
     let is_listener = caller.role == Role::Listener;
     let dismiss_key = review_dismiss_key(caller);
     let not_this_key = review_not_this_key(caller);
-    let (source_tracks, stats_tracks, albums_count, artists_count, dismissed_at, not_this_items) = {
+    let (stats_tracks, albums_count, artists_count, dismissed_at, not_this_items, pending_map) = {
         let lib = s.library.lock().expect("library poisoned");
         let stats = lib.stats().unwrap_or_default();
         let dismissed_at = lib
@@ -1134,79 +1134,91 @@ async fn collect_caller_review(
             .flatten()
             .and_then(|v| v.parse::<usize>().ok());
         let not_this_items = load_not_this_items(&lib, &not_this_key);
-
-        let mut source_tracks = Vec::new();
-        let mut after = None;
-        loop {
-            let Ok(page) = lib.list_tracks(after, 1000) else {
-                break;
-            };
-            if page.is_empty() {
-                break;
-            }
-            after = page.last().and_then(|t| t.id);
-            for t in page {
-                let tid = t.id.map(|id| id.0);
-                let pub_url = t.publishable_uri().map(|u| u.to_url());
-                if is_listener && pub_url.is_none() {
-                    continue;
-                }
-                let uri = pub_url.clone().or_else(|| tid.map(|id| format!("track:{id}")));
-                let mut existing_tags: Vec<String> = pub_url
-                    .as_ref()
-                    .and_then(|u| uri_tags.get(&u.to_ascii_lowercase()))
-                    .map(|v| v.iter().map(|c| c.label.clone()).collect())
-                    .unwrap_or_default();
-                if !is_listener && pub_url.is_none() {
-                    if let Some(id) = tid {
-                        for l in crate::tags::pending_for_track(&lib, id) {
-                            if !existing_tags.iter().any(|e| e == &l) {
-                                existing_tags.push(l);
-                            }
-                        }
-                    }
-                }
-                let mut catalogue_tags = Vec::new();
-                for g in &t.genres {
-                    if let Ok(lbl) = pm_pubky::tags_util::normal_label(g) {
-                        catalogue_tags.push(CandidateTag {
-                            label: lbl,
-                            who: vec!["genre".into()],
-                        });
-                    }
-                }
-                let artist = t
-                    .artists
-                    .iter()
-                    .map(|a| a.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                source_tracks.push(ReviewSourceTrack {
-                    uri,
-                    track_id: tid,
-                    title: t.title.clone(),
-                    artist,
-                    album_id: t.album.as_ref().and_then(|a| a.id),
-                    album: t.album.as_ref().map(|a| a.title.clone()),
-                    album_artist: t.album.as_ref().and_then(|a| a.album_artist.clone()),
-                    disc_no: t.disc_no,
-                    track_no: t.track_no,
-                    year: t.album.as_ref().and_then(|a| a.year),
-                    genres: t.genres.clone(),
-                    existing_tags,
-                    catalogue_tags,
-                });
-            }
-        }
+        let pending_map = if !is_listener {
+            crate::tags::all_pending(&lib)
+        } else {
+            std::collections::BTreeMap::new()
+        };
         (
-            source_tracks,
             stats.tracks as usize,
             stats.albums as usize,
             stats.artists as usize,
             dismissed_at,
             not_this_items,
+            pending_map,
         )
     };
+
+    let mut source_tracks = Vec::with_capacity(stats_tracks.min(100_000));
+    let mut after = None;
+    loop {
+        let page = {
+            let lib = s.library.lock().expect("library poisoned");
+            lib.list_tracks(after, 1000)
+        };
+        let Ok(page) = page else {
+            break;
+        };
+        if page.is_empty() {
+            break;
+        }
+        after = page.last().and_then(|t| t.id);
+        for t in page {
+            let tid = t.id.map(|id| id.0);
+            let pub_url = t.publishable_uri().map(|u| u.to_url());
+            if is_listener && pub_url.is_none() {
+                continue;
+            }
+            let uri = pub_url.clone().or_else(|| tid.map(|id| format!("track:{id}")));
+            let mut existing_tags: Vec<String> = pub_url
+                .as_ref()
+                .and_then(|u| uri_tags.get(&u.to_ascii_lowercase()))
+                .map(|v| v.iter().map(|c| c.label.clone()).collect())
+                .unwrap_or_default();
+            if !is_listener && pub_url.is_none() {
+                if let Some(id) = tid {
+                    if let Some(list) = pending_map.get(&id) {
+                        for (l, _) in list {
+                            if !existing_tags.iter().any(|e| e == l) {
+                                existing_tags.push(l.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            let mut catalogue_tags = Vec::new();
+            for g in &t.genres {
+                if let Ok(lbl) = pm_pubky::tags_util::normal_label(g) {
+                    catalogue_tags.push(CandidateTag {
+                        label: lbl,
+                        who: vec!["genre".into()],
+                    });
+                }
+            }
+            let artist = t
+                .artists
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            source_tracks.push(ReviewSourceTrack {
+                uri,
+                track_id: tid,
+                title: t.title.clone(),
+                artist,
+                album_id: t.album.as_ref().and_then(|a| a.id),
+                album: t.album.as_ref().map(|a| a.title.clone()),
+                album_artist: t.album.as_ref().and_then(|a| a.album_artist.clone()),
+                disc_no: t.disc_no,
+                track_no: t.track_no,
+                year: t.album.as_ref().and_then(|a| a.year),
+                genres: t.genres.clone(),
+                existing_tags,
+                catalogue_tags,
+            });
+        }
+        tokio::task::yield_now().await;
+    }
 
     let (mut review, untagged_samples) = build_non_ai_library_review(
         &source_tracks,
@@ -1257,12 +1269,62 @@ pub(crate) async fn library_review_not_this(
     })))
 }
 
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct LibraryReviewQuery {
+    #[serde(default)]
+    offer: Option<String>,
+}
+
+fn wants_offer_only(offer: Option<&str>) -> bool {
+    offer.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 /// `GET /v1/ai/library-review` (owner + listeners). Works even when AI is off/unconfigured
 /// by returning non-AI groups by tag, genre, and decade alongside incomplete albums.
+/// With `?offer=1`, decides the Home offer from SQLite counts alone without scanning tracks.
 pub(crate) async fn library_review(
     State(s): State<Arc<NodeState>>,
     Extension(caller): Extension<Caller>,
+    Query(query): Query<LibraryReviewQuery>,
 ) -> ApiResult<LibraryReviewResponse> {
+    if wants_offer_only(query.offer.as_deref()) {
+        let is_listener = caller.role == Role::Listener;
+        let dismiss_key = review_dismiss_key(&caller);
+        let (tracks, albums, artists, dismissed_at) = {
+            let lib = s.library.lock().expect("library poisoned");
+            let stats = lib.stats().unwrap_or_default();
+            let tracks = if is_listener {
+                lib.publishable_tracks_count().unwrap_or(0) as usize
+            } else {
+                stats.tracks as usize
+            };
+            let dismissed_at = lib
+                .get_setting(&dismiss_key)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<usize>().ok());
+            (
+                tracks,
+                if is_listener && tracks == 0 {
+                    0
+                } else {
+                    stats.albums as usize
+                },
+                if is_listener && tracks == 0 {
+                    0
+                } else {
+                    stats.artists as usize
+                },
+                dismissed_at,
+            )
+        };
+        return Ok(Json(library_review_offer_from_counts(
+            tracks,
+            albums,
+            artists,
+            dismissed_at,
+        )));
+    }
     let who = Who::of(&caller);
     let (review, _, _, _) = collect_caller_review(&s, &caller, &who).await;
     Ok(Json(review))

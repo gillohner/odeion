@@ -703,6 +703,19 @@ async fn phone_ai_tag_proposals_apply_and_undo() {
     assert_eq!(p_rev["dismissed"], false);
     assert!(!p_rev["groups"].as_array().unwrap().is_empty());
 
+    let (st, p_offer) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        "/v1/ai/library-review?offer=1",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "phone offer=1: {p_offer}");
+    assert_eq!(p_offer["offer_review"], true);
+    assert!(p_offer["groups"].as_array().unwrap().is_empty());
+
     let (st, _) = call_json(
         &http,
         &base,

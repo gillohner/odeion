@@ -3,6 +3,7 @@
 
   const invalidateAiReviewCache = () => {
     state.aiReviewCache = null;
+    state.aiReviewOfferCache = null;
   };
 
   const reviewTrackCover = (item) => {
@@ -107,11 +108,13 @@
       const noBtn = $('#aireview-no', box);
       if (noBtn) noBtn.onclick = (ev) => busy(noBtn, async () => {
         await api('POST', '/ai/library-review/dismiss');
+        const nextDismissed = { offer_review: false, dismissed: true };
+        state.aiReviewOfferCache = state.aiReviewOfferCache
+          ? { ...state.aiReviewOfferCache, ...nextDismissed }
+          : nextDismissed;
         if (state.aiReviewCache) {
           state.aiReviewCache.dismissed = true;
           state.aiReviewCache.offer_review = false;
-        } else {
-          state.aiReviewCache = { offer_review: false, dismissed: true };
         }
         box.innerHTML = '';
         box.hidden = true;
@@ -119,13 +122,14 @@
       }, ev);
     };
 
-    if (state.aiReviewCache) {
-      drawBanner(state.aiReviewCache);
+    const cached = state.aiReviewOfferCache || state.aiReviewCache;
+    if (cached) {
+      drawBanner(cached);
       return;
     }
-    api('GET', '/ai/library-review')
+    api('GET', '/ai/library-review?offer=1')
       .then((rev) => {
-        state.aiReviewCache = rev;
+        state.aiReviewOfferCache = rev;
         drawBanner(rev);
       })
       .catch(() => {

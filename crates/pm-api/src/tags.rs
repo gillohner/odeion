@@ -41,6 +41,10 @@ pub(crate) fn target_url(lib: &Library, r: &ItemRef) -> Result<String, ApiError>
     Ok(canonical_for(lib, r)?.to_url())
 }
 
+pub(crate) fn all_pending(lib: &Library) -> Pending {
+    pending(lib)
+}
+
 pub(crate) fn pending_for_track(lib: &Library, track_id: i64) -> Vec<String> {
     pending(lib)
         .get(&track_id)

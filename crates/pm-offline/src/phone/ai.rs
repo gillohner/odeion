@@ -4,19 +4,19 @@
 //! (`sign-ins.json`, mode 0600), never synced to the Pubky homeserver or vault.
 
 use super::{data, err, item, qobuz, songs, tidal, Phone};
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pm_pubky::ai::{
     append_dismiss_key, apply_not_this_filter, apply_settings_update, build_http_client,
-    build_non_ai_library_review, filter_ai_review_dismissed, normalize_reach, parse_synthetic_track_uri,
-    resolve_test_target, run_ask_loop, run_library_review_ask_loop, run_tag_proposals_loop, test_connection,
-    AiConfig, AiSecret, AiSettingsUpdate, AiSettingsView, AiStatusView, AiTestRequest, AiTestResponse,
-    AskCandidate, AskLibrarySummary, AskRequest, AskSearchQuery, CandidateTag, LibraryReviewResponse,
-    ReviewSourceTrack, TagBatchApplyRequest, TagBatchUndoRequest, TagProposalHttpRequest, TagTargetItem,
-    TagVocabCounts, UriTagsMap, AI_API_KEY_SECRET, AI_CONFIG_KEY, AI_DISCLOSURE, AI_MAX_TAG_ITEMS,
-    AI_TEST_TIMEOUT,
+    build_non_ai_library_review, filter_ai_review_dismissed, library_review_offer_from_counts,
+    normalize_reach, parse_synthetic_track_uri, resolve_test_target, run_ask_loop,
+    run_library_review_ask_loop, run_tag_proposals_loop, test_connection, AiConfig, AiSecret,
+    AiSettingsUpdate, AiSettingsView, AiStatusView, AiTestRequest, AiTestResponse, AskCandidate,
+    AskLibrarySummary, AskRequest, AskSearchQuery, CandidateTag, LibraryReviewResponse, ReviewSourceTrack,
+    TagBatchApplyRequest, TagBatchUndoRequest, TagProposalHttpRequest, TagTargetItem, TagVocabCounts,
+    UriTagsMap, AI_API_KEY_SECRET, AI_CONFIG_KEY, AI_DISCLOSURE, AI_MAX_TAG_ITEMS, AI_TEST_TIMEOUT,
 };
 use pm_sources::SessionStore;
 use std::collections::{HashMap, HashSet};
@@ -874,8 +874,42 @@ pub(crate) async fn library_review_not_this(
     .into_response()
 }
 
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct PhoneReviewQuery {
+    #[serde(default)]
+    offer: Option<String>,
+}
+
 /// `GET /v1/ai/library-review`.
-pub(crate) async fn library_review(State(p): State<Arc<Phone>>) -> Response {
+pub(crate) async fn library_review(
+    State(p): State<Arc<Phone>>,
+    Query(query): Query<PhoneReviewQuery>,
+) -> Response {
+    if query
+        .offer
+        .as_deref()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        let songs = p.songs.list();
+        let mut albums = HashSet::new();
+        let mut artists = HashSet::new();
+        for s in &songs {
+            if let Some(ref al) = s.album {
+                albums.insert(al.to_ascii_lowercase());
+            }
+            for ar in &s.artists {
+                artists.insert(ar.to_ascii_lowercase());
+            }
+        }
+        let dismissed_at = data::load(&p).ok().and_then(|l| l.ai_review_dismissed_tracks);
+        return Json(library_review_offer_from_counts(
+            songs.len(),
+            albums.len(),
+            artists.len(),
+            dismissed_at,
+        ))
+        .into_response();
+    }
     let (review, _, _, _) = collect_phone_review(&p);
     Json(review).into_response()
 }

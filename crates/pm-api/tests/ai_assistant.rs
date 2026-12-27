@@ -1931,6 +1931,19 @@ async fn ai_library_review_empty_offer_and_listener_visible_count() {
     assert_eq!(l_rev["offer_review"], true);
 
     // Listener "Not now" must store the count the listener sees (5), not whole library (35)
+    let (st, l_offer) = call(
+        &app,
+        Some(&listener),
+        Method::GET,
+        "/v1/ai/library-review?offer=1",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "listener offer=1: {l_offer}");
+    assert_eq!(l_offer["offer_review"], true);
+    assert_eq!(l_offer["summary"]["tracks"], 5);
+    assert!(l_offer["groups"].as_array().unwrap().is_empty());
+
     let (st, l_dis) = call(
         &app,
         Some(&listener),
@@ -1944,6 +1957,18 @@ async fn ai_library_review_empty_offer_and_listener_visible_count() {
         l_dis["tracks_at_dismissal"], 5,
         "listener dismiss must store visible count: {l_dis}"
     );
+
+    let (st, l_offer_dis) = call(
+        &app,
+        Some(&listener),
+        Method::GET,
+        "/v1/ai/library-review?offer=1",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(l_offer_dis["offer_review"], false);
+    assert_eq!(l_offer_dis["dismissed"], true);
 
     let (st, l_after_dis) = call(&app, Some(&listener), Method::GET, "/v1/ai/library-review", None).await;
     assert_eq!(st, StatusCode::OK);
