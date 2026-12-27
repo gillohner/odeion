@@ -4327,12 +4327,15 @@ html[data-shell="phone"] body.kb-open .player { display: none; }
 .hperson-av img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 .hperson-tags { margin-top: var(--sp-1h); margin-bottom: 0; }
 /* Phone: wrap Follow below a person card's details when narrow or text-zoomed so their name,
-   reason, and tags keep the row width instead of being squeezed beside Follow. */
+   reason, and tags keep the row width instead of being squeezed beside Follow. Wrapped Follow
+   already meets 44 px, so drop .btn.sm::before's -8 px top reach that would span the gap into
+   .hperson-tags. */
 html[data-shell="phone"] .hpeople { container: hperson / inline-size; }
 @container hperson (width < 39ch) {
   html[data-shell="phone"] .list-row.hperson-row:has(> [data-hfollow]) { flex-wrap: wrap; row-gap: var(--sp-2); }
   html[data-shell="phone"] .list-row.hperson-row:has(> [data-hfollow]) > .grow { flex: 1 1 calc(100% - 58px); min-width: 0; }
   html[data-shell="phone"] .list-row.hperson-row > [data-hfollow] { margin-left: auto; min-height: 44px; }
+  html[data-shell="phone"] .list-row.hperson-row > [data-hfollow].btn.sm::before { content: none; }
 }
 /* Smart collection editor: size number and exclude inputs in ch so they scale with text zoom
    without clipping, and let text rule inputs share their row with Remove on phones. */

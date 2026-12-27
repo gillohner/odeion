@@ -135,6 +135,7 @@
     const vv = window.visualViewport;
     let kbWas = 0;
     const baseByW = new Map([[window.innerWidth, window.innerHeight]]);
+    const estFloor = new Map();
     let lastW = window.innerWidth;
     let kbClosedAt = 0;
     let kbBlurT = 0;
@@ -143,15 +144,24 @@
       const ih = window.innerHeight;
       const kbWasOpen = document.body.classList.contains('kb-open');
       if (Math.abs(w - lastW) > 20) {
-        if (!baseByW.has(w)) baseByW.set(w, kbWasOpen ? Math.max(ih, lastW) : ih);
+        if (!baseByW.has(w)) {
+          baseByW.set(w, kbWasOpen ? Math.max(ih, lastW) : ih);
+          if (kbWasOpen && ih < lastW) estFloor.set(w, vv.height);
+        }
         lastW = w;
       }
       let baseH = baseByW.get(lastW) ?? ih;
-      if (ih > baseH) { baseH = ih; baseByW.set(lastW, ih); }
-      else if (!kbWasOpen && !isTextInput(document.activeElement) && Math.round(ih - vv.height) <= 80 && Date.now() - kbClosedAt > 600) {
-        baseH = ih; baseByW.set(lastW, ih);
-      }
       const unzoomed = (vv.scale || 1) <= 1.05;
+      const floorH = estFloor.get(lastW);
+      if (ih > baseH) {
+        baseH = ih; baseByW.set(lastW, ih); estFloor.delete(lastW);
+      } else if (floorH !== undefined && unzoomed && Math.round(ih - vv.height) <= 80 && vv.height - floorH > 80) {
+        baseH = ih; baseByW.set(lastW, ih); estFloor.delete(lastW);
+      } else if (floorH !== undefined && vv.height < floorH) {
+        estFloor.set(lastW, vv.height);
+      } else if (!kbWasOpen && !isTextInput(document.activeElement) && Math.round(ih - vv.height) <= 80 && Date.now() - kbClosedAt > 600) {
+        baseH = ih; baseByW.set(lastW, ih); estFloor.delete(lastW);
+      }
       const h = unzoomed ? Math.max(0, Math.round(ih - vv.height - vv.offsetTop)) : 0;
       document.documentElement.style.setProperty('--kb', `${h}px`);
       // (the keyboard's height is the viewport's lost height; a pan moves offsetTop only)
