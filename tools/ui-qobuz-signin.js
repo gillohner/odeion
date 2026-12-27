@@ -314,7 +314,11 @@ const PHONE_INFO = {
         await r.fulfill({ status: 410, json: { error: 'The sign-in waited too long' } }).catch(() => {});
       });
       const look = () => made.page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
-      return { ...made, q, look };
+      // The start has answered: its tab has Qobuz's address and a box that waits is drawn. The form alone is no sign of it:
+      // the box from before the press can have it too
+      const answered = () => until(() => made.page.evaluate(() => window.tabs.length > 0 && window.tabs.every((t) => t.url)
+        && !!document.querySelector('#qbactions[data-wait] #qbin:not([data-before])') && document.querySelectorAll('#qbpastedet').length === 1));
+      return { ...made, q, look, answered };
     };
     {
       const { context, page, state, q, look } = await waitingBox(412, { current: { browser_pending: true } });
@@ -341,7 +345,7 @@ const PHONE_INFO = {
 
     // 9. A look that was on its way when the sign-in is started again doesn't replace the new start
     {
-      const { context, page, state, q, look } = await waitingBox(1280, { current: { browser_pending: true } });
+      const { context, page, state, q, look, answered } = await waitingBox(1280, { current: { browser_pending: true } });
       await fx.go(page, '/sources/qobuz');
       await page.locator('#qbpastedet').waitFor({ timeout: 5000 });
       q.set({ browser_pending: undefined }); // (the first one ran out)
@@ -354,9 +358,9 @@ const PHONE_INFO = {
       await fx.landed(page, /\/sources\/qobuz\/unofficial$/, late.go);
       check(asked && started && await page.locator('#qbin[data-before]').count() === 1, 'started again: the older look leaves the pressed button');
       q.start.go();
-      const there = await until(() => page.locator('#qbpastedet').count().then((n) => n === 1));
+      const there = await answered();
       const tabs = await page.evaluate(() => window.tabs.map((t) => [t.url, t.closed]));
-      check(there && tabs.length === 1 && tabs[0][0].endsWith('n=1') && !tabs[0][1], `started again: Qobuz's page is open and the box waits (${JSON.stringify(tabs)})`);
+      check(there && tabs.length === 1 && tabs[0][0].endsWith('n=1') && !tabs[0][1], `started again: Qobuz's page is open and the box waits (new box ${there}, ${JSON.stringify(tabs)})`);
       // The same with the older look landing after the start has answered: the new box waits on
       await page.evaluate(() => { document.querySelector('#qbactions').dataset.before = '1'; });
       q.set({ browser_pending: undefined }); q.start = null;
@@ -373,7 +377,7 @@ const PHONE_INFO = {
     // 10. Settings drawn again while the sign-in is started: Qobuz's tab stays and the new box waits
     {
       const scan = (scanning) => ({ body: { name: 'Fixture node', offline: false, scanning, library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } });
-      const { context, page, state, q } = await waitingBox(1280, { fixtures: { '/info': scan(true) } });
+      const { context, page, state, q, answered } = await waitingBox(1280, { fixtures: { '/info': scan(true) } });
       await fx.go(page, '/sources/qobuz');
       await page.locator('#qbin').waitFor({ timeout: 5000 });
       await page.evaluate(() => { document.querySelector('.set-panel').dataset.before = '1'; document.querySelector('#qbin').dataset.before = '1'; });
@@ -383,7 +387,7 @@ const PHONE_INFO = {
       state.fixtures['/info'] = scan(false); // (the scan's end draws the page again)
       const redrawn = await page.waitForFunction(() => { const p = document.querySelector('.set-panel'); return p && !p.dataset.before && document.querySelector('#qbin:not([data-before])'); }, null, { timeout: 10000 }).then(() => true, () => false);
       q.start.go();
-      const there = await until(() => page.locator('#qbpastedet').count().then((n) => n === 1));
+      const there = await answered();
       const tabs = await page.evaluate(() => window.tabs.map((t) => [t.url, t.closed]));
       check(started && redrawn && there && tabs.length === 1 && tabs[0][0].endsWith('n=1') && !tabs[0][1], `drawn again meanwhile: Qobuz's page is open and the box waits (drawn again ${redrawn}, waiting ${there}, ${JSON.stringify(tabs)})`);
       check(!state.errors.length, `drawn again meanwhile: no page error (${state.errors.join('; ')})`);
