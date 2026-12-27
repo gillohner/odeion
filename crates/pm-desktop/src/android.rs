@@ -723,8 +723,14 @@ impl Updater {
         u64::try_from(code).map_err(|_| anyhow::anyhow!("a negative versionCode"))
     }
 
-    /// Asks; true for `yes`.
-    pub async fn ask(self: &std::sync::Arc<Self>, title: &str, message: &str, yes: &str, no: &str) -> bool {
+    /// Asks: `yes` is Install, `no` is Later.
+    pub async fn ask(
+        self: &std::sync::Arc<Self>,
+        title: &str,
+        message: &str,
+        yes: &str,
+        no: &str,
+    ) -> anyhow::Result<crate::update_flow::Answer> {
         use jni021::objects::JValue;
         let texts = [title, message, yes, no].map(str::to_owned);
         self.call(move |env, class, activity| {
@@ -733,7 +739,7 @@ impl Updater {
             env.call_static_method(
                 class,
                 "ask",
-                "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+                "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
                 &[
                     JValue::Object(activity),
                     JValue::Object(&t),
@@ -742,13 +748,44 @@ impl Updater {
                     JValue::Object(&n),
                 ],
             )?
-            .z()
+            .i()
         })
         .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("updates: no question ({e})");
+        .map(crate::update_flow::Answer::from_code)
+    }
+
+    /// One of `AppUpdate`'s yes-or-no methods about the activity; no when it can't say.
+    async fn says(self: &std::sync::Arc<Self>, method: &'static str) -> bool {
+        let r = self
+            .call(move |env, class, activity| {
+                env.call_static_method(
+                    class,
+                    method,
+                    "(Landroid/app/Activity;)Z",
+                    &[jni021::objects::JValue::Object(activity)],
+                )?
+                .z()
+            })
+            .await;
+        r.unwrap_or_else(|e| {
+            tracing::warn!("updates: {method}: {e}");
             false
         })
+    }
+
+    /// Whether the person pressed something in the app's own window just now. Each press counts once.
+    pub async fn take_press(self: &std::sync::Arc<Self>) -> bool {
+        self.says("takePress").await
+    }
+
+    /// Whether Android lets Odeion install apps.
+    pub async fn may_install(self: &std::sync::Arc<Self>) -> bool {
+        self.says("mayInstall").await
+    }
+
+    /// Asks the person to allow that, if it is not; whether it is allowed then.
+    pub async fn allow(self: &std::sync::Arc<Self>) -> bool {
+        self.says("allow").await
     }
 
     /// A short message at the bottom of the screen.

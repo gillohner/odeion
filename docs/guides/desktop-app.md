@@ -148,11 +148,15 @@ On macOS, Windows and the Linux AppImage, the app checks for a new version when 
 asks before installing it. The Linux `.deb` is updated like other packages: install the new
 `.deb` over the old one.
 
-On Android (the `.apk` from the release page), the app checks too and asks "Odeion X is available
+The app's version is in **Settings › This device**, under **Odeion app**.
+
+On Android (the `.apk` from the release page), the app checks when it starts, and when you come back
+to it after 12 hours or more, and asks "Odeion X is available
 (this is Y). Install it now?". After **Install** it downloads the update; Android then asks you to
 confirm. The first time, Android needs your permission for Odeion to install apps: the app says so
 and opens that setting; turn on **Allow from this source** and go back to Odeion. Your settings and
-downloaded music stay.
+downloaded music stay. After **Later** it leaves you alone about that version for a day. To look
+yourself at any time, press **Check for updates** in **Settings › This device › Odeion app**.
 
 ## Subsonic apps instead
 

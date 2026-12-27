@@ -32,6 +32,9 @@ mod settings;
 mod update;
 #[cfg(any(test, target_os = "android"))]
 mod update_apk;
+// When the app checks and asks (the decisions; tested on every host)
+#[cfg(any(desktop, target_os = "android"))]
+mod update_flow;
 
 use serde::Serialize;
 use settings::Settings;
@@ -162,8 +165,10 @@ const EXTERNAL_LINKS_JS: &str = "document.addEventListener('click',function(e){v
 
 /// Run before every page: the node's page gets the token in the
 /// localStorage key the web UI reads (only on the node's origin), and every
-/// page can see it runs inside the app.
-fn init_script(s: Option<&Settings>) -> String {
+/// page can see it runs inside the app, which build this is (`version`, the one an update
+/// is compared with) and its update channel. Apps from before `channel` gave the crate's own
+/// version there, never the build's: a page shows `version` only with a `channel` beside it.
+fn init_script(s: Option<&Settings>, version: &str) -> String {
     let (origin, token) = s
         .and_then(|s| Some((s.origin()?, s.token.clone())))
         .unwrap_or_default();
@@ -171,13 +176,22 @@ fn init_script(s: Option<&Settings>) -> String {
     // mirrored to the system's media controls (`media::BRIDGE_JS`), and the playback log feature flag.
     #[cfg(target_os = "android")]
     let (bridge, extra) = (media::BRIDGE_JS, ",playbackLog:true");
+    // CI's update test: a page that asks for the install all the time, with no press
+    #[cfg(all(target_os = "android", feature = "update-feed-fixture"))]
+    let bridge = format!("{bridge}{}", update::HOSTILE_PAGE_JS);
     #[cfg(not(target_os = "android"))]
     let (bridge, extra) = ("", "");
+    #[cfg(any(desktop, target_os = "android"))]
+    let (channel, button) = (update::channel().unwrap_or_default(), update::button());
+    #[cfg(not(any(desktop, target_os = "android")))]
+    let (channel, button) = ("", false);
     format!(
-        "(function(){{var o={o},t={t};if(o&&location.origin===o){{try{{localStorage.setItem('pm.token',t);}}catch(e){{}}}}window.pmDesktop={{version:{v},platform:{p}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
+        "(function(){{var o={o},t={t};if(o&&location.origin===o){{try{{localStorage.setItem('pm.token',t);}}catch(e){{}}}}window.pmDesktop={{version:{v},channel:{c},platform:{p}{updates}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
         o = serde_json::to_string(&origin).unwrap_or_default(),
         t = serde_json::to_string(&token).unwrap_or_default(),
-        v = serde_json::to_string(env!("CARGO_PKG_VERSION")).unwrap_or_default(),
+        v = serde_json::to_string(version).unwrap_or_default(),
+        c = serde_json::to_string(channel).unwrap_or_default(),
+        updates = if button { ",updates:true" } else { "" },
         p = serde_json::to_string(std::env::consts::OS).unwrap_or_default(),
         extra = extra,
     )
@@ -1497,6 +1511,9 @@ pub fn run() {
             crash_share,
             playback_log,
             playback_share,
+            update::update_state,
+            update::update_check,
+            update::update_install,
             native::native_load,
             native::native_ahead,
             native::native_play,
@@ -1564,7 +1581,10 @@ pub fn run() {
             let media_origin = offline_origin.clone();
             #[allow(unused_mut)]
             let mut builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
-                .initialization_script(init_script(initial.as_ref()))
+                .initialization_script(init_script(
+                    initial.as_ref(),
+                    &app.package_info().version.to_string(),
+                ))
                 .initialization_script(native_init_js())
                 .on_navigation(move |u| allow_navigation(&handle, &guard, &offline_origin, u))
                 .on_page_load(move |w, payload| {
@@ -1713,6 +1733,8 @@ pub fn run() {
                         // On screen again: the player service as it was (refused from the background,
                         // or ended after a while with nothing playing)
                         android::resume_player_service(app);
+                        // Android keeps the app for days: a new version is looked for here too
+                        update::back(app);
                         // The media controls look again (Android's volume, Auto's USB permission)
                         if let Some(m) = media_live::get() {
                             m.send(media::Event::Resumed);
@@ -1932,21 +1954,40 @@ mod tests {
     #[test]
     fn the_token_goes_only_to_the_node_origin() {
         let s = Settings::new("http://nas.local:7788", "se\"cret");
-        let js = init_script(Some(&s));
+        let js = init_script(Some(&s), "0.2.4-729");
         assert!(
             js.contains(r#"var o="http://nas.local:7788",t="se\"cret""#),
             "{js}"
         );
         assert!(js.contains("location.origin===o"));
         // Nothing to hand over before the first connection.
-        assert!(init_script(None).contains(r#"var o="",t="""#));
+        assert!(init_script(None, "0.2.4-729").contains(r#"var o="",t="""#));
+    }
+
+    /// Settings › This device names the build (0.2.4-729), not this crate's version, and offers the
+    /// button only where the app updates itself.
+    #[test]
+    fn the_page_learns_the_builds_version_and_channel() {
+        let js = init_script(None, "0.2.4-729");
+        let channel = serde_json::to_string(update::channel().unwrap_or_default()).unwrap();
+        assert!(
+            js.contains(&format!(
+                r#"window.pmDesktop={{version:"0.2.4-729",channel:{channel},platform:"#
+            )),
+            "{js}"
+        );
+        assert_eq!(js.contains(",updates:true"), update::button());
+        assert!(
+            !js.contains(&format!("version:\"{}\"", env!("CARGO_PKG_VERSION"))),
+            "{js}"
+        );
     }
 
     #[test]
     fn a_blank_window_does_not_replace_the_app_page() {
         // about:blank's origin is "null", never the page's: the override must stop it before the
         // cross-origin branch, whose navigation the guard would allow (an app page)
-        let js = init_script(None);
+        let js = init_script(None, "0.2.4-729");
         let blank = js
             .find("x.protocol==='about:')return null;")
             .expect("about: is refused");

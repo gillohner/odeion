@@ -119,6 +119,7 @@
     appearance: { tab: 'device' },
     display: { tab: 'device' },
     dac: { tab: 'device' },
+    app: { tab: 'device', jump: 'app' },
     node: { tab: 'node' },
     about: { tab: 'node' },
     people: { tab: 'node', jump: 'people' },
@@ -129,17 +130,19 @@
     backup: { tab: 'node', adv: true, jump: 'restore' },
     usage: { tab: 'node', adv: true, jump: 'usage' },
   };
+  // (About is the node's overview; the app without a node is its own About)
+  const settingsAlias = (k) => SETTINGS_ALIAS[k === 'about' && phoneMode() ? 'app' : k];
   const resolveSettingsArg = (raw, owner = true) => {
     if (raw && typeof raw === 'object') {
       const k = raw.tab || (raw.source ? 'services' : '');
-      const hit = (typeof k === 'string' && SETTINGS_ALIAS[k]) || { tab: 'accounts' };
+      const hit = (typeof k === 'string' && settingsAlias(k)) || { tab: 'accounts' };
       if (!owner && hit.tab === 'node') return 'accounts';
       const out = { ...raw, tab: hit.tab, ...(hit.adv || raw.adv ? { adv: true } : {}), ...(raw.jump || hit.jump ? { jump: raw.jump || hit.jump } : {}) };
       if (!out.adv && !out.source && !out.jump) return out.tab;
       return out;
     }
     if (typeof raw === 'string') {
-      const hit = SETTINGS_ALIAS[raw];
+      const hit = settingsAlias(raw);
       if (!hit) return null;
       if (!owner && hit.tab === 'node') return 'accounts';
       if (!hit.adv && !hit.jump) return hit.tab;
@@ -239,7 +242,7 @@
   const routeFromPath = () => {
     // #settings/<tab> (a link from anywhere) and /settings/<tab> open the consolidated Settings page
     const h = /^#settings(?:\/([a-z]+))?$/.exec(location.hash || '');
-    if (h) return { v: 'settings', arg: h[1] ? (SETTINGS_ALIAS[h[1]] || h[1]) : null };
+    if (h) return { v: 'settings', arg: h[1] ? (settingsAlias(h[1]) || h[1]) : null };
     // #sources/<service> opens Settings › Music services
     const hs = /^#sources?(?:\/([a-z0-9-]+))?$/.exec(location.hash || '');
     if (hs) return { v: 'settings', arg: hs[1] ? { tab: 'services', source: hs[1] } : { tab: 'services' } };

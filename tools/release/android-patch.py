@@ -269,6 +269,30 @@ if "pubky-music: insets" not in atext:
     pubkyMusicBars()
   }
 
+  // When the person last pressed something in this window (AppUpdate.takePress). A page can't make
+  // these events, and the app's dialogs have windows of their own.
+  private val pressedAt = java.util.concurrent.atomic.AtomicLong(0)
+
+  override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+    if (ev.actionMasked == android.view.MotionEvent.ACTION_UP) pressedAt.set(android.os.SystemClock.elapsedRealtime())
+    return super.dispatchTouchEvent(ev)
+  }
+
+  override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+    when (event.keyCode) {
+      android.view.KeyEvent.KEYCODE_ENTER, android.view.KeyEvent.KEYCODE_NUMPAD_ENTER,
+      android.view.KeyEvent.KEYCODE_SPACE, android.view.KeyEvent.KEYCODE_DPAD_CENTER ->
+        pressedAt.set(android.os.SystemClock.elapsedRealtime())
+    }
+    return super.dispatchKeyEvent(event)
+  }
+
+  /** Whether that was less than `ms` ago. One press is taken once. */
+  fun takePress(ms: Long): Boolean {
+    val at = pressedAt.getAndSet(0)
+    return at != 0L && android.os.SystemClock.elapsedRealtime() - at < ms
+  }
+
   private fun pubkyMusicBars() {
     val root = findViewById<android.view.View>(android.R.id.content)
     val night = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==

@@ -9,6 +9,7 @@
 // its caller, a background thread of the app (never the UI thread).
 package to.synonym.pubkymusic
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.BroadcastReceiver
@@ -18,8 +19,10 @@ import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
@@ -31,6 +34,8 @@ import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 object AppUpdate {
     private const val TAG = "pubky-music"
@@ -41,10 +46,19 @@ object AppUpdate {
     fun installedVersionCode(activity: Activity): Long =
         PackageInfoCompat.getLongVersionCode(activity.packageManager.getPackageInfo(activity.packageName, 0))
 
-    /** A question with two buttons; true for `yes`. False when the dialog goes away otherwise. */
+    private const val YES = 1
+    private const val NO = 0
+    private const val NOT_SHOWN = -1
+
+    /**
+     * A question with two buttons: YES, NO (also when it is dismissed otherwise), or NOT_SHOWN when
+     * there was no dialog, or it went away with its activity before anybody answered.
+     * `update_flow::Answer::from_code` reads the number.
+     */
     @JvmStatic
-    fun ask(activity: Activity, title: String, message: String, yes: String, no: String): Boolean {
-        val answer = AtomicBoolean(false)
+    fun ask(activity: Activity, title: String, message: String, yes: String, no: String): Int {
+        val answer = AtomicInteger(NOT_SHOWN)
+        val shown = AtomicReference<AlertDialog?>()
         val done = CountDownLatch(1)
         activity.runOnUiThread {
             if (activity.isFinishing || activity.isDestroyed) {
@@ -52,22 +66,61 @@ object AppUpdate {
                 return@runOnUiThread
             }
             try {
-                AlertDialog.Builder(activity)
-                    .setTitle(title)
-                    .setMessage(message)
-                    .setPositiveButton(yes) { _, _ -> answer.set(true) }
-                    .setNegativeButton(no) { _, _ -> }
-                    .setOnDismissListener { done.countDown() }
-                    .show()
+                shown.set(
+                    AlertDialog.Builder(activity)
+                        .setTitle(title)
+                        .setMessage(message)
+                        .setPositiveButton(yes) { _, _ -> answer.set(YES) }
+                        .setNegativeButton(no) { _, _ -> }
+                        .setOnDismissListener {
+                            answer.compareAndSet(NOT_SHOWN, NO)
+                            done.countDown()
+                        }
+                        .show()
+                )
             } catch (e: Exception) {
                 Log.w(TAG, "updates: no dialog: $e")
                 done.countDown()
             }
         }
-        // A dialog nobody answers within a day is a no; the thread does not wait forever.
-        done.await(24, TimeUnit.HOURS)
+        // A dialog nobody answers within a day is a no; the thread does not wait forever. One whose
+        // activity is destroyed is never dismissed: Android only takes its window away.
+        val deadline = SystemClock.elapsedRealtime() + 24 * 60 * 60 * 1000L
+        while (!done.await(5, TimeUnit.SECONDS)) {
+            if (activity.isDestroyed) return NOT_SHOWN
+            if (SystemClock.elapsedRealtime() > deadline) {
+                val open = shown.get() ?: return NOT_SHOWN
+                activity.runOnUiThread {
+                    try {
+                        open.dismiss()
+                    } catch (_: Exception) {
+                    }
+                }
+                return NO
+            }
+        }
         return answer.get()
     }
+
+    /** How long ago the press for an install may be. */
+    private const val PRESS_MS = 5000L
+
+    /**
+     * Did the person press something in the app's window just now? The window's own touch and key
+     * events say so (MainActivity, from android-patch.py), which no page can make; each counts once.
+     * TalkBack, Switch Access and Voice Access press without either, so while one is on, their user
+     * is taken at the page's word (the tries stay limited: update_flow.rs).
+     */
+    @JvmStatic
+    fun takePress(activity: Activity): Boolean {
+        if ((activity as? MainActivity)?.takePress(PRESS_MS) == true) return true
+        val on = activity.getSystemService(AccessibilityManager::class.java)
+            ?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK) ?: return false
+        return on.any { Build.VERSION.SDK_INT < 31 || it.isAccessibilityTool }
+    }
+
+    @JvmStatic
+    fun mayInstall(activity: Activity): Boolean = activity.packageManager.canRequestPackageInstalls()
 
     @JvmStatic
     fun tell(activity: Activity, message: String) {
@@ -85,7 +138,7 @@ object AppUpdate {
     fun install(activity: Activity, path: String, sha256: String): String {
         val file = File(path)
         if (!file.isFile) return "no downloaded file"
-        if (!allowed(activity)) return "installing apps from Odeion is not allowed"
+        if (!allow(activity)) return "installing apps from Odeion is not allowed"
         if (!waitResumed(activity, ALLOW_WAIT_MS)) return "the app did not come back to the screen"
         val pkg = activity.packageName
         val installer = activity.packageManager.packageInstaller
@@ -147,7 +200,8 @@ object AppUpdate {
     }
 
     /** "Install unknown apps" for Odeion: when off, say why it is needed and open its page. */
-    private fun allowed(activity: Activity): Boolean {
+    @JvmStatic
+    fun allow(activity: Activity): Boolean {
         val pm = activity.packageManager
         if (pm.canRequestPackageInstalls()) return true
         val open = ask(
@@ -158,7 +212,7 @@ object AppUpdate {
             "Open settings",
             "Not now",
         )
-        if (!open) return false
+        if (open != YES) return false
         activity.runOnUiThread {
             try {
                 activity.startActivity(

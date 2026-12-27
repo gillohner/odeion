@@ -205,9 +205,13 @@ project, or redeploy it.
 `pubky-music-node` on an install from before Odeion).
 
 **The desktop app** asks when a new version is out (macOS, Windows, AppImage). Install a new
-`.deb` or Android `.apk` over the old one.
+`.deb` over the old one.
 
-The version a node runs is in **Settings › This node**. What changed:
+**The Android app** asks too. To look yourself: **Settings › This device › Odeion app › Check for
+updates**, then **Install**.
+
+The version a node runs is in **Settings › This node**, the app's own in **Settings › This device**
+(under **Odeion app**). What changed:
 [docs/CHANGELOG.md](../CHANGELOG.md).
 
 ### Going back to the previous version

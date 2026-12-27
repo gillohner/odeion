@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-27
+
+- **The Odeion app now says which version it is, and the Android app has *Check for updates*: *Settings › This device › Odeion app*,** with or without a node. A new version shows there with *Install*, and a check or download that fails says so with *Try again*. The Android app also looks for a new version when you come back to it after 12 hours, not only when it starts; after *Later* it asks about that version again a day later at the earliest. Android still asks you to confirm every install. Tests: `tools/ui-app-version.js`, `crates/pm-desktop/src/update_flow.rs`.
+
 ### 2026-12-26
 
 - **You can see where music comes from again.** Covers on *Home* and in the small player carry the TIDAL or Qobuz badge, *Now playing* says "FLAC 44.1/16 · TIDAL" instead of "stream", and *More › Details* has a *Playing from* line. New albums on *Home* name their artist. In smart collections the badge on the cover replaces the line with the service's name under every song. Tests: `tools/ui-native-player.js`, `tools/ui-service-library.js`, `tools/ui-phase5-phone.js`.

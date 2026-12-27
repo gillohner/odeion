@@ -1,6 +1,6 @@
 //! App updates. A release build checks the feed of the channel it was built for
 //! (`ODEION_UPDATE_CHANNEL`, or its pre-Odeion name `PM_UPDATE_CHANNEL`, at build time: `edge`
-//! for builds of main, `latest` for tagged releases) once at start. When a newer version is there
+//! for builds of main, `latest` for tagged releases) at start. When a newer version is there
 //! it asks; on yes it installs. Local builds have no channel and never check.
 //!
 //! Desktops use the Tauri updater: the feed (`latest.json`, written by the release workflow) lists
@@ -14,9 +14,16 @@
 //! (`update_apk`): a higher versionCode is offered, the APK is downloaded to the app's cache,
 //! checked against the feed's SHA-256 and handed to Android's installer (`android::Updater`),
 //! which asks the user to confirm and installs only over an app signed with the same key.
-//! Builds without the installer part (the .aab, for stores) never check.
+//! Builds without the installer part (the .aab, for stores) never check. When it checks by itself
+//! and when it asks: `update_flow`.
+//!
+//! Settings › This device shows how that goes and has a button, through three commands
+//! ([`update_state`], [`update_check`], [`update_install`]) and the `pmdesktop:update` event. The
+//! page can come from a node far away, so the commands take nothing from it: which feed, which
+//! file and which SHA-256 are the app's own to know, and `update_flow` limits how often a page may
+//! ask. An install also needs a press the app's own window saw.
 
-#[cfg(desktop)]
+use crate::update_flow::Status;
 use tauri::AppHandle;
 #[cfg(desktop)]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -124,100 +131,338 @@ async fn check(app: &AppHandle, channel: &str, url: &str) -> anyhow::Result<()> 
     app.restart();
 }
 
-/// Check once in the background (Android); ask before installing anything.
+/// Check in the background (Android); ask before installing anything. [`back`] checks again.
 #[cfg(target_os = "android")]
-pub fn spawn(app: &tauri::AppHandle) {
-    let Some(url) = feed_for(channel()) else {
-        tracing::info!("updates: off (a local build)");
-        return;
-    };
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        // The feed is fetched over TLS, whose verifier is set up on the UI thread: without it a
-        // handshake panics, so no check then (it only costs Ring sign-in otherwise).
-        crate::android::tls_ready().await;
-        if !crate::android::tls_ok() {
-            tracing::warn!("updates: not checked (the TLS verifier is not ready)");
-            return;
-        }
-        if let Err(e) = apk::check(&app, &url).await {
-            tracing::warn!("update check failed: {e:#}");
-        }
-    });
+pub use apk::{back, spawn};
+
+/// Whether this build has the button in Settings (`window.pmDesktop.updates`). Desktops have none:
+/// they ask at start, and a node's page may call nothing in the desktop app.
+pub fn button() -> bool {
+    cfg!(target_os = "android") && channel().is_some()
+}
+
+/// CI's update test (feature `update-feed-fixture`, never in releases; tools/android-update-probe.py):
+/// what a hostile node's page would do. It asks for the install every 2 s without a press, also once
+/// a download has failed, and stops after 5 answers to that, before the test presses the real button.
+#[cfg(all(target_os = "android", feature = "update-feed-fixture"))]
+pub const HOSTILE_PAGE_JS: &str = "(function(){if(window!==window.top)return;var n=0,t=setInterval(function(){var i=window.__TAURI_INTERNALS__;if(!i||!i.invoke)return;i.invoke('update_state').then(function(s){if(s.state==='nodownload'&&++n>5){clearInterval(t);return;}return i.invoke('update_install');}).catch(function(){});},2000);})();";
+
+#[cfg(not(target_os = "android"))]
+const NOT_HERE: &str = "this app has no update button";
+
+/// How the update is going, for Settings.
+#[tauri::command]
+pub fn update_state(webview: tauri::Webview) -> Result<Status, String> {
+    crate::native::check_page(&webview)?;
+    #[cfg(target_os = "android")]
+    return Ok(apk::state());
+    #[cfg(not(target_os = "android"))]
+    Ok(Status::Off)
+}
+
+/// Check now. The answer comes as `pmdesktop:update`.
+#[tauri::command]
+#[allow(unused_variables)]
+pub fn update_check(app: AppHandle, webview: tauri::Webview) -> Result<Status, String> {
+    crate::native::check_page(&webview)?;
+    #[cfg(target_os = "android")]
+    return Ok(apk::check_now(&app));
+    #[cfg(not(target_os = "android"))]
+    Err(NOT_HERE.into())
+}
+
+/// Download and install the version the app found. Android asks the person to confirm.
+#[tauri::command]
+#[allow(unused_variables)]
+pub async fn update_install(app: AppHandle, webview: tauri::Webview) -> Result<Status, String> {
+    crate::native::check_page(&webview)?;
+    #[cfg(target_os = "android")]
+    return Ok(apk::install_now(&app).await);
+    #[cfg(not(target_os = "android"))]
+    Err(NOT_HERE.into())
 }
 
 #[cfg(target_os = "android")]
 mod apk {
+    use crate::android::Updater;
     use crate::update_apk::{self, Offer, MAX_APK, MAX_FEED};
+    use crate::update_flow::{event_script, Answer, Flow, Later, Next, Status};
+    use anyhow::Context;
     use std::io::Write;
     use std::path::PathBuf;
-    use tauri::Manager;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use tauri::{AppHandle, Manager};
 
     /// Plain http only for CI's fixture feed.
     const ALLOW_HTTP: bool = cfg!(feature = "update-feed-fixture");
+    /// The longest one check takes, whatever hangs.
+    const CHECK_LIMIT: Duration = Duration::from_secs(60);
 
-    pub async fn check(app: &tauri::AppHandle, url: &str) -> anyhow::Result<()> {
-        let dir = app.path().app_cache_dir()?.join("updates");
-        // An APK from an earlier update (installed or not) is not needed any more.
-        let _ = std::fs::remove_dir_all(&dir);
-        let Some(phone) = crate::android::Updater::get(app).await else {
-            tracing::info!("updates: off (this build has no installer)");
-            return Ok(());
+    static FLOW: Mutex<Flow> = Mutex::new(Flow::new());
+
+    fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+
+    pub fn state() -> Status {
+        FLOW.lock().unwrap_or_else(|e| e.into_inner()).status(now())
+    }
+
+    /// One step of the update; the page hears when it changed something.
+    fn step<T>(app: &AppHandle, f: impl FnOnce(&mut Flow) -> T) -> T {
+        let (out, changed) = {
+            let mut flow = FLOW.lock().unwrap_or_else(|e| e.into_inner());
+            let was = flow.status(now());
+            let out = f(&mut flow);
+            let is = flow.status(now());
+            (out, (is != was).then_some(is))
         };
+        if let (Some(st), Some(w)) = (changed, app.get_webview_window(crate::MAIN)) {
+            let _ = w.eval(event_script(&st));
+        }
+        out
+    }
+
+    /// Where *Later* is kept.
+    fn later_path(app: &AppHandle) -> Option<PathBuf> {
+        app.path().app_config_dir().ok().map(|d| d.join("update.json"))
+    }
+
+    fn keep_later(app: &AppHandle, later: &Later) {
+        let kept = later_path(app)
+            .ok_or_else(|| anyhow::anyhow!("no folder"))
+            .and_then(|p| {
+                if let Some(d) = p.parent() {
+                    std::fs::create_dir_all(d)?;
+                }
+                Ok(std::fs::write(p, serde_json::to_vec(later)?)?)
+            });
+        if let Err(e) = kept {
+            tracing::warn!("updates: Later is not remembered: {e}");
+        }
+    }
+
+    /// At start.
+    pub fn spawn(app: &AppHandle) {
+        if super::channel().is_none() {
+            tracing::info!("updates: off (a local build)");
+            step(app, Flow::off);
+            return;
+        }
+        let later = later_path(app)
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        step(app, |f| f.remember(later));
+        back(app);
+    }
+
+    /// On the screen again: look for a new version when the last answer is old.
+    pub fn back(app: &AppHandle) {
+        if step(app, |f| f.begin_by_itself(now())) {
+            spawn_check(app);
+        }
+    }
+
+    pub fn check_now(app: &AppHandle) -> Status {
+        match step(app, |f| f.page_check(now())) {
+            Ok(true) => spawn_check(app),
+            Ok(false) => {}
+            Err(instead) => return instead,
+        }
+        state()
+    }
+
+    pub async fn install_now(app: &AppHandle) -> Status {
+        let Some(phone) = Updater::get(app).await else {
+            return state();
+        };
+        let pressed = phone.take_press().await;
+        match step(app, |f| f.page_install(now(), pressed)) {
+            Ok(version) => {
+                tracing::info!(%version, "updates: install asked for in Settings");
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move { page_install(app, phone, version).await });
+                state()
+            }
+            Err(instead) => {
+                // (only for CI's check: a page could fill the log with it)
+                #[cfg(feature = "update-feed-fixture")]
+                tracing::info!(pressed, "updates: a page's install is not begun: {instead:?}");
+                instead
+            }
+        }
+    }
+
+    /// An install from Settings, begun. Android's "Install unknown apps" comes before the download
+    /// here: a page must not cost a whole download for each time the person says no to it.
+    async fn page_install(app: AppHandle, phone: Arc<Updater>, version: String) {
+        if !phone.may_install().await {
+            step(&app, |f| f.allowing(&version));
+            if !phone.allow().await {
+                tracing::info!("updates: not downloaded: installing apps is not allowed");
+                let why = "installing apps from Odeion is not allowed";
+                return step(&app, |f| f.handed(now(), &version, Some(why.into())));
+            }
+            step(&app, |f| f.allowed(&version));
+        }
+        install(app, version, false).await;
+    }
+
+    /// The check that has begun, and the question when it is one to ask.
+    fn spawn_check(app: &AppHandle) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let found = match read(&app).await {
+                Ok(found) => found,
+                Err(e) => {
+                    tracing::warn!("update check failed: {e:#}");
+                    return step(&app, Flow::check_failed);
+                }
+            };
+            let newer = found.offer.as_ref().map(|o| (o.version_code, o.version.as_str()));
+            let ask = step(&app, |f| f.checked(now(), newer));
+            if let (true, Some(offer)) = (ask, found.offer) {
+                question(app, found.phone, offer).await;
+            }
+        });
+    }
+
+    /// What the feed has for this phone.
+    struct Found {
+        phone: Arc<Updater>,
+        client: reqwest::Client,
+        offer: Option<Offer>,
+    }
+
+    /// Read the feed. Always ends: after [`CHECK_LIMIT`], and in a task of its own, so that a panic
+    /// in it (a TLS handshake's) is a failed check.
+    async fn read(app: &AppHandle) -> anyhow::Result<Found> {
+        let app = app.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            tokio::time::timeout(CHECK_LIMIT, read_feed(&app))
+                .await
+                .map_err(|_| anyhow::anyhow!("no answer in {} s", CHECK_LIMIT.as_secs()))?
+        });
+        task.await.map_err(|e| anyhow::anyhow!("{e}"))?
+    }
+
+    async fn read_feed(app: &AppHandle) -> anyhow::Result<Found> {
+        let url = super::feed_for(super::channel()).context("a local build has no feed")?;
+        // The feed is fetched over TLS, whose verifier is set up on the UI thread: without it a
+        // handshake panics, so no check then (it only costs Ring sign-in otherwise).
+        crate::android::tls_ready().await;
+        if !crate::android::tls_ok() {
+            anyhow::bail!("the TLS verifier is not ready");
+        }
+        // An APK from an earlier update (installed or not) is not needed any more: Android has its
+        // own copy of one it was handed.
+        let _ = std::fs::remove_dir_all(folder(app)?);
+        let phone = Updater::get(app).await.context("no installer in this build")?;
         let installed = phone.installed_version_code().await?;
         #[cfg(feature = "update-feed-fixture")]
         probe_marker(app, installed);
         let client = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .read_timeout(std::time::Duration::from_secs(60))
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(60))
             .build()?;
         let feed = read_capped(
-            client
-                .get(url)
-                .timeout(std::time::Duration::from_secs(30))
-                .send()
-                .await?,
+            client.get(url).timeout(Duration::from_secs(30)).send().await?,
             MAX_FEED,
         )
         .await?;
         let arm64 = cfg!(target_arch = "aarch64");
-        let Some(offer) = update_apk::offer(&feed, installed, arm64, ALLOW_HTTP)? else {
-            tracing::info!(installed, "updates: this is the newest version");
-            return Ok(());
-        };
-        tracing::info!(version = %offer.version, code = offer.version_code, installed, "updates: a newer version is available");
-        let current = app.package_info().version.to_string();
-        let yes = phone
-            .ask(
-                super::TITLE,
-                &super::question_apk(&offer.version, &current),
-                "Install",
-                "Later",
-            )
-            .await;
-        if !yes {
-            tracing::info!("updates: later");
-            return Ok(());
+        let offer = update_apk::offer(&feed, installed, arm64, ALLOW_HTTP)?;
+        match &offer {
+            Some(o) => {
+                tracing::info!(version = %o.version, code = o.version_code, installed, "updates: a newer version is available")
+            }
+            None => tracing::info!(installed, "updates: this is the newest version"),
         }
-        phone
-            .tell(&format!("Downloading Odeion {}…", offer.version))
-            .await;
-        let file = match download(&client, &offer, &dir).await {
-            Ok(f) => f,
+        Ok(Found { phone, client, offer })
+    }
+
+    /// Where a download is kept until Android has it.
+    fn folder(app: &AppHandle) -> anyhow::Result<PathBuf> {
+        Ok(app.path().app_cache_dir()?.join("updates"))
+    }
+
+    /// The dialog of a check the app made by itself.
+    async fn question(app: AppHandle, phone: Arc<Updater>, offer: Offer) {
+        let current = app.package_info().version.to_string();
+        let text = super::question_apk(&offer.version, &current);
+        let answer = phone
+            .ask(super::TITLE, &text, "Install", "Later")
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("updates: no question ({e})");
+                Answer::NotShown
+            });
+        match step(&app, |f| f.answered(now(), offer.version_code, answer)) {
+            Next::Nothing => tracing::info!("updates: the question was not shown; asked again later"),
+            Next::Keep(later) => {
+                tracing::info!("updates: later");
+                keep_later(&app, &later);
+            }
+            Next::Install(version) => install(app, version, true).await,
+        }
+    }
+
+    /// A message at the bottom of the screen, for an install asked for in the dialog: Settings is
+    /// not there to show how it goes.
+    async fn tell(app: &AppHandle, by_dialog: bool, message: &str) {
+        if !by_dialog {
+            return;
+        }
+        if let Some(phone) = Updater::get(app).await {
+            phone.tell(message).await;
+        }
+    }
+
+    /// The install that has begun, to its end.
+    async fn install(app: AppHandle, version: String, by_dialog: bool) {
+        let (phone, offer, file) = match fetch_newest(&app, &version, by_dialog).await {
+            Ok(Some(got)) => got,
+            Ok(None) => return,
             Err(e) => {
                 tracing::warn!("updates: not installed: {e:#}");
-                phone
-                    .tell("Odeion was not updated: the download failed or did not match the update.")
-                    .await;
-                return Ok(());
+                step(&app, |f| f.download_failed(now()));
+                let why = "Odeion was not updated: the download failed or did not match the update.";
+                return tell(&app, by_dialog, why).await;
             }
         };
         tracing::info!(version = %offer.version, "updates: downloaded and checked; handing it to Android");
-        if let Some(why) = phone.install(&file, &offer.sha256).await? {
+        step(&app, |f| f.installing(&offer.version));
+        let why = phone.install(&file, &offer.sha256).await.unwrap_or_else(|e| {
+            tracing::warn!("updates: the installer: {e:#}");
+            Some("Android’s installer did not answer".into())
+        });
+        if let Some(why) = &why {
             tracing::warn!("updates: not installed: {why}");
-            phone.tell(&format!("Odeion was not updated: {why}.")).await;
+            tell(&app, by_dialog, &format!("Odeion was not updated: {why}.")).await;
         }
-        Ok(())
+        step(&app, |f| f.handed(now(), &offer.version, why));
+    }
+
+    /// The newest APK, downloaded and checked. The feed is read once more first: edge replaces its
+    /// APK under the same address with every build, so the SHA-256 of an answer from some time ago is
+    /// another file's. `None` when there is nothing to install after all.
+    async fn fetch_newest(
+        app: &AppHandle,
+        version: &str,
+        by_dialog: bool,
+    ) -> anyhow::Result<Option<(Arc<Updater>, Offer, PathBuf)>> {
+        tell(app, by_dialog, &format!("Downloading Odeion {version}…")).await;
+        let found = read(app).await?;
+        let Some(offer) = found.offer else {
+            step(app, |f| f.nothing_newer(now()));
+            return Ok(None);
+        };
+        step(app, |f| f.downloading(offer.version_code, &offer.version));
+        let file = download(&found.client, &offer, &folder(app)?).await?;
+        Ok(Some((found.phone, offer, file)))
     }
 
     /// A response body, refused once it is longer than `max`.
@@ -271,9 +516,16 @@ mod apk {
         hash.check(&offer.sha256)
     }
 
-    /// CI's update test: a file in the app's data that the next build must still find there.
+    /// CI's update test: a file in the app's data that the next build must still find there. Said
+    /// once per start.
     #[cfg(feature = "update-feed-fixture")]
-    fn probe_marker(app: &tauri::AppHandle, installed: u64) {
+    fn probe_marker(app: &AppHandle, installed: u64) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        let mut first = false;
+        SAID.call_once(|| first = true);
+        if !first {
+            return;
+        }
         let Ok(dir) = app.path().app_config_dir() else {
             return;
         };

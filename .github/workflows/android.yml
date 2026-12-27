@@ -9,8 +9,9 @@ name: android
 #   own TLS verifier.
 # - update (tools/android-update-probe.py): builds N (versionCode 1000) and N+1 (1001) with the
 #   `update-feed-fixture` feature, signed with one throwaway key; a tampered download must not
-#   install, the right one must install over N from inside the app and keep its data. Also checks
-#   that the .aab is built without the updater.
+#   install, the right one must install over N from inside the app and keep its data. A page asking
+#   for the install without a press gets nothing; the button in Settings does. Also checks that the
+#   .aab is built without the updater.
 # - background playback (tools/android-background-probe.py): the phone's own zone and the in-app
 #   player, each sent to the background.
 # - phone mode (tools/android-phone-mode.py): an APK with the `phone-mode-fixture` feature opens
@@ -141,7 +142,7 @@ jobs:
           }
           zone=$(covers 'crates/(pm-offline|pm-app-player|pm-audio|pm-desktop|pm-discovery|pm-remote|pm-endpoint|pm-stream|pm-out-net|pm-out-local|pm-usb-audio|pm-api|pm-web|pm-zones|pm-node)/|Cargo\.(toml|lock)$|tools/android-(endpoint|ui-tour|native-pages)(-test)?\.py$|tools/fixtures/android-ui-tour/|tools/release/android-patch\.py$|tools/release/android/')
           ring=$(covers 'crates/(pm-desktop|pm-pubky)/|tools/android-ring-probe\.py$|tools/release/android-patch\.py$')
-          update=$(covers 'crates/pm-desktop/|tools/android-update-probe\.py$|tools/release/(android-patch\.py|android/|updater-manifest\.py|aab-check\.py|android-sign\.sh)|\.github/workflows/release\.yml$')
+          update=$(covers 'crates/pm-desktop/|crates/pm-web/ui/app/(06-engines|27-pages-settings)\.js$|tools/android-update-probe\.py$|tools/release/(android-patch\.py|android/|updater-manifest\.py|aab-check\.py|android-sign\.sh)|\.github/workflows/release\.yml$')
           background=$(covers 'crates/(pm-desktop|pm-app-player|pm-audio)/|tools/release/android/|tools/release/android-patch\.py$|tools/android-background-probe\.py$|tools/android-endpoint\.py$')
           sources=$(covers 'crates/(pm-sources|pm-appdata|pm-model)/|Cargo\.(toml|lock)$')
           phone=$(covers 'crates/(pm-desktop|pm-offline|pm-sources|pm-pubky|pm-appdata|pm-library|pm-model|pm-discovery|pm-remote|pm-app-player|pm-audio|pm-web)/|tools/android-phone-mode\.py$|tools/release/android-patch\.py$|tools/release/android/')
@@ -344,11 +345,14 @@ jobs:
         env:
           ODEION_UPDATE_CHANNEL: edge
           ODEION_UPDATE_FEED: http://127.0.0.1:18480/latest.json
+          # Phone mode opens by itself, so the check reaches Settings with no node (nothing answers
+          # at this address: it plays no music)
+          ODEION_PHONE_FIXTURE_TIDAL: http://127.0.0.1:18490
         run: |
           for build in "1000 0.0.1-1 old" "1001 0.0.1-2 new"; do
             read -r code version name <<< "$build"
             echo "{\"version\":\"$version\",\"bundle\":{\"android\":{\"versionCode\":$code}}}" > update.conf.json
-            bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64 --features update-feed-fixture --config update.conf.json
+            bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64 --features update-feed-fixture,phone-mode-fixture --config update.conf.json
             (cd "$GITHUB_WORKSPACE" && bash "$RUNNER_TEMP/sign.sh" "$(bash "$RUNNER_TEMP/built.sh")" "out/update/$name.apk")
           done
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)

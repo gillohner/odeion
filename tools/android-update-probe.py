@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """The Android app updating itself, on an emulator (CI: android.yml, update).
 
-Two x86_64 builds signed with one throwaway key, both with the `update-feed-fixture` feature
-(crates/pm-desktop/src/update.rs): build N (versionCode 1000) and build N+1 (1001). Their feed
-is http://127.0.0.1:18480/latest.json, served here on the runner (written by
+Two x86_64 builds signed with one throwaway key, both with the `update-feed-fixture` and
+`phone-mode-fixture` features (crates/pm-desktop/src/update.rs, phone.rs): build N (versionCode
+1000) and build N+1 (1001). Their feed is http://127.0.0.1:18480/latest.json, served here on the runner (written by
 tools/release/updater-manifest.py, as a release does) and made the phone's localhost with
 `adb reverse`. Nothing reaches GitHub or any account.
 
 1. Tampered: N is installed and starts; the feed offers N+1 but the APK served is not the file
    the feed names. The app asks, Install is tapped; the app must refuse the download and Android
    must keep N.
+   A hostile page: this build's page asks for the install every 2 s without a press
+   (update.rs, HOSTILE_PAGE_JS); nothing more may be downloaded.
+   Settings: the app opens in phone mode (`phone-mode-fixture`), so its own Settings > This device is
+   there. Try again is pressed: "Install unknown apps" is off, so the app asks for that before it
+   downloads anything; Not now ends it. Allowed, the next press downloads, and is refused as above.
 2. Update: the right APK is served. Install is tapped; "Install unknown apps" is off, so the app
    explains and opens its settings page; the setting is turned on (appops) and the app continues
    to Android's own confirmation, which is accepted (once more if Android took the tap as a
@@ -19,6 +24,7 @@ tools/release/updater-manifest.py, as a release does) and made the phone's local
 Usage: android-update-probe.py <apk N> <apk N+1> <out dir> [--settings-optional]
 """
 import hashlib
+import html
 import http.server
 import json
 import re
@@ -223,6 +229,32 @@ def text_is(*words):
     return lambda n: bool(pat.search(n))
 
 
+def named(*words):
+    """A node of the page (or a dialog) with exactly this text or name."""
+    return lambda n: any(html.unescape(v) in words for v in re.findall(r'\s(?:content-desc|text)="([^"]*)"', n))
+
+
+def press(words, what, scroll=False, timeout=90):
+    """Tap a control of the page once it stands still, scrolled above the mini player if need be."""
+    w, h = map(int, re.search(r"(\d+)x(\d+)", adb("shell", "wm", "size")).groups())
+    deadline, last = time.time() + timeout, None
+    while time.time() < deadline:
+        at = center(find(named(*words), max(1, deadline - time.time()), what))
+        if at != (0, 0) and (not scroll or h * 0.12 < at[1] < h * 0.8):
+            if at == last:
+                adb("shell", "input", "tap", str(at[0]), str(at[1]))
+                log(f"pressed {what} at {at[0]},{at[1]}")
+                return
+            last = at
+            time.sleep(1)
+        else:
+            last = None
+            adb("shell", "input", "swipe", str(w // 2), str(int(h * 0.65)), str(w // 2), str(int(h * 0.4)), "400")
+            time.sleep(1)
+    shot("missing-press")
+    raise RuntimeError(f"{what} never stood still in view")
+
+
 def launch():
     adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1")
 
@@ -313,6 +345,50 @@ def main():
         report["steps"]["first_run_probe"] = first[:1]
         if not first or first[0].get("marker") is not None:
             failures.append(f"first run: expected no marker yet, got {first[:1]}")
+
+        # 1b. a page that asks for the install all the time, with no press
+        def downloads():
+            return sum(1 for s in served if s["path"].endswith(".apk"))
+
+        def wait_count(pattern, n, timeout):
+            deadline = time.time() + timeout
+            while time.time() < deadline and len(re.findall(pattern, logtext())) < n:
+                time.sleep(2)
+            return len(re.findall(pattern, logtext()))
+
+        refused_page = wait_count(r"a page's install is not begun: NoInstall", 4, 90)
+        report["steps"]["hostile_page"] = {"refused": refused_page, "downloads": downloads()}
+        if refused_page < 4:
+            failures.append(f"hostile page: only {refused_page} refusals without a press (the page did not ask?)")
+        if downloads() != 1 or "install asked for in Settings" in logtext():
+            failures.append(f"hostile page: {downloads()} downloads, not the one the person asked for")
+
+        # 1c. the button in Settings: a real press gets through, the permission comes first
+        time.sleep(8)  # (the page above has stopped)
+        press(["You, settings and Log out"], "You (without a node it opens Settings)")
+        press(["This device"], "This device")
+        find(named(f"Version {NEW_NAME} couldn’t be downloaded."), 90, "the failed download in Settings")
+        find(named(f"Version {OLD_NAME}"), 30, "the app's version in Settings")
+        press(["Try again"], "Try again in Settings", scroll=True)
+        node = find(text_is("Not now"), 90, "the question for Install unknown apps, from Settings")
+        shot("1-settings-allow-first")
+        report["steps"]["settings_press"] = {"downloads_before_allowed": downloads()}
+        if downloads() != 1:
+            failures.append("Settings: the app downloaded before it was allowed to install")
+        tap(node, "Not now")
+        find(named("Odeion was not updated: installing apps from Odeion is not allowed."), 60, "why, in Settings")
+        shot("1-settings-not-allowed")
+        sh("appops", "set", PKG, "REQUEST_INSTALL_PACKAGES", "allow")
+        press(["Try again"], "Try again in Settings, allowed", scroll=True)
+        again = wait_count(r"updates: not installed: .*SHA-256", 2, 240)
+        find(named(f"Version {NEW_NAME} couldn’t be downloaded."), 60, "the refused download in Settings")
+        shot("1-settings-refused")
+        report["steps"]["settings_press"].update({"downloads": downloads(), "tampered_refused": again >= 2})
+        if again < 2 or downloads() != 2:
+            failures.append(f"Settings: the press did not download and refuse once ({downloads()} downloads)")
+        if "handed to the installer" in logtext() or version_code() != OLD_CODE:
+            failures.append("Settings: the tampered download reached Android")
+        sh("appops", "set", PKG, "REQUEST_INSTALL_PACKAGES", "default")
 
         # 2. the real update
         state["tampered"] = False
