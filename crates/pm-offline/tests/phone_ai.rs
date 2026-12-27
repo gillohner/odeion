@@ -888,6 +888,14 @@ async fn phone_library_review_drops_library_hits_and_leaves_out_genres() {
         .build()
         .unwrap();
 
+    // Even with TIDAL enabled, an empty phone library (< 3 songs) must not offer review
+    let (st, empty_rev) = call_json(&http, &base, &key, Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK, "empty phone review: {empty_rev}");
+    assert_eq!(
+        empty_rev["offer_review"], false,
+        "phone with 0 songs must not offer review even with TIDAL enabled: {empty_rev}"
+    );
+
     // Upload "Mono Dub" by "Phone Artist" (year 1980) and tag it #dub
     let flac = tagged_flac(&[
         "TITLE=Mono Dub",

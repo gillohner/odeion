@@ -18,12 +18,13 @@ use pm_model::{MusicUri, Track};
 use pm_pubky::ai::{
     append_dismiss_key, apply_not_this_filter, apply_settings_update, build_http_client,
     build_non_ai_library_review, filter_ai_review_dismissed, normalize_reach, parse_synthetic_track_uri,
-    resolve_test_target, run_ask_loop, run_library_review_ask_loop, run_tag_proposals_loop, test_connection,
-    AiConfig, AiLibraryReviewResponse, AiSecret, AiSettingsUpdate, AiSettingsView, AiStatusView,
-    AiTestRequest, AiTestResponse, AskCandidate, AskLibrarySummary, AskRequest, AskResponse, AskSearchQuery,
-    CandidateTag, LibraryReviewResponse, ReviewSourceTrack, TagBatchApplyRequest, TagBatchUndoRequest,
-    TagBatchUndoResponse, TagProposalHttpRequest, TagProposalResponse, TagTargetItem, TagVocabCounts,
-    UriTagsMap, AI_API_KEY_SECRET, AI_CONFIG_KEY, AI_DISCLOSURE, AI_MAX_TAG_ITEMS,
+    resolve_test_target, run_ask_loop, run_library_review_ask_loop, run_tag_proposals_loop,
+    should_offer_library_review, test_connection, AiConfig, AiLibraryReviewResponse, AiSecret,
+    AiSettingsUpdate, AiSettingsView, AiStatusView, AiTestRequest, AiTestResponse, AskCandidate,
+    AskLibrarySummary, AskRequest, AskResponse, AskSearchQuery, CandidateTag, LibraryReviewResponse,
+    ReviewSourceTrack, TagBatchApplyRequest, TagBatchUndoRequest, TagBatchUndoResponse,
+    TagProposalHttpRequest, TagProposalResponse, TagTargetItem, TagVocabCounts, UriTagsMap,
+    AI_API_KEY_SECRET, AI_CONFIG_KEY, AI_DISCLOSURE, AI_MAX_TAG_ITEMS,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1124,7 +1125,7 @@ async fn collect_caller_review(
     let is_listener = caller.role == Role::Listener;
     let dismiss_key = review_dismiss_key(caller);
     let not_this_key = review_not_this_key(caller);
-    let (source_tracks, albums_count, artists_count, dismissed_at, not_this_items) = {
+    let (source_tracks, stats_tracks, albums_count, artists_count, dismissed_at, not_this_items) = {
         let lib = s.library.lock().expect("library poisoned");
         let stats = lib.stats().unwrap_or_default();
         let dismissed_at = lib
@@ -1199,6 +1200,7 @@ async fn collect_caller_review(
         }
         (
             source_tracks,
+            stats.tracks as usize,
             stats.albums as usize,
             stats.artists as usize,
             dismissed_at,
@@ -1214,6 +1216,13 @@ async fn collect_caller_review(
         services,
         dismissed_at,
     );
+    let offer_tracks = if is_listener {
+        source_tracks.len()
+    } else {
+        stats_tracks
+    };
+    review.offer_review = should_offer_library_review(offer_tracks, 0, dismissed_at);
+    review.dismissed = dismissed_at.is_some() && !review.offer_review;
     apply_not_this_filter(&mut review, &not_this_items);
     (review, source_tracks, untagged_samples, user_vocab)
 }
@@ -1268,7 +1277,11 @@ pub(crate) async fn library_review_dismiss(
     let key = review_dismiss_key(&caller);
     let tracks_count = {
         let lib = s.library.lock().expect("library poisoned");
-        let count = lib.stats()?.tracks as usize;
+        let count = if caller.role == Role::Listener {
+            lib.publishable_tracks_count()? as usize
+        } else {
+            lib.stats()?.tracks as usize
+        };
         lib.set_setting(&key, &count.to_string())?;
         count
     };

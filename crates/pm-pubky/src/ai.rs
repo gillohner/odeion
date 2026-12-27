@@ -2031,13 +2031,14 @@ pub fn filter_ai_review_dismissed(res: &mut AiLibraryReviewResponse, dismissed_i
 }
 
 /// Whether the one-time "Want me to go through your music?" prompt should show.
-/// Dismissed state stays suppressed until substantial new music arrives (`>= max(25, 20%)`).
+/// Never offers below 3 songs. Dismissed state stays suppressed until substantial new music
+/// arrives (`>= max(25, 20%)`).
 pub fn should_offer_library_review(
     tracks: usize,
-    services_count: usize,
+    _services_count: usize,
     dismissed_at_tracks: Option<usize>,
 ) -> bool {
-    if tracks < 3 && services_count == 0 {
+    if tracks < 3 {
         return false;
     }
     match dismissed_at_tracks {
@@ -3442,8 +3443,11 @@ mod tests {
 
     #[test]
     fn should_offer_library_review_respects_dismiss_until_substantial_growth() {
+        assert!(!should_offer_library_review(0, 0, None));
+        assert!(!should_offer_library_review(0, 1, None));
         assert!(!should_offer_library_review(1, 0, None));
-        assert!(should_offer_library_review(0, 1, None));
+        assert!(!should_offer_library_review(2, 1, None));
+        assert!(should_offer_library_review(3, 0, None));
         assert!(should_offer_library_review(12, 0, None));
 
         // Dismissed at 50 songs -> stays hidden until +25 (75)

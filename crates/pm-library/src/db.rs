@@ -4528,6 +4528,27 @@ impl Library {
         self.summary(&conn, |s| &mut s.stats, |conn| self.read_stats(conn))
     }
 
+    /// Present tracks with a publishable canonical URI (what listeners can see).
+    pub fn publishable_tracks_count(&self) -> Result<u64> {
+        let conn = self.lock();
+        let n: i64 = conn.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM tracks t
+                 WHERE {TRACK_PRESENT}
+                   AND t.canonical_uri IS NOT NULL
+                   AND t.canonical_confidence_source IS NOT NULL
+                   AND t.canonical_confidence_score IS NOT NULL
+                   AND (
+                       t.canonical_confidence_source IN ('tagged_mbid', 'confirmed_by_user', 'tagged_isrc')
+                       OR (t.canonical_confidence_source <> 'fuzzy' AND t.canonical_confidence_score >= ?1)
+                   )"
+            ),
+            params![Confidence::PUBLISH_THRESHOLD as f64],
+            |r| r.get(0),
+        )?;
+        Ok(n as u64)
+    }
+
     fn read_stats(&self, conn: &Connection) -> Result<LibraryStats> {
         let count =
             |sql: &str| -> Result<u64> { Ok(conn.query_row(sql, [], |r| r.get::<_, i64>(0))? as u64) };

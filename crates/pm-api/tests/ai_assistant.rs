@@ -507,7 +507,7 @@ fn seed_track(lib: &Library, path: &str, title: &str, artist: &str, mbid: &str, 
     .unwrap();
 }
 
-async fn setup_node(disc_base: &str) -> (Arc<NodeState>, Router, tempfile::TempDir) {
+async fn setup_empty_node(disc_base: &str) -> (Arc<NodeState>, Router, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("lib.sqlite");
     let s = NodeState::new(
@@ -565,6 +565,15 @@ async fn setup_node(disc_base: &str) -> (Arc<NodeState>, Router, tempfile::TempD
             {"key": ALICE, "access": "music", "music_enabled": true, "added_at": 0}
         ]});
         lib.set_setting("people", &roster.to_string()).unwrap();
+    }
+    let app = router(s.clone());
+    (s, app, dir)
+}
+
+async fn setup_node(disc_base: &str) -> (Arc<NodeState>, Router, tempfile::TempDir) {
+    let (s, app, dir) = setup_empty_node(disc_base).await;
+    {
+        let lib = s.library.lock().unwrap();
         seed_track(
             &lib,
             "/music/dub-good.flac",
@@ -604,7 +613,6 @@ async fn setup_node(disc_base: &str) -> (Arc<NodeState>, Router, tempfile::TempD
         )
         .unwrap();
     }
-    let app = router(s.clone());
     (s, app, dir)
 }
 
@@ -1861,4 +1869,97 @@ async fn ai_library_review_drops_library_tracks_from_missing_music_and_supports_
     assert_eq!(ai_rev["collections"].as_array().unwrap().len(), 1);
     assert_eq!(ai_rev["collections"][0]["title"], "Dub, 1975 to 1985");
     assert_eq!(ai_rev["collections"][0]["matched_count"], 4);
+}
+
+#[tokio::test]
+async fn ai_library_review_empty_offer_and_listener_visible_count() {
+    let (disc_url, _hits, _ptask) = spawn_fake_discovery().await;
+    let (s, app, _dir) = setup_empty_node(&disc_url).await;
+    let listener = pm_api::accounts::mint(&s, ALICE).unwrap();
+
+    // Even with a service enabled, 0 tracks must not offer library review
+    s.set_source_enabled("tidal", true).unwrap();
+    let (st, empty_rev) = call(&app, Some(OWNER), Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK, "empty review: {empty_rev}");
+    assert_eq!(empty_rev["offer_review"], false);
+
+    // Seed 30 unidentified tracks (invisible to listener) + 5 identified tracks (visible to listener)
+    let make_track = |i: usize, identified: bool| {
+        let mbid = identified.then(|| Mbid::parse(&format!("00000000-0000-4000-8000-{i:012}")).unwrap());
+        Track {
+            id: None,
+            title: format!("Song {i}"),
+            artists: vec![Artist {
+                id: None,
+                name: "Artist".into(),
+                mbid: None,
+            }],
+            album: None,
+            track_no: None,
+            disc_no: None,
+            duration_ms: Some(120_000),
+            file: AudioFile {
+                path: format!("/music/vis-{i}-{identified}.flac").into(),
+                size_bytes: 100,
+                mtime_unix: 10,
+                container: "flac".into(),
+                format: AudioFormat::pcm(44_100, 16, 2),
+                duration_ms: Some(120_000),
+            },
+            recording_mbid: mbid,
+            isrc: None,
+            acoustid: None,
+            canonical: mbid.map(|m| (MusicUri::Recording { mbid: m }, Confidence::TaggedMbid)),
+            replaygain_track_gain_db: None,
+            replaygain_album_gain_db: None,
+            genres: vec![],
+        }
+    };
+    {
+        let lib = s.library.lock().unwrap();
+        for i in 0..30 {
+            lib.upsert_track(&make_track(i, false)).unwrap();
+        }
+        for i in 100..105 {
+            lib.upsert_track(&make_track(i, true)).unwrap();
+        }
+    }
+
+    let (st, l_rev) = call(&app, Some(&listener), Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK, "listener review: {l_rev}");
+    assert_eq!(l_rev["summary"]["tracks"], 5);
+    assert_eq!(l_rev["offer_review"], true);
+
+    // Listener "Not now" must store the count the listener sees (5), not whole library (35)
+    let (st, l_dis) = call(
+        &app,
+        Some(&listener),
+        Method::POST,
+        "/v1/ai/library-review/dismiss",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        l_dis["tracks_at_dismissal"], 5,
+        "listener dismiss must store visible count: {l_dis}"
+    );
+
+    let (st, l_after_dis) = call(&app, Some(&listener), Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(l_after_dis["offer_review"], false);
+
+    // Adding 25 visible (identified) tracks must re-offer for the listener (5 + 25 = 30 >= 5 + 25)
+    {
+        let lib = s.library.lock().unwrap();
+        for i in 200..225 {
+            lib.upsert_track(&make_track(i, true)).unwrap();
+        }
+    }
+    let (st, l_reoffer) = call(&app, Some(&listener), Method::GET, "/v1/ai/library-review", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        l_reoffer["offer_review"], true,
+        "25 visible tracks must re-offer for listener: {l_reoffer}"
+    );
 }
