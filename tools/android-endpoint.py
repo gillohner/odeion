@@ -385,9 +385,18 @@ def ui_nodes(evidence=False):
     return nodes
 
 
-def center(node):
+def box(node):
     m = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
-    x1, y1, x2, y2 = map(int, m.groups())
+    return tuple(map(int, m.groups()))
+
+
+def offscreen(node):
+    x1, y1, x2, y2 = box(node)
+    return x2 <= x1 or y2 <= y1
+
+
+def center(node):
+    x1, y1, x2, y2 = box(node)
     return (x1 + x2) // 2, (y1 + y2) // 2
 
 
@@ -406,25 +415,53 @@ def named(label):
     return pred
 
 
+def _scroll_down(nodes=None):
+    """Swipe up inside the visible WebView (avoiding an open on-screen keyboard) to bring
+    lower controls into view; falls back to screen-middle coordinates if no WebView box is found."""
+    wv = next((n for n in (nodes if nodes is not None else ui_nodes())
+               if 'class="android.webkit.WebView"' in n and not offscreen(n)), None)
+    if wv:
+        x1, y1, x2, y2 = box(wv)
+        cx = (x1 + x2) // 2
+        y_start = y1 + (y2 - y1) * 3 // 4
+        y_end = y1 + (y2 - y1) // 4
+        adb("shell", "input", "swipe", str(cx), str(y_start), str(cx), str(y_end), "300")
+    else:
+        adb("shell", "input", "swipe", "500", "1200", "500", "500", "300")
+
+
 def tap(pred, what):
     """Tap a node once the screen holds still: the same node at the same place in two dumps a second
     apart. The connect page lays itself out again while the app looks for nodes on the network
     ("Search again", "None found"), and a tap made during that lands on whatever moved under it
     (CI: the address field never opened, run 42368568855)."""
-    def steady():
-        a = find(pred)
-        if not a:
+    seen = []
+
+    def steady(require_onscreen=False):
+        seen[:] = ui_nodes()
+        a = next((n for n in seen if pred(n)), None)
+        if not a or (require_onscreen and offscreen(a)):
             return None
         time.sleep(1)
-        b = find(pred)
-        return b if b and center(a) == center(b) else None
+        seen[:] = ui_nodes()
+        b = next((n for n in seen if pred(n)), None)
+        if not b or (require_onscreen and offscreen(b)):
+            return None
+        return b if center(a) == center(b) else None
 
     node = until(what, steady, timeout=90, every=1)
+    for _ in range(3):
+        if not offscreen(node):
+            break
+        _scroll_down(seen)
+        try:
+            node = until(what, lambda: steady(require_onscreen=True), timeout=5, every=1)
+            break
+        except RuntimeError:
+            node = until(what, steady, timeout=30, every=1)
+    if offscreen(node):
+        raise RuntimeError(f"{what} remained off screen after scrolling")
     x, y = center(node)
-    if (x, y) == (0, 0):  # off screen: scroll it into view and look again
-        adb("shell", "input", "swipe", "500", "1500", "500", "500", "300")
-        node = until(what, steady, timeout=30, every=1)
-        x, y = center(node)
     adb("shell", "input", "tap", str(x), str(y))
     log(f"tapped {what} at {x},{y}")
 

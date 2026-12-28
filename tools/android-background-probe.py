@@ -26,7 +26,9 @@ service in the foreground), `dumpsys activity processes` (is the app frozen), `d
 when a gating part (A, B, D, E) fails, and the report says which.
 
 Usage: android-background-probe.py <apk> <pm-node binary> <out dir>
+       android-background-probe.py --self-test
 """
+import html
 import importlib.util
 import math
 import os
@@ -37,6 +39,7 @@ import sys
 import time
 import wave
 from pathlib import Path
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("android_endpoint", HERE / "android-endpoint.py")
@@ -54,8 +57,9 @@ results_info = {}
 lc_proc = None
 # Whether part C stopped the service: part D's restart means something only then
 c_stopped = None
-# The device's Android API level (set on connecting)
+# The device's Android API level and node address (set on connecting)
 sdk = 0
+app_node = ""
 
 
 def shot(name):
@@ -137,7 +141,7 @@ enabled = false
 def connect_app():
     """Install, start, connect by address, wait for the page, the service and the registration
     (as android-endpoint.py does)."""
-    global sdk
+    global sdk, app_node
     sdk = int(adb("shell", "getprop", "ro.build.version.sdk").strip() or 0)
     log(f"Android API {sdk}")
     log(adb("install", "-r", *([] if sdk >= 33 else ["-g"]), apk).strip())
@@ -154,15 +158,15 @@ def connect_app():
     ep.type_into(lambda n: 'resource-id="url"' in n or "EditText" in n, "the address field", app_node)
     ep.type_into(lambda n: 'resource-id="tok"' in n or ("EditText" in n and 'password="true"' in n), "the token field",
                  ep.TOKEN, readable=False)
-    adb("shell", "input", "keyevent", "66")
+    tap(lambda n: 'resource-id="manual-go"' in n or ep.named("Connect")(n), "the Connect button")
     try:
         def page_or_error():
             nodes = ui_nodes()
             if any("Now playing" in n for n in nodes):
                 return "page"
-            err = next((n for n in nodes if "Can't reach" in n), None)
+            err = next((n for n in nodes if "Can't reach" in html.unescape(n)), None)
             if err:
-                return ("error", err)
+                return ("error", html.unescape(err))
             return None
 
         got = until("the node's page in the app", page_or_error, timeout=120, every=3)
@@ -419,8 +423,25 @@ def restart_logcat():
         lc_proc.terminate()
     except Exception:  # noqa: BLE001
         pass
-    lc_proc = subprocess.Popen(["adb", "logcat", "-v", "time", "pubky-music:V", "AndroidRuntime:E", "ActivityManager:I", "*:S"],
-                               stdout=open(out / "logcat.txt", "a"), stderr=subprocess.STDOUT)
+    with open(out / "logcat.txt", "a") as log_file:
+        lc_proc = subprocess.Popen(["adb", "logcat", "-v", "time", "pubky-music:V", "AndroidRuntime:E", "ActivityManager:I", "*:S"],
+                                   stdout=log_file, stderr=subprocess.STDOUT)
+
+
+def ensure_node_transport():
+    """Reinstall `adb reverse` when `adb root` restarted `adbd` (google_apis API 30/35), so parts
+    C-E can still open fresh connections to the node after part_a took ownership of the output."""
+    if not app_node:
+        return
+    guest, raw_port = app_node.rsplit(":", 1)
+    guest_port = int(raw_port)
+    node_port = urlsplit(ep.NODE).port or 80
+    if ep.guest_http_status(guest, guest_port) != "401":
+        ep.adb("reverse", f"tcp:{guest_port}", f"tcp:{node_port}")
+        status = ep.guest_http_status(guest, guest_port)
+        if status != "401":
+            raise RuntimeError(f"emulator fixture after adb root must refuse with 401; got {status}")
+        log("C: restored adb reverse after adb root")
 
 
 def part_c():
@@ -432,6 +453,7 @@ def part_c():
     time.sleep(5)
     subprocess.run(["adb", "wait-for-device"], timeout=120)
     restart_logcat()
+    ensure_node_transport()
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
     time.sleep(2)
     try:
@@ -612,7 +634,8 @@ def part_e():
 
 def main():
     node_toml()
-    node = subprocess.Popen([node_bin, "--config", str(out / "node.toml"), "serve"], stdout=open(out / "node.log", "w"), stderr=subprocess.STDOUT)
+    with open(out / "node.log", "w") as node_log:
+        node = subprocess.Popen([node_bin, "--config", str(out / "node.toml"), "serve"], stdout=node_log, stderr=subprocess.STDOUT)
     lc = None
     try:
         until("the node", lambda: api("GET", "/v1/info"))
@@ -673,7 +696,10 @@ def main():
             if p_:
                 p_.terminate()
         node.terminate()
-        ep.cleanup_node_transport()
+        try:
+            ep.cleanup_node_transport()
+        except Exception as cleanup_error:  # noqa: BLE001
+            log(f"node transport cleanup incomplete: {cleanup_error}")
     log("RESULTS: " + "; ".join(f"{k}: {'PASS' if v else 'inconclusive' if v is None else 'FAIL'}" for k, v in results.items()))
     log("INFO: " + "; ".join(f"{k}: {v}" for k, v in results_info.items()))
     (out / "results.txt").write_text("\n".join(f"{k}: {v}" for k, v in results.items()))
@@ -682,6 +708,6 @@ def main():
 
 if __name__ == "__main__":
     if SELF_TEST:
-        r = subprocess.run([sys.executable, "-I", str(HERE / "android-endpoint-test.py"), "BackgroundConnectTests"])
+        r = subprocess.run([sys.executable, "-I", str(HERE / "android-endpoint-test.py"), "TypeIntoTests", "BackgroundConnectTests"])
         sys.exit(r.returncode)
     main()
