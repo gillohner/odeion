@@ -560,8 +560,10 @@ function installLibraryRoutes(page, opts = {}) {
       await p.locator('.toast').first().waitFor({ state: 'visible' });
       check(tr.smartCreates.length === 1 && tr.smartCreates[0].name === '#dub' && tr.smartCreates[0].limit === 1000, `[${width}] non-AI: Save collection saves tag smart collection with limit 1000`);
       await p.locator('[data-groupsmart="1"]').click();
+      await p.locator('.toast').filter({ hasText: 'Saved “Dub”' }).waitFor({ timeout: 5000 });
       check(tr.smartCreates.length === 2 && tr.smartCreates[1].rules?.[0]?.field === 'genre', `[${width}] non-AI: genre group saves with smart genre rule`);
       await p.locator('[data-groupsmart="3"]').click();
+      await p.locator('.toast').filter({ hasText: 'Saved “1970s”' }).waitFor({ timeout: 5000 });
       check(tr.smartCreates.length === 3 && tr.smartCreates[2].name === '1970s' && tr.smartCreates[2].rules?.[0]?.field === 'year', `[${width}] non-AI: decade group saves with smart year rule`);
 
       await p.locator('.ideas-album-row [data-ideanotthis]').click();
