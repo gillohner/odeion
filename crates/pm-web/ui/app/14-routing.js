@@ -116,6 +116,7 @@
     playfrom: { tab: 'playback' },
     quality: { tab: 'playback' },
     device: { tab: 'device' },
+    ai: { tab: 'node', jump: 'ai' },
     appearance: { tab: 'device' },
     display: { tab: 'device' },
     dac: { tab: 'device' },
@@ -131,7 +132,10 @@
     usage: { tab: 'node', adv: true, jump: 'usage' },
   };
   // (About is the node's overview; the app without a node is its own About)
-  const settingsAlias = (k) => SETTINGS_ALIAS[k === 'about' && phoneMode() ? 'app' : k];
+  const settingsAlias = (k) => {
+    if (k === 'ai' && phoneMode()) return { tab: 'device', jump: 'ai' };
+    return SETTINGS_ALIAS[k === 'about' && phoneMode() ? 'app' : k];
+  };
   const resolveSettingsArg = (raw, owner = true) => {
     if (raw && typeof raw === 'object') {
       const k = raw.tab || (raw.source ? 'services' : '');
@@ -152,13 +156,13 @@
   };
   const isNodeSettingsArg = (raw) => {
     const k = raw && typeof raw === 'object' ? (raw.tab || (raw.source ? 'services' : '')) : raw;
-    return typeof k === 'string' && SETTINGS_ALIAS[k]?.tab === 'node';
+    return typeof k === 'string' && SETTINGS_ALIAS[k]?.tab === 'node' && !(k === 'ai' && phoneMode());
   };
   // ---- paths and back (navigation brief): real URLs, back/forward restore view and scroll ----
   // Which speakers the node finds and how to add squeezelite, MPD and Snapcast (Home's setup card, Settings › Zones and outputs)
   const SPEAKERS_GUIDE = 'https://github.com/gillohner/pubky-music-node/blob/main/docs/guides/speakers.md';
   const NAV_VIEWS = ['library', 'home', 'favourites', 'albums', 'artists', 'genres', 'tags', 'tracks', 'playlists', 'radio', 'sources', 'queue', 'zones', 'settings', 'identify', 'add-music', 'downloads'];
-  const VIEW_LABELS = { library: 'Your library', downloads: 'Downloads', 'add-music': 'Add music', home: 'Home', favourites: 'Bookmarks', albums: 'Albums', artists: 'Artists', genres: 'Genres', tags: 'Your tags', tracks: 'Songs', playlists: 'Collections', radio: 'Radio', sources: 'Sources', search: 'Discover', discover: 'Discover', queue: 'Queue', zones: 'Zones', settings: 'Settings', identify: 'Confirm matches', album: 'Album', artist: 'Artist', genre: 'Genre', playlist: 'Collection', shared: 'Shared collection' };
+  const VIEW_LABELS = { library: 'Your library', downloads: 'Downloads', 'add-music': 'Add music', home: 'Home', favourites: 'Bookmarks', albums: 'Albums', artists: 'Artists', genres: 'Genres', tags: 'Your tags', tracks: 'Songs', playlists: 'Collections', ideas: 'Library ideas', radio: 'Radio', sources: 'Sources', search: 'Discover', discover: 'Discover', queue: 'Queue', zones: 'Zones', settings: 'Settings', identify: 'Confirm matches', album: 'Album', artist: 'Artist', genre: 'Genre', playlist: 'Collection', shared: 'Shared collection' };
   const b64u = (x) => btoa(unescape(encodeURIComponent(x))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64u = (x) => decodeURIComponent(escape(atob(x.replace(/-/g, '+').replace(/_/g, '/'))));
   const itemSeg = (kind) => (kind === 'artist' ? 'artist' : kind === 'album' ? 'album' : 'song');
@@ -222,6 +226,7 @@
     if (v === 'person' && arg) return `/person/${arg}`;
     if (v === 'smart' && arg) return `/smart/${encodeURIComponent(arg)}`;
     if (v === 'smart-edit') return null;
+    if (v === 'ideas') return '/ideas';
     if (v === 'dashboard') return `/now-playing${arg ? `?zone=${encodeURIComponent(arg)}` : ''}`;
     if (v === 'shared' && arg && arg.user) return `/shared/${arg.user}${arg.id ? '/' + arg.id : ''}`;
     if (v === 'genre' && arg != null) return `/genre/${encodeURIComponent(arg)}`;
@@ -270,6 +275,7 @@
     if (p === '/discover') { const sp = new URLSearchParams(location.search); const q = sp.get('q') || ''; const sc = (sp.get('in') || '').toLowerCase(); return { v: 'search', arg: q ? (sc ? { q, in: sc } : { q }) : null }; }
     if (p.startsWith('/discover/')) return { v: 'search', arg: null };
     if (p === '/collections') return { v: 'playlists' };
+    if (p === '/ideas') return { v: 'ideas' };
     m = p.match(/^\/(playlist|genre|sources?)\/([^/]+)$/);
     if (m) { const a = seg(m[2]); if (a) return m[1] === 'playlist' ? { v: 'playlist', arg: a } : m[1] === 'genre' ? { v: 'genre', arg: /^\d+$/.test(a) ? Number(a) : a } : { v: 'settings', arg: { tab: 'services', source: a } }; }
     if (p === '/now-playing') return { v: 'dashboard', arg: new URLSearchParams(location.search).get('zone') || null };

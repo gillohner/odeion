@@ -114,6 +114,8 @@ async function create(browser, width, opts={}) {
   if(v==='/search') return r.fulfill({contentType:'application/x-ndjson',body:JSON.stringify({source:'library',status:'ok',hits:state.searchHits||[],counts:[]})+'\n'});
   if(m==='GET'&&v==='/comments') return json(r,{comments:[],indexed:true}); // a thread (comments.rs list) with none yet
   if(v==='/discover/play') return json(r,{uri:SONG,title:track.title,artist:'Sefa, Dr. Peacock',track_id:1});
+  if(m==='GET'&&/^\/(?:playlists|smart)\/[^/]+\/suggestions$/.test(v)) return json(r,{items:[],total:0,offset:0,has_more:false});
+  if(v==='/ai/status') return json(r,{available:true,enabled:false,configured:false,model:'',running:false,disclosure:''});
   state.unhandled.push(v);return json(r,{error:'Fixture endpoint unavailable'},404);
  });
  await context.routeWebSocket(/\/v1\/events/, ws=>{ws.onMessage(m=>{let j;try{j=JSON.parse(m);}catch{return;}if(j.type==='ping')ws.send(JSON.stringify({type:'pong',id:j.id}));});ws.send(JSON.stringify({type:'snapshot',seq:0,boot:'fixture-boot',library_rev:0,zones:[]}));});

@@ -27,8 +27,9 @@ pub const KEY_PREFIX: &str = "smart.";
 pub const GONE_FEEDS_KEY: &str = "smart_feeds.gone";
 
 use pm_pubky::smart_rules::{
-    check_rules, entry_keeps as shared_entry_keeps, norm_isrc, norm_tag, norm_url,
-    reach_matches_tags as shared_reach_matches_tags, service_label, text_val as text, Check, RuleTarget,
+    check_rules, entry_excluded, entry_keeps as shared_entry_keeps, format_group_reason, norm_isrc, norm_tag,
+    norm_url, normalize_rules, reach_matches_tags as shared_reach_matches_tags, service_label,
+    text_val as text, Check, RuleTarget, GROUP_TRACK_CAP,
 };
 pub use pm_pubky::smart_rules::{Exclude, Rule, Rules, Seed};
 
@@ -80,6 +81,8 @@ pub struct SmartItem {
     pub suggested: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tagged_by: Vec<crate::smart_network::Tagger>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,6 +155,8 @@ struct PoolEntry {
     from_network: bool,
     bookmarked: bool,
     tagged_by: Vec<crate::smart_network::Tagger>,
+    why: Option<String>,
+    direct_tag_match: bool,
     plays: (u64, i64),
     site: Option<String>,
     page: Option<String>,
@@ -203,17 +208,37 @@ impl PoolEntry {
         self.suggested_tags.extend(other.suggested_tags.iter().cloned());
         self.from_network |= other.from_network;
         self.bookmarked |= other.bookmarked;
-        for tb in &other.tagged_by {
-            match self.tagged_by.iter_mut().find(|x| x.key == tb.key) {
-                Some(cur) => {
-                    for l in &tb.labels {
-                        if !cur.labels.contains(l) {
-                            cur.labels.push(l.clone());
+        let merge_taggers = |dst: &mut Vec<crate::smart_network::Tagger>,
+                             src: &[crate::smart_network::Tagger]| {
+            for tb in src {
+                match dst.iter_mut().find(|x| x.key == tb.key) {
+                    Some(cur) => {
+                        for l in &tb.labels {
+                            if !cur.labels.contains(l) {
+                                cur.labels.push(l.clone());
+                            }
                         }
                     }
+                    None => dst.push(tb.clone()),
                 }
-                None => self.tagged_by.push(tb.clone()),
             }
+        };
+        if !self.direct_tag_match && other.direct_tag_match {
+            self.tagged_by = if other.why.is_none() {
+                other.tagged_by.clone()
+            } else {
+                Vec::new()
+            };
+        } else if self.direct_tag_match == other.direct_tag_match
+            || (!self.direct_tag_match && other.why.is_some())
+        {
+            merge_taggers(&mut self.tagged_by, &other.tagged_by);
+        }
+        self.direct_tag_match |= other.direct_tag_match;
+        if self.direct_tag_match {
+            self.why = None;
+        } else if self.why.is_none() {
+            self.why = other.why.clone();
         }
         if other.plays.0 > self.plays.0 || (other.plays.0 == self.plays.0 && other.plays.1 > self.plays.1) {
             self.plays = other.plays;
@@ -797,12 +822,57 @@ pub(crate) async fn delete(
     Ok(Json(serde_json::json!({ "deleted": id })))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PinSong {
+    pub uri: String,
+}
+
+pub(crate) fn load_playlist(s: &NodeState, id: &str) -> Result<SmartPlaylist, ApiError> {
+    load(s, id)
+}
+
+pub(crate) async fn evaluate_playlist_pool(s: &Arc<NodeState>, r: &Rules) -> Result<SmartResult, ApiError> {
+    Ok(evaluate_pool(s, r).await?.0)
+}
+
+/// `POST /v1/smart/{id}/pin { uri }`: pin one song into a smart collection locally (never
+/// adds to or publishes any homeserver feed on its own).
+pub(crate) async fn pin(
+    State(s): State<Arc<NodeState>>,
+    Path(id): Path<String>,
+    Json(body): Json<PinSong>,
+) -> ApiResult<SmartPlaylist> {
+    let uri = body.uri.trim();
+    if uri.is_empty() {
+        return Err(ApiError::bad_request("uri is required"));
+    }
+    let mut p = load(&s, &id)?;
+    let key = norm_url(uri);
+    if !p.rules.pinned.iter().any(|u| norm_url(u) == key) {
+        p.rules.pinned.push(uri.to_string());
+    }
+    p.rules = normalize_rules(p.rules).map_err(ApiError::bad_request)?;
+    store(&s, &p)?;
+    Ok(Json(p))
+}
+
 /// `GET /v1/smart/{id}/tracks`: its songs right now.
 pub(crate) async fn tracks(
     State(s): State<Arc<NodeState>>,
     Path(id): Path<String>,
 ) -> ApiResult<serde_json::Value> {
     let p = load(&s, &id)?;
+    if !pm_pubky::smart_rules::is_known_reach(&p.rules.reach) {
+        return Ok(Json(serde_json::json!({
+            "playlist": p,
+            "matched": 0,
+            "tracks": [],
+            "items": [],
+            "unchecked": 0,
+            "network": [],
+            "network_note": "This version of Odeion can\u{2019}t fill collections with that choice yet.",
+        })));
+    }
     check(&p.rules)?;
     let (r, _) = evaluate_pool(&s, &p.rules).await?;
     Ok(Json(serde_json::json!({
@@ -835,6 +905,11 @@ pub(crate) async fn play(
         .get(&pm_zones::ZoneId::new(&body.zone))
         .ok_or_else(|| ApiError::not_found(format!("no zone {}", body.zone)))?;
     let p = load(&s, &id)?;
+    if !pm_pubky::smart_rules::is_known_reach(&p.rules.reach) {
+        return Err(ApiError::bad_request(
+            "This version of Odeion can\u{2019}t fill collections with that choice yet.",
+        ));
+    }
     check(&p.rules)?;
     let (res, queues) = evaluate_pool(&s, &p.rules).await?;
     let mut items = Vec::new();
@@ -889,8 +964,11 @@ fn library_track_id_of(u: &str) -> Option<i64> {
         .and_then(|s| s.parse::<i64>().ok())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_non_library_annotations(
     pool: &mut PoolBuilder,
+    r: &Rules,
+    want_tags: &[String],
     tag_rows: &[pm_library::db::TagRow],
     bookmark_rows: &[pm_library::db::BookmarkRow],
     saved: &[(String, pm_sources::types::SourceHit)],
@@ -898,6 +976,14 @@ fn add_non_library_annotations(
     described: &HashMap<String, DiscoverItem>,
     live_ids: &HashSet<i64>,
 ) {
+    let mut user_labels_by_url: HashMap<String, HashSet<String>> = HashMap::new();
+    for tr in tag_rows {
+        user_labels_by_url
+            .entry(norm_url(&tr.uri))
+            .or_default()
+            .insert(norm_tag(&tr.label));
+    }
+    let user_can_direct = !want_tags.is_empty() && matches!(r.reach.as_str(), "me" | "all");
     let enrich = |u: &str, e: &mut PoolEntry, keys: &mut Vec<String>| {
         if let Some(d) = described.get(&norm_url(u)) {
             if !is_song_kind(&d.kind) {
@@ -951,6 +1037,10 @@ fn add_non_library_annotations(
         {
             continue;
         }
+        let direct_tag_match = user_can_direct
+            && user_labels_by_url
+                .get(&norm_url(&tr.uri))
+                .is_some_and(|ls| !matches_group_tags(ls, want_tags, &r.tags_match).is_empty());
         let mut keys = Vec::new();
         keys_for_uri(&tr.uri, &mut keys);
         let mut entry = PoolEntry {
@@ -969,6 +1059,8 @@ fn add_non_library_annotations(
             from_network: false,
             bookmarked: false,
             tagged_by: Vec::new(),
+            why: None,
+            direct_tag_match,
             plays: (0, 0),
             site: crate::discover::service_link(&tr.uri, true).map(|l| service_label(l.service)),
             page: tr.uri.starts_with("http").then(|| tr.uri.clone()),
@@ -1007,6 +1099,8 @@ fn add_non_library_annotations(
             from_network: false,
             bookmarked: true,
             tagged_by: Vec::new(),
+            why: None,
+            direct_tag_match: false,
             plays: (0, 0),
             site: crate::discover::service_link(&br.uri, false).map(|l| service_label(l.service)),
             page: br.uri.starts_with("http").then(|| br.uri.clone()),
@@ -1072,6 +1166,8 @@ fn add_non_library_annotations(
             from_network: false,
             bookmarked: true,
             tagged_by: Vec::new(),
+            why: None,
+            direct_tag_match: false,
             plays: (0, 0),
             site: Some(svc_name),
             page: (!url.is_empty()).then(|| url.clone()),
@@ -1103,6 +1199,9 @@ fn add_non_library_annotations(
         if let Some(site) = &net.site {
             sites.push(site.clone());
         }
+        let direct_tag_match = !want_tags.is_empty()
+            && (!matches_group_tags(&ntags, want_tags, &r.tags_match).is_empty()
+                || (net.tagged_by.is_empty() && (r.tags_match == "all" || want_tags.len() == 1)));
         let mut entry = PoolEntry {
             track: None,
             uri: net.uri.clone(),
@@ -1119,6 +1218,8 @@ fn add_non_library_annotations(
             from_network: true,
             bookmarked: false,
             tagged_by: net.tagged_by.clone(),
+            why: None,
+            direct_tag_match,
             plays: (0, 0),
             site: net.site.clone(),
             page: net.page.clone(),
@@ -1212,6 +1313,7 @@ fn entry_to_item(
         tags,
         suggested,
         tagged_by: e.tagged_by.clone(),
+        why: e.why.clone(),
         site: e.site.clone(),
         page: e.page.clone().or(resolved.view.page),
     };
@@ -1224,6 +1326,709 @@ fn join_notes(a: Option<String>, b: Vec<String>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroupKind {
+    Album,
+    Artist,
+}
+
+impl GroupKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Album => "album",
+            Self::Artist => "artist",
+        }
+    }
+}
+
+fn group_kind_of_uri(u: &str) -> Option<GroupKind> {
+    if u.starts_with("library:album:") {
+        return Some(GroupKind::Album);
+    }
+    if u.starts_with("library:artist:") {
+        return Some(GroupKind::Artist);
+    }
+    if let Ok(mu) = MusicUri::parse(u) {
+        return match mu {
+            MusicUri::Release { .. } | MusicUri::ReleaseGroup { .. } => Some(GroupKind::Album),
+            MusicUri::Artist { .. } => Some(GroupKind::Artist),
+            MusicUri::Service(ref l) => match l.kind {
+                pm_model::ServiceLinkKind::Album => Some(GroupKind::Album),
+                pm_model::ServiceLinkKind::Artist => Some(GroupKind::Artist),
+                _ => None,
+            },
+            MusicUri::Recording { .. } | MusicUri::Isrc { .. } => None,
+        };
+    }
+    crate::discover::service_link(u, true).and_then(|l| match l.kind {
+        "album" => Some(GroupKind::Album),
+        "artist" => Some(GroupKind::Artist),
+        _ => None,
+    })
+}
+
+fn matches_group_tags(labels: &HashSet<String>, want_tags: &[String], tags_match: &str) -> Vec<String> {
+    let mut matched: Vec<String> = want_tags
+        .iter()
+        .filter(|w| labels.contains(*w))
+        .cloned()
+        .collect();
+    matched.sort();
+    matched.dedup();
+    let ok = if tags_match == "all" {
+        !want_tags.is_empty() && matched.len() == want_tags.len()
+    } else {
+        !matched.is_empty()
+    };
+    if ok {
+        matched
+    } else {
+        Vec::new()
+    }
+}
+
+struct LibGroupAnn {
+    is_album: bool,
+    user_tags: HashSet<String>,
+    network_tags: HashSet<String>,
+    tagged_by: Vec<crate::smart_network::Tagger>,
+    from_network: bool,
+    why: String,
+}
+
+#[derive(Clone)]
+struct GroupServiceTrack {
+    uri: String,
+    title: String,
+    artist: Option<String>,
+    album: Option<String>,
+    year: Option<i32>,
+    image: Option<String>,
+    duration_ms: Option<u64>,
+    isrc: Option<String>,
+    playable: Option<String>,
+    site: String,
+    page: Option<String>,
+    version: Option<pm_sources::types::Version>,
+}
+
+type GroupCacheKey = (String, String, String, String, String);
+type GroupCacheMap = HashMap<GroupCacheKey, (std::time::Instant, Option<Vec<GroupServiceTrack>>)>;
+
+fn group_svc_cache() -> &'static std::sync::Mutex<GroupCacheMap> {
+    static C: std::sync::OnceLock<std::sync::Mutex<GroupCacheMap>> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+pub(crate) fn clear_group_cache() {
+    group_svc_cache().lock().expect("group cache").clear();
+}
+
+fn group_svc_lock(svc: &str) -> &'static tokio::sync::Mutex<()> {
+    static TIDAL: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    static QOBUZ: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    if svc == "tidal" {
+        TIDAL.get_or_init(|| tokio::sync::Mutex::new(()))
+    } else {
+        QOBUZ.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+}
+
+fn tracks_from_source_item(svc: &str, it: pm_sources::types::SourceItem) -> Vec<GroupServiceTrack> {
+    let site = service_label(svc);
+    let album_title = (!it.title.trim().is_empty()).then_some(it.title);
+    it.tracks
+        .into_iter()
+        .take(GROUP_TRACK_CAP)
+        .filter_map(|t| {
+            let page = crate::discover::page_of_queue_uri(&t.url);
+            let uri = page.clone().unwrap_or_else(|| t.url.clone());
+            if uri.is_empty() {
+                return None;
+            }
+            let version = Some(pm_sources::types::Version {
+                source: svc.to_string(),
+                id: t.url.clone(),
+                label: site.clone(),
+                url: uri.clone(),
+                uri: Some(t.url.clone()),
+                page: page.clone(),
+            });
+            Some(GroupServiceTrack {
+                uri,
+                title: t.title,
+                artist: t.artist.or_else(|| it.creator.clone()),
+                album: album_title.clone(),
+                year: it.year,
+                image: it.image.clone(),
+                duration_ms: t.duration_ms,
+                isrc: None,
+                playable: Some(t.url),
+                site: site.clone(),
+                page,
+                version,
+            })
+        })
+        .collect()
+}
+
+fn tracks_from_source_hits(svc: &str, hits: Vec<pm_sources::types::SourceHit>) -> Vec<GroupServiceTrack> {
+    let site = service_label(svc);
+    hits.into_iter()
+        .take(GROUP_TRACK_CAP)
+        .filter_map(|h| {
+            let page = h
+                .uri
+                .as_deref()
+                .and_then(crate::discover::page_of_queue_uri)
+                .or_else(|| (!h.url.trim().is_empty()).then(|| h.url.clone()));
+            let uri = page.clone().or_else(|| h.uri.clone()).unwrap_or_default();
+            if uri.is_empty() {
+                return None;
+            }
+            let version = Some(pm_sources::types::Version {
+                source: svc.to_string(),
+                id: h.id.clone(),
+                label: site.clone(),
+                url: uri.clone(),
+                uri: h.uri.clone(),
+                page: page.clone(),
+            });
+            Some(GroupServiceTrack {
+                uri,
+                title: h.title,
+                artist: h.creator,
+                album: None,
+                year: h.year,
+                image: h.image,
+                duration_ms: h.duration_ms,
+                isrc: h.isrc,
+                playable: h.uri,
+                site: site.clone(),
+                page,
+                version,
+            })
+        })
+        .collect()
+}
+
+async fn cached_service_group_tracks(
+    s: &Arc<NodeState>,
+    who: &crate::accounts::Who,
+    svc: &str,
+    kind: GroupKind,
+    sid: &str,
+    deadline: tokio::time::Instant,
+) -> Option<Vec<GroupServiceTrack>> {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
+    const FAIL_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+    if !s.source_enabled(svc) {
+        return None;
+    }
+    let account = tokio::time::timeout_at(deadline, crate::service_library::signed_in_account(s, who, svc))
+        .await
+        .ok()
+        .flatten()?;
+
+    let key: GroupCacheKey = (
+        svc.to_string(),
+        who.tag(),
+        account,
+        kind.as_str().to_string(),
+        sid.to_string(),
+    );
+    let check_cache = |k: &GroupCacheKey| -> Option<Option<Vec<GroupServiceTrack>>> {
+        let guard = group_svc_cache().lock().expect("group cache");
+        match guard.get(k) {
+            Some((at, Some(list))) if at.elapsed() < TTL => Some(Some(list.clone())),
+            Some((at, None)) if at.elapsed() < FAIL_TTL => Some(None),
+            _ => None,
+        }
+    };
+    if let Some(hit) = check_cache(&key) {
+        return hit;
+    }
+
+    let Ok(_turn) = tokio::time::timeout_at(deadline, group_svc_lock(svc).lock()).await else {
+        return None;
+    };
+    if let Some(hit) = check_cache(&key) {
+        return hit;
+    }
+
+    let call_timeout = std::time::Duration::from_secs(3);
+    let until = deadline.min(tokio::time::Instant::now() + call_timeout);
+    let fetched: Option<Vec<GroupServiceTrack>> = match (svc, kind) {
+        ("tidal", GroupKind::Album) => {
+            if crate::tidal::load_user(s, who).is_some() {
+                use crate::streaming::StreamingService;
+                tokio::time::timeout_at(until, crate::tidal::Tidal.item(s, &format!("album:{sid}")))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|it| tracks_from_source_item("tidal", it))
+            } else if let Some(sess) = crate::tidal_unofficial::session_of(s, who).await {
+                let v1 = crate::tidal::endpoints(s).v1_base;
+                tokio::time::timeout_at(
+                    until,
+                    pm_sources::tidal::catalog::album_tracks_capped(
+                        &s.http_client(),
+                        &v1,
+                        &sess,
+                        sid,
+                        GROUP_TRACK_CAP,
+                    ),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|it| tracks_from_source_item("tidal", it))
+            } else {
+                None
+            }
+        }
+        ("tidal", GroupKind::Artist) => {
+            if crate::tidal::load_user(s, who).is_some() {
+                tokio::time::timeout_at(until, crate::tidal::artist_top_tracks(s, sid, GROUP_TRACK_CAP))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|hits| tracks_from_source_hits("tidal", hits))
+            } else if let Some(sess) = crate::tidal_unofficial::session_of(s, who).await {
+                let v1 = crate::tidal::endpoints(s).v1_base;
+                tokio::time::timeout_at(
+                    until,
+                    pm_sources::tidal::catalog::artist_top_tracks(
+                        &s.http_client(),
+                        &v1,
+                        &sess,
+                        sid,
+                        GROUP_TRACK_CAP,
+                    ),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|hits| tracks_from_source_hits("tidal", hits))
+            } else {
+                None
+            }
+        }
+        ("qobuz", GroupKind::Album) => match crate::qobuz::ready(s, who) {
+            Ok((app, sess)) => tokio::time::timeout_at(
+                until,
+                pm_sources::qobuz::item(&s.http_client(), &app, &sess.token, &format!("album:{sid}")),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|it| tracks_from_source_item("qobuz", it)),
+            Err(_) => None,
+        },
+        ("qobuz", GroupKind::Artist) => match crate::qobuz::ready(s, who) {
+            Ok((app, sess)) => tokio::time::timeout_at(
+                until,
+                pm_sources::qobuz::artist_top_tracks(
+                    &s.http_client(),
+                    &app,
+                    &sess.token,
+                    sid,
+                    GROUP_TRACK_CAP,
+                ),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|hits| tracks_from_source_hits("qobuz", hits)),
+            Err(_) => None,
+        },
+        _ => None,
+    };
+
+    {
+        let mut cache = group_svc_cache().lock().expect("group cache");
+        if cache.len() > 500 {
+            cache.retain(|_, (at, v)| match v {
+                Some(_) => at.elapsed() < TTL,
+                None => at.elapsed() < FAIL_TTL,
+            });
+        }
+        cache.insert(key, (std::time::Instant::now(), fetched.clone()));
+    }
+    fetched
+}
+
+async fn expand_tagged_groups(
+    s: &Arc<NodeState>,
+    r: &Rules,
+    want_tags: &[String],
+    tag_rows: &[pm_library::db::TagRow],
+    network: &[crate::smart_network::NetworkItem],
+    described: &HashMap<String, DiscoverItem>,
+) -> (HashMap<i64, LibGroupAnn>, Vec<(PoolEntry, Vec<String>)>) {
+    struct TaggedGroup {
+        kind: GroupKind,
+        uri: String,
+        user_labels: HashSet<String>,
+        network_labels: HashSet<String>,
+        matched_labels: Vec<String>,
+        tagged_by: Vec<crate::smart_network::Tagger>,
+        from_network: bool,
+        also_on: Vec<String>,
+    }
+
+    let mut groups: Vec<TaggedGroup> = Vec::new();
+    let mut by_key: HashMap<String, usize> = HashMap::new();
+
+    if matches!(r.reach.as_str(), "me" | "all") {
+        let mut own_by_uri: HashMap<String, (GroupKind, String, HashSet<String>)> = HashMap::new();
+        for tr in tag_rows {
+            let Some(kind) = group_kind_of_uri(&tr.uri) else {
+                continue;
+            };
+            let enabled = match kind {
+                GroupKind::Album => r.tag_albums,
+                GroupKind::Artist => r.tag_artists,
+            };
+            if !enabled {
+                continue;
+            }
+            let key = norm_url(&tr.uri);
+            let ent = own_by_uri
+                .entry(key)
+                .or_insert_with(|| (kind, tr.uri.clone(), HashSet::new()));
+            ent.2.insert(norm_tag(&tr.label));
+        }
+        for (key, (kind, uri, labels)) in own_by_uri {
+            let matched = matches_group_tags(&labels, want_tags, &r.tags_match);
+            if r.reach == "me" && matched.is_empty() {
+                continue;
+            }
+            let idx = groups.len();
+            groups.push(TaggedGroup {
+                kind,
+                uri,
+                user_labels: labels,
+                network_labels: HashSet::new(),
+                matched_labels: matched,
+                tagged_by: Vec::new(),
+                from_network: false,
+                also_on: Vec::new(),
+            });
+            by_key.insert(key, idx);
+        }
+    }
+
+    if r.reach != "me" {
+        for net in network {
+            let kind = match net.kind.as_str() {
+                "album" if r.tag_albums => GroupKind::Album,
+                "artist" if r.tag_artists => GroupKind::Artist,
+                _ => continue,
+            };
+            let mut nlabels = HashSet::new();
+            for tb in &net.tagged_by {
+                for l in &tb.labels {
+                    nlabels.insert(norm_tag(l));
+                }
+            }
+            let mut also_on: Vec<String> = net.also_on.iter().map(|v| v.url.clone()).collect();
+            if let Some(p) = &net.page {
+                also_on.push(p.clone());
+            }
+            let key = norm_url(&net.uri);
+            if let Some(&idx) = by_key.get(&key) {
+                let g = &mut groups[idx];
+                g.from_network = true;
+                g.network_labels.extend(nlabels);
+                g.tagged_by.extend(net.tagged_by.iter().cloned());
+                g.also_on.extend(also_on);
+                let mut combined = g.user_labels.clone();
+                combined.extend(g.network_labels.iter().cloned());
+                g.matched_labels = matches_group_tags(&combined, want_tags, &r.tags_match);
+                if g.matched_labels.is_empty() && net.tagged_by.is_empty() {
+                    g.matched_labels = if r.tags_match == "all" || want_tags.len() == 1 {
+                        want_tags.to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                }
+            } else {
+                let mut matched = matches_group_tags(&nlabels, want_tags, &r.tags_match);
+                if matched.is_empty()
+                    && net.tagged_by.is_empty()
+                    && (r.tags_match == "all" || want_tags.len() == 1)
+                {
+                    matched = want_tags.to_vec();
+                }
+                let idx = groups.len();
+                groups.push(TaggedGroup {
+                    kind,
+                    uri: net.uri.clone(),
+                    user_labels: HashSet::new(),
+                    network_labels: nlabels,
+                    matched_labels: matched,
+                    tagged_by: net.tagged_by.clone(),
+                    from_network: true,
+                    also_on,
+                });
+                by_key.insert(key, idx);
+            }
+        }
+    }
+
+    groups.retain(|g| {
+        if g.from_network {
+            true
+        } else {
+            let mut combined = g.user_labels.clone();
+            combined.extend(g.network_labels.iter().cloned());
+            !matches_group_tags(&combined, want_tags, &r.tags_match).is_empty()
+        }
+    });
+    if groups.is_empty() {
+        return (HashMap::new(), Vec::new());
+    }
+
+    let mut lib_anns: HashMap<i64, LibGroupAnn> = HashMap::new();
+    let mut need_svc: Vec<usize> = Vec::new();
+    {
+        let lib = s.library.lock().expect("library poisoned");
+        for (idx, g) in groups.iter().enumerate() {
+            let desc = described.get(&norm_url(&g.uri));
+            let mut candidate_uris = Vec::with_capacity(2 + g.also_on.len());
+            candidate_uris.push(g.uri.as_str());
+            for u in &g.also_on {
+                candidate_uris.push(u.as_str());
+            }
+            if let Some(d) = desc {
+                for v in &d.also_on {
+                    candidate_uris.push(v.url.as_str());
+                }
+            }
+            let tracks: Vec<Track> = match g.kind {
+                GroupKind::Album => {
+                    let mut album_id = g
+                        .uri
+                        .strip_prefix("library:album:")
+                        .and_then(|s| s.parse::<i64>().ok());
+                    if album_id.is_none() {
+                        album_id = desc
+                            .and_then(|d| d.in_library.as_ref())
+                            .and_then(|t| t.album.as_ref())
+                            .and_then(|a| a.id);
+                    }
+                    if album_id.is_none() {
+                        for u in &candidate_uris {
+                            if let Ok(mu) = MusicUri::parse(u) {
+                                album_id = match mu {
+                                    MusicUri::Release { mbid } => lib
+                                        .album_by_release_mbid(mbid)
+                                        .ok()
+                                        .flatten()
+                                        .and_then(|a| a.id)
+                                        .or_else(|| lib.album_id_by_agreed_release(mbid).ok().flatten()),
+                                    MusicUri::ReleaseGroup { mbid } => lib
+                                        .album_by_release_group_mbid(mbid)
+                                        .ok()
+                                        .flatten()
+                                        .and_then(|a| a.id),
+                                    _ => None,
+                                };
+                                if album_id.is_some() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    album_id
+                        .and_then(|aid| lib.album_tracks(aid).ok())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .take(GROUP_TRACK_CAP)
+                        .collect()
+                }
+                GroupKind::Artist => {
+                    let mut artist_id = g
+                        .uri
+                        .strip_prefix("library:artist:")
+                        .and_then(|s| s.parse::<i64>().ok());
+                    if artist_id.is_none() {
+                        for u in &candidate_uris {
+                            if let Ok(MusicUri::Artist { mbid }) = MusicUri::parse(u) {
+                                artist_id = lib.artist_by_mbid(mbid).ok().flatten().map(|a| a.id);
+                                if artist_id.is_some() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if artist_id.is_none() {
+                        artist_id = desc
+                            .and_then(|d| d.in_library.as_ref())
+                            .and_then(|t| t.artists.first())
+                            .and_then(|a| a.id);
+                    }
+                    artist_id
+                        .and_then(|aid| lib.artist_tracks(aid).ok())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .take(GROUP_TRACK_CAP)
+                        .collect()
+                }
+            };
+            if !tracks.is_empty() {
+                let tagger_refs: Vec<(Option<&str>, &str, &[String])> = g
+                    .tagged_by
+                    .iter()
+                    .map(|tb| (tb.name.as_deref(), tb.key.as_str(), tb.labels.as_slice()))
+                    .collect();
+                let why =
+                    format_group_reason(g.kind.as_str(), &g.matched_labels, &tagger_refs, g.from_network);
+                let is_album = g.kind == GroupKind::Album;
+                for t in tracks {
+                    let Some(tid) = t.id.map(|i| i.0) else {
+                        continue;
+                    };
+                    match lib_anns.get_mut(&tid) {
+                        Some(cur) => {
+                            cur.user_tags.extend(g.user_labels.iter().cloned());
+                            cur.network_tags.extend(g.network_labels.iter().cloned());
+                            cur.from_network |= g.from_network;
+                            for tb in &g.tagged_by {
+                                if !cur.tagged_by.iter().any(|x| x.key == tb.key) {
+                                    cur.tagged_by.push(tb.clone());
+                                }
+                            }
+                            if is_album && !cur.is_album {
+                                cur.is_album = true;
+                                cur.why = why.clone();
+                            }
+                        }
+                        None => {
+                            lib_anns.insert(
+                                tid,
+                                LibGroupAnn {
+                                    is_album,
+                                    user_tags: g.user_labels.clone(),
+                                    network_tags: g.network_labels.clone(),
+                                    tagged_by: g.tagged_by.clone(),
+                                    from_network: g.from_network,
+                                    why: why.clone(),
+                                },
+                            );
+                        }
+                    }
+                }
+            } else {
+                need_svc.push(idx);
+            }
+        }
+    }
+
+    let mut svc_entries: Vec<(PoolEntry, Vec<String>)> = Vec::new();
+    if !need_svc.is_empty() && r.seeds.is_empty() {
+        let who = crate::accounts::asking();
+        let order = {
+            let lib = s.library.lock().expect("library poisoned");
+            crate::play_from::global_order(&lib)
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
+        for idx in need_svc {
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let g = &groups[idx];
+            let desc = described.get(&norm_url(&g.uri));
+            let mut links = Vec::new();
+            if let Some(l) = crate::discover::service_link(&g.uri, true) {
+                if matches!(l.service, "tidal" | "qobuz") {
+                    links.push((l.service, l.id));
+                }
+            }
+            for u in &g.also_on {
+                if let Some(l) = crate::discover::service_link(u, true) {
+                    if matches!(l.service, "tidal" | "qobuz")
+                        && !links.iter().any(|(sv, id)| *sv == l.service && *id == l.id)
+                    {
+                        links.push((l.service, l.id));
+                    }
+                }
+            }
+            if let Some(d) = desc {
+                for v in &d.also_on {
+                    if let Some(l) = crate::discover::service_link(&v.url, true) {
+                        if matches!(l.service, "tidal" | "qobuz")
+                            && !links.iter().any(|(sv, id)| *sv == l.service && *id == l.id)
+                        {
+                            links.push((l.service, l.id));
+                        }
+                    }
+                }
+            }
+            links.sort_by_key(|(svc, _)| order.iter().position(|o| o == svc).unwrap_or(order.len()));
+            for (svc, sid) in links {
+                if let Some(tracks) = cached_service_group_tracks(s, &who, svc, g.kind, &sid, deadline).await
+                {
+                    if !tracks.is_empty() {
+                        let tagger_refs: Vec<(Option<&str>, &str, &[String])> = g
+                            .tagged_by
+                            .iter()
+                            .map(|tb| (tb.name.as_deref(), tb.key.as_str(), tb.labels.as_slice()))
+                            .collect();
+                        let why = format_group_reason(
+                            g.kind.as_str(),
+                            &g.matched_labels,
+                            &tagger_refs,
+                            g.from_network,
+                        );
+                        for tr in tracks.into_iter().take(GROUP_TRACK_CAP) {
+                            let mut keys = Vec::new();
+                            keys_for_uri(&tr.uri, &mut keys);
+                            if let Some(isrc) = &tr.isrc {
+                                let norm = norm_isrc(isrc);
+                                if !norm.is_empty() {
+                                    keys.push(format!("isrc:{norm}"));
+                                }
+                            }
+                            let entry = PoolEntry {
+                                track: None,
+                                uri: tr.uri,
+                                sites: vec![tr.site.clone()],
+                                title: Some(tr.title),
+                                artist: tr.artist,
+                                album: tr.album,
+                                year: tr.year,
+                                image: tr.image,
+                                duration_ms: tr.duration_ms,
+                                user_tags: g.user_labels.clone(),
+                                network_tags: g.network_labels.clone(),
+                                suggested_tags: HashSet::new(),
+                                from_network: g.from_network,
+                                bookmarked: false,
+                                tagged_by: g.tagged_by.clone(),
+                                why: Some(why.clone()),
+                                direct_tag_match: false,
+                                plays: (0, 0),
+                                site: Some(tr.site),
+                                page: tr.page,
+                                playable: tr.playable,
+                                also_on: tr.version.into_iter().collect(),
+                            };
+                            svc_entries.push((entry, keys));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    (lib_anns, svc_entries)
+}
+
 async fn evaluate_pool(
     s: &Arc<NodeState>,
     r: &Rules,
@@ -1234,7 +2039,7 @@ async fn evaluate_pool(
         Err(no) => (no.last_known, Some(no.note)),
     };
 
-    if r.rules.is_empty() && r.seeds.is_empty() && r.tags.is_empty() {
+    if r.rules.is_empty() && r.seeds.is_empty() && r.tags.is_empty() && r.pinned.is_empty() {
         return Ok((
             SmartResult {
                 matched: 0,
@@ -1390,7 +2195,15 @@ async fn evaluate_pool(
         }
         if needs_external {
             for tr in &tag_rows {
-                if want_tag_row(tr) && !url_is_non_song(&tr.uri) && !tr.uri.starts_with("library:") {
+                if want_tag_row(tr)
+                    && !tr.uri.starts_with("library:")
+                    && (!url_is_non_song(&tr.uri)
+                        || (r.reach == "all"
+                            && group_kind_of_uri(&tr.uri).is_some_and(|k| match k {
+                                GroupKind::Album => r.tag_albums,
+                                GroupKind::Artist => r.tag_artists,
+                            })))
+                {
                     push_cand(tr.uri.clone());
                 }
             }
@@ -1415,10 +2228,17 @@ async fn evaluate_pool(
         // Names the node wrote down before (a bookmark or a tag holds only the address)
         let mut uris: Vec<&str> = tag_rows
             .iter()
-            .filter(|tr| want_tag_row(tr))
+            .filter(|tr| {
+                want_tag_row(tr)
+                    && (!url_is_non_song(&tr.uri)
+                        || group_kind_of_uri(&tr.uri).is_some_and(|k| match k {
+                            GroupKind::Album => r.tag_albums,
+                            GroupKind::Artist => r.tag_artists,
+                        }))
+            })
             .map(|tr| tr.uri.as_str())
             .chain(bookmark_rows.iter().map(|br| br.uri.as_str()))
-            .filter(|u| u.starts_with("http") && !url_is_non_song(u))
+            .filter(|u| u.starts_with("http"))
             .collect();
         uris.sort_unstable();
         uris.dedup();
@@ -1431,6 +2251,13 @@ async fn evaluate_pool(
     } else {
         HashMap::new()
     };
+
+    let (lib_group_anns, svc_group_entries) =
+        if (r.tag_albums || r.tag_artists) && !want_tags.is_empty() && r.reach != "suggested" {
+            expand_tagged_groups(s, r, &want_tags, &tag_rows, &network, &described).await
+        } else {
+            (HashMap::new(), Vec::new())
+        };
 
     let mut lib_tags_by_id: HashMap<i64, HashSet<String>> = HashMap::new();
     for tr in &tag_rows {
@@ -1454,7 +2281,23 @@ async fn evaluate_pool(
             keys.push(format!("pg:{gid}"));
         }
         let plays = pool_facts.plays.get(&id).copied().unwrap_or((0, 0));
-        let utags = lib_tags_by_id.get(&id).cloned().unwrap_or_default();
+        let mut utags = lib_tags_by_id.get(&id).cloned().unwrap_or_default();
+        let direct_tag_match = !want_tags.is_empty()
+            && matches!(r.reach.as_str(), "me" | "all")
+            && !matches_group_tags(&utags, &want_tags, &r.tags_match).is_empty();
+        let mut ntags = HashSet::new();
+        let mut tagged_by = Vec::new();
+        let mut from_network = false;
+        let mut why = None;
+        if let Some(ann) = lib_group_anns.get(&id) {
+            utags.extend(ann.user_tags.iter().cloned());
+            ntags.extend(ann.network_tags.iter().cloned());
+            from_network = ann.from_network;
+            if !direct_tag_match {
+                tagged_by = ann.tagged_by.clone();
+                why = Some(ann.why.clone());
+            }
+        }
         let stags = suggested_by_track
             .get(&id)
             .cloned()
@@ -1471,11 +2314,13 @@ async fn evaluate_pool(
             image: None,
             duration_ms: None,
             user_tags: utags,
-            network_tags: HashSet::new(),
+            network_tags: ntags,
             suggested_tags: stags,
-            from_network: false,
+            from_network,
             bookmarked: pool_facts.bookmarks.contains(&id),
-            tagged_by: Vec::new(),
+            tagged_by,
+            why,
+            direct_tag_match,
             plays,
             site: None,
             page: None,
@@ -1500,6 +2345,8 @@ async fn evaluate_pool(
             if id_hit || tr_keys.iter().any(|k| pool.keys.contains_key(k)) {
                 add_non_library_annotations(
                     &mut pool,
+                    r,
+                    &want_tags,
                     std::slice::from_ref(tr),
                     &[],
                     &[],
@@ -1516,6 +2363,8 @@ async fn evaluate_pool(
             if id_hit || br_keys.iter().any(|k| pool.keys.contains_key(k)) {
                 add_non_library_annotations(
                     &mut pool,
+                    r,
+                    &want_tags,
                     &[],
                     std::slice::from_ref(br),
                     &[],
@@ -1539,6 +2388,8 @@ async fn evaluate_pool(
             if n_keys.iter().any(|k| pool.keys.contains_key(k)) {
                 add_non_library_annotations(
                     &mut pool,
+                    r,
+                    &want_tags,
                     &[],
                     &[],
                     &[],
@@ -1568,6 +2419,8 @@ async fn evaluate_pool(
         if needs_external {
             add_non_library_annotations(
                 &mut pool,
+                r,
+                &want_tags,
                 &tag_rows,
                 &bookmark_rows,
                 &saved,
@@ -1575,6 +2428,9 @@ async fn evaluate_pool(
                 &described,
                 &live_ids,
             );
+        }
+        for (entry, keys) in svc_group_entries {
+            pool.insert(entry, keys);
         }
         for t in all_tracks {
             let (entry, keys) = make_lib_entry(t, &described);
@@ -1626,6 +2482,8 @@ async fn evaluate_pool(
                     from_network: false,
                     bookmarked: false,
                     tagged_by: Vec::new(),
+                    why: None,
+                    direct_tag_match: true,
                     plays: (0, 0),
                     site: svc_label,
                     page: wm.uri.starts_with("http").then(|| wm.uri.clone()),
@@ -1637,9 +2495,127 @@ async fn evaluate_pool(
         }
     }
 
+    // Merge songs explicitly pinned into this smart collection (`r.pinned`).
+    let mut pinned_track_ids: HashSet<i64> = HashSet::new();
+    let mut pinned_norms: HashSet<String> = HashSet::new();
+    let mut pin_unmatched_urls: Vec<String> = Vec::new();
+    if !r.pinned.is_empty() {
+        let pin_lib_tracks = {
+            let lib = s.library.lock().expect("library poisoned");
+            let mut found = Vec::new();
+            for raw in &r.pinned {
+                let u = raw.trim();
+                if u.is_empty() {
+                    continue;
+                }
+                pinned_norms.insert(norm_url(u));
+                if let Some(tid) = u
+                    .strip_prefix("track:")
+                    .or_else(|| u.strip_prefix("library:track:"))
+                    .and_then(|n| n.parse::<i64>().ok())
+                {
+                    pinned_track_ids.insert(tid);
+                    if let Ok(Some(t)) = lib.get_track(pm_model::TrackId(tid)) {
+                        found.push(t);
+                        continue;
+                    }
+                }
+                if let Ok(mu) = MusicUri::parse(u) {
+                    if let Ok(ts) = lib.tracks_by_canonical(&mu) {
+                        if !ts.is_empty() {
+                            for t in ts {
+                                if let Some(id) = t.id.map(|i| i.0) {
+                                    pinned_track_ids.insert(id);
+                                }
+                                found.push(t);
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if u.starts_with("http") {
+                    pin_unmatched_urls.push(u.to_string());
+                }
+            }
+            found
+        };
+        for t in pin_lib_tracks {
+            let (entry, keys) = make_lib_entry(t, &described);
+            pool.insert(entry, keys);
+        }
+        if !pin_unmatched_urls.is_empty() {
+            let pin_desc = crate::discover::describe_uris(s, &pin_unmatched_urls).await;
+            let mut by_u: HashMap<String, DiscoverItem> = HashMap::new();
+            for d in pin_desc {
+                by_u.insert(norm_url(&d.uri), d);
+            }
+            for u in pin_unmatched_urls {
+                let d = by_u.get(&norm_url(&u));
+                let link = crate::discover::service_link(&u, true);
+                let svc_label = d
+                    .and_then(|x| x.site.clone())
+                    .or_else(|| link.as_ref().map(|l| service_label(l.service)));
+                let mut keys = Vec::new();
+                keys_for_uri(&u, &mut keys);
+                if keys.iter().any(|k| pool.keys.contains_key(k)) {
+                    continue;
+                }
+                let entry = PoolEntry {
+                    track: None,
+                    uri: u.clone(),
+                    sites: svc_label.clone().into_iter().collect(),
+                    title: d
+                        .and_then(|x| x.title.clone())
+                        .or_else(|| link.as_ref().map(|l| format!("{} · {}", l.service, l.id))),
+                    artist: d.and_then(|x| x.artist.clone()),
+                    album: None,
+                    year: None,
+                    image: d.and_then(|x| x.image.clone()),
+                    duration_ms: None,
+                    user_tags: HashSet::new(),
+                    network_tags: HashSet::new(),
+                    suggested_tags: HashSet::new(),
+                    from_network: false,
+                    bookmarked: false,
+                    tagged_by: Vec::new(),
+                    why: Some("Pinned to this collection".into()),
+                    direct_tag_match: true,
+                    plays: (0, 0),
+                    site: svc_label,
+                    page: Some(u.clone()),
+                    playable: crate::discover::playable_uri(&u),
+                    also_on: d
+                        .map(|x| x.also_on.clone())
+                        .unwrap_or_else(|| service_version(&u).into_iter().collect()),
+                };
+                pool.insert(entry, keys);
+            }
+        }
+    }
+
     let mut unchecked = 0usize;
     let mut picked: Vec<PoolEntry> = Vec::new();
-    for entry in pool.finish() {
+    for mut entry in pool.finish() {
+        let is_pinned = entry
+            .track
+            .as_ref()
+            .and_then(|t| t.id.map(|i| i.0))
+            .is_some_and(|id| pinned_track_ids.contains(&id))
+            || pinned_norms.contains(&norm_url(&entry.uri))
+            || entry
+                .page
+                .as_deref()
+                .is_some_and(|p| pinned_norms.contains(&norm_url(p)));
+        if is_pinned {
+            if entry.why.is_none() {
+                entry.why = Some("Pinned to this collection".into());
+            }
+            let target = PoolTarget::new(&entry, &pool_facts);
+            if !entry_excluded(&r.exclude, &excl_artists, &target, pool_facts.now) {
+                picked.push(entry);
+            }
+            continue;
+        }
         if !reach_matches_tags(r, &want_tags, &entry) {
             continue;
         }
@@ -1718,6 +2694,8 @@ async fn evaluate_pool(
                         from_network: true,
                         bookmarked: false,
                         tagged_by: it.tagged_by.clone(),
+                        why: None,
+                        direct_tag_match: true,
                         plays: (0, 0),
                         site: it.site.clone(),
                         page: it.page.clone(),
@@ -1902,5 +2880,483 @@ mod tests {
             "node keeps bookmarked/tagged song without known artist when artist is excluded"
         );
         assert_eq!(res.unchecked, 0);
+    }
+
+    #[tokio::test]
+    async fn tag_scopes_keep_saved_collections_compatible_and_expand_albums_and_artists_truthfully() {
+        use axum::{
+            extract::Query,
+            response::IntoResponse,
+            routing::{get, post},
+            Json, Router,
+        };
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const ANA: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+        const STRANGER: &str = "agjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const TIDAL_ALBUM: &str = "https://tidal.com/album/7001";
+        const TIDAL_ARTIST: &str = "https://tidal.com/artist/8001";
+
+        let alb_hits = Arc::new(AtomicUsize::new(0));
+        let art_hits = Arc::new(AtomicUsize::new(0));
+        let mock = Router::new()
+            .route(
+                "/v1/albums/7001",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "id": 7001,
+                        "title": "Deep Dub",
+                        "artists": [{"name": "Tidal Creator"}]
+                    }))
+                }),
+            )
+            .route(
+                "/v1/albums/7001/tracks",
+                get({
+                    let alb_hits = alb_hits.clone();
+                    move || {
+                        let alb_hits = alb_hits.clone();
+                        async move {
+                            alb_hits.fetch_add(1, Ordering::SeqCst);
+                            let items: Vec<_> = (1..=25)
+                                .map(|n| {
+                                    serde_json::json!({
+                                        "id": 70_000 + n,
+                                        "title": format!("TidalAlb {n}"),
+                                        "trackNumber": n,
+                                        "duration": 180,
+                                        "artists": [{"name": "Tidal Creator"}]
+                                    })
+                                })
+                                .collect();
+                            Json(serde_json::json!({"items": items, "totalNumberOfItems": 25}))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/artists/8001/toptracks",
+                get({
+                    let art_hits = art_hits.clone();
+                    move || {
+                        let art_hits = art_hits.clone();
+                        async move {
+                            art_hits.fetch_add(1, Ordering::SeqCst);
+                            let items: Vec<_> = (1..=22)
+                                .map(|n| {
+                                    serde_json::json!({
+                                        "id": 80_000 + n,
+                                        "title": format!("TidalArt {n}"),
+                                        "duration": 200,
+                                        "artists": [{"name": "Tidal Artist"}]
+                                    })
+                                })
+                                .collect();
+                            Json(serde_json::json!({"items": items}))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/search",
+                get(|Query(_q): Query<HashMap<String, String>>| async {
+                    Json(serde_json::json!({
+                        "items": [
+                            {
+                                "id": "p-alb",
+                                "uri": TIDAL_ALBUM,
+                                "status": "ok",
+                                "type": "MusicAlbum",
+                                "name": "Deep Dub",
+                                "artist": "Tidal Creator"
+                            },
+                            {
+                                "id": "p-art",
+                                "uri": TIDAL_ARTIST,
+                                "status": "ok",
+                                "type": "MusicGroup",
+                                "name": "Tidal Artist"
+                            }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/nexus/v0/resource/by-uri",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    let uri = q.get("uri").cloned().unwrap_or_default();
+                    Json(serde_json::json!({
+                        "resource": {"id": "r1", "uri": uri},
+                        "tags": [
+                            {"label": "dub", "taggers": [ANA, STRANGER], "taggers_count": 2}
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|Json(b): Json<serde_json::Value>| async move {
+                    let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap();
+                    let list: Vec<_> = ids
+                        .into_iter()
+                        .filter_map(|id| match id.as_str() {
+                            ANA => Some(serde_json::json!({
+                                "details": {"id": ANA, "name": "Ana", "links": []},
+                                "relationship": {"following": true, "followed_by": false}
+                            })),
+                            STRANGER => Some(serde_json::json!({
+                                "details": {"id": STRANGER, "name": "Stranger", "links": []},
+                                "relationship": {"following": false, "followed_by": false}
+                            })),
+                            _ => None,
+                        })
+                        .collect();
+                    Json(list)
+                }),
+            )
+            .route(
+                "/nexus/v0/user/{id}/following",
+                get(|| async { Json(serde_json::json!([ANA])) }),
+            )
+            .route(
+                "/nexus/v0/user/{id}",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "details": {"id": ME, "name": "Me", "links": []},
+                        "counts": {"followers": 0, "following": 1}
+                    }))
+                    .into_response()
+                }),
+            );
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        clear_group_cache();
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: base.clone(),
+            nexus_base: format!("{base}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, cfg).await;
+        s.set_test_owner(Some(ME));
+        s.tidal.write().unwrap().v1_base = format!("{base}/v1");
+        crate::tidal_unofficial::update(&s, &crate::accounts::Who::Owner, |st| {
+            st.enabled = true;
+            st.session = Some(crate::tidal_unofficial::Session {
+                access_token: "AT".into(),
+                expires_at: pm_library::db::now_unix() + 3600,
+                user_id: Some("acct-me".into()),
+                country: "CH".into(),
+                ..Default::default()
+            });
+        });
+
+        let rel_mbid = pm_model::Mbid::parse("11111111-2222-3333-4444-555555555555").unwrap();
+        let agreed_mbid = pm_model::Mbid::parse("22222222-3333-4444-5555-666666666666").unwrap();
+        let direct_rec = "https://musicbrainz.org/recording/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+        {
+            let lib = s.library.lock().unwrap();
+            // 1. Direct tagged song
+            let mut direct = crate::tests::untagged_track(
+                std::path::PathBuf::from("/music/direct.flac"),
+                "Direct Dub",
+                "Solo",
+            );
+            direct.canonical = Some((
+                pm_model::MusicUri::parse(direct_rec).unwrap(),
+                pm_model::Confidence::TaggedMbid,
+            ));
+            lib.upsert_track(&direct).unwrap();
+            lib.add_tag("tag-song", direct_rec, "dub", 1).unwrap();
+
+            // 2. Library album with release_mbid and 24 tracks (tests GROUP_TRACK_CAP = 20)
+            for n in 1..=24 {
+                let mut tr = crate::tests::untagged_track(
+                    std::path::PathBuf::from(format!("/music/libalb_{n}.flac")),
+                    &format!("LibAlb {n}"),
+                    "LibAlb Artist",
+                );
+                tr.track_no = Some(n);
+                tr.album = Some(pm_model::Album {
+                    id: None,
+                    title: "Lib Album".into(),
+                    album_artist: Some("LibAlb Artist".into()),
+                    year: Some(2024),
+                    release_mbid: Some(rel_mbid),
+                    release_group_mbid: None,
+                    upc: None,
+                    total_discs: None,
+                });
+                let lid = lib.upsert_track(&tr).unwrap();
+                if n == 1 {
+                    lib.add_tag(
+                        "tag-unrelated-lib",
+                        &format!("library:track:{}", lid.0),
+                        "chill",
+                        2,
+                    )
+                    .unwrap();
+                }
+            }
+            lib.add_tag(
+                "tag-alb1",
+                &format!("https://musicbrainz.org/release/{rel_mbid}"),
+                "dub",
+                2,
+            )
+            .unwrap();
+            lib.add_tag("tag-unrelated-tidal", "https://tidal.com/track/70001", "chill", 2)
+                .unwrap();
+
+            // 3. Library album identified via agreed_release (albums.release_mbid = None)
+            let mut ag = crate::tests::untagged_track(
+                std::path::PathBuf::from("/music/agreed.flac"),
+                "Agreed Track",
+                "Agreed Artist",
+            );
+            ag.album = Some(pm_model::Album {
+                id: None,
+                title: "Agreed Album".into(),
+                album_artist: Some("Agreed Artist".into()),
+                year: Some(2023),
+                release_mbid: None,
+                release_group_mbid: None,
+                upc: None,
+                total_discs: None,
+            });
+            ag.canonical = Some((
+                pm_model::MusicUri::parse(
+                    "https://musicbrainz.org/recording/bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+                )
+                .unwrap(),
+                pm_model::Confidence::ConfirmedByUser,
+            ));
+            let ag_id = lib.upsert_track(&ag).unwrap();
+            lib.set_identify_state(ag_id.0, "matched", None).unwrap();
+            lib.set_identify_release(ag_id.0, &agreed_mbid).unwrap();
+            lib.add_tag(
+                "tag-alb2",
+                &format!("https://musicbrainz.org/release/{agreed_mbid}"),
+                "dub",
+                3,
+            )
+            .unwrap();
+        }
+
+        // A. Saved collection without tag_albums / tag_artists picks only song tags (backwards compatible)
+        let saved_main: Rules =
+            serde_json::from_value(serde_json::json!({"reach": "me", "tags": ["dub"], "limit": 200}))
+                .unwrap();
+        assert!(!saved_main.tag_albums && !saved_main.tag_artists);
+        let (res_saved, _) = evaluate_pool(&s, &saved_main).await.unwrap();
+        assert_eq!(
+            res_saved.matched, 1,
+            "saved collection without switches picks only direct song tags"
+        );
+        assert!(res_saved.items[0].why.is_none());
+
+        // B. Album scope enabled on `reach: me`: direct song (1) + Lib Album (20 cap) + Agreed Album (1) = 22
+        let me_albums: Rules = serde_json::from_value(serde_json::json!({
+            "reach": "me",
+            "tags": ["dub"],
+            "tag_albums": true,
+            "tag_artists": false,
+            "limit": 200
+        }))
+        .unwrap();
+        let (res_me, _) = evaluate_pool(&s, &me_albums).await.unwrap();
+        assert_eq!(
+            res_me.matched, 22,
+            "1 direct song + 20 capped album + 1 agreed album"
+        );
+        let direct_item = res_me
+            .items
+            .iter()
+            .find(|it| it.title.as_deref() == Some("Direct Dub"))
+            .unwrap();
+        assert!(direct_item.why.is_none(), "direct song tag needs no group reason");
+        let alb_item = res_me
+            .items
+            .iter()
+            .find(|it| it.title.as_deref() == Some("LibAlb 1"))
+            .unwrap();
+        assert_eq!(alb_item.why.as_deref(), Some("album tagged #dub"));
+        assert!(res_me
+            .items
+            .iter()
+            .any(|it| it.title.as_deref() == Some("Agreed Track")));
+
+        // C. "Leave out" (`exclude.artists`) and `limit` still win over expanded album songs
+        let excluded: Rules = serde_json::from_value(serde_json::json!({
+            "reach": "me",
+            "tags": ["dub"],
+            "tag_albums": true,
+            "exclude": {"artists": ["Agreed Artist"]},
+            "limit": 5
+        }))
+        .unwrap();
+        let (res_excl, _) = evaluate_pool(&s, &excluded).await.unwrap();
+        assert_eq!(res_excl.tracks.len(), 5);
+        assert!(!res_excl
+            .items
+            .iter()
+            .any(|it| it.title.as_deref() == Some("Agreed Track")));
+
+        // D. Following reach with TIDAL album + artist: capped at 20 each, cached, truthful reason naming ONLY Ana,
+        //    and only uses the asking person's sign-in (`Who::Nobody` never borrows Owner's TIDAL session).
+        let net_both: Rules = serde_json::from_value(serde_json::json!({
+            "reach": "following",
+            "tags": ["dub"],
+            "tag_albums": true,
+            "tag_artists": true,
+            "limit": 200
+        }))
+        .unwrap();
+        let (res_nobody, _) = evaluate_pool(&s, &net_both).await.unwrap();
+        assert_eq!(
+            res_nobody.matched, 0,
+            "Who::Nobody must not borrow Owner's TIDAL session"
+        );
+        assert_eq!(alb_hits.load(Ordering::SeqCst), 0);
+
+        let (res_net, _) = crate::accounts::ASKING
+            .scope(crate::accounts::Who::Owner, evaluate_pool(&s, &net_both))
+            .await
+            .unwrap();
+        assert_eq!(res_net.matched, 40, "20 from TIDAL album + 20 from TIDAL artist");
+        assert_eq!(alb_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(art_hits.load(Ordering::SeqCst), 1);
+        let net_alb = res_net
+            .items
+            .iter()
+            .find(|it| it.title.as_deref() == Some("TidalAlb 1"))
+            .unwrap();
+        assert_eq!(net_alb.why.as_deref(), Some("album tagged #dub by Ana"));
+        assert!(!net_alb.why.as_deref().unwrap_or("").contains("Stranger"));
+        let net_art = res_net
+            .items
+            .iter()
+            .find(|it| it.title.as_deref() == Some("TidalArt 1"))
+            .unwrap();
+        assert_eq!(net_art.why.as_deref(), Some("artist tagged #dub by Ana"));
+
+        // Repeat preview uses cached service group tracks (no second TIDAL HTTP fetch)
+        let (res_cached, _) = crate::accounts::ASKING
+            .scope(crate::accounts::Who::Owner, evaluate_pool(&s, &net_both))
+            .await
+            .unwrap();
+        assert_eq!(res_cached.matched, 40);
+        assert_eq!(alb_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(art_hits.load(Ordering::SeqCst), 1);
+
+        // Qobuz album tracks get open.qobuz.com page URLs cleanly for dedup & links
+        let qobuz_tracks = tracks_from_source_item(
+            "qobuz",
+            pm_sources::types::SourceItem {
+                source: "qobuz".into(),
+                id: "album:0060253780968".into(),
+                title: "Q Alb".into(),
+                creator: Some("Q Art".into()),
+                year: Some(2024),
+                description: None,
+                licence: None,
+                image: None,
+                url: "https://open.qobuz.com/album/0060253780968".into(),
+                tracks: vec![pm_sources::types::SourceTrack {
+                    title: "Q Song".into(),
+                    track_no: Some(1),
+                    disc_no: None,
+                    duration_ms: Some(180_000),
+                    format: "flac".into(),
+                    url: "qobuz:track:5966783".into(),
+                    artist: Some("Q Art".into()),
+                }],
+                library_album_id: None,
+            },
+        );
+        assert_eq!(qobuz_tracks.len(), 1);
+        assert_eq!(qobuz_tracks[0].uri, "https://open.qobuz.com/track/5966783");
+        assert_eq!(
+            qobuz_tracks[0].page.as_deref(),
+            Some("https://open.qobuz.com/track/5966783")
+        );
+
+        // Direct song match does NOT adopt group taggers when merged with an expanded album entry
+        let mut p_guard = PoolBuilder::new();
+        p_guard.insert(
+            PoolEntry {
+                track: None,
+                uri: "https://tidal.com/track/70001".into(),
+                sites: vec!["TIDAL".into()],
+                title: Some("TidalAlb 1".into()),
+                artist: Some("Tidal Creator".into()),
+                album: None,
+                year: None,
+                image: None,
+                duration_ms: None,
+                user_tags: HashSet::new(),
+                network_tags: HashSet::from(["dub".into()]),
+                suggested_tags: HashSet::new(),
+                from_network: true,
+                bookmarked: false,
+                tagged_by: Vec::new(),
+                why: None,
+                direct_tag_match: true,
+                plays: (0, 0),
+                site: Some("TIDAL".into()),
+                page: Some("https://tidal.com/track/70001".into()),
+                playable: Some("tidal:track:70001".into()),
+                also_on: Vec::new(),
+            },
+            vec!["svc:tidal:track:70001".into()],
+        );
+        p_guard.insert(
+            PoolEntry {
+                track: None,
+                uri: "https://tidal.com/track/70001".into(),
+                sites: vec!["TIDAL".into()],
+                title: Some("TidalAlb 1".into()),
+                artist: Some("Tidal Creator".into()),
+                album: None,
+                year: None,
+                image: None,
+                duration_ms: None,
+                user_tags: HashSet::new(),
+                network_tags: HashSet::from(["dub".into()]),
+                suggested_tags: HashSet::new(),
+                from_network: true,
+                bookmarked: false,
+                tagged_by: vec![crate::smart_network::Tagger {
+                    key: ANA.into(),
+                    name: Some("Ana".into()),
+                    labels: vec!["dub".into()],
+                }],
+                why: Some("album tagged #dub by Ana".into()),
+                direct_tag_match: false,
+                plays: (0, 0),
+                site: Some("TIDAL".into()),
+                page: Some("https://tidal.com/track/70001".into()),
+                playable: Some("tidal:track:70001".into()),
+                also_on: Vec::new(),
+            },
+            vec!["svc:tidal:track:70001".into()],
+        );
+        let merged_direct = p_guard.finish().pop().unwrap();
+        assert!(merged_direct.why.is_none());
+        assert!(
+            merged_direct.tagged_by.is_empty(),
+            "direct song must not inherit album tagger Ana: {:?}",
+            merged_direct.tagged_by
+        );
     }
 }

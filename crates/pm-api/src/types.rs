@@ -512,7 +512,7 @@ pub struct TagEditReport {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct TagSuggestion {
     pub label: String,
-    /// `"mine"`, `"following"`, or `"genre"`.
+    /// `"mine"`, `"following"`, `"network"`, `"suggested:..."`, or `"genre"`.
     pub origin: String,
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub count: usize,
@@ -526,8 +526,12 @@ fn is_zero_usize(n: &usize) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TagSuggestions {
+    #[serde(default)]
+    pub ranked: Vec<TagSuggestion>,
     pub mine: Vec<TagSuggestion>,
     pub following: Vec<TagSuggestion>,
+    #[serde(default)]
+    pub network: Vec<TagSuggestion>,
     #[serde(default)]
     pub suggested: Vec<TagSuggestion>,
     pub genres: Vec<TagSuggestion>,
@@ -1688,7 +1692,7 @@ pub struct ItemPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mb_match: Option<pm_library::matching::MbMatch>,
     /// Pinakes suggested tags (`labels` and `genre` facts), ordered song -> album -> artist.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub suggested_tags: Vec<pm_library::suggested_tags::SuggestedTag>,
 }
 

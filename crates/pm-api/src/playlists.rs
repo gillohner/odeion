@@ -89,6 +89,11 @@ pub(crate) fn load_playlist(s: &NodeState, id: &str) -> Result<Playlist, ApiErro
     Ok(load(&lib, id)?.1)
 }
 
+/// A stored playlist by id with the library lock already held.
+pub(crate) fn load_playlist_locked(lib: &Library, id: &str) -> Result<Playlist, ApiError> {
+    Ok(load(lib, id)?.1)
+}
+
 fn summary(row: &MusicPostRow, p: &Playlist) -> PlaylistSummary {
     summary_of(
         &row.id,
@@ -224,6 +229,49 @@ pub(crate) fn split_tracks(lib: &Library, ids: &[i64]) -> Result<(Vec<PlaylistIt
     Ok((items, local))
 }
 
+/// Canonical / `library:track:<id>` URIs of other tracks appearing in any collection that contains
+/// `track_id` or `target_uri`.
+pub(crate) fn sibling_uris_in_collections(
+    lib: &Library,
+    track_id: Option<i64>,
+    target_uri: Option<&str>,
+) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let Ok(rows) = lib.list_music_posts(Some(TYPE_PLAYLIST)) else {
+        return out;
+    };
+    let target_norm = target_uri.map(|u| u.trim().to_string());
+    for row in rows {
+        let Ok((_, p)) = load(lib, &row.id) else {
+            continue;
+        };
+        let l_ids = local_ids(lib, &row.id);
+        let has_target = track_id.is_some_and(|tid| l_ids.contains(&tid))
+            || target_norm
+                .as_deref()
+                .is_some_and(|tu| p.items.iter().any(|it| it.uri == tu));
+        if !has_target {
+            continue;
+        }
+        for it in &p.items {
+            if target_norm.as_deref() != Some(it.uri.as_str()) {
+                out.insert(it.uri.clone());
+            }
+        }
+        for lid in l_ids {
+            if Some(lid) != track_id {
+                if let Ok(Some(t)) = lib.get_track(TrackId(lid)) {
+                    if let Some(pu) = t.publishable_uri() {
+                        out.insert(pu.to_url());
+                    }
+                }
+                out.insert(format!("track:{lid}"));
+            }
+        }
+    }
+    out
+}
+
 // ---- songs kept on this node only (mn-infra: Music Assistant could not add an untagged song) ----
 
 fn local_key(id: &str) -> String {
@@ -322,7 +370,7 @@ pub(crate) fn checked_layout(layout: &str) -> Result<Option<String>, ApiError> {
 }
 
 /// The library track for a playlist item, if any.
-fn resolve(lib: &Library, item: &PlaylistItem) -> Option<Track> {
+pub(crate) fn resolve(lib: &Library, item: &PlaylistItem) -> Option<Track> {
     let uri = MusicUri::parse(&item.uri).ok()?;
     lib.tracks_by_canonical(&uri).ok()?.into_iter().next()
 }

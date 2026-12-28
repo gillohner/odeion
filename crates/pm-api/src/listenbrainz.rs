@@ -27,11 +27,11 @@ const PENDING_MAX: usize = 1000;
 pub const API_BASE: &str = "https://api.listenbrainz.org";
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct Account {
-    token: String,
-    user: String,
+pub(crate) struct Account {
+    pub(crate) token: String,
+    pub(crate) user: String,
     #[serde(default = "yes")]
-    submit: bool,
+    pub(crate) submit: bool,
 }
 
 fn yes() -> bool {
@@ -60,7 +60,7 @@ fn account(s: &NodeState) -> Option<Account> {
         .and_then(|j| serde_json::from_str(&j).ok())
 }
 
-fn need_account(s: &NodeState) -> Result<Account, ApiError> {
+pub(crate) fn need_account(s: &NodeState) -> Result<Account, ApiError> {
     account(s).ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_FAILED,
@@ -80,7 +80,7 @@ fn pending(s: &NodeState) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-async fn get_json(
+pub(crate) async fn get_json(
     s: &NodeState,
     path: &str,
     token: Option<&str>,

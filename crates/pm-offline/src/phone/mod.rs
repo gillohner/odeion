@@ -9,6 +9,7 @@
 //! a node's token to the node's page. Other apps on the phone can reach `127.0.0.1` too.
 
 pub mod account;
+pub mod ai;
 pub mod artist;
 pub mod collections;
 pub mod data;
@@ -22,6 +23,7 @@ pub mod qobuz;
 pub mod search;
 pub mod smart;
 pub mod song_ids;
+pub mod song_suggestions;
 pub mod songs;
 pub mod store;
 pub mod stream;
@@ -64,6 +66,7 @@ pub const CAPABILITIES: &[&str] = &[
     "service-downloads",
     "lyrics",
     "suggested-tags",
+    "ai",
 ];
 
 pub(crate) fn err(status: StatusCode, msg: &str) -> Response {
@@ -177,6 +180,10 @@ pub struct Phone {
     pub(crate) sync_error: std::sync::Mutex<Option<String>>,
     /// Capabilities missing from the restored Pubky session relative to `PHONE_CAPABILITIES`.
     pub(crate) missing_caps: std::sync::Mutex<Vec<String>>,
+    /// In-flight AI request (at most one on this phone; Stop cancels via watch).
+    pub(crate) ai_inflight: std::sync::Mutex<Option<(u64, tokio::sync::watch::Sender<bool>)>>,
+    pub(crate) ai_req_seq: std::sync::atomic::AtomicU64,
+    pub(crate) ai_timeout: std::sync::RwLock<std::time::Duration>,
     hs_override: std::sync::OnceLock<pm_pubky::homeserver::NodeHomeserver>,
     /// Port this phone backend serves on (`127.0.0.1:<port>`).
     listen_port: std::sync::atomic::AtomicU16,
@@ -278,6 +285,9 @@ impl Phone {
             life: Default::default(),
             sync_error: Default::default(),
             missing_caps: Default::default(),
+            ai_inflight: Default::default(),
+            ai_req_seq: Default::default(),
+            ai_timeout: std::sync::RwLock::new(pm_pubky::ai::AI_DEFAULT_TIMEOUT),
             hs_override: std::sync::OnceLock::new(),
             listen_port: std::sync::atomic::AtomicU16::new(0),
             qobuz_pending: std::sync::Mutex::new(None),
@@ -337,6 +347,11 @@ impl Phone {
             g.epoch = g.epoch.saturating_add(1);
             g.base = next;
         }
+    }
+
+    /// Override the AI upstream request timeout (for integration tests).
+    pub fn set_ai_timeout_for_test(&self, d: std::time::Duration) {
+        *self.ai_timeout.write().unwrap_or_else(|e| e.into_inner()) = d;
     }
 
     /// Phone mode was left (Settings › Connect to a node): its sync ends, a code sign-in waiting
@@ -614,6 +629,22 @@ pub fn router(phone: Arc<Phone>) -> Router {
         )
         .route("/v1/playlists/{id}/play-from", get(collections::play_from))
         .route("/v1/collections/{id}/play-from", get(collections::play_from))
+        .route(
+            "/v1/playlists/{id}/suggestions",
+            get(song_suggestions::playlist_suggestions),
+        )
+        .route(
+            "/v1/collections/{id}/suggestions",
+            get(song_suggestions::playlist_suggestions),
+        )
+        .route(
+            "/v1/playlists/{id}/suggestions/dismiss",
+            post(song_suggestions::dismiss_playlist_suggestion),
+        )
+        .route(
+            "/v1/collections/{id}/suggestions/dismiss",
+            post(song_suggestions::dismiss_playlist_suggestion),
+        )
         .route("/v1/shared/following", get(collections::following))
         .route("/v1/shared/resolve", get(collections::resolve_shared))
         .route("/v1/shared/{user}/playlists", get(collections::list_shared))
@@ -649,6 +680,15 @@ pub fn router(phone: Arc<Phone>) -> Router {
             get(smart::get).put(smart::update).delete(smart::delete),
         )
         .route("/v1/smart/{id}/tracks", get(smart::tracks))
+        .route(
+            "/v1/smart/{id}/suggestions",
+            get(song_suggestions::smart_suggestions),
+        )
+        .route(
+            "/v1/smart/{id}/suggestions/dismiss",
+            post(song_suggestions::dismiss_smart_suggestion),
+        )
+        .route("/v1/smart/{id}/pin", post(smart::pin))
         .route("/v1/tags", get(tags::list).put(tags::put).delete(tags::delete))
         .route("/v1/tags/tracks", post(tags::tracks))
         .route("/v1/tags/bulk", post(tags::bulk))
@@ -726,6 +766,21 @@ pub fn router(phone: Arc<Phone>) -> Router {
         )
         .route("/qobuz/callback/{nonce}", get(qobuz::callback))
         .route("/v1/sources/qobuz/stream/{id}", get(stream::qobuz))
+        .route("/v1/ai/settings", get(ai::get_settings).put(ai::put_settings))
+        .route("/v1/ai/test", post(ai::test_settings))
+        .route("/v1/ai/status", get(ai::status))
+        .route("/v1/ai/ask", post(ai::ask))
+        .route("/v1/ai/stop", post(ai::stop))
+        .route("/v1/ai/tag-proposals", post(ai::tag_proposals))
+        .route("/v1/ai/tags/apply", post(ai::tags_apply))
+        .route("/v1/ai/tags/undo", post(ai::tags_undo))
+        .route("/v1/ai/library-review", get(ai::library_review))
+        .route("/v1/ai/library-review/ask", post(ai::library_review_ask))
+        .route("/v1/ai/library-review/dismiss", post(ai::library_review_dismiss))
+        .route(
+            "/v1/ai/library-review/not-this",
+            post(ai::library_review_not_this),
+        )
         .route(
             "/v1/{*rest}",
             any(|| async {

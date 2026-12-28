@@ -227,14 +227,27 @@ const measureBar = (page) => page.evaluate(() => {
           const main = document.querySelector('#main');
           main.scrollTo({ top: main.scrollHeight, behavior: 'instant' });
           const bar = document.querySelector('.selbar').getBoundingClientRect();
+          const topBottom = document.querySelector('.topbar').getBoundingClientRect().bottom;
+          const visible = [...main.children].filter((e) => e.getClientRects().length);
+          const pageBottom = visible.length ? Math.max(...visible.map((e) => e.getBoundingClientRect().bottom)) : 0;
           const last = [...document.querySelectorAll('#plsongs .srow')].pop();
+          if (bar.top - topBottom >= 50) last.scrollIntoView({ block: 'end', behavior: 'instant' });
+          const lr = last.getBoundingClientRect();
           const box = last.querySelector('.selbox input');
           const b = box.getBoundingClientRect();
           const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
-          return { barTop: bar.top, topBottom: document.querySelector('.topbar').getBoundingClientRect().bottom, lastBottom: last.getBoundingClientRect().bottom, boxOwn: !!hit && (hit === box || hit.closest('.selbox') === box.closest('.selbox')) };
+          return {
+            barTop: bar.top,
+            topBottom,
+            pageBottom,
+            lastTop: lr.top,
+            lastBottom: lr.bottom,
+            boxOwn: !!hit && (hit === box || hit.closest('.selbox') === box.closest('.selbox')),
+          };
         });
         const fitsRow = end.barTop - end.topBottom >= 50;
-        check(end.lastBottom <= end.barTop && (w === 360 && h === 400 ? fitsRow && end.boxOwn : !fitsRow || end.boxOwn), `${at}: scrolling to end clears last song above bar (${r0(end.lastBottom)} <= ${r0(end.barTop)}, fitsRow ${fitsRow}, boxOwn ${end.boxOwn})`);
+        check(end.pageBottom <= end.barTop, `${at}: scrolling to end clears last visible line above bar (${r0(end.pageBottom)} <= ${r0(end.barTop)})`);
+        check(end.lastBottom <= end.barTop && (w === 360 && h === 400 ? fitsRow && end.lastTop >= end.topBottom - 0.5 && end.boxOwn : !fitsRow || (end.lastTop >= end.topBottom - 0.5 && end.boxOwn)), `${at}: last song scrolls whole below top bar and above bar (${r0(end.lastTop)}..${r0(end.lastBottom)} in ${r0(end.topBottom)}..${r0(end.barTop)}, fitsRow ${fitsRow}, boxOwn ${end.boxOwn})`);
         await page.screenshot({ path: path.join(SHOTS, `short-${w}x${h}.png`) });
         await page.click('.selbar [data-sel="cancel"]');
         await page.waitForTimeout(100);

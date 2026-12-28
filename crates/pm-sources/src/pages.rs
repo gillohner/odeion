@@ -195,6 +195,10 @@ mod tests {
             "spotify-4uLU6hMCjMI75M1A2tKUQC"
         );
         assert_eq!(
+            page_of_queue_uri("qobuz:track:55").as_deref(),
+            Some("https://open.qobuz.com/track/55")
+        );
+        assert_eq!(
             url_of_page("song", "tidal-12345").as_deref(),
             Some("https://tidal.com/track/12345")
         );

@@ -109,7 +109,7 @@ pub fn router() -> Router {
 }
 
 /// Top-level views of the web UI that have their own path.
-pub const WEB_VIEWS: [&str; 16] = [
+pub const WEB_VIEWS: [&str; 17] = [
     "library",
     "add-music",
     "downloads",
@@ -126,6 +126,7 @@ pub const WEB_VIEWS: [&str; 16] = [
     "zones",
     "settings",
     "identify",
+    "ideas",
 ];
 
 /// `/ux/`: the UX wireframes in `docs/ux/` (steward brief 2026-10-20), read

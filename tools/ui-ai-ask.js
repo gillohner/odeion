@@ -1,0 +1,762 @@
+// AI assistant (PR 1): Settings > AI (admin-only on node, local on phone), off by default,
+// Ask queue builder, "Play now" vs "Add to end", per-zone Undo restoring song & position,
+// follow-up steering, Stop, error handling, "Save as collection", and "Keep it fresh".
+//   node tools/ui-ai-ask.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', {
+  paths: [process.cwd(), __dirname, '/tmp/pw/node_modules', '/scratch/cache/pw149/node_modules'],
+}));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'ai-ask-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function makeSilentWav(seconds = 198) {
+  const rate = 8000;
+  const n = Math.max(1, Math.round(rate * seconds));
+  const b = Buffer.alloc(44 + n, 128);
+  b.write('RIFF');
+  b.writeUInt32LE(b.length - 8, 4);
+  b.write('WAVEfmt ', 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate, 28);
+  b.writeUInt16LE(1, 32);
+  b.writeUInt16LE(8, 34);
+  b.write('data', 36);
+  b.writeUInt32LE(n, 40);
+  return b;
+}
+const WAV_198 = makeSilentWav(198);
+const WAV_306 = makeSilentWav(306);
+
+const makeCoverSvg = (bg1, bg2, label) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg1}"/><stop offset="100%" stop-color="${bg2}"/></linearGradient></defs><rect width="120" height="120" rx="12" fill="url(#g)"/><circle cx="60" cy="60" r="34" fill="rgba(255,255,255,0.14)"/><circle cx="60" cy="60" r="10" fill="rgba(0,0,0,0.35)"/><text x="12" y="106" font-family="sans-serif" font-size="14" font-weight="700" fill="rgba(255,255,255,0.9)">${label}</text></svg>`;
+const COVERS = {
+  '1': makeCoverSvg('#243b55', '#141e30', 'KT'),
+  '2': makeCoverSvg('#1e3c72', '#2a5298', 'KI'),
+  '3': makeCoverSvg('#3a1c71', '#d76d77', 'RS'),
+  '4': makeCoverSvg('#0f2027', '#2c5364', 'BT'),
+  '5': makeCoverSvg('#2c3e50', '#4ca1af', 'DR'),
+  '6': makeCoverSvg('#42275a', '#734b6d', 'MO'),
+  '7': makeCoverSvg('#1f4037', '#99f2c8', 'HJ'),
+  '8': makeCoverSvg('#232526', '#414345', 'SK'),
+};
+
+const SEED_TRACK_A = {
+  ...fx.track,
+  id: 1,
+  title: 'King Tubby Meets Rockers Uptown',
+  artists: [{ id: 1, name: 'Augustus Pablo' }],
+  album: { id: 1, title: 'King Tubby Meets Rockers Uptown', year: 1976 },
+  duration_ms: 198000,
+  canonical_uri: 'https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69',
+};
+const SEED_TRACK_B = {
+  ...fx.track,
+  id: 2,
+  title: 'Blurred',
+  artists: [{ id: 2, name: 'Kiasmos' }],
+  album: { id: 2, title: 'Blurred EP', year: 2017 },
+  duration_ms: 306000,
+  canonical_uri: 'https://musicbrainz.org/recording/c2b0d1f0-e098-4053-bf02-89e7b4378e70',
+};
+const SEED_TRACK_C = {
+  ...fx.track,
+  id: 3,
+  title: 'King in My Empire',
+  artists: [{ id: 3, name: 'Rhythm & Sound' }],
+  album: { id: 3, title: 'Rhythm & Sound w/ the Artists', year: 2003 },
+  duration_ms: 356000,
+  canonical_uri: 'https://musicbrainz.org/recording/d4e5f6a7-b8c9-4012-9abc-def012345678',
+};
+
+const PICKS_DUB = [
+  {
+    uri: SEED_TRACK_A.canonical_uri,
+    track_id: 1,
+    title: SEED_TRACK_A.title,
+    artist: 'Augustus Pablo',
+    album: SEED_TRACK_A.album.title,
+    duration_ms: 198000,
+    image: '/v1/art/1.svg',
+    service: 'library',
+    reason: 'tagged #dub by you · 1976',
+  },
+  {
+    uri: SEED_TRACK_C.canonical_uri,
+    track_id: 3,
+    title: SEED_TRACK_C.title,
+    artist: 'Rhythm & Sound',
+    album: SEED_TRACK_C.album.title,
+    duration_ms: 356000,
+    image: '/v1/art/3.svg',
+    service: 'library',
+    reason: 'tagged #dub by Alice · in your library',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111',
+    title: 'Fisherman',
+    artist: 'The Congos',
+    album: 'Heart of the Congos',
+    duration_ms: 366000,
+    image: '/v1/art/4.svg',
+    service: 'library',
+    reason: 'tagged #roots-dub by Alice',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222',
+    title: 'Dance of the Vampires',
+    artist: 'Scientist',
+    album: 'Scientist Rids the World of the Evil Curse of the Vampires',
+    duration_ms: 229000,
+    image: '/v1/art/5.svg',
+    service: 'library',
+    reason: 'tagged #dub by you · 1981',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333',
+    title: 'Pattern 1',
+    artist: 'Moritz von Oswald Trio',
+    album: 'Vertical Ascent',
+    duration_ms: 312000,
+    image: '/v1/art/6.svg',
+    service: 'library',
+    reason: 'tagged #dub-techno by Alice',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444',
+    title: 'Do You Love My Music',
+    artist: 'Horace Andy',
+    album: 'In the Light',
+    duration_ms: 215000,
+    image: '/v1/art/7.svg',
+    service: 'library',
+    reason: 'tagged #dub by you · in your library',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/55555555-5555-4555-8555-555555555555',
+    title: 'Curly Dub',
+    artist: 'The Upsetters',
+    album: 'Super Ape',
+    duration_ms: 255000,
+    image: '/v1/art/8.svg',
+    service: 'library',
+    reason: 'tagged #dub by Alice · 1976',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/66666666-6666-4666-8666-666666666666',
+    title: 'Babylon Correction',
+    artist: 'Deadbeat',
+    album: 'Roots and Wire',
+    duration_ms: 296000,
+    image: '/v1/art/2.svg',
+    service: 'library',
+    reason: 'tagged #dub-techno · in your library',
+  },
+];
+
+const PICKS_UPBEAT = [
+  {
+    uri: SEED_TRACK_B.canonical_uri,
+    track_id: 2,
+    title: SEED_TRACK_B.title,
+    artist: 'Kiasmos',
+    album: SEED_TRACK_B.album.title,
+    duration_ms: 306000,
+    image: '/v1/art/2.svg',
+    service: 'library',
+    reason: 'tagged #ambient-techno · in your library',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/77777777-7777-4777-8777-777777777771',
+    title: 'Open Eye Signal',
+    artist: 'Jon Hopkins',
+    album: 'Immunity',
+    duration_ms: 469000,
+    image: '/v1/art/6.svg',
+    service: 'library',
+    reason: 'tagged #electronic · 2013',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/77777777-7777-4777-8777-777777777772',
+    title: 'Glue',
+    artist: 'Bicep',
+    album: 'Bicep',
+    duration_ms: 269000,
+    image: '/v1/art/3.svg',
+    service: 'library',
+    reason: 'tagged #breakbeat by Alice',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/77777777-7777-4777-8777-777777777773',
+    title: 'Two Thousand and Seventeen',
+    artist: 'Four Tet',
+    album: 'New Energy',
+    duration_ms: 252000,
+    image: '/v1/art/7.svg',
+    service: 'library',
+    reason: 'tagged #electronic by you · 2017',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/77777777-7777-4777-8777-777777777774',
+    title: 'Says',
+    artist: 'Nils Frahm',
+    album: 'Spaces',
+    duration_ms: 514000,
+    image: '/v1/art/1.svg',
+    service: 'library',
+    reason: 'tagged #ambient · 2013',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/77777777-7777-4777-8777-777777777775',
+    title: 'Dayvan Cowboy',
+    artist: 'Boards of Canada',
+    album: 'The Campfire Headphase',
+    duration_ms: 300000,
+    image: '/v1/art/5.svg',
+    service: 'library',
+    reason: 'tagged #idm by Alice · 2005',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/77777777-7777-4777-8777-777777777776',
+    title: 'LesAlpx',
+    artist: 'Floating Points',
+    album: 'Crush',
+    duration_ms: 281000,
+    image: '/v1/art/4.svg',
+    service: 'library',
+    reason: 'tagged #electronic · 2019',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/77777777-7777-4777-8777-777777777777',
+    title: 'Emerald Rush',
+    artist: 'Jon Hopkins',
+    album: 'Singularity',
+    duration_ms: 336000,
+    image: '/v1/art/8.svg',
+    service: 'library',
+    reason: 'tagged #ambient-techno · 2018',
+  },
+];
+
+const PICKS_CROSSOVER = [
+  {
+    uri: 'https://musicbrainz.org/recording/88888888-8888-4888-8888-888888888881',
+    title: 'Roots and Wire',
+    artist: 'Deadbeat',
+    album: 'Roots and Wire',
+    duration_ms: 274000,
+    image: '/v1/art/2.svg',
+    service: 'library',
+    reason: 'tagged #dub-techno by you · 2008',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/88888888-8888-4888-8888-888888888882',
+    title: 'See Mi Yah',
+    artist: 'Rhythm & Sound',
+    album: 'See Mi Yah',
+    duration_ms: 318000,
+    image: '/v1/art/3.svg',
+    service: 'library',
+    reason: 'tagged #dub by Alice · 2005',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/88888888-8888-4888-8888-888888888883',
+    title: 'Pattern 2',
+    artist: 'Moritz von Oswald Trio',
+    album: 'Vertical Ascent',
+    duration_ms: 392000,
+    image: '/v1/art/6.svg',
+    service: 'library',
+    reason: 'tagged #dub-techno by Alice',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/88888888-8888-4888-8888-888888888884',
+    title: 'Thrown',
+    artist: 'Kiasmos',
+    album: 'Thrown EP',
+    duration_ms: 480000,
+    image: '/v1/art/2.svg',
+    service: 'library',
+    reason: 'tagged #ambient-techno · 2012',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/88888888-8888-4888-8888-888888888885',
+    title: 'Looped',
+    artist: 'Kiasmos',
+    album: 'Kiasmos',
+    duration_ms: 360000,
+    image: '/v1/art/1.svg',
+    service: 'library',
+    reason: 'tagged #minimal · in your library',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/88888888-8888-4888-8888-888888888886',
+    title: 'Skylarking',
+    artist: 'Horace Andy',
+    album: 'Skylarking',
+    duration_ms: 210000,
+    image: '/v1/art/7.svg',
+    service: 'library',
+    reason: 'tagged #roots by you · 1972',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/88888888-8888-4888-8888-888888888887',
+    title: 'Three in One',
+    artist: 'The Upsetters',
+    album: 'Super Ape',
+    duration_ms: 221000,
+    image: '/v1/art/8.svg',
+    service: 'library',
+    reason: 'tagged #dub by Alice · 1976',
+  },
+  {
+    uri: 'https://musicbrainz.org/recording/88888888-8888-4888-8888-888888888888',
+    title: 'Pattern 3',
+    artist: 'Moritz von Oswald Trio',
+    album: 'Vertical Ascent',
+    duration_ms: 298000,
+    image: '/v1/art/6.svg',
+    service: 'library',
+    reason: 'tagged #dub-techno · 2009',
+  },
+];
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    // 1. Off by default + Listener cannot see Settings > AI
+    {
+      const run = await fx.create(browser, 1280, {
+        tracks: [SEED_TRACK_A],
+        fixtures: {
+          '/me': { body: { role: 'listener', key: 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy' } },
+          '/ai/status': { body: { available: true, enabled: false, configured: false, model: '', running: false, disclosure: '' } },
+        },
+      });
+      const { page: p } = run;
+      const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      await fx.go(p, '/queue');
+      const hidden = await p.evaluate(() => ['#askopen', '#h-ask', '#qask', '#qundo'].every((s) => !document.querySelector(s) || document.querySelector(s).hidden));
+      check(hidden, '[off] Ask buttons and Undo are hidden when AI is not configured');
+      await fx.go(p, '/settings');
+      check(!(await p.$('#set-ai')), '[listener] Settings > AI is hidden from non-admin listeners');
+      check(errors.length === 0, `[off/listener] no page errors (${errors.join('; ')})`);
+      await run.context.close();
+    }
+
+    // 2. Phone mode Settings > AI sits inside "This device", stays local to phone
+    {
+      const run = await fx.create(browser, 412, {
+        mobile: true,
+        tracks: [SEED_TRACK_A],
+        fixtures: {
+          '/info': {
+            body: {
+              name: 'Phone', version: '0', mode: 'phone',
+              capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'ai'],
+            },
+          },
+          '/ai/status': { body: { available: true, enabled: false, configured: false, model: '', running: false, disclosure: '' } },
+          '/ai/settings': { body: { enabled: false, provider: 'openai_compatible', base_url: '', model: '', has_key: false, disclosure: 'Local key on this phone only.' } },
+        },
+      });
+      const { page: p } = run;
+      await fx.go(p, '/settings/ai');
+      await p.waitForSelector('#set-ai #aiform', { timeout: 5000 });
+      const phoneSet = await p.evaluate(() => {
+        const el = document.querySelector('#set-ai');
+        const r = el.getBoundingClientRect();
+        return {
+          text: el.textContent,
+          activeTab: document.querySelector('.set-tab.on, [data-tab].on, [aria-selected="true"]')?.textContent?.trim() || '',
+          inView: r.top >= -4 && r.top < window.innerHeight,
+          overflow: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      });
+      check(/stays on this phone/i.test(phoneSet.text) && phoneSet.inView && !phoneSet.overflow, `[412 phone] /settings/ai opens This device and scrolls Settings > AI into view (${JSON.stringify({ inView: phoneSet.inView, tab: phoneSet.activeTab })})`);
+      await run.context.close();
+    }
+
+    // 3. Full owner workflow at 1280 and 412: Settings > AI + Test + address change warning,
+    //    empty-queue Ask, non-empty Play now vs Add to end, Undo restoring position,
+    //    follow-up, Stop, cut-off error, Save as collection, Keep it fresh.
+    for (const [w, mobile] of [[1280, false], [412, true], [375, true]]) {
+      const tag = `[${w}]`;
+      let aiCfg = {
+        enabled: false,
+        provider: 'openai_compatible',
+        base_url: 'http://127.0.0.1:11434/v1',
+        model: 'llama3.2',
+        has_key: true,
+        disclosure: 'Sends your request, current queue, library summary, and matching song details (titles, artists, albums, years, lengths, and tags) to this AI server; never sends listening history, Pubky names, or Pubky keys.',
+      };
+      let savedColCalls = 0;
+      let savedColBodies = [];
+      let savedSmartCalls = 0;
+      let savedSmartBodies = [];
+      let askCalls = 0;
+      let askMode = 'normal';
+      let stopPosts = 0;
+      let clearKeyPosts = 0;
+      const zoneQueuePosts = [];
+      let releaseSlowAsk = null;
+
+      const run = await fx.create(browser, w, {
+        mobile,
+        realAudio: true,
+        tracks: [SEED_TRACK_A, SEED_TRACK_B, SEED_TRACK_C],
+        fixtures: {
+          '/ai/status': { body: { available: true, enabled: false, configured: false, model: '', running: false, disclosure: aiCfg.disclosure } },
+          '/ai/settings': { body: aiCfg },
+        },
+      });
+      const { page: p } = run;
+      const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+
+      await p.route(/\/v1\/library\/tracks\/(\d+)\/file/, async (route) => {
+        const m = new URL(route.request().url()).pathname.match(/tracks\/(\d+)\/file/);
+        const buf = m && m[1] === '2' ? WAV_306 : WAV_198;
+        const range = route.request().headers().range || '';
+        const rm = /bytes=(\d+)-(\d*)/.exec(range);
+        const start = rm ? Number(rm[1]) : 0;
+        const end = rm && rm[2] ? Math.min(Number(rm[2]), buf.length - 1) : buf.length - 1;
+        return route.fulfill({
+          status: rm ? 206 : 200,
+          contentType: 'audio/wav',
+          headers: {
+            'accept-ranges': 'bytes',
+            'content-length': String(end - start + 1),
+            ...(rm ? { 'content-range': `bytes ${start}-${end}/${buf.length}` } : {}),
+          },
+          body: buf.subarray(start, end + 1),
+        });
+      });
+
+      await p.route('**/v1/art/**', async (route) => {
+        const m = new URL(route.request().url()).pathname.match(/\/(\d+)\.svg$/);
+        const svg = COVERS[(m && m[1]) || '1'] || COVERS['1'];
+        return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: svg });
+      });
+
+      await p.route('**/v1/ai/**', async (route) => {
+        const req = route.request();
+        const url = new URL(req.url());
+        const m = req.method();
+        if (url.pathname === '/v1/ai/status') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              available: true,
+              enabled: aiCfg.enabled,
+              configured: aiCfg.enabled && !!aiCfg.base_url && !!aiCfg.model,
+              provider: aiCfg.enabled ? aiCfg.provider : null,
+              model: aiCfg.enabled ? aiCfg.model : '',
+              running: false,
+              disclosure: aiCfg.disclosure,
+            }),
+          });
+        }
+        if (url.pathname === '/v1/ai/settings' && m === 'GET') {
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(aiCfg) });
+        }
+        if (url.pathname === '/v1/ai/settings' && m === 'PUT') {
+          const b = JSON.parse(req.postData() || '{}');
+          if (b.clear_key) clearKeyPosts++;
+          aiCfg = {
+            ...aiCfg,
+            enabled: b.enabled ?? aiCfg.enabled,
+            provider: b.provider ?? aiCfg.provider,
+            base_url: b.base_url ?? aiCfg.base_url,
+            model: b.model ?? aiCfg.model,
+            has_key: b.clear_key ? false : (b.api_key ? true : aiCfg.has_key),
+          };
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(aiCfg) });
+        }
+        if (url.pathname === '/v1/ai/test') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, message: 'Connected (24 ms).', latency_ms: 24 }),
+          });
+        }
+        if (url.pathname === '/v1/ai/stop') {
+          stopPosts++;
+          if (releaseSlowAsk) releaseSlowAsk();
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stopped: true }) });
+        }
+        if (url.pathname === '/v1/ai/ask') {
+          askCalls++;
+          const body = JSON.parse(req.postData() || '{}');
+          if (askMode === 'cutoff') {
+            return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'The AI answer was cut off before it finished.' }) });
+          }
+          if (askMode === 'wait_stop') {
+            await new Promise((res) => { releaseSlowAsk = res; setTimeout(res, 3000); });
+            return route.fulfill({ status: 408, contentType: 'application/json', body: JSON.stringify({ error: 'Stopped.' }) });
+          }
+          const isFollowup = /upbeat|faster/i.test(body.prompt || '');
+          const isCrossover = /crossover/i.test(body.prompt || '');
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              reply: isCrossover
+                ? 'Warm dub basslines alongside atmospheric electronics.'
+                : isFollowup
+                  ? 'Shifted toward melodic electronics.'
+                  : 'Deep late-night dub from your library.',
+              title_suggestion: isCrossover ? 'Dub Crossovers' : isFollowup ? 'Midnight Electronic' : 'Midnight Dub',
+              picks: isCrossover ? PICKS_CROSSOVER : isFollowup ? PICKS_UPBEAT : PICKS_DUB,
+              dropped_count: isFollowup || isCrossover ? 0 : 1,
+              suggested_rules: { tags: ['dub'], reach: body.reach || 'me', match: 'any', limit: 25 },
+            }),
+          });
+        }
+        return route.fallback();
+      });
+
+      await p.route('**/v1/zones/browser/queue', async (route) => {
+        if (route.request().method() === 'POST') {
+          zoneQueuePosts.push(JSON.parse(route.request().postData() || '{}'));
+        }
+        return route.fallback();
+      });
+      await p.route('**/v1/playlists/from-queue', async (route) => {
+        savedColCalls++;
+        savedColBodies.push(JSON.parse(route.request().postData() || '{}'));
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            playlist: {
+              summary: { id: 'p-ai-1', name: 'Midnight Dub', visibility: 'private', count: 2 },
+              items: [],
+            },
+            skipped: [],
+          }),
+        });
+      });
+      await p.route('**/v1/smart', async (route) => {
+        if (route.request().method() === 'POST') {
+          savedSmartCalls++;
+          savedSmartBodies.push(JSON.parse(route.request().postData() || '{}'));
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ id: 's-ai-1', name: 'Midnight Dub' }),
+          });
+        }
+        return route.fallback();
+      });
+
+      // Settings > This node > AI setup + address change key note + Test + Save + Remove key + Switch
+      await fx.go(p, '/settings/node');
+      await p.waitForSelector('#set-ai', { timeout: 5000 });
+      await p.fill('#aiurl', 'https://example.invalid/v1');
+      const noteShown = await p.evaluate(() => {
+        const n = document.querySelector('#aikeynote');
+        return n && !n.hidden && /enter the API key again/i.test(n.textContent || '');
+      });
+      check(noteShown, `${tag} changing server address reminds admin to re-enter saved key`);
+      await p.fill('#aiurl', 'http://127.0.0.1:11434/v1');
+      await p.click('#aitest');
+      await p.waitForFunction(() => /Connected/.test(document.querySelector('#aitestout')?.textContent || ''), null, { timeout: 3000 });
+      check(true, `${tag} Test button verifies server and displays connection status`);
+      await p.click('#aiclear');
+      await p.waitForFunction(() => !document.querySelector('#aiclear'), null, { timeout: 3000 });
+      check(clearKeyPosts === 1, `${tag} Remove key button clears stored key (${clearKeyPosts})`);
+      await p.click('#aisave');
+      await sleep(100);
+      await p.click('#aiswitch');
+      await p.waitForFunction(() => !document.querySelector('#h-ask')?.hidden || !document.querySelector('#askopen')?.hidden, null, { timeout: 4000 });
+      check(true, `${tag} Enabling AI reveals Ask buttons`);
+      if (w === 1280) {
+        await p.evaluate(() => {
+          document.querySelectorAll('.toast').forEach((t) => t.remove());
+          document.querySelector('#set-ai')?.scrollIntoView({ block: 'center' });
+        });
+        await sleep(80);
+        await p.screenshot({ path: path.join(SHOTS, `pr1-settings-${w}.png`) });
+      }
+
+      // Open Ask from Home via SPA navigation -> empty queue auto-fills
+      await p.click(mobile ? '[data-bnav="home"]' : '[data-view="home"]');
+      await p.waitForSelector('#h-ask:not([hidden])', { timeout: 5000 });
+      await p.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()));
+      await p.click('#h-ask');
+      await p.waitForSelector('#aiinput', { timeout: 4000 });
+      const initPhFit = await p.evaluate(() => {
+        const el = document.querySelector('#aiinput');
+        if (!el) return { fits: false, ph: '', textW: 0, boxW: 0 };
+        const cs = getComputedStyle(el);
+        const ctx = document.createElement('canvas').getContext('2d');
+        ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        const textW = Math.ceil(ctx.measureText(el.placeholder || '').width);
+        const boxW = Math.floor(el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
+        return { fits: textW <= boxW, ph: el.placeholder, textW, boxW };
+      });
+      check(initPhFit.fits, `${tag} initial Ask hint fits input width (${initPhFit.textW} <= ${initPhFit.boxW} for "${initPhFit.ph}")`);
+      await p.click('[data-aireach="following"]');
+      await p.fill('#aiinput', 'rainy midnight dub');
+      await p.click('#aisubmit');
+      await p.waitForSelector('.ai-pick-row', { timeout: 5000 });
+      await p.waitForFunction(() => [...document.querySelectorAll('.ai-dialog .ai-pick-row img.thumb')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 4000 }).catch(() => {});
+      if (mobile) {
+        const hitSave = await p.evaluate(() => ['#aisavecol', '#aisavesmart'].every((sel) => {
+          const btn = document.querySelector(sel);
+          if (!btn) return false;
+          btn.scrollIntoView({ block: 'center', inline: 'center' });
+          const r = btn.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return !!hit && (hit === btn || btn.contains(hit));
+        }));
+        check(hitSave, `${tag} #aisavecol and #aisavesmart are uncovered at elementFromPoint`);
+      }
+      const askUi = await p.evaluate(() => ({
+        count: document.querySelectorAll('.ai-pick-row').length,
+        covers: document.querySelectorAll('.ai-pick-row .thumbwrap img.thumb').length,
+        coversLoaded: [...document.querySelectorAll('.ai-pick-row .thumbwrap img.thumb')].filter((i) => i.complete && i.naturalWidth > 0).length,
+        queueToastCount: [...document.querySelectorAll('.toast')].filter((t) => /Queued|Added|Undo/i.test(t.textContent || '')).length,
+        headVisible: (() => {
+          const r = document.querySelector('.ai-dialog .ai-head')?.getBoundingClientRect();
+          return !!r && r.top >= 0 && r.bottom <= window.innerHeight;
+        })(),
+        undoInSaveRow: !!document.querySelector('.ai-save-row #aiundo'),
+        undoAfterFill: (document.querySelector('#aiundo')?.textContent || '').trim(),
+        followPhFit: (() => {
+          const el = document.querySelector('#aiinput');
+          if (!el) return { fits: false, ph: '', textW: 0, boxW: 0 };
+          const cs = getComputedStyle(el);
+          const ctx = document.createElement('canvas').getContext('2d');
+          ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+          const textW = Math.ceil(ctx.measureText(el.placeholder || '').width);
+          const boxW = Math.floor(el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
+          return { fits: textW <= boxW, ph: el.placeholder, textW, boxW };
+        })(),
+        askedShown: /rainy midnight dub/i.test(document.querySelector('.ai-dialog')?.textContent || ''),
+        playNowBtn: !!document.querySelector('#aiplaynow'),
+        overflow: document.documentElement.scrollWidth > window.innerWidth,
+        text: document.querySelector('#airesult')?.textContent || '',
+      }));
+      check(askUi.count === 8 && !askUi.playNowBtn, `${tag} Empty queue auto-fills directly without asking Play now vs Add (${askUi.count} rows)`);
+      check(askUi.covers === 8 && askUi.coversLoaded === 8, `${tag} Ask rows show loaded covers (${askUi.coversLoaded}/${askUi.covers})`);
+      check(askUi.queueToastCount === 0, `${tag} No queue toast over open Ask dialog (${askUi.queueToastCount})`);
+      check(!/left out|not shown/i.test(askUi.text), `${tag} No unplayable/dropped count clutter in Ask reply`);
+      check(askUi.headVisible, `${tag} Ask header and close button stay visible`);
+      check(!askUi.undoInSaveRow, `${tag} Undo is separated from Save row`);
+      check(askUi.undoAfterFill === 'Undo', `${tag} Filled queue shows plain Undo (${askUi.undoAfterFill})`);
+      check(askUi.followPhFit.fits, `${tag} follow-up Ask hint fits input width (${askUi.followPhFit.textW} <= ${askUi.followPhFit.boxW} for "${askUi.followPhFit.ph}")`);
+      check(askUi.askedShown, `${tag} Asked prompt stays visible in Ask dialog`);
+      check(askUi.text.includes('Augustus Pablo') && !askUi.overflow, `${tag} Ask shows artist/reason and fits without horizontal overflow`);
+      await p.screenshot({ path: path.join(SHOTS, `pr1-ask-${w}.png`) });
+
+      // Save as collection & Keep it fresh stay inside dialog status line (no toasts over open dialog)
+      await p.click('#aisavecol');
+      await p.waitForFunction(() => /Saved private collection/.test(document.querySelector('.ai-queue-status')?.textContent || ''), null, { timeout: 3000 });
+      const undoAfterSave = await p.evaluate(() => (document.querySelector('#aiundo')?.textContent || '').trim());
+      check(undoAfterSave === 'Undo last queue change', `${tag} After Save as collection, button says Undo last queue change (${undoAfterSave})`);
+      await p.click('#aisavesmart');
+      await p.waitForFunction(() => /Saved “Midnight Dub”\. It stays up to date\./.test(document.querySelector('.ai-queue-status')?.textContent || ''), null, { timeout: 3000 });
+      const undoAfterSmart = await p.evaluate(() => (document.querySelector('#aiundo')?.textContent || '').trim());
+      check(undoAfterSmart === 'Undo last queue change', `${tag} After Keep it fresh, button says Undo last queue change (${undoAfterSmart})`);
+      const toastDuringSaves = await p.evaluate(() => document.querySelectorAll('.toast').length);
+      check(savedColCalls === 1 && savedSmartCalls === 1 && toastDuringSaves === 0, `${tag} Save as collection (${savedColCalls}) and Keep it fresh (${savedSmartCalls}) show in-dialog status with no toast (${toastDuringSaves})`);
+
+      // Follow-up tweak on non-empty queue shows Play now / Add to end
+      await p.fill('#aiinput', 'more upbeat melodic');
+      await p.click('#aisubmit');
+      await p.waitForFunction(() => /Kiasmos/.test(document.querySelector('#airesult')?.textContent || ''), null, { timeout: 4000 });
+      await p.waitForSelector('#aiplaynow', { timeout: 4000 });
+      await p.click('#aiplaynow');
+      await p.waitForFunction(() => /Queued 8 songs/.test(document.querySelector('.ai-queue-status')?.textContent || ''), null, { timeout: 3000 });
+      check(askCalls >= 2, `${tag} Follow-up updates picks (${askCalls} asks)`);
+
+      // Close Ask, navigate to Queue inside the SPA (keeps per-zone Undo), verify steady playback & zero toast
+      await p.click('.ai-dialog [data-close]');
+      if (!mobile) {
+        await p.click('#np .np-art, #np .np-text', { position: { x: 12, y: 12 } });
+        await p.waitForSelector('#npq, #npqfull', { timeout: 4000 });
+        await p.click('#npq, #npqfull');
+      } else {
+        await p.evaluate(() => {
+          window.history.pushState({ v: 'queue' }, '', '/queue');
+          window.dispatchEvent(new PopStateEvent('popstate', { state: { v: 'queue' } }));
+        });
+      }
+      await p.waitForSelector('#qundo', { timeout: 4000 });
+      check(!(await p.locator('#qundo').isHidden()), `${tag} Queue page shows Undo after AI queue change`);
+      if (w === 1280 || w === 412) {
+        await p.waitForFunction(() => {
+          const pl = document.querySelector('.player')?.textContent || '';
+          return /Blurred/i.test(pl) && /5:06/.test(pl) && !/Starting on/i.test(pl);
+        }, null, { timeout: 4000 }).catch(() => {});
+        await sleep(120);
+        await p.screenshot({ path: path.join(SHOTS, w === 1280 ? `pr1-queue-undo-${w}.png` : `pr1-queue-${w}.png`) });
+      }
+
+      // Now queue is non-empty (Blurred 8-track queue): second prompt with own list & explicit "Undo last queue change"
+      await p.click('#qask');
+      await p.waitForSelector('#aiinput', { timeout: 4000 });
+      await p.fill('#aiinput', 'more dub and electronic crossovers');
+      await p.click('#aisubmit');
+      await p.waitForSelector('#aiplaynow', { timeout: 4000 });
+      const existingUndoText = await p.locator('#aiundo').textContent();
+      check(existingUndoText?.trim() === 'Undo last queue change' && !!(await p.$('#aiaddend')), `${tag} Non-empty queue labels Undo clearly (${existingUndoText}) and offers Play now / Add to end`);
+      if (w === 412) {
+        await p.screenshot({ path: path.join(SHOTS, 'pr1-ask-existing-412.png') });
+      }
+      await p.click('#aiaddend');
+      await sleep(100);
+      await p.click('#aisavecol');
+      await sleep(100);
+      const lastColBody = savedColBodies[savedColBodies.length - 1] || {};
+      check(Array.isArray(lastColBody.uris) && !lastColBody.zone, `${tag} Save as collection after Add to end sends picked URIs only, never whole zone queue`);
+
+      // Cut-off error leaves queue untouched
+      askMode = 'cutoff';
+      await p.fill('#aiinput', 'broken request');
+      await p.click('#aisubmit');
+      await p.waitForFunction(() => /cut off/i.test(document.querySelector('#aierr')?.textContent || ''), null, { timeout: 4000 });
+      check(true, `${tag} Cut-off AI error shows clear message without breaking dialog`);
+
+      // Stop in-flight Ask
+      askMode = 'wait_stop';
+      await p.fill('#aiinput', 'very slow ask');
+      await p.click('#aisubmit');
+      await p.waitForSelector('#aistop:not([hidden])', { timeout: 3000 });
+      await p.click('#aistop');
+      await p.waitForFunction(() => /Stopped/i.test(document.querySelector('#aierr')?.textContent || ''), null, { timeout: 3000 });
+      check(stopPosts >= 1, `${tag} Stop button aborts request and notifies /v1/ai/stop`);
+      await p.click('.ai-dialog [data-close]');
+
+      // Undo restores previous queue & clears itself
+      await p.waitForSelector('#qundo:not([hidden])', { timeout: 4000 });
+      const rowsBeforeUndo = await p.locator('[data-qrow]').count();
+      await p.click('#qundo');
+      await sleep(150);
+      const rowsAfterUndo = await p.locator('[data-qrow]').count();
+      const undoHidden = await p.locator('#qundo').isHidden();
+      check(rowsAfterUndo < rowsBeforeUndo && undoHidden, `${tag} Undo restores previous queue (${rowsBeforeUndo} -> ${rowsAfterUndo}) and clears itself`);
+
+      // Re-opening Ask after Undo elsewhere must not keep stale queueNote
+      await p.click('#qask');
+      await p.waitForSelector('#aiinput', { timeout: 4000 });
+      const staleNoteAfterExternalUndo = await p.evaluate(() => document.querySelector('.ai-queue-status')?.textContent?.trim() || '');
+      check(!staleNoteAfterExternalUndo, `${tag} External Undo clears Ask dialog queueNote (${staleNoteAfterExternalUndo})`);
+      await p.click('.ai-dialog [data-close]');
+
+      check(errors.length === 0, `${tag} no uncaught page errors (${errors.join('; ')})`);
+      await run.context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+  process.exit(failed ? 1 : 0);
+})();

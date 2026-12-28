@@ -3,7 +3,9 @@
     ['me', 'me', 'Your own tags, library, bookmarks, and TIDAL and Qobuz favourites'],
     ['following', 'people I follow', 'Songs they tagged on Pubky'],
     ['friends', 'friends', 'Mutual follows on Pubky'],
+    ['wot', 'My network', 'People your follows follow on Pubky'],
     ['all', 'everyone', 'Public tags across Pubky'],
+    ['suggested', 'Suggested', ''],
   ];
 
   const safeImg = (u) => (u && (u.startsWith('/v1/') || webUrl(u)) ? imgSrc(u) : null);
@@ -23,7 +25,9 @@
           connect: r.connect || [],
           sites: r.sites || [],
           tags: r.tags || [],
+          suggested: r.suggested || [],
           tagged_by: r.tagged_by || [],
+          why: r.why || null,
         };
         if (t && lib) {
           return {
@@ -77,7 +81,9 @@
     const bits = [];
     if (!songs.some((x) => x.image) && t.plays && t.plays.service && t.plays.service !== 'library') bits.push(`<span class="muted small">${esc(srcName(t.plays.service))}</span>`);
     if (t.unavailable) bits.push(`<span class="muted small">${esc(t.unavailable)}</span>`);
-    if (t.tagged_by && t.tagged_by.length) {
+    if (t.why) {
+      bits.push(`<span class="muted small">${esc(t.why)}</span>`);
+    } else if (t.tagged_by && t.tagged_by.length) {
       const who = t.tagged_by.slice(0, 3).map((x) => x.name || shortKey(x.key)).join(', ');
       bits.push(`<span class="muted small">tagged by ${esc(who)}</span>`);
     }
@@ -88,17 +94,202 @@
     const bits = [];
     const tags = (p.tags || []).filter(Boolean);
     if (tags.length) {
-      const rLabel = (SMART_REACHES.find(([k]) => k === (p.reach || 'me')) || SMART_REACHES[0])[1];
-      bits.push(`<div class="chips smmeta-tags">${tags.map((l) => tagChip(l, { attrs: `data-smtaggo="${esc(l)}"`, title: `Open #${l}` })).join('')}<span class="muted small">${tags.length > 1 && p.match === 'all' ? 'all tags · ' : ''}tagged by ${esc(rLabel)}</span></div>`);
+      const knownReach = SMART_REACHES.find(([k]) => k === (p.reach || 'me'));
+      const rLabel = knownReach ? knownReach[1] : p.reach;
+      const scopeBits = p.reach === 'suggested' ? [] : [...(p.tag_albums ? ['albums'] : []), ...(p.tag_artists ? ['artists'] : [])];
+      const scopeText = scopeBits.length ? ` · including ${scopeBits.join(' and ')}` : '';
+      bits.push(`<div class="chips smmeta-tags">${tags.map((l) => tagChip(l, { attrs: `data-smtaggo="${esc(l)}"`, title: `Open #${l}` })).join('')}<span class="muted small">${tags.length > 1 && p.match === 'all' ? 'all tags · ' : ''}${p.reach === 'suggested' ? 'Suggested' : `tagged by ${esc(rLabel)}`}${scopeText}</span></div>`);
     }
     if (d.unchecked) bits.push(`<p class="muted small" id="smunchecked">${countOf(d.unchecked, 'songs')} left out because a rule cannot be checked on them.</p>`);
     if (d.network_note) bits.push(`<p class="muted small">${esc(d.network_note)}</p>`);
     return bits.join('');
   };
 
+  const renderSuggestedSongs = ({ box, kind, id, again = false, onAdded, isCurrent }) => {
+    if (!box) return;
+    state.colSugg = state.colSugg || {};
+    const key = `${kind}:${id}`;
+    const entry = state.colSugg[key] || (state.colSugg[key] = { offset: 0, want: null, page: null, err: null, reqSeq: 0 });
+    if (!again) entry.err = null;
+    const toRow = (s, k) => ({
+      no: k + 1,
+      title: s.title || 'Unknown track',
+      artist: s.artist || '',
+      album: s.album || null,
+      image: safeImg(s.image),
+      duration_ms: s.duration_ms || null,
+      track_id: s.track_id != null ? s.track_id : null,
+      id: s.track_id != null ? 'lib-' + s.track_id : idOf(s.uri),
+      uri: s.stream_uri || (s.track_id == null ? s.uri : null),
+      page: s.uri || null,
+      rawUri: s.uri,
+      plays: s.plays_from ? { service: s.plays_from } : null,
+      reason: s.reason || '',
+    });
+
+    const captureFocus = () => {
+      const a = document.activeElement;
+      if (!a || !box.contains(a)) return null;
+      if (a.id === 'sgsretry') return { kind: 'retry' };
+      if (a.id === 'sgsothers') return { kind: 'others' };
+      const row = a.closest('[data-srow]');
+      const idx = row ? Number(row.dataset.srow) : -1;
+      const uri = row && entry.page && entry.page.items && entry.page.items[idx] ? entry.page.items[idx].uri : null;
+      if (a.matches('[data-sgadd]')) return { kind: 'add', uri, idx };
+      if (a.matches('[data-sgno]')) return { kind: 'no', uri, idx };
+      return null;
+    };
+
+    const restoreFocus = (had, rows, act = null) => {
+      if (!had || (act && act.acted()) || !lostFocus()) return;
+      const vis = (x) => (x && !x.hidden && x.getClientRects().length ? x : null);
+      const othersBtn = vis($('#sgsothers', box));
+      let el = null;
+      if (had.kind === 'retry') {
+        el = othersBtn || $('[data-sgadd="0"]', box);
+      } else if (had.kind === 'others') {
+        el = othersBtn;
+      } else if (rows.length) {
+        const matchIdx = had.uri ? rows.findIndex((r) => r.rawUri === had.uri) : -1;
+        const idx = matchIdx >= 0 ? matchIdx : Math.min(Math.max(0, had.idx), rows.length - 1);
+        el = vis($(`[data-${had.kind === 'add' ? 'sgadd' : 'sgno'}="${idx}"]`, box));
+      }
+      if (!el) el = othersBtn || $('[data-sgadd="0"]', box);
+      if (el) el.focus({ preventScroll: true });
+    };
+
+    const paint = (act = null) => {
+      if (!box.isConnected || !isCurrent()) return;
+      const had = captureFocus();
+      const items = (entry.page && entry.page.items) || [];
+      const more = !!(entry.page && entry.page.has_more);
+      const head = `<div class="section-head"><h3>Suggested songs</h3><button type="button" class="btn sm" id="sgsothers"${more ? '' : ' hidden'}>Show others</button></div>`;
+      if (!items.length && entry.err) {
+        if ($('.sg-note', box)) return;
+        box.innerHTML = head + '<p class="muted small sg-note" role="status">Couldn’t find songs for this collection. <button type="button" class="link" id="sgsretry">Try again</button></p>';
+        const ob = $('#sgsothers', box);
+        if (ob) ob.onclick = () => fetchPage(0, ob);
+        const rt = $('#sgsretry', box);
+        if (rt) rt.onclick = () => fetchPage(entry.offset, rt);
+        return;
+      }
+      if (!entry.page) {
+        box.innerHTML = head + '<p class="muted small">Finding songs for this collection…</p>';
+        return;
+      }
+      if (!items.length) {
+        box.innerHTML = head + '<p class="muted small">No suggested songs right now.</p>';
+        const ob = $('#sgsothers', box);
+        if (ob) ob.onclick = () => fetchPage(0, ob);
+        restoreFocus(had, [], act);
+        return;
+      }
+      const rows = items.map(toRow);
+      box.innerHTML = head + songRows(rows, {
+        covers: true,
+        numbers: 'index',
+        listClass: 'suggest-list',
+        under: (t) => (t.reason ? `<div class="sub">${esc(t.reason)}</div>` : ''),
+        extra: (t, k) => `<span class="sg-actions"><button type="button" class="icon-btn sg-add" data-sgadd="${k}" title="${kind === 'smart' ? 'Pin to collection' : 'Add to collection'}" aria-label="${esc((kind === 'smart' ? 'Pin ' : 'Add ') + t.title)}">${icon('plus')}</button><button type="button" class="btn sm ghost sg-no" data-sgno="${k}" aria-label="Not this: ${esc(t.title)}">Not this</button></span>`,
+      });
+      bindSongRows(box, rows, {});
+      $$('[data-sgadd]', box).forEach((btn) => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const idx = Number(btn.dataset.sgadd);
+          const r = rows[idx];
+          if (!r || !r.rawUri) return;
+          try {
+            const p = busy(btn, async () => {
+              if (kind === 'smart') {
+                await api('POST', `/smart/${encodeURIComponent(id)}/pin`, { uri: r.rawUri });
+              } else {
+                const payload = r.track_id != null && (r.rawUri.startsWith('track:') || r.rawUri.startsWith('library:'))
+                  ? { track_ids: [r.track_id] }
+                  : { uris: [r.rawUri] };
+                await api('POST', `/playlists/${encodeURIComponent(id)}/items`, payload);
+              }
+            });
+            await p;
+            if (!isCurrent()) return;
+            if (entry.page && Array.isArray(entry.page.items)) {
+              entry.page.items = entry.page.items.filter((x) => x.uri !== r.rawUri);
+              if (!entry.page.items.length) { entry.page = null; entry.err = null; }
+            }
+            toast(kind === 'smart' ? `Pinned “${r.title}”` : `Added “${r.title}”`);
+            entry.reqSeq++;
+            if (onAdded) onAdded(r);
+            else {
+              paint();
+              fetchPage(entry.want != null ? entry.want : entry.offset);
+            }
+          } catch {}
+        };
+      });
+      $$('[data-sgno]', box).forEach((btn) => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const idx = Number(btn.dataset.sgno);
+          const r = rows[idx];
+          if (!r || !r.rawUri) return;
+          try {
+            await busy(btn, () => api('POST', `/${kind}/${encodeURIComponent(id)}/suggestions/dismiss`, { uri: r.rawUri }));
+            if (!isCurrent()) return;
+            if (entry.page && Array.isArray(entry.page.items)) {
+              entry.page.items = entry.page.items.filter((x) => x.uri !== r.rawUri);
+              if (!entry.page.items.length) { entry.page = null; entry.err = null; }
+            }
+            paint();
+            fetchPage(entry.want != null ? entry.want : entry.offset);
+          } catch {}
+        };
+      });
+      const ob = $('#sgsothers', box);
+      if (ob) {
+        ob.onclick = () => {
+          const next = entry.page && entry.page.next_offset != null ? entry.page.next_offset : 0;
+          fetchPage(next, ob);
+        };
+      }
+      restoreFocus(had, rows, act);
+    };
+
+    const fetchPage = async (offset, anchorBtn = null) => {
+      const seq = ++entry.reqSeq;
+      entry.want = offset;
+      const load = () => api('GET', `/${kind}/${encodeURIComponent(id)}/suggestions?offset=${offset}`);
+      const act = anchorBtn && document.activeElement === anchorBtn ? watchAct(true, anchorBtn) : null;
+      try {
+        const res = anchorBtn ? await busy(anchorBtn, load) : await load();
+        if (seq !== entry.reqSeq || !isCurrent()) return;
+        entry.offset = offset;
+        entry.page = res;
+        entry.err = null;
+        entry.want = null;
+        paint(act);
+      } catch (er) {
+        if (seq === entry.reqSeq) entry.want = null;
+        if (seq !== entry.reqSeq || !isCurrent()) return;
+        const hadItems = !!(entry.page && Array.isArray(entry.page.items) && entry.page.items.length);
+        if (hadItems) {
+          entry.err = null;
+          return;
+        }
+        entry.err = er;
+        if (!$('.sg-note', box)) paint(act);
+      } finally {
+        if (act) act.stop();
+      }
+    };
+
+    paint();
+    fetchPage(entry.want != null ? entry.want : entry.offset);
+  };
+
   const renderSmartPage = async (api) => {
     loading();
     const sid = state.viewArg;
+    const navAt = navGen;
     let d;
     try { d = await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`); }
     catch (e) { main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); return; }
@@ -113,8 +304,9 @@
       : (d.tracks || []).map((t) => (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null)));
     const smartWhat = smartSummary(d.playlist);
     main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}
-        <div class="actions" style="margin-top:12px"><button class="btn primary" id="smplay" ${playable.length ? '' : `disabled title="${esc(songs.length ? 'None of these songs is on your services' : 'Nothing to play yet')}"`}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="smshuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn ghost" id="smedit">${icon('settings')} Edit</button></div></div></div>`
-      + `<section class="section" id="smsongs"><div class="section-head"><h3>Songs</h3></div>${songs.length ? songRows(songs, { numbers: 'index', badge: true, under: smartRowUnder(songs) }) : '<p class="muted small">No song matches these rules right now.</p>'}</section>`;
+        <div class="actions" style="margin-top:12px"><button class="btn primary" id="smplay" ${playable.length ? '' : `disabled title="${esc(songs.length ? 'None of these songs is on your services' : 'Nothing to play yet')}"`}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="smshuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn sm" id="smtagai" data-empty="${songs.length ? '0' : '1'}"${aiReady() && songs.length && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button><button class="btn ghost" id="smedit">${icon('settings')} Edit</button></div></div></div>`
+      + `<section class="section" id="smsongs"><div class="section-head"><h3>Songs</h3></div>${songs.length ? songRows(songs, { numbers: 'index', badge: true, under: smartRowUnder(songs) }) : '<p class="muted small">No song matches these rules right now.</p>'}</section>`
+      + '<section class="section" id="smsuggest"></section>';
     $('[data-back]', main).onclick = () => goBack('playlists');
     $$('[data-smtaggo]', main).forEach((b) => b.onclick = () => setView('tag', b.dataset.smtaggo));
     if (songs.length) { bindSongRows($('#smsongs'), songs, {}); enableSelect($('#smsongs'), songs); }
@@ -122,7 +314,22 @@
     if (playable.length) stickyHead(d.playlist.name, (el) => playSongs(playable, 0, 'replace', null, el, undefined, { shuffle: false }));
     const smsh = $('#smshuffle');
     if (smsh) smsh.onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: true });
+    const smTagAi = $('#smtagai');
+    if (smTagAi) smTagAi.onclick = () => openTagProposalsDialog(songs, {
+      scope: 'smart collection',
+      title: d.playlist.name,
+      onApplied: () => { if (state.view === 'smart' && state.viewArg === sid) render(); },
+      onUndo: () => { if (state.view === 'smart' && state.viewArg === sid) render(); },
+    });
     $('#smedit').onclick = () => setView('smart-edit', sid);
+    renderSuggestedSongs({
+      box: $('#smsuggest', main),
+      kind: 'smart',
+      id: sid,
+      again: false,
+      isCurrent: () => navGen === navAt && state.view === 'smart' && state.viewArg === sid,
+      onAdded: () => render(),
+    });
   };
 
   const renderSmartEdit = async (api) => {
@@ -130,8 +337,8 @@
     const draft = sid === 'new' && state.smartDraft ? state.smartDraft : null;
     if (sid === 'new') state.smartDraft = null;
     let cur = draft
-      ? { name: draft.name || '', reach: draft.reach || 'all', tags: [...(draft.tags || [])], match: draft.match || 'any', rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} }
-      : { name: '', reach: 'me', tags: [], match: 'any', rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} };
+      ? { name: draft.name || '', reach: draft.reach || 'all', tags: [...(draft.tags || [])], match: draft.match || 'any', tag_albums: draft.tag_albums !== undefined ? !!draft.tag_albums : true, tag_artists: !!draft.tag_artists, rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} }
+      : { name: '', reach: 'me', tags: [], match: 'any', tag_albums: sid === 'new', tag_artists: false, rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} };
     if (sid && sid !== 'new') {
       loading();
       try { cur = await api('GET', `/smart/${encodeURIComponent(sid)}`); }
@@ -143,6 +350,8 @@
     if (!Array.isArray(cur.tags)) cur.tags = [];
     cur.reach = cur.reach || 'me';
     cur.match = cur.match || 'any';
+    cur.tag_albums = !!cur.tag_albums;
+    cur.tag_artists = !!cur.tag_artists;
     let prevGen = 0; let t = null; let prevAbort = null; let busyEdit = null; let delTimer = null; let moreOpen = null; let drawn = false; const nav = navGen;
 
     const usesDetailedRules = () => {
@@ -174,10 +383,19 @@
             <div class="chips" id="smtags">${tags.map((tg, i) => { const c = tagColour(tg); const st = `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`; return `<span class="ptag own" style="${st}"><span class="ptag-l">${esc(tg)}</span><button type="button" class="chipx" data-smtagrm="${i}" aria-label="Remove ${esc(tg)}" title="Remove">×</button></span>`; }).join('')}<input class="input sm" id="smtagq" value="${esc(tagDraft)}" placeholder="add a tag…" maxlength="20" autocomplete="off" aria-label="Add a tag"><select class="input sm" id="smtagmatch" aria-label="Tag match"><option value="any" ${cur.match !== 'all' ? 'selected' : ''}>any of these tags</option><option value="all" ${cur.match === 'all' ? 'selected' : ''}>all of these tags</option></select></div>
             <div id="smtaghits" class="smtaghits"></div>
           </div>
+          <div class="field"${reach === 'suggested' ? ' hidden' : ''}><span>Also use tags on</span>
+            <div class="smscopes" role="group" aria-label="Also use tags on">
+              <label class="smscope"><input type="checkbox" id="smtagalbums" ${cur.tag_albums ? 'checked' : ''}><span>Albums</span></label>
+              <label class="smscope"><input type="checkbox" id="smtagartists" ${cur.tag_artists ? 'checked' : ''}><span>Artists</span></label>
+            </div>
+          </div>
           <div class="field"><span>Tagged by</span>
-            <div class="reachopts" role="radiogroup" aria-label="Tagged by">${SMART_REACHES.map(([val, lbl, hint]) => {
+            <div class="reachopts" role="radiogroup" aria-label="Tagged by">${SMART_REACHES.filter(([val]) => {
+              if (phone && sid && sid !== 'new') return reach === 'suggested' ? val === 'suggested' : val !== 'suggested';
+              return val !== 'suggested' || offers('suggested-tags');
+            }).map(([val, lbl, hint]) => {
               const shownHint = (phone && val === 'me') ? 'Your own tags, songs on this phone, and bookmarks' : hint;
-              return `<button type="button" class="reachopt ${reach === val ? 'on' : ''}" role="radio" aria-checked="${reach === val}" data-smreach="${val}"><span class="reach-lbl">${esc(lbl)}</span><span class="reach-hint">${esc(shownHint)}</span></button>`;
+              return `<button type="button" class="reachopt ${reach === val ? 'on' : ''}" role="radio" aria-checked="${reach === val}" data-smreach="${val}"><span class="reach-lbl">${esc(lbl)}</span>${shownHint ? `<span class="reach-hint">${esc(shownHint)}</span>` : ''}</button>`;
             }).join('')}</div>
           </div>
           <details class="smmore" id="smmore"${openMore ? ' open' : ''}>
@@ -217,6 +435,8 @@
           reach: cur.reach || 'me',
           tags: cur.tags || [],
           match: $('#smtagmatch')?.value || 'any',
+          tag_albums: !!$('#smtagalbums')?.checked,
+          tag_artists: !!$('#smtagartists')?.checked,
           matches: $('#smmatch')?.value || 'all',
           sort: $('#smsort')?.value || 'random',
           limit: Number($('#smlimit')?.value) || 100,
@@ -236,6 +456,8 @@
         reach: cur.reach || 'me',
         tags: cur.tags || [],
         match: cur.match || 'any',
+        tag_albums: !!cur.tag_albums,
+        tag_artists: !!cur.tag_artists,
         rules: filled(),
         matches: cur.matches,
         sort: cur.sort,
@@ -243,12 +465,14 @@
         seeds: cur.seeds || [],
         ...(cur.minutes ? { minutes: cur.minutes } : {}),
         ...(cur.network_limit ? { network_limit: cur.network_limit } : {}),
+        ...(Array.isArray(cur.pinned) && cur.pinned.length ? { pinned: cur.pinned } : {}),
         exclude: cur.exclude || {},
       });
 
       // (more tags than the node takes for these rules: it says so)
       const overTags = (n = (cur.tags || []).length) => {
-        const all = cur.reach !== 'me' && cur.match === 'all'; const most = cur.reach === 'me' ? 20 : all ? 3 : 5;
+        const localReach = cur.reach === 'me' || cur.reach === 'suggested';
+        const all = !localReach && cur.match === 'all'; const most = localReach ? 20 : all ? 3 : 5;
         if (n > most) toast(`Up to ${most} tags${all ? ' when matching all' : ''}`, 'error');
         return n > most;
       };
@@ -358,7 +582,7 @@
         const box = $('#smprev'); const notes = $('#smnotes'); const cnt = $('#smcount');
         if (!box) return;
         const pg = ++prevGen;
-        if (!(cur.tags || []).length && !filled().length && !(cur.seeds || []).length) {
+        if (!(cur.tags || []).length && !filled().length && !(cur.seeds || []).length && !(cur.pinned || []).length) {
           box.innerHTML = '<p class="muted small">Add a tag, rule, or seed to see which songs match.</p>';
           if (notes) notes.innerHTML = '';
           if (cnt) cnt.textContent = '';

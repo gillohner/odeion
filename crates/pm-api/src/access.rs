@@ -610,6 +610,10 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Post, "/playlists/{id}/items"),
             (Delete, "/playlists/{id}/items/{index}"),
             (Post, "/playlists/{id}/play"),
+            (Get, "/collections/{id}/suggestions"),
+            (Post, "/collections/{id}/suggestions/dismiss"),
+            (Get, "/playlists/{id}/suggestions"),
+            (Post, "/playlists/{id}/suggestions/dismiss"),
             (Get, "/play-order"),
             (Put, "/play-order"),
         ],
@@ -663,6 +667,16 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Delete, "/devices/{id}"),
             (Get, "/devices/{id}/downloads"),
             (Put, "/devices/{id}/downloads"),
+            (Get, "/ai/status"),
+            (Post, "/ai/ask"),
+            (Post, "/ai/stop"),
+            (Post, "/ai/tag-proposals"),
+            (Post, "/ai/tags/apply"),
+            (Post, "/ai/tags/undo"),
+            (Get, "/ai/library-review"),
+            (Post, "/ai/library-review/ask"),
+            (Post, "/ai/library-review/dismiss"),
+            (Post, "/ai/library-review/not-this"),
         ],
     ),
     (
@@ -754,6 +768,9 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Delete, "/smart/{id}"),
             (Get, "/smart/{id}/tracks"),
             (Post, "/smart/{id}/play"),
+            (Get, "/smart/{id}/suggestions"),
+            (Post, "/smart/{id}/suggestions/dismiss"),
+            (Post, "/smart/{id}/pin"),
             (Get, "/home/{section}"),
             (Get, "/sources"),
             (Get, "/sources/{source}/search"),
@@ -929,6 +946,9 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Put, "/node/apps/{id}"),
             (Get, "/node/settings"),
             (Put, "/node/settings"),
+            (Get, "/ai/settings"),
+            (Put, "/ai/settings"),
+            (Post, "/ai/test"),
             (Put, "/sources/{source}/enabled"),
             (Get, "/sources/{source}/quality"),
             (Put, "/sources/{source}/quality"),
@@ -1491,9 +1511,10 @@ mod tests {
                                         (Verb::Delete, "/sources/tidal/unofficial/login")
                                             | (Verb::Delete, "/sources/qobuz/unofficial/login")
                                     );
-                                // Listeners have their own tags on their own homeserver (personal_tags.rs)
-                                // and may read library suggested tags (`status` hides owner-only service
-                                // counts when called by non-owners).
+                                // Listeners have their own tags and collections on their own homeserver
+                                // (`personal_tags.rs`, `personal_collections.rs`), may read library
+                                // suggested tags (`status` hides owner-only service counts when called
+                                // by non-owners), and get collection suggestions scoped to their own data.
                                 let opened_tags = matches!(
                                     *route,
                                     "/tags"
@@ -1505,14 +1526,31 @@ mod tests {
                                         | "/tags/suggested"
                                         | "/tags/suggested/status"
                                         | "/home/tag"
+                                        | "/collections/{id}/suggestions"
+                                        | "/collections/{id}/suggestions/dismiss"
+                                        | "/playlists/{id}/suggestions"
+                                        | "/playlists/{id}/suggestions/dismiss"
+                                );
+                                let opened_ai = matches!(
+                                    (verb, *route),
+                                    (Verb::Get, "/ai/status")
+                                        | (Verb::Post, "/ai/ask")
+                                        | (Verb::Post, "/ai/stop")
+                                        | (Verb::Post, "/ai/tag-proposals")
+                                        | (Verb::Post, "/ai/tags/apply")
+                                        | (Verb::Post, "/ai/tags/undo")
+                                        | (Verb::Get, "/ai/library-review")
+                                        | (Verb::Post, "/ai/library-review/ask")
+                                        | (Verb::Post, "/ai/library-review/dismiss")
+                                        | (Verb::Post, "/ai/library-review/not-this")
                                 );
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");
                                 } else if sign_out {
                                     assert_eq!(was, Some(crate::accounts::NODE_SOURCES_ONLY), "{ctx}");
                                     assert_eq!(now, None, "listener: {ctx}");
-                                } else if opened_tags {
-                                    assert!(was.is_some() && now.is_none(), "listener tags: {ctx}");
+                                } else if opened_tags || opened_ai {
+                                    assert!(was.is_some() && now.is_none(), "listener opened: {ctx}");
                                 } else {
                                     assert_eq!(
                                         was.is_some(),

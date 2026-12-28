@@ -7,6 +7,8 @@ pub const DEFAULT_LIMIT: usize = 100;
 pub const MAX_LIMIT: usize = 1000;
 pub const DEFAULT_NETWORK_LIMIT: usize = 30;
 pub const MAX_NETWORK_LIMIT: usize = 100;
+/// Maximum songs expanded per tagged album or artist.
+pub const GROUP_TRACK_CAP: usize = 20;
 
 /// One rule. `field`: `genre`, `artist`, `year`, `bookmark`, `plays`, `last_played`, `tag`.
 /// `favourite` is the older name of `bookmark`.
@@ -73,7 +75,7 @@ pub struct Rules {
     /// At most this many songs (default 100, up to 1000).
     #[serde(default = "hundred")]
     pub limit: usize,
-    /// Whose tags count: `me`, `following`, `friends`, or `all`.
+    /// Whose tags count: `me`, `following`, `friends`, `wot`, `all`, or `suggested`.
     #[serde(default = "me", skip_serializing_if = "is_me")]
     pub reach: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -84,6 +86,22 @@ pub struct Rules {
     /// How many network items a preview lists (30 by default, up to 100).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_limit: Option<usize>,
+    /// Also include songs from tagged albums (`false` for existing saved collections until edited).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tag_albums: bool,
+    /// Also include songs from tagged artists (`false` by default).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tag_artists: bool,
+    /// Songs pinned directly to this smart collection by URI (local or service/MBID URL).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<String>,
+    /// Unknown future fields, kept on rewrite.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn me() -> String {
@@ -156,13 +174,18 @@ pub fn service_label(src: &str) -> String {
     }
 }
 
+/// Whether `reach` is supported by this version (`me`, `following`, `friends`, `wot`, `all`, `suggested`).
+pub fn is_known_reach(reach: &str) -> bool {
+    matches!(
+        reach,
+        "me" | "following" | "friends" | "wot" | "all" | "suggested"
+    )
+}
+
 /// Validates structural limits, tag limits, reach, and allowed fields on [`Rules`].
 pub fn check_rules(r: &Rules) -> Result<(), String> {
-    if !matches!(
-        r.reach.as_str(),
-        "me" | "following" | "friends" | "all" | "suggested"
-    ) {
-        return Err("Tags from: me, following, friends, all or suggested".into());
+    if !is_known_reach(&r.reach) {
+        return Err("Tags from: me, following, friends, wot, all or suggested".into());
     }
     if r.reach != "me" && r.tags.is_empty() {
         return Err(if r.reach == "suggested" {
@@ -208,7 +231,13 @@ pub fn check_rules(r: &Rules) -> Result<(), String> {
     if r.exclude.artists.len() > 100 || r.exclude.genres.len() > 100 || r.exclude.tracks.len() > 500 {
         return Err("Too many exclusions".into());
     }
-    if r.rules.is_empty() && r.seeds.is_empty() && r.tags.is_empty() {
+    if r.pinned.len() > 500 {
+        return Err("Up to 500 pinned songs".into());
+    }
+    if r.pinned.iter().any(|u| u.trim().is_empty()) {
+        return Err("A pinned song reference can\u{2019}t be empty".into());
+    }
+    if r.rules.is_empty() && r.seeds.is_empty() && r.tags.is_empty() && r.pinned.is_empty() {
         return Err("A smart playlist needs at least one tag, rule, or seed".into());
     }
     if r.rules.len() > 20 {
@@ -236,7 +265,15 @@ pub fn normalize_rules(mut r: Rules) -> Result<Rules, String> {
         .collect();
     r.tags.sort();
     r.tags.dedup();
-    if r.reach == "me" && r.tags.is_empty() && r.rules.is_empty() && r.seeds.is_empty() {
+    let mut seen_pins = std::collections::HashSet::new();
+    r.pinned = r
+        .pinned
+        .into_iter()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty() && seen_pins.insert(norm_url(u)))
+        .collect();
+    if r.reach == "me" && r.tags.is_empty() && r.rules.is_empty() && r.seeds.is_empty() && r.pinned.is_empty()
+    {
         return Err("A smart collection needs at least one tag or rule".into());
     }
     r.limit = r.limit.clamp(1, MAX_LIMIT);
@@ -514,9 +551,144 @@ pub fn entry_keeps(
     }
 }
 
+/// Abbreviate a Pubky z-base-32 key as the web UI's `shortKey`.
+pub fn short_key(k: &str) -> String {
+    let b = k.trim().strip_prefix("pubky").unwrap_or(k.trim());
+    if b.chars().count() > 20 {
+        let head: String = b.chars().take(6).collect();
+        let tail: String = b
+            .chars()
+            .rev()
+            .take(10)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("{head}\u{2026}{tail}")
+    } else {
+        b.to_string()
+    }
+}
+
+/// Format a truthful match reason for a song brought in by a tagged album or artist.
+/// `taggers` must already be filtered to the chosen reach: `(display_name_or_None, key, labels)`.
+pub fn format_group_reason(
+    kind: &str,
+    matched_labels: &[String],
+    taggers: &[(Option<&str>, &str, &[String])],
+    from_network: bool,
+) -> String {
+    let mut labels: Vec<String> = matched_labels
+        .iter()
+        .map(|l| norm_tag(l))
+        .filter(|l| !l.is_empty())
+        .collect();
+    labels.sort();
+    labels.dedup();
+
+    if from_network && !taggers.is_empty() {
+        let mut who: Vec<String> = Vec::new();
+        let mut used_labels: Vec<String> = Vec::new();
+        for (name, key, tlabels) in taggers {
+            let matching: Vec<String> = tlabels
+                .iter()
+                .map(|l| norm_tag(l))
+                .filter(|l| !l.is_empty() && (labels.is_empty() || labels.contains(l)))
+                .collect();
+            if matching.is_empty() && !labels.is_empty() {
+                continue;
+            }
+            for l in matching {
+                if !used_labels.contains(&l) {
+                    used_labels.push(l);
+                }
+            }
+            let disp = name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| short_key(key));
+            if !who.contains(&disp) {
+                who.push(disp);
+            }
+            if who.len() >= 2 {
+                break;
+            }
+        }
+        let show_labels = if used_labels.is_empty() {
+            &labels
+        } else {
+            &used_labels
+        };
+        if !who.is_empty() && !show_labels.is_empty() {
+            let tag_str = show_labels
+                .iter()
+                .take(2)
+                .map(|l| format!("#{l}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return format!("{kind} tagged {tag_str} by {}", who.join(", "));
+        }
+        if !who.is_empty() {
+            return format!("{kind} tagged by {}", who.join(", "));
+        }
+    }
+
+    if !labels.is_empty() {
+        let tag_str = labels
+            .iter()
+            .take(2)
+            .map(|l| format!("#{l}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{kind} tagged {tag_str}")
+    } else if from_network {
+        format!("{kind} tagged on Pubky")
+    } else {
+        format!("{kind} tagged")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_rules_without_scope_fields_default_off_and_preserve_unknown_fields() {
+        let legacy_json = serde_json::json!({
+            "reach": "me",
+            "tags": ["dub"],
+            "future_switch": true
+        });
+        let r: Rules = serde_json::from_value(legacy_json).unwrap();
+        assert!(!r.tag_albums, "saved main rules must default tag_albums=false");
+        assert!(!r.tag_artists, "saved main rules must default tag_artists=false");
+        let back = serde_json::to_value(&r).unwrap();
+        assert_eq!(back["future_switch"], true);
+        assert!(back.get("tag_albums").is_none());
+        assert!(back.get("tag_artists").is_none());
+    }
+
+    #[test]
+    fn group_reason_formats_truthfully() {
+        assert_eq!(
+            format_group_reason("album", &["dub".into()], &[], false),
+            "album tagged #dub"
+        );
+        assert_eq!(
+            format_group_reason(
+                "album",
+                &["dub".into()],
+                &[(Some("Ana"), "k1", &["dub".into()])],
+                true
+            ),
+            "album tagged #dub by Ana"
+        );
+        assert_eq!(
+            format_group_reason("artist", &[], &[], true),
+            "artist tagged on Pubky"
+        );
+    }
 
     #[test]
     fn suggested_reach_requires_tags_and_is_not_network_capped_at_five() {
@@ -534,5 +706,23 @@ mod tests {
         }))
         .unwrap();
         assert!(normalize_rules(seven).is_ok());
+
+        let wot_ok: Rules = serde_json::from_value(serde_json::json!({
+            "reach": "wot",
+            "tags": ["Ambient", "Dub"],
+            "match": "any",
+        }))
+        .unwrap();
+        assert!(is_known_reach(&wot_ok.reach));
+        let wot_norm = normalize_rules(wot_ok).unwrap();
+        assert_eq!(wot_norm.tags, vec!["ambient", "dub"]);
+
+        assert!(!is_known_reach("future_reach"));
+        let bad: Rules = serde_json::from_value(serde_json::json!({
+            "reach": "future_reach",
+            "tags": ["dub"],
+        }))
+        .unwrap();
+        assert!(check_rules(&bad).is_err());
     }
 }

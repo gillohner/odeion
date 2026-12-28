@@ -10,6 +10,11 @@
     if (typeof tagLabels !== 'undefined' && tagLabels) tagLabels.mine = null;
     if (typeof homeCache !== 'undefined' && homeCache && homeCache.clear) homeCache.clear();
   };
+  const forgetSuggestedCaches = () => {
+    invalidateTagCaches();
+    if (typeof searchRuns !== 'undefined' && searchRuns) searchRuns.clear();
+    if (typeof npTagSug !== 'undefined') npTagSug = null;
+  };
 
   const trackTagTarget = (t) => {
     if (!t) return null;
@@ -48,26 +53,85 @@
     }
   };
 
+  // Canonical spelling key so user's applied variant (`dnb`) hides duplicates (`drum-and-bass`).
+  const tagConceptKey = (raw) => {
+    const s = cleanTag(raw).replace(/[-_\s&+.'`]/g, '');
+    if (['dnb', 'drumnbass', 'drumandbass', 'drumsnbass'].includes(s)) return 'drumandbass';
+    if (['rnb', 'rhythmnblues', 'rhythmandblues'].includes(s)) return 'rhythmandblues';
+    if (['idm', 'intelligentdancemusic'].includes(s)) return 'idm';
+    if (['ukg', 'ukgarage'].includes(s)) return 'ukgarage';
+    if (['altrock', 'alternativerock'].includes(s)) return 'alternativerock';
+    if (['lofi', 'lowfi'].includes(s)) return 'lofi';
+    return s || cleanTag(raw);
+  };
+
   // Suggestions without the tags already there (`own`: their labels, in any case)
   const newTagsOnly = (sug, own) => {
     if (!sug) return sug;
-    const has = new Set(own.map(cleanTag)); const keep = (l) => (l || []).filter((s) => !has.has(cleanTag(s.label)));
-    return { ...sug, mine: keep(sug.mine), following: keep(sug.following), genres: keep(sug.genres) };
+    const has = new Set(own.map(cleanTag));
+    const hasKeys = new Set(own.map(tagConceptKey));
+    const keep = (l) => (l || []).filter((s) => !has.has(cleanTag(s.label)));
+    const keepRanked = (l) => {
+      const seen = new Set(hasKeys);
+      const out = [];
+      for (const s of (l || [])) {
+        const lb = cleanTag(s && s.label);
+        const k = tagConceptKey(lb);
+        if (!lb || has.has(lb) || seen.has(k)) continue;
+        seen.add(k);
+        out.push(s);
+        if (out.length >= 8) break;
+      }
+      return out;
+    };
+    return {
+      ...sug,
+      ...(Array.isArray(sug.ranked) ? { ranked: keepRanked(sug.ranked) } : {}),
+      mine: keep(sug.mine),
+      following: keep(sug.following),
+      network: keep(sug.network),
+      suggested: keep(sug.suggested),
+      genres: keep(sug.genres),
+    };
   };
 
-  // Renders suggestion chips strictly ordered: mine -> following -> genre.
+  // Renders unified ranked chips (up to 8, same chips, no text) when the node supplies `ranked`,
+  // falling back to grouped order for older nodes and fixtures.
   const tagSuggestionsHtml = (sug) => {
     if (!sug) return '';
+    if (Array.isArray(sug.ranked)) {
+      const top = sug.ranked.slice(0, 8);
+      if (!top.length) return '';
+      return `<div class="chips">${top.map((s) => `<button type="button" class="chip" data-tsugg="${esc(s.label)}" title="#${esc(s.label)}"><span class="tag-plus" aria-hidden="true">+</span>#${esc(s.label)}</button>`).join('')}</div>`;
+    }
+    const usedByPeople = new Set([...(sug.mine || []), ...(sug.following || []), ...(sug.network || [])].map((x) => x && x.label ? cleanTag(x.label) : '').filter(Boolean));
+    const pinakes = [];
+    const seen = new Set(usedByPeople);
+    for (const s of (sug.suggested || [])) {
+      const k = s && s.label ? cleanTag(s.label) : '';
+      if (k && !seen.has(k)) { seen.add(k); pinakes.push(s); }
+    }
     const groups = [
       ['mine', 'Your tags', sug.mine || []],
       ['following', 'From people you follow', sug.following || []],
+      ['network', null, sug.network || []],
+      ['plain', null, pinakes],
       ['genre', 'From file', sug.genres || []],
     ].filter(([, , list]) => list.length);
     if (!groups.length) return '';
-    return `<div class="tag-sugg-groups">${groups.map(([origin, heading, list]) => `<div class="tag-sugg-group" data-torigin="${origin}"><span class="muted small tag-sugg-lbl">${heading}</span><div class="chips">${list.slice(0, 12).map((s) => {
-      const hint = origin === 'following' && s.by && s.by.length ? `Tagged by ${s.by.map(shortKey).join(', ')}` : origin === 'mine' ? `Used ${countOf(s.count || 1, 'times')}` : 'Genre from file metadata';
-      return `<button type="button" class="chip tag-sugg tag-sugg-${origin}" data-tsugg="${esc(s.label)}" title="${esc(hint)}"><span class="tag-plus" aria-hidden="true">+</span>#${esc(s.label)}</button>`;
-    }).join('')}</div></div>`).join('')}</div>`;
+    return `<div class="tag-sugg-groups">${groups.map(([origin, heading, list]) => {
+      if (origin === 'plain' || origin === 'network') {
+        return `<div class="chips">${list.slice(0, 12).map((s) => `<button type="button" class="chip" data-tsugg="${esc(s.label)}" title="#${esc(s.label)}"><span class="tag-plus" aria-hidden="true">+</span>#${esc(s.label)}</button>`).join('')}</div>`;
+      }
+      return `<div class="tag-sugg-group" data-torigin="${origin}"><span class="muted small tag-sugg-lbl">${heading}</span><div class="chips">${list.slice(0, 12).map((s) => {
+        const hint = origin === 'following' && s.by && s.by.length
+          ? `Tagged by ${s.by.map(shortKey).join(', ')}`
+          : origin === 'mine'
+            ? `Used ${countOf(s.count || 1, 'times')}`
+            : 'Genre from file metadata';
+        return `<button type="button" class="chip tag-sugg tag-sugg-${origin}" data-tsugg="${esc(s.label)}" title="${esc(hint)}"><span class="tag-plus" aria-hidden="true">+</span>#${esc(s.label)}</button>`;
+      }).join('')}</div></div>`;
+    }).join('')}</div>`;
   };
 
   const bindTagSuggestions = (box, onPick) => {
@@ -135,7 +199,7 @@
 
     const d = document.createElement('dialog'); d.className = 'dialog tagdialog';
     d.innerHTML = `<div class="tagdlg-head"><h2>Tag ${esc(title || (multi ? countOf(items.length, itemNoun) : 'item'))}</h2><button type="button" class="icon-btn" id="tdclose" aria-label="Close">${icon('close')}</button></div>
-      <div id="tdbody">${multi ? '<p class="muted small">Tap a suggested tag below or type one.</p>' : '<p class="muted small"><span class="spin"></span> Loading tags…</p>'}</div>
+      <div id="tdbody">${multi ? '<p class="muted small">Tap a tag below or type one.</p>' : '<p class="muted small"><span class="spin"></span> Loading tags…</p>'}</div>
       <div id="tdnotice">${tagNoticeHtml()}</div>
       <div id="tdsugg"></div>
       <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" placeholder="New tag…" maxlength="20" autocomplete="off" enterkeyhint="done" aria-label="Add a new tag"><button class="btn primary" type="submit" id="tdadd">${multi ? `Tag ${itemNoun}` : 'Add tag'}</button></form>
@@ -193,7 +257,7 @@
           : '';
         body.innerHTML = hsNote + (applied.length
           ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-tdopen="${esc(t.label)}"` })).join('')}</div>`
-          : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : 'No tags on this yet. Tap a suggestion or add one below.'}</p>`);
+          : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : 'No tags on this yet. Pick one below or type your own.'}</p>`);
         $('#tdform', d).hidden = blocked;
         const dc = $('[data-tdconnect]', body);
         if (dc) dc.onclick = async () => { if (await homeserverDialog(!!(hsState && hsState.lost))) loadDlg(); };

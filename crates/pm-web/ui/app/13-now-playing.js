@@ -195,7 +195,7 @@
   const NP_COMPACT = [['queue', 'Up next', 'queue'], ['lyrics', 'Lyrics', 'notes'], ['more', 'More', 'info']];
   const NP_SHEETS_ALL = [['queue', 'Queue', 'queue'], ['lyrics', 'Lyrics', 'notes'], ['details', 'Details', 'info'], ['sources', 'Sources', 'archive'], ['tags', 'Tags', 'compass']];
   const npCompactTabs = () => NP_COMPACT.filter(([k]) => k !== 'lyrics' || offers('lyrics'));
-  const npSheets = () => NP_SHEETS_ALL.filter(([k]) => (k !== 'tags' || canTag()) && (k !== 'lyrics' || offers('lyrics')));
+  const npSheets = () => NP_SHEETS_ALL.filter(([k]) => (k !== 'tags' || canTag() || offers('suggested-tags')) && (k !== 'lyrics' || offers('lyrics')));
   // Compact: the phone arrangement (sheets over the player), also in a desktop window narrower than two columns need
   const npCompact = () => shellMode() === 'phone' || window.innerWidth <= 720;
   // The line under the open tab (two columns): its left, its width and the foot of the tab's own
@@ -376,6 +376,7 @@
   };
   const npMoreItems = (b, songPage, it = npMoreItem) => [
     ...(offers('collections') && it && (trackIdOf(it) != null || !!npSongUri(it, songPage)) ? [{ say: 'add to collection', label: 'Add to collection…', icon: 'playlist', run: () => npAddCollection(it, songPage) }] : []),
+    ...(aiReady() && canTag() && it && (trackIdOf(it) != null || !!npSongUri(it, songPage)) ? [{ say: 'tag these', label: 'Tag these', icon: 'ai', run: () => openTagProposalsDialog([{ ...it, uri: npSongUri(it, songPage) || it.uri, track_id: trackIdOf(it), title: itemName(it) }], { scope: 'now-playing', title: itemName(it), onApplied: () => { if (!overlay.hidden && $('#nppubky', overlay)) fillNpPubky(it); }, onUndo: () => { if (!overlay.hidden && $('#nppubky', overlay)) fillNpPubky(it); } }) }] : []),
     ...(npMoreHasSound() ? [{ say: 'sound', label: 'Sound', note: 'Where it plays from, how it gets to you, DSP', icon: 'volume', run: () => setTimeout(() => openQPanel('#npmore'), 0) }] : []),
     // (listening along with someone: the bar's chip with Leave is out of reach there too)
     ...(state.along && (shellMode() === 'phone' || barAway()) ? [{ say: 'leave listening along', label: `Leave ${personName(state.along)}'s music`, note: 'Stop listening along', icon: 'people', run: leaveAlong }] : []),
@@ -567,7 +568,7 @@
             + `<dl class="kv np-facts">${it.album ? `<dt>Album</dt><dd>${albPage ? `<a class="lnk" data-np-detail-album="${esc(albPage)}"${hrefAttr(pathFor('item', { kind: 'album', id: albPage }))}>${esc(it.album)}</a>` : esc(it.album)}</dd>` : ''}${it.artist ? `<dt>Artist</dt><dd>${esc(it.artist)}</dd>` : ''}${np.duration_ms ? `<dt>Length</dt><dd>${fmt(np.duration_ms)}</dd>` : ''}${(() => { const from = npSvc(np); return from && from !== 'stream' && from !== 'download' ? `<dt>Playing from</dt><dd data-npfrom>${esc(from === 'library' ? (phoneMode() ? 'This phone' : 'Your library') : srcName(from))}</dd>` : ''; })()}<dt>Playing on</dt><dd>${esc(z.name)}</dd>${(() => { const o = outputFacts(z); return o ? `<dt>Output</dt><dd class="np-output">${esc(o[0])}${o[1] ? `<span class="muted small np-output-why">${esc(o[1])}</span>` : ''}</dd>` : ''; })()}</dl>`;
       }
       // More (phones): Details, Sources and Tags, one heading each, and the song's page once at the end
-      if (k === 'more') return Object.keys(NP_PART).filter((x) => x !== 'tags' || canTag()).map((x) => `<section class="np-part" id="nppart-${x}" aria-labelledby="nppart-h-${x}"><h3 id="nppart-h-${x}">${NP_PART[x]}</h3>${sheetBody(x)}</section>`).join('')
+      if (k === 'more') return Object.keys(NP_PART).filter((x) => x !== 'tags' || canTag() || offers('suggested-tags')).map((x) => `<section class="np-part" id="nppart-${x}" aria-labelledby="nppart-h-${x}"><h3 id="nppart-h-${x}">${NP_PART[x]}</h3>${sheetBody(x)}</section>`).join('')
         + (songPage ? `<div class="np-sheet-foot"><button class="btn sm ghost" id="nppage">${icon('compass')} Go to song page</button></div>` : '');
       if (k === 'sources') return `<div id="npsources">${songPage ? '<div class="skeleton" style="height:80px"></div>' : '<p class="muted">This song has no page of its own yet, so its other sources are not known.</p>'}</div>`;
       return '<div class="np-pubky" id="nppubky" aria-live="polite"></div>';

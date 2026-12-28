@@ -2683,6 +2683,28 @@ impl Library {
         v.into_iter().next().transpose()
     }
 
+    /// Album whose identified tracks agree on `mbid`, when `albums.release_mbid` is not set yet.
+    pub fn album_id_by_agreed_release(&self, mbid: Mbid) -> Result<Option<i64>> {
+        let candidates: Vec<i64> = {
+            let conn = self.lock();
+            let mut stmt = conn.prepare_cached(
+                "SELECT DISTINCT t.album_id FROM tracks t
+                 JOIN identify_state s ON s.track_id = t.id
+                 WHERE s.release_mbid = ?1 AND t.album_id IS NOT NULL AND t.canonical_uri IS NOT NULL",
+            )?;
+            let rows = stmt
+                .query_map(params![mbid.to_string()], |r| r.get(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows
+        };
+        for aid in candidates {
+            if self.agreed_release(aid)? == Some(mbid) {
+                return Ok(Some(aid));
+            }
+        }
+        Ok(None)
+    }
+
     /// The album with this UPC / barcode, if any.
     pub fn album_by_upc(&self, upc: &Upc) -> Result<Option<Album>> {
         let conn = self.lock();
@@ -4504,6 +4526,27 @@ impl Library {
     pub fn stats(&self) -> Result<LibraryStats> {
         let conn = self.lock();
         self.summary(&conn, |s| &mut s.stats, |conn| self.read_stats(conn))
+    }
+
+    /// Present tracks with a publishable canonical URI (what listeners can see).
+    pub fn publishable_tracks_count(&self) -> Result<u64> {
+        let conn = self.lock();
+        let n: i64 = conn.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM tracks t
+                 WHERE {TRACK_PRESENT}
+                   AND t.canonical_uri IS NOT NULL
+                   AND t.canonical_confidence_source IS NOT NULL
+                   AND t.canonical_confidence_score IS NOT NULL
+                   AND (
+                       t.canonical_confidence_source IN ('tagged_mbid', 'confirmed_by_user', 'tagged_isrc')
+                       OR (t.canonical_confidence_source <> 'fuzzy' AND t.canonical_confidence_score >= ?1)
+                   )"
+            ),
+            params![Confidence::PUBLISH_THRESHOLD as f64],
+            |r| r.get(0),
+        )?;
+        Ok(n as u64)
     }
 
     fn read_stats(&self, conn: &Connection) -> Result<LibraryStats> {

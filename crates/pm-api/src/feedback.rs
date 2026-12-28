@@ -60,6 +60,7 @@ pub const VIEWS: &[&str] = &[
     "hidden",
     "home",
     "home-section",
+    "ideas",
     "identify",
     "item",
     "library",

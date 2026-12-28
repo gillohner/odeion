@@ -118,6 +118,7 @@ pub enum View {
     Genres,
     Home,
     HomeSection,
+    Ideas,
     Identify,
     Item,
     Library,

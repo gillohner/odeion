@@ -233,6 +233,12 @@ pub struct Local {
     pub suggested_wanted: BTreeMap<String, (String, i64)>,
     #[serde(default)]
     pub suggested_enabled: Option<bool>,
+    /// Private on-phone learning from tag picker takes/passes (never synced to Vault).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tag_feedback: BTreeMap<String, pm_pubky::tag_ranking::AffinityStats>,
+    /// Private on-phone dismissed suggested songs per collection id (never synced to Vault).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub song_suggestions_dismissed: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub suggested_cooldown_until: i64,
     /// The slow resolves of the day that began then.
@@ -242,6 +248,10 @@ pub struct Local {
     pub suggested_day_used: u32,
     #[serde(default)]
     pub suggested_pinakes_base: Option<String>,
+    #[serde(default)]
+    pub ai_review_dismissed_tracks: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_review_not_this: Vec<String>,
     #[serde(default)]
     pub suggested_source_sig: Option<String>,
     #[serde(default)]
@@ -447,6 +457,11 @@ pub(crate) fn promote_follow_aside(p: &Phone) {
 
 static DISCOVERY_OVERRIDE: OnceLock<Arc<pm_pubky::Discovery>> = OnceLock::new();
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_DISCOVERY: Arc<pm_pubky::Discovery>;
+}
+
 #[doc(hidden)]
 pub fn set_discovery_urls_for_test(nexus_base: &str, pinakes_base: &str) {
     let cfg = pm_pubky::PmPubkyConfig {
@@ -472,18 +487,29 @@ pub(crate) fn pubky_config() -> pm_pubky::PmPubkyConfig {
 }
 
 pub(crate) fn discovery() -> Option<Arc<pm_pubky::Discovery>> {
+    #[cfg(test)]
+    if let Ok(d) = TEST_DISCOVERY.try_with(|d| d.clone()) {
+        return Some(d);
+    }
     if let Some(d) = DISCOVERY_OVERRIDE.get() {
         return Some(d.clone());
     }
-    static D: OnceLock<Option<Arc<pm_pubky::Discovery>>> = OnceLock::new();
-    D.get_or_init(|| {
-        let cfg = pubky_config();
-        let agent = pm_sources::lyrics::phone_user_agent();
-        let pinakes = pm_pubky::PinakesClient::with_user_agent(&cfg.pinakes_base, &agent).ok()?;
-        let nexus = pm_pubky::NexusClient::new(&cfg).ok()?;
-        Some(Arc::new(pm_pubky::Discovery::new(pinakes, nexus)))
-    })
-    .clone()
+    #[cfg(test)]
+    {
+        None
+    }
+    #[cfg(not(test))]
+    {
+        static D: OnceLock<Option<Arc<pm_pubky::Discovery>>> = OnceLock::new();
+        D.get_or_init(|| {
+            let cfg = pubky_config();
+            let agent = pm_sources::lyrics::phone_user_agent();
+            let pinakes = pm_pubky::PinakesClient::with_user_agent(&cfg.pinakes_base, &agent).ok()?;
+            let nexus = pm_pubky::NexusClient::new(&cfg).ok()?;
+            Some(Arc::new(pm_pubky::Discovery::new(pinakes, nexus)))
+        })
+        .clone()
+    }
 }
 
 pub(crate) fn homeserver() -> Option<&'static NodeHomeserver> {

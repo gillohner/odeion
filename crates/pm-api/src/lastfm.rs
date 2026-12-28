@@ -328,7 +328,12 @@ async fn call(
 }
 
 /// `GET` a public method (no signature): similar artists and the like.
-async fn get(s: &NodeState, app: &App, method: &str, params: &[(&str, String)]) -> Result<Value, CallError> {
+pub(crate) async fn get(
+    s: &NodeState,
+    app: &App,
+    method: &str,
+    params: &[(&str, String)],
+) -> Result<Value, CallError> {
     let resp = s
         .http_client()
         .get(api_base())

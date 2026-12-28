@@ -281,7 +281,7 @@ html[data-shell="phone"] body.np-open .connbar.embed-left:not(.low) { left: 16px
 .main:has(> .stickyhead) { scroll-padding-top: 60px; }
 .main > * + * { margin-top: 28px; }
 /* A page drawn again keeps its height below until its later parts are back (app.js keepPlace) */
-.main[data-hold]::after { content: ''; display: block; height: var(--hold, 0); }
+.main[data-hold]::after { content: ''; display: block; height: var(--hold, 0); overflow-anchor: none; }
 
 /* ---- player bar ---- */
 .player {
@@ -600,6 +600,13 @@ html[data-shell="phone"] .actions > :is(.hero-zone, #imore, #plmore, #qmenu) { m
 /* Songs' Shuffle beside Play all: its icon under 900 px (as Play on…), so the head stays one row on a
    tablet. */
 @media (max-width: 900px) { #allshuffle > .lbl { display: none; } .page-head .actions > #allshuffle { min-width: 40px; padding-left: var(--sp-2h); padding-right: var(--sp-2h); justify-content: center; } }
+@media (max-width: 720px) {
+  html:not([data-shell="phone"]) #plideas > .lbl { display: none; }
+  html:not([data-shell="phone"]) .page-head .actions > #plideas { min-width: 36px; padding-left: var(--sp-2); padding-right: var(--sp-2); justify-content: center; }
+  html:not([data-shell="phone"]) .page-head:has(> .actions > #plideas) { gap: var(--sp-2); }
+  html:not([data-shell="phone"]) .page-head:has(> .actions > #plideas) .count { margin-left: var(--sp-1h); }
+  html:not([data-shell="phone"]) .page-head:has(> .actions > #plideas) .actions { gap: var(--sp-1h); flex-wrap: nowrap; }
+}
 /* A phone: a 44 px square icon. Its head keeps the filter, Play all, Shuffle and Add music on one row
    while the filter keeps 120 px to type; on a narrower head (a 320 px phone, a large font size) Shuffle
    steps out (the player's Shuffle is still there). Measured: the row needs 232 px + Play all, which is
@@ -1249,7 +1256,7 @@ html[data-shell="phone"] { --tag-up: 6px; --tag-side: 4px; --tag-reach: ''; }
 .ptag { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1h); height: 32px; max-width: 100%; min-width: 36px; padding: 0 var(--sp-3); border-radius: var(--r-sm); border: 1px solid transparent; background: var(--tag-bg, var(--surface-2)); color: var(--fg); font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-bold); line-height: 1; cursor: pointer; transition: box-shadow var(--dur-base); }
 .ptag:not(.own):not(.tag-skel):hover { box-shadow: inset 0 0 10px 2px var(--tag-line); }
 .ptag.own { border-color: var(--tag-line); }
-.ptag:focus-visible, .ptag .chiplink:focus-visible, .ptag .chipx:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ptag:focus-visible, .ptag .chiplink:focus-visible, .ptag .chipsave:focus-visible, .ptag .chipx:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ptag-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* (the count: lighter than the label, not fainter; at half strength it was under 4:1 on every tag colour) */
 .ptag-n { flex: none; font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
@@ -2176,7 +2183,7 @@ html[data-shell="phone"] .icon-btn.sm::before { content: ''; position: absolute;
 .app-adv > .toolbar .input { flex: 1 1 140px; min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; }
 html[data-shell="phone"] .app-adv { margin-top: 0; }
 html[data-shell="phone"] .app-adv > summary { padding-block: var(--sp-3h); }
-html[data-shell="phone"] .app-adv[open] > .toolbar { margin-top: 0; }
+html[data-shell="phone"] .app-adv[open] .toolbar { margin-top: 0; }
 html[data-shell="phone"] .app-adv a { display: inline-flex; align-items: center; gap: var(--sp-1h); min-height: 44px; }
 .app-redirects { list-style: none; margin: var(--sp-1) 0; padding: 0; display: grid; gap: var(--sp-1); }
 .app-redirects code { overflow-wrap: anywhere; }
@@ -2290,13 +2297,13 @@ html[data-shell="phone"] .sg-other > summary { padding-block: var(--sp-3h); }
    in Zones and outputs) take a 44 px tap. They keep their look; an invisible layer centred on each reaches
    into the empty space around it. Each address added by hand gets a row of its own (46 px, so two forgets'
    layers never meet) with its forget beside it, so a forget never sits under another or away from its address. */
-html[data-shell="phone"] :is(.section-head, .pfnote, #rendsaved, .artist-hero .muted) .link { position: relative; }
+html[data-shell="phone"] :is(.section-head, .pfnote, .sg-note, #rendsaved, .artist-hero .muted) .link { position: relative; }
 html[data-shell="phone"] #rendsaved:not(:empty) { margin-top: var(--sp-2h); }
 html[data-shell="phone"] #rendsaved .rendrow { display: flex; align-items: center; gap: var(--sp-2); min-height: 46px; }
 html[data-shell="phone"] #rendsaved .rendrow code { min-width: 0; overflow-wrap: anywhere; }
 html[data-shell="phone"] #rendsaved .rendrow .link { flex: none; }
 html[data-shell="phone"] #rendsaved .rendsep { display: none; }
-html[data-shell="phone"] .switch::before, html[data-shell="phone"] :is(.section-head, .pfnote, #rendsaved, .artist-hero .muted) .link::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%); }
+html[data-shell="phone"] .switch::before, html[data-shell="phone"] :is(.section-head, .pfnote, .sg-note, #rendsaved, .artist-hero .muted) .link::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%); }
 html[data-shell="phone"] #plsyncnote:has(#plsyncretry) { margin-block: var(--sp-3h); }
 html[data-shell="phone"] #plsyncnote .link { position: relative; isolation: isolate; }
 html[data-shell="phone"] #plsyncnote .link::before { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: 44px; transform: translate(-50%, -50%); z-index: var(--z-below); }
@@ -2852,10 +2859,15 @@ html[data-shell="phone"] #smadd { margin-top: var(--sp-2); }
 }
 .reachopts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--sp-2); }
 .reachopt { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-0h); padding: var(--sp-2) var(--sp-2h); text-align: left; font: inherit; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-md); cursor: pointer; }
+html[data-shell="phone"] .reachopt { min-height: 44px; justify-content: center; }
+@media (max-width: 720px) { .reachopt { min-height: 44px; justify-content: center; } }
 .reachopt:hover { border-color: var(--line-strong); }
 .reachopt.on { background: var(--accent-soft); border-color: var(--accent); color: var(--fg); }
 .reachopt .reach-lbl { font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
 .reachopt .reach-hint { font-size: var(--fs-xs); color: var(--muted); }
+.smscopes { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); }
+.smscope { display: inline-flex; align-items: center; gap: var(--sp-1h); font-size: var(--fs-sm); color: var(--fg); cursor: pointer; }
+html[data-shell="phone"] .smscope { min-height: 44px; }
 .smmore { margin: var(--sp-2) 0; border-top: 1px solid var(--line); padding-top: var(--sp-2); }
 .smmore > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--fg-2); padding: var(--sp-1) 0; user-select: none; }
 html[data-shell="phone"] .smmore > summary { padding-block: var(--sp-3h); }
@@ -2875,7 +2887,7 @@ html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
 .tag-sugg-group { display: flex; flex-direction: column; gap: var(--sp-1); }
 .tag-sugg-lbl { font-size: var(--fs-xs); }
 .chip.tag-sugg { border-style: dashed; }
-.chip.tag-sugg .tag-plus { margin-right: 3px; opacity: .75; }
+.chip .tag-plus { margin-right: 3px; opacity: .75; }
 .chip.tag-sugg-mine { border-style: solid; }
 .np-tagform { display: inline-flex; align-items: center; gap: var(--sp-1); max-width: 100%; }
 .np-tagform .taginput { min-width: 0; }
@@ -2897,13 +2909,14 @@ html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
 .yourtag-open .sub { max-width: 100%; overflow-wrap: anywhere; }
 .yourtag-acts { display: flex; gap: var(--sp-1); flex: none; position: relative; z-index: var(--z-above); }
 .danger-text { color: var(--danger, #e05252); }
-html[data-shell="phone"] :is(.chip.tag-sugg, .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn, .np-pubky .btn.sm) { min-height: 44px; }
+html[data-shell="phone"] :is(.chip.tag-sugg, .tag-sugg-groups .chip, .htag-sugg .chip, .np-tagsugg .chip, [data-tsugg], .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn, .np-pubky .btn.sm) { min-height: 44px; }
 html[data-shell="phone"] .np-tagform .btn { min-width: 44px; justify-content: center; }
 html[data-shell="phone"] .yourtag-sel { min-width: 44px; }
 #hsnote { overflow-wrap: anywhere; }
 html[data-shell="phone"] #ytagain { min-height: 44px; }
 html[data-shell="phone"] .yourtag-open { position: relative; min-height: 44px; justify-content: center; }
 @media (max-width: 720px) {
+  .tag-sugg-groups .chip, .htag-sugg .chip, .np-tagsugg .chip, [data-tsugg] { min-height: 44px; }
   .yourtag-row { flex-wrap: wrap; row-gap: var(--sp-2); }
   .yourtag-open, html[data-shell="phone"] .yourtag-open { padding-block: 0; min-height: 0; }
   html[data-shell="phone"] .yourtag-open::before { content: ""; position: absolute; inset: calc(-1 * var(--sp-1h)) 0 calc(-1 * var(--sp-0h)); min-height: 44px; }
@@ -4342,3 +4355,118 @@ html[data-shell="phone"] .hpeople { container: hperson / inline-size; }
 .smartedit :is(#smlimit, #smminutes, #smexdays), .smartedit .smrule input.input[type="number"] { width: min(100%, 10ch); }
 .smartedit :is(#smexart, #smexgen) { width: min(100%, 22ch); }
 html[data-shell="phone"] .smrule > input.input:not([type="number"]) { max-width: calc(100% - 54px); }
+.sg-note .link { padding: 0; }
+.sg-actions { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; }
+.sg-no { white-space: nowrap; }
+@media (max-width: 600px) {
+  .suggest-list .srow .thumb,
+  .suggest-list .srow .thumbwrap,
+  .suggest-list .srow > .muted.small { display: none; }
+  .suggest-list .srow { gap: var(--sp-1h); }
+}
+@media (max-width: 720px), (hover: none) and (pointer: coarse) {
+  .sg-actions .sg-add, .sg-actions .sg-no, #sgsothers { min-height: 44px; min-width: 44px; }
+}
+html[data-shell="phone"] .sg-actions .icon-btn.sg-add,
+html[data-shell="phone"] .sg-actions .btn.sg-no,
+html[data-shell="phone"] #sgsothers { min-height: 44px; min-width: 44px; }
+
+/* ---- AI assistant (optional, off by default) ---- */
+.ask-top { flex: none; gap: var(--sp-1); }
+.ask-top-label { white-space: nowrap; }
+html[data-shell="phone"] .ask-top { min-width: 44px; min-height: 44px; padding-inline: var(--sp-2); justify-content: center; }
+@media (max-width: 430px) {
+  .ask-top-label { display: none; }
+}
+.ai-dialog { width: min(640px, calc(100vw - 32px)); }
+dialog[open].ai-dialog { display: flex; flex-direction: column; max-height: calc(100dvh - 24px); overflow: hidden; }
+#airesult { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1 1 auto; }
+.ai-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-1); flex: none; }
+.ai-head h2 { margin-bottom: 0; }
+.ai-zone-note { margin-bottom: var(--sp-3); }
+.ai-reach { margin-bottom: var(--sp-3); flex-wrap: wrap; }
+.ai-form { display: flex; gap: var(--sp-2); align-items: center; margin-bottom: var(--sp-3); }
+.ai-form .input { flex: 1; min-width: 0; }
+.ai-loading { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) 0; color: var(--muted); font-size: var(--fs-sm); }
+.ai-asked { margin: 0 0 var(--sp-1); flex: none; }
+.ai-reply { margin-bottom: var(--sp-3); flex: none; }
+.ai-picks { max-height: 36vh; min-height: 96px; overflow-y: auto; margin-bottom: var(--sp-3); flex: 1 1 auto; }
+@media (max-width: 720px) {
+  .ai-picks { max-height: 26vh; }
+}
+.ai-pick-row { align-items: center; gap: var(--sp-2); }
+.ai-queue-status { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); flex-wrap: wrap; }
+.ai-pick-reason { color: var(--accent-strong); margin-top: var(--sp-0h); }
+.ai-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin-bottom: var(--sp-3); }
+.ai-save-row { margin-top: var(--sp-2); margin-bottom: 0; }
+.ai-save-row .input { flex: 1; min-width: 160px; }
+.ok-text { color: var(--ok); }
+html[data-shell="phone"] .ai-form { flex-wrap: wrap; }
+html[data-shell="phone"] .ai-form .btn { min-height: 44px; min-width: 44px; }
+html[data-shell="phone"] .ai-reach .chip { min-height: 44px; }
+html[data-shell="phone"] .ai-actions .btn { min-height: 44px; min-width: 44px; }
+#aitagres { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1 1 auto; }
+.ai-tag-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); flex: none; }
+.ai-tag-picks { display: inline-flex; gap: var(--sp-1); }
+.ai-tag-groups { max-height: 46vh; min-height: 96px; overflow-y: auto; display: flex; flex-direction: column; gap: var(--sp-3); margin-bottom: var(--sp-3); flex: 1 1 auto; }
+.ai-tag-group { border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-2h) var(--sp-3); background: var(--surface-2); }
+.ai-tag-head { display: flex; align-items: center; gap: var(--sp-2h); margin-bottom: var(--sp-1h); }
+.ai-tag-head .thumbwrap { position: relative; display: block; flex: none; width: 44px; height: 44px; line-height: 0; }
+.ai-tag-head .thumbwrap .thumb { width: 44px; height: 44px; border-radius: var(--r-sm); object-fit: cover; flex: none; background: var(--surface-3); margin-right: 0; display: block; }
+.ai-tag-head .thumbwrap .thumb.mono { display: flex; align-items: center; justify-content: center; color: rgba(255, 255, 255, 0.85); font-weight: var(--fw-bold); font-size: var(--fs-sm); line-height: 1; letter-spacing: 0.02em; }
+.ai-tag-head .thumbwrap .thumb.mono + img.thumb { position: absolute; inset: 0; background: transparent; }
+.ai-tag-head .thumbwrap .thumb.mono + img.thumb.loaded { background: var(--surface-3); }
+.ai-tag-head .grow { min-width: 0; }
+.ai-tag-head .name { font-weight: var(--fw-semibold); }
+.ai-tag-existing { margin-bottom: var(--sp-1h); }
+.ai-tag-list { display: flex; flex-direction: column; gap: var(--sp-1); }
+.ai-tag-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); min-height: var(--sp-6); cursor: pointer; }
+.ai-tag-chk { accent-color: var(--accent); width: 18px; height: 18px; flex: none; cursor: pointer; }
+.aitag-chip { display: inline-flex; align-items: center; padding: var(--sp-0h) var(--sp-2h); border-radius: var(--r-pill); background: var(--accent-soft); color: var(--fg); font-size: var(--fs-sm); font-weight: var(--fw-medium); }
+.aitag-why { flex: 1; min-width: 120px; }
+.aitag-pubnote { margin: 0 0 var(--sp-1); flex: none; text-align: right; }
+.aitag-dialog .dialog-actions { margin-top: var(--sp-1); flex: none; }
+html[data-shell="phone"] .ai-tag-row { min-height: 44px; }
+html[data-shell="phone"] .ai-tag-picks .btn { min-height: 44px; }
+html[data-shell="phone"] #nptagai { min-height: 44px; }
+.ai-review-card { border: 1px solid var(--line); background: var(--surface-2); }
+.ai-review-card > p.muted { margin: 0 0 var(--sp-3); }
+#ideas-body > .section + .section { margin-top: var(--sp-6); }
+.ideas-chips { margin-top: var(--sp-2); flex-wrap: wrap; }
+.ideas-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--sp-3); }
+.ideas-item-card { display: flex; flex-direction: column; gap: var(--sp-2); }
+.ideas-item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-2); }
+.ideas-item-head .grow { flex: 1; min-width: 0; }
+.ideas-item-head .name { font-weight: var(--fw-semibold); }
+.ideas-item-head .pill { white-space: nowrap; flex: none; margin-left: auto; align-self: flex-start; }
+.ideas-item-head .thumbwrap,
+.ideas-album-row .thumbwrap,
+.ideas-missing-row .thumbwrap { position: relative; width: 44px; height: 44px; flex: none; }
+.ideas-item-head .thumb.mono + img.thumb,
+.ideas-album-row .thumb.mono + img.thumb,
+.ideas-missing-row .thumb.mono + img.thumb { position: absolute; inset: 0; }
+.ideas-samples { margin: 0; }
+.ideas-item-actions { margin-top: auto; margin-bottom: 0; padding-top: var(--sp-1); }
+.ideas-subsec { margin-top: var(--sp-4); }
+.ideas-subsec + .ideas-subsec { margin-top: var(--sp-5); }
+.ideas-subsec h4 { margin: 0 0 var(--sp-2); font-size: var(--fs-md); }
+.ideas-album-row, .ideas-missing-row { align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.ideas-album-row .ai-actions, .ideas-missing-row .ai-actions { margin-bottom: 0; }
+html[data-shell="phone"] .ideas-cards { grid-template-columns: 1fr; }
+html[data-shell="phone"] .ideas-album-row,
+html[data-shell="phone"] .ideas-missing-row { align-items: flex-start; }
+html[data-shell="phone"] .ideas-album-row .name,
+html[data-shell="phone"] .ideas-missing-row .name { white-space: normal; }
+html[data-shell="phone"] .ideas-album-row .ai-actions,
+html[data-shell="phone"] .ideas-missing-row .ai-actions { flex: 0 0 100%; margin-left: 0; }
+html[data-shell="phone"] .ideas-item-actions .btn,
+html[data-shell="phone"] .ideas-album-row .btn,
+html[data-shell="phone"] .ideas-missing-row .btn { min-height: 44px; }
+@media (max-width: 599px) {
+  .ideas-album-row, .ideas-missing-row { align-items: flex-start; }
+  .ideas-album-row .name, .ideas-missing-row .name { white-space: normal; }
+  .ideas-album-row .ai-actions, .ideas-missing-row .ai-actions { flex: 0 0 100%; margin-left: 0; }
+}
+@media (max-width: 720px), (hover: none) and (pointer: coarse) {
+  .ideas-item-actions .btn, .ideas-album-row .btn, .ideas-missing-row .btn { min-height: 44px; }
+}

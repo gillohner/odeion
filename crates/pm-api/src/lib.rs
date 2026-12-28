@@ -33,6 +33,7 @@ pub(crate) fn plural(n: u64, one: &str) -> String {
 
 pub mod accounts;
 pub mod add_music;
+pub mod ai;
 pub mod announce;
 pub mod apps;
 pub mod audiobookshelf;
@@ -86,6 +87,7 @@ pub mod personal_collections;
 pub mod personal_tags;
 pub mod pinakes_reader;
 pub mod play_from;
+pub mod playlist_suggestions;
 pub mod playlists;
 pub mod plex;
 pub mod podcasts;
@@ -263,6 +265,18 @@ fn v1_routes() -> access::Routes {
         .route("/node/usage/clear", post(usage::clear_all))
         .route("/node/usage/summary", get(usage::summary))
         .route("/node/usage/export", get(usage::export))
+        .route("/ai/settings", get(ai::get_settings).put(ai::put_settings))
+        .route("/ai/test", post(ai::test_settings))
+        .route("/ai/status", get(ai::status))
+        .route("/ai/ask", post(ai::ask))
+        .route("/ai/stop", post(ai::stop))
+        .route("/ai/tag-proposals", post(ai::tag_proposals))
+        .route("/ai/tags/apply", post(ai::tags_apply))
+        .route("/ai/tags/undo", post(ai::tags_undo))
+        .route("/ai/library-review", get(ai::library_review))
+        .route("/ai/library-review/ask", post(ai::library_review_ask))
+        .route("/ai/library-review/dismiss", post(ai::library_review_dismiss))
+        .route("/ai/library-review/not-this", post(ai::library_review_not_this))
         .route("/node/settings/backup", post(settings_backup_now))
         .route("/node/settings/restore", post(settings_restore_now))
         .route("/outputs", get(outputs))
@@ -440,6 +454,22 @@ fn v1_routes() -> access::Routes {
             axum::routing::delete(personal_collections::remove_item),
         )
         .route("/playlists/{id}/play", post(personal_collections::play))
+        .route(
+            "/collections/{id}/suggestions",
+            get(playlist_suggestions::playlist_suggestions),
+        )
+        .route(
+            "/playlists/{id}/suggestions",
+            get(playlist_suggestions::playlist_suggestions),
+        )
+        .route(
+            "/collections/{id}/suggestions/dismiss",
+            post(playlist_suggestions::dismiss_playlist_suggestion),
+        )
+        .route(
+            "/playlists/{id}/suggestions/dismiss",
+            post(playlist_suggestions::dismiss_playlist_suggestion),
+        )
         .route("/playlists/{id}/play-from", get(play_from::playlist_play_from))
         .route("/playlists/{id}/order", put(playlists::set_order))
         .route(
@@ -479,6 +509,15 @@ fn v1_routes() -> access::Routes {
         )
         .route("/smart/{id}/tracks", get(smart::tracks))
         .route("/smart/{id}/play", post(smart::play))
+        .route(
+            "/smart/{id}/suggestions",
+            get(playlist_suggestions::smart_suggestions),
+        )
+        .route(
+            "/smart/{id}/suggestions/dismiss",
+            post(playlist_suggestions::dismiss_smart_suggestion),
+        )
+        .route("/smart/{id}/pin", post(smart::pin))
         .route("/home/tag", get(home::tag_section))
         .route("/home/{section}", get(home::section))
         .route("/item/{kind}/{id}", get(item::page))

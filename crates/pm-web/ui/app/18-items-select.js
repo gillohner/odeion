@@ -758,7 +758,7 @@
       const visCount = shown().length;
       const refocus = refocusBar || (selBar.contains(document.activeElement) ? document.activeElement.dataset.sel : null);
       const selNoun = rowsNoun(picked);
-      selBar.innerHTML = `<span class="selcount">${countOf(sel.size, selNoun)} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${canTag() ? act('tag', '', 'tag', 'Tag…') : ''}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
+      selBar.innerHTML = `<span class="selcount">${countOf(sel.size, selNoun)} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${canTag() ? act('tag', '', 'tag', 'Tag…') : ''}${aiReady() && canTag() ? act('tag-ai', '', 'ai', 'Tag these', 'Tag these') : ''}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
       const trackSelFocus = () => {
         const had = !!selBar && selBar.contains(document.activeElement);
         const gen = navGen; let acted = false; const ctl = new AbortController();
@@ -802,7 +802,6 @@
         const songsPicked = picked.filter((t) => !t.card);
         if ((what === 'play' || what === 'queue') && !songsPicked.length) { toast('Nothing to play: links and posts open, they don’t play'); return; }
         const toTag = canBeTagged(picked);
-        if (what === 'tag' && !toTag.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
         if (what === 'play') return runSel('play', e, (job) => { job.ref = { zoneRefused: false }; return playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback, { ref: job.ref, gen: navGen, selId: job.id, fromSelect: true, onTaken: () => { if (selOn() && selNow.id === job.id && selNow.page === job.page && selNow.where === job.where) endSelect(false, !!(job.tf && job.tf.ok())); } }); });
         if (what === 'queue') return runSel('queue', e, (job) => { job.ref = { zoneRefused: false }; return playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback, { ref: job.ref, gen: navGen, selId: job.id, fromSelect: true }); });
         if (what === 'playlist') {
@@ -816,7 +815,14 @@
             return playlistPicker(add, 'New collection', async (name) => { try { await createCollectionWith(name, col); closeSame(job); } catch (er) { toast(er.message, 'error'); } });
           }, false);
         }
-        if (what === 'tag') {
+        if (what === 'tag' || what === 'tag-ai') {
+          if (!toTag.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
+          if (what === 'tag-ai') {
+            return runSel('tag-ai', e, async (job) => {
+              const didTag = await openTagProposalsDialog(toTag, { scope: 'selection', title: countOf(toTag.length, rowsNoun(toTag)) });
+              if (didTag) closeSame(job);
+            }, false);
+          }
           return runSel('tag', e, async (job) => {
             const didTag = await openTagDialog(toTag, countOf(toTag.length, rowsNoun(toTag)));
             if (didTag) closeSame(job);

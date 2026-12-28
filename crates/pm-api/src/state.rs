@@ -371,6 +371,10 @@ pub struct NodeState {
     /// Bumped each time the cached library answers are dropped (search.rs
     /// `forget_library_answers`), so a library answer made meanwhile isn't kept.
     pub(crate) search_library_epoch: std::sync::atomic::AtomicU64,
+    /// In-flight AI requests keyed by caller slot (at most one per person; Stop cancels via watch).
+    pub(crate) ai_inflight: Mutex<HashMap<String, (u64, tokio::sync::watch::Sender<bool>)>>,
+    pub(crate) ai_req_seq: std::sync::atomic::AtomicU64,
+    pub(crate) ai_timeout: std::sync::RwLock<std::time::Duration>,
     /// The services whose app node.toml or the environment sets, recorded before the admin's own
     /// apps are applied (apps.rs `from_config`).
     pub(crate) apps_from_config: std::sync::OnceLock<Vec<&'static str>>,
@@ -707,6 +711,9 @@ impl NodeState {
             presence: Default::default(),
             search_answers: Default::default(),
             search_library_epoch: Default::default(),
+            ai_inflight: Default::default(),
+            ai_req_seq: Default::default(),
+            ai_timeout: std::sync::RwLock::new(pm_pubky::ai::AI_DEFAULT_TIMEOUT),
             apps_from_config: Default::default(),
             tidal,
             http: Mutex::new(None),
@@ -2822,6 +2829,11 @@ impl NodeState {
     pub fn set_homeserver(&self, h: pm_pubky::homeserver::NodeHomeserver) {
         let _ = self.pubky_client.set(h);
         self.refresh_nexus_notice();
+    }
+
+    /// Override the AI upstream request timeout (for integration tests).
+    pub fn set_ai_timeout_for_test(&self, d: std::time::Duration) {
+        *self.ai_timeout.write().expect("ai_timeout poisoned") = d;
     }
 
     #[cfg(test)]
