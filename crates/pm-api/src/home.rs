@@ -648,11 +648,7 @@ async fn build_for(
         return sec;
     }
     let window = q.window.clone().unwrap_or_else(|| "7d".into());
-    let fetch_limit = if matches!(name, "trending-songs" | "new") {
-        (limit * 3).min(60)
-    } else {
-        limit
-    };
+    let fetch_limit = if name == "new" { (limit * 3).min(60) } else { limit };
     let trending = |t: &str, l: usize| SearchQuery {
         limit: Some(l),
         ..SearchQuery::trending(t, &window)
@@ -2613,23 +2609,23 @@ mod social_tests {
         for (row, note) in [
             (
                 read("/v1/home/following").await,
-                "Nobody you follow has tagged music lately.",
+                "Nobody you follow or in your network has tagged music lately.",
             ),
             (
                 explore["following"].clone(),
-                "Nobody you follow has tagged music lately.",
+                "Nobody you follow or in your network has tagged music lately.",
             ),
             (
                 read("/v1/home/new-collections").await,
-                "No public collections on Pubky yet.",
+                "No public collections on Pubky yet. Share a collection or follow people on Pubky.",
             ),
             (
                 explore["collections"].clone(),
-                "No public collections on Pubky yet.",
+                "No public collections on Pubky yet. Share a collection or follow people on Pubky.",
             ),
         ] {
             assert!(row["error"].is_null() && row["partial"].is_null(), "{row}");
-            assert!(row["note"].as_str().is_some_and(|n| n.starts_with(note)), "{row}");
+            assert_eq!(row["note"].as_str(), Some(note), "{row}");
             assert!(names(&row).is_empty(), "{row}");
         }
 
@@ -4707,6 +4703,10 @@ mod my_network_tests {
                 }),
             )
             .route(
+                "/nexus/v0/stream/posts",
+                get(|| async { Json(serde_json::json!([])) }),
+            )
+            .route(
                 "/nexus/v0/resource/by-uri",
                 get(|Query(q): Query<HashMap<String, String>>| async move {
                     let u = q.get("uri").cloned().unwrap_or_default();
@@ -4890,6 +4890,10 @@ mod my_network_tests {
             .route(
                 "/v1/search",
                 get(|| async { Json(serde_json::json!({"items": []})) }),
+            )
+            .route(
+                "/nexus/v0/stream/posts",
+                get(|| async { Json(serde_json::json!([])) }),
             )
             .route(
                 "/nexus/v0/user/{id}",

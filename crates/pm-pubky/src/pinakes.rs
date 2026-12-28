@@ -1074,6 +1074,7 @@ impl PinakesClient {
         let with = query.only_referenced() && !memo().get(&self.base).is_some_and(refused);
         if with {
             match self.search_pairs(&pairs).await {
+                Err(e) if wot_reach_refused(&e) => return Err(e),
                 Err(PinakesError::BadRequest(_)) => {}
                 answer => return answer,
             }
