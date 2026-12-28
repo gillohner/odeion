@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,11 @@ spec = importlib.util.spec_from_file_location("android_endpoint", Path(__file__)
 ep = importlib.util.module_from_spec(spec)
 with patch.object(sys, "argv", ["android-endpoint.py", "fixture.apk", "fixture-node", "/unused"]):
     spec.loader.exec_module(ep)
+
+bg_spec = importlib.util.spec_from_file_location("android_background_probe", Path(__file__).with_name("android-background-probe.py"))
+bg = importlib.util.module_from_spec(bg_spec)
+with patch.object(sys, "argv", ["android-background-probe.py", "fixture.apk", "fixture-node", "/unused"]):
+    bg_spec.loader.exec_module(bg)
 
 
 class TransportTests(unittest.TestCase):
@@ -406,6 +412,182 @@ class VolumeKeyTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Application Not Responding"):
                 self.press(self.DIALOG)
         self.assertNotIn("KEYCODE_VOLUME_UP", self.did)
+
+
+class TypeIntoTests(unittest.TestCase):
+    """type_into(): waits for steady position, focus before typing, and readable text verification."""
+
+    def test_unreadable_field_retries_tap_without_typing_into_wrong_field(self):
+        focused = [False, True]
+        tapped = []
+        typed = []
+
+        def fake_tap(pred, what):
+            tapped.append((what, focused[min(len(tapped), len(focused) - 1)]))
+
+        def fake_find(pred):
+            idx = max(0, len(tapped) - 1)
+            return '<node resource-id="tok" focused="true" />' if focused[idx] else '<node resource-id="tok" focused="false" />'
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            v = fn()
+            if not v:
+                raise RuntimeError(f"timed out waiting for {what}")
+            return v
+
+        def fake_adb(*args, **_):
+            if args[:2] == ("shell", "input"):
+                typed.append((len(tapped), args))
+            return ""
+
+        with patch.object(ep, "tap", side_effect=fake_tap), patch.object(ep, "find", side_effect=fake_find), \
+                patch.object(ep, "until", side_effect=fake_until), patch.object(ep, "adb", side_effect=fake_adb), \
+                patch.object(ep, "log"):
+            ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+
+        self.assertEqual(len(tapped), 2, "must tap again when the first tap missed focus")
+        self.assertTrue(all(attempt == 2 for attempt, _ in typed), f"must not type while unfocused: {typed}")
+
+    def test_unreadable_field_never_focused_fails_without_typing(self):
+        typed = []
+        with patch.object(ep, "tap"), patch.object(ep, "find", return_value='<node resource-id="tok" focused="false" />'), \
+                patch.object(ep, "until", side_effect=RuntimeError("timed out waiting for the token field to take the focus")), \
+                patch.object(ep, "adb", side_effect=lambda *a, **_: typed.append(a) or ""), patch.object(ep, "log"):
+            with self.assertRaisesRegex(RuntimeError, "focus"):
+                ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        self.assertEqual(typed, [], "must never type into an unfocused unreadable field")
+
+    def test_readable_field_retries_until_text_matches(self):
+        reads = [
+            '<node resource-id="url" focused="true" text="" />',
+            '<node resource-id="url" focused="true" text="10.0" />',
+            '<node resource-id="url" focused="true" text="10.0" />',
+            '<node resource-id="url" focused="true" text="10.0.2.16:17788" />',
+            '<node resource-id="url" focused="true" text="10.0.2.16:17788" />',
+        ]
+        with patch.object(ep, "tap"), patch.object(ep, "find", side_effect=reads), \
+                patch.object(ep, "until", side_effect=lambda what, fn, **_: fn() or (_ for _ in ()).throw(RuntimeError(what))), \
+                patch.object(ep, "adb", return_value="") as adb, patch.object(ep, "log"):
+            ep.type_into(lambda n: 'resource-id="url"' in n, "the address field", "10.0.2.16:17788")
+        texts = [c.args[3] for c in adb.call_args_list if c.args[:3] == ("shell", "input", "text")]
+        self.assertEqual(texts, ["10.0.2.16:17788", "10.0.2.16:17788"])
+
+
+class BackgroundConnectTests(unittest.TestCase):
+    """connect_app() in android-background-probe.py uses prepare_node_transport() and type_into()."""
+
+    def test_connect_waits_for_network_and_uses_type_into_for_both_fields(self):
+        events = []
+        typed = []
+        tmp = Path(tempfile.mkdtemp(prefix="bg-connect-test-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+
+        def fake_adb(*args, **_):
+            if args[:3] == ("shell", "getprop", "ro.build.version.sdk"):
+                return "35\n"
+            if args[:4] == ("shell", "am", "start", "-W"):
+                events.append("am_start")
+            if args[:3] == ("shell", "input", "keyevent"):
+                events.append(("keyevent", args[3]))
+            return ""
+
+        def fake_prepare():
+            events.append("prepare_node_transport")
+            return "10.0.2.16:17788"
+
+        def fake_relay(addr):
+            events.append(("relay", addr))
+
+        def fake_type_into(pred, what, text, readable=True):
+            typed.append((what, text, readable))
+            events.append(("type_into", what))
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            return fn() or (_ for _ in ()).throw(RuntimeError(what))
+
+        with patch.object(bg, "out", tmp), patch.object(bg.ep, "out", tmp), \
+                patch.object(bg, "adb", side_effect=fake_adb), patch.object(bg.ep, "adb", side_effect=fake_adb), \
+                patch.object(bg, "tap", side_effect=lambda _, what: events.append(("tap", what))), \
+                patch.object(bg, "until", side_effect=fake_until), \
+                patch.object(bg, "ui_nodes", return_value=['<node text="Now playing" />']), \
+                patch.object(bg, "shot"), patch.object(bg, "log"), \
+                patch.object(bg.ep, "prepare_node_transport", side_effect=fake_prepare), \
+                patch.object(bg.ep, "relay", side_effect=fake_relay), \
+                patch.object(bg.ep, "type_into", side_effect=fake_type_into), \
+                patch.object(bg.ep, "logcat", return_value="player service started\nplayer registered with the node address=10.0.2.16:7790 outputs=1\n"), \
+                patch.object(bg.subprocess, "Popen", return_value=SimpleNamespace(terminate=lambda: None)):
+            _, addr = bg.connect_app()
+
+        self.assertEqual(addr, "10.0.2.16:7790")
+        self.assertEqual(events[:3], ["prepare_node_transport", ("relay", "10.0.2.16:7790"), "am_start"])
+        self.assertEqual(typed, [("the address field", "10.0.2.16:17788", True),
+                                 ("the token field", bg.ep.TOKEN, False)])
+
+    def test_cant_reach_with_network_up_fails_without_retry_and_redacts_token(self):
+        tmp = Path(tempfile.mkdtemp(prefix="bg-cant-reach-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        submits = []
+
+        def fake_adb(*args, **_):
+            if args[:3] == ("shell", "getprop", "ro.build.version.sdk"):
+                return "35\n"
+            if args[:4] == ("shell", "input", "keyevent", "66"):
+                submits.append(args)
+            return ""
+
+        err_nodes = [
+            f'<node resource-id="tok" text="{bg.ep.TOKEN}" />',
+            '<node text="Can\'t reach http://10.0.2.16:17788" />',
+        ]
+
+        with patch.object(bg, "out", tmp), patch.object(bg.ep, "out", tmp), \
+                patch.object(bg, "adb", side_effect=fake_adb), patch.object(bg.ep, "adb", side_effect=fake_adb), \
+                patch.object(bg, "tap"), \
+                patch.object(bg, "until", side_effect=lambda what, fn, **_: fn() or (_ for _ in ()).throw(RuntimeError(what))), \
+                patch.object(bg, "ui_nodes", return_value=err_nodes), \
+                patch.object(bg, "log"), \
+                patch.object(bg.ep, "prepare_node_transport", return_value="10.0.2.16:17788"), \
+                patch.object(bg.ep, "relay"), \
+                patch.object(bg.ep, "type_into"), \
+                patch.object(bg.subprocess, "Popen", return_value=SimpleNamespace(terminate=lambda: None)), \
+                patch.object(bg.subprocess, "run"):
+            with self.assertRaisesRegex(RuntimeError, "Can't reach"):
+                bg.connect_app()
+
+        self.assertEqual(len(submits), 1, "must not retry Connect when Can't reach appears with network up")
+        dumped = (tmp / "connect-timeout-ui.txt").read_text()
+        self.assertIn("Can't reach", dumped)
+        self.assertNotIn(bg.ep.TOKEN, dumped)
+
+    def test_network_wait_failure_aborts_before_starting_app(self):
+        tmp = Path(tempfile.mkdtemp(prefix="bg-net-down-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        with patch.object(bg, "out", tmp), patch.object(bg.ep, "out", tmp), \
+                patch.object(bg, "adb", return_value="35\n") as adb, \
+                patch.object(bg.ep, "relay"), \
+                patch.object(bg, "log"), \
+                patch.object(bg.subprocess, "Popen", side_effect=AssertionError("must not start logcat before network")), \
+                patch.object(bg.ep, "prepare_node_transport", side_effect=RuntimeError("Network is unreachable")):
+            with self.assertRaisesRegex(RuntimeError, "Network is unreachable"):
+                bg.connect_app()
+        started = [c for c in adb.call_args_list if c.args[:3] == ("shell", "am", "start")]
+        self.assertEqual(started, [])
+
+    def test_main_cleans_up_node_transport_on_failure(self):
+        tmp = Path(tempfile.mkdtemp(prefix="bg-cleanup-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        with patch.object(bg, "out", tmp), patch.object(bg.ep, "out", tmp), \
+                patch.object(bg, "node_toml"), \
+                patch.object(bg, "until", side_effect=[True, [{"id": 1}]]), \
+                patch.object(bg, "connect_app", side_effect=RuntimeError("connect failed")), \
+                patch.object(bg, "shot"), patch.object(bg, "ui_nodes", return_value=[]), \
+                patch.object(bg, "dump"), patch.object(bg, "log"), \
+                patch.object(bg.ep, "cleanup_node_transport") as cleanup, \
+                patch.object(bg.subprocess, "Popen", return_value=SimpleNamespace(terminate=lambda: None)), \
+                patch.object(bg.subprocess, "run"):
+            with self.assertRaisesRegex(RuntimeError, "connect failed"):
+                bg.main()
+        cleanup.assert_called_once_with()
 
 
 if __name__ == "__main__":

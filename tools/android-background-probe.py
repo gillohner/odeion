@@ -43,8 +43,11 @@ spec = importlib.util.spec_from_file_location("android_endpoint", HERE / "androi
 ep = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ep)  # reads the same argv: <apk> <pm-node> <out>
 adb, api, until, log, ui_nodes, tap, center = ep.adb, ep.api, ep.until, ep.log, ep.ui_nodes, ep.tap, ep.center
-PKG, out = ep.PKG, ep.out
-apk, node_bin = sys.argv[1], sys.argv[2]
+PKG = ep.PKG
+SELF_TEST = sys.argv[1:] == ["--self-test"]
+out = getattr(ep, "out", None)
+if not SELF_TEST:
+    apk, node_bin = sys.argv[1], sys.argv[2]
 results = {}
 # Shown, never gating (part C's outcome depends on the Android version's freezer)
 results_info = {}
@@ -138,34 +141,38 @@ def connect_app():
     sdk = int(adb("shell", "getprop", "ro.build.version.sdk").strip() or 0)
     log(f"Android API {sdk}")
     log(adb("install", "-r", *([] if sdk >= 33 else ["-g"]), apk).strip())
-    ep.relay(ep.GUEST)
+    app_node = ep.prepare_node_transport()
+    expected_player = f"{app_node.rsplit(':', 1)[0]}:7790"
+    ep.relay(expected_player)
     adb("logcat", "-c")
     global lc_proc
-    lc = lc_proc = subprocess.Popen(["adb", "logcat", "-v", "time", "pubky-music:V", "AndroidRuntime:E", "ActivityManager:I", "chromium:I", "Tauri/Console:V", "cr_MediaSession:V", "cr_AwContents:V", "*:S"],
-                                    stdout=open(out / "logcat.txt", "w"), stderr=subprocess.STDOUT)
+    with open(out / "logcat.txt", "w") as log_file:
+        lc = lc_proc = subprocess.Popen(["adb", "logcat", "-v", "time", "pubky-music:V", "AndroidRuntime:E", "ActivityManager:I", "chromium:I", "Tauri/Console:V", "cr_MediaSession:V", "cr_AwContents:V", "*:S"],
+                                        stdout=log_file, stderr=subprocess.STDOUT)
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
     tap(lambda n: "Connect to a node by address" in n, "“Connect to a node by address”")
-    # The address form opens under the link: let it draw before looking for its fields
-    time.sleep(2)
-    tap(lambda n: 'resource-id="url"' in n or "EditText" in n, "the address field")
-    # The runner as 10.0.2.2, except on the API 37 image, which can't reach it there ("Can't reach
-    # http://10.0.2.2:7788" on 6226c456): there through `adb reverse`, as the update and Ring probes do
-    if sdk >= 37:
-        adb("reverse", "tcp:7788", "tcp:7788")
-        adb("shell", "input", "text", "127.0.0.1:7788")
-    else:
-        adb("shell", "input", "text", "10.0.2.2:7788")
-    # The node has a token (as android-endpoint.py sets it up): a node without one answers only at
-    # its loopback names, and the app reaches it as 10.0.2.2
-    tap(lambda n: 'resource-id="tok"' in n or ("EditText" in n and 'password="true"' in n), "the token field")
-    adb("shell", "input", "text", ep.TOKEN)
+    ep.type_into(lambda n: 'resource-id="url"' in n or "EditText" in n, "the address field", app_node)
+    ep.type_into(lambda n: 'resource-id="tok"' in n or ("EditText" in n and 'password="true"' in n), "the token field",
+                 ep.TOKEN, readable=False)
     adb("shell", "input", "keyevent", "66")
     try:
-        until("the node's page in the app", lambda: any("Now playing" in n for n in ui_nodes()), timeout=120, every=3)
+        def page_or_error():
+            nodes = ui_nodes()
+            if any("Now playing" in n for n in nodes):
+                return "page"
+            err = next((n for n in nodes if "Can't reach" in n), None)
+            if err:
+                return ("error", err)
+            return None
+
+        got = until("the node's page in the app", page_or_error, timeout=120, every=3)
+        if isinstance(got, tuple) and got[0] == "error":
+            raise RuntimeError(f"the app could not reach the node: {got[1]}".replace(ep.TOKEN, "[redacted]"))
     except (RuntimeError, ep.AppNotResponding):
         # What the screen showed instead (kept with the run's artifacts)
-        subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=open(out / "connect-timeout.png", "wb"), check=False)
-        (out / "connect-timeout-ui.txt").write_text("\n".join(ui_nodes(evidence=True)))
+        with open(out / "connect-timeout.png", "wb") as png_file:
+            subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=png_file, check=False)
+        (out / "connect-timeout-ui.txt").write_text("\n".join(ui_nodes(evidence=True)).replace(ep.TOKEN, "[redacted]"))
         raise
     until("the player service", lambda: "player service started" in ep.logcat(), timeout=90)
 
@@ -181,7 +188,7 @@ def connect_app():
 
     done, address = until("the player's registration", registered, timeout=90)
     if not done:
-        log(f"the player registered as {address}, not {ep.GUEST}: relaying that and starting the app again")
+        log(f"the player registered as {address}, not {expected_player}: relaying that and starting the app again")
         ep.relay(address)
         adb("shell", "am", "force-stop", PKG)
         adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
@@ -622,7 +629,7 @@ def main():
             # inner handler covered only the later node-page wait, hiding startup failures.
             shot("connect-failed")
             try:
-                (out / "connect-failed-ui.txt").write_text("\n".join(ui_nodes(evidence=True)))
+                (out / "connect-failed-ui.txt").write_text("\n".join(ui_nodes(evidence=True)).replace(ep.TOKEN, "[redacted]"))
                 dump("connect-failed-activity", "activity", "activities")
                 dump("connect-failed-window", "window", "windows")
             except Exception as evidence_error:
@@ -660,11 +667,13 @@ def main():
         dump("audio-final", "audio")
     finally:
         # The whole log too, every tag (the page's console lines, whatever Tauri calls them)
-        subprocess.run(["adb", "logcat", "-d", "-v", "time"], stdout=open(out / "logcat-all.txt", "w"), stderr=subprocess.STDOUT, check=False)
+        with open(out / "logcat-all.txt", "w") as logcat_all:
+            subprocess.run(["adb", "logcat", "-d", "-v", "time"], stdout=logcat_all, stderr=subprocess.STDOUT, check=False)
         for p_ in (lc, lc_proc):
             if p_:
                 p_.terminate()
         node.terminate()
+        ep.cleanup_node_transport()
     log("RESULTS: " + "; ".join(f"{k}: {'PASS' if v else 'inconclusive' if v is None else 'FAIL'}" for k, v in results.items()))
     log("INFO: " + "; ".join(f"{k}: {v}" for k, v in results_info.items()))
     (out / "results.txt").write_text("\n".join(f"{k}: {v}" for k, v in results.items()))
@@ -672,4 +681,7 @@ def main():
 
 
 if __name__ == "__main__":
+    if SELF_TEST:
+        r = subprocess.run([sys.executable, "-I", str(HERE / "android-endpoint-test.py"), "BackgroundConnectTests"])
+        sys.exit(r.returncode)
     main()

@@ -440,6 +440,9 @@ def type_into(pred, what, text, readable=True):
         try:
             until(f"{what} to take the focus", lambda: (find(pred) or "").find('focused="true"') >= 0, timeout=10, every=1)
         except RuntimeError as e:
+            if attempt < 2 or not readable:
+                log(f"{e} (attempt {attempt + 1}): tapping again")
+                continue
             log(f"{e}; typing all the same")
         adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * 40)
         adb("shell", "input", "text", text)
@@ -451,7 +454,7 @@ def type_into(pred, what, text, readable=True):
         except RuntimeError:
             held = re.search(r' text="([^"]*)"', find(pred) or "")
             log(f"{what} holds {held.group(1) if held else None!r}, not {text!r} (attempt {attempt + 1}): typing again")
-    raise RuntimeError(f"{what} never held {text!r} after three tries")
+    raise RuntimeError(f"{what} never {'took the focus' if not readable else f'held {text!r}'} after three tries")
 
 
 def shot(name):
