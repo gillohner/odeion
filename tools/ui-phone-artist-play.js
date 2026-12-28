@@ -182,13 +182,13 @@ const sorted = (a) => [...a].sort();
     }
     // 5b. A song known only by another site's link: said, with the site offered
     for (const [site, link] of [['MusicBrainz', 'https://musicbrainz.org/recording/00000000-0000-4000-8000-000000000001'], ['Spotify', 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC']]) {
-      const run = await open(browser, 'qobuz', () => pageOf('qobuz'), '/search?q=nothing', [], { more: { '/home/trending-songs': { body: { section: 'trending-songs', items: [{ kind: 'track', uri: link, page: link, title: 'Far Song', artist: 'Someone' }], tags: [] } } } });
+      const run = await open(browser, 'qobuz', () => pageOf('qobuz'), '/search?q=nothing', [], { more: { '/discover/explore/trending-songs': { body: { section: 'trending-songs', items: [{ kind: 'track', uri: link, page: link, title: 'Far Song', artist: 'Someone' }], tags: [] } } } });
       const { page, context } = run; const tag = `a song on ${site}`;
       try {
+        await fx.go(page, '/search');
         await page.evaluate(() => { window.opened = []; window.open = (u) => { window.opened.push(u); return null; }; });
-        await page.evaluate(() => document.querySelector('[data-view="home"]').click());
-        await page.waitForSelector('#h-trending-songs:not([hidden]) [data-srow]', { timeout: 6000 });
-        await page.locator('#h-trending-songs [data-srow]').first().tap();
+        await page.waitForSelector('#ex-trending-songs:not([hidden]) [data-srow]', { timeout: 6000 });
+        await page.locator('#ex-trending-songs [data-srow]').first().tap();
         await page.waitForSelector('.toast.show', { timeout: 4000 }).catch(() => {});
         const said = await toasts(page);
         check(said.includes('“Far Song” doesn’t play on your services') && said.includes(`Open on ${site}`), `${tag}: said in plain words, with the site offered (${said})`);

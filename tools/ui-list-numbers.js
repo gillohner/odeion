@@ -147,18 +147,19 @@ async function runCase(browser, width, { mobile, android }) {
   const press = (loc) => (mobile ? loc.tap() : loc.click());
 
   try {
-    // 1. Home: Discover mix + Your collections on TIDAL and Qobuz
-    await fx.go(page, '/home');
-    await page.locator('[data-svcid="tidal:playlist:pl-rock-1"]').waitFor();
-    await page.locator('#h-svc-discover .srow').waitFor();
-    const mixRow = await page.$eval('#h-svc-discover .srow', (r) => ({
+    // 1. Discover mix + Your collections on TIDAL and Qobuz on Home
+    await fx.go(page, '/search');
+    await page.locator('#ex-svc-discover .srow').waitFor();
+    const mixRow = await page.$eval('#ex-svc-discover .srow', (r) => ({
       num: r.querySelector('.num') && r.querySelector('.num').getClientRects().length ? r.querySelector('.num').textContent.trim() : null,
       img: r.querySelector('.thumbwrap img.thumb') ? r.querySelector('.thumbwrap img.thumb').getAttribute('src') : null,
       albumLink: r.querySelector('[data-salbum]') ? r.querySelector('[data-salbum]').textContent.trim() : null,
     }));
-    check(mixRow.img === cov1 && mixRow.albumLink === '90125' && (mobile ? mixRow.num === null : true), `${tag} Home Discover mix has song cover and album link (${JSON.stringify(mixRow)})`);
+    check(mixRow.img === cov1 && mixRow.albumLink === '90125' && (mobile ? mixRow.num === null : true), `${tag} Discover mix has song cover and album link (${JSON.stringify(mixRow)})`);
 
     // Play directly from playlist tile (playSvcItem) must NOT use playlist title/image as song album/cover
+    await fx.go(page, '/home');
+    await page.locator('[data-svcid="tidal:playlist:pl-rock-1"]').waitFor();
     await press(page.locator('[data-svcid="tidal:playlist:pl-rock-1"] [data-tileplay]'));
     await page.waitForFunction(() => (document.querySelector('.player .np-title') || {}).textContent.includes('Owner of a Lonely Heart'), { timeout: 4000 });
     const tileBar = await page.$eval('.player', (p) => ({
