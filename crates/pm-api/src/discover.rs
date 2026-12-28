@@ -1205,6 +1205,9 @@ pub(crate) async fn describe_from_provider(s: &NodeState, u: &str) -> Option<Dis
                 .into_iter()
                 .next()?;
             (a.title, None, a.image, Vec::new())
+        } else if l.service == "qobuz" {
+            let a = crate::qobuz::item_quietly(s, &svc_item_id(&l)).await.ok()?;
+            (a.title, None, a.image, Vec::new())
         } else {
             let a = svc.artist(s, &svc_item_id(&l)).await.ok()?;
             (a.name, None, a.image, Vec::new())

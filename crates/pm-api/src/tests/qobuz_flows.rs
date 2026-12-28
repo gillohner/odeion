@@ -138,6 +138,15 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
                 }
             }
         } }))
+        .route("/artist/get", get({ let asked = names_asked.clone(); move |Query(q): Query<std::collections::HashMap<String, String>>| {
+            asked.lock().unwrap().push(format!("artist {}", q["artist_id"]));
+            async move {
+                if q["artist_id"] == "401" {
+                    return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({})));
+                }
+                (StatusCode::OK, Json(serde_json::json!({"id": 36819, "name": "Daft Punk"})))
+            }
+        } }))
         .route("/album/get", get({ let album = album.clone(); move |headers: axum::http::HeaderMap| { let album = album.clone(); async move {
             assert!(headers["user-agent"].to_str().unwrap().contains("Firefox"), "Qobuz gets the browser User-Agent");
             Json(album)
@@ -267,18 +276,23 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
     assert!(d[0]["image"].is_string(), "the cover comes with it: {d}");
     // A song that is gone, or a refusal, is asked for once and signs nobody out
     names_asked.lock().unwrap().clear();
-    let gone = ["404", "401"].map(|id| format!("https://open.qobuz.com/track/{id}"));
+    let gone = ["track/404", "track/401", "artist/401"].map(|id| format!("https://open.qobuz.com/{id}"));
     gone.iter().for_each(|p| keep(p));
     for _ in 0..2 {
         let ask = serde_json::json!({ "uris": gone });
         let (_, d) = call(&app, "POST", "/v1/discover/describe", Some(ask)).await;
-        assert!(d[0]["title"].is_null() && d[1]["title"].is_null(), "{d}");
+        assert!(d.as_array().unwrap().iter().all(|r| r["title"].is_null()), "{d}");
     }
     let mut seen = std::mem::take(&mut *names_asked.lock().unwrap());
     seen.sort();
-    assert_eq!(seen, ["401", "404"]);
+    assert_eq!(seen, ["401", "404", "artist 401"]);
     let (_, srcs) = call(&app, "GET", "/v1/sources", None).await;
     assert_eq!(row(&srcs), "signed in");
+    let artist = "https://open.qobuz.com/artist/36819";
+    keep(artist);
+    let ask = serde_json::json!({ "uris": [artist] });
+    let (_, d) = call(&app, "POST", "/v1/discover/describe", Some(ask)).await;
+    assert_eq!(d[0]["title"], "Daft Punk", "{d}");
     // Qobuz hangs: the list comes without the name, and the next one doesn't wait
     let slow = "https://open.qobuz.com/track/60";
     keep(slow);

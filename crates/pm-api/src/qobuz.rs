@@ -279,7 +279,7 @@ fn missed() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::
     M.get_or_init(Default::default)
 }
 
-/// An item for its name and cover, with the asking person's own sign-in. Unlike `item` a refusal
+/// An item (or `artist:<id>`) for its name and cover, with the asking person's own sign-in. Unlike `item` a refusal
 /// signs nobody out, a slow answer is given up, and one without an answer isn't asked again for a
 /// while.
 pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, ApiError> {
@@ -298,7 +298,25 @@ pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, 
         }
     }
     let http = s.http_client();
-    let asked = pm_sources::qobuz::item(&http, &app, &sess.token, id);
+    let asked = async {
+        let Some(artist) = id.strip_prefix("artist:") else {
+            return pm_sources::qobuz::item(&http, &app, &sess.token, id).await;
+        };
+        let a = pm_sources::qobuz::describe_item(&http, &app, &sess.token, "artist", artist).await?;
+        Ok(SourceItem {
+            source: SOURCE_ID.into(),
+            id: id.into(),
+            title: a.title,
+            creator: None,
+            year: None,
+            description: None,
+            licence: None,
+            image: a.image,
+            url: format!("https://open.qobuz.com/artist/{artist}"),
+            tracks: Vec::new(),
+            library_album_id: None,
+        })
+    };
     let (what, wait, e) = match tokio::time::timeout(NAME_FOR, asked).await {
         Ok(Ok(it)) => return Ok(it),
         Ok(Err(CallError::Ended(e))) => (id, MISSED_FOR, give_up(&e.to_string())),
