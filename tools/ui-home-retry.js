@@ -312,7 +312,7 @@ const OTHERS = ['new-collections', 'tags', 'similar-people', 'concerts', 'podcas
     // Try again on a Home row, then Back by the browser before the answer: trackHomeAct listeners go with navCtl
     {
       const at = '360 back-cancels-trackHomeAct';
-      const { context, page, state } = await fx.create(browser, 360, { mobile: true, fixtures: { '/library/home': BUSY, ...Object.fromEntries([...PUB, ...OTHERS].map((k) => [`/home/${k}`, NOTE(k, `No ${k} yet.`)])) } });
+      const { context, page, state } = await fx.create(browser, 360, { mobile: true, fixtures: { '/library/home': BUSY } });
       try {
         await page.addInitScript(() => {
           let nextId = 1;

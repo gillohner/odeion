@@ -478,7 +478,7 @@ const toBookmarks = async (page) => { await toLibView(page, 'favourites'); await
           '/sources': { body: [{ id: 'spotify', name: 'Spotify', connected: true }] },
           '/sources/spotify/devices': { body: [{ id: 'sp-dev-1', name: 'Speaker', type: 'Speaker', is_active: true }] },
           '/shared/following': { body: [{ link: `pubky://${PK_GONE}/pub/social/v1/posts/${ID}`, user: PK_GONE, id: ID, name: 'Night drives', by: 'Rhea', items: 1, covers: [] }] },
-          '/home/trending-albums': {
+          '/discover/explore/trending-albums': {
             body: {
               items: [
                 { kind: 'album', title: 'Discover Album', artist: 'Sefa', uri: 'https://musicbrainz.org/release-group/11111111-1111-4111-8111-111111111111', page: 'https://musicbrainz.org/release-group/11111111-1111-4111-8111-111111111111' },
@@ -520,12 +520,12 @@ const toBookmarks = async (page) => { await toLibView(page, 'favourites'); await
         check(popOpen1 && sharedCalls === 0, `${at}: Following Play with speaker gone sends no GET /shared (${sharedCalls}) and opens #zonepop (${popOpen1})`);
         if (popOpen1) await page.keyboard.press('Escape');
 
-        // 4. Home, Play on a shared collection's tile: refuses, sends no GET /shared, opens #zonepop
-        await page.click('#bottomnav [data-bnav="home"]');
-        await page.waitForSelector('#h-trending-albums [data-tileplay="1"]');
-        await page.click('#h-trending-albums [data-tileplay="1"]');
+        // 4. Discover, Play on a shared collection's tile: refuses, sends no GET /shared, opens #zonepop
+        await page.click('#bottomnav [data-bnav="search"]');
+        await page.waitForSelector('#ex-trending-albums [data-tileplay="1"]');
+        await page.click('#ex-trending-albums [data-tileplay="1"]');
         const popOpen3 = await page.waitForFunction(() => { const p = document.querySelector('#zonepop'); return p && !p.hidden; }, null, { timeout: 3000 }).then(() => true, () => false);
-        check(popOpen3 && sharedCalls === 0, `${at}: Home's Play with speaker gone sends no GET /shared (${sharedCalls}) and opens #zonepop (${popOpen3})`);
+        check(popOpen3 && sharedCalls === 0, `${at}: Discover's Play with speaker gone sends no GET /shared (${sharedCalls}) and opens #zonepop (${popOpen3})`);
         if (popOpen3) await page.keyboard.press('Escape');
 
         // 5. Release the earlier Spotify Connect read: the refused Play must NOT have called it off
@@ -535,7 +535,7 @@ const toBookmarks = async (page) => { await toLibView(page, 'favourites'); await
 
         // 6. An album that Spotify Connect plays needs no speaker of the node: it starts, no zone is asked for
         await page.waitForFunction(() => document.querySelector('#zonepop').hidden, null, { timeout: 3000 });
-        await page.click('#h-trending-albums [data-tileplay="0"]');
+        await page.click('#ex-trending-albums [data-tileplay="0"]');
         for (let k = 0; k < 100 && spPlayCalls < 2; k++) await page.waitForTimeout(50);
         const popConnect = await page.evaluate(() => !document.querySelector('#zonepop').hidden);
         check(spPlayCalls === 2 && !popConnect, `${at}: an album Spotify Connect plays starts without a speaker (${spPlayCalls} plays, zone menu ${popConnect})`);
