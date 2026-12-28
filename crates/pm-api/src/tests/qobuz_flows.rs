@@ -2923,6 +2923,9 @@ async fn a_song_saved_from_tidal_plays_from_qobuz_when_it_stands_higher() {
                     async move {
                         let token = headers["x-user-auth-token"].to_str().unwrap().to_string();
                         asked.lock().unwrap().push((token, q["query"].clone()));
+                        if q["query"].starts_with("GBDUW4") {
+                            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        }
                         if q["query"] == "GBDUW0000055" {
                             return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({})));
                         }
@@ -2950,7 +2953,7 @@ async fn a_song_saved_from_tidal_plays_from_qobuz_when_it_stands_higher() {
             "/tracks",
             get(
                 move |Query(q): Query<std::collections::HashMap<String, String>>| async move {
-                    let here = q["countryCode"] != "JP";
+                    let here = q["countryCode"] != "JP" && !q["filter[isrc]"].starts_with("GBDUW3");
                     let data: Vec<_> = here.then(|| tidal_song("11")).into_iter().collect();
                     Json(serde_json::json!({ "data": data }))
                 },
@@ -3067,6 +3070,14 @@ async fn a_song_saved_from_tidal_plays_from_qobuz_when_it_stands_higher() {
         seen.iter().any(|(t, q)| t == "t-anna2" && q == "GBDUW0000053"),
         "asked again: {seen:?}"
     );
+    // nor through the node's sign-in with what her own had
+    let on_node = Who::ListenerOnNode(anna.into());
+    let found = ASKING
+        .scope(on_node, qobuz::isrc_versions(&s, "GBDUW0000053"))
+        .await;
+    assert_eq!(found.unwrap().len(), 1);
+    let seen = std::mem::take(&mut *asked.lock().unwrap());
+    assert_eq!(seen, [("t-owner".to_string(), "GBDUW0000053".to_string())]);
 
     // TIDAL's answer for one country is not another's
     let versions = |country: &str| {
@@ -3097,4 +3108,39 @@ async fn a_song_saved_from_tidal_plays_from_qobuz_when_it_stands_higher() {
     let (first, second) = (open().await, open().await);
     assert_eq!((first.len(), second.len()), (40, 40));
     assert!(second.iter().all(|q| !first.contains(q)), "nothing twice");
+
+    // Qobuz hangs: the first songs wait for it, the rest don't
+    let hangs = (0..100)
+        .map(|n| pm_pubky::PlaylistItem::of(format!("https://musicbrainz.org/isrc/GBDUW4{n:06}")))
+        .collect();
+    let hangs = pm_pubky::Playlist::new("Hangs", None, None, hangs);
+    let since = std::time::Instant::now();
+    ASKING
+        .scope(anna_is.clone(), crate::play_from::resolve_playlist(&s, &hangs))
+        .await;
+    assert!(since.elapsed().as_secs() < 15, "{:?}", since.elapsed());
+    assert!(asked.lock().unwrap().drain(..).count() <= 12);
+
+    // With TIDAL above Qobuz, songs TIDAL has take none of what may be asked of Qobuz: the one
+    // only Qobuz can have is looked up behind them, at the first opening
+    assert_eq!(versions("DE").await.unwrap().len(), 1);
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            &format!("me.prefs.{anna}"),
+            r#"{"play_order": ["tidal", "qobuz", "library", "spotify", "jamendo"]}"#,
+        )
+        .unwrap();
+    let mixed = (0..60)
+        .map(|n| format!("https://musicbrainz.org/isrc/GBDUW2{n:06}"))
+        .chain(["https://musicbrainz.org/isrc/GBDUW3000001".to_string()])
+        .map(pm_pubky::PlaylistItem::of)
+        .collect();
+    let mixed = pm_pubky::Playlist::new("Mixed", None, None, mixed);
+    ASKING
+        .scope(anna_is.clone(), crate::play_from::resolve_playlist(&s, &mixed))
+        .await;
+    let seen: Vec<String> = asked.lock().unwrap().drain(..).map(|(_, q)| q).collect();
+    assert_eq!(seen, ["GBDUW3000001"]);
 }

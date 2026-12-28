@@ -21,7 +21,6 @@ use futures_util::StreamExt;
 use pm_library::Library;
 use pm_model::{MusicUri, Track};
 use pm_pubky::{ItemSource, Playlist};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 /// The services a play order can name, in the default order.
@@ -362,45 +361,6 @@ pub(crate) fn resolve_item(
     }
 }
 
-/// How many songs one opening of a collection looks up on Qobuz, and for how long. What is found is
-/// kept, so the next opening goes on where this one stopped; until then a song plays from the
-/// next service that has it.
-const QOBUZ_LOOKUPS: usize = 40;
-const QOBUZ_LOOKUPS_FOR: std::time::Duration = std::time::Duration::from_secs(6);
-
-/// What one opening may still ask of Qobuz.
-struct QobuzLookups {
-    left: std::sync::atomic::AtomicUsize,
-    until: tokio::time::Instant,
-}
-
-impl QobuzLookups {
-    fn new() -> Self {
-        Self {
-            left: QOBUZ_LOOKUPS.into(),
-            until: tokio::time::Instant::now() + QOBUZ_LOOKUPS_FOR,
-        }
-    }
-
-    fn over(&self) -> bool {
-        self.left.load(Ordering::SeqCst) == 0 || tokio::time::Instant::now() >= self.until
-    }
-
-    /// Takes one lookup, `false` when none is left.
-    fn take(&self) -> bool {
-        !self.over()
-            && self
-                .left
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .is_ok()
-    }
-
-    /// Qobuz did not answer: the rest of this opening does without it.
-    fn stop(&self) {
-        self.left.store(0, Ordering::SeqCst);
-    }
-}
-
 /// Resolve every item of a playlist (Pinakes answers in one cached batch).
 pub(crate) async fn resolve_playlist(s: &Arc<NodeState>, p: &Playlist) -> (Vec<String>, bool, Vec<Resolved>) {
     let acc = discover::service_access(s);
@@ -479,14 +439,14 @@ pub(crate) async fn resolve_playlist(s: &Arc<NodeState>, p: &Playlist) -> (Vec<S
                 .then(|| (k, it.uri.clone(), None, vec!["tidal".into(), "spotify".into()]))
         })
         .collect();
-    let lookups = QobuzLookups::new();
+    let lookups = crate::qobuz::Lookups::default();
     let found: Vec<(usize, Vec<Version>)> =
-        futures_util::stream::iter(jobs.into_iter().map(|(k, uri, isrc, mut skip)| {
+        futures_util::stream::iter(jobs.into_iter().map(|(k, uri, isrc, skip)| {
             let (s, order, lookups) = (s.clone(), &order, &lookups);
             async move {
                 let of_service = service_track(&uri);
                 // (such a link is here for Qobuz alone: its ISRC is a request of its own)
-                if isrc.is_none() && of_service.is_some() && lookups.over() {
+                if isrc.is_none() && of_service.is_some() && !lookups.begin() {
                     return (k, Vec::new());
                 }
                 let isrc = match (isrc, of_service) {
@@ -499,17 +459,8 @@ pub(crate) async fn resolve_playlist(s: &Arc<NodeState>, p: &Playlist) -> (Vec<S
                 let Some(isrc) = isrc else {
                     return (k, Vec::new());
                 };
-                let ask = !skip.iter().any(|x| x == "qobuz") && !crate::qobuz::knows_isrc(&s, &isrc);
-                if ask && !lookups.take() {
-                    skip.push("qobuz".into());
-                }
                 let skip: Vec<&str> = skip.iter().map(String::as_str).collect();
-                let since = tokio::time::Instant::now();
-                let v = discover::isrc_versions_for(&s, &isrc, &skip, order).await;
-                // (a song Qobuz does not have is kept as such at once; a slow one says it is in trouble)
-                if ask && !skip.contains(&"qobuz") && since.elapsed() >= crate::qobuz::ISRC_FOR {
-                    lookups.stop();
-                }
+                let v = discover::isrc_versions_for(&s, &isrc, &skip, order, Some(lookups)).await;
                 (k, v)
             }
         }))

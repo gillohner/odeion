@@ -266,7 +266,7 @@ impl StreamingService for Qobuz {
 }
 
 /// How long a song is looked for by its ISRC.
-pub(crate) const ISRC_FOR: Duration = Duration::from_secs(5);
+const ISRC_FOR: Duration = Duration::from_secs(5);
 /// How long what was found is kept, as TIDAL's.
 const ISRC_KEPT: i64 = 7 * 24 * 3600;
 
@@ -287,10 +287,58 @@ fn isrc_kept(s: &NodeState, who: &Who, sess: &Session, isrc: &str) -> Option<Vec
     (now() - at < ISRC_KEPT).then_some(v)
 }
 
-/// Whether [`isrc_versions`] answers the asking person without a request to Qobuz.
-pub(crate) fn knows_isrc(s: &NodeState, isrc: &str) -> bool {
+/// How many songs one opening of a collection looks up on Qobuz, and for how long from the first
+/// one on. What is found is kept, so the next opening goes on where this one stopped; until then a
+/// song plays from the next service that has it.
+const LOOKUPS: usize = 40;
+const LOOKUPS_FOR: Duration = Duration::from_secs(6);
+
+/// What one opening of a collection may still ask of Qobuz.
+#[derive(Default)]
+pub(crate) struct Lookups(std::sync::Mutex<(usize, Option<std::time::Instant>)>);
+
+impl Lookups {
+    /// Starts the clock; `false` once no lookup is left.
+    pub(crate) fn begin(&self) -> bool {
+        let mut l = self.0.lock().expect("lookups");
+        let since = *l.1.get_or_insert_with(std::time::Instant::now);
+        l.0 < LOOKUPS && since.elapsed() < LOOKUPS_FOR
+    }
+
+    fn take(&self) -> bool {
+        let left = self.begin();
+        if left {
+            self.0.lock().expect("lookups").0 += 1;
+        }
+        left
+    }
+
+    /// Qobuz does not answer: the rest of this opening does without it.
+    fn stop(&self) {
+        self.0.lock().expect("lookups").0 = LOOKUPS;
+    }
+}
+
+/// [`isrc_versions`] while `lookups` has one left; what is kept already counts for nothing. `None`:
+/// not asked this time.
+pub(crate) async fn isrc_versions_within(
+    s: &NodeState,
+    isrc: &str,
+    lookups: Option<&Lookups>,
+) -> Option<Result<Vec<Version>, ApiError>> {
     let who = crate::accounts::asking();
-    ready(s, &who).is_ok_and(|(_, sess)| isrc_kept(s, &who, &sess, isrc).is_some())
+    let kept = ready(s, &who).is_ok_and(|(_, sess)| isrc_kept(s, &who, &sess, isrc).is_some());
+    let lookups = lookups.filter(|_| !kept);
+    if lookups.is_some_and(|l| !l.take()) {
+        return None;
+    }
+    let found = isrc_versions(s, isrc).await;
+    if let (Some(l), Err(e)) = (lookups, &found) {
+        if e.status == StatusCode::GATEWAY_TIMEOUT {
+            l.stop();
+        }
+    }
+    Some(found)
 }
 
 /// Qobuz's songs with exactly this ISRC, looked up with the asking person's own sign-in and kept per

@@ -652,7 +652,8 @@ pub(crate) async fn play_plan(
         };
         if let Some(isrc) = isrc {
             let order = crate::play_from::global_order(&s.library.lock().expect("library poisoned"));
-            it.also_on.extend(isrc_versions_for(&s, &isrc, &[], &order).await);
+            it.also_on
+                .extend(isrc_versions_for(&s, &isrc, &[], &order, None).await);
             res = resolve(&service_access(&s), &it, album_id);
         }
     }
@@ -1283,19 +1284,26 @@ pub(crate) async fn mb_recording_for_isrc(s: &NodeState, isrc: &str) -> Option<M
 
 /// The item's tracks on the connected services, found by ISRC (one per service, in the person's
 /// play order). Qobuz is asked only while nothing before it in the order has the song: its search
-/// is one request a song on the person's own sign-in.
+/// is one request a song on the person's own sign-in, and `lookups` says how many a collection may
+/// still make.
 pub(crate) async fn isrc_versions_for(
     s: &NodeState,
     isrc: &str,
     skip: &[&str],
     order: &[String],
+    lookups: Option<&crate::qobuz::Lookups>,
 ) -> Vec<Version> {
     let acc = service_access(s);
     let mut out = Vec::new();
     for svc in order.iter().map(String::as_str).filter(|o| !skip.contains(o)) {
         let found = match (svc, access(&acc, svc)) {
             ("tidal", Access::Full) => crate::tidal::isrc_versions(s, isrc).await,
-            ("qobuz", Access::Full) if out.is_empty() => crate::qobuz::isrc_versions(s, isrc).await,
+            ("qobuz", Access::Full) if out.is_empty() => {
+                match crate::qobuz::isrc_versions_within(s, isrc, lookups).await {
+                    Some(found) => found,
+                    None => continue,
+                }
+            }
             ("spotify", Access::External) => crate::spotify::isrc_versions(s, isrc).await,
             _ => continue,
         };
