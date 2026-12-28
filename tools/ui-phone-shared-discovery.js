@@ -144,7 +144,7 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
         touch: mobile,
         fixtures: {
           '/pubky': { body: { user: PK, sync: { running: false } } },
-          '/home/new': {
+          '/discover/explore/new': {
             body: {
               items: [{ kind: 'Collection', title: 'Dub Vibes', artist: 'Ada', page: POST_URI, uri: POST_URI }],
               tags: [],
@@ -195,19 +195,19 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
         });
       }
 
-      // 1a. Tag page playlist tile Play & Open + node-connected /home Collection tile
-      await fx.go(page, '/home');
-      await page.waitForSelector('#h-new [data-tile="0"]');
+      // 1a. Tag page playlist tile Play & Open + node-connected /search Discover Collection tile
+      await fx.go(page, '/search');
+      await page.waitForSelector('#ex-new [data-tile="0"]');
       if (mobile) {
-        await checkPhoneFitsAndTargets(page, `${label} /home`, ['#h-new [data-tile="0"]', '#h-new [data-tileplay="0"]']);
-        await page.locator('#h-new [data-tile="0"]').tap();
+        await checkPhoneFitsAndTargets(page, `${label} /search`, ['#ex-new [data-tile="0"]', '#ex-new [data-tileplay="0"]']);
+        await page.locator('#ex-new [data-tile="0"]').tap();
       } else {
-        await page.locator('#h-new [data-tile="0"]').click();
+        await page.locator('#ex-new [data-tile="0"]').click();
       }
       await until(() => page.evaluate((sh) => location.pathname.endsWith(sh) && /Dub Vibes/.test(document.querySelector('h1')?.textContent || ''), `/shared/${PK}/${SH}`));
       check(
         await page.evaluate((sh) => location.pathname.endsWith(sh) && /Dub Vibes/.test(document.querySelector('h1')?.textContent || ''), `/shared/${PK}/${SH}`),
-        `${label} /home Collection tile: opens /shared/${PK}/${SH}`,
+        `${label} /search Collection tile: opens /shared/${PK}/${SH}`,
       );
 
       await fx.go(page, '/tag/dub');
@@ -361,8 +361,8 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
 
       // 1e. Direct /shared/<user>/<id> 422 non-collection post shows non-retryable notice;
       // and Connect-only leading track in shared collection does not hijack remaining songs into discoverPlay
-      await fx.go(page, '/home');
-      await page.waitForSelector('#h-new [data-tile="0"]');
+      await fx.go(page, '/search');
+      await page.waitForSelector('#ex-new [data-tile="0"]');
       await context.route('**/v1/home/tag?*', (r) => r.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -438,7 +438,7 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
               library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 },
             },
           },
-          '/home/new': {
+          '/discover/explore/new': {
             body: {
               items: [
                 { kind: 'playlist', title: 'Dub Vibes', artist: 'Ada', page: POST_URI, uri: POST_URI },
@@ -475,66 +475,66 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
         window.open = (u, t, f) => { window.__opened.push({ u, t, f }); return null; };
       });
 
-      await fx.go(page, '/home');
-      await page.waitForSelector('#h-new [data-tile="0"]');
-      await checkPhoneFitsAndTargets(page, label, ['#h-new [data-tile="0"]', '#h-new [data-tileplay="0"]']);
+      await fx.go(page, '/search');
+      await page.waitForSelector('#ex-new [data-tile="0"]');
+      await checkPhoneFitsAndTargets(page, label, ['#ex-new [data-tile="0"]', '#ex-new [data-tileplay="0"]']);
 
       // 2a. Shared Pubky collection tile Play -> fetches /v1/shared/... & plays
       await nothingYet(page, label);
-      await page.locator('#h-new [data-tileplay="0"]').tap();
-      check(!!(await playedTrack(page, fx.track.title)), `${label} #h-new shared collection Play: starts playback (${fx.track.title})`);
+      await page.locator('#ex-new [data-tileplay="0"]').tap();
+      check(!!(await playedTrack(page, fx.track.title)), `${label} #ex-new shared collection Play: starts playback (${fx.track.title})`);
       check(
         state.hits.some((h) => h.v === `/shared/${PK}/playlists/${SH}`),
-        `${label} #h-new shared collection Play: fetches /shared/${PK}/playlists/${SH}`,
+        `${label} #ex-new shared collection Play: fetches /shared/${PK}/playlists/${SH}`,
       );
 
       // 2b. Unplayable shared collection Play -> plain message
-      await page.locator('#h-new [data-tileplay="1"]').tap();
+      await page.locator('#ex-new [data-tileplay="1"]').tap();
       const unavailMsg = await until(() => page.evaluate(() => [...document.querySelectorAll('.toast')].some((t) => /Nothing in “Empty Shared” plays here/.test(t.textContent || ''))));
-      check(!!unavailMsg, `${label} #h-new empty shared collection Play: shows plain message`);
+      check(!!unavailMsg, `${label} #ex-new empty shared collection Play: shows plain message`);
 
       // 2c. External podcast Play -> opens web link instead of 400 /item/podcast/...
-      await page.locator('#h-new [data-tileplay="2"]').tap();
+      await page.locator('#ex-new [data-tileplay="2"]').tap();
       await until(() => page.evaluate(() => window.__opened.length > 0));
       const opened = await page.evaluate(() => window.__opened.map((x) => x.u));
-      check(opened.includes(POD_URL), `${label} #h-new external podcast Play: opens web URL (${opened.join(', ')})`);
+      check(opened.includes(POD_URL), `${label} #ex-new external podcast Play: opens web URL (${opened.join(', ')})`);
 
       // 2d. Non-HTTP podcast Play -> shows plain message instead of 400 /item/podcast/...
-      await page.locator('#h-new [data-tileplay="3"]').tap();
+      await page.locator('#ex-new [data-tileplay="3"]').tap();
       const noPlayMsg = await until(() => page.evaluate(() => [...document.querySelectorAll('.toast')].some((t) => /Nothing here plays on your services/.test(t.textContent || ''))));
-      check(!!noPlayMsg, `${label} #h-new non-HTTP podcast Play: shows plain message`);
-      await page.locator('#h-new [data-tile="3"]').tap({ position: { x: 12, y: 12 } });
+      check(!!noPlayMsg, `${label} #ex-new non-HTTP podcast Play: shows plain message`);
+      await page.locator('#ex-new [data-tile="3"]').tap({ position: { x: 12, y: 12 } });
       const noOpenMsg = await until(() => page.evaluate(() => [...document.querySelectorAll('.toast')].some((t) => /Nothing to open here/.test(t.textContent || ''))));
-      check(!!noOpenMsg, `${label} #h-new non-HTTP podcast tile tap: shows plain message instead of silent no-op`);
+      check(!!noOpenMsg, `${label} #ex-new non-HTTP podcast tile tap: shows plain message instead of silent no-op`);
       const MB_ALB = 'https://musicbrainz.org/release-group/0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d07';
       const MB_ART = 'https://musicbrainz.org/artist/8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f11';
       await page.evaluate(() => { window.__opened = []; });
-      await page.locator('#h-new [data-tile="4"]').tap({ position: { x: 12, y: 12 } });
+      await page.locator('#ex-new [data-tile="4"]').tap({ position: { x: 12, y: 12 } });
       const mbAlbOpened = await until(() => page.evaluate((a) => window.__opened.some((x) => x.u === a), MB_ALB), 2000);
-      if (mbAlbOpened && await page.evaluate(() => location.pathname === '/')) {
-        await page.locator('#h-new [data-tile="5"]').tap({ position: { x: 12, y: 12 } });
+      if (mbAlbOpened && await page.evaluate(() => location.pathname === '/search')) {
+        await page.locator('#ex-new [data-tile="5"]').tap({ position: { x: 12, y: 12 } });
       }
       check(
         !!mbAlbOpened
           && !!(await until(() => page.evaluate((b) => window.__opened.some((x) => x.u === b), MB_ART), 2000))
-          && await page.evaluate(() => location.pathname === '/')
+          && await page.evaluate(() => location.pathname === '/search')
           && !state.hits.some((h) => /^\/item\/(album|artist)\/mb-/.test(h.v)),
-        `${label} #h-new MusicBrainz album and artist tiles open externally even when library is offered`,
+        `${label} #ex-new MusicBrainz album and artist tiles open externally even when library is offered`,
       );
-      if (!await page.evaluate(() => location.pathname === '/')) await fx.go(page, '/home');
-      await page.waitForSelector('#h-new [data-tile="6"]');
-      await page.locator('#h-new [data-tile="6"]').tap({ position: { x: 12, y: 12 } });
-      check(!!(await until(() => page.evaluate(() => location.pathname === '/album/mb-0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d08'))), `${label} #h-new in_library MusicBrainz album tile opens its album page here`);
-      await fx.go(page, '/home');
-      await page.waitForSelector('#h-new [data-tile="0"]');
-      if (label === '360-phone-mode') await page.screenshot({ path: path.join(SHOTS, 'phone-mode-home-play-360.png') });
+      if (!await page.evaluate(() => location.pathname === '/search')) await fx.go(page, '/search');
+      await page.waitForSelector('#ex-new [data-tile="6"]');
+      await page.locator('#ex-new [data-tile="6"]').tap({ position: { x: 12, y: 12 } });
+      check(!!(await until(() => page.evaluate(() => location.pathname === '/album/mb-0b8a1a4e-1d9c-4c47-b4e0-6a1b3c1e9d08'))), `${label} #ex-new in_library MusicBrainz album tile opens its album page here`);
+      await fx.go(page, '/search');
+      await page.waitForSelector('#ex-new [data-tile="0"]');
+      if (label === '360-phone-mode') await page.screenshot({ path: path.join(SHOTS, 'phone-mode-discover-play-360.png') });
 
       // 2e. Tapping shared collection tile in mode: 'phone' opens /shared/<user>/<id>, and pasting link in #search opens it too
-      await page.locator('#h-new [data-tile="0"]').tap();
+      await page.locator('#ex-new [data-tile="0"]').tap();
       await until(() => page.evaluate((sh) => location.pathname.endsWith(sh) && /Dub Vibes/.test(document.querySelector('h1')?.textContent || ''), `/shared/${PK}/${SH}`));
       check(
         await page.evaluate((sh) => location.pathname.endsWith(sh) && /Dub Vibes/.test(document.querySelector('h1')?.textContent || ''), `/shared/${PK}/${SH}`),
-        `${label} #h-new tile tap: opens /shared/${PK}/${SH} in mode: phone`,
+        `${label} #ex-new tile tap: opens /shared/${PK}/${SH} in mode: phone`,
       );
 
       await fx.go(page, '/home');
@@ -604,8 +604,8 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       );
 
       // 2g. Superseded shared collection fetch does not toast or steal playback after newer Play
-      await fx.go(page, '/home');
-      await page.waitForSelector('#h-new [data-tile="1"]');
+      await fx.go(page, '/search');
+      await page.waitForSelector('#ex-new [data-tile="1"]');
       await nothingYet(page, label);
       let letSlow; const slowHeld = new Promise((res) => { letSlow = res; }); let slowAsked = false;
       const slowRoute = new RegExp(`/v1/shared/${PK}/playlists/${SH_EMPTY}$`);
@@ -613,12 +613,12 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
         slowAsked = true; await slowHeld;
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(emptySharedBody) }).catch(() => {});
       });
-      await page.locator('#h-new [data-tileplay="1"]').tap();
+      await page.locator('#ex-new [data-tileplay="1"]').tap();
       check(!!(await until(async () => slowAsked)), `${label} superseded shared collection Play: the first Play asks for its collection`);
       // (attach before the second Play so an early abort of the first read is never missed on slow runs)
       const reached = (e) => page.waitForEvent(e, { predicate: (q) => slowRoute.test(q.url()), timeout: 20000 }).then(() => true, () => false);
       const over = Promise.race([reached('requestfinished'), reached('requestfailed')]);
-      await page.locator('#h-new [data-tileplay="0"]').tap();
+      await page.locator('#ex-new [data-tileplay="0"]').tap();
       check(!!(await playedTrack(page, fx.track.title)), `${label} superseded shared collection Play: newer Play starts playback`);
       // (the late answer has reached the page, or its request was ended, and what it starts has run)
       letSlow();

@@ -280,15 +280,15 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       const { page, context, state } = await fx.create(browser, w, {
         touch: w < 1025,
         fixtures: {
-          '/home/following': { body: mixedHome },
-          '/home/tags': { body: { tags: [], items: [] } },
-          '/home/trending-songs': { body: { items: [] } },
-          '/home/trending-albums': { body: { items: [] } },
-          '/home/trending-artists': { body: { items: [] } },
-          '/home/concerts': { body: { items: [] } },
-          '/home/podcasts': { body: { items: [] } },
+          '/discover/explore/following': { body: mixedHome },
+          '/discover/explore/tags': { body: { tags: [], items: [] } },
+          '/discover/explore/trending-songs': { body: { items: [] } },
+          '/discover/explore/trending-albums': { body: { items: [] } },
+          '/discover/explore/trending-artists': { body: { items: [] } },
+          '/discover/explore/concerts': { body: { items: [] } },
+          '/discover/explore/podcasts': { body: { items: [] } },
           '/home/yours': { body: { items: [] } },
-          '/home/new': { body: { items: [] } },
+          '/discover/explore/new': { body: { items: [] } },
         },
       });
       await page.setViewportSize({ width: w, height: 900 });
@@ -299,13 +299,13 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
         return kids.slice(1).map((el, i) => Math.round(el.getBoundingClientRect().top - kids[i].getBoundingClientRect().bottom));
       });
       check(hg.length === 4 && hg.every((px) => px >= 16), `${w}: full Home section keeps vertical gaps (${JSON.stringify(hg)})`);
-      await fx.go(page, '/');
-      await until(page, () => !!document.querySelector('#h-following .hbody [data-hopen]') && !!document.querySelector('#h-following .hbody .hpeople'));
+      await fx.go(page, '/search');
+      await until(page, () => !!document.querySelector('#ex-following .hbody [data-hopen]') && !!document.querySelector('#ex-following .hbody .hpeople'));
       const cg = await page.evaluate(() => {
-        const kids = [...document.querySelectorAll('#h-following .hbody > *')];
+        const kids = [...document.querySelectorAll('#ex-following .hbody > *')];
         return kids.slice(1).map((el, i) => Math.round(el.getBoundingClientRect().top - kids[i].getBoundingClientRect().bottom));
       });
-      check(cg.length === 4 && cg.every((px) => px >= 16), `${w}: Home card (.hbody) keeps vertical gaps (${JSON.stringify(cg)})`);
+      check(cg.length === 4 && cg.every((px) => px >= 16), `${w}: Discover card (.hbody) keeps vertical gaps (${JSON.stringify(cg)})`);
       check(!state.errors.length, `${w}: no page errors on mixed Home pages`);
       await context.close();
     }

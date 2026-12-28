@@ -129,7 +129,8 @@ async function runKitchen(browser, width) {
 const YT = 'youtube:video:dQw4w9WgXcQ';
 async function runZoneSays(browser, width, how) {
   const at = `${width} ${how === 'deezer' ? 'This browser' : 'Kitchen'}, ${{ slow: "the row's Play, Kitchen slow to take it", refused: "the row's Play, Kitchen refuses it", youtube: "the row's Play for a song on YouTube", add: "a Home song's Add to queue", deezer: "the row's Play for a song on Deezer", switch: "the row's Play, then This browser while Kitchen takes it" }[how]}`;
-  const kfix = { ...fixtures, ...kitchenFixtures, '/home/trending-songs': { body: { section: 'trending-songs', items: [{ kind: 'track', title: 'Elsewhere', artist: 'Sefa', uri: ELSE, page: ELSE }], tags: [] } } };
+  const ELSE_ADD = 'https://sefa.bandcamp.com/track/elsewhere-discover';
+  const kfix = { ...fixtures, ...kitchenFixtures, '/discover/explore/trending-songs': { body: { section: 'trending-songs', items: [{ kind: 'track', title: 'Elsewhere', artist: 'Sefa', uri: how === 'add' ? ELSE_ADD : ELSE, page: how === 'add' ? ELSE_ADD : ELSE }], tags: [] } } };
   if (how === 'youtube') kfix['/discover/play'] = { body: { uri: ELSE, plays_from: { service: 'youtube', label: 'YouTube' }, items: [{ uri: YT, title: 'Elsewhere', artist: 'Sefa', album: '', duration_ms: 200000, image: null }], track_ids: [], connect: [] } };
   if (how === 'deezer') kfix['/discover/play'] = { body: { uri: ELSE, plays_from: { service: 'deezer', label: 'Deezer' }, items: [{ uri: 'deezer:track:77', title: 'Elsewhere', artist: 'Sefa', album: '', duration_ms: 30000, image: null }], track_ids: [], connect: [] } };
   const slow = how === 'slow' || how === 'add' || how === 'switch';

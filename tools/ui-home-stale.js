@@ -27,17 +27,17 @@ const fixtures = {
   '/listenbrainz': { body: { connected: false } },
   '/me/first-steps': { body: { show: false, hidden: true, steps: [] } },
   '/library/folders/suggest': { body: [] },
-  ...Object.fromEntries(['following', 'tags', 'concerts', 'podcasts', 'yours', 'new'].map((n) => [`/home/${n}`, { body: { section: n, items: [], tags: [] } }])),
+  ...Object.fromEntries(['following', 'tags', 'concerts', 'podcasts', 'new'].map((n) => [`/discover/explore/${n}`, { body: { section: n, items: [], tags: [] } }])),
 };
 // What a Trending row shows, and which window chip is on
 const row = (page, name) => page.evaluate((n) => {
-  const s = document.getElementById('h-' + n);
+  const s = document.getElementById('ex-' + n);
   if (!s) return null;
   return {
     on: [...s.querySelectorAll('[data-win].on')].map((b) => b.dataset.win),
     text: (s.querySelector('.hbody') || s).textContent,
     waiting: !!s.querySelector('.hbody .skeleton'),
-    count: document.querySelectorAll('#h-' + n).length,
+    count: document.querySelectorAll('#ex-' + n).length,
   };
 }, name);
 
@@ -49,24 +49,24 @@ const row = (page, name) => page.evaluate((n) => {
       const { page, context, state } = await fx.create(browser, width, { fixtures });
       // Trending answers per window; This month's is slow, as a first ask of a window is on a real node
       let slow = 0; let landed = 0;
-      await context.route(/\/v1\/home\/trending-/, async (r) => {
+      await context.route(/\/v1\/discover\/explore\/trending-/, async (r) => {
         const u = new URL(r.request().url()); const name = u.pathname.split('/').pop(); const win = u.searchParams.get('window') || '7d';
         if (win === '30d') { slow++; await new Promise((res) => setTimeout(res, 1500)); }
         await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ section: name, items: items(KIND[name], win), tags: [] }) });
         if (win === '30d') landed++;
       });
       try {
-        await fx.go(page, '/');
-        await page.waitForFunction((ns) => ns.every((n) => { const s = document.getElementById('h-' + n); return s && !s.querySelector('.hbody .skeleton'); }), TRENDING);
+        await fx.go(page, '/search');
+        await page.waitForFunction((ns) => ns.every((n) => { const s = document.getElementById('ex-' + n); return s && !s.querySelector('.hbody .skeleton'); }), TRENDING);
         const first = await row(page, 'trending-songs');
-        check(first && first.on.join() === '7d' && /Week track 1/.test(first.text), `${T} Home opens on This week, with this week's songs (${first && first.on})`);
+        check(first && first.on.join() === '7d' && /Week track 1/.test(first.text), `${T} Discover opens on This week, with this week's songs (${first && first.on})`);
 
         // This month (slow), then This week again before it lands (kept, so at once)
-        await page.click('#h-trending-songs [data-win="30d"]');
+        await page.click('#ex-trending-songs [data-win="30d"]');
         await page.waitForTimeout(150);
         const mid = await row(page, 'trending-songs');
         check(mid && mid.on.join() === '30d' && mid.waiting, `${T} This month is on and its row waits for its answer`);
-        await page.click('#h-trending-songs [data-win="7d"]');
+        await page.click('#ex-trending-songs [data-win="7d"]');
         const back = await row(page, 'trending-songs');
         check(back && back.on.join() === '7d' && /Week track 1/.test(back.text), `${T} This week again shows this week's songs at once`);
         // Let This month's late answers land (all three, however slow the machine), then the page take them
@@ -83,13 +83,18 @@ const row = (page, name) => page.evaluate((n) => {
         }
         await page.screenshot({ path: path.join(shots, `week-after-late-month-${width}.png`) });
 
-        // Edit Home draws Home again: its rows still fill, from the new drawing's own answers
+        // Edit Discover draws Discover again: its rows still fill, from the new drawing's own answers
+        await page.click('#dedit');
+        await page.waitForSelector('#ex-edit');
+        await page.waitForFunction(() => { const s = document.getElementById('ex-trending-albums'); return s && /Week album 1/.test(s.textContent); }).then(() => check(true, `${T} after Edit Discover, Trending albums is filled`), () => check(false, `${T} after Edit Discover, Trending albums is filled`));
+        await page.click('#ddone');
+        await page.waitForFunction(() => !document.getElementById('ex-edit') && /Week track 1/.test((document.getElementById('ex-trending-songs') || {}).textContent || '')).then(() => check(true, `${T} Done: Discover without the edit panel, rows filled`), () => check(false, `${T} Done: Discover without the edit panel, rows filled`));
+        // And Edit Home on Home still fills Recently added from its own drawing
+        await fx.go(page, '/');
+        await page.waitForSelector('#hedit');
         await page.click('#hedit');
         await page.waitForSelector('#h-edit');
         await page.waitForFunction(() => { const s = document.getElementById('h-added'); return s && !s.hidden && /Journey/.test(s.textContent); }).then(() => check(true, `${T} after Edit Home, Recently added is filled`), () => check(false, `${T} after Edit Home, Recently added is filled`));
-        await page.waitForFunction(() => { const s = document.getElementById('h-trending-albums'); return s && /Week album 1/.test(s.textContent); }).then(() => check(true, `${T} after Edit Home, Trending albums is filled`), () => check(false, `${T} after Edit Home, Trending albums is filled`));
-        await page.click('#hdone');
-        await page.waitForFunction(() => !document.getElementById('h-edit') && /Week track 1/.test((document.getElementById('h-trending-songs') || {}).textContent || '')).then(() => check(true, `${T} Done: Home without the edit panel, rows filled`), () => check(false, `${T} Done: Home without the edit panel, rows filled`));
         await fx.cleanCopy(page).then(() => check(true, `${T} clean copy, no overflow`), (e) => check(false, `${T} ${e.message.split('\n')[0]}`));
         check(state.errors.length === 0, `${T} no page errors ${state.errors.join(' | ')}`);
       } finally { await context.close(); }

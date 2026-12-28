@@ -46,7 +46,7 @@ for (const k of ['album', 'artist', 'song']) {
 }
 fixtures['/library/artists/11/similar'] = { body: { artists: [] } };
 // A Home section with an album and a playlist (Home's tiles open playlists the same way)
-fixtures['/home/following'] = { body: { section: 'following', items: [music[1], music[4]], tags: [] } };
+fixtures['/discover/explore/following'] = { body: { section: 'following', items: [music[1], music[4]], tags: [] } };
 const open = async (browser, w, kind) => {
   const run = await fx.create(browser, w, { fixtures, touch: w < 600 });
   await run.page.setViewportSize({ width: w, height: 900 });

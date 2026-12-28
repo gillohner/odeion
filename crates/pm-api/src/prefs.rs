@@ -54,6 +54,8 @@ pub struct Prefs {
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_layout: Option<HomeLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discover_layout: Option<HomeLayout>,
     /// Personal source order; absent retains the owner-only legacy fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_order: Option<Vec<String>>,
@@ -72,6 +74,7 @@ impl Default for Prefs {
             version: version(),
             updated_at: 0,
             home_layout: None,
+            discover_layout: None,
             play_order: None,
             quality: BTreeMap::new(),
             appearance: Appearance::default(),
@@ -122,6 +125,7 @@ pub struct PrefsView {
     /// on the homeserver yet).
     pub saved_on: &'static str,
     pub home_layout: Applied<HomeLayout>,
+    pub discover_layout: Applied<HomeLayout>,
     pub play_order: Applied<Vec<String>>,
     /// Only the sources the person chose a quality for; the others follow the node's setting.
     pub quality: BTreeMap<String, Applied<String>>,
@@ -140,6 +144,8 @@ pub struct AppearanceView {
 pub struct PrefsUpdate {
     #[serde(default, deserialize_with = "some_or_null")]
     pub home_layout: Option<Option<HomeLayout>>,
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub discover_layout: Option<Option<HomeLayout>>,
     #[serde(default, deserialize_with = "some_or_null")]
     pub play_order: Option<Option<Vec<String>>>,
     #[serde(default)]
@@ -200,27 +206,18 @@ pub fn load(s: &NodeState, c: &Caller) -> Prefs {
         .unwrap_or_default()
 }
 
-fn node_layout(s: &NodeState) -> HomeLayout {
-    s.library
-        .lock()
-        .expect("library poisoned")
-        .get_setting(crate::home::LAYOUT_KEY)
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_str(&v).ok())
-        .unwrap_or_default()
-}
-
 fn view(s: &NodeState, p: &Prefs, saved_on: &'static str) -> PrefsView {
-    // Drop the library guard before node_layout takes it again below.
+    // Drop the library guard before read_layout takes it again below.
     let play_order = crate::play_from::global_order(&s.library.lock().expect("library poisoned"));
+    let applied_layout = |own: &Option<HomeLayout>, key: &str| match own {
+        Some(l) => yours(l.clone()),
+        None => node_default(crate::home::read_layout(s, key)),
+    };
     PrefsView {
         saved_on,
         play_order: yours(play_order),
-        home_layout: match &p.home_layout {
-            Some(l) => yours(l.clone()),
-            None => node_default(node_layout(s)),
-        },
+        home_layout: applied_layout(&p.home_layout, crate::home::LAYOUT_KEY),
+        discover_layout: applied_layout(&p.discover_layout, crate::home::DISCOVER_LAYOUT_KEY),
         quality: p
             .quality
             .iter()
@@ -413,6 +410,16 @@ fn valid_id(x: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+fn apply_layout(slot: &mut Option<HomeLayout>, next: Option<Option<HomeLayout>>) -> Result<(), ApiError> {
+    if let Some(l) = next {
+        if let Some(l) = &l {
+            crate::home::check_layout(l)?;
+        }
+        *slot = l;
+    }
+    Ok(())
+}
+
 /// Apply a change to `p` (refused as a whole when any part is invalid).
 fn apply(p: &mut Prefs, u: PrefsUpdate) -> Result<(), ApiError> {
     if let Some(order) = u.play_order {
@@ -421,12 +428,8 @@ fn apply(p: &mut Prefs, u: PrefsUpdate) -> Result<(), ApiError> {
             .map(crate::play_from::checked_order)
             .transpose()?;
     }
-    if let Some(l) = u.home_layout {
-        if let Some(l) = &l {
-            crate::home::check_layout(l)?;
-        }
-        p.home_layout = l;
-    }
+    apply_layout(&mut p.home_layout, u.home_layout)?;
+    apply_layout(&mut p.discover_layout, u.discover_layout)?;
     if let Some(q) = u.quality {
         for (source, id) in q {
             if !valid_id(&source) {

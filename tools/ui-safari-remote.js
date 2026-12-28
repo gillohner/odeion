@@ -4023,7 +4023,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
           fixtures: {
             '/me': { body: { role: 'owner', key: null, zones: null } },
             '/presence': { body: [] },
-            '/home/trending-songs': { body: { section: 'trending-songs', items: [{ kind: 'track', title: 'Elsewhere', artist: 'Sefa', uri: ELSE, page: ELSE }], tags: [] } },
+            '/discover/explore/trending-songs': { body: { section: 'trending-songs', items: [{ kind: 'track', title: 'Elsewhere', artist: 'Sefa', uri: ELSE, page: ELSE }], tags: [] } },
             '/discover/play': { body: { uri: ELSE, plays_from: { service: 'youtube', label: 'YouTube' }, items: [{ uri: 'youtube:video:dQw4w9WgXcQ', title: 'Elsewhere', artist: 'Sefa', album: '', duration_ms: 200000, image: null }], track_ids: [], connect: [] } },
           },
         });

@@ -135,16 +135,16 @@ const base = {
   '/reviews': { body: { reviews: [] } },
   '/tags': { body: { tags: [], uri: fx.SONG } },
   '/node/settings': { body: { contact: 'me@example.com', discovery: true, token_replaceable: true } },
-  '/home/following': { body: { section: 'following', items: [], note: 'Nobody you follow has tagged music lately.' } },
-  '/home/new-collections': { body: { section: 'new-collections', items: [], note: 'No public collections yet.' } },
-  '/home/tags': { body: { section: 'tags', items: [], tags: [] } },
-  '/home/similar-people': { body: { section: 'similar-people', items: [], note: 'Tag a few songs.' } },
-  '/home/trending-albums': { body: { section: 'trending-albums', items: [] } },
-  '/home/trending-artists': { body: { section: 'trending-artists', items: [] } },
-  '/home/concerts': { body: { section: 'concerts', items: [] } },
-  '/home/podcasts': { body: { section: 'podcasts', items: [] } },
+  '/discover/explore/following': { body: { section: 'following', items: [], note: 'Nobody you follow has tagged music lately.' } },
+  '/discover/explore/new-collections': { body: { section: 'new-collections', items: [], note: 'No public collections yet.' } },
+  '/discover/explore/tags': { body: { section: 'tags', items: [], tags: [] } },
+  '/discover/explore/similar-people': { body: { section: 'similar-people', items: [], note: 'Tag a few songs.' } },
+  '/discover/explore/trending-albums': { body: { section: 'trending-albums', items: [] } },
+  '/discover/explore/trending-artists': { body: { section: 'trending-artists', items: [] } },
+  '/discover/explore/concerts': { body: { section: 'concerts', items: [] } },
+  '/discover/explore/podcasts': { body: { section: 'podcasts', items: [] } },
   '/home/yours': { body: { section: 'yours', items: [] } },
-  '/home/new': { body: { section: 'new', items: [] } },
+  '/discover/explore/new': { body: { section: 'new', items: [] } },
 };
 
 (async () => {
@@ -152,7 +152,7 @@ const base = {
   try {
     for (const width of [360, 412, 1280]) {
       const phone = width < 600; const at = `${width}px`;
-      const { context, page } = await fx.create(browser, width, { mobile: phone, fixtures: { ...base, '/library/home': BUSY, '/home/trending-songs': WHY, '/comments': UNREAD } });
+      const { context, page } = await fx.create(browser, width, { mobile: phone, fixtures: { ...base, '/library/home': BUSY, '/discover/explore/trending-songs': WHY, '/comments': UNREAD } });
       // the button's height, and whether its words and it share one line (the line is as tall as it)
       const measure = (sel) => page.evaluate((q) => {
         const b = document.querySelector(q); if (!b) return null;
@@ -175,9 +175,10 @@ const base = {
         await fx.go(page, '/');
         await page.locator('#h-played [data-hretry]').waitFor({ timeout: 8000 }).catch(() => {});
         look(await measure('#h-played [data-hretry]'), 'Recently played\'s Try again ("The library did not answer.")', true);
-        await page.locator('#h-trending-songs [data-hretry]').waitFor({ timeout: 8000 }).catch(() => {});
-        look(await measure('#h-trending-songs [data-hretry]'), 'Trending songs\' Try again ("Pubky did not answer.")', true);
         await page.locator('#h-played').screenshot({ path: path.join(SHOTS, `home-row-${width}.png`) }).catch(() => {});
+        await fx.go(page, '/search');
+        await page.locator('#ex-trending-songs [data-hretry]').waitFor({ timeout: 8000 }).catch(() => {});
+        look(await measure('#ex-trending-songs [data-hretry]'), 'Trending songs\' Try again ("Pubky did not answer.")', true);
         const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
         check(over <= 0, `${at}: Home is no wider than the screen (${over} px over)`);
         await fx.go(page, '/song/lib-1');

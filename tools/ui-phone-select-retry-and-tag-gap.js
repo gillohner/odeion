@@ -20,11 +20,11 @@ const fixtures = {
   '/playlists/c1/play-from': { status: 500, body: { error: 'Sources unavailable' } },
   '/library/tracks/2': { body: fx.track2 },
   '/favourites': { body: { uris: [fx.SONG, fx.SONG2], tracks: [fx.track, fx.track2], albums: [], artists: [], other: [] } },
-  '/home/trending-songs': {
+  '/discover/explore/trending-songs': {
     body: {
       section: 'trending-songs',
       items: [
-        { kind: 'track', title: fx.track.title, artist: 'Sefa', uri: fx.SONG, in_library: fx.track },
+        { kind: 'track', title: 'Fresh Dub Song', artist: 'Sefa', uri: 'https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111199' },
         { kind: 'album', title: 'Journey', artist: 'Sefa', page: '/album/lib-7' },
         { kind: 'other', title: 'Liner notes', site: 'example.com', uri: fx.LINK },
       ],
@@ -135,19 +135,19 @@ const fixtures = {
         check(tagGap.overflow <= 0, `${cfg.label} /tag/electronic: no horizontal overflow`);
         await page.screenshot({ path: path.join(SHOTS, `${cfg.label}-tag-gap.png`) });
 
-        await fx.go(page, '/');
-        await page.waitForSelector('#h-trending-songs .hbody [data-hgrid] + .list');
+        await fx.go(page, '/search');
+        await page.waitForSelector('#ex-trending-songs .hbody [data-hgrid] + .list');
         if (cfg.zoom !== 100) await textZoom(page, cfg.zoom);
         const homeGap = await page.evaluate(() => {
-          const l1 = document.querySelector('#h-trending-songs .hbody > .list');
-          const g = document.querySelector('#h-trending-songs .hbody > [data-hgrid]');
-          const l2 = document.querySelector('#h-trending-songs .hbody > [data-hgrid] + .list');
+          const l1 = document.querySelector('#ex-trending-songs .hbody > .list');
+          const g = document.querySelector('#ex-trending-songs .hbody > [data-hgrid]');
+          const l2 = document.querySelector('#ex-trending-songs .hbody > [data-hgrid] + .list');
           return {
             g1: g.getBoundingClientRect().top - l1.getBoundingClientRect().bottom,
             g2: l2.getBoundingClientRect().top - g.getBoundingClientRect().bottom,
           };
         });
-        check(homeGap.g1 >= 14 && homeGap.g2 >= 14, `${cfg.label} / Home: mixed Discover groups keep vertical gap (${homeGap.g1.toFixed(0)} px, ${homeGap.g2.toFixed(0)} px)`);
+        check(homeGap.g1 >= 14 && homeGap.g2 >= 14, `${cfg.label} / Discover: mixed Discover groups keep vertical gap (${homeGap.g1.toFixed(0)} px, ${homeGap.g2.toFixed(0)} px)`);
 
         await fx.go(page, '/home/trending-songs');
         await page.waitForSelector('#hsfull [data-hgrid] + .list');

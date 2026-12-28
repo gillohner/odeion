@@ -21,7 +21,7 @@ let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 
 const KEY = 'o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy';
-const PUBKY = ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'tags', 'concerts', 'podcasts', 'yours', 'new'];
+const PUBKY = ['trending-songs', 'trending-albums', 'trending-artists', 'following', 'tags', 'concerts', 'podcasts', 'new'];
 const needs = (name) => ({ section: name, items: [], tags: [], needs: 'contact', note: 'Set the upstream contact in Settings to see what Pubky knows.' });
 const fixtures = {
   '/pubky': { body: { user: KEY, unsynced: 0, needs_resign: false, sync: null } },
@@ -32,7 +32,7 @@ const fixtures = {
   '/library/home': { body: { recently_played: [], recently_added: [], forgotten: [] } },
   '/listenbrainz': { body: { connected: false } },
   '/library/folders/suggest': { body: [] },
-  ...Object.fromEntries(PUBKY.map((n) => [`/home/${n}`, { body: needs(n) }])),
+  ...Object.fromEntries(PUBKY.map((n) => [`/discover/explore/${n}`, { body: needs(n) }])),
 };
 // (a song the node knows by its MusicBrainz entry: only such a song can be copied)
 const tracks = [{ ...fx.track, canonical: [{ kind: 'recording', mbid: fx.track.mbid }] }];
@@ -66,15 +66,15 @@ const settings = (contact) => JSON.stringify({ contact, discovery: false, token_
         }
         await page.unroute('**/v1/node/settings').catch(() => {});
 
-        // Home: the one line in the Pubky rows' place
-        await fx.go(page, '/');
-        await page.locator('#h-needcontact:not([hidden]) button').waitFor({ timeout: 8000 }).catch(() => {});
-        const home = await h('#h-needcontact button');
-        check(!!home && home.text === 'Add it', `${at}: Home says Add it in the Pubky rows' place (${home && JSON.stringify(home.text)})`);
-        target(home, 'Home\'s Add it');
-        await page.locator('#h-needcontact').screenshot({ path: path.join(SHOTS, `home-add-${width}.png`) }).catch(() => {});
+        // Discover: the one line in the Pubky rows' place
+        await fx.go(page, '/search');
+        await page.locator('#ex-needcontact:not([hidden]) button').waitFor({ timeout: 8000 }).catch(() => {});
+        const home = await h('#ex-needcontact button');
+        check(!!home && home.text === 'Add it', `${at}: Discover says Add it in the Pubky rows' place (${home && JSON.stringify(home.text)})`);
+        target(home, 'Discover\'s Add it');
+        await page.locator('#ex-needcontact').screenshot({ path: path.join(SHOTS, `discover-add-${width}.png`) }).catch(() => {});
         const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-        check(over <= 0, `${at}: Home is no wider than the screen (${over} px over)`);
+        check(over <= 0, `${at}: Discover is no wider than the screen (${over} px over)`);
 
         // The copy dialog from a song's ⋯: its totals counting, then the count failing
         let let_go; const held = new Promise((res) => { let_go = res; });
@@ -101,29 +101,28 @@ const settings = (contact) => JSON.stringify({ contact, discovery: false, token_
         check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
 
-      // Home signed out: a row that needs a Pubky sign-in says so in the node's words, then one button
-      // "Sign in" (before, "Sign in with Pubky Ring" right after the same words, 40 px on a phone)
+      // Discover signed out: a row that needs a Pubky sign-in says so in the node's words, then one button "Sign in"
       const signedOut = { ...fixtures, '/pubky': { body: { user: null } } };
-      for (const n of ['following', 'yours']) signedOut[`/home/${n}`] = { body: { section: n, items: [], tags: [], needs: 'pubky', note: n === 'yours' ? 'Sign in with Pubky Ring to see what you tagged.' : 'Sign in with Pubky Ring to see what people you follow tag.' } };
+      signedOut['/discover/explore/following'] = { body: { section: 'following', items: [], tags: [], needs: 'pubky', note: 'Sign in with Pubky Ring to see what people you follow tag.' } };
       const out = await fx.create(browser, width, { mobile: phone, fixtures: signedOut, tracks });
       try {
         const p = out.page;
-        await fx.go(p, '/');
-        for (const row of ['following', 'yours']) {
-          const sel = `#h-${row} [data-home-signin]`;
+        await fx.go(p, '/search');
+        for (const row of ['following']) {
+          const sel = `#ex-${row} [data-home-signin]`;
           await p.locator(sel).waitFor({ timeout: 8000 }).catch(() => {});
           await p.locator(sel).scrollIntoViewIfNeeded().catch(() => {});
           const m = await p.evaluate((q) => { const b = document.querySelector(q); if (!b || !b.getClientRects().length) return null; const r = b.getBoundingClientRect(); const card = b.closest('.card'); return { h: Math.round(r.height * 10) / 10, text: b.textContent.trim(), card: card ? card.textContent.replace(/\s+/g, ' ').trim() : '', shell: document.documentElement.dataset.shell || '' }; }, sel);
-          check(!!m && m.text === 'Sign in', `${at}: Home's ${row} row says Sign in (${m && JSON.stringify(m.text)})`);
+          check(!!m && m.text === 'Sign in', `${at}: Discover's ${row} row says Sign in (${m && JSON.stringify(m.text)})`);
           check(!!m && (m.card.match(/Pubky Ring/g) || []).length === 1, `${at}: its card says Pubky Ring once (${m && JSON.stringify(m.card)})`);
-          if (!m) check(false, `${at}: Home's ${row} Sign in is drawn`);
-          else if (phone) check(m.h >= 44, `${at}: Home's ${row} Sign in is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
-          else check(m.h < 44, `${at}: Home's ${row} Sign in keeps its desktop size (${m.h} px)`);
-          if (row === 'yours') await p.locator(`#h-${row} .card`).screenshot({ path: path.join(SHOTS, `home-signin-${width}.png`) }).catch(() => {});
+          if (!m) check(false, `${at}: Discover's ${row} Sign in is drawn`);
+          else if (phone) check(m.h >= 44, `${at}: Discover's ${row} Sign in is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+          else check(m.h < 44, `${at}: Discover's ${row} Sign in keeps its desktop size (${m.h} px)`);
+          await p.locator(`#ex-${row} .card`).screenshot({ path: path.join(SHOTS, `discover-signin-${width}.png`) }).catch(() => {});
         }
         const over = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-        check(over <= 0, `${at}: signed-out Home is no wider than the screen (${over} px over)`);
-        await p.locator('#h-yours [data-home-signin]').click().catch(() => {});
+        check(over <= 0, `${at}: signed-out Discover is no wider than the screen (${over} px over)`);
+        await p.locator('#ex-following [data-home-signin]').click().catch(() => {});
         await p.waitForURL(/\/settings/, { timeout: 5000 }).catch(() => {});
         check(/\/settings/.test(new URL(p.url()).pathname), `${at}: Sign in opens Settings, where the sign-in is (${new URL(p.url()).pathname})`);
         check(!out.state.errors.length, `${at}: signed-out Home, no page errors (${out.state.errors.join(' | ')})`);
