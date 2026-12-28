@@ -113,6 +113,15 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         check(r.badges === 4, `${at} one artist, four sources (${what}): all four are named (${r.badges})`);
         await done(run, `four sources (${what})`);
       }
+      // Joined by a shared id, the library's copy without a cover keeps the one a service has
+      for (const kind of ['song', 'album']) {
+        const mine = { kind, id: kind === 'song' ? 'lib-1' : 'lib-7', title: 'Journey', subtitle: 'Sefa', keys: ['same:1'], ...(kind === 'song' ? { track_id: 1 } : {}) };
+        const run = await open('journey', 'qobuz,library', [line('qobuz', [{ kind, id: 'qobuz-9', title: 'Journey', subtitle: 'Sefa', keys: ['same:1'], image: '/icon-192.png' }]), line('library', [mine])]);
+        await settle(run.page, '#stop [data-sopen="top"]');
+        const r = await run.page.evaluate(() => ({ href: document.querySelector('#stop [data-sopen="top"]')?.getAttribute('href') || '', img: document.querySelector('#stop .art img')?.getAttribute('src') || '' }));
+        check(r.href.endsWith(`/${mine.id}`) && r.img.includes('icon-192'), `${at} ${kind} in the library without a cover: its page, the service's cover (${r.href}, ${r.img || 'no picture'})`);
+        await done(run, `${kind} with a service's cover`);
+      }
       // The Top result an album, the only one found
       {
         const run = await open('journey', 'library', [line('library', [{ ...album, exact: true }, ensemble, ...songs])]);
