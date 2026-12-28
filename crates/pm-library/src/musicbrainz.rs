@@ -332,16 +332,17 @@ impl MusicBrainzClient {
                 continue;
             }
             if !status.is_success() {
-                let body = resp.text().await.unwrap_or_default();
+                let body = crate::capped::text(resp, crate::capped::MAX_ERROR_BYTES)
+                    .await
+                    .unwrap_or_default();
                 return Err(LibraryError::MusicBrainz(format!(
                     "{url}: {status}: {}",
                     body.chars().take(200).collect::<String>()
                 )));
             }
-            let v: Value = resp
-                .json()
+            let v: Value = crate::capped::json(resp, crate::capped::MAX_JSON_BYTES)
                 .await
-                .map_err(|e| LibraryError::MusicBrainz(e.to_string()))?;
+                .map_err(LibraryError::MusicBrainz)?;
             return Ok(Some(v));
         }
     }
@@ -929,5 +930,79 @@ mod tests {
             "the node's own went first, or after one spare: {order:?}"
         );
         assert_eq!(order.len(), 6, "every spare turn came: {order:?}");
+    }
+
+    #[tokio::test]
+    async fn oversized_json_answer_is_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let req = String::from_utf8_lossy(&buf);
+                    if req.contains("/sized") {
+                        let len = crate::capped::MAX_JSON_BYTES + 1;
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{{"
+                        );
+                        if sock.write_all(head.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        // Pad valid JSON so an unbounded reader actually succeeds.
+                        let _ = sock.write_all(br#""id":"x"}"#).await;
+                        let pad = vec![b' '; 64 * 1024];
+                        let mut sent = 10usize;
+                        while sent < len {
+                            let n = (len - sent).min(pad.len());
+                            if sock.write_all(&pad[..n]).await.is_err() {
+                                return;
+                            }
+                            sent += n;
+                        }
+                    } else {
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                        let _ = sock.write_all(head.as_bytes()).await;
+                        let init = br#"{"id":"x"}"#;
+                        let init_hdr = format!("{:x}\r\n", init.len());
+                        if sock.write_all(init_hdr.as_bytes()).await.is_err()
+                            || sock.write_all(init).await.is_err()
+                            || sock.write_all(b"\r\n").await.is_err()
+                        {
+                            return;
+                        }
+                        let chunk = vec![b' '; 64 * 1024];
+                        let chunk_hdr = format!("{:x}\r\n", chunk.len());
+                        let count = crate::capped::MAX_JSON_BYTES / chunk.len() + 2;
+                        for _ in 0..count {
+                            if sock.write_all(chunk_hdr.as_bytes()).await.is_err()
+                                || sock.write_all(&chunk).await.is_err()
+                                || sock.write_all(b"\r\n").await.is_err()
+                            {
+                                return;
+                            }
+                        }
+                        let _ = sock.write_all(b"0\r\n\r\n").await;
+                    }
+                });
+            }
+        });
+
+        let mut cfg = MusicBrainzConfig::new("tests@example.org");
+        cfg.base_url = format!("http://{addr}/ws/2");
+        cfg.min_interval = Duration::ZERO;
+        let client = MusicBrainzClient::new(cfg).unwrap();
+        let needle = format!("over {} bytes", crate::capped::MAX_JSON_BYTES);
+
+        for path in ["recording/sized", "recording/streamed"] {
+            let err = client.get_json(path, &[]).await.unwrap_err();
+            assert!(err.to_string().contains(&needle), "{path}: {err}");
+        }
     }
 }

@@ -191,8 +191,14 @@ pub async fn get(
         .await
         .map_err(|e| SourceError::new(StatusCode::BAD_GATEWAY, format!("TIDAL: {}", e.without_url())))?;
     let status = resp.status();
-    let v: Value = match resp.json().await {
+    let v: Value = match crate::capped::json(resp, crate::capped::MAX_JSON_BYTES).await {
         Ok(v) => v,
+        Err(crate::capped::JsonError::TooLarge(max)) => {
+            return Err(SourceError::new(
+                StatusCode::BAD_GATEWAY,
+                format!("TIDAL answer is longer than {} KiB", max >> 10),
+            ))
+        }
         // (an answer cut off on its way is a failed read, never an item without a name or songs)
         Err(_) if status.is_success() => {
             return Err(SourceError::new(
@@ -677,5 +683,56 @@ mod tests {
         assert!(numeric("").is_err());
         assert_eq!(image(Some("../x"), "640x640"), None);
         assert_eq!(id_of(&json!({"id": "1/2"})), None);
+    }
+
+    #[tokio::test]
+    async fn oversized_catalog_answer_is_refused() {
+        use axum::body::Body;
+        let max = crate::capped::MAX_JSON_BYTES;
+        let chunk = vec![b' '; 64 * 1024];
+        let count = max / chunk.len() + 1;
+        let album_head = br#"{"id":7,"title":"Long","artists":[{"name":"A"}]}"#;
+        let mut sized = album_head.to_vec();
+        sized.resize(max + 1, b' ');
+        let app = axum::Router::new()
+            .route(
+                "/sized/v1/albums/7",
+                axum::routing::get(move || async move { sized }),
+            )
+            .route(
+                "/sized/v1/albums/7/tracks",
+                axum::routing::get(|| async { axum::Json(json!({"items": [], "totalNumberOfItems": 0})) }),
+            )
+            .route(
+                "/streamed/v1/albums/7",
+                axum::routing::get(move || {
+                    let chunk = chunk.clone();
+                    async move {
+                        let first = std::iter::once(Ok::<_, std::io::Error>(album_head.to_vec()));
+                        let rest = (0..count).map(move |_| Ok::<_, std::io::Error>(chunk.clone()));
+                        Body::from_stream(futures_util::stream::iter(first.chain(rest)))
+                    }
+                }),
+            )
+            .route(
+                "/streamed/v1/albums/7/tracks",
+                axum::routing::get(|| async { axum::Json(json!({"items": [], "totalNumberOfItems": 0})) }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let sess = Session {
+            access_token: "t".into(),
+            country: "CH".into(),
+            ..Default::default()
+        };
+        let needle = format!("longer than {} KiB", max >> 10);
+        for prefix in ["sized", "streamed"] {
+            let base = format!("http://{addr}/{prefix}/v1");
+            let err = item(&reqwest::Client::new(), &base, &sess, "album:7")
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(&needle), "{prefix}: {err}");
+        }
     }
 }

@@ -625,7 +625,7 @@ pub async fn fill_session(http: &reqwest::Client, v1_base: &str, mut sess: Sessi
         .send()
         .await
     {
-        if let Ok(v) = r.json::<Value>().await {
+        if let Ok(v) = crate::capped::json::<Value>(r, crate::capped::MAX_SMALL_JSON_BYTES).await {
             // (a number or text, read one way: `account_of`)
             sess.user_id = account_of(&v["userId"]).or(sess.user_id);
             if let Some(c) = v["countryCode"].as_str() {
@@ -654,7 +654,9 @@ pub async fn device_authorization(
         .await
         .map_err(|e| SourceError::new(StatusCode::BAD_GATEWAY, format!("TIDAL: {e}")))?;
     let status = resp.status();
-    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    let v = crate::capped::lossy_json(resp, crate::capped::MAX_SMALL_JSON_BYTES, status.is_success())
+        .await
+        .map_err(|e| SourceError::new(StatusCode::BAD_GATEWAY, format!("TIDAL: {e}")))?;
     if !status.is_success() {
         let detail = v["error_description"]
             .as_str()
@@ -725,7 +727,9 @@ pub async fn poll_approval(http: &reqwest::Client, auth_base: &str, c: &Client, 
         return Approval::Waiting;
     };
     let ok = resp.status().is_success();
-    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    let Ok(v) = crate::capped::lossy_json(resp, crate::capped::MAX_SMALL_JSON_BYTES, ok).await else {
+        return Approval::Waiting;
+    };
     if ok {
         // The token answer names the user; /sessions adds the session id and country
         return Approval::Approved(session_from(&v, None).map(|mut sess| {
@@ -770,7 +774,9 @@ pub async fn exchange_browser_code(
             )
         })?;
     let status = resp.status();
-    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    let v = crate::capped::lossy_json(resp, crate::capped::MAX_SMALL_JSON_BYTES, status.is_success())
+        .await
+        .map_err(|e| SourceError::new(StatusCode::BAD_GATEWAY, format!("TIDAL: {e}")))?;
     if !status.is_success() {
         if status.as_u16() == 429 || status.is_server_error() {
             return Err(SourceError::new(
@@ -943,8 +949,14 @@ pub fn renew_answer(
         .send()
         .map_err(|e| FullError::Track(format!("renewing the session: {}", e.without_url())))?;
     let status = resp.status();
-    let v = resp.json::<Value>();
+    let v = crate::capped::json_blocking::<Value>(resp, crate::capped::MAX_SMALL_JSON_BYTES);
     if !status.is_success() {
+        if let Err(crate::capped::JsonError::TooLarge(max)) = v {
+            return Err(FullError::Track(format!(
+                "renewing the session: the answer is longer than {} KiB",
+                max >> 10
+            )));
+        }
         let v = v.unwrap_or(Value::Null);
         return Err(FullError::Mode(format!(
             "TIDAL did not renew the session ({status}): {}",
@@ -958,8 +970,7 @@ pub fn renew_answer(
     // may have renewed, so not a refusal (that would ask the person to sign in again)
     let v = v.map_err(|e| {
         FullError::Track(format!(
-            "renewing the session: TIDAL's answer didn't arrive whole: {}",
-            e.without_url()
+            "renewing the session: TIDAL's answer didn't arrive whole: {e}"
         ))
     })?;
     let fresh =

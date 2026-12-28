@@ -38,8 +38,20 @@ pub enum NexusError {
     TooLarge(usize),
 }
 
+impl From<crate::capped::ReadError> for NexusError {
+    fn from(e: crate::capped::ReadError) -> Self {
+        match e {
+            crate::capped::ReadError::TooLarge { max } => Self::TooLarge(max),
+            crate::capped::ReadError::Read(err) => Self::Transport(err),
+        }
+    }
+}
+
 /// The most posts Nexus puts on one page of a stream; it refuses to be asked for more.
 pub const STREAM_PAGE: u32 = 50;
+
+/// The largest JSON answer [`NexusClient`] reads before stopping.
+pub const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 /// The largest avatar [`NexusClient::avatar`] reads (a profile picture is far smaller).
 pub const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
@@ -266,7 +278,7 @@ impl NexusClient {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|c| c.contains("application/json"));
         let retry_after = parse_retry_after(&resp);
-        let body = resp.text().await?;
+        let body = crate::capped::text(resp, MAX_JSON_BYTES).await?;
         match status {
             s if s.is_success() => serde_json::from_str(&body).map_err(|e| {
                 NexusError::Decode(format!("{e}: {}", body.chars().take(200).collect::<String>()))
@@ -432,17 +444,8 @@ impl NexusClient {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("image/jpeg")
             .to_string();
-        let mut resp = resp.error_for_status()?;
-        if resp.content_length().is_some_and(|n| n > MAX_AVATAR_BYTES as u64) {
-            return Err(NexusError::TooLarge(MAX_AVATAR_BYTES));
-        }
-        let mut bytes = Vec::new();
-        while let Some(c) = resp.chunk().await? {
-            if bytes.len() + c.len() > MAX_AVATAR_BYTES {
-                return Err(NexusError::TooLarge(MAX_AVATAR_BYTES));
-            }
-            bytes.extend_from_slice(&c);
-        }
+        let resp = resp.error_for_status()?;
+        let bytes = crate::capped::bytes(resp, MAX_AVATAR_BYTES).await?;
         Ok((bytes, ct))
     }
 
@@ -709,5 +712,48 @@ mod tests {
             Err(NexusError::Status { status: 307, .. })
         ));
         assert_eq!(other_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn oversized_json_answer_is_refused() {
+        use axum::body::Body;
+        use axum::routing::get;
+
+        let chunk = vec![b' '; 64 * 1024];
+        let count = MAX_JSON_BYTES / chunk.len() + 1;
+        let mut sized = b"[]".to_vec();
+        sized.resize(MAX_JSON_BYTES + 1, b' ');
+        let app = axum::Router::new()
+            .route(
+                "/sized/v0/search/tags/by_prefix/a",
+                get(move || async move { sized }),
+            )
+            .route(
+                "/streamed/v0/search/tags/by_prefix/a",
+                get(move || {
+                    let chunk = chunk.clone();
+                    async move {
+                        let first = std::iter::once(Ok::<_, std::io::Error>(b"[]".to_vec()));
+                        let rest = (0..count).map(move |_| Ok::<_, std::io::Error>(chunk.clone()));
+                        Body::from_stream(futures_util::stream::iter(first.chain(rest)))
+                    }
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+        for prefix in ["sized", "streamed"] {
+            let c = NexusClient::new(&PmPubkyConfig {
+                nexus_base: format!("http://127.0.0.1:{port}/{prefix}"),
+                ..Default::default()
+            })
+            .unwrap();
+            let err = c.tags_by_prefix("a", 10).await.unwrap_err();
+            assert!(
+                matches!(err, NexusError::TooLarge(max) if max == MAX_JSON_BYTES),
+                "{prefix}: {err}"
+            );
+        }
     }
 }
