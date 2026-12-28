@@ -466,6 +466,28 @@ def tap(pred, what):
     log(f"tapped {what} at {x},{y}")
 
 
+def _node_text(node):
+    m = re.search(r' text="([^"]*)"', node or "")
+    return html.unescape(m.group(1)) if m else ""
+
+
+def _editable_texts(nodes, exclude_pred):
+    return [_node_text(n) for n in nodes if ("EditText" in n or 'editable="true"' in n) and not exclude_pred(n)]
+
+
+def _confirm_unreadable_focus(pred, before_nodes):
+    before_others = _editable_texts(before_nodes, pred)
+    before_target = _node_text(next((n for n in before_nodes if pred(n)), ""))
+    adb("shell", "input", "text", "pmchk")
+    after_nodes = ui_nodes()
+    after_others = _editable_texts(after_nodes, pred)
+    after_target = _node_text(next((n for n in after_nodes if pred(n)), ""))
+    if after_others != before_others:
+        adb("shell", "input", "keyevent", *["KEYCODE_DEL"] * 5)
+        return False
+    return after_target != before_target
+
+
 def type_into(pred, what, text, readable=True):
     """Type into a text field once it has the focus, and (when the field shows what it holds) check
     that all of it landed. Keys sent before a WebView field takes the focus, or while the page
@@ -484,10 +506,10 @@ def type_into(pred, what, text, readable=True):
                 nodes = ui_nodes()
                 target = next((n for n in nodes if pred(n)), "")
                 other_focused = any(("EditText" in n or 'editable="true"' in n) and not pred(n) and 'focused="true"' in n for n in nodes)
-                if not target or "focused=" in target or other_focused:
+                if not target or "focused=" in target or other_focused or not _confirm_unreadable_focus(pred, nodes):
                     log(f"{e} (attempt {attempt + 1}): not typing")
                     continue
-                log(f"{e}; target omits focus state and no other field has focus, typing")
+                log(f"{e}; target accepted canary with no other field changed, typing")
             else:
                 log(f"{e}; typing all the same")
         adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * 40)

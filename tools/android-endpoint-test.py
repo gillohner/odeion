@@ -472,22 +472,84 @@ class TypeIntoTests(unittest.TestCase):
     def test_unreadable_field_omitting_focus_falls_back_after_final_tap(self):
         typed = []
         taps = []
+        before = [
+            '<node resource-id="url" class="android.widget.EditText" text="http://10.0.2.16:17788" bounds="[42,700][1042,820]" />',
+            '<node resource-id="tok" class="android.widget.EditText" password="true" text="" bounds="[42,1151][1042,1270]" />',
+        ]
+        after = [
+            '<node resource-id="url" class="android.widget.EditText" text="http://10.0.2.16:17788" bounds="[42,700][1042,820]" />',
+            '<node resource-id="tok" class="android.widget.EditText" password="true" text="•••••" bounds="[42,1151][1042,1270]" />',
+        ]
 
         def fake_until(what, fn, timeout=60, every=1.0):
             if fn():
                 return True
             raise RuntimeError(f"timed out waiting for {what}")
 
+        def fake_adb(*args, **_):
+            typed.append(args)
+            return ""
+
+        def fake_nodes(**_):
+            return after if ("shell", "input", "text", "pmchk") in typed else before
+
         with patch.object(ep, "tap", side_effect=lambda _p, what: taps.append(what)), \
+                patch.object(ep, "ui_nodes", side_effect=fake_nodes), \
+                patch.object(ep, "until", side_effect=fake_until), \
+                patch.object(ep, "adb", side_effect=fake_adb), patch.object(ep, "log"):
+            ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        self.assertEqual(len(taps), 3)
+        texts = [a[3] for a in typed if a[:3] == ("shell", "input", "text")]
+        self.assertEqual(texts, ["pmchk", "secret-tok"])
+
+    def test_unreadable_field_omitting_focus_refuses_when_canary_hits_other_field(self):
+        typed = []
+        before = [
+            '<node resource-id="url" class="android.widget.EditText" text="http://10.0.2.16:17788" bounds="[42,700][1042,820]" />',
+            '<node resource-id="tok" class="android.widget.EditText" password="true" text="" bounds="[42,1151][1042,1270]" />',
+        ]
+        after = [
+            '<node resource-id="url" class="android.widget.EditText" text="http://10.0.2.16:17788pmchk" bounds="[42,700][1042,820]" />',
+            '<node resource-id="tok" class="android.widget.EditText" password="true" text="" bounds="[42,1151][1042,1270]" />',
+        ]
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if fn():
+                return True
+            raise RuntimeError(f"timed out waiting for {what}")
+
+        def fake_nodes(**_):
+            return after if ("shell", "input", "text", "pmchk") in typed else before
+
+        with patch.object(ep, "tap"), \
+                patch.object(ep, "ui_nodes", side_effect=fake_nodes), \
+                patch.object(ep, "until", side_effect=fake_until), \
+                patch.object(ep, "adb", side_effect=lambda *a, **_: typed.append(a) or ""), patch.object(ep, "log"):
+            with self.assertRaisesRegex(RuntimeError, "focus"):
+                ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        texts = [a[3] for a in typed if a[:3] == ("shell", "input", "text")]
+        self.assertEqual(texts, ["pmchk"], "must never send secret when canary reaches another editable field")
+        self.assertIn(("shell", "input", "keyevent", *["KEYCODE_DEL"] * 5), typed)
+
+    def test_unreadable_field_omitting_focus_refuses_when_canary_changes_nothing(self):
+        typed = []
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if fn():
+                return True
+            raise RuntimeError(f"timed out waiting for {what}")
+
+        with patch.object(ep, "tap"), \
                 patch.object(ep, "ui_nodes", return_value=[
-                    '<node resource-id="url" class="android.widget.EditText" bounds="[42,700][1042,820]" />',
-                    '<node resource-id="tok" class="android.widget.EditText" password="true" bounds="[42,1151][1042,1270]" />',
+                    '<node resource-id="url" class="android.widget.EditText" text="http://10.0.2.16:17788" bounds="[42,700][1042,820]" />',
+                    '<node resource-id="tok" class="android.widget.EditText" password="true" text="" bounds="[42,1151][1042,1270]" />',
                 ]), \
                 patch.object(ep, "until", side_effect=fake_until), \
                 patch.object(ep, "adb", side_effect=lambda *a, **_: typed.append(a) or ""), patch.object(ep, "log"):
-            ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
-        self.assertEqual(len(taps), 3)
-        self.assertIn(("shell", "input", "text", "secret-tok"), typed)
+            with self.assertRaisesRegex(RuntimeError, "focus"):
+                ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        texts = [a[3] for a in typed if a[:3] == ("shell", "input", "text")]
+        self.assertEqual(texts, ["pmchk"], "must never send secret when canary changes no field")
 
     def test_unreadable_field_omitting_focus_refuses_while_other_edittext_focused(self):
         typed = []
@@ -556,7 +618,7 @@ class TypeIntoTests(unittest.TestCase):
 
         swipes = [a for a in cmds if a[:3] == ("shell", "input", "swipe")]
         taps = [a for a in cmds if a[:3] == ("shell", "input", "tap")]
-        self.assertTrue(swipes, "clipped bounds below keyboard (y1 > y2) must trigger a scroll before tapping")
+        self.assertEqual(swipes, [("shell", "input", "swipe", "540", "1174", "540", "482", "300")])
         self.assertEqual(taps, [("shell", "input", "tap", "542", "1210")])
 
     def test_readable_field_retries_until_text_matches(self):
@@ -715,15 +777,24 @@ class BackgroundConnectTests(unittest.TestCase):
                 patch.object(bg.subprocess, "run", side_effect=fake_run), \
                 patch.object(bg, "adb", side_effect=fake_adb), patch.object(bg.ep, "adb", side_effect=fake_adb), \
                 patch.object(bg.ep, "guest_http_status", side_effect=lambda h, p: (seen.append(("status", h, p)), statuses.pop(0))[1]), \
-                patch.object(bg, "restart_logcat"), \
+                patch.object(bg, "restart_logcat", side_effect=lambda: seen.append("restart_logcat")), \
                 patch.object(bg, "tap_text"), patch.object(bg, "ui_nodes", return_value=[]), \
                 patch.object(bg, "mini_time", return_value="0:01"), patch.object(bg, "players", return_value=[]), \
                 patch.object(bg, "away", return_value=(10, 60, 10, 60)), \
                 patch.object(bg, "shot"), patch.object(bg, "log"), patch.object(bg.time, "sleep"):
             bg.part_c()
 
-        self.assertIn(("status", "10.0.2.16", 17788), seen)
-        self.assertIn(("ep_adb", "reverse", "tcp:17788", "tcp:7788"), seen)
+        want = [
+            ("adb", "root"),
+            ("adb", "wait-for-device"),
+            "restart_logcat",
+            ("status", "10.0.2.16", 17788),
+            ("ep_adb", "reverse", "tcp:17788", "tcp:7788"),
+            ("status", "10.0.2.16", 17788),
+        ]
+        pos = -1
+        for step in want:
+            pos = seen.index(step, pos + 1)
 
     def test_main_cleans_up_node_transport_on_failure(self):
         tmp = Path(tempfile.mkdtemp(prefix="bg-cleanup-"))
