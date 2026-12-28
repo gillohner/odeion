@@ -1571,6 +1571,8 @@ mod tests {
             library_track_id: None,
             library_album_id: None,
             uri: Some("tidal:track:12345".into()),
+            album: None,
+            album_url: None,
             url: "https://listen.tidal.com/track/12345".into(),
         };
         let c = hit_to_candidate(

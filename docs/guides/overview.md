@@ -62,7 +62,7 @@ and needs no account. By default the node, and the app without a node, use
 
 These parts come from Pinakes:
 
-- On Home, what people on Pubky play: trending songs, tags and your friends' picks.
+- On Discover, what people on Pubky play: trending songs, tags and your friends' picks.
 - The **Pubky** results in search.
 - **In collections** on song, album and artist pages: public collections that hold them.
 - **Tagged alike on Pubky** under Similar.

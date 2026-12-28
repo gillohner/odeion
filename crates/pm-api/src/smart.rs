@@ -1600,7 +1600,7 @@ async fn cached_service_group_tracks(
                 let v1 = crate::tidal::endpoints(s).v1_base;
                 tokio::time::timeout_at(
                     until,
-                    pm_sources::tidal::catalog::artist_top_tracks(
+                    pm_sources::tidal::catalog::artist_top_tracks_with_release_fallback(
                         &s.http_client(),
                         &v1,
                         &sess,
@@ -3280,6 +3280,9 @@ mod tests {
                     format: "flac".into(),
                     url: "qobuz:track:5966783".into(),
                     artist: Some("Q Art".into()),
+                    image: None,
+                    album: None,
+                    album_url: None,
                 }],
                 library_album_id: None,
             },

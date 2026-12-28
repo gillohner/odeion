@@ -317,6 +317,81 @@ fn card_matches_phone_song(c: &Card, uris: &HashSet<String>) -> Option<Value> {
     }))
 }
 
+const COLLECTION_PAGES: u32 = 6;
+
+async fn music_collections(
+    d: &pm_pubky::Discovery,
+    skip_author: Option<&str>,
+    want: usize,
+) -> Result<(Vec<Value>, Option<String>), String> {
+    let mut collections = Vec::new();
+    let mut seen = HashSet::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    for page in 0..COLLECTION_PAGES {
+        let ask = d.nexus().collections(None, page * pm_pubky::nexus::STREAM_PAGE);
+        let posts = match tokio::time::timeout_at(deadline, ask).await {
+            Ok(Ok(posts)) => posts,
+            failed => {
+                let error = match failed {
+                    Ok(Err(e)) => pm_pubky::discovery::clean_nexus_error("phone new collections", &e),
+                    _ => "Pubky did not answer in time.".to_string(),
+                };
+                return if collections.is_empty() {
+                    Err(error)
+                } else {
+                    Ok((collections, Some(error)))
+                };
+            }
+        };
+        if posts.is_empty() {
+            break;
+        }
+        for post in posts {
+            let details = post.details;
+            if !pm_pubky::v1::holds_music(&details.content) {
+                continue;
+            }
+            let Some((user, id)) = pm_pubky::schemas::post_key_and_id(&details.uri) else {
+                continue;
+            };
+            if skip_author == Some(user.as_str()) || !seen.insert((user.clone(), id.clone())) {
+                continue;
+            }
+            let Ok(content) = serde_json::from_str::<Value>(&details.content) else {
+                continue;
+            };
+            let name = content["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| id.clone());
+            let description = content["description"]
+                .as_str()
+                .map(str::trim)
+                .filter(|d| !d.is_empty());
+            let updated_at = pm_pubky::v1::micros_of(&id).unwrap_or(0);
+            collections.push(json!({
+                "user": user,
+                "id": id,
+                "link": details.uri,
+                "name": name,
+                "description": description,
+                "items": content["items"].as_array().map_or(0, Vec::len),
+                "covers": [],
+                "updated_at": updated_at,
+            }));
+            if collections.len() >= want {
+                break;
+            }
+        }
+        if collections.len() >= want {
+            break;
+        }
+    }
+    Ok((collections, None))
+}
+
 pub(crate) async fn explore_section(
     State(p): State<Arc<Phone>>,
     Path(name): Path<String>,
@@ -443,6 +518,50 @@ pub(crate) async fn section(
             }
         }
     }
+    if name == "new-collections" {
+        let Some(d) = disc.as_ref() else {
+            return Json(json!({
+                "section": name,
+                "items": [],
+                "collections": [],
+                "error": "Pubky can't be reached from this phone"
+            }))
+            .into_response();
+        };
+        let (collections, partial) = match music_collections(d, me.as_deref(), limit).await {
+            Ok(found) => found,
+            Err(e) => {
+                return Json(json!({
+                    "section": name,
+                    "items": [],
+                    "collections": [],
+                    "error": e
+                }))
+                .into_response();
+            }
+        };
+        let empty = collections.is_empty();
+        let incomplete = partial.is_some();
+        let mut v = json!({
+            "section": name,
+            "items": [],
+            "collections": collections,
+        });
+        if empty {
+            v["note"] =
+                json!("No public collections on Pubky yet. Share a collection or follow people on Pubky.");
+        }
+        if incomplete {
+            v["partial"] = json!(true);
+        }
+        if cache_ok && !incomplete {
+            kept()
+                .lock()
+                .expect("home kept")
+                .insert(key, (Instant::now(), v.clone()));
+        }
+        return Json(v).into_response();
+    }
     let Some(c) = pinakes else {
         return Json(
             json!({"section": name, "items": [], "error": "Pinakes can't be reached from this phone"}),
@@ -464,13 +583,6 @@ pub(crate) async fn section(
             limit: Some(1),
             // The tags people gave, not the genres of an imported catalogue
             referenced: true,
-            ..Default::default()
-        },
-        "new-collections" => SearchQuery {
-            type_: Some("MusicPlaylist".into()),
-            scheme: Some("pubky".into()),
-            sort: Some("recent".into()),
-            limit: Some(limit),
             ..Default::default()
         },
         "following" => SearchQuery {
@@ -511,28 +623,6 @@ pub(crate) async fn section(
                     .map(|f| f.tags.iter().map(|t| (t.label.clone(), t.count)).collect())
                     .unwrap_or_default();
                 json!({"section": "tags", "items": [], "tags": tags})
-            }
-            "new-collections" => {
-                let cols: Vec<Value> = page
-                    .items
-                    .iter()
-                    .filter(|c| c.is_ok())
-                    .filter_map(|c| {
-                        let (user, id) = pm_pubky::schemas::post_key_and_id(&c.uri)?;
-                        Some(json!({
-                            "user": user,
-                            "id": id,
-                            "link": c.uri,
-                            "name": c.name.as_deref().unwrap_or(&id),
-                            "description": c.description,
-                            "items": c.group.as_ref().map(|g| g.size).unwrap_or(0),
-                            "covers": [],
-                            "updated_at": 0,
-                        }))
-                    })
-                    .take(limit)
-                    .collect();
-                json!({"section": "new-collections", "collections": cols, "items": []})
             }
             "podcasts" => {
                 let items: Vec<Value> = page.items.iter().filter_map(pod_item_of).take(limit).collect();

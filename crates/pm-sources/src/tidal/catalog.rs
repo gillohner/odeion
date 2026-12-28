@@ -444,7 +444,7 @@ pub async fn album_tracks_capped(
 
 /// Up to `cap` popular playable tracks of a TIDAL artist (`aid`, numeric), falling back to their
 /// newest album when `/toptracks` is absent or empty.
-pub async fn artist_top_tracks(
+pub async fn artist_top_tracks_with_release_fallback(
     http: &reqwest::Client,
     v1_base: &str,
     sess: &Session,
@@ -493,7 +493,7 @@ pub async fn artist_top_tracks(
                     creator: t.artist.or_else(|| it.creator.clone()),
                     year: it.year,
                     downloads: None,
-                    image: it.image.clone(),
+                    image: t.image.or_else(|| it.image.clone()),
                     kind: "track".into(),
                     duration_ms: t.duration_ms,
                     library_artist_id: None,
@@ -502,6 +502,12 @@ pub async fn artist_top_tracks(
                     library_track_id: None,
                     library_album_id: None,
                     uri: Some(t.url.clone()),
+                    album: t
+                        .album
+                        .or_else(|| (!it.title.trim().is_empty()).then(|| it.title.clone())),
+                    album_url: t
+                        .album_url
+                        .or_else(|| (!it.url.trim().is_empty()).then(|| it.url.clone())),
                     url: page_url("track", raw_id),
                 });
                 if out.len() >= cap {
@@ -824,10 +830,14 @@ mod tests {
         let http = reqwest::Client::new();
         let alb = album_tracks_capped(&http, &base, &sess, "7", 20).await.unwrap();
         assert_eq!(alb.tracks.len(), 20);
-        let top = artist_top_tracks(&http, &base, &sess, "9", 20).await.unwrap();
+        let top = artist_top_tracks_with_release_fallback(&http, &base, &sess, "9", 20)
+            .await
+            .unwrap();
         assert_eq!(top.len(), 20);
         assert_eq!(top[0].title, "Top101");
-        let fb = artist_top_tracks(&http, &base, &sess, "10", 20).await.unwrap();
+        let fb = artist_top_tracks_with_release_fallback(&http, &base, &sess, "10", 20)
+            .await
+            .unwrap();
         assert_eq!(fb.len(), 20);
         assert_eq!(fb[0].title, "T1");
     }

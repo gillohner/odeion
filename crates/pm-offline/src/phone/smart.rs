@@ -621,7 +621,7 @@ async fn cached_phone_group_tracks(
             let sess = tidal_sess.as_ref()?;
             tokio::time::timeout_at(
                 until,
-                pm_sources::tidal::catalog::artist_top_tracks(
+                pm_sources::tidal::catalog::artist_top_tracks_with_release_fallback(
                     &p.http,
                     &p.tidal.v1_base,
                     sess,
