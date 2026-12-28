@@ -390,9 +390,18 @@ def box(node):
     return tuple(map(int, m.groups()))
 
 
-def offscreen(node):
+def offscreen(node, nodes=None):
     x1, y1, x2, y2 = box(node)
-    return x2 <= x1 or y2 <= y1
+    if x2 <= x1 or y2 <= y1:
+        return True
+    if nodes:
+        wv = next((n for n in nodes if 'class="android.webkit.WebView"' in n), None)
+        if wv:
+            wx1, wy1, wx2, wy2 = box(wv)
+            if wx2 > wx1 and wy2 > wy1:
+                cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+                return not (wx1 <= cx < wx2 and wy1 <= cy < wy2)
+    return False
 
 
 def center(node):
@@ -440,18 +449,18 @@ def tap(pred, what):
     def steady(require_onscreen=False):
         seen[:] = ui_nodes()
         a = next((n for n in seen if pred(n)), None)
-        if not a or (require_onscreen and offscreen(a)):
+        if not a or (require_onscreen and offscreen(a, seen)):
             return None
         time.sleep(1)
         seen[:] = ui_nodes()
         b = next((n for n in seen if pred(n)), None)
-        if not b or (require_onscreen and offscreen(b)):
+        if not b or (require_onscreen and offscreen(b, seen)):
             return None
         return b if center(a) == center(b) else None
 
     node = until(what, steady, timeout=90, every=1)
     for _ in range(3):
-        if not offscreen(node):
+        if not offscreen(node, seen):
             break
         _scroll_down(seen)
         try:
@@ -459,7 +468,7 @@ def tap(pred, what):
             break
         except RuntimeError:
             node = until(what, steady, timeout=30, every=1)
-    if offscreen(node):
+    if offscreen(node, seen):
         raise RuntimeError(f"{what} remained off screen after scrolling")
     x, y = center(node)
     adb("shell", "input", "tap", str(x), str(y))

@@ -621,6 +621,41 @@ class TypeIntoTests(unittest.TestCase):
         self.assertEqual(swipes, [("shell", "input", "swipe", "540", "1174", "540", "482", "300")])
         self.assertEqual(taps, [("shell", "input", "tap", "542", "1210")])
 
+    def test_tap_scrolls_when_partially_covered_below_webview(self):
+        dumps = [
+            [
+                '<node class="android.webkit.WebView" bounds="[0,136][1080,1520]" />',
+                '<node resource-id="manual-go" text="Connect" bounds="[42,1500][1042,1600]" />',
+            ],
+            [
+                '<node class="android.webkit.WebView" bounds="[0,136][1080,1520]" />',
+                '<node resource-id="manual-go" text="Connect" bounds="[42,1500][1042,1600]" />',
+            ],
+            [
+                '<node class="android.webkit.WebView" bounds="[0,136][1080,1520]" />',
+                '<node resource-id="manual-go" text="Connect" bounds="[42,1151][1042,1270]" />',
+            ],
+            [
+                '<node class="android.webkit.WebView" bounds="[0,136][1080,1520]" />',
+                '<node resource-id="manual-go" text="Connect" bounds="[42,1151][1042,1270]" />',
+            ],
+        ]
+        cmds = []
+
+        def fake_adb(*args, **_):
+            cmds.append(args)
+            return ""
+
+        with patch.object(ep, "ui_nodes", side_effect=dumps), \
+                patch.object(ep, "adb", side_effect=fake_adb), \
+                patch.object(ep.time, "sleep"), patch.object(ep, "log"):
+            ep.tap(lambda n: 'resource-id="manual-go"' in n, "the Connect button")
+
+        swipes = [a for a in cmds if a[:3] == ("shell", "input", "swipe")]
+        taps = [a for a in cmds if a[:3] == ("shell", "input", "tap")]
+        self.assertEqual(swipes, [("shell", "input", "swipe", "540", "1174", "540", "482", "300")])
+        self.assertEqual(taps, [("shell", "input", "tap", "542", "1210")])
+
     def test_readable_field_retries_until_text_matches(self):
         reads = [
             '<node resource-id="url" focused="true" text="" />',
@@ -767,21 +802,26 @@ class BackgroundConnectTests(unittest.TestCase):
             seen.append(tuple(cmd))
             return SimpleNamespace(stdout="restarting adbd as root\n", stderr="", returncode=0)
 
-        def fake_adb(*args, **_):
+        def fake_ep_adb(*args, **_):
             seen.append(("ep_adb", *args))
+            return ""
+
+        def fake_bg_adb(*args, **_):
+            seen.append(("bg_adb", *args))
             return ""
 
         with patch.object(bg, "out", tmp), patch.object(bg.ep, "out", tmp), \
                 patch.object(bg, "app_node", "10.0.2.16:17788"), \
                 patch.object(bg.ep, "NODE", "http://127.0.0.1:7788"), \
                 patch.object(bg.subprocess, "run", side_effect=fake_run), \
-                patch.object(bg, "adb", side_effect=fake_adb), patch.object(bg.ep, "adb", side_effect=fake_adb), \
+                patch.object(bg, "adb", side_effect=fake_bg_adb), patch.object(bg.ep, "adb", side_effect=fake_ep_adb), \
                 patch.object(bg.ep, "guest_http_status", side_effect=lambda h, p: (seen.append(("status", h, p)), statuses.pop(0))[1]), \
                 patch.object(bg, "restart_logcat", side_effect=lambda: seen.append("restart_logcat")), \
                 patch.object(bg, "tap_text"), patch.object(bg, "ui_nodes", return_value=[]), \
                 patch.object(bg, "mini_time", return_value="0:01"), patch.object(bg, "players", return_value=[]), \
                 patch.object(bg, "away", return_value=(10, 60, 10, 60)), \
-                patch.object(bg, "shot"), patch.object(bg, "log"), patch.object(bg.time, "sleep"):
+                patch.object(bg, "shot"), patch.object(bg, "log"), patch.object(bg.time, "sleep"), \
+                patch.object(bg.time, "monotonic", side_effect=[0, 10, 10]):
             bg.part_c()
 
         want = [
@@ -791,10 +831,47 @@ class BackgroundConnectTests(unittest.TestCase):
             ("status", "10.0.2.16", 17788),
             ("ep_adb", "reverse", "tcp:17788", "tcp:7788"),
             ("status", "10.0.2.16", 17788),
+            ("bg_adb", "shell", "am", "start", "-W", "-n", f"{bg.PKG}/.MainActivity"),
         ]
         pos = -1
         for step in want:
             pos = seen.index(step, pos + 1)
+
+    def test_part_c_retries_transient_probes_before_and_after_reverse(self):
+        statuses = ["exit 1", "timeout", "exit 1", "exit 1", "timeout", "401"]
+        calls = []
+
+        def fake_status(h, p):
+            s = statuses.pop(0)
+            calls.append(("status", s))
+            return s
+
+        with patch.object(bg, "app_node", "10.0.2.16:17788"), \
+                patch.object(bg.ep, "NODE", "http://127.0.0.1:7788"), \
+                patch.object(bg.ep, "adb", side_effect=lambda *a, **_: calls.append(("adb", *a)) or ""), \
+                patch.object(bg.ep, "guest_http_status", side_effect=fake_status), \
+                patch.object(bg, "log"), patch.object(bg.time, "sleep"), \
+                patch.object(bg.time, "monotonic", side_effect=[0, 1, 2, 10, 10, 11, 12, 13]):
+            bg.ensure_node_transport()
+
+        self.assertEqual(calls, [
+            ("status", "exit 1"),
+            ("status", "timeout"),
+            ("status", "exit 1"),
+            ("adb", "reverse", "tcp:17788", "tcp:7788"),
+            ("status", "exit 1"),
+            ("status", "timeout"),
+            ("status", "401"),
+        ])
+
+        with patch.object(bg, "app_node", "10.0.2.16:17788"), \
+                patch.object(bg.ep, "NODE", "http://127.0.0.1:7788"), \
+                patch.object(bg.ep, "adb", side_effect=AssertionError("must not rebind on wrong fixture 200")), \
+                patch.object(bg.ep, "guest_http_status", return_value="200"), \
+                patch.object(bg, "log"), patch.object(bg.time, "sleep"), \
+                patch.object(bg.time, "monotonic", side_effect=[0]):
+            with self.assertRaisesRegex(RuntimeError, "got 200"):
+                bg.ensure_node_transport()
 
     def test_main_cleans_up_node_transport_on_failure(self):
         tmp = Path(tempfile.mkdtemp(prefix="bg-cleanup-"))

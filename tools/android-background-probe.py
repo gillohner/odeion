@@ -428,6 +428,19 @@ def restart_logcat():
                                    stdout=log_file, stderr=subprocess.STDOUT)
 
 
+def _transient_probe(status):
+    return status in ("timeout", "no HTTP response", "request pipe closed") or status.startswith("exit ")
+
+
+def _probe_401_until(guest, guest_port, wait):
+    deadline = time.monotonic() + wait
+    while True:
+        status = ep.guest_http_status(guest, guest_port)
+        if status == "401" or not _transient_probe(status) or time.monotonic() >= deadline:
+            return status
+        time.sleep(2)
+
+
 def ensure_node_transport():
     """Reinstall `adb reverse` when `adb root` restarted `adbd` (google_apis API 30/35), so parts
     C-E can still open fresh connections to the node after part_a took ownership of the output."""
@@ -436,12 +449,16 @@ def ensure_node_transport():
     guest, raw_port = app_node.rsplit(":", 1)
     guest_port = int(raw_port)
     node_port = urlsplit(ep.NODE).port or 80
-    if ep.guest_http_status(guest, guest_port) != "401":
-        ep.adb("reverse", f"tcp:{guest_port}", f"tcp:{node_port}")
-        status = ep.guest_http_status(guest, guest_port)
-        if status != "401":
-            raise RuntimeError(f"emulator fixture after adb root must refuse with 401; got {status}")
-        log("C: restored adb reverse after adb root")
+    status = _probe_401_until(guest, guest_port, wait=8)
+    if status == "401":
+        return
+    if not _transient_probe(status):
+        raise RuntimeError(f"emulator fixture after adb root must refuse with 401; got {status}")
+    ep.adb("reverse", f"tcp:{guest_port}", f"tcp:{node_port}")
+    status = _probe_401_until(guest, guest_port, wait=15)
+    if status != "401":
+        raise RuntimeError(f"emulator fixture after adb root must refuse with 401; got {status}")
+    log("C: restored adb reverse after adb root")
 
 
 def part_c():
