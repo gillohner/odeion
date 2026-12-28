@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-28
 
+- **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.
 - **A song saved or tagged as a Qobuz link shows its name, artist and cover** when you are signed in to Qobuz, instead of *Open Qobuz*, the name Qobuz gives all its public pages.
 - **Bookmarks show a bookmark instead of a heart,** on songs, albums and artists, in *Now playing*, in menus and beside bookmarked songs, in the app's own colour. Nothing else changes: your bookmarks stay as they are. Test: `tools/ui-song-heart.js`.
 - **Qobuz is in *Settings › Playback › Where songs play from*,** behind TIDAL until you move it, for the node's owner and for everyone with music access; an order you saved stays as it is and gets Qobuz right behind TIDAL. With Qobuz above TIDAL, a song in a collection that was saved as a TIDAL link, or by its MusicBrainz or ISRC link, plays from Qobuz with your own sign-in when Qobuz has exactly that recording, else from the next service. The first time, a long collection takes a little longer to show where its songs play from. Tests: `crates/pm-api/src/play_from.rs`, `crates/pm-api/src/tests/qobuz_flows.rs`.
