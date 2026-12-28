@@ -265,6 +265,53 @@ impl StreamingService for Qobuz {
     }
 }
 
+/// How long an item is waited for when only its name and cover are wanted.
+const NAME_FOR: Duration = Duration::from_secs(5);
+/// How long an item Qobuz gave no answer about isn't asked for again, and all of them after Qobuz
+/// did not answer in time.
+const MISSED_FOR: Duration = Duration::from_secs(600);
+const DOWN_FOR: Duration = Duration::from_secs(60);
+
+/// What Qobuz had no answer for, per person and account, and until when.
+fn missed() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+        std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+/// An item for its name and cover, with the asking person's own sign-in. Unlike `item` a refusal
+/// signs nobody out, a slow answer is given up, and one without an answer isn't asked again for a
+/// while.
+pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, ApiError> {
+    let who = crate::accounts::asking();
+    let (app, sess) = ready(s, &who)?;
+    let key = |what: &str| {
+        let account = sess.user_id.as_deref().unwrap_or_default();
+        format!("{}|{account}|{what}", who.tag())
+    };
+    let give_up = |m: &str| ApiError::new(StatusCode::BAD_GATEWAY, m);
+    {
+        let mut m = missed().lock().expect("qobuz misses");
+        m.retain(|_, until| *until > std::time::Instant::now());
+        if m.contains_key(&key(id)) || m.contains_key(&key("*")) {
+            return Err(give_up("Qobuz had no answer a moment ago"));
+        }
+    }
+    let http = s.http_client();
+    let asked = pm_sources::qobuz::item(&http, &app, &sess.token, id);
+    let (what, wait, e) = match tokio::time::timeout(NAME_FOR, asked).await {
+        Ok(Ok(it)) => return Ok(it),
+        Ok(Err(CallError::Ended(e))) => (id, MISSED_FOR, give_up(&e.to_string())),
+        Ok(Err(CallError::Other(e))) => (id, MISSED_FOR, e.into()),
+        Err(_) => ("*", DOWN_FOR, give_up("Qobuz did not answer in time")),
+    };
+    missed()
+        .lock()
+        .expect("qobuz misses")
+        .insert(key(what), std::time::Instant::now() + wait);
+    Err(e)
+}
+
 /// How long a song is looked for by its ISRC.
 const ISRC_FOR: Duration = Duration::from_secs(5);
 /// How long what was found is kept, as TIDAL's.

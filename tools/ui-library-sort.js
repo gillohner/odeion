@@ -237,7 +237,7 @@ async function emptyAlbums(browser, width) {
       assert.deepEqual(state.errors, [], 'no page errors');
     } finally { await context.close(); }
   };
-  const none = ['No bookmarked albums', 'Open an album and press its heart to see it here.'];
+  const none = ['No bookmarked albums', 'Open an album and press its bookmark to see it here.'];
   await run([], ['[data-lfav]'], ...none);
   await run([3], ['[data-focus="lossless"]', '[data-lfav]'], 'No bookmarked albums of this quality', 'None of your bookmarked albums has a file of this quality.');
   // No favourite at all: Favourites is what empties it, whatever the quality

@@ -8,6 +8,7 @@ use crate::{ApiError, ApiResult};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
+use futures_util::StreamExt;
 use pm_library::Library;
 use pm_model::MusicUri;
 use pm_pubky::{DiscoveredItem, Discovery};
@@ -43,28 +44,16 @@ pub(crate) fn kind_of_card(card: &pm_pubky::pinakes::Card) -> String {
     kind_of(card)
 }
 
-/// Whether a service link's title is only the service's own name: Qobuz calls every public page
-/// "Open Qobuz", so a card read from the page has that and nothing of the song.
-fn only_the_site(uri: &str, title: Option<&str>, artist: Option<&str>) -> bool {
-    let (Some(t), None) = (title, artist) else {
-        return false;
-    };
-    let Some(l) = service_link(uri, false) else {
-        return false;
-    };
-    let t = t.trim().to_lowercase();
-    let site = service_title(l.service).to_lowercase();
-    t == site
-        || t == format!("open {site}")
-        || t == format!("{site} web player")
-        || t == format!("{site} player widget")
+/// Whether a Qobuz link's title is only what Qobuz calls every public page ("Open Qobuz"): a card
+/// read from the page has that and nothing of the song.
+fn only_the_site(uri: &str, title: Option<&str>) -> bool {
+    title.is_some_and(|t| matches!(t.trim(), "Open Qobuz" | "Qobuz Player Widget"))
+        && service_link(uri, false).is_some_and(|l| l.service == "qobuz")
 }
 
 /// A card's title, `None` when it names only the service ([`only_the_site`]).
 fn card_title(c: &pm_pubky::pinakes::Card) -> Option<String> {
-    c.name
-        .clone()
-        .filter(|t| !only_the_site(&c.uri, Some(t), c.artist_hint().as_deref()))
+    c.name.clone().filter(|t| !only_the_site(&c.uri, Some(t)))
 }
 
 /// Name a service's item that has no title from the service itself; what is known stays.
@@ -824,7 +813,7 @@ async fn pinakes_cached_lookup(
                 .and_then(|j| serde_json::from_str::<(i64, DiscoverItem)>(&j).ok())
             {
                 let mut it = it;
-                if only_the_site(u, it.title.as_deref(), it.artist.as_deref()) {
+                if only_the_site(u, it.title.as_deref()) {
                     it.title = None;
                 }
                 // Rows Pinakes did not know yet are looked at again after ten minutes.
@@ -1030,9 +1019,9 @@ pub(crate) fn described_before(
             .ok()
             .flatten()
             .and_then(|j| serde_json::from_str::<(i64, DiscoverItem)>(&j).ok());
-        if let Some((_, mut it)) = kept.filter(|(_, it)| {
-            it.title.is_some() && !only_the_site(u, it.title.as_deref(), it.artist.as_deref())
-        }) {
+        if let Some((_, mut it)) =
+            kept.filter(|(_, it)| it.title.is_some() && !only_the_site(u, it.title.as_deref()))
+        {
             it.in_library = None;
             found.insert((*u).to_string(), it);
         }
@@ -1088,7 +1077,13 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], cached_only: bo
                         let ttl = if it.pinakes_id.is_some() { 86_400 } else { 600 };
                         now - *at < ttl
                     })
-                    .map(|(_, it)| it)
+                    .map(|(_, mut it)| {
+                        // (no title: the page asks for the song's own name next)
+                        if only_the_site(u, it.title.as_deref()) {
+                            it.title = None;
+                        }
+                        it
+                    })
                     .unwrap_or_else(|| bare_item(u))
             })
             .collect();
@@ -1105,20 +1100,25 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], cached_only: bo
             fresh.push((u.clone(), it));
         }
     }
-    // A card without a name (its page says only the service's): the service names it, a few per call
-    let mut asked = 0;
-    for u in &uris {
-        let Some(it) = found.get_mut(u).filter(|it| it.title.is_none()) else {
-            continue;
-        };
-        if asked >= 20 || service_link(u, false).is_none() {
-            continue;
-        }
-        asked += 1;
-        if name_from_service(s, it).await {
-            fresh.push((u.clone(), it.clone()));
-        }
+    // A Qobuz card without a name (its page says only the service's): Qobuz names it, a few per
+    // call and together no longer than one slow answer; the others keep their link for now
+    let nameless: Vec<(String, DiscoverItem)> = uris
+        .iter()
+        .filter_map(|u| Some((u.clone(), found.get(u)?.clone())))
+        .filter(|(u, it)| it.title.is_none() && service_link(u, false).is_some_and(|l| l.service == "qobuz"))
+        .take(20)
+        .collect();
+    let mut named = futures_util::stream::iter(
+        nameless
+            .into_iter()
+            .map(|(u, mut it)| async move { name_from_service(s, &mut it).await.then_some((u, it)) }),
+    )
+    .buffer_unordered(6);
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+    while let Ok(Some(one)) = tokio::time::timeout_at(until, named.next()).await {
+        fresh.extend(one);
     }
+    drop(named);
     // Ask Pinakes to read them (paced), so their groups and tags come next time.
     crate::pinakes_reader::resolve_later(s, unknown_to_pinakes);
     {
@@ -1210,7 +1210,13 @@ pub(crate) async fn describe_from_provider(s: &NodeState, u: &str) -> Option<Dis
             (a.name, None, a.image, Vec::new())
         }
     } else {
-        let src = svc.item(s, &svc_item_id(&l)).await.ok()?;
+        // (a name is never worth a sign-in: a refusal here changes nothing at Qobuz's)
+        let src = if l.service == "qobuz" {
+            crate::qobuz::item_quietly(s, &svc_item_id(&l)).await
+        } else {
+            svc.item(s, &svc_item_id(&l)).await
+        }
+        .ok()?;
         (src.title, src.creator, src.image, src.tracks)
     };
     // A track link's item is its album; the song is its one track

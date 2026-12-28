@@ -90,6 +90,7 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
     let album = serde_json::json!({"id": "0060253780968", "title": "Random Access Memories", "artist": {"name": "Daft Punk"}, "upc": "0886443927087",
         "release_date_original": "2013-05-17", "image": {"large": "https://img/600.jpg"}, "maximum_bit_depth": 24, "maximum_sampling_rate": 88.2,
         "tracks": {"items": [{"id": 5966783, "title": "Get Lucky", "track_number": 8, "duration": 369, "performer": {"name": "Daft Punk"}, "isrc": "USQX91300108"}]}});
+    let names_asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let mock = Router::new()
         .route("/login", get(|| async { "<script src=\"/resources/1.2.3-a004/bundle.js\"></script>" }))
         .route("/resources/1.2.3-a004/bundle.js", get(move || { let bundle = bundle.clone(); async move { bundle } }))
@@ -123,7 +124,20 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
             Json(serde_json::json!({"albums": {"items": [album.clone()]}, "tracks": {"items": [{"id": 5966783, "title": "Get Lucky", "duration": 369, "performer": {"name": "Daft Punk"}, "isrc": "USQX91300108", "album": album}]},
                 "artists": {"items": [{"id": 36819, "name": "Daft Punk"}]}}))
         } } }))
-        .route("/track/get", get({ let album = album.clone(); move || { let mut t = album["tracks"]["items"][0].clone(); t["album"] = album.clone(); async move { Json(t) } } }))
+        .route("/track/get", get({ let (album, asked) = (album.clone(), names_asked.clone()); move |headers: HeaderMap, Query(q): Query<std::collections::HashMap<String, String>>| {
+            let mut t = album["tracks"]["items"][0].clone();
+            t["album"] = album.clone();
+            asked.lock().unwrap().push(q["track_id"].clone());
+            async move {
+                assert_eq!(headers["x-user-auth-token"], "t-1");
+                match q["track_id"].as_str() {
+                    "404" => (StatusCode::NOT_FOUND, Json(serde_json::json!({}))),
+                    "401" => (StatusCode::UNAUTHORIZED, Json(serde_json::json!({}))),
+                    "60" => { tokio::time::sleep(std::time::Duration::from_secs(60)).await; (StatusCode::OK, Json(t)) }
+                    _ => (StatusCode::OK, Json(t)),
+                }
+            }
+        } }))
         .route("/album/get", get({ let album = album.clone(); move |headers: axum::http::HeaderMap| { let album = album.clone(); async move {
             assert!(headers["user-agent"].to_str().unwrap().contains("Firefox"), "Qobuz gets the browser User-Agent");
             Json(album)
@@ -219,20 +233,24 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
     // Qobuz calls every public page "Open Qobuz": a card read from the page names no song. A row
     // kept with that name has none for someone signed out, and Qobuz names it once signed in.
     let page = "https://open.qobuz.com/track/5966783";
-    let row_kept = pm_sources::types::DiscoverItem {
-        uri: page.into(),
-        title: Some("Open Qobuz".into()),
-        kind: "track".into(),
-        pinakes_id: Some("card".into()),
-        page: Some(page.into()),
-        ..Default::default()
+    let keep = |page: &str| {
+        let row = pm_sources::types::DiscoverItem {
+            uri: page.into(),
+            title: Some("Open Qobuz".into()),
+            kind: "track".into(),
+            pinakes_id: Some("card".into()),
+            page: Some(page.into()),
+            ..Default::default()
+        };
+        let kept = serde_json::to_string(&(pm_library::db::now_unix(), &row)).unwrap();
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(&format!("describe2.{page}"), &kept).unwrap();
     };
-    let kept_at = serde_json::to_string(&(pm_library::db::now_unix(), &row_kept)).unwrap();
-    s.library
-        .lock()
-        .unwrap()
-        .set_setting(&format!("describe2.{page}"), &kept_at)
-        .unwrap();
+    keep(page);
+    // (a long list asks for what is kept first: no name either, so its page asks again)
+    let first = serde_json::json!({"uris": [page], "cached_only": true});
+    let (_, d) = call(&app, "POST", "/v1/discover/describe", Some(first)).await;
+    assert!(d[0]["title"].is_null(), "{d}");
     let ask = serde_json::json!({"uris": [page]});
     let (st, d) = call(&app, "POST", "/v1/discover/describe", Some(ask.clone())).await;
     assert_eq!(st, StatusCode::OK, "{d}");
@@ -247,6 +265,30 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
         "{d}"
     );
     assert!(d[0]["image"].is_string(), "the cover comes with it: {d}");
+    // A song that is gone, or a refusal, is asked for once and signs nobody out
+    names_asked.lock().unwrap().clear();
+    let gone = ["404", "401"].map(|id| format!("https://open.qobuz.com/track/{id}"));
+    gone.iter().for_each(|p| keep(p));
+    for _ in 0..2 {
+        let ask = serde_json::json!({ "uris": gone });
+        let (_, d) = call(&app, "POST", "/v1/discover/describe", Some(ask)).await;
+        assert!(d[0]["title"].is_null() && d[1]["title"].is_null(), "{d}");
+    }
+    let mut seen = std::mem::take(&mut *names_asked.lock().unwrap());
+    seen.sort();
+    assert_eq!(seen, ["401", "404"]);
+    let (_, srcs) = call(&app, "GET", "/v1/sources", None).await;
+    assert_eq!(row(&srcs), "signed in");
+    // Qobuz hangs: the list comes without the name, and the next one doesn't wait
+    let slow = "https://open.qobuz.com/track/60";
+    keep(slow);
+    for within in [9, 2] {
+        let since = std::time::Instant::now();
+        let ask = serde_json::json!({ "uris": [slow] });
+        let (_, d) = call(&app, "POST", "/v1/discover/describe", Some(ask)).await;
+        assert!(d[0]["title"].is_null(), "{d}");
+        assert!(since.elapsed().as_secs() < within, "{:?}", since.elapsed());
+    }
     assert_eq!(st, StatusCode::OK, "{q}");
     assert_eq!(
         (

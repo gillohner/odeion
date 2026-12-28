@@ -886,7 +886,7 @@
   };
   // Albums with nothing to show: says which choice left it empty (Favourites, a quality, or both)
   const albumsNone = (fav, focus, anyFav) => (fav && focus && anyFav ? ['No bookmarked albums of this quality', 'None of your bookmarked albums has a file of this quality.']
-    : fav ? ['No bookmarked albums', 'Open an album and press its heart to see it here.']
+    : fav ? ['No bookmarked albums', 'Open an album and press its bookmark to see it here.']
       : ['No albums of this quality', 'No album has a file of this quality.']);
   // A hearted album MusicBrainz doesn't know yet is kept on this node as album:<id>
   // An album's heart: kept on the node (album:<id>), or on its release or its release group (the
