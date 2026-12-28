@@ -2948,7 +2948,13 @@ async fn a_song_saved_from_tidal_plays_from_qobuz_when_it_stands_higher() {
         )
         .route(
             "/tracks",
-            get(move || async move { Json(serde_json::json!({"data": [tidal_song("11")]})) }),
+            get(
+                move |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                    let here = q["countryCode"] != "JP";
+                    let data: Vec<_> = here.then(|| tidal_song("11")).into_iter().collect();
+                    Json(serde_json::json!({ "data": data }))
+                },
+            ),
         );
     tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     qobuz::set_api_base(&base);
@@ -3046,4 +3052,49 @@ async fn a_song_saved_from_tidal_plays_from_qobuz_when_it_stands_higher() {
         [],
         "TIDAL plays them all: Qobuz isn't asked"
     );
+
+    // Kept per account: Anna on another Qobuz account is not answered with what the first one had
+    {
+        let lib = s.library.lock().unwrap();
+        let other = r#"{"enabled": true, "quality": "max", "session": {"token": "t-anna2", "user_id": "9", "country": "FR", "hires": true}}"#;
+        lib.set_setting(&format!("person.{anna}.{}", qobuz::STATE_KEY), other)
+            .unwrap();
+    }
+    let (_, uris) = queued(anna_is.clone()).await;
+    assert_eq!(uris[0].as_deref(), Some("qobuz:track:551"));
+    let seen = std::mem::take(&mut *asked.lock().unwrap());
+    assert!(
+        seen.iter().any(|(t, q)| t == "t-anna2" && q == "GBDUW0000053"),
+        "asked again: {seen:?}"
+    );
+
+    // TIDAL's answer for one country is not another's
+    let versions = |country: &str| {
+        let user = format!(r#"{{"access_token": "u", "expires_at": 4000000000, "country": "{country}"}}"#);
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(&format!("person.{anna}.tidal.user"), &user)
+            .unwrap();
+        ASKING.scope(anna_is.clone(), crate::tidal::isrc_versions(&s, "GBDUW0000077"))
+    };
+    assert_eq!(versions("DE").await.unwrap().len(), 1);
+    assert_eq!(versions("JP").await.unwrap().len(), 0, "not the German answer");
+
+    // A long collection asks a bounded number a time and goes on at the next opening
+    let many = (0..200)
+        .map(|n| pm_pubky::PlaylistItem::of(format!("https://musicbrainz.org/isrc/GBDUW1{n:06}")))
+        .collect();
+    let long = pm_pubky::Playlist::new("Long", None, None, many);
+    let open = || async {
+        ASKING
+            .scope(anna_is.clone(), crate::play_from::resolve_playlist(&s, &long))
+            .await;
+        let mut q: Vec<String> = asked.lock().unwrap().drain(..).map(|(_, q)| q).collect();
+        q.sort();
+        q
+    };
+    let (first, second) = (open().await, open().await);
+    assert_eq!((first.len(), second.len()), (40, 40));
+    assert!(second.iter().all(|q| !first.contains(q)), "nothing twice");
 }

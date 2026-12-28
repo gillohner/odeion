@@ -2570,19 +2570,21 @@ pub(crate) async fn track_versions(s: &NodeState, track: &pm_model::Track) -> Re
     isrc_versions(s, &isrc.to_string()).await
 }
 
-/// TIDAL tracks with this ISRC (cached per ISRC).
+/// TIDAL tracks with this ISRC (cached per ISRC and country: catalogues differ, so one person's
+/// answer never stands in for someone's in another country).
 pub(crate) async fn isrc_versions(s: &NodeState, isrc: &str) -> Result<Vec<Version>, ApiError> {
     if !creds(s).configured() {
         return Ok(Vec::new());
     }
-    let key = format!("tidal.version.isrc.{isrc}");
+    let country = country(s);
+    let key = format!("tidal.version.isrc.{country}.{isrc}");
     if let Some(v) = cache_get(s, &key) {
         return Ok(v);
     }
     let v = get_json(
         s,
         "/tracks",
-        &[("countryCode", country(s)), ("filter[isrc]", isrc.to_string())],
+        &[("countryCode", country), ("filter[isrc]", isrc.to_string())],
     )
     .await?;
     let out: Vec<Version> = v["data"]

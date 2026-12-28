@@ -1525,12 +1525,12 @@ pub(crate) async fn track_versions(s: &NodeState, track: &pm_model::Track) -> Re
     isrc_versions(s, &isrc.to_string()).await
 }
 
-/// Spotify tracks with this ISRC (cached per ISRC).
+/// Spotify tracks with this ISRC (cached per ISRC and person: what is listed depends on the account).
 pub(crate) async fn isrc_versions(s: &NodeState, isrc: &str) -> Result<Vec<Version>, ApiError> {
     if !creds(s).configured() {
         return Ok(Vec::new());
     }
-    let key = format!("spotify.version.isrc.{isrc}");
+    let key = format!("spotify.version.isrc.{}.{isrc}", crate::accounts::asking().tag());
     if let Some(v) = crate::tidal::cache_get(s, &key) {
         return Ok(v);
     }

@@ -266,24 +266,42 @@ impl StreamingService for Qobuz {
 }
 
 /// How long a song is looked for by its ISRC.
-const ISRC_FOR: Duration = Duration::from_secs(5);
+pub(crate) const ISRC_FOR: Duration = Duration::from_secs(5);
 /// How long what was found is kept, as TIDAL's.
 const ISRC_KEPT: i64 = 7 * 24 * 3600;
+
+/// Where an ISRC's songs are kept: per person and per account that answered (never its token), so
+/// a switch between the node's sign-in and one's own, or to another account, asks again.
+fn isrc_key(who: &Who, sess: &Session, isrc: &str) -> String {
+    let account = sess.user_id.as_deref().unwrap_or_default();
+    let country = sess.country.as_deref().unwrap_or_default();
+    format!("qobuz.version.isrc.{}.{account}.{country}.{isrc}", who.tag())
+}
+
+fn isrc_kept(s: &NodeState, who: &Who, sess: &Session, isrc: &str) -> Option<Vec<Version>> {
+    let kept = who.get(
+        &s.library.lock().expect("library poisoned"),
+        &isrc_key(who, sess, isrc),
+    )?;
+    let (at, v) = serde_json::from_str::<(i64, Vec<Version>)>(&kept).ok()?;
+    (now() - at < ISRC_KEPT).then_some(v)
+}
+
+/// Whether [`isrc_versions`] answers the asking person without a request to Qobuz.
+pub(crate) fn knows_isrc(s: &NodeState, isrc: &str) -> bool {
+    let who = crate::accounts::asking();
+    ready(s, &who).is_ok_and(|(_, sess)| isrc_kept(s, &who, &sess, isrc).is_some())
+}
 
 /// Qobuz's songs with exactly this ISRC, looked up with the asking person's own sign-in and kept per
 /// person: what an account can play depends on its country. A refusal here never signs anyone out.
 pub(crate) async fn isrc_versions(s: &NodeState, isrc: &str) -> Result<Vec<Version>, ApiError> {
     let who = crate::accounts::asking();
     let (app, sess) = ready(s, &who)?;
-    let key = format!("qobuz.version.isrc.{isrc}");
-    let kept = who
-        .get(&s.library.lock().expect("library poisoned"), &key)
-        .and_then(|j| serde_json::from_str::<(i64, Vec<Version>)>(&j).ok());
-    if let Some((at, v)) = kept {
-        if now() - at < ISRC_KEPT {
-            return Ok(v);
-        }
+    if let Some(v) = isrc_kept(s, &who, &sess, isrc) {
+        return Ok(v);
     }
+    let key = isrc_key(&who, &sess, isrc);
     let http = s.http_client();
     let asked = pm_sources::qobuz::tracks_by_isrc(&http, &app, &sess.token, isrc);
     let hits = match tokio::time::timeout(ISRC_FOR, asked).await {

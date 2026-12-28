@@ -874,6 +874,9 @@ fn is_music_link(link: &str) -> bool {
             .is_some_and(|mut s| s.any(|x| matches!(x, "episode" | "show" | "podcast")))
 }
 
+/// The longest article read for its title and text.
+const ARTICLE_BYTES: usize = 512 * 1024;
+
 /// A post's words: an article's are JSON, `{title, body}`, its title and its text.
 struct PostText {
     title: String,
@@ -901,8 +904,20 @@ fn post_text(kind: &str, content: &str) -> PostText {
             text: raw.to_string(),
         };
     }
-    let v: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
-    let title = line(v["title"].as_str().unwrap_or_default());
+    // (only its title and text are read, and one far beyond any article isn't read at all)
+    #[derive(Default, serde::Deserialize)]
+    struct Article {
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        body: Option<String>,
+    }
+    let article: Article = if raw.len() <= ARTICLE_BYTES {
+        serde_json::from_str(raw).unwrap_or_default()
+    } else {
+        Article::default()
+    };
+    let title = line(article.title.as_deref().unwrap_or_default());
     PostText {
         title: if title.is_empty() {
             "Untitled article".into()
@@ -910,7 +925,7 @@ fn post_text(kind: &str, content: &str) -> PostText {
             title
         },
         // (one that can't be read still says what it links to)
-        text: v["body"].as_str().unwrap_or(raw).to_string(),
+        text: article.body.unwrap_or_else(|| raw.to_string()),
     }
 }
 
