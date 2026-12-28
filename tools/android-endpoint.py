@@ -477,10 +477,19 @@ def type_into(pred, what, text, readable=True):
         try:
             until(f"{what} to take the focus", lambda: (find(pred) or "").find('focused="true"') >= 0, timeout=10, every=1)
         except RuntimeError as e:
-            if attempt < 2 or not readable:
+            if attempt < 2:
                 log(f"{e} (attempt {attempt + 1}): tapping again")
                 continue
-            log(f"{e}; typing all the same")
+            if not readable:
+                nodes = ui_nodes()
+                target = next((n for n in nodes if pred(n)), "")
+                other_focused = any(("EditText" in n or 'editable="true"' in n) and not pred(n) and 'focused="true"' in n for n in nodes)
+                if not target or "focused=" in target or other_focused:
+                    log(f"{e} (attempt {attempt + 1}): not typing")
+                    continue
+                log(f"{e}; target omits focus state and no other field has focus, typing")
+            else:
+                log(f"{e}; typing all the same")
         adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * 40)
         adb("shell", "input", "text", text)
         if not readable:

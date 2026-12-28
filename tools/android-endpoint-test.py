@@ -469,6 +469,61 @@ class TypeIntoTests(unittest.TestCase):
                 ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
         self.assertEqual(typed, [], "must never type into an unfocused unreadable field while another EditText is focused")
 
+    def test_unreadable_field_omitting_focus_falls_back_after_final_tap(self):
+        typed = []
+        taps = []
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if fn():
+                return True
+            raise RuntimeError(f"timed out waiting for {what}")
+
+        with patch.object(ep, "tap", side_effect=lambda _p, what: taps.append(what)), \
+                patch.object(ep, "ui_nodes", return_value=[
+                    '<node resource-id="url" class="android.widget.EditText" bounds="[42,700][1042,820]" />',
+                    '<node resource-id="tok" class="android.widget.EditText" password="true" bounds="[42,1151][1042,1270]" />',
+                ]), \
+                patch.object(ep, "until", side_effect=fake_until), \
+                patch.object(ep, "adb", side_effect=lambda *a, **_: typed.append(a) or ""), patch.object(ep, "log"):
+            ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        self.assertEqual(len(taps), 3)
+        self.assertIn(("shell", "input", "text", "secret-tok"), typed)
+
+    def test_unreadable_field_omitting_focus_refuses_while_other_edittext_focused(self):
+        typed = []
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if fn():
+                return True
+            raise RuntimeError(f"timed out waiting for {what}")
+
+        with patch.object(ep, "tap"), \
+                patch.object(ep, "ui_nodes", return_value=[
+                    '<node resource-id="url" class="android.widget.EditText" focused="true" />',
+                    '<node resource-id="tok" class="android.widget.EditText" password="true" bounds="[42,1151][1042,1270]" />',
+                ]), \
+                patch.object(ep, "until", side_effect=fake_until), \
+                patch.object(ep, "adb", side_effect=lambda *a, **_: typed.append(a) or ""), patch.object(ep, "log"):
+            with self.assertRaisesRegex(RuntimeError, "focus"):
+                ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        self.assertEqual(typed, [], "must refuse fallback when another EditText explicitly owns focus")
+
+    def test_unreadable_missing_target_does_not_fall_back(self):
+        typed = []
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if fn():
+                return True
+            raise RuntimeError(f"timed out waiting for {what}")
+
+        with patch.object(ep, "tap"), \
+                patch.object(ep, "ui_nodes", return_value=['<node class="android.view.View" />']), \
+                patch.object(ep, "until", side_effect=fake_until), \
+                patch.object(ep, "adb", side_effect=lambda *a, **_: typed.append(a) or ""), patch.object(ep, "log"):
+            with self.assertRaisesRegex(RuntimeError, "focus"):
+                ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        self.assertEqual(typed, [], "must refuse fallback when the target node is missing")
+
     def test_tap_scrolls_when_clipped_behind_keyboard(self):
         dumps = [
             [
