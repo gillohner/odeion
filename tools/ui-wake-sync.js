@@ -51,6 +51,19 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
   now_playing: song ? { item: song, index: 0, position_ms: 32000, duration_ms: 210000, source_format: fmt, output_format: fmt, signal_path: { stages: [] }, format: { codec: 'FLAC', lossless: true, service: 'library', preview: false } } : null,
 });
 
+const watchConnFlash = () => pageEvaluateWatch();
+function pageEvaluateWatch() {
+  return () => {
+    const bar = document.querySelector('#connbar');
+    window.__connFlashed = !!bar && !bar.hidden;
+    if (!bar || window.__connObs) return;
+    window.__connObs = new MutationObserver(() => {
+      if (!bar.hidden) window.__connFlashed = true;
+    });
+    window.__connObs.observe(bar, { attributes: true, attributeFilter: ['hidden', 'class'] });
+  };
+}
+
 async function setupWakePage(browser, width, { mobile = false, initialTitle = 'Before Sleep', tracks = [fx.track] } = {}) {
   const stateObj = {
     currentZones: [makeZone('living', 'Living Room', 'upnp:living', 'playing', makeSong(1, initialTitle))],
@@ -58,10 +71,13 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
     tracks: [...tracks],
     wsCount: 0,
     ignorePings: false,
+    holdNewWsSnapshot: false,
+    failLibStatus: 0,
     zonesFetches: 0,
     libFetches: 0,
+    transportHits: [],
     lastWs: null,
-    seq: 1,
+    seq: 0,
   };
   const { context, page, state } = await fx.create(browser, width, {
     mobile,
@@ -72,17 +88,26 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
       '/zones/living/queue': { body: stateObj.currentZones[0].queue },
     },
   });
-  await context.route(/\/v1\/(?:zones|info|library\/tracks)(?:\?|$)/, async (r) => {
+  await context.route(/\/v1\/(?:zones(?:\/living\/transport)?|info|library\/tracks)(?:\?|$)/, async (r) => {
     const u = new URL(r.request().url());
     if (u.pathname === '/v1/zones') {
       stateObj.zonesFetches++;
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(stateObj.currentZones) });
+    }
+    if (u.pathname === '/v1/zones/living/transport' && r.request().method() === 'POST') {
+      const b = JSON.parse(r.request().postData() || '{}');
+      stateObj.transportHits.push(b);
+      if (b.action === 'pause') stateObj.currentZones[0].transport = 'paused';
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(stateObj.currentZones[0]) });
     }
     if (u.pathname === '/v1/info') {
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'Fixture node', offline: false, library: { tracks: stateObj.tracks.length, albums: 1, artists: 2, files: stateObj.tracks.length, missing_files: 0 } }) });
     }
     if (u.pathname === '/v1/library/tracks') {
       stateObj.libFetches++;
+      if (stateObj.failLibStatus) {
+        return r.fulfill({ status: stateObj.failLibStatus, contentType: 'application/json', body: JSON.stringify({ error: 'Temporary library error' }) });
+      }
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tracks: stateObj.tracks, next: null }) });
     }
     return r.fallback();
@@ -96,7 +121,9 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
       let j; try { j = JSON.parse(m); } catch { return; }
       if (j.type === 'ping' && !stateObj.ignorePings) ws.send(JSON.stringify({ type: 'pong', id: j.id }));
     });
-    ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'wake-boot', library_rev: 0, zones: stateObj.currentZones }));
+    if (!stateObj.holdNewWsSnapshot || wsId === 1) {
+      ws.send(JSON.stringify({ type: 'snapshot', seq: stateObj.seq, boot: 'wake-boot', library_rev: 0, zones: stateObj.currentZones }));
+    }
   });
   await context.addInitScript(() => {
     const OrigWS = window.WebSocket;
@@ -121,6 +148,8 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
       await fx.go(page, '/');
       await page.waitForFunction(() => document.querySelector('#np .np-title')?.textContent === 'Before App Sleep');
 
+      await sleep(150);
+      await page.evaluate(watchConnFlash());
       const zonesBefore = env.zonesFetches;
       const wsBefore = env.wsCount;
       env.currentZones = [makeZone('living', 'Living Room', 'upnp:living', 'playing', makeSong(11, 'After App Resume'))];
@@ -133,10 +162,11 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
 
       const barUpdated = await until(() => page.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'After App Resume'), 2500);
       const wsReopened = await until(() => env.wsCount > wsBefore, 2500);
-      const connHidden = await page.evaluate(() => document.querySelector('#connbar')?.hidden);
+      await until(() => page.evaluate(() => document.querySelector('#conn')?.dataset.state === 'connected'), 2500);
+      const flashed = await page.evaluate(() => window.__connFlashed);
       check(!!barUpdated && env.zonesFetches > zonesBefore, `app resume [${ENGINE}]: pmdesktop:resumed refreshes /zones without visibilitychange`);
       check(!!wsReopened && state.errors.length === 0, `app resume [${ENGINE}]: dead ws.send exception caught and fresh WS opened cleanly (errors=${state.errors.length})`);
-      check(connHidden === true, `app resume [${ENGINE}]: no red disconnect bar flashed across resume`);
+      check(flashed === false, `app resume [${ENGINE}]: no red disconnect bar flashed across resume`);
 
       env.currentZones = [makeZone('living', 'Living Room', 'upnp:living', 'playing', makeSong(12, 'Live After App Resume'))];
       env.lastWs.send(JSON.stringify({ type: 'zone', seq: ++env.seq, state: env.currentZones[0] }));
@@ -148,7 +178,7 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
       await context.close();
     }
 
-    // 2) Early `pmdesktop:resumed` while visibilityState is still 'hidden' + deferred library refresh
+    // 2) Early `pmdesktop:resumed` while hidden + transient tracks 503 preserves libMissed for visible retry
     {
       const { context, page, state, env } = await setupWakePage(browser, 390, { mobile: true, initialTitle: 'Before Early Resume' });
       await page.setViewportSize({ width: 390, height: 844 });
@@ -165,20 +195,32 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
       await sleep(150);
       check(env.libFetches === libBefore, `app early resume [${ENGINE}]: library redraw stays deferred while hidden`);
 
+      // Transient 503 on early forced resume must keep libMissed armed so visible/focus retries cleanly
+      await sleep(150);
       const zonesBefore = env.zonesFetches;
+      env.failLibStatus = 503;
       env.currentZones = [makeZone('living', 'Living Room', 'upnp:living', 'playing', makeSong(21, 'Early Resume Track'))];
       await page.evaluate(() => { window.dispatchEvent(new Event('pmdesktop:resumed')); });
 
       const zoneUpdated = await until(() => page.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Early Resume Track'), 2500);
-      const libUpdated = await until(() => page.evaluate(() => document.body.innerText.includes('Road Home')), 2500);
+      await until(() => env.libFetches > libBefore, 2500);
+      await sleep(150);
       check(!!zoneUpdated && env.zonesFetches > zonesBefore, `app early resume [${ENGINE}]: forced resume syncs zone even before visibilityState flips`);
-      check(!!libUpdated && env.libFetches > libBefore && state.errors.length === 0, `app early resume [${ENGINE}]: forced resume flushes deferred library refresh`);
+
+      env.failLibStatus = 0;
+      const libAfterFail = env.libFetches;
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      const libRetried = await until(() => env.libFetches > libAfterFail && page.evaluate(() => document.body.innerText.includes('Road Home')), 2500);
+      check(!!libRetried && state.errors.length === 0, `app early resume [${ENGINE}]: failed forced library redraw retries on visible and renders Road Home`);
 
       await fx.cleanCopy(page);
       await context.close();
     }
 
-    // 3) Desktop browser `window` focus without visibilitychange (plus search input focus isolation & stalled ping recovery)
+    // 3) Desktop browser `window` focus + stalled WS replacement preserves link.httpOk after wake HTTP
     {
       const { context, page, state, env } = await setupWakePage(browser, 1280, { initialTitle: 'Before Window Focus' });
       await fx.go(page, '/');
@@ -190,38 +232,47 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
       await sleep(150);
       check(env.zonesFetches === zonesBeforeInput, `desktop focus [${ENGINE}]: focusing an in-page input does not trigger wake sync`);
 
+      await page.evaluate(watchConnFlash());
       const zonesBefore = env.zonesFetches;
       const wsBefore = env.wsCount;
       env.ignorePings = true;
+      env.holdNewWsSnapshot = true;
       env.currentZones = [makeZone('living', 'Living Room', 'upnp:living', 'playing', makeSong(31, 'After Window Focus'))];
       await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
 
       const focusUpdated = await until(() => page.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'After Window Focus'), 2500);
       const wsRecovered = await until(() => env.wsCount > wsBefore, 4000);
-      const connHidden = await page.evaluate(() => document.querySelector('#connbar')?.hidden);
+      // Even before the replacement WS sends its snapshot, link.httpOk stays true so Pause goes straight over HTTP
+      await page.click('#toggle');
+      const sentImmediate = await until(() => env.transportHits.length === 1, 1000);
       check(!!focusUpdated && env.zonesFetches > zonesBefore, `desktop focus [${ENGINE}]: window focus refreshes /zones without visibilitychange`);
-      check(!!wsRecovered && connHidden === true, `desktop focus [${ENGINE}]: unresponsive WS replaced without red banner`);
+      check(!!wsRecovered && !!sentImmediate, `desktop focus [${ENGINE}]: stalled WS replacement preserves HTTP readiness for immediate taps`);
 
       env.ignorePings = false;
+      env.holdNewWsSnapshot = false;
       const liveWs = env.lastWs;
+      liveWs.send(JSON.stringify({ type: 'snapshot', seq: env.seq, boot: 'wake-boot', library_rev: 0, zones: env.currentZones }));
       env.currentZones = [makeZone('living', 'Living Room', 'upnp:living', 'playing', makeSong(32, 'Live Desktop Focus'))];
       liveWs.send(JSON.stringify({ type: 'zone', seq: ++env.seq, state: env.currentZones[0] }));
       const liveFocus = await until(() => page.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Live Desktop Focus'), 2500);
+      const flashed = await page.evaluate(() => window.__connFlashed);
       check(!!wsRecovered && liveWs.__wsId > wsBefore && !!liveFocus && state.errors.length === 0,
         `desktop focus [${ENGINE}]: recovered WS (${wsBefore}->${liveWs.__wsId}) delivers live events`);
+      check(flashed === false, `desktop focus [${ENGINE}]: no red disconnect bar flashed during stalled WS replacement`);
 
       await page.screenshot({ path: path.join(SHOTS, '02-desktop-focused.png') });
       await fx.cleanCopy(page);
       await context.close();
     }
 
-    // 4) Browser `document` resume without visibilitychange + silently closed WS + fresh CONNECTING WS preserved
+    // 4) Browser `document` resume + silently closed WS + fresh CONNECTING WS preserved
     {
       const { context, page, state, env } = await setupWakePage(browser, 1280, { initialTitle: 'Before Doc Resume' });
       await fx.go(page, '/');
       await page.waitForFunction(() => document.querySelector('#np .np-title')?.textContent === 'Before Doc Resume');
 
       await sleep(150);
+      await page.evaluate(watchConnFlash());
       const zonesBefore = env.zonesFetches;
       const wsBefore = env.wsCount;
       env.currentZones = [makeZone('living', 'Living Room', 'upnp:living', 'playing', makeSong(41, 'After Document Resume'))];
@@ -235,9 +286,9 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
 
       const docResumed = await until(() => page.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'After Document Resume'), 2500);
       const wsReplaced = await until(() => env.wsCount > wsBefore, 2500);
-      const connHidden = await page.evaluate(() => document.querySelector('#connbar')?.hidden);
+      const flashed = await page.evaluate(() => window.__connFlashed);
       check(!!docResumed && env.zonesFetches > zonesBefore, `document resume [${ENGINE}]: freeze resume refreshes /zones without visibilitychange`);
-      check(!!wsReplaced && connHidden === true, `document resume [${ENGINE}]: silently closed WS reopened cleanly`);
+      check(!!wsReplaced && flashed === false, `document resume [${ENGINE}]: silently closed WS reopened cleanly without red banner`);
 
       // Fresh CONNECTING socket opened right before a focus/resume wake must not be aborted prematurely
       await sleep(150);

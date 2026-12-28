@@ -226,7 +226,7 @@ def run_ui_tour():
               "apk": apk, "node_bin": node_bin, "package": PKG})
 
 
-def api(method, path, body=None):
+def api(method, path, body=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         NODE + path,
@@ -235,7 +235,7 @@ def api(method, path, body=None):
         headers={"content-type": "application/json", "authorization": f"Bearer {TOKEN}"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"{method} {path}: {e.code} {e.read().decode(errors='replace')}") from None
@@ -472,8 +472,8 @@ def check_status_bar():
     log(f"the node's menu (y={top}) is below the status bar (y<{max(bars)})")
 
 
-def zone_state(zid):
-    return api("GET", f"/v1/zones/{zid}")
+def zone_state(zid, timeout=30):
+    return api("GET", f"/v1/zones/{zid}", timeout=timeout)
 
 
 def stream_music():
@@ -548,7 +548,7 @@ def session_block(text, pkg=PKG):
 def our_session():
     """The app's block in `dumpsys media_session` (kept in the artifact), or ""."""
     text = adb("shell", "dumpsys", "media_session")
-    (out / "media_session.txt").write_text(text)
+    (out / "media_session.txt").write_text(_safe_redact(text))
     return session_block(text)
 
 
@@ -580,23 +580,29 @@ def diagnose(what, zid=None):
     except Exception as e:  # noqa: BLE001
         (out / f"ui-{what}.txt").write_text(_safe_redact(f"(ui_nodes failed: {e})"))
 
-    pz, foc = None, "unknown"
+    pz, foc, lines, sess = None, "unknown", [], []
     try:
         lc = logcat()
         pz = page_zone()
+        lines = [l for l in lc.splitlines() if any(k in l for k in ("media controls", "message port", "player service"))]
+    except Exception as e:  # noqa: BLE001
+        lines = [f"(logcat diagnose failed: {e})"]
+    try:
         _, foc = focus_now()
+    except Exception as e:  # noqa: BLE001
+        foc = f"(focus failed: {e})"
+    try:
         sess = [l.strip() for l in our_session().splitlines()
                 if any(k in l for k in ("package=", "active=", "state=", "metadata", "volumeType="))]
-        lines = [l for l in lc.splitlines() if any(k in l for k in ("media controls", "message port", "player service"))]
-        (out / f"media-{what}.txt").write_text(_safe_redact(
-            "\n".join([f"page_zone={pz}", f"focus={foc}", *lines[-80:], *sess[-20:]])))
     except Exception as e:  # noqa: BLE001
-        (out / f"media-{what}.txt").write_text(_safe_redact(f"(media diagnose failed: {e})"))
+        sess = [f"(media_session failed: {e})"]
+    (out / f"media-{what}.txt").write_text(_safe_redact(
+        "\n".join([f"page_zone={pz}", f"focus={foc}", *lines[-80:], *sess[-20:]])))
 
     zone_summary = "unavailable"
     try:
         zones = api("GET", "/v1/zones", timeout=5)
-        one = zone_state(zid) if zid and not any(z.get("id") == zid for z in zones) else None
+        one = zone_state(zid, timeout=5) if zid and not any(z.get("id") == zid for z in zones) else None
         (out / f"zones-{what}.json").write_text(_safe_redact(json.dumps({"zid": zid, "zone": one, "zones": zones}, indent=2)))
         shown = list(zones) + ([one] if one else [])
         zone_summary = ", ".join(_zone_brief(z) for z in shown) or "none"
@@ -663,9 +669,9 @@ def tap_mini_player():
         named = [m.group(1) or m.group(2) for m in (re.search(r'content-desc="([^"]+)"|text="([^"]+)"', n) for n in seen) if m][-20:]
         summary = diagnose("mini-player")
         if not mini_player_at:
-            raise RuntimeError(f"{e}; {summary}; the screen's dump named: {named}") from None
+            raise RuntimeError(f"{e}; {summary}; the screen's dump named: {_safe_redact(str(named))}") from None
         x, y = mini_player_at
-        log(f"the mini player was not named in the screen's dump (it named: {named}; {summary}); tapping where it was")
+        log(f"the mini player was not named in the screen's dump (it named: {_safe_redact(str(named))}; {summary}); tapping where it was")
     adb("shell", "input", "tap", str(x), str(y))
     log(f"tapped the mini player at {x},{y}")
     time.sleep(1)
@@ -806,15 +812,18 @@ def media_controls(zid, track):
     # A media button: the node's queue moves on and stays playing
     at = zone_state(zid).get("queue_index") or 0
     adb("shell", "input", "keyevent", "KEYCODE_MEDIA_NEXT")
-    until("KEYCODE_MEDIA_NEXT: the node's queue moves on", lambda: (zone_state(zid).get("queue_index") or 0) == at + 1, timeout=20)
     def playing_next():
         z = zone_state(zid)
         return z if z.get("queue_index") == at + 1 and z.get("transport") == "playing" else None
     try:
+        until("KEYCODE_MEDIA_NEXT: the node's queue moves on", lambda: (zone_state(zid).get("queue_index") or 0) == at + 1, timeout=20)
         z_next = until("KEYCODE_MEDIA_NEXT: the next song is playing", playing_next, timeout=15)
-    except (RuntimeError, AppNotResponding):
+    except AppNotResponding:
+        diagnose("after-next", zid)
+        raise
+    except RuntimeError as e:
         summary = diagnose("after-next", zid)
-        raise RuntimeError(f"zone {zid} was not playing after KEYCODE_MEDIA_NEXT ({summary})") from None
+        raise RuntimeError(f"zone {zid} was not playing after KEYCODE_MEDIA_NEXT: {e} ({summary})") from None
     np_next = z_next.get("now_playing") or {}
     log(f"KEYCODE_MEDIA_NEXT reached the node (transport={z_next.get('transport')}, index={z_next.get('queue_index')}, "
         f"pos={np_next.get('position_ms')}, title={(np_next.get('item') or {}).get('title')!r})")

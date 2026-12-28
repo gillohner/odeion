@@ -7,6 +7,7 @@ negative controls ensure a reachable but unauthenticated fixture cannot be accep
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import re
 import subprocess
@@ -411,25 +412,41 @@ class VolumeKeyTests(unittest.TestCase):
 class FailureDiagnosticsTests(unittest.TestCase):
     """Failure logging for zone state, page state, event connection, and stopped-zone detection after NEXT."""
 
-    def test_tap_mini_player_failure_logs_zone_page_and_event_state(self):
+    def fake_urlopen(self, handler):
+        def _open(req, timeout=30):
+            body = json.loads(req.data.decode()) if req.data else None
+            path = req.full_url.removeprefix(ep.NODE)
+            payload = handler(req.get_method(), path, body, timeout)
+
+            class Resp:
+                def __enter__(self_r): return self_r
+                def __exit__(self_r, *_): pass
+                def read(self_r): return json.dumps(payload).encode()
+
+            return Resp()
+
+        return patch.object(ep.urllib.request, "urlopen", side_effect=_open)
+
+    def test_tap_mini_player_failure_logs_zone_page_event_state_and_redacts_token(self):
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp)
             (out_dir / "node.log").write_text(
-                f"2026-12-28T22:00:00Z DEBUG pm_api::events: event stream opened seq=4 token={ep.TOKEN}\n"
-                "2026-12-28T22:01:00Z DEBUG pm_api::events: event stream closed\n"
+                "2026-12-28T22:00:00Z DEBUG pm_api::events: event stream opened seq=4\n"
+                f"2026-12-28T22:01:00Z DEBUG pm_api::events: event stream closed token={ep.TOKEN}\n"
             )
             zones = [{
                 "id": "phone-z",
                 "name": "Phone",
                 "transport": "playing",
                 "queue_index": 1,
-                "error": None,
+                "error": f"bad token {ep.TOKEN}",
                 "now_playing": {"position_ms": 1234, "item": {"title": "Tone"}},
             }]
 
-            def fake_api(method, path, body=None, timeout=15):
+            def fake_node(method, path, body=None, timeout=30):
+                self.assertEqual(timeout, 5)
                 if path == "/v1/zones":
                     return zones
                 if path == "/v1/zones/phone-z":
@@ -438,17 +455,20 @@ class FailureDiagnosticsTests(unittest.TestCase):
 
             fake_lc = (
                 "I/pubky-music: media controls: the page's message port is set up\n"
-                "I/pubky-music:  INFO pm_desktop_lib::media_live: media controls: the page controls this zone zone=browser\n"
+                f"I/pubky-music: media controls: the page controls this zone zone=browser token={ep.TOKEN}\n"
             )
-            screen = ['<node text="Home" bounds="[0,0][320,100]" />', '<node text="Main" bounds="[0,580][320,640]" />']
+            screen = [
+                f'<node text="Home {ep.TOKEN}" bounds="[0,0][320,100]" />',
+                '<node text="Main" bounds="[0,580][320,640]" />',
+            ]
             with patch.object(ep, "out", out_dir), \
                     patch.object(ep, "active_zid", "phone-z"), \
                     patch.object(ep, "mini_player_at", []), \
                     patch.object(ep, "ui_nodes", return_value=screen), \
-                    patch.object(ep, "logcat", return_value=fake_lc), \
-                    patch.object(ep, "our_session", return_value=f"package={ep.PKG}\nactive=true\n"), \
+                    patch.object(ep, "adb", return_value=f"package={ep.PKG}\nactive=true token={ep.TOKEN}\n"), \
                     patch.object(ep, "focus_now", return_value=(True, f"the app has the focus ({ep.PKG})")), \
-                    patch.object(ep, "api", side_effect=fake_api), \
+                    patch.object(ep, "logcat", return_value=fake_lc), \
+                    self.fake_urlopen(fake_node), \
                     patch.object(ep, "until", side_effect=RuntimeError("timed out waiting for the mini player")), \
                     patch.object(ep, "log"):
                 with self.assertRaises(RuntimeError) as ctx:
@@ -458,15 +478,46 @@ class FailureDiagnosticsTests(unittest.TestCase):
             self.assertNotIn(ep.TOKEN, msg)
             self.assertIn("page_zone=browser", msg)
             self.assertIn("phone-z:playing", msg)
-            self.assertIn("event stream closed", msg)
-            self.assertTrue((out_dir / "ui-mini-player.txt").is_file())
-            self.assertTrue((out_dir / "zones-mini-player.json").is_file())
-            events_txt = (out_dir / "events-mini-player.txt").read_text()
-            self.assertIn("event stream closed", events_txt)
-            self.assertNotIn(ep.TOKEN, events_txt)
+            self.assertIn("event stream closed token=[redacted]", msg)
+            for name in ("ui-mini-player.txt", "media-mini-player.txt", "zones-mini-player.json", "events-mini-player.txt", "media_session.txt"):
+                txt = (out_dir / name).read_text()
+                self.assertNotIn(ep.TOKEN, txt, f"token leaked in {name}")
+            self.assertIn("page_zone=browser", (out_dir / "media-mini-player.txt").read_text())
 
-    def test_media_controls_fails_when_zone_stopped_after_next(self):
-        # Calls media_controls up to KEYCODE_MEDIA_NEXT with the zone moving from index 0 to index 1 but stopped.
+    def test_diagnose_never_masks_failure_when_node_and_adb_fail(self):
+        import tempfile, urllib.error
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            fake_lc = "I/pubky-music: media controls: the page's message port is set up\nmedia controls: the page controls this zone zone=browser\n"
+            with patch.object(ep, "out", out_dir), \
+                    patch.object(ep, "active_zid", "phone-z"), \
+                    patch.object(ep, "mini_player_at", []), \
+                    patch.object(ep, "ui_nodes", side_effect=RuntimeError("adb offline")), \
+                    patch.object(ep, "focus_now", side_effect=RuntimeError("adb no displays")), \
+                    patch.object(ep, "our_session", side_effect=RuntimeError("adb no session")), \
+                    patch.object(ep, "logcat", return_value=fake_lc), \
+                    patch.object(ep.urllib.request, "urlopen", side_effect=urllib.error.URLError("connection refused")), \
+                    patch.object(ep, "open_picker", return_value=False), \
+                    patch.object(ep, "until", side_effect=RuntimeError("timed out waiting for the mini player")), \
+                    patch.object(ep, "adb"), \
+                    patch.object(ep, "log"), patch.object(ep.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, "timed out waiting for the mini player"):
+                    ep.tap_mini_player()
+                # Partial logcat diagnostics must survive focus_now/our_session adb failures
+                media_txt = (out_dir / "media-mini-player.txt").read_text()
+                self.assertIn("page_zone=browser", media_txt)
+                self.assertIn("connection refused", (out_dir / "zones-mini-player.json").read_text())
+
+                with patch.object(ep, "time") as t_mod:
+                    t_mod.time.side_effect = [0, 100, 100, 200, 200, 300, 300, 400]
+                    with self.assertRaisesRegex(RuntimeError, "timed out waiting for Null output"):
+                        ep.pick("Null output", "Null output")
+                self.assertTrue((out_dir / "zones-picker.json").is_file())
+
+    def test_media_controls_fails_when_zone_stopped_after_next_using_real_api(self):
+        import tempfile
+
         z_states = {
             "before": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "playing", "queue_index": 0, "volume": {"percent": 0}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
             "paused": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "paused", "queue_index": 0, "volume": {"percent": 7}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
@@ -478,7 +529,7 @@ class FailureDiagnosticsTests(unittest.TestCase):
         cur = ["before"]
         stream = [0, 15]
 
-        def fake_api(method, path, body=None, timeout=15):
+        def fake_node(method, path, body=None, timeout=30):
             if method == "POST" and path.endswith("/transport"):
                 if body.get("action") == "pause":
                     cur[0] = "paused"
@@ -499,6 +550,8 @@ class FailureDiagnosticsTests(unittest.TestCase):
                 cur[0] = "vol1"
             elif args == ("shell", "input", "keyevent", "KEYCODE_MEDIA_NEXT"):
                 cur[0] = "after_next_stopped"
+            elif args[:3] == ("shell", "dumpsys", "media_session"):
+                return f"package={ep.PKG}\nactive=true\nstate=PlaybackState {{state=PLAYING(3)}}\nTone\n"
             return ""
 
         def fake_until(what, fn, timeout=60, every=1.0):
@@ -507,20 +560,67 @@ class FailureDiagnosticsTests(unittest.TestCase):
                 return v
             raise RuntimeError(f"timed out waiting for {what}")
 
-        with patch.object(ep, "api", side_effect=fake_api), \
-                patch.object(ep, "adb", side_effect=fake_adb), \
-                patch.object(ep, "our_session", return_value=f"package={ep.PKG}\nactive=true\nstate=PlaybackState {{state=PLAYING(3)}}\nTone\n"), \
-                patch.object(ep, "set_stream_music", side_effect=lambda *_: (cur.__setitem__(0, "zero"), (0, 15))[1]), \
-                patch.object(ep, "stream_music", side_effect=lambda: tuple(stream)), \
-                patch.object(ep, "press_volume_up", side_effect=lambda: fake_adb("shell", "input", "keyevent", "KEYCODE_VOLUME_UP")), \
-                patch.object(ep, "shot"), \
-                patch.object(ep, "lock_screen"), \
-                patch.object(ep, "until", side_effect=fake_until), \
-                patch.object(ep, "diagnose", return_value="phone-z:stopped(idx=1,err='stream ended')"), \
-                patch.object(ep, "log"), \
-                patch.object(ep.time, "sleep"):
-            with self.assertRaisesRegex(RuntimeError, "not playing after KEYCODE_MEDIA_NEXT"):
-                ep.media_controls("phone-z", {"id": 1, "title": "Tone"})
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            with patch.object(ep, "out", out_dir), \
+                    self.fake_urlopen(fake_node), \
+                    patch.object(ep, "adb", side_effect=fake_adb), \
+                    patch.object(ep, "set_stream_music", side_effect=lambda *_: (cur.__setitem__(0, "zero"), (0, 15))[1]), \
+                    patch.object(ep, "stream_music", side_effect=lambda: tuple(stream)), \
+                    patch.object(ep, "press_volume_up", side_effect=lambda: fake_adb("shell", "input", "keyevent", "KEYCODE_VOLUME_UP")), \
+                    patch.object(ep, "shot"), \
+                    patch.object(ep, "lock_screen"), \
+                    patch.object(ep, "until", side_effect=fake_until), \
+                    patch.object(ep, "ui_nodes", return_value=[]), \
+                    patch.object(ep, "log"), \
+                    patch.object(ep.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, "phone-z:stopped.*stream ended"):
+                    ep.media_controls("phone-z", {"id": 1, "title": "Tone"})
+                self.assertTrue((out_dir / "zones-after-next.json").is_file())
+
+    def test_media_controls_preserves_app_not_responding_on_next(self):
+        import tempfile
+
+        z_states = {
+            "before": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "playing", "queue_index": 0, "volume": {"percent": 0}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "paused": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "paused", "queue_index": 0, "volume": {"percent": 7}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "zero": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "paused", "queue_index": 0, "volume": {"percent": 0}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "vol1": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "paused", "queue_index": 0, "volume": {"percent": 7}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "resumed": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "playing", "queue_index": 0, "volume": {"percent": 0}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+        }
+        cur = ["before"]
+        stream = [0, 15]
+
+        def fake_node(method, path, body=None, timeout=30):
+            if method == "POST" and path.endswith("/transport"):
+                cur[0] = "paused" if body.get("action") == "pause" else "resumed"
+                return {}
+            if method == "POST" and path.endswith("/volume"):
+                stream[0] = 0
+                cur[0] = "zero"
+                return {}
+            return [z_states[cur[0]]] if path == "/v1/zones" else z_states[cur[0]]
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if "KEYCODE_MEDIA_NEXT" in what:
+                raise ep.AppNotResponding("Odeion isn't responding")
+            return fn() or (_ for _ in ()).throw(RuntimeError(what))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(ep, "out", Path(tmp)), \
+                    self.fake_urlopen(fake_node), \
+                    patch.object(ep, "adb", side_effect=lambda *a, **_: f"package={ep.PKG}\nactive=true\nstate=PlaybackState {{state=PLAYING(3)}}\nTone\n" if a[:3] == ("shell", "dumpsys", "media_session") else ""), \
+                    patch.object(ep, "set_stream_music", side_effect=lambda *_: (cur.__setitem__(0, "zero"), (0, 15))[1]), \
+                    patch.object(ep, "stream_music", side_effect=lambda: (stream.__setitem__(0, 1) or (1, 15) if cur[0] == "vol1" else tuple(stream))), \
+                    patch.object(ep, "press_volume_up", side_effect=lambda: cur.__setitem__(0, "vol1")), \
+                    patch.object(ep, "shot"), \
+                    patch.object(ep, "lock_screen"), \
+                    patch.object(ep, "until", side_effect=fake_until), \
+                    patch.object(ep, "ui_nodes", return_value=[]), \
+                    patch.object(ep, "log"), \
+                    patch.object(ep.time, "sleep"):
+                with self.assertRaises(ep.AppNotResponding):
+                    ep.media_controls("phone-z", {"id": 1, "title": "Tone"})
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@
       // puts the focus on the new Try again or the heading, retryPage)
       $$('[data-failed] [data-retry]', main).forEach((b) => { if (!b.onclick) b.onclick = (ev) => busy(b, () => retryPage(() => { if (state.drawnPage === v) state.drawnPage = null; return render(); }, null, b.closest('[data-failed]') || b), ev); });
     } catch (e) {
+      state.redrawFailed = true;
       if ((listMine && listStale(v, listMine)) || (drawStale && drawStale())) { // (an older list's or playlist draw's error over a newer one)
         // (Settings or Sources, still open: it ends when the newer draw does, as when its read answers, so Try
         // again's loader or the top line stays until the page is drawn)
@@ -48,7 +49,7 @@
     ws: null, wsAt: 0, up: false, ever: false, attempt: 0, retry: null, retryAt: 0, tick: null, ping: null,
     pingId: 0, pingSent: 0, awaiting: false, missed: 0, rtt: null, pongs: false, loaded: false,
     seq: null, boot: null, libRev: null, downSince: 0, waiters: [],
-    httpOk: false, httpFallback: false, httpPoll: null, httpWsRetry: null, httpPollCount: 0,
+    httpOk: false, wakeHttpOk: false, httpFallback: false, httpPoll: null, httpWsRetry: null, httpPollCount: 0,
     connectTimer: null, wakePingTimer: null, wakeUntil: 0, wakeWsRetried: false, wakePongP: null, wakeDone: null, wsFailures: 0, zonesFailures: 0, zonesOkStreak: 0,
   };
   const HOLD_MS = 8000;
@@ -136,7 +137,7 @@
   const goneDown = () => {
     if (signedOut()) return; // the Log in screen, not a dropped link
     if (phoneMode()) return; // (the phone's own backend has no events socket to drop)
-    link.up = false; link.httpOk = false; clearInterval(link.ping); link.awaiting = false;
+    link.up = false; link.httpOk = false; link.wakeHttpOk = false; clearInterval(link.ping); link.awaiting = false;
     clearTimeout(link.connectTimer); link.connectTimer = null;
     clearTimeout(link.wakePingTimer); link.wakePingTimer = null;
     if (!link.downSince) link.downSince = Date.now();
@@ -156,7 +157,9 @@
   };
   const reopenSocket = () => {
     dropSocket();
-    link.up = false; link.httpOk = false; clearInterval(link.ping); link.awaiting = false;
+    link.up = false;
+    if (!link.httpFallback && !link.wakeHttpOk) link.httpOk = false;
+    clearInterval(link.ping); link.awaiting = false;
     openEvents();
   };
   const stopHttpFallback = () => {
@@ -249,7 +252,8 @@
       return false;
     }
     noteZonesOk();
-    link.httpOk = true; link.ever = true; link.downSince = 0; clearInterval(link.tick);
+    link.httpOk = true; if (reason === 'wake') link.wakeHttpOk = true;
+    link.ever = true; link.downSince = 0; clearInterval(link.tick);
     setConn('ok', nodeLabel());
     flushWaiters();
     await applyZonesHttp(zonesRes.value, reason, seq);
@@ -348,7 +352,7 @@
   const libraryRedraw = () => {
     // (the redraw below comes before the new song count, songsChanged)
     api('GET', '/info').then((i) => { state.info = i; watchScan(i); if (link.up) setConn('ok', nodeLabel()); songsChanged(); }).catch(() => {});
-    if (['albums', 'tracks', 'artists', 'home', 'favourites', 'album', 'artist', 'playlists', 'playlist', 'genre'].includes(state.view)) render();
+    if (['albums', 'tracks', 'artists', 'home', 'favourites', 'album', 'artist', 'playlists', 'playlist', 'genre'].includes(state.view)) return render();
   };
   const libraryChangedNow = () => { libraryForget(); libraryRedraw(); };
   // The node says so after every write to the library (an import: once per file). A hidden tab
@@ -371,7 +375,12 @@
   };
   const flushMissedLib = (force = false) => {
     if (!libMissed || (!force && document.visibilityState === 'hidden')) return;
-    libMissed = false; clearTimeout(libLater); libLater = null; libActed = performance.now(); libraryRedraw();
+    libMissed = false; clearTimeout(libLater); libLater = null; libActed = performance.now();
+    const genAt = navGen;
+    state.redrawFailed = false;
+    Promise.resolve(libraryRedraw()).finally(() => {
+      if (state.redrawFailed && navGen === genAt) libMissed = true;
+    });
   };
   let resolveZonesReady = null;
   let zonesReadyPromise = new Promise((r) => { resolveZonesReady = r; });
@@ -385,7 +394,7 @@
     link.wakePongP = null;
     stopHttpFallback();
     lastSocketSeq = ++zonesReadSeq;
-    link.httpOk = true; link.wsFailures = 0; link.zonesFailures = 0; link.zonesOkStreak = 0;
+    link.httpOk = true; link.wakeHttpOk = false; link.wsFailures = 0; link.zonesFailures = 0; link.zonesOkStreak = 0;
     if (state.pendingTransport) state.pendingTransport.clear();
     const first = link.boot == null;
     const restarted = !first && ev.boot != null && ev.boot !== link.boot;
@@ -956,6 +965,7 @@
     if (phoneMode()) { renderBar(); return; }
     link.wakeUntil = now + WAKE_GRACE_MS;
     link.wakeWsRetried = false;
+    link.wakeHttpOk = false;
     clearWakePong();
     const wp = refreshStateHttp('wake').then((ok) => {
       if (!ok && !link.up && Date.now() >= link.wakeUntil) goneDown();
