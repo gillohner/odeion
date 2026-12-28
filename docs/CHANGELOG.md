@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-28
 
+- **Returning to Odeion or unlocking your phone now refreshes the active zone and keeps live updates running even when the browser or WebView does not emit a visibility event.** Test: `tools/ui-wake-sync.js`.
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.
 - **A song saved or tagged as a Qobuz link shows its name, artist and cover** when you are signed in to Qobuz, instead of *Open Qobuz*, the name Qobuz gives all its public pages.
 - **Bookmarks show a bookmark instead of a heart,** on songs, albums and artists, in *Now playing*, in menus and beside bookmarked songs, in the app's own colour. Nothing else changes: your bookmarks stay as they are. Test: `tools/ui-song-heart.js`.

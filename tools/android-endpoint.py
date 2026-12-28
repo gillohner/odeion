@@ -556,11 +556,70 @@ def zone_percent(zid):
     return (zone_state(zid).get("volume") or {}).get("percent")
 
 
-def diagnose(what):
-    """The screen's nodes and the media-controls log lines, kept in the artifact (ui-/media-<what>.txt)."""
-    (out / f"ui-{what}.txt").write_text("\n".join(ui_nodes(evidence=True)))
-    lines = [l for l in logcat().splitlines() if "media controls" in l or "message port" in l]
-    (out / f"media-{what}.txt").write_text("\n".join(lines[-80:]))
+active_zid = None
+
+
+def _safe_redact(text):
+    return (text or "").replace(TOKEN, "[redacted]") if TOKEN else (text or "")
+
+
+def _zone_brief(z):
+    np = z.get("now_playing") or {}
+    item = np.get("item") or {}
+    err = f",err={z['error']!r}" if z.get("error") else ""
+    return (f"{z.get('id')}:{z.get('transport')}(idx={z.get('queue_index')},"
+            f"pos={np.get('position_ms')},title={item.get('title')!r}{err})")
+
+
+def diagnose(what, zid=None):
+    """Capture the screen, media-controls logcat, zone state, and node event-stream state into
+    artifacts (ui-/media-/zones-/events-<what>), returning a redacted one-line summary."""
+    zid = zid or active_zid
+    try:
+        (out / f"ui-{what}.txt").write_text(_safe_redact("\n".join(ui_nodes(evidence=True))))
+    except Exception as e:  # noqa: BLE001
+        (out / f"ui-{what}.txt").write_text(_safe_redact(f"(ui_nodes failed: {e})"))
+
+    pz, foc = None, "unknown"
+    try:
+        lc = logcat()
+        pz = page_zone()
+        _, foc = focus_now()
+        sess = [l.strip() for l in our_session().splitlines()
+                if any(k in l for k in ("package=", "active=", "state=", "metadata", "volumeType="))]
+        lines = [l for l in lc.splitlines() if any(k in l for k in ("media controls", "message port", "player service"))]
+        (out / f"media-{what}.txt").write_text(_safe_redact(
+            "\n".join([f"page_zone={pz}", f"focus={foc}", *lines[-80:], *sess[-20:]])))
+    except Exception as e:  # noqa: BLE001
+        (out / f"media-{what}.txt").write_text(_safe_redact(f"(media diagnose failed: {e})"))
+
+    zone_summary = "unavailable"
+    try:
+        zones = api("GET", "/v1/zones", timeout=5)
+        one = zone_state(zid) if zid and not any(z.get("id") == zid for z in zones) else None
+        (out / f"zones-{what}.json").write_text(_safe_redact(json.dumps({"zid": zid, "zone": one, "zones": zones}, indent=2)))
+        shown = list(zones) + ([one] if one else [])
+        zone_summary = ", ".join(_zone_brief(z) for z in shown) or "none"
+    except Exception as e:  # noqa: BLE001
+        (out / f"zones-{what}.json").write_text(_safe_redact(json.dumps({"zid": zid, "error": str(e)}, indent=2)))
+        zone_summary = f"error:{e}"
+
+    ev_summary = "none"
+    try:
+        log_path = out / "node.log"
+        node_lines = _safe_redact(log_path.read_text(errors="replace")).splitlines() if log_path.is_file() else []
+        ev_lines = [l for l in node_lines if "event stream" in l or "pm_api::events" in l]
+        kept = [l for l in node_lines if any(k in l for k in ("event stream", "pm_api::events", "ERROR", "WARN"))]
+        (out / f"events-{what}.txt").write_text("\n".join((kept or node_lines)[-80:]))
+        if ev_lines:
+            ev_summary = f"{len(ev_lines)} ({ev_lines[-1].strip()[-80:]})"
+    except Exception as e:  # noqa: BLE001
+        (out / f"events-{what}.txt").write_text(_safe_redact(f"(events diagnose failed: {e})"))
+        ev_summary = f"error:{e}"
+
+    summary = _safe_redact(f"page_zone={pz or 'unknown'}; focus={foc}; zones=[{zone_summary}]; events={ev_summary}")
+    log(f"diagnose({what}): {summary}")
+    return summary
 
 
 def open_picker():
@@ -602,10 +661,11 @@ def tap_mini_player():
         mini_player_at[:] = [x, y]
     except RuntimeError as e:
         named = [m.group(1) or m.group(2) for m in (re.search(r'content-desc="([^"]+)"|text="([^"]+)"', n) for n in seen) if m][-20:]
+        summary = diagnose("mini-player")
         if not mini_player_at:
-            raise RuntimeError(f"{e}; the screen's dump named: {named}") from None
+            raise RuntimeError(f"{e}; {summary}; the screen's dump named: {named}") from None
         x, y = mini_player_at
-        log(f"the mini player was not named in the screen's dump (it named: {named}); tapping where it was")
+        log(f"the mini player was not named in the screen's dump (it named: {named}; {summary}); tapping where it was")
     adb("shell", "input", "tap", str(x), str(y))
     log(f"tapped the mini player at {x},{y}")
     time.sleep(1)
@@ -662,8 +722,8 @@ def pick(name, what):
         log(f"{what} not in the screen's dump (try {attempt + 1}): the picker again")
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         time.sleep(2)
-    diagnose("picker")
-    raise RuntimeError(f"timed out waiting for {what}")
+    summary = diagnose("picker")
+    raise RuntimeError(f"timed out waiting for {what} ({summary})")
 
 
 def app_in_front(displays, pkg=PKG):
@@ -706,6 +766,8 @@ def press_volume_up():
 
 def media_controls(zid, track):
     """The system's media controls while the phone's zone plays (see the module's doc)."""
+    global active_zid
+    active_zid = zid
     title = track.get("title") or ""
     def playing():
         s = our_session()
@@ -741,11 +803,21 @@ def media_controls(zid, track):
     adb("shell", "cmd", "statusbar", "collapse", check=False)
     lock_screen(title)
 
-    # A media button: the node's queue moves on
+    # A media button: the node's queue moves on and stays playing
     at = zone_state(zid).get("queue_index") or 0
     adb("shell", "input", "keyevent", "KEYCODE_MEDIA_NEXT")
     until("KEYCODE_MEDIA_NEXT: the node's queue moves on", lambda: (zone_state(zid).get("queue_index") or 0) == at + 1, timeout=20)
-    log("KEYCODE_MEDIA_NEXT reached the node")
+    def playing_next():
+        z = zone_state(zid)
+        return z if z.get("queue_index") == at + 1 and z.get("transport") == "playing" else None
+    try:
+        z_next = until("KEYCODE_MEDIA_NEXT: the next song is playing", playing_next, timeout=15)
+    except (RuntimeError, AppNotResponding):
+        summary = diagnose("after-next", zid)
+        raise RuntimeError(f"zone {zid} was not playing after KEYCODE_MEDIA_NEXT ({summary})") from None
+    np_next = z_next.get("now_playing") or {}
+    log(f"KEYCODE_MEDIA_NEXT reached the node (transport={z_next.get('transport')}, index={z_next.get('queue_index')}, "
+        f"pos={np_next.get('position_ms')}, title={(np_next.get('item') or {}).get('title')!r})")
 
     # A network zone chosen in the page: the volume keys are its own volume
     if not page_picker:
@@ -1357,7 +1429,8 @@ enabled = false
 """)
     # The developer outputs (a null output with a percent volume: a network zone for the volume
     # keys), and the volume read back every second
-    env = {**os.environ, "PM_DEV_OUTPUTS": "1", "PM_VOLUME_POLL_MS": "1000"}
+    env = {**os.environ, "PM_DEV_OUTPUTS": "1", "PM_VOLUME_POLL_MS": "1000",
+           "RUST_LOG": os.environ.get("RUST_LOG", "info,pm_api::events=debug")}
     node = subprocess.Popen([node_bin, "--config", str(out / "node.toml"), "serve"],
                             stdout=open(out / "node.log", "w"), stderr=subprocess.STDOUT, env=env)
     try:

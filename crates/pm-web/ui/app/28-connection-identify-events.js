@@ -45,7 +45,7 @@
   const WS_RETRY_IN_FALLBACK_MS = 15000;
   const WAKE_GRACE_MS = 3000;
   const link = {
-    ws: null, up: false, ever: false, attempt: 0, retry: null, retryAt: 0, tick: null, ping: null,
+    ws: null, wsAt: 0, up: false, ever: false, attempt: 0, retry: null, retryAt: 0, tick: null, ping: null,
     pingId: 0, pingSent: 0, awaiting: false, missed: 0, rtt: null, pongs: false, loaded: false,
     seq: null, boot: null, libRev: null, downSince: 0, waiters: [],
     httpOk: false, httpFallback: false, httpPoll: null, httpWsRetry: null, httpPollCount: 0,
@@ -153,6 +153,11 @@
     clearWakePong();
     const ws = link.ws; link.ws = null;
     if (ws) { ws.onopen = ws.onclose = ws.onmessage = ws.onerror = null; try { ws.close(); } catch {} }
+  };
+  const reopenSocket = () => {
+    dropSocket();
+    link.up = false; link.httpOk = false; clearInterval(link.ping); link.awaiting = false;
+    openEvents();
   };
   const stopHttpFallback = () => {
     clearInterval(link.httpPoll); link.httpPoll = null;
@@ -321,7 +326,12 @@
     const ws = link.ws; if (!ws || ws.readyState !== 1) return;
     if (link.awaiting && link.pongs && ++link.missed >= 2) { dropSocket(); goneDown(); return; }
     link.pingId++; link.pingSent = performance.now(); link.awaiting = true;
-    ws.send(JSON.stringify({ type: 'ping', id: link.pingId }));
+    try { ws.send(JSON.stringify({ type: 'ping', id: link.pingId })); }
+    catch {
+      // A suspended socket can fail synchronously on send before `onclose` runs.
+      if (Date.now() < link.wakeUntil) reopenSocket();
+      else { dropSocket(); goneDown(); }
+    }
   };
   // Favourites' and the queue's empty states pick their button by whether the library has songs
   // (favWayOn: Open Songs or Add music, canShuffleMine: Shuffle my music); a new song count from
@@ -359,7 +369,10 @@
     libLastNav = navGen;
     if (!libLater) libLater = setTimeout(() => { libLater = null; if (libLastNav !== navGen) return; if (document.visibilityState === 'hidden') { libMissed = true; return; } libActed = performance.now(); libraryRedraw(); }, wait);
   };
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible' || !libMissed) return; libMissed = false; clearTimeout(libLater); libLater = null; libActed = performance.now(); libraryRedraw(); });
+  const flushMissedLib = (force = false) => {
+    if (!libMissed || (!force && document.visibilityState === 'hidden')) return;
+    libMissed = false; clearTimeout(libLater); libLater = null; libActed = performance.now(); libraryRedraw();
+  };
   let resolveZonesReady = null;
   let zonesReadyPromise = new Promise((r) => { resolveZonesReady = r; });
   state.whenZonesReady = (ms = 5000) => (state.zonesSeen ? Promise.resolve(true) : Promise.race([zonesReadyPromise.then(() => true), new Promise((r) => setTimeout(() => r(false), ms))]));
@@ -785,6 +798,7 @@
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/v1/events${tokenQ()}`);
     link.ws = ws;
+    link.wsAt = Date.now();
     const connectMs = Math.min(16000, WS_CONNECT_MS + Math.min(link.wsFailures, 6) * 2000);
     const armConnectTimer = (ms) => {
       clearTimeout(link.connectTimer);
@@ -813,8 +827,7 @@
         if (link.httpFallback) return;
         if (Date.now() < link.wakeUntil && !link.wakeWsRetried) {
           link.wakeWsRetried = true;
-          link.up = false; link.httpOk = false; clearInterval(link.ping); link.awaiting = false;
-          openEvents();
+          reopenSocket();
           return;
         }
         // Only fall back on close immediately when WS has never succeeded (proxy blocking upgrades);
@@ -929,8 +942,9 @@
   // Phones and laptops suspend sockets in the background: ask the node over HTTP immediately on wake,
   // verify the socket via a short ping, drop & reopen if stuck, and avoid flashing a red banner on normal wakes.
   let lastWakeAt = 0;
-  const wakeSync = () => {
-    if (document.visibilityState === 'hidden' || signedOut()) return;
+  const wakeSync = (force = false) => {
+    if ((!force && document.visibilityState === 'hidden') || signedOut()) return;
+    flushMissedLib(force);
     if (!link.loaded) {
       if (link.retry) retryNow();
       return;
@@ -953,21 +967,23 @@
       link.awaiting = false;
       clearTimeout(link.wakePingTimer);
       link.wakePongP = new Promise((resolve) => { link.wakeDone = resolve; });
+      const pingWs = link.ws;
       sendPing();
+      if (link.ws !== pingWs) return;
       link.wakePingTimer = setTimeout(() => {
         clearWakePong();
-        if (!link.awaiting || !link.ws) return;
-        dropSocket(); link.up = false; link.httpOk = false; clearInterval(link.ping); link.awaiting = false;
-        openEvents();
+        if (!link.awaiting || link.ws !== pingWs) return;
+        reopenSocket();
       }, WAKE_PING_MS);
-    } else if (!link.httpFallback || !link.ws || link.ws.readyState !== 0) {
+    } else if (!link.ws || link.ws.readyState !== 0 || (!link.httpFallback && (!link.wsAt || (now - link.wsAt) >= WAKE_PING_MS))) {
       clearTimeout(link.retry); link.retry = null; clearRetryAt(); link.attempt = 0;
-      link.up = false; link.httpOk = false; clearInterval(link.ping); link.awaiting = false;
-      dropSocket();
-      openEvents();
+      reopenSocket();
     }
   };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wakeSync(); });
+  document.addEventListener('resume', () => { wakeSync(); });
   window.addEventListener('pageshow', () => { wakeSync(); });
+  window.addEventListener('focus', () => { wakeSync(); });
+  window.addEventListener('pmdesktop:resumed', () => { wakeSync(true); });
   connect();
 })();
