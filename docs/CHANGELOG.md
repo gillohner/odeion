@@ -4,6 +4,13 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-28
+
+- **Qobuz is in *Settings › Playback › Where songs play from*,** behind TIDAL until you move it, for the node's owner and for everyone with music access; an order you saved stays as it is and gets Qobuz right behind TIDAL. With Qobuz above TIDAL, a song in a collection that was saved as a TIDAL link, or by its MusicBrainz or ISRC link, plays from Qobuz with your own sign-in when Qobuz has exactly that recording, else from the next service. The first time, a long collection takes a little longer to show where its songs play from. Tests: `crates/pm-api/src/play_from.rs`, `crates/pm-api/src/tests/qobuz_flows.rs`.
+- **A TIDAL song's page shows the cover under *On the album*,** instead of the title's letters. Test: `crates/pm-api/src/tests/tidal_flows.rs`.
+- **Tags are smaller on a phone and on touch screens:** as high as on pubky.app, with ×, the move icon, + and *+N more* to match, on every page that shows tags. A tap still reaches them on 44 px of height, and no two of them share a place. Test: `tools/ui-tag-chip.js`.
+- **Search lists only Pubky posts that link to music,** a page of a music service or of MusicBrainz, or a music post on Pubky; before, any post with the word in it was listed. An article now shows its title instead of `{"title":…`. Tests: `crates/pm-api/src/search.rs`, `crates/pm-api/src/tests/discover_search.rs`.
+
 ### 2026-12-27
 
 - **Songs that Odeion recognises for sure are matched to MusicBrainz on their own, without waiting for you to confirm them,** also when MusicBrainz lists a live version, a remix or a second artist name beside the right one. Songs that were waiting are checked again once after the update. Odeion still asks when the sound and the file's tags name different songs. A wrong pick can be corrected on the song, and automatic matches are not written into your files.

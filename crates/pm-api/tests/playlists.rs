@@ -1232,7 +1232,7 @@ async fn items_resolve_their_source_with_pins_and_orders() {
     assert_eq!(pf["own_order"], false);
     assert_eq!(
         pf["order"]["order"],
-        serde_json::json!(["library", "tidal", "spotify", "jamendo"])
+        serde_json::json!(["library", "tidal", "qobuz", "spotify", "jamendo"])
     );
     let items = pf["items"].as_array().unwrap();
     assert_eq!(items[0]["plays_from"]["service"], "library");
@@ -1288,7 +1288,7 @@ async fn items_resolve_their_source_with_pins_and_orders() {
         &app,
         "PUT",
         &format!("/v1/playlists/{id}/order"),
-        Some(serde_json::json!({"order": ["qobuz"]})),
+        Some(serde_json::json!({"order": ["soundcloud"]})),
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -1301,7 +1301,7 @@ async fn items_resolve_their_source_with_pins_and_orders() {
     .await;
     assert_eq!(
         d["playlist"]["source_order"],
-        serde_json::json!(["spotify", "tidal", "library", "jamendo"])
+        serde_json::json!(["spotify", "tidal", "qobuz", "library", "jamendo"])
     );
     let (_, pf) = call(&app, "GET", &format!("/v1/playlists/{id}/play-from"), None).await;
     assert_eq!(
@@ -1337,7 +1337,7 @@ async fn items_resolve_their_source_with_pins_and_orders() {
     .await;
     assert_eq!(
         o["order"],
-        serde_json::json!(["tidal", "library", "spotify", "jamendo"])
+        serde_json::json!(["tidal", "qobuz", "library", "spotify", "jamendo"])
     );
     assert_eq!(o["services"][0]["connected"], false);
     let (_, o) = call(&app, "GET", "/v1/play-order", None).await;

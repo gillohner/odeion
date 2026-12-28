@@ -251,7 +251,7 @@
           const over = labels.length > MATCH_ALL_MAX;
           // The picked tags, whatever the answer is (loading, an error, nothing found): tap one for
           // only that tag, × takes it out (owner, 2026-11-12: "allow removing tags being looked for")
-          const picked = labels.length > 1 ? `<div class="chips" id="tagpicked" role="group" aria-label="Tags looked for" style="margin-bottom:14px">${labels.map((l) => tagChip(l, { attrs: `data-tag-solo="${esc(l)}"`, title: `Only ${l}`, del: `data-tag-rm="${esc(l)}"` })).join('')}</div>` : '';
+          const picked = labels.length > 1 ? `<div class="chips" id="tagpicked" role="group" aria-label="Tags looked for">${labels.map((l) => tagChip(l, { attrs: `data-tag-solo="${esc(l)}"`, title: `Only ${l}`, del: `data-tag-rm="${esc(l)}"` })).join('')}</div>` : '';
           const [backView, backName] = homeFallback();
           main.innerHTML = backBtn(backView, backName) + pageHead(labels.map((l) => '#' + l).join(' + '), null, can('owner_music') && labels.length && !over ? `<button class="btn sm" id="tagmkcol">${icon('plus')} Make a collection</button>` : '') + picked + '<div id="tagcotags"></div><div id="tagbody">' + (over ? `<p class="muted small">A tag page matches up to ${MATCH_ALL_MAX} tags.</p>` : '<div class="skeleton" style="height:400px"></div>') + '</div>';
           $('[data-back]', main).onclick = () => goBack(backView);

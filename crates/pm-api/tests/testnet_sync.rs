@@ -866,7 +866,7 @@ async fn another_node_opens_and_copies_a_shared_playlist() {
     );
     assert_eq!(
         copy["playlist"]["source_order"],
-        serde_json::json!(["tidal", "library", "spotify", "jamendo"])
+        serde_json::json!(["tidal", "qobuz", "library", "spotify", "jamendo"])
     );
     // A private playlist is not readable
     call(

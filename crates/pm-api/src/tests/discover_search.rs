@@ -3981,7 +3981,8 @@ async fn search_lists_playlists_people_posts_and_formats() {
         )
         .route(
             "/nexus/v0/search/posts/by_content",
-            get(|| async { Json(serde_json::json!([{"post_key": "author1:0033", "score": 1.0}])) }),
+            // the best match says nothing about a song, only the words
+            get(|| async { Json(serde_json::json!([{"post_key": "author1:0011", "score": 3.0}, {"post_key": "author1:0033", "score": 1.0}, {"post_key": "author1:0055", "score": 0.5}])) }),
         )
         .route(
             "/nexus/v0/search/posts/by_tag/{t}",
@@ -3993,8 +3994,14 @@ async fn search_lists_playlists_people_posts_and_formats() {
         )
         .route(
             "/nexus/v0/stream/posts/by_ids",
-            post(|| async {
-                Json(serde_json::json!([{"details": {"id": "0033", "author": "author1", "content": "Great music tonight\nand more", "uri": "pubky://author1/pub/pubky.app/posts/0033", "kind": "short"}}]))
+            post(|Json(b): Json<serde_json::Value>| async move {
+                let all = [
+                    ("0011", "short", "Great music tonight, no link".to_string()),
+                    ("0033", "short", "Great music tonight\nhttps://open.spotify.com/track/4DVu7YgHVJaeN0C7HNpy2q".to_string()),
+                    ("0055", "long", serde_json::json!({"title": "Ten songs for the night", "body": "Start with https://tidal.com/track/183487328/u"}).to_string()),
+                ];
+                let asked = b["post_ids"].to_string();
+                Json(all.iter().filter(|(id, _, _)| asked.contains(id)).map(|(id, kind, content)| serde_json::json!({"details": {"id": id, "author": "author1", "content": content, "uri": format!("pubky://author1/pub/pubky.app/posts/{id}"), "kind": kind, "attachments": null}, "relationships": {"replied": null, "reposted": null, "mentioned": []}})).collect::<Vec<_>>())
             }),
         )
         .route(
@@ -4093,6 +4100,9 @@ async fn search_lists_playlists_people_posts_and_formats() {
     assert_eq!(posts["hits"][0]["title"], "Great music tonight");
     assert_eq!(posts["hits"][0]["subtitle"], "Author One");
     assert_eq!(posts["hits"][0]["page"], "https://pubky.app/post/author1/0033");
+    // only posts that link to music; an article is named by its title, never its JSON
+    assert_eq!(posts["hits"][1]["title"], "Ten songs for the night", "{posts}");
+    assert_eq!(posts["hits"].as_array().map(Vec::len), Some(2), "{posts}");
     // `tag:` is `#`: tags only, posts carrying the tag included (a tag no other test searches:
     // answers are cached per process)
     let (sources, _) = lines(app.clone(), "/v1/search?q=tag%3Alofi".into()).await;

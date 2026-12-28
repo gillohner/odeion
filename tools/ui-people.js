@@ -166,25 +166,32 @@ const PEOPLE = { homeserver: { configured: true, reachable: true, version: '0.6.
       await page.keyboard.press('Escape');
       if (phone) { await page.keyboard.press('Escape'); await page.locator('#nowplaying').waitFor({ state: 'hidden' }); }
 
-      // S4 and S5: the song page's tag chips are 44 px to touch on a phone (40 on a tablet), and adding one says it is public
-      const tagMin = phone ? 44 : 40;
+      // S4 and S5: the song page's tag chips take a press on 44 px of height on a phone and a tablet (drawn 32 px), and adding one says it is public
+      const reachH = (e) => {
+        e.scrollIntoView({ block: 'center', behavior: 'instant' });
+        const b = e.getBoundingClientRect(); const cx = b.left + b.width / 2; const cy = b.top + b.height / 2;
+        const on = (y) => { const h = document.elementFromPoint(cx, y); return !!h && (h === e || e.contains(h)); };
+        const out = (s) => { let d = 0; while (d < 60 && on(cy + s * (d + 0.5))) d += 0.5; return d; };
+        return out(-1) + out(1);
+      };
+      const tagMin = 43.5;
       await page.route(/\/v1\/tags(\?.*)?$/, (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { tags: [{ label: 'chill' }] } }) : r.fallback()));
       await page.goto(`${BASE}/song/lib-1`);
       await page.locator('#htags .ptag.own').first().waitFor();
       // Once Pubky's answer is in (no placeholders) nothing redraws the chips under the measurement
       for (let i = 0; i < 100 && await page.locator('#htags .tag-skel').count(); i++) await page.waitForTimeout(100);
       const h = await page.locator('#htags .ptag.own').first().evaluate((e) => e.getBoundingClientRect().height);
-      assert.ok(h >= tagMin, `a tag chip is ${tagMin} px to touch at ${width} (${h})`);
+      assert.ok(Math.abs(h - 32) < 0.6, `a tag chip is drawn 32 px high at ${width} (${h})`);
       for (const part of ['.chiplink', '.chipx']) {
-        const ph = await page.locator(`#htags .ptag.own ${part}`).first().evaluate((e) => e.getBoundingClientRect().height);
-        assert.ok(ph >= tagMin, `a tag chip's ${part} is ${tagMin} px to touch at ${width} (${ph})`);
+        const ph = await page.locator(`#htags .ptag.own ${part}`).first().evaluate(reachH);
+        assert.ok(ph >= tagMin, `a tag chip's ${part} takes a press on 44 px of height at ${width} (${ph})`);
       }
       await page.locator('#htags [data-htag-plus]').first().click();
       assert.match(await page.locator('#htags .tag-hint').textContent(), /Tags are public on Pubky/);
       await page.goto(`${BASE}/genres`);
       await page.locator('[data-mytag]').first().waitFor();
-      const g = (await page.locator('[data-mytag]').first().boundingBox()).height;
-      assert.ok(g >= tagMin, `Your Pubky tags are ${tagMin} px to touch at ${width} (${g})`);
+      const g = await page.locator('[data-mytag]').first().evaluate(reachH);
+      assert.ok(g >= tagMin, `Your Pubky tags take a press on 44 px of height at ${width} (${g})`);
       overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       assert.ok(overflow <= 0, `no sideways scroll on Genres at ${width} px (${overflow})`);
       assert.deepEqual(errors, []);

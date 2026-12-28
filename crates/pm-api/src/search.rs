@@ -824,7 +824,99 @@ async fn people(s: &Arc<NodeState>, q: &str, limit: u32) -> Result<Found, String
     Ok((hits, Vec::new()))
 }
 
-/// Posts on Pubky whose text matches the term, or that carry the `#tag` (Nexus).
+/// How many posts are read, in one request, to find those about music.
+const POSTS_READ: u32 = 50;
+
+/// The links in a text, each from its scheme to the next space, quote or bracket.
+fn links_in(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || "<>\"'`()[]{}|\\".contains(c))
+        .filter_map(|w| {
+            ["https://", "http://", "pubky"]
+                .iter()
+                .filter_map(|p| w.find(p))
+                .min()
+                .map(|at| &w[at..])
+        })
+}
+
+/// Whether a link names music: a page of a music service or of MusicBrainz, or a music item on Pubky
+/// (`/pub/music/`). A service's front page, a podcast and a plain YouTube video don't.
+fn is_music_link(link: &str) -> bool {
+    if let Some(rest) = link.strip_prefix("pubky") {
+        let rest = rest.strip_prefix("://").unwrap_or(rest);
+        return rest
+            .split_once('/')
+            .is_some_and(|(key, path)| key.len() == 52 && path.starts_with("pub/music/"));
+    }
+    let Ok(u) = url::Url::parse(link) else {
+        return false;
+    };
+    let Some(host) = u.host_str().filter(|_| matches!(u.scheme(), "http" | "https")) else {
+        return false;
+    };
+    let h = host.trim_start_matches("www.");
+    let service = music_link_host(h)
+        || matches!(
+            h,
+            "qobuz.com"
+                | "open.qobuz.com"
+                | "play.qobuz.com"
+                | "soundcloud.com"
+                | "m.soundcloud.com"
+                | "on.soundcloud.com"
+                | "audius.co"
+                | "jamendo.com"
+        );
+    service
+        && u.path().len() > 1
+        && !u
+            .path_segments()
+            .is_some_and(|mut s| s.any(|x| matches!(x, "episode" | "show" | "podcast")))
+}
+
+/// A post's words: an article's are JSON, `{title, body}`, its title and its text.
+struct PostText {
+    title: String,
+    text: String,
+}
+
+fn post_text(kind: &str, content: &str) -> PostText {
+    let raw = content.trim();
+    let line = |t: &str| {
+        t.lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .to_string()
+    };
+    let article = (kind == "long" || kind.is_empty()) && raw.starts_with('{');
+    if !article {
+        let title = line(raw);
+        return PostText {
+            title: if title.is_empty() {
+                "Untitled post".into()
+            } else {
+                title
+            },
+            text: raw.to_string(),
+        };
+    }
+    let v: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+    let title = line(v["title"].as_str().unwrap_or_default());
+    PostText {
+        title: if title.is_empty() {
+            "Untitled article".into()
+        } else {
+            title
+        },
+        // (one that can't be read still says what it links to)
+        text: v["body"].as_str().unwrap_or(raw).to_string(),
+    }
+}
+
+/// Posts on Pubky whose text matches the term, or that carry the `#tag` (Nexus). Only those that
+/// link to music, in their text, as what they embed or attached: Search is about music, and the
+/// word alone ("album", "play") is in all kinds of posts.
 async fn posts(s: &Arc<NodeState>, q: &str, limit: u32) -> Result<Found, String> {
     nexus_ready()?;
     let d = s
@@ -835,7 +927,7 @@ async fn posts(s: &Arc<NodeState>, q: &str, limit: u32) -> Result<Found, String>
     let found = match tags.first() {
         // One tag: Nexus' own list. Several: posts carrying all of them (each tag's list, kept
         // where they meet, in the first tag's order)
-        Some(label) if tags.len() == 1 => nexus.posts_by_tag(label, limit.min(10)).await,
+        Some(label) if tags.len() == 1 => nexus.posts_by_tag(label, POSTS_READ).await,
         Some(_) => {
             let lists =
                 futures_util::future::join_all(tags.iter().take(5).map(|l| nexus.posts_by_tag(l, 100))).await;
@@ -858,7 +950,7 @@ async fn posts(s: &Arc<NodeState>, q: &str, limit: u32) -> Result<Found, String>
                         None => Ok(first
                             .into_iter()
                             .filter(|k| rest.iter().all(|r| r.contains(k)))
-                            .take(limit.min(10) as usize)
+                            .take(POSTS_READ as usize)
                             .collect()),
                     }
                 }
@@ -879,7 +971,7 @@ async fn posts(s: &Arc<NodeState>, q: &str, limit: u32) -> Result<Found, String>
             if term.trim().chars().count() < 2 {
                 return Ok((Vec::new(), Vec::new()));
             }
-            nexus.posts_by_content(term.trim(), limit.min(10)).await
+            nexus.posts_by_content(term.trim(), POSTS_READ).await
         }
     };
     let keys = match found {
@@ -887,7 +979,15 @@ async fn posts(s: &Arc<NodeState>, q: &str, limit: u32) -> Result<Found, String>
         Err(pm_pubky::nexus::NexusError::NotFound) => Vec::new(),
         Err(e) => return Err(nexus_error(e)),
     };
-    let views = nexus.posts_by_ids(&keys).await.map_err(|e| e.to_string())?;
+    let mut views = nexus.posts_by_ids(&keys).await.map_err(|e| e.to_string())?;
+    views.retain(|p| {
+        let d = &p.details;
+        let near = d.attachments.iter().flatten().chain(&p.relationships.reposted);
+        links_in(&post_text(&d.kind, &d.content).text)
+            .chain(near.map(String::as_str))
+            .any(is_music_link)
+    });
+    views.truncate(limit.min(10) as usize);
     let authors: Vec<String> = {
         let mut a: Vec<String> = views.iter().map(|p| p.details.author.clone()).collect();
         a.sort();
@@ -905,19 +1005,10 @@ async fn posts(s: &Arc<NodeState>, q: &str, limit: u32) -> Result<Found, String>
         .into_iter()
         .map(|p| {
             let d = p.details;
-            let first = d
-                .content
-                .lines()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("")
-                .trim();
-            let title: String = if first.is_empty() {
-                "Untitled post".to_string()
-            } else if first.chars().count() > 120 {
-                format!("{}…", first.chars().take(119).collect::<String>())
-            } else {
-                first.to_string()
-            };
+            let mut title = post_text(&d.kind, &d.content).title;
+            if title.chars().count() > 120 {
+                title = format!("{}…", title.chars().take(119).collect::<String>());
+            }
             let by = names.get(&d.author).cloned().unwrap_or_else(|| "someone".into());
             SearchHit {
                 kind: "post".into(),
@@ -1592,5 +1683,66 @@ mod ident_tests {
         assert_eq!(text_words("rock Tag:Chill TAG:90s"), "rock");
         assert!(hash_tags("Tag:").is_empty());
         assert_eq!(text_words("rock Tag:"), "rock");
+    }
+}
+
+#[cfg(test)]
+mod post_tests {
+    use super::*;
+
+    #[test]
+    fn only_links_to_music_make_a_post_one_about_music() {
+        let key = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+        let music = [
+            "https://open.spotify.com/track/4DVu7YgHVJaeN0C7HNpy2q?si=1".to_string(),
+            "https://tidal.com/browse/track/446802957?u".into(),
+            "https://play.qobuz.com/album/0060253780968".into(),
+            "https://music.youtube.com/watch?v=85cqCA1DFmI".into(),
+            "https://someone.bandcamp.com/album/x".into(),
+            "https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69".into(),
+            format!("pubky://{key}/pub/music/v1/posts/0033SCZXVEPNG"),
+            format!("pubky{key}/pub/music/v1/posts/0033SCZXVEPNG"),
+        ];
+        for link in &music {
+            assert!(is_music_link(link), "{link}");
+        }
+        let other = [
+            "https://www.youtube.com/watch?v=uuDJYV7D_X8".to_string(),
+            "https://open.spotify.com/episode/0pXQ1MwyTOXp7cu5XcG4hn".into(),
+            "https://open.spotify.com/show/2y6oTLWiId7JmUp6pTjPOS".into(),
+            "https://tidal.com/".into(),
+            "https://nottidal.com/track/1".into(),
+            "https://example.com/?u=https://tidal.com".into(),
+            format!("pubky://{key}/pub/pubky.app/files/0033M8ZE4"),
+            "pubky is about music/pub/music/".into(),
+            "https://".into(),
+        ];
+        for link in &other {
+            assert!(!is_music_link(link), "{link}");
+        }
+        let found = |t: &str| links_in(t).any(is_music_link);
+        assert!(found("Listen: [this](https://tidal.com/track/1), now"));
+        assert!(found("two\\nhttps://tidal.com/track/1\\n#music"));
+        assert!(!found("my pubky, my music, spotify.com and more"));
+    }
+
+    #[test]
+    fn an_article_is_named_by_its_title() {
+        let a = post_text(
+            "long",
+            r#"{"title":"AI maps the sea","body":"First line\nhttps://tidal.com/track/1"}"#,
+        );
+        assert_eq!(a.title, "AI maps the sea");
+        assert!(links_in(&a.text).any(is_music_link));
+        let title = |kind: &str, t: &str| post_text(kind, t).title;
+        assert_eq!(title("long", r#"{"title":"  ","body":"x"}"#), "Untitled article");
+        assert_eq!(title("long", r#"{"title":"cut o"#), "Untitled article");
+        assert_eq!(
+            title("long", "An older article\nin plain words"),
+            "An older article"
+        );
+        assert_eq!(title("short", "\n  Great music\nhttps://x"), "Great music");
+        assert_eq!(title("short", r#"{"a":1} is JSON"#), r#"{"a":1} is JSON"#);
+        assert_eq!(title("short", " "), "Untitled post");
     }
 }

@@ -1364,6 +1364,26 @@ pub async fn search(
     Ok(out)
 }
 
+/// The songs with exactly this ISRC that can be streamed, as Qobuz lists them. Its search takes an
+/// ISRC as words, so what it answers is compared.
+pub async fn tracks_by_isrc(
+    http: &reqwest::Client,
+    app: &App,
+    token: &str,
+    isrc: &str,
+) -> Result<Vec<SourceHit>, CallError> {
+    let query = [("query", isrc.to_string()), ("limit", "10".to_string())];
+    let v = get_json(http, app, token, "track/search", &query).await?;
+    Ok(v["tracks"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["streamable"].as_bool() != Some(false))
+        .filter_map(track_hit)
+        .filter(|h| h.isrc.as_deref().is_some_and(|i| i.eq_ignore_ascii_case(isrc)))
+        .collect())
+}
+
 /// A song's ISRC, when Qobuz has one.
 pub async fn track_isrc(
     http: &reqwest::Client,

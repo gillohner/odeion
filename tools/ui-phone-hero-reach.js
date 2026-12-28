@@ -6,7 +6,7 @@
 //     words opens the song's page for every source. The byline's links above (artist, album) keep
 //     their own boxes, and so does the source line's link out above it (the album here has one), a
 //     press in the top half of the gap above it stays off #iglobal, and the tag + below keeps its own;
-//   * the tag + (.ptag-add, drawn 40 × 40 px) reaches 2 px past its edge (44 × 44 px), and a press
+//   * the tag + (.ptag-add, drawn 36 × 32 px) reaches past its edge (44 × 44 px), and a press
 //     just outside it opens the tag field; the group's name and the chips beside it keep theirs;
 //   * About's "Wikipedia" link (17 px tall) reaches 14 px up and down, 8 px right and 3 px left,
 //     where More's reach (8 px) stops: More keeps its own reach. On a right-to-left page (dir=rtl)
@@ -124,7 +124,7 @@ const reach = (page, sel) => page.evaluate((sel) => {
         const rp = await reach(page, '.item-hero .ptag-add');
         check(rp.w >= 44 && rp.h >= 44, `${w}: the tag + is a 44 × 44 px tap (${rp.w} × ${rp.h}, drawn ${plus.w} × ${plus.h})`);
         check(rp.w <= 45 && rp.h <= 45, `${w}: … and no more, the 8 px between chips mostly stays a gap (${rp.w} × ${rp.h})`);
-        check(Math.abs(plus.w - 40) < 0.5 && Math.abs(plus.h - 40) < 0.5, `${w}: the tag + is still drawn 40 × 40 (${plus.w} × ${plus.h})`);
+        check(Math.abs(plus.w - 36) < 0.5 && Math.abs(plus.h - 32) < 0.5, `${w}: the tag + is drawn 36 × 32, as high as a chip (${plus.w} × ${plus.h})`);
         const name = await rect(page, '.item-hero .tgroup-name');
         const [nm] = await probe(page, [[name.r - 1, name.t + name.h / 2]]);
         check(nm !== '.ptag-add', `${w}: the group's name beside it stays its own (${nm})`);

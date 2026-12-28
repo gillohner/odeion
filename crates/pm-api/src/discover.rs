@@ -651,7 +651,8 @@ pub(crate) async fn play_plan(
                 .and_then(|m| m.isrcs.into_iter().next()),
         };
         if let Some(isrc) = isrc {
-            it.also_on.extend(isrc_versions_for(&s, &isrc, &[]).await);
+            let order = crate::play_from::global_order(&s.library.lock().expect("library poisoned"));
+            it.also_on.extend(isrc_versions_for(&s, &isrc, &[], &order).await);
             res = resolve(&service_access(&s), &it, album_id);
         }
     }
@@ -1280,18 +1281,27 @@ pub(crate) async fn mb_recording_for_isrc(s: &NodeState, isrc: &str) -> Option<M
     mb_recording(s, &format!("https://musicbrainz.org/recording/{mbid}")).await
 }
 
-/// The item's tracks on the connected services, found by ISRC (one per service).
-pub(crate) async fn isrc_versions_for(s: &NodeState, isrc: &str, skip: &[&str]) -> Vec<Version> {
+/// The item's tracks on the connected services, found by ISRC (one per service, in the person's
+/// play order). Qobuz is asked only while nothing before it in the order has the song: its search
+/// is one request a song on the person's own sign-in.
+pub(crate) async fn isrc_versions_for(
+    s: &NodeState,
+    isrc: &str,
+    skip: &[&str],
+    order: &[String],
+) -> Vec<Version> {
     let acc = service_access(s);
     let mut out = Vec::new();
-    if access(&acc, "tidal") == Access::Full && !skip.contains(&"tidal") {
-        if let Ok(v) = crate::tidal::isrc_versions(s, isrc).await {
-            out.extend(v.into_iter().take(1));
-        }
-    }
-    if access(&acc, "spotify") == Access::External && !skip.contains(&"spotify") {
-        if let Ok(v) = crate::spotify::isrc_versions(s, isrc).await {
-            out.extend(v.into_iter().take(1));
+    for svc in order.iter().map(String::as_str).filter(|o| !skip.contains(o)) {
+        let found = match (svc, access(&acc, svc)) {
+            ("tidal", Access::Full) => crate::tidal::isrc_versions(s, isrc).await,
+            ("qobuz", Access::Full) if out.is_empty() => crate::qobuz::isrc_versions(s, isrc).await,
+            ("spotify", Access::External) => crate::spotify::isrc_versions(s, isrc).await,
+            _ => continue,
+        };
+        match found {
+            Ok(v) => out.extend(v.into_iter().take(1)),
+            Err(e) => tracing::debug!(%isrc, svc, "looking a song up by its ISRC: {}", e.message),
         }
     }
     out

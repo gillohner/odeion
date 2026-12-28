@@ -57,7 +57,9 @@ For every change to the page in `crates/pm-web`. The layouts with their measurem
 - **Icons come from `icon()`**, never emoji or symbols in text. Every button has a component class *(lint)*.
 - **Covers carry a small mark** of where the music plays from. No other logos or copied layouts.
 - **Tags look as on pubky.app:** the same colour for the same word (`tools/tag-colour-check.js`), with the
-  people who tagged it. They sit in the top card of a song, album or artist.
+  people who tagged it. They sit in the top card of a song, album or artist. A chip is 32 px high everywhere;
+  a finger's target reaches past it to 44 px in height, and the × and move icon stay close to the label, 28 px
+  wide (`tools/ui-tag-chip.js`).
 
 ## Keyboard and screen readers
 

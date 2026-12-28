@@ -236,10 +236,13 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       const phone = await page.evaluate(() => {
         const m = document.querySelector('#main');
         const mr = m.getBoundingClientRect();
+        // (what is drawn: a chip's touch target reaches 4 px past it, into the page's own margin)
+        document.documentElement.style.setProperty('--tag-reach', 'none');
         const over = [...m.querySelectorAll('.smartedit, .smartedit .field, #smtags, #smtags .ptag, #smtagq, #smseedq, #smrules .smrule input, #smsort')].filter((el) => {
           const r = el.getBoundingClientRect();
           return r.width > 0 && (r.right > mr.right + 1 || el.scrollWidth > el.clientWidth + 1);
         }).map((el) => ({ id: el.id || el.className, r: Math.round(el.getBoundingClientRect().right), mr: Math.round(mr.right), sw: el.scrollWidth, cw: el.clientWidth }));
+        document.documentElement.style.removeProperty('--tag-reach');
         const reach = (sel) => {
           const el = document.querySelector(sel);
           if (!el) return null;

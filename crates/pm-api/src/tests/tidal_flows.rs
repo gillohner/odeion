@@ -3882,3 +3882,56 @@ async fn a_zone_and_a_play_from_the_start_ask_tidal_for_no_sizes() {
     let asks = mock.size_asks.lock().unwrap().clone();
     assert!(asks.is_empty(), "{asks:?}");
 }
+
+/// A TIDAL song's page names its album with the song's own cover: TIDAL's answer about the song has the
+/// album's name and link only, and the row showed the title's letters instead.
+#[tokio::test]
+async fn a_tidal_songs_album_has_the_songs_cover() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let cover = "https://resources.tidal.com/images/a/640x640.jpg";
+    let mock = Router::new()
+        .route(
+            "/v1/oauth2/token",
+            post(|| async { Json(serde_json::json!({"access_token": "app", "expires_in": 14400})) }),
+        )
+        .route(
+            "/tracks/{id}",
+            get(move |Path(id): Path<String>, axum::extract::RawQuery(q): axum::extract::RawQuery| {
+                let q = q.unwrap_or_default();
+                async move {
+                    let mut included = vec![
+                        serde_json::json!({"id": "77", "type": "albums", "attributes": {"title": "Night Drive", "releaseDate": "2022-04-01"}, "relationships": {"coverArt": {"data": [{"id": "art", "type": "artworks"}]}}}),
+                    ];
+                    // (the cover comes only when it is asked for with the album)
+                    if q.contains("coverArt") {
+                        included.push(serde_json::json!({"id": "art", "type": "artworks", "attributes": {"files": [{"href": cover, "meta": {"width": 640, "height": 640}}]}}));
+                    }
+                    Json(serde_json::json!({
+                        "data": {"id": id, "type": "tracks", "attributes": {"title": "Neon", "duration": "PT3M"}, "relationships": {"albums": {"data": [{"id": "77", "type": "albums"}]}}},
+                        "included": included
+                    }))
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.auth_base = base;
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    let user = r#"{"access_token": "u", "expires_at": 4000000000, "country": "DE"}"#;
+    s.library.lock().unwrap().set_setting("tidal.user", user).unwrap();
+    let (st, pg) = call(&router(s), "GET", "/v1/item/song/tidal-224104660", None).await;
+    assert_eq!(st, StatusCode::OK, "{pg}");
+    assert_eq!(pg["image"], cover, "{pg}");
+    assert_eq!(pg["albums"][0]["title"], "Night Drive", "{pg}");
+    assert_eq!(pg["albums"][0]["image"], cover, "{pg}");
+}

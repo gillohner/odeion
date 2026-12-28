@@ -1239,31 +1239,51 @@ html[data-shell="phone"] #notesmore::before { content: ''; position: absolute; i
 /* ---- tags ---- */
 /* Tags as pubky.app draws them (its Tag and TaggedItem): the label's own colour at 0.3, yours with a
    border at 0.5, a glow inside on hover; the people who used it beside it. --tag-bg and --tag-line
-   come with each chip (tagChip in app.js). */
-.ptag { display: inline-flex; align-items: center; gap: var(--sp-1h); height: 32px; max-width: 100%; min-width: 0; padding: 0 var(--sp-3); border-radius: var(--r-sm); border: 1px solid transparent; background: var(--tag-bg, var(--surface-2)); color: var(--fg); font: inherit; font-size: var(--fs-md); font-weight: var(--fw-bold); line-height: 1; cursor: pointer; transition: box-shadow var(--dur-base); }
+   come with each chip (tagChip in app.js). One chip everywhere, 32 px high, on a phone too: there a
+   finger's target reaches past what is drawn, 6 px up and down and 4 px to the sides (--tag-up,
+   --tag-side), so it is 44 px high. Lines of chips stand 12 px apart and chips 8 px, so the targets
+   meet and never overlap. */
+:root { --tag-up: 0px; --tag-side: 0px; --tag-reach: none; }
+html[data-shell="phone"] { --tag-up: 6px; --tag-side: 4px; --tag-reach: ''; }
+@media (pointer: coarse) { :root { --tag-up: 6px; --tag-side: 4px; --tag-reach: ''; } }
+.ptag { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1h); height: 32px; max-width: 100%; min-width: 36px; padding: 0 var(--sp-3); border-radius: var(--r-sm); border: 1px solid transparent; background: var(--tag-bg, var(--surface-2)); color: var(--fg); font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-bold); line-height: 1; cursor: pointer; transition: box-shadow var(--dur-base); }
 .ptag:not(.own):not(.tag-skel):hover { box-shadow: inset 0 0 10px 2px var(--tag-line); }
 .ptag.own { border-color: var(--tag-line); }
 .ptag:focus-visible, .ptag .chiplink:focus-visible, .ptag .chipx:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ptag-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* (the count: lighter than the label, not fainter; at half strength it was under 4:1 on every tag colour) */
 .ptag-n { flex: none; font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
-.ptag .chiplink { gap: var(--sp-1h); height: 100%; min-width: 0; padding: 0; border-radius: 0; color: inherit; font-weight: inherit; }
+/* (with a × the label and each icon are targets of their own, side by side) */
+span.ptag { padding-right: 0; gap: 0; }
+span.ptag:has(> .chiplink) { padding-left: 0; }
+.ptag .chiplink { justify-content: center; gap: var(--sp-1h); height: 100%; min-width: 40px; padding: 0 var(--sp-0h) 0 var(--sp-3); border-radius: 0; color: inherit; font-weight: inherit; }
 .ptag .chiplink:hover { background: none; color: inherit; }
-.ptag .chipx { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 100%; background: none; border: 0; padding: 0; color: inherit; opacity: 0.7; cursor: pointer; font: inherit; font-size: var(--fs-md); }
+.ptag .chipx { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 100%; background: none; border: 0; padding: 0; color: inherit; opacity: 0.7; cursor: pointer; font: inherit; font-size: var(--fs-md); }
 .ptag .chipx:hover { opacity: 1; }
 .ptag .chipx .ic { width: 13px; height: 13px; }
-.ptag-add { width: 32px; padding: 0; justify-content: center; background: transparent; border: 1px dashed var(--line-strong); color: var(--muted); }
+:is(button.ptag, .ptag .chiplink, .ptag .chipx, .tagfaces) { position: relative; }
+:is(button.ptag, .ptag .chiplink, .ptag .chipx)::before, .tagfaces::before { content: var(--tag-reach); position: absolute; inset: calc(-1px - var(--tag-up)) calc(-1px - var(--tag-side)); }
+.ptag .chiplink::before { right: 0; }
+.ptag .chipx::before { left: 0; }
+.ptag .chipx:not(:last-child)::before { right: 0; }
+.tagfaces::before { inset: calc(0px - var(--tag-up)) calc(0px - var(--tag-side)) calc(0px - var(--tag-up)) calc(0px - var(--tag-side) / 2); }
+:is(.tgroup, .np-tags, .chips:has(> .ptag)) { row-gap: max(var(--sp-2), calc(2 * var(--tag-up))); column-gap: var(--sp-2); }
+/* (room for that reach where a button of its own reach stands above or below a line of tags) */
+:is(#mytags > .chips, #tagpicked) { margin-top: calc(var(--sp-2) + var(--tag-up)); }
+.np-pubky .np-tags { margin-block: var(--tag-side); }
+.ptag-add { width: 36px; padding: 0; background: transparent; border: 1px dashed var(--line-strong); color: var(--muted); }
 .ptag-add .ic { width: 16px; height: 16px; }
 .ptag-more { background: var(--surface-2); color: var(--fg-2); font-weight: var(--fw-medium); }
 .tag-skel { width: 72px; cursor: default; background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2)); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
 .tagitem { display: inline-flex; align-items: center; gap: var(--sp-1h); max-width: 100%; min-width: 0; }
-.tagfaces { gap: 0; padding: 0 var(--sp-0h); }
+/* (beside a long tag the tag shortens, never the faces: they would lie over its ×) */
+.tagfaces { flex: none; justify-content: center; gap: 0; min-width: 38px; height: 32px; padding: 0 var(--sp-0h); }
 .tagfaces :is(.face, .facewrap) { width: 28px; height: 28px; }
 .tagfaces :is(.face, .facewrap) + :is(.face, .facewrap), .tagfaces .face-more { margin-left: -8px; }
 .face-more { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--muted); background: var(--bg); color: var(--fg); font-size: var(--fs-xs); font-weight: var(--fw-medium); position: relative; z-index: var(--z-above); }
 /* The item page's tags in its top card: one labelled group per identity (the item, the source link) */
-.htags { display: grid; gap: var(--sp-2); margin-top: var(--sp-3); min-width: 0; }
-.tgroup { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); min-width: 0; }
+.htags { display: grid; gap: max(var(--sp-2), calc(2 * var(--tag-up))); margin-top: var(--sp-3); min-width: 0; }
+.tgroup { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
 .tgroup-name { display: inline-flex; align-items: center; gap: var(--sp-1h); flex: none; min-height: 32px; margin-right: var(--sp-0h); font-size: var(--fs-xs); color: var(--muted); }
 .tgroup > .muted.small { min-height: 32px; display: inline-flex; align-items: center; }
 .hnote { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h) var(--sp-2h); margin: 0; }
@@ -2253,28 +2273,6 @@ html[data-shell="phone"] .sg-other > summary { padding-block: var(--sp-3h); }
 .set-fold > summary::after { content: ''; width: 8px; height: 8px; margin-right: var(--sp-1h); border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(45deg); transition: transform var(--dur-base); }
 .set-fold[open] > summary::after { transform: rotate(225deg); }
 .set-fold:not([open]) > .set-rows { display: none; }
-/* Tag chips: 44 px to touch on phones (40 px on touch screens in the desktop layout) */
-/* Tag chips (tagChip, pubky.app's): × and move a finger-sized target each, the chip a little wider for them */
-html[data-shell="phone"] :is(.ptag:not(.ptag-add), .tagfaces, .tgroup-name) { min-height: 44px; height: auto; }
-html[data-shell="phone"] :is(button.ptag:not(.ptag-add), .tagfaces) { min-width: 44px; justify-content: center; }
-/* (beside a long tag the tag shortens, never the faces: they would lie over its ×) */
-html[data-shell="phone"] .tagfaces { flex: none; }
-html[data-shell="phone"] .ptag-add { width: 40px; min-height: 40px; position: relative; }
-/* The tag + reaches 2 px past its edge (3 px from inside its 1 px border), a 44 px tap, into the 8 px
-   between chips; it stays drawn at 40 */
-html[data-shell="phone"] .ptag-add::before { content: ''; position: absolute; inset: -3px; }
-html[data-shell="phone"] .ptag .chipx { min-width: 44px; }
-html[data-shell="phone"] span.ptag { padding-right: 0; gap: 0; min-height: 44px; }
-html[data-shell="phone"] span.ptag .chiplink { padding-right: var(--sp-1); min-width: 44px; justify-content: center; }
-html[data-shell="phone"] .ptag :is(.chiplink, .chipx) { align-self: stretch; height: auto; min-height: 44px; }
-@media (pointer: coarse) {
-  :is(.ptag, .tagfaces, .tgroup-name) { min-height: 40px; height: auto; }
-  .ptag-add { width: 40px; }
-  .ptag .chipx { min-width: 40px; }
-  span.ptag { padding-right: 0; gap: 0; min-height: 42px; }
-  span.ptag .chiplink { padding-right: var(--sp-1); min-width: 40px; justify-content: center; }
-  .ptag :is(.chiplink, .chipx) { align-self: stretch; height: auto; min-height: 40px; }
-}
 .tag-hint { margin: 0; }
 .switch { appearance: none; -webkit-appearance: none; position: relative; width: 34px; height: 20px; flex: none; margin: 0 var(--sp-1); border-radius: var(--r-pill); background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--line); cursor: pointer; transition: background var(--dur-base); }
 .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--fg-2); transition: transform var(--dur-base), background var(--dur-base); }
@@ -2383,7 +2381,7 @@ html[data-shell="phone"] .ytpanel.small > .ytbox { aspect-ratio: 32 / 9; max-hei
 .np-artbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .np-pubky { margin: var(--sp-3h) 0 var(--sp-1h); display: flex; flex-direction: column; gap: var(--sp-2h); }
 .np-pubky-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
-.np-tags { display: flex; flex-wrap: wrap; gap: var(--sp-1h); align-items: center; }
+.np-tags { display: flex; flex-wrap: wrap; align-items: center; }
 .np-tags .taginput { width: 160px; }
 .fixlist .set-item .sub { white-space: normal; }
 .set-warn { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin: var(--sp-1h) 0; color: var(--warn); }
@@ -2408,6 +2406,8 @@ html[data-shell="phone"] .ytpanel.small > .ytbox { aspect-ratio: 32 / 9; max-hei
    (the tags row starts 16 px down, its + reaches 2 px past its edge). Nothing drawn moves */
 html[data-shell="phone"] .to-global { position: relative; min-height: 26px; }
 html[data-shell="phone"] .to-global > .muted { display: none; }
+/* (its target ends 13 px below it, where the first tags' begins) */
+html[data-shell="phone"] .to-global + .htags { margin-top: calc(13px + var(--tag-up)); }
 html[data-shell="phone"] #iglobal::before { content: ''; position: absolute; inset: -5px 0 -13px; }
 .tagged-by { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 120px; color: var(--accent-strong); }
 .hero .art.monogram { display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,0.88); font-size: var(--fs-art); font-weight: var(--fw-bold); letter-spacing: 0.02em; }
@@ -2841,7 +2841,9 @@ html[data-shell="phone"] .list.queue :is([data-qi], .qmore) { position: relative
 .smrule { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-2) 0; border-top: 1px solid var(--line); }
 .smrule select.input, .smrule input.input, .smartedit p select.input, .smartedit .toolbar select.input, #smtags .input.sm { width: auto; padding: 5px var(--sp-2); font-size: var(--fs-sm); height: auto; }
 #smtags { align-items: center; margin-bottom: 0; }
-#smtags .ptag { display: inline-flex; align-items: center; margin-bottom: 0; font-size: var(--fs-md); color: var(--fg); cursor: default; max-width: 100%; min-width: 0; }
+#smtags .ptag { display: inline-flex; align-items: center; margin-bottom: 0; font-size: var(--fs-sm); color: var(--fg); cursor: default; }
+/* (its label is no button, so the × reaches over it: 44 px wide) */
+#smtags .ptag .chipx::before { left: calc(-3 * var(--tag-side)); }
 #smtags .ptag-l { display: inline; margin-bottom: 0; font-size: inherit; color: inherit; }
 html[data-shell="phone"] #smadd { margin-top: var(--sp-2); }
 @media not all and (pointer: coarse) {
@@ -3806,7 +3808,6 @@ html[data-shell="phone"] .lyric-head .lyric-nudge .icon-btn { width: 48px; heigh
 .np-bsheet .np-facts { margin-top: var(--sp-2); }
 .np-bsheet #npsources .list { border: 0; background: none; margin: 0 -16px; }
 .np-bsheet #npsources .list-row { padding-left: var(--sp-4); padding-right: var(--sp-4); }
-.np-bsheet .np-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .np-bsheet .np-tags .taginput { flex: 1 1 160px; min-height: 48px; }
 /* The toast on a phone: a snackbar the width of the screen less 16 px, its bottom set when shown */
 html[data-shell="phone"] .toast { left: 16px; right: 16px; max-width: none; transform: translateY(8px); }

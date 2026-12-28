@@ -265,6 +265,55 @@ impl StreamingService for Qobuz {
     }
 }
 
+/// How long a song is looked for by its ISRC.
+const ISRC_FOR: Duration = Duration::from_secs(5);
+/// How long what was found is kept, as TIDAL's.
+const ISRC_KEPT: i64 = 7 * 24 * 3600;
+
+/// Qobuz's songs with exactly this ISRC, looked up with the asking person's own sign-in and kept per
+/// person: what an account can play depends on its country. A refusal here never signs anyone out.
+pub(crate) async fn isrc_versions(s: &NodeState, isrc: &str) -> Result<Vec<Version>, ApiError> {
+    let who = crate::accounts::asking();
+    let (app, sess) = ready(s, &who)?;
+    let key = format!("qobuz.version.isrc.{isrc}");
+    let kept = who
+        .get(&s.library.lock().expect("library poisoned"), &key)
+        .and_then(|j| serde_json::from_str::<(i64, Vec<Version>)>(&j).ok());
+    if let Some((at, v)) = kept {
+        if now() - at < ISRC_KEPT {
+            return Ok(v);
+        }
+    }
+    let http = s.http_client();
+    let asked = pm_sources::qobuz::tracks_by_isrc(&http, &app, &sess.token, isrc);
+    let hits = match tokio::time::timeout(ISRC_FOR, asked).await {
+        Ok(hits) => hits.map_err(|e| match e {
+            CallError::Ended(e) => ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()),
+            CallError::Other(e) => e.into(),
+        })?,
+        Err(_) => {
+            return Err(ApiError::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                "Qobuz did not answer in time",
+            ))
+        }
+    };
+    let out: Vec<Version> = hits
+        .into_iter()
+        .map(|h| Version {
+            page: None,
+            source: SOURCE_ID.into(),
+            id: h.id,
+            label: "Qobuz".into(),
+            url: h.url,
+            uri: h.uri,
+        })
+        .collect();
+    let j = serde_json::to_string(&(now(), &out)).expect("serializes");
+    let _ = who.put(&s.library.lock().expect("library poisoned"), &key, Some(&j));
+    Ok(out)
+}
+
 /// How long an artist's top songs are waited for: a Play then still has time for an album instead.
 const TOP_SONGS_FOR: Duration = Duration::from_secs(5);
 

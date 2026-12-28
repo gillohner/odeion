@@ -772,6 +772,13 @@ pub(crate) async fn session_of(s: &NodeState, who: &Who) -> Option<Session> {
     .flatten()
 }
 
+/// A song's ISRC, read with the asking person's own full-tracks sign-in: for a node without a TIDAL app.
+pub(crate) async fn track_isrc(s: &NodeState, id: &str) -> Option<String> {
+    let sess = session_of(s, &crate::accounts::asking()).await?;
+    let asked = pm_sources::tidal::catalog::track_isrc(&s.http_client(), &v1_base(s), &sess, id).await;
+    asked.ok().flatten()
+}
+
 fn token_blocking(
     library: &pm_library::LibraryLock,
     client: &reqwest::blocking::Client,

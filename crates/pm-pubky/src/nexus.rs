@@ -193,6 +193,9 @@ pub struct PostDetails {
     /// Unix milliseconds.
     #[serde(default)]
     pub indexed_at: i64,
+    /// The URIs of what is attached to it (`null` when Nexus has none).
+    #[serde(default)]
+    pub attachments: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -206,6 +209,9 @@ pub struct PostRelationships {
     /// The URI the post replies to.
     #[serde(default)]
     pub replied: Option<String>,
+    /// The URI the post embeds.
+    #[serde(default)]
+    pub reposted: Option<String>,
 }
 
 #[derive(Clone)]

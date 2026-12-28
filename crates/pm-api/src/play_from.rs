@@ -24,11 +24,14 @@ use pm_pubky::{ItemSource, Playlist};
 use std::sync::Arc;
 
 /// The services a play order can name, in the default order.
-pub const ORDER_SERVICES: &[&str] = &["library", "tidal", "spotify", "jamendo"];
+pub const ORDER_SERVICES: &[&str] = &["library", "tidal", "qobuz", "spotify", "jamendo"];
+/// Services that joined the order after people had saved theirs, and the one each stands behind by
+/// default: a saved order without it gets it there, not at the end.
+const JOINED_LATER: &[(&str, &str)] = &[("qobuz", "tidal")];
 const ORDER_KEY: &str = "play.provider_order";
 
 /// Known services first in the given order, unknown names dropped, missing ones appended in the
-/// default order.
+/// default order; one that joined later goes right behind its default neighbour.
 pub fn normalize(order: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for s in order {
@@ -37,9 +40,16 @@ pub fn normalize(order: &[String]) -> Vec<String> {
             out.push(s);
         }
     }
-    for s in ORDER_SERVICES {
+    let later = |s: &str| JOINED_LATER.iter().any(|(new, _)| *new == s);
+    for s in ORDER_SERVICES.iter().filter(|s| !later(s)) {
         if !out.iter().any(|x| x == s) {
             out.push(s.to_string());
+        }
+    }
+    for (new, behind) in JOINED_LATER {
+        if !out.iter().any(|x| x == new) {
+            let at = out.iter().position(|x| x == behind).map_or(out.len(), |i| i + 1);
+            out.insert(at, new.to_string());
         }
     }
     out
@@ -381,7 +391,9 @@ pub(crate) async fn resolve_playlist(s: &Arc<NodeState>, p: &Playlist) -> (Vec<S
         .map(|(it, _)| discover::fill_from_key(s, it, None));
     futures_util::future::join_all(fills).await;
     // Still nothing on a connected service: ask each one by the song's ISRC (an ISRC link, the
-    // library file's, else MusicBrainz's for a recording)
+    // library file's, else MusicBrainz's for a recording). Qobuz is asked only when it would play
+    // the song, so nothing known already plays it from further up in the order; then a service's
+    // own link (a song saved from TIDAL) says its ISRC too.
     let jobs: Vec<(usize, String, Option<String>, Vec<String>)> = described
         .iter()
         .zip(&tracks)
@@ -389,6 +401,9 @@ pub(crate) async fn resolve_playlist(s: &Arc<NodeState>, p: &Playlist) -> (Vec<S
         .filter(|(_, (_, t))| t.is_none())
         .filter_map(|(k, (it, t))| {
             let has = |svc: &str| {
+                if svc == "library" {
+                    return it.in_library.is_some();
+                }
                 it.also_on
                     .iter()
                     .any(|v| discover::service_link(&v.url, false).is_some_and(|l| l.service == svc))
@@ -401,27 +416,43 @@ pub(crate) async fn resolve_playlist(s: &Arc<NodeState>, p: &Playlist) -> (Vec<S
             if discover::access(&acc, "spotify") != Access::External || has("spotify") {
                 skip.push("spotify".into());
             }
-            if skip.len() == 2 {
+            let usable = |svc: &str| {
+                svc == "library" || matches!(discover::access(&acc, svc), Access::Full | Access::External)
+            };
+            let plays_before = order
+                .iter()
+                .take_while(|o| *o != "qobuz")
+                .any(|o| usable(o) && has(o));
+            let ask_qobuz = usable("qobuz") && !has("qobuz") && !plays_before;
+            if !ask_qobuz {
+                skip.push("qobuz".into());
+            }
+            if skip.len() == 3 {
                 return None;
             }
             let isrc = isrc_of(&it.uri, t.as_ref());
-            (isrc.is_some() || it.uri.starts_with("https://musicbrainz.org/recording/"))
-                .then(|| (k, it.uri.clone(), isrc, skip))
+            if isrc.is_some() || it.uri.starts_with("https://musicbrainz.org/recording/") {
+                return Some((k, it.uri.clone(), isrc, skip));
+            }
+            // (a service's own link: only Qobuz is asked, as the others were not before)
+            (ask_qobuz && service_track(&it.uri).is_some())
+                .then(|| (k, it.uri.clone(), None, vec!["tidal".into(), "spotify".into()]))
         })
         .collect();
     let found: Vec<(usize, Vec<Version>)> =
         futures_util::stream::iter(jobs.into_iter().map(|(k, uri, isrc, skip)| {
-            let s = s.clone();
+            let (s, order) = (s.clone(), &order);
             async move {
-                let isrc = match isrc {
-                    Some(i) => Some(i),
-                    None => discover::mb_recording(&s, &uri)
+                let isrc = match (isrc, service_track(&uri)) {
+                    (Some(i), _) => Some(i),
+                    (None, Some((svc, id))) => crate::item::service_isrc(&s, svc, &id).await,
+                    (None, None) => discover::mb_recording(&s, &uri)
                         .await
                         .and_then(|m| m.isrcs.into_iter().next()),
                 };
                 let skip: Vec<&str> = skip.iter().map(String::as_str).collect();
                 let v = match isrc {
-                    Some(i) => discover::isrc_versions_for(&s, &i, &skip).await,
+                    Some(i) => discover::isrc_versions_for(&s, &i, &skip, order).await,
                     None => Vec::new(),
                 };
                 (k, v)
@@ -515,6 +546,13 @@ async fn provider_name(s: &NodeState, url: &str) -> Option<DiscoverItem> {
         let _ = s.library.lock().expect("library poisoned").set_setting(&key, &j);
     }
     Some(it)
+}
+
+/// The song a service's own link names, on the services that say a song's ISRC.
+fn service_track(uri: &str) -> Option<(&'static str, String)> {
+    discover::service_link(uri, false)
+        .filter(|l| l.kind == "track" && matches!(l.service, "tidal" | "deezer" | "spotify"))
+        .map(|l| (l.service, l.id))
 }
 
 /// The ISRC behind an item: its own ISRC link, else its library track's.
@@ -682,10 +720,30 @@ mod tests {
     fn the_order_is_tidied_and_complete() {
         assert_eq!(
             order(&["Spotify", "nope", "spotify"]),
-            ["spotify", "library", "tidal", "jamendo"]
+            ["spotify", "library", "tidal", "qobuz", "jamendo"]
         );
-        assert_eq!(order(&[]), ["library", "tidal", "spotify", "jamendo"]);
-        assert!(checked_order(&["qobuz".into()]).is_err());
+        assert_eq!(order(&[]), ["library", "tidal", "qobuz", "spotify", "jamendo"]);
+        assert!(checked_order(&["soundcloud".into()]).is_err());
+    }
+
+    /// Orders saved before Qobuz was in the list, or sent by an app that doesn't know it.
+    #[test]
+    fn a_saved_order_stays_and_gets_qobuz_behind_tidal() {
+        assert_eq!(
+            order(&["spotify", "tidal", "library", "jamendo"]),
+            ["spotify", "tidal", "qobuz", "library", "jamendo"]
+        );
+        assert_eq!(
+            order(&["jamendo", "spotify", "library", "tidal"]),
+            ["jamendo", "spotify", "library", "tidal", "qobuz"]
+        );
+        // once it is placed it stays there
+        let placed = ["qobuz", "library", "tidal", "spotify", "jamendo"];
+        assert_eq!(order(&placed), placed);
+        assert_eq!(
+            checked_order(&["Qobuz".into(), "tidal".into()]).unwrap()[..2],
+            ["qobuz", "tidal"]
+        );
     }
 
     #[test]

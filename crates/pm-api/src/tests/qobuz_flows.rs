@@ -2894,3 +2894,156 @@ async fn qobuz_tunnel_mock() -> tokio::task::JoinHandle<()> {
     qobuz::set_signin_origin(&base);
     server
 }
+
+/// Qobuz in the play order: a song saved as a TIDAL link, or by its ISRC, plays from Qobuz for whoever
+/// put Qobuz above TIDAL, looked up with their own sign-in; one Qobuz doesn't have, or doesn't answer
+/// for, plays from the next one; and with TIDAL above, Qobuz isn't asked at all.
+#[tokio::test]
+async fn a_song_saved_from_tidal_plays_from_qobuz_when_it_stands_higher() {
+    use crate::accounts::{Who, ASKING};
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let asked2 = asked.clone();
+    let tidal_song = |id: &str| {
+        let isrc = match id {
+            "11" => "GBDUW0000053",
+            "13" => "GBDUW0000055",
+            _ => "GBDUW0000054",
+        };
+        serde_json::json!({"id": id, "type": "tracks", "attributes": {"title": format!("Song {id}"), "isrc": isrc, "duration": "PT3M"}})
+    };
+    let mock = Router::new()
+        .route(
+            "/track/search",
+            get(
+                move |headers: HeaderMap, Query(q): Query<std::collections::HashMap<String, String>>| {
+                    let asked = asked2.clone();
+                    async move {
+                        let token = headers["x-user-auth-token"].to_str().unwrap().to_string();
+                        asked.lock().unwrap().push((token, q["query"].clone()));
+                        if q["query"] == "GBDUW0000055" {
+                            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({})));
+                        }
+                        // (what its search answers for the words, not only for this ISRC)
+                        let song = |id: u64, isrc: &str, streamable: bool| serde_json::json!({"id": id, "title": "One More Time", "isrc": isrc, "streamable": streamable, "duration": 320, "album": {"id": "a1", "title": "Discovery"}});
+                        let items = [
+                            song(549, "GBDUW0000099", true),
+                            song(550, "GBDUW0000053", false),
+                            song(551, "gbduw0000053", true),
+                        ];
+                        (StatusCode::OK, Json(serde_json::json!({"tracks": {"items": items}})))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/v1/oauth2/token",
+            post(|| async { Json(serde_json::json!({"access_token": "app", "expires_in": 14400})) }),
+        )
+        .route(
+            "/tracks/{id}",
+            get(move |Path(id): Path<String>| async move { Json(serde_json::json!({"data": tidal_song(&id)})) }),
+        )
+        .route(
+            "/tracks",
+            get(move || async move { Json(serde_json::json!({"data": [tidal_song("11")]})) }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), "http://127.0.0.1:9").await;
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.auth_base = base.clone();
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    let mode = |token: &str| {
+        serde_json::json!({"enabled": true, "quality": "max", "session": {"token": token, "hires": true}})
+            .to_string()
+    };
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            qobuz::APP_KEY,
+            r#"{"id": "100000000", "secret": "s3cret", "from": "settings"}"#,
+        )
+        .unwrap();
+        let user = r#"{"access_token": "u", "expires_at": 4000000000, "country": "DE"}"#;
+        for (at, token) in [(String::new(), "t-owner"), (format!("person.{anna}."), "t-anna")] {
+            lib.set_setting(&format!("{at}{}", qobuz::STATE_KEY), &mode(token))
+                .unwrap();
+            lib.set_setting(&format!("{at}tidal.user"), user).unwrap();
+        }
+        // The owner's is from before Qobuz was in the list: TIDAL stays above it
+        lib.set_setting(
+            "me.prefs",
+            r#"{"play_order": ["library", "tidal", "spotify", "jamendo"]}"#,
+        )
+        .unwrap();
+        lib.set_setting(
+            &format!("me.prefs.{anna}"),
+            r#"{"play_order": ["qobuz", "tidal", "library", "spotify", "jamendo"]}"#,
+        )
+        .unwrap();
+    }
+    let saved = [
+        "https://tidal.com/track/11",
+        "https://musicbrainz.org/isrc/GBDUW0000053",
+        "https://tidal.com/track/12",
+        "https://tidal.com/track/13",
+    ];
+    let saved = saved.map(|uri| pm_pubky::PlaylistItem::of(uri.into())).to_vec();
+    let songs = pm_pubky::Playlist::new("Saved", None, None, saved);
+    let queued = |who: Who| {
+        let (s, songs) = (s.clone(), songs.clone());
+        async move {
+            let run = crate::play_from::resolve_playlist(&s, &songs);
+            let (order, _, items) = ASKING.scope(who, run).await;
+            let uris: Vec<Option<String>> = items.into_iter().map(|r| r.queue.map(|q| q.uri)).collect();
+            (order, uris)
+        }
+    };
+    let anna_is = Who::Listener(anna.into());
+    let (order, uris) = queued(anna_is.clone()).await;
+    assert_eq!(order[..2], ["qobuz", "tidal"]);
+    let played: Vec<&str> = uris.iter().map(|u| u.as_deref().unwrap_or("nothing")).collect();
+    assert_eq!(
+        played,
+        [
+            "qobuz:track:551",
+            "qobuz:track:551",
+            "tidal:track:12",
+            "tidal:track:13"
+        ]
+    );
+    let seen = std::mem::take(&mut *asked.lock().unwrap());
+    assert!(
+        !seen.is_empty() && seen.iter().all(|(t, _)| t == "t-anna"),
+        "with her own sign-in: {seen:?}"
+    );
+    assert!(
+        ASKING
+            .scope(anna_is.clone(), async { qobuz::ready(&s, &anna_is).is_ok() })
+            .await,
+        "a refused lookup signs nobody out"
+    );
+    let (order, uris) = queued(Who::Owner).await;
+    assert_eq!(order, ["library", "tidal", "qobuz", "spotify", "jamendo"]);
+    assert!(
+        uris.iter()
+            .all(|u| u.as_deref().is_some_and(|u| u.starts_with("tidal:"))),
+        "{uris:?}"
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [],
+        "TIDAL plays them all: Qobuz isn't asked"
+    );
+}

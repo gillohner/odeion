@@ -1,7 +1,8 @@
-// Phone >= 44 px touch targets on tag chips (.ptag, .chiplink, .chipx Remove/Move, .tagfaces,
-// +N more on item pages, Genres, and /tag/...) and comment/reply buttons (.comment, .comment-form),
+// Phone touch targets on tag chips (.ptag, .chiplink, .chipx Remove/Move, .tagfaces, +N more on item
+// pages, Genres, and /tag/...): drawn 32 px high, a press reaches them on 44 px of height (and 44 px of
+// width, the narrow × and move icon on their own); >= 44 px comment/reply buttons (.comment, .comment-form),
 // plus singular "1 reply" in commentRow (03-dialogs.js), keeping desktop compact and .ptag-add at
-// 40×40 drawn with 44×44 reach.
+// 36×32 drawn with 44×44 reach.
 // Real candidate assets, isolated responses: node tools/ui-phone-tags-comments.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -88,6 +89,11 @@ const measureEls = (page, sel) => page.evaluate((s) => {
   });
 }, sel);
 
+// A chip or a part of it: no higher than 32 px as drawn, its whole box its own, and a press reaches it on
+// 44 px of height and of width (× and move: the 28 px they are drawn, between their neighbours)
+const tagOk = (p) => p.h <= 32.5 && p.rh >= 43.5 && p.rw >= (/\bchipx\b/.test(p.cls) ? 27.5 : 43.5) && p.clean;
+const tagSays = (list) => list.filter((p) => !tagOk(p)).map((p) => `${p.txt}:${p.w.toFixed(1)}x${p.h.toFixed(1)}/${p.rw.toFixed(1)}x${p.rh.toFixed(1)}:clean=${p.clean}`).join('; ') || `${list.length} ok`;
+
 async function checkAlbumTagsAndComments(browser, { width, android = false, touch = true, zoom = false, layoutPhone = false }) {
   const at = `${android ? 'android' : layoutPhone ? 'layout-phone' : 'browser'}-${width}${zoom ? '-zoom170' : ''}`;
   const { page, context, state } = await fx.create(browser, width, { mobile: touch, touch, fixtures });
@@ -142,13 +148,13 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
     check(hasMore, `${at} album +N more is shown (${hasMore})`);
     if (hasMore) {
       const mBoxes = await measureEls(page, '#htags [data-htag-more]');
-      check(mBoxes.every((m) => m.w >= 44 && m.h >= 44 && m.clean), `${at} album +N more >= 44 px and clean (${mBoxes.map((m) => `${m.w.toFixed(1)}x${m.h.toFixed(1)}`).join(', ')})`);
+      check(mBoxes.length > 0 && mBoxes.every(tagOk), `${at} album +N more reaches 44 px and is clean (${tagSays(mBoxes)})`);
       await more.click();
     }
 
     const parts = await measureEls(page, '#htags :is(button.ptag:not(.ptag-add), .chiplink, .chipx, .tagfaces)');
-    check(parts.length > 0 && parts.every((p) => p.w >= 44 && p.h >= 44 && p.rw >= 43.5 && p.rh >= 43.5 && p.clean),
-      `${at} album tag chips/links/x/move/faces >= 44 px (${parts.filter((p) => p.w < 44 || p.h < 44 || p.rw < 44 || p.rh < 44 || !p.clean).map((p) => `${p.txt}:${p.w.toFixed(1)}x${p.h.toFixed(1)}/${p.rw.toFixed(1)}x${p.rh.toFixed(1)}:clean=${p.clean}`).join('; ') || `${parts.length} ok`})`);
+    check(parts.length > 0 && parts.every((p) => tagOk(p)),
+      `${at} album tag chips/links/x/move/faces reach 44 px (${tagSays(parts)})`);
 
     const kinds = await page.evaluate(() => ['button.ptag:not(.ptag-add)', '.chiplink', '[data-htag-del]', '[data-htag-move]', '.tagfaces'].filter((s) => ![...document.querySelectorAll(`#htags ${s}`)].some((e) => e.getClientRects().length)));
     check(!kinds.length, `${at} album: every kind of tag control was measured (missing: ${kinds.join(', ') || 'none'})`);
@@ -157,8 +163,8 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
     check(spill.every((x) => x < 1), `${at} album: faces stay inside their button (${spill.map((x) => x.toFixed(1)).join(', ')})`);
 
     const plus = await measureEls(page, '#htags .ptag-add');
-    check(plus.length >= 1 && plus.every((p) => Math.abs(p.w - 40) < 0.6 && Math.abs(p.h - 40) < 0.6 && p.rw >= 44 && p.rh >= 44),
-      `${at} album .ptag-add stays 40x40 drawn with >= 44 reach (${plus.map((p) => `${p.w.toFixed(1)}x${p.h.toFixed(1)}->${p.rw.toFixed(1)}x${p.rh.toFixed(1)}`).join(', ')})`);
+    check(plus.length >= 1 && plus.every((p) => Math.abs(p.w - 36) < 0.6 && Math.abs(p.h - 32) < 0.6 && p.rw >= 43.5 && p.rh >= 43.5),
+      `${at} album .ptag-add stays 36x32 drawn with >= 44 reach (${plus.map((p) => `${p.w.toFixed(1)}x${p.h.toFixed(1)}->${p.rw.toFixed(1)}x${p.rh.toFixed(1)}`).join(', ')})`);
 
     // Comment reply count singular/plural + button tap targets
     const replyLabels = await page.locator('#icomments [data-creplies]').allTextContents();
@@ -239,8 +245,8 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
     await page.waitForSelector('[data-mytag]');
     if (zoom) { await textZoom(page, 170); await page.waitForTimeout(100); }
     const gTags = await measureEls(page, '[data-mytag]');
-    check(gTags.length >= 4 && gTags.every((t) => t.w >= 44 && t.h >= 44 && t.rw >= 44 && t.rh >= 44 && t.clean),
-      `${at} /genres .ptag >= 44 px (${gTags.filter((t) => t.w < 44 || t.h < 44 || t.rw < 44 || t.rh < 44 || !t.clean).map((t) => `${t.txt}:${t.w.toFixed(1)}x${t.h.toFixed(1)}`).join('; ') || `${gTags.length} ok`})`);
+    check(gTags.length >= 4 && gTags.every(tagOk),
+      `${at} /genres .ptag reaches 44 px (${tagSays(gTags)})`);
     if (width === 360 && !android && !zoom) await page.screenshot({ path: path.join(SHOTS, `genres-${at}.png`) });
 
     await fx.go(page, '/tag/a,electronic');
@@ -248,8 +254,8 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
     await page.waitForSelector('#tagcotags .ptag');
     if (zoom) { await textZoom(page, 170); await page.waitForTimeout(100); }
     const tTags = await measureEls(page, '#tagpicked :is(.chiplink, .chipx), #tagcotags .ptag');
-    check(tTags.length >= 4 && tTags.every((t) => t.w >= 44 && t.h >= 44 && t.rw >= 43.5 && t.rh >= 43.5 && t.clean),
-      `${at} /tag/a,electronic tags >= 44 px (${tTags.filter((t) => t.w < 44 || t.h < 44 || t.rw < 44 || t.rh < 44 || !t.clean).map((t) => `${t.txt}:${t.w.toFixed(1)}x${t.h.toFixed(1)}`).join('; ') || `${tTags.length} ok`})`);
+    check(tTags.length >= 4 && tTags.every(tagOk),
+      `${at} /tag/a,electronic tags reach 44 px (${tagSays(tTags)})`);
 
     const overTag = await page.evaluate(() => { const m = document.querySelector('#main'); const d = document.documentElement; return Math.max(m.scrollWidth - m.clientWidth, d.scrollWidth - d.clientWidth); });
     check(overTag <= 0, `${at} /tag/a,electronic no horizontal overflow (${overTag})`);

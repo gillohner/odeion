@@ -129,6 +129,9 @@ pub(crate) async fn page(
                 tokio::time::timeout(std::time::Duration::from_secs(2), fut).await
             {
                 let aid = page_id(&url);
+                // TIDAL names the album without its cover: the song's own is that cover, when the
+                // page is that very song's (another service's album may have another one)
+                let image = image.or_else(|| (pid == pg.id).then(|| pg.image.clone()).flatten());
                 if pg.album.is_none() {
                     pg.album = Some(PageLink {
                         name: title.clone(),
@@ -222,7 +225,7 @@ async fn raw_page(
 }
 
 /// The ISRC of a service's track (kept once known: it does not change).
-async fn service_isrc(s: &NodeState, svc: &str, id: &str) -> Option<String> {
+pub(crate) async fn service_isrc(s: &NodeState, svc: &str, id: &str) -> Option<String> {
     let key = format!("isrc.of.{svc}.{id}");
     if let Some(v) = s
         .library
@@ -236,7 +239,10 @@ async fn service_isrc(s: &NodeState, svc: &str, id: &str) -> Option<String> {
     }
     let found = match svc {
         "deezer" => crate::deezer::track_isrc(s, id).await,
-        "tidal" => crate::tidal::track_isrc(s, id).await,
+        "tidal" => match crate::tidal::track_isrc(s, id).await {
+            Some(i) => Some(i),
+            None => crate::tidal_unofficial::track_isrc(s, id).await,
+        },
         "spotify" => crate::spotify::track_isrc(s, id).await,
         _ => None,
     }
@@ -381,6 +387,7 @@ async fn decide_play(s: &Arc<NodeState>, pg: &mut ItemPage) {
                         first.uri = None;
                     }
                     "tidal" => first.uri = Some(crate::tidal::track_uri(&id)),
+                    "qobuz" => first.uri = Some(crate::qobuz::track_uri(&id)),
                     "deezer" => first.uri = Some(crate::deezer::track_uri(&id)),
                     "jamendo" => first.uri = Some(crate::jamendo::track_uri(&id)),
                     _ => {}

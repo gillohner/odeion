@@ -21,9 +21,10 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
 
 // The node's answer: every service it knows, in the person's order, with what each can do here
 // (crates/pm-api/src/play_from.rs play_order)
-const PLAY_ORDER = { order: ['library', 'tidal', 'spotify', 'jamendo'], services: [
+const PLAY_ORDER = { order: ['library', 'tidal', 'qobuz', 'spotify', 'jamendo'], services: [
   { id: 'library', name: 'Your library', connected: true },
   { id: 'tidal', name: 'TIDAL', connected: true },
+  { id: 'qobuz', name: 'Qobuz', connected: true },
   { id: 'spotify', name: 'Spotify', connected: true, note: 'plays on a Spotify Connect device' },
   { id: 'jamendo', name: 'Jamendo', connected: false, note: 'not connected' }] };
 
@@ -68,7 +69,7 @@ const judge = (at, what, bs) => {
           const puts = () => state.hits.filter((h) => h.v === '/play-order' && h.m === 'PUT').map((h) => JSON.parse(h.body || '{}').order);
           for (let i = 0; i < 40 && !puts().length; i++) await page.waitForTimeout(50);
           const put = puts();
-          check(put.length === 1 && JSON.stringify(put[0]) === JSON.stringify(['tidal', 'library', 'spotify', 'jamendo']), `${at}: Play from: TIDAL's ↑ saves TIDAL first (${JSON.stringify(put)})`);
+          check(put.length === 1 && JSON.stringify(put[0]) === JSON.stringify(['tidal', 'library', 'qobuz', 'spotify', 'jamendo']), `${at}: Play from: TIDAL's ↑ saves TIDAL first (${JSON.stringify(put)})`);
           const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
           check(over <= 0 && state.errors.length === 0, `${at}: Play from: no sideways scroll (${over}), no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
