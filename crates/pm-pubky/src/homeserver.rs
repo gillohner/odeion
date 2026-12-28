@@ -130,6 +130,16 @@ impl HomeserverError {
     }
 }
 
+impl From<crate::capped::StallError> for HomeserverError {
+    fn from(e: crate::capped::StallError) -> Self {
+        match e {
+            crate::capped::StallError::TooLarge { max } => Self::TooLarge { max },
+            crate::capped::StallError::Read(err) => Self::Transport(err.to_string()),
+            crate::capped::StallError::Timeout => Self::Timeout,
+        }
+    }
+}
+
 /// Reads in flight at once during a sync.
 pub const FETCH_AT_ONCE: usize = 8;
 
@@ -155,27 +165,11 @@ pub const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60
 /// as more than `max` arrive (a body need not say its length), or when nothing arrives for
 /// `stall` ([`STALL_TIMEOUT`]).
 pub(crate) async fn read_capped(
-    mut resp: reqwest::Response,
+    resp: reqwest::Response,
     max: usize,
     stall: std::time::Duration,
 ) -> Result<Vec<u8>, HomeserverError> {
-    if resp.content_length().is_some_and(|n| n > max as u64) {
-        return Err(HomeserverError::TooLarge { max });
-    }
-    let mut out = Vec::new();
-    while let Some(chunk) = within(stall, async {
-        resp.chunk()
-            .await
-            .map_err(|e| HomeserverError::Transport(e.to_string()))
-    })
-    .await?
-    {
-        if out.len() + chunk.len() > max {
-            return Err(HomeserverError::TooLarge { max });
-        }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
+    Ok(crate::capped::bytes_with_stall(resp, max, stall).await?)
 }
 
 /// `read` within `limit`, else [`HomeserverError::Timeout`].
@@ -256,37 +250,39 @@ pub struct ListBounds {
     /// listing stops, cut, at a longer one.
     pub max_entry_bytes: usize,
     /// At most this many bytes of entries (their cursors) in the whole listing; past it the
-    /// listing stops, cut, like one past [`ListBounds::max_entries`]. When this is bounded the node
-    /// sends each LIST itself and reads its body to at most this, and to at most
-    /// `LIST_LIMIT × (max_entry_bytes + 128)`, before parsing it (the SDK reads a page whole); a
-    /// bigger page is [`HomeserverError::TooLarge`]. A legacy cookie session's private listings
-    /// still go through the SDK.
+    /// listing stops, cut, like one past [`ListBounds::max_entries`]. When this or
+    /// [`ListBounds::max_entry_bytes`] is bounded the node sends each LIST itself and reads its body
+    /// to at most `max_bytes`, and to at most `LIST_LIMIT × (max_entry_bytes + 128)`, before parsing
+    /// it (the SDK reads a page whole); a bigger page is [`HomeserverError::TooLarge`]. A legacy
+    /// cookie session's private listings still go through the SDK.
     pub max_bytes: usize,
 }
 
 impl ListBounds {
     /// Another person's homeserver, read for a shared view: their newest posts (every version
     /// of a post lies under its id, so 2,000 entries hold well over the 1,000 posts a view
-    /// reads), 25 pages, 20 s. A cut listing is still a listing, of the newest.
+    /// reads), 25 pages, 20 s, 2 KiB per entry, 4 MiB total. A cut listing is still a listing,
+    /// of the newest.
     pub const SHARED: Self = Self {
         max_entries: 2_000,
         max_pages: 25,
         deadline: std::time::Duration::from_secs(20),
         newest_first: true,
         whole: false,
-        max_entry_bytes: usize::MAX,
-        max_bytes: usize::MAX,
+        max_entry_bytes: 2 * 1024,
+        max_bytes: 4 * 1024 * 1024,
     };
-    /// The owner's own homeserver: complete, but finite (200,000 entries, 2,000 pages, 10 min).
-    /// A listing that reaches a limit is an error, never a partial listing taken as complete.
+    /// The owner's own homeserver: complete, but finite (200,000 entries, 2,000 pages, 10 min,
+    /// 2 KiB per entry, 128 MiB total). A listing that reaches a limit is an error, never a
+    /// partial listing taken as complete.
     pub const OWNER: Self = Self {
         max_entries: 200_000,
         max_pages: 2_000,
         deadline: std::time::Duration::from_secs(600),
         newest_first: false,
         whole: true,
-        max_entry_bytes: usize::MAX,
-        max_bytes: usize::MAX,
+        max_entry_bytes: 2 * 1024,
+        max_bytes: 128 * 1024 * 1024,
     };
 }
 
@@ -1033,7 +1029,7 @@ impl NodeHomeserver {
         // A listing with a byte budget (a listener's homeserver) is read by the node itself, each
         // page's body capped before it is held or parsed: the SDK reads a page whole. A legacy
         // cookie session keeps the SDK's request (its credential is the SDK's own).
-        let capped = if bounds.max_bytes < usize::MAX
+        let capped = if (bounds.max_bytes < usize::MAX || bounds.max_entry_bytes < usize::MAX)
             && (visibility == Visibility::Public || session.is_some_and(|s| s.as_grant().is_some()))
         {
             let page = LIST_LIMIT as usize;
@@ -1502,26 +1498,15 @@ impl NodeHomeserver {
         &self,
         session: &PubkySession,
     ) -> Result<Vec<String>, HomeserverError> {
-        let storage = session.storage();
-        let listing = list_within(ListBounds::OWNER, PRIVATE_FILES_DIR, |cursor| {
-            let storage = &storage;
-            async move {
-                let mut b = storage.list(PRIVATE_FILES_DIR)?.limit(LIST_LIMIT).shallow(true);
-                if let Some(c) = &cursor {
-                    b = b.cursor(c);
-                }
-                match within(OBJECT_TIMEOUT, async { Ok(b.send().await) }).await? {
-                    Ok(p) => Ok(Some(
-                        p.into_iter()
-                            .map(|e| (e.path.to_string(), e.to_pubky_url()))
-                            .collect(),
-                    )),
-                    Err(e) if is_not_found(&e) => Ok(None),
-                    Err(e) => Err(e.into()),
-                }
-            }
-        })
-        .await?;
+        let listing = self
+            .list_dir(
+                &session.public_key(),
+                PRIVATE_FILES_DIR,
+                Visibility::Private,
+                Some(session),
+                ListBounds::OWNER,
+            )
+            .await?;
         Ok(listing
             .entries
             .into_iter()
@@ -1564,26 +1549,16 @@ impl NodeHomeserver {
         session: &PubkySession,
         bounds: ListBounds,
     ) -> Result<Vec<RemoteFile>, HomeserverError> {
+        let listing = self
+            .list_dir(
+                &session.public_key(),
+                PRIVATE_FILES_DIR,
+                Visibility::Private,
+                Some(session),
+                bounds,
+            )
+            .await?;
         let storage = session.storage();
-        let listing = list_within(bounds, PRIVATE_FILES_DIR, |cursor| {
-            let storage = &storage;
-            async move {
-                let mut b = storage.list(PRIVATE_FILES_DIR)?.limit(LIST_LIMIT).shallow(true);
-                if let Some(c) = &cursor {
-                    b = b.cursor(c);
-                }
-                match within(OBJECT_TIMEOUT, async { Ok(b.send().await) }).await? {
-                    Ok(p) => Ok(Some(
-                        p.into_iter()
-                            .map(|e| (e.path.to_string(), e.to_pubky_url()))
-                            .collect(),
-                    )),
-                    Err(e) if is_not_found(&e) => Ok(None),
-                    Err(e) => Err(e.into()),
-                }
-            }
-        })
-        .await?;
         let storage = &storage;
         Ok(sizes_within(listing.entries, OBJECT_TIMEOUT, |path| async move {
             storage

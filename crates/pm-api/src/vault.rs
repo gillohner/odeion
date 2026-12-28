@@ -112,6 +112,7 @@ async fn view(vault: &Vault<'_>) -> Result<VaultView, VaultStoreError> {
         Err(e @ (VaultStoreError::Vault(_) | VaultStoreError::Local(_))) => (Vec::new(), Some(e.to_string())),
         Err(e) => return Err(e),
     };
+    let devices_problem = devices_problem.or_else(|| vault.remembered_marker().err().map(|e| e.to_string()));
     let me = vault.client_key().to_hex();
     let registered = devices.iter().any(|d| d.this_node && d.trusted);
     let mut sign_ins = Vec::new();
@@ -262,6 +263,7 @@ pub(crate) async fn sign_out_everywhere(State(s): State<Arc<NodeState>>) -> ApiR
     // No sync may run between the wipe and the node's own copies going aside (one running is
     // waited for briefly, then this answers 409: try again)
     let _pass = crate::vault_cache::take_pass(&s).await.map_err(vault_error)?;
+    let _ = vault.remembered_marker().map_err(vault_error)?;
     crate::vault_cache::prepare_local_clear(&s, &|| !sync.is_retired()).map_err(vault_error)?;
     let report = vault
         .sign_out_everywhere(|service, _| async move {
@@ -270,7 +272,7 @@ pub(crate) async fn sign_out_everywhere(State(s): State<Arc<NodeState>>) -> ApiR
         .await
         .map_err(vault_error)?;
     // The marker just written: a sign-in from now on gets a later id, also in this second
-    if let Ok(Some(at)) = vault.remembered_marker() {
+    if let Some(at) = vault.remembered_marker().map_err(vault_error)? {
         crate::vault_cache::note_wipe(&s.library.lock().expect("library poisoned"), at);
     }
     crate::test_hooks::pause(|| format!("vault.after_wipe:{}", sync.z32())).await;
@@ -370,8 +372,9 @@ pub(crate) async fn sync_now(
 
 /// `POST /v1/vault/new-key {"confirm": true}`: give the node a new vault key, for a node that was
 /// signed out of the vault (its old key is never trusted again). The old key file is kept beside
-/// it (`client.key.replaced-<unix s>`); the node registers with the new one, and another device
-/// gives it the sign-ins. A node signed out by its grant also needs approving again in Ring.
+/// it (`client.key.replaced-<unix s>`), any damaged marks file is moved aside
+/// (`marks.json.damaged-<unix s>`), the node registers with the new key, and another device gives
+/// it the sign-ins. A node signed out by its grant also needs approving again in Ring.
 pub(crate) async fn new_key(
     State(s): State<Arc<NodeState>>,
     Json(body): Json<serde_json::Value>,
@@ -395,6 +398,12 @@ pub(crate) async fn new_key(
     let secret = client_secret(&s)?;
     let revoked = revoked_file(&s);
     let marks = marks_file(&s);
+    pm_pubky::vault::reset_damaged_marks(&marks).map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the node's local vault state: {e}"),
+        )
+    })?;
     let vault = Vault::new(sync.session(), &secret)
         .device("node")
         .remember_revocations(&revoked)

@@ -4,6 +4,12 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **Homeserver listings and external service lookups cap each answer's size,** so an oversized answer stops cleanly instead of filling memory. Tests: `crates/pm-pubky/tests/list_bounds.rs`, `crates/pm-pubky/src/pinakes.rs`, `crates/pm-pubky/src/nexus.rs`, `crates/pm-sources/src/qobuz/mod.rs`, `crates/pm-sources/src/tidal/catalog.rs`, `crates/pm-sources/src/lrclib.rs`, `crates/pm-library/src/musicbrainz.rs`, `crates/pm-library/src/identify.rs`.
+- **Remote tunnel connections limit concurrent sessions, streams, and idle or silent sockets,** while keeping active music streams and live event connections open cleanly. Test: `crates/pm-remote/src/lib.rs`.
+- **A damaged vault mark record stops vault sign-in sync instead of accepting older copies,** and rotating the vault key moves the damaged file aside so syncing can resume. Tests: `crates/pm-pubky/src/vault.rs`, `crates/pm-api/tests/vault_marks.rs`.
+
 ### 2026-12-28
 
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.

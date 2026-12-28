@@ -13,16 +13,17 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use iroh::endpoint::{presets, Connection, RecvStream, RelayMode, SendStream};
+use iroh::endpoint::{presets, Connection, RecvStream, RelayMode, SendStream, VarInt};
 use iroh::Endpoint;
 pub use iroh::{EndpointAddr, EndpointId, RelayUrl, SecretKey};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 
 /// The one protocol a node's tunnel speaks.
 pub const ALPN: &[u8] = b"pubky-music/http/1";
@@ -116,6 +117,157 @@ impl Drop for Listed {
     }
 }
 
+/// Resource and timeout limits enforced by [`NodeTunnel`].
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Concurrent QUIC/TLS handshakes in flight (`accept` refuses excess before spawning).
+    pub max_handshakes: usize,
+    /// Maximum time a QUIC/TLS handshake may take.
+    pub handshake_timeout: Duration,
+    /// Concurrent established connections across all peers.
+    pub max_connections: usize,
+    /// Concurrent established connections per remote [`EndpointId`].
+    pub max_peer_connections: usize,
+    /// Concurrent proxied bidirectional streams across all connections.
+    pub max_streams: usize,
+    /// Concurrent proxied bidirectional streams per remote [`EndpointId`].
+    pub max_peer_streams: usize,
+    /// Maximum time a connection may stay open with zero active streams.
+    pub idle_timeout: Duration,
+    /// Maximum time a newly accepted stream may sit silent before sending its first byte.
+    pub first_byte_timeout: Duration,
+    /// Grace time a peer's send half may stay open after the node's target closes its response.
+    pub half_close_timeout: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_handshakes: 32,
+            handshake_timeout: Duration::from_secs(10),
+            max_connections: 64,
+            max_peer_connections: 8,
+            max_streams: 512,
+            max_peer_streams: 128,
+            idle_timeout: Duration::from_secs(60),
+            first_byte_timeout: Duration::from_secs(30),
+            half_close_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+#[derive(Default)]
+struct PeerUsage {
+    connections: usize,
+    streams: usize,
+}
+
+#[derive(Clone, Copy)]
+enum PeerResource {
+    Connection,
+    Stream,
+}
+
+#[derive(Clone)]
+struct TunnelGate {
+    handshakes: Arc<Semaphore>,
+    connections: Arc<Semaphore>,
+    streams: Arc<Semaphore>,
+    peers: Arc<std::sync::Mutex<HashMap<EndpointId, PeerUsage>>>,
+    limits: Limits,
+}
+
+impl TunnelGate {
+    fn new(limits: Limits) -> Self {
+        Self {
+            handshakes: Arc::new(Semaphore::new(limits.max_handshakes)),
+            connections: Arc::new(Semaphore::new(limits.max_connections)),
+            streams: Arc::new(Semaphore::new(limits.max_streams)),
+            peers: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            limits,
+        }
+    }
+}
+
+struct PeerGuard {
+    peers: Arc<std::sync::Mutex<HashMap<EndpointId, PeerUsage>>>,
+    peer: EndpointId,
+    resource: PeerResource,
+}
+
+impl PeerGuard {
+    fn acquire(
+        peers: &Arc<std::sync::Mutex<HashMap<EndpointId, PeerUsage>>>,
+        peer: EndpointId,
+        resource: PeerResource,
+        max: usize,
+    ) -> Option<Self> {
+        let mut map = peers.lock().unwrap_or_else(|e| e.into_inner());
+        let usage = map.entry(peer).or_default();
+        let slot = match resource {
+            PeerResource::Connection => &mut usage.connections,
+            PeerResource::Stream => &mut usage.streams,
+        };
+        if *slot >= max {
+            return None;
+        }
+        *slot += 1;
+        Some(Self {
+            peers: peers.clone(),
+            peer,
+            resource,
+        })
+    }
+}
+
+impl Drop for PeerGuard {
+    fn drop(&mut self) {
+        let mut map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(usage) = map.get_mut(&self.peer) {
+            let slot = match self.resource {
+                PeerResource::Connection => &mut usage.connections,
+                PeerResource::Stream => &mut usage.streams,
+            };
+            *slot -= 1;
+            if usage.connections == 0 && usage.streams == 0 {
+                map.remove(&self.peer);
+            }
+        }
+    }
+}
+
+struct StreamGuard {
+    _permit: OwnedSemaphorePermit,
+    _peer_guard: PeerGuard,
+    active: Arc<AtomicUsize>,
+    zero_notify: Arc<Notify>,
+}
+
+impl StreamGuard {
+    fn new(
+        permit: OwnedSemaphorePermit,
+        peer_guard: PeerGuard,
+        active: Arc<AtomicUsize>,
+        zero_notify: Arc<Notify>,
+    ) -> Self {
+        active.fetch_add(1, Ordering::AcqRel);
+        Self {
+            _permit: permit,
+            _peer_guard: peer_guard,
+            active,
+            zero_notify,
+        }
+    }
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        if self.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.zero_notify.notify_waiters();
+        }
+    }
+}
+
 /// The node's end: accepts tunnel streams and pipes them to `target` (its HTTP listener).
 pub struct NodeTunnel {
     endpoint: Endpoint,
@@ -125,23 +277,60 @@ pub struct NodeTunnel {
 
 impl NodeTunnel {
     pub async fn start(key: SecretKey, relays: &Relays, target: SocketAddr) -> anyhow::Result<Self> {
+        Self::start_with_limits(key, relays, target, Limits::default()).await
+    }
+
+    pub async fn start_with_limits(
+        key: SecretKey,
+        relays: &Relays,
+        target: SocketAddr,
+        limits: Limits,
+    ) -> anyhow::Result<Self> {
         let endpoint = bind(Some(key), relays, vec![ALPN.to_vec()]).await?;
         let ep = endpoint.clone();
         let open = Open::default();
         let listed = open.clone();
+        let gate = TunnelGate::new(limits);
         let task = tokio::spawn(async move {
             while let Some(incoming) = ep.accept().await {
+                let Ok(hs_permit) = gate.handshakes.clone().try_acquire_owned() else {
+                    tracing::debug!("tunnel handshake limit reached, refusing connection");
+                    incoming.refuse();
+                    continue;
+                };
                 let open = listed.clone();
+                let gate = gate.clone();
                 tokio::spawn(async move {
-                    let conn = match incoming.accept() {
-                        Ok(accepting) => match accepting.await {
-                            Ok(c) => c,
-                            Err(e) => return tracing::debug!("tunnel handshake failed: {e}"),
-                        },
+                    let _hs = hs_permit;
+                    let accepting = match incoming.accept() {
+                        Ok(a) => a,
                         Err(e) => return tracing::debug!("tunnel connection refused: {e}"),
                     };
-                    tracing::info!(peer = %conn.remote_id().fmt_short(), "remote controller connected");
-                    serve_connection(conn, target, open).await;
+                    let conn = match tokio::time::timeout(gate.limits.handshake_timeout, accepting).await {
+                        Ok(Ok(c)) => c,
+                        Ok(Err(e)) => return tracing::debug!("tunnel handshake failed: {e}"),
+                        Err(_) => return tracing::debug!("tunnel handshake timed out"),
+                    };
+                    drop(_hs);
+                    let peer = conn.remote_id();
+                    let Ok(conn_permit) = gate.connections.clone().try_acquire_owned() else {
+                        tracing::debug!(peer = %peer.fmt_short(), "tunnel global connection limit reached");
+                        conn.close(VarInt::from_u32(2), b"too many connections");
+                        return;
+                    };
+                    let Some(_peer_guard) = PeerGuard::acquire(
+                        &gate.peers,
+                        peer,
+                        PeerResource::Connection,
+                        gate.limits.max_peer_connections,
+                    ) else {
+                        tracing::debug!(peer = %peer.fmt_short(), "tunnel per-peer connection limit reached");
+                        conn.close(VarInt::from_u32(3), b"too many peer connections");
+                        return;
+                    };
+                    tracing::info!(peer = %peer.fmt_short(), "remote controller connected");
+                    serve_connection(conn, target, open, gate.clone()).await;
+                    drop(conn_permit);
                 });
             }
         });
@@ -181,25 +370,130 @@ impl NodeTunnel {
     }
 }
 
-async fn serve_connection(conn: Connection, target: SocketAddr, open: Open) {
+async fn serve_connection(conn: Connection, target: SocketAddr, open: Open, gate: TunnelGate) {
     let peer = conn.remote_id();
-    while let Ok((send, recv)) = conn.accept_bi().await {
-        let open = open.clone();
-        tokio::spawn(async move {
-            match TcpStream::connect(target).await {
-                Ok(tcp) => {
-                    // (listed before the first byte: the node can look it up for every request)
-                    let _listed = tcp.local_addr().ok().map(|at| Listed::new(open, at, peer));
-                    pipe(tcp, send, recv).await
-                }
-                Err(e) => tracing::warn!(%target, "tunnel cannot reach the node's API: {e}"),
+    let active_streams = Arc::new(AtomicUsize::new(0));
+    let zero_notify = Arc::new(Notify::new());
+    loop {
+        let zero = zero_notify.notified();
+        tokio::pin!(zero);
+        // Enable before loading `active_streams` so a concurrent 1 -> 0 drop cannot slip
+        // between the load and the select below.
+        zero.as_mut().enable();
+        let accepted = if active_streams.load(Ordering::Acquire) == 0 {
+            tokio::select! {
+                res = conn.accept_bi() => Some(res),
+                _ = tokio::time::sleep(gate.limits.idle_timeout) => None,
             }
+        } else {
+            tokio::select! {
+                res = conn.accept_bi() => Some(res),
+                _ = &mut zero => continue,
+            }
+        };
+        let Some(Ok((mut send, mut recv))) = accepted else {
+            if accepted.is_none() {
+                tracing::debug!(peer = %peer.fmt_short(), "tunnel idle connection closed");
+                conn.close(VarInt::from_u32(1), b"idle timeout");
+            }
+            break;
+        };
+        let Ok(stream_permit) = gate.streams.clone().try_acquire_owned() else {
+            tracing::debug!(peer = %peer.fmt_short(), "tunnel global stream limit reached");
+            let _ = recv.stop(VarInt::from_u32(4));
+            let _ = send.reset(VarInt::from_u32(4));
+            continue;
+        };
+        let Some(peer_stream_guard) = PeerGuard::acquire(
+            &gate.peers,
+            peer,
+            PeerResource::Stream,
+            gate.limits.max_peer_streams,
+        ) else {
+            tracing::debug!(peer = %peer.fmt_short(), "tunnel per-peer stream limit reached");
+            let _ = recv.stop(VarInt::from_u32(4));
+            let _ = send.reset(VarInt::from_u32(4));
+            continue;
+        };
+        let guard = StreamGuard::new(
+            stream_permit,
+            peer_stream_guard,
+            active_streams.clone(),
+            zero_notify.clone(),
+        );
+        let open = open.clone();
+        let limits = gate.limits;
+        tokio::spawn(async move {
+            let _guard = guard;
+            proxy_stream(send, recv, target, open, peer, limits).await;
         });
     }
 }
 
-/// Copy both ways until both sides are done.
-async fn pipe(tcp: TcpStream, mut send: SendStream, mut recv: RecvStream) {
+async fn proxy_stream(
+    mut send: SendStream,
+    mut recv: RecvStream,
+    target: SocketAddr,
+    open: Open,
+    peer: EndpointId,
+    limits: Limits,
+) {
+    let mut buf = [0u8; 4096];
+    let first = match tokio::time::timeout(limits.first_byte_timeout, recv.read(&mut buf)).await {
+        Ok(Ok(None | Some(0))) => {
+            let _ = send.finish();
+            return;
+        }
+        Ok(Ok(Some(n))) => n,
+        Ok(Err(e)) => {
+            tracing::debug!(peer = %peer.fmt_short(), "tunnel stream read failed: {e}");
+            let _ = send.reset(VarInt::from_u32(5));
+            return;
+        }
+        Err(_) => {
+            tracing::debug!(peer = %peer.fmt_short(), "tunnel stream first-byte timeout");
+            let _ = recv.stop(VarInt::from_u32(5));
+            let _ = send.reset(VarInt::from_u32(5));
+            return;
+        }
+    };
+    match TcpStream::connect(target).await {
+        Ok(mut tcp) => {
+            // (listed before relaying bytes: the node can look it up for every request)
+            let _listed = tcp.local_addr().ok().map(|at| Listed::new(open, at, peer));
+            if let Err(e) = tcp.write_all(&buf[..first]).await {
+                tracing::debug!(%target, "tunnel failed writing initial stream bytes: {e}");
+                let _ = send.reset(VarInt::from_u32(5));
+                return;
+            }
+            pipe(tcp, send, recv, None, Some(limits.half_close_timeout)).await;
+        }
+        Err(e) => {
+            tracing::warn!(%target, "tunnel cannot reach the node's API: {e}");
+            let _ = recv.stop(VarInt::from_u32(5));
+            let _ = send.reset(VarInt::from_u32(5));
+        }
+    }
+}
+
+async fn finish_half(fut: impl std::future::Future<Output = ()>, limit: Option<Duration>) {
+    match limit {
+        Some(t) => {
+            let _ = tokio::time::timeout(t, fut).await;
+        }
+        None => fut.await,
+    }
+}
+
+/// Copy both ways; once one side closes, optionally bound how long the other half may linger
+/// half-closed before tearing down the stream.
+async fn pipe(
+    tcp: TcpStream,
+    mut send: SendStream,
+    mut recv: RecvStream,
+    after_up: Option<Duration>,
+    after_down: Option<Duration>,
+) {
     let _ = tcp.set_nodelay(true);
     let (mut r, mut w) = tcp.into_split();
     let up = async {
@@ -210,7 +504,12 @@ async fn pipe(tcp: TcpStream, mut send: SendStream, mut recv: RecvStream) {
         let _ = tokio::io::copy(&mut r, &mut send).await;
         let _ = send.finish();
     };
-    tokio::join!(up, down);
+    tokio::pin!(up);
+    tokio::pin!(down);
+    tokio::select! {
+        () = &mut down => finish_half(up, after_down).await,
+        () = &mut up => finish_half(down, after_up).await,
+    }
 }
 
 // ---- controller side ----
@@ -244,16 +543,9 @@ impl ClientTunnel {
             while let Ok((tcp, _)) = listener.accept().await {
                 let (ep, c, n) = (ep.clone(), c.clone(), n.clone());
                 tokio::spawn(async move {
-                    let conn = match connection(&ep, &c, &n).await {
-                        Ok(conn) => conn,
-                        Err(e) => return tracing::warn!("cannot reach the node over the tunnel: {e:#}"),
-                    };
-                    match conn.open_bi().await {
-                        Ok((send, recv)) => pipe(tcp, send, recv).await,
-                        Err(e) => {
-                            tracing::debug!("tunnel stream failed: {e}");
-                            c.lock().await.take();
-                        }
+                    match open_stream(&ep, &c, &n).await {
+                        Ok((send, recv)) => pipe(tcp, send, recv, Some(Duration::from_secs(5)), None).await,
+                        Err(e) => tracing::warn!("cannot reach the node over the tunnel: {e:#}"),
                     }
                 });
             }
@@ -279,7 +571,12 @@ impl ClientTunnel {
 
     /// The current route, if connected.
     pub async fn route(&self) -> Option<Route> {
-        self.conn.lock().await.as_ref().map(route)
+        self.conn
+            .lock()
+            .await
+            .as_ref()
+            .filter(|c| c.close_reason().is_none())
+            .map(route)
     }
 
     pub async fn close(self) {
@@ -305,6 +602,31 @@ fn route(conn: &Connection) -> Route {
     }
 }
 
+async fn open_stream(
+    ep: &Endpoint,
+    slot: &Mutex<Option<Connection>>,
+    node: &EndpointAddr,
+) -> anyhow::Result<(SendStream, RecvStream)> {
+    let conn = connection(ep, slot, node).await?;
+    match conn.open_bi().await {
+        Ok(pair) => Ok(pair),
+        Err(err) => {
+            {
+                let mut guard = slot.lock().await;
+                if guard
+                    .as_ref()
+                    .is_some_and(|cur| cur.stable_id() == conn.stable_id())
+                {
+                    *guard = None;
+                }
+            }
+            tracing::debug!("tunnel stream failed ({err}), retrying once on fresh connection");
+            let fresh = connection(ep, slot, node).await?;
+            Ok(fresh.open_bi().await?)
+        }
+    }
+}
+
 /// The live connection, or a new one when there is none or it closed.
 async fn connection(
     ep: &Endpoint,
@@ -322,4 +644,384 @@ async fn connection(
         .context("timed out")??;
     *slot = Some(c.clone());
     Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn echo_target() -> (SocketAddr, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                hits_c.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let (mut r, mut w) = sock.split();
+                    let _ = tokio::io::copy(&mut r, &mut w).await;
+                });
+            }
+        });
+        (addr, hits)
+    }
+
+    async fn dial(key: SecretKey, node: &NodeTunnel) -> (Endpoint, anyhow::Result<Connection>) {
+        let ep = bind(Some(key), &Relays::Off, vec![]).await.unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(3), ep.connect(node.addr(), ALPN))
+            .await
+            .map_err(|_| anyhow::anyhow!("connect timed out"))
+            .and_then(|r| r.map_err(anyhow::Error::from));
+        (ep, res)
+    }
+
+    async fn assert_echo(conn: &Connection, msg: &[u8]) {
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        send.write_all(msg).await.unwrap();
+        send.finish().unwrap();
+        let out = tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(1024))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, msg);
+    }
+
+    #[tokio::test]
+    async fn idle_connection_closes_after_timeout_and_allows_reconnect() {
+        let (target, _) = echo_target().await;
+        let limits = Limits {
+            idle_timeout: Duration::from_millis(80),
+            ..Default::default()
+        };
+        let node = NodeTunnel::start_with_limits(SecretKey::generate(), &Relays::Off, target, limits)
+            .await
+            .unwrap();
+
+        let (ep1, conn1) = dial(SecretKey::generate(), &node).await;
+        let conn1 = conn1.unwrap();
+        assert_echo(&conn1, b"hello").await;
+        tokio::time::timeout(Duration::from_secs(2), conn1.closed())
+            .await
+            .expect("idle connection should close after timeout");
+
+        let (ep2, conn2) = dial(SecretKey::generate(), &node).await;
+        let conn2 = conn2.unwrap();
+        assert_echo(&conn2, b"again").await;
+        ep2.close().await;
+        ep1.close().await;
+        node.close().await;
+    }
+
+    #[tokio::test]
+    async fn long_active_stream_survives_past_idle_timeout() {
+        let (target, _) = echo_target().await;
+        let limits = Limits {
+            idle_timeout: Duration::from_millis(60),
+            first_byte_timeout: Duration::from_millis(200),
+            ..Default::default()
+        };
+        let node = NodeTunnel::start_with_limits(SecretKey::generate(), &Relays::Off, target, limits)
+            .await
+            .unwrap();
+
+        let (ep, conn) = dial(SecretKey::generate(), &node).await;
+        let conn = conn.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        send.write_all(b"part1-").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            conn.close_reason().is_none(),
+            "active stream kept connection open"
+        );
+        send.write_all(b"part2").await.unwrap();
+        send.finish().unwrap();
+        let out = tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(1024))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, b"part1-part2");
+        ep.close().await;
+        node.close().await;
+    }
+
+    #[tokio::test]
+    async fn silent_stream_closes_without_connecting_to_target() {
+        let (target, hits) = echo_target().await;
+        let limits = Limits {
+            first_byte_timeout: Duration::from_millis(80),
+            idle_timeout: Duration::from_secs(10),
+            ..Default::default()
+        };
+        let node = NodeTunnel::start_with_limits(SecretKey::generate(), &Relays::Off, target, limits)
+            .await
+            .unwrap();
+
+        let (ep, conn) = dial(SecretKey::generate(), &node).await;
+        let conn = conn.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        // `finish()` sends an empty STREAM frame (0 bytes) so the server accepts the stream
+        // without receiving any payload bytes.
+        send.finish().unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(64))
+            .await
+            .expect("empty stream must close promptly");
+        assert!(res.is_err() || res.unwrap().is_empty());
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "must not connect to target before first byte"
+        );
+        ep.close().await;
+        node.close().await;
+    }
+
+    #[tokio::test]
+    async fn per_peer_cap_leaves_room_for_other_peers_and_recovers() {
+        let (target, _) = echo_target().await;
+        let limits = Limits {
+            max_connections: 8,
+            max_peer_connections: 2,
+            ..Default::default()
+        };
+        let node = NodeTunnel::start_with_limits(SecretKey::generate(), &Relays::Off, target, limits)
+            .await
+            .unwrap();
+
+        let key_a = SecretKey::generate();
+        let (ep_a1, c1) = dial(key_a.clone(), &node).await;
+        let (ep_a2, c2) = dial(key_a.clone(), &node).await;
+        let c1 = c1.unwrap();
+        let c2 = c2.unwrap();
+
+        let (ep_a3, c3) = dial(key_a.clone(), &node).await;
+        if let Ok(c3) = c3 {
+            tokio::time::timeout(Duration::from_secs(2), c3.closed())
+                .await
+                .expect("excess peer connection should close");
+        }
+
+        // Another household device still gets through.
+        let (ep_b, c_b) = dial(SecretKey::generate(), &node).await;
+        let c_b = c_b.unwrap();
+        assert_echo(&c_b, b"peer-b").await;
+
+        // Dropping one of A's connections frees A's slot.
+        c1.close(VarInt::from_u32(0), b"bye");
+        ep_a1.close().await;
+        let (ep_a4, mut c4) = dial(key_a.clone(), &node).await;
+        // Wait briefly for server drop cleanup if the first retry raced closing c1.
+        if c4.is_err() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            ep_a4.close().await;
+            let (ep_retry, c_retry) = dial(key_a, &node).await;
+            c4 = c_retry;
+            assert_echo(c4.as_ref().unwrap(), b"recovered").await;
+            ep_retry.close().await;
+        } else {
+            assert_echo(c4.as_ref().unwrap(), b"recovered").await;
+            ep_a4.close().await;
+        }
+
+        ep_b.close().await;
+        ep_a3.close().await;
+        drop(c2);
+        ep_a2.close().await;
+        node.close().await;
+    }
+
+    #[tokio::test]
+    async fn global_connection_and_stream_caps_reject_excess_and_recover() {
+        let (target, _) = echo_target().await;
+        let limits = Limits {
+            max_connections: 2,
+            max_peer_connections: 4,
+            max_streams: 2,
+            idle_timeout: Duration::from_secs(10),
+            first_byte_timeout: Duration::from_secs(10),
+            ..Default::default()
+        };
+        let node = NodeTunnel::start_with_limits(SecretKey::generate(), &Relays::Off, target, limits)
+            .await
+            .unwrap();
+
+        let (ep1, c1) = dial(SecretKey::generate(), &node).await;
+        let (ep2, c2) = dial(SecretKey::generate(), &node).await;
+        let c1 = c1.unwrap();
+        let c2 = c2.unwrap();
+
+        // 3rd connection exceeds global max_connections=2.
+        let (ep3, c3) = dial(SecretKey::generate(), &node).await;
+        if let Ok(c3) = c3 {
+            tokio::time::timeout(Duration::from_secs(2), c3.closed())
+                .await
+                .expect("3rd global connection should close");
+        }
+        ep3.close().await;
+
+        // Global max_streams=2 across c1 and c2: hold 2 active streams, 3rd stream fails.
+        let (mut s1, r1) = c1.open_bi().await.unwrap();
+        s1.write_all(b"one").await.unwrap();
+        let (mut s2, r2) = c2.open_bi().await.unwrap();
+        s2.write_all(b"two").await.unwrap();
+
+        // Ensure server has accepted both active streams before testing the 3rd.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (mut s3, mut r3) = c1.open_bi().await.unwrap();
+        let _ = s3.write_all(b"three").await;
+        let _ = s3.finish();
+        let rejected = tokio::time::timeout(Duration::from_secs(2), r3.read_to_end(64))
+            .await
+            .expect("3rd global stream must be rejected");
+        assert!(rejected.is_err() || rejected.unwrap().is_empty());
+
+        // Finishing one active stream lets another proceed.
+        drop(s1);
+        drop(r1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_echo(&c2, b"slot-free").await;
+
+        // Closing c1 frees a global connection slot for a new peer.
+        c1.close(VarInt::from_u32(0), b"bye");
+        ep1.close().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (ep4, c4) = dial(SecretKey::generate(), &node).await;
+        assert_echo(&c4.unwrap(), b"conn-free").await;
+
+        drop(s2);
+        drop(r2);
+        ep4.close().await;
+        ep2.close().await;
+        node.close().await;
+    }
+
+    #[tokio::test]
+    async fn half_closed_stream_releases_slot_and_allows_idle_close() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let target = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 64];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                        .await;
+                    // Close server TCP connection without waiting for client FIN.
+                });
+            }
+        });
+
+        let limits = Limits {
+            max_streams: 1,
+            idle_timeout: Duration::from_millis(80),
+            half_close_timeout: Duration::from_millis(80),
+            ..Default::default()
+        };
+        let node = NodeTunnel::start_with_limits(SecretKey::generate(), &Relays::Off, target, limits)
+            .await
+            .unwrap();
+
+        let (ep, conn) = dial(SecretKey::generate(), &node).await;
+        let conn = conn.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        send.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        // Deliberately leave `send` open (no finish()) after target closes TCP.
+        let body = tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(1024))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(body.ends_with(b"ok"));
+
+        // `StreamGuard` must release after `half_close_timeout`, letting `idle_timeout` close
+        // the connection even though `send` stays un-finished.
+        tokio::time::timeout(Duration::from_secs(2), conn.closed())
+            .await
+            .expect("half-closed stream must not leak StreamGuard or bypass idle_timeout");
+
+        drop(send);
+        ep.close().await;
+        node.close().await;
+    }
+
+    #[tokio::test]
+    async fn per_peer_stream_cap_leaves_room_for_other_peers() {
+        let (target, _) = echo_target().await;
+        let limits = Limits {
+            max_streams: 8,
+            max_peer_streams: 2,
+            idle_timeout: Duration::from_secs(10),
+            first_byte_timeout: Duration::from_secs(10),
+            ..Default::default()
+        };
+        let node = NodeTunnel::start_with_limits(SecretKey::generate(), &Relays::Off, target, limits)
+            .await
+            .unwrap();
+
+        let key_a = SecretKey::generate();
+        let (ep_a1, c_a1) = dial(key_a.clone(), &node).await;
+        let (ep_a2, c_a2) = dial(key_a, &node).await;
+        let c_a1 = c_a1.unwrap();
+        let c_a2 = c_a2.unwrap();
+        let (mut s1, _r1) = c_a1.open_bi().await.unwrap();
+        s1.write_all(b"a1").await.unwrap();
+        let (mut s2, _r2) = c_a2.open_bi().await.unwrap();
+        s2.write_all(b"a2").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let (mut s3, mut r3) = c_a1.open_bi().await.unwrap();
+        let _ = s3.write_all(b"a3").await;
+        let _ = s3.finish();
+        let rejected = tokio::time::timeout(Duration::from_secs(2), r3.read_to_end(64))
+            .await
+            .expect("3rd stream for peer A should be rejected");
+        assert!(rejected.is_err() || rejected.unwrap().is_empty());
+
+        // Peer B still has stream headroom.
+        let (ep_b, c_b) = dial(SecretKey::generate(), &node).await;
+        assert_echo(&c_b.unwrap(), b"peer-b-ok").await;
+
+        ep_b.close().await;
+        drop(s1);
+        drop(s2);
+        ep_a1.close().await;
+        ep_a2.close().await;
+        node.close().await;
+    }
+
+    #[tokio::test]
+    async fn client_tunnel_retries_after_server_idle_close_and_updates_route() {
+        let (target, _) = echo_target().await;
+        let limits = Limits {
+            idle_timeout: Duration::from_millis(80),
+            ..Default::default()
+        };
+        let node = NodeTunnel::start_with_limits(SecretKey::generate(), &Relays::Off, target, limits)
+            .await
+            .unwrap();
+        let client = ClientTunnel::start(node.addr(), &Relays::Off).await.unwrap();
+        assert!(client.connect().await.is_ok());
+        assert!(client.route().await.is_some());
+
+        // Wait past node's idle timeout so server closes the cached connection.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            client.route().await.is_none(),
+            "closed connection must not report a route"
+        );
+
+        let mut tcp = TcpStream::connect(client.local_addr()).await.unwrap();
+        tcp.write_all(b"hello-after-idle").await.unwrap();
+        tcp.shutdown().await.unwrap();
+        let mut out = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut tcp, &mut out)
+            .await
+            .unwrap();
+        assert_eq!(out, b"hello-after-idle");
+        assert!(client.route().await.is_some());
+
+        client.close().await;
+        node.close().await;
+    }
 }
