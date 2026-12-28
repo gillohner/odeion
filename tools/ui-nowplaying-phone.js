@@ -170,14 +170,20 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     await waitNpSettled(page);
     const cdp = await context.newCDPSession(page);
     const big = await page.$eval('#nowplaying .np-big', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
-    // 1. Two fingers: finger 1 swipes while finger 2 rests on .np-big; swipe end must NOT clear finger 2's hold
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 11, x: big.x - 40, y: big.y, radiusX: 10, radiusY: 10, force: 1 }] });
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 11, x: big.x - 40, y: big.y, radiusX: 10, radiusY: 10, force: 1 }, { id: 12, x: big.x + 40, y: big.y, radiusX: 10, radiusY: 10, force: 1 }] });
-    for (let i = 1; i <= 6; i++) {
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ id: 11, x: big.x - 40 - i * 12, y: big.y, radiusX: 10, radiusY: 10, force: 1 }, { id: 12, x: big.x + 40, y: big.y, radiusX: 10, radiusY: 10, force: 1 }] });
-      await sleep(16);
-    }
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ id: 12, x: big.x + 40, y: big.y, radiusX: 10, radiusY: 10, force: 1 }] });
+    // 1. Two fingers: finger 1's swipe ends with a real pointerup while finger 2 rests on .np-big (Chromium cancels a CDP swipe once a second finger lands, so the events are made here)
+    await page.evaluate(({ x, y }) => {
+      const t = document.querySelector('#nowplaying .np-big');
+      const pt = (id, cx) => new Touch({ identifier: id, target: t, clientX: cx, clientY: y });
+      const touch = (type, all, ch) => t.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: all, targetTouches: all, changedTouches: ch }));
+      const ptr = (type, id, prim, cx) => t.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: id, pointerType: 'touch', isPrimary: prim, button: 0, clientX: cx, clientY: y }));
+      const a = pt(11, x - 40); const b = pt(12, x + 40);
+      touch('touchstart', [a], [a]); ptr('pointerdown', 21, true, x - 40);
+      touch('touchstart', [a, b], [b]); ptr('pointerdown', 22, false, x + 40);
+      for (let i = 1; i <= 3; i++) ptr('pointermove', 21, true, x - 40 - i * 6);
+      ptr('pointerup', 21, true, x - 58); touch('touchend', [b], [pt(11, x - 58)]);
+    }, big);
+    const swipeEnded = await page.$eval('#nowplaying', (o) => Number(o.dataset.swiped || 0) > 0);
+    check(swipeEnded, '360x800 two fingers: the swipe ended as a swipe');
     await sleep(100);
     sock.send(JSON.stringify({ type: 'zone', seq: 1, state: { ...zone, queue_index: 1, now_playing: { ...np, index: 1, item: { ...np.item, id: 2, uri: 'track:2', title: 'Flowing River' } } } }));
     await page.waitForFunction(() => /Flowing River/.test(document.querySelector('#np .np-title')?.textContent || ''), null, { timeout: 5000 });
@@ -192,7 +198,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     const tabAtOnce = await page.evaluate(() => document.querySelector('#nowplaying .np-bsheet')?.dataset.tab === 'lyrics');
     check(tabAtOnce, `360x800 two fingers: tapping Lyrics tab while a finger rests draws it at once`);
     await page.evaluate(() => document.querySelector('#nowplaying #npgrab').click());
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.evaluate(({ x, y }) => { const t = document.querySelector('#nowplaying .np-big'); const p = new Touch({ identifier: 12, target: t, clientX: x + 40, clientY: y }); t.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [p] })); }, big);
     await page.waitForFunction(() => document.querySelector('#nowplaying .np-bsheet')?.hidden, null, { timeout: 3000 });
     await page.waitForFunction(() => /Flowing River/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
     // 3. onNpSwipeDone compares pointerId instead of only isPrimary
