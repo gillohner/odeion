@@ -123,6 +123,7 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
             Json(serde_json::json!({"albums": {"items": [album.clone()]}, "tracks": {"items": [{"id": 5966783, "title": "Get Lucky", "duration": 369, "performer": {"name": "Daft Punk"}, "isrc": "USQX91300108", "album": album}]},
                 "artists": {"items": [{"id": 36819, "name": "Daft Punk"}]}}))
         } } }))
+        .route("/track/get", get({ let album = album.clone(); move || { let mut t = album["tracks"]["items"][0].clone(); t["album"] = album.clone(); async move { Json(t) } } }))
         .route("/album/get", get({ let album = album.clone(); move |headers: axum::http::HeaderMap| { let album = album.clone(); async move {
             assert!(headers["user-agent"].to_str().unwrap().contains("Firefox"), "Qobuz gets the browser User-Agent");
             Json(album)
@@ -215,7 +216,37 @@ async fn qobuz_signs_in_searches_and_streams_from_a_mock() {
     // A free account is refused; a paid one signs in and only its token is kept
     let (st, _) = qobuz_sign_in(&app, "free-code").await;
     assert_eq!(st, StatusCode::FORBIDDEN);
+    // Qobuz calls every public page "Open Qobuz": a card read from the page names no song. A row
+    // kept with that name has none for someone signed out, and Qobuz names it once signed in.
+    let page = "https://open.qobuz.com/track/5966783";
+    let row_kept = pm_sources::types::DiscoverItem {
+        uri: page.into(),
+        title: Some("Open Qobuz".into()),
+        kind: "track".into(),
+        pinakes_id: Some("card".into()),
+        page: Some(page.into()),
+        ..Default::default()
+    };
+    let kept_at = serde_json::to_string(&(pm_library::db::now_unix(), &row_kept)).unwrap();
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(&format!("describe2.{page}"), &kept_at)
+        .unwrap();
+    let ask = serde_json::json!({"uris": [page]});
+    let (st, d) = call(&app, "POST", "/v1/discover/describe", Some(ask.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{d}");
+    assert!(d[0]["title"].is_null(), "the site's name is no song's: {d}");
     let (st, q) = qobuz_sign_in(&app, "ok-code").await;
+    assert_eq!(st, StatusCode::OK, "{q}");
+    let (st, d) = call(&app, "POST", "/v1/discover/describe", Some(ask)).await;
+    assert_eq!(st, StatusCode::OK, "{d}");
+    assert_eq!(
+        (&d[0]["title"], &d[0]["artist"]),
+        (&serde_json::json!("Get Lucky"), &serde_json::json!("Daft Punk")),
+        "{d}"
+    );
+    assert!(d[0]["image"].is_string(), "the cover comes with it: {d}");
     assert_eq!(st, StatusCode::OK, "{q}");
     assert_eq!(
         (

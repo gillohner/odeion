@@ -331,7 +331,7 @@
     if (!head) head = single ? [{ title: songTitle(single) }] : [];
     let menuTarget = anchor;
     const keepRowFocus = (fn) => keepMenuRowFocus(menuTarget, { tid: single && single.id, qkey }, fn);
-    const favItem = single && offers('bookmarks') ? [{ label: isFav(single) ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isFav(single) ? 'heart-fill' : 'heart', run: () => keepRowFocus(async () => { try { if (await setFavourite({ track_id: single.id }, !isFav(single))) { if (['favourites', 'item', 'smart'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : [];
+    const favItem = single && offers('bookmarks') ? [{ label: isFav(single) ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isFav(single) ? 'bookmark-fill' : 'bookmark', run: () => keepRowFocus(async () => { try { if (await setFavourite({ track_id: single.id }, !isFav(single))) { if (['favourites', 'item', 'smart'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : [];
     // Start radio: from the single track, or from a random track of a set (album page menu).
     // (the radio goes on for the zone whose queue the seed replaced, also when you switch zone while
     // the seed is sent: before, that queue was replaced and its radio silently left off; the toast

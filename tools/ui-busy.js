@@ -44,7 +44,7 @@ const FIXTURES = { '/library/albums': { body: albums }, '/item/album/lib-7': { b
     const add = (html) => { const d = document.createElement('div'); d.innerHTML = html; d.style.cssText = 'position:fixed;left:20px;top:80px;z-index:999;display:flex;gap:8px;background:var(--bg);padding:8px'; document.body.append(d); return d; };
     window.__n = { slow: 0, fail: 0, change: 0, rep: 0, row: 0, inner: 0 };
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    add('<button class="btn" id="tslow"><svg class="ic"><use href="#i-heart"/></svg> Slow</button><button class="btn" id="tfail">Fails</button><label><input type="checkbox" id="tchg"> Change</label><button class="btn" id="trep" data-repeat>Step</button><div id="trow" class="list-row" style="padding:6px">Row <button class="btn sm" id="tinner">Inner</button></div><a href="#nope" id="tfalse" class="btn">False</a>');
+    add('<button class="btn" id="tslow"><svg class="ic"><use href="#i-bookmark"/></svg> Slow</button><button class="btn" id="tfail">Fails</button><label><input type="checkbox" id="tchg"> Change</label><button class="btn" id="trep" data-repeat>Step</button><div id="trow" class="list-row" style="padding:6px">Row <button class="btn sm" id="tinner">Inner</button></div><a href="#nope" id="tfalse" class="btn">False</a>');
     document.getElementById('tslow').onclick = async () => { window.__n.slow++; await wait(500); };
     document.getElementById('tfail').onclick = async () => { window.__n.fail++; await wait(200); throw new Error('The fixture said no'); };
     document.getElementById('tchg').onchange = async () => { window.__n.change++; await wait(500); };

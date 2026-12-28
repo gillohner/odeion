@@ -455,7 +455,7 @@
       ...(canTag() && (tagTarget || (o.kind === 'playlist' && canBeTagged(o.songs).length)) ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || canBeTagged(o.songs), o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
-      ...(song && (song.track_id != null || songUri) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'heart-fill' : 'heart', run: () => keepItemFocus(async () => { try { if (await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri }, !singleFav, true, false, favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }))) { if (['favourites', 'item', 'smart'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
+      ...(song && (song.track_id != null || songUri) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { if (await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri }, !singleFav, true, false, favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }))) { if (['favourites', 'item', 'smart'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
       // (as a song row's Start radio, trackMenu: the radio goes on for the zone whose queue the song
       // replaced, also when you switch zone while it is sent, and the toast then names that zone;
       // before, the zone switched to got the radio and the one playing the song had none)
@@ -587,9 +587,9 @@
   // A song row's heart, the heart a row on Songs has: filled when the song is bookmarked (shown
   // then without hover, on a touch screen too), an outline you reach by hovering the row with a
   // mouse. One click to bookmark where the ⋯ menu used to take two. It says which song it is for.
-  const songHeart = (t, k) => `<button class="icon-btn heart${songFav(t) ? ' on' : ''}" data-sfav="${k}" aria-pressed="${songFav(t)}" title="${songFav(t) ? 'Remove from Bookmarks' : 'Add to Bookmarks'}" aria-label="${esc(heartWords(songFav(t), t.title))}">${icon(songFav(t) ? 'heart-fill' : 'heart')}</button>`;
+  const songHeart = (t, k) => `<button class="icon-btn heart${songFav(t) ? ' on' : ''}" data-sfav="${k}" aria-pressed="${songFav(t)}" title="${songFav(t) ? 'Remove from Bookmarks' : 'Add to Bookmarks'}" aria-label="${esc(heartWords(songFav(t), t.title))}">${icon(songFav(t) ? 'bookmark-fill' : 'bookmark')}</button>`;
   // The heart turned over without redrawing anything around it
-  const setHeart = (b, on, title) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); b.innerHTML = icon(on ? 'heart-fill' : 'heart'); b.title = on ? 'Remove from Bookmarks' : 'Add to Bookmarks'; b.setAttribute('aria-label', heartWords(on, title)); };
+  const setHeart = (b, on, title) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); b.innerHTML = icon(on ? 'bookmark-fill' : 'bookmark'); b.title = on ? 'Remove from Bookmarks' : 'Add to Bookmarks'; b.setAttribute('aria-label', heartWords(on, title)); };
   // Under a song row's cover: the song's initials on its gradient, as the mini player and queue draw a
   // song without art, so a cover that doesn't load (a library without artwork: the album cover 404s)
   // leaves the monogram, not an empty slot with a lone badge in it. `badged`: the source badge sits in

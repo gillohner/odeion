@@ -416,7 +416,7 @@
           if (it.in_library && it.in_library.id != null) return pickTrackCollection(it.in_library.id, itemName(it));
           return uriMenu(b, [it.uri || it.page], itemName(it));
         }) }] : []),
-        ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'heart-fill' : 'heart', run: () => keepMenuRowFocus(b, {}, async () => {
+        ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'bookmark-fill' : 'bookmark', run: () => keepMenuRowFocus(b, {}, async () => {
           try { if (await setFavourite(favRef, !isRowFav, true, false, favMeta(it))) render(); } catch (er) { toast(er.message, 'error'); }
         }) }] : []),
         ...(it.playable && (openSharedHere || !rowWebLink(it)) ? [{ label: it.plays_from && it.plays_from.service === 'library' && !siteLabel ? 'Play' : `Play on ${siteLabel || 'service'}`, icon: 'zone', run: () => (phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b)) }] : []),
@@ -462,8 +462,8 @@
     const noSongs = !!(state.info && state.info.library) && !(state.info.library.tracks > 0);
     // (not while the homeserver no longer lets the node in, nor while the owner must log in again)
     const kept = hs ? !hs.lost : !isListener() && !!state.pubkyUser && !(state.pubkyStatus && state.pubkyStatus.needs_resign);
-    if (noSongs && !isOwner()) return `Once the node’s owner adds music, press the heart on a song, album or artist to keep it here${kept ? ', on your own homeserver' : ''}.`;
-    return `Press the heart on a song, album or artist to keep it here${kept ? ', on your own homeserver' : ''}.`;
+    if (noSongs && !isOwner()) return `Once the node’s owner adds music, press the bookmark on a song, album or artist to keep it here${kept ? ', on your own homeserver' : ''}.`;
+    return `Press the bookmark on a song, album or artist to keep it here${kept ? ', on your own homeserver' : ''}.`;
   };
   const favWayOn = () => (hasSongs() ? { view: 'tracks', label: 'Open Songs' } : isOwner() ? { view: 'add-music', label: 'Add music' } : undefined);
   // Songs' and Albums' heads carry the owner's Add music; on a page whose empty state has the same
@@ -911,7 +911,7 @@
   // under O and "#" stays first or last in the A–Z row)
   const AZ_BASE = { Æ: 'A', Ɓ: 'B', Đ: 'D', Ð: 'D', Ɗ: 'D', Ə: 'E', Ħ: 'H', Ɨ: 'I', Ł: 'L', Ŋ: 'N', Œ: 'O', Ø: 'O', Ŧ: 'T', Ƶ: 'Z' };
   const firstLetter = (x) => { let c = String(x || '').trim().charAt(0).toUpperCase().normalize('NFKD').charAt(0); c = AZ_BASE[c] || c; return /[A-Z]/.test(c) ? c : '#'; };
-  const listControls = (kind, pref, letters) => `<div class="listbar"><label class="small muted">Sort <select class="input sm" data-lsort aria-label="Sort">${LIST_SORTS[kind].map(([k, l]) => `<option value="${k}" ${pref.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>${kind === 'albums' ? `<button class="chip ${pref.fav ? 'on' : ''}" data-lfav aria-pressed="${!!pref.fav}">${icon(pref.fav ? 'heart-fill' : 'heart')} Bookmarks</button>` : ''}${letters.length > 1 ? `<span class="azbar" role="group" aria-label="Jump to a letter">${letters.map((l) => `<button class="az" data-az="${l}" aria-pressed="false">${l}</button>`).join('')}</span>` : ''}</div>`;
+  const listControls = (kind, pref, letters) => `<div class="listbar"><label class="small muted">Sort <select class="input sm" data-lsort aria-label="Sort">${LIST_SORTS[kind].map(([k, l]) => `<option value="${k}" ${pref.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>${kind === 'albums' ? `<button class="chip ${pref.fav ? 'on' : ''}" data-lfav aria-pressed="${!!pref.fav}">${icon(pref.fav ? 'bookmark-fill' : 'bookmark')} Bookmarks</button>` : ''}${letters.length > 1 ? `<span class="azbar" role="group" aria-label="Jump to a letter">${letters.map((l) => `<button class="az" data-az="${l}" aria-pressed="false">${l}</button>`).join('')}</span>` : ''}</div>`;
   // Off while there is nothing to filter: what was typed stays and applies again once there is.
   // On a phone it shows only "Filter" (the heading above names the list; its name stays whole):
   // "Filter songs" didn't fit beside Play all and + with a larger font size

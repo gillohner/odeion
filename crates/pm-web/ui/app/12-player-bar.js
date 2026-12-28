@@ -679,7 +679,7 @@
       if (!ref() || !offers('bookmarks')) { h.innerHTML = ''; return; }
       const tip = fav ? 'Remove from Bookmarks' : 'Add to Bookmarks';
       const had = document.activeElement && document.activeElement.id === 'npfav';
-      h.innerHTML = `<button class="icon-btn np-heart ${fav ? 'on' : ''}" id="npfav" aria-pressed="${fav}" aria-label="${esc(heartWords(fav, it.title))}" title="${tip}">${icon(fav ? 'heart-fill' : 'heart')}</button>`;
+      h.innerHTML = `<button class="icon-btn np-heart ${fav ? 'on' : ''}" id="npfav" aria-pressed="${fav}" aria-label="${esc(heartWords(fav, it.title))}" title="${tip}">${icon(fav ? 'bookmark-fill' : 'bookmark')}</button>`;
       $('#npfav', overlay).onclick = async () => { const want = !fav; try { if (await setFavourite(ref(), want, true, false, favMeta({ title: it.title, artist: it.artist, image: it.image, kind: 'track', site: serviceOfUrl(pageUri || '') }))) { fav = want; drawHeart(); } } catch (e) { toast(e.message, 'error'); } };
       if (had) $('#npfav', overlay).focus({ preventScroll: true });
       npRestore();

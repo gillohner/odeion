@@ -43,6 +43,50 @@ pub(crate) fn kind_of_card(card: &pm_pubky::pinakes::Card) -> String {
     kind_of(card)
 }
 
+/// Whether a service link's title is only the service's own name: Qobuz calls every public page
+/// "Open Qobuz", so a card read from the page has that and nothing of the song.
+fn only_the_site(uri: &str, title: Option<&str>, artist: Option<&str>) -> bool {
+    let (Some(t), None) = (title, artist) else {
+        return false;
+    };
+    let Some(l) = service_link(uri, false) else {
+        return false;
+    };
+    let t = t.trim().to_lowercase();
+    let site = service_title(l.service).to_lowercase();
+    t == site
+        || t == format!("open {site}")
+        || t == format!("{site} web player")
+        || t == format!("{site} player widget")
+}
+
+/// A card's title, `None` when it names only the service ([`only_the_site`]).
+fn card_title(c: &pm_pubky::pinakes::Card) -> Option<String> {
+    c.name
+        .clone()
+        .filter(|t| !only_the_site(&c.uri, Some(t), c.artist_hint().as_deref()))
+}
+
+/// Name a service's item that has no title from the service itself; what is known stays.
+async fn name_from_service(s: &NodeState, it: &mut DiscoverItem) -> bool {
+    let url = it.page.clone().unwrap_or_else(|| it.uri.clone());
+    if it.title.is_some() || service_link(&url, true).is_none() {
+        return false;
+    }
+    let Some(named) = describe_from_provider(s, &url)
+        .await
+        .filter(|n| n.title.is_some())
+    else {
+        return false;
+    };
+    it.title = named.title;
+    it.artist = it.artist.take().or(named.artist);
+    it.image = it.image.take().or(named.image);
+    it.album = it.album.take().or(named.album);
+    it.album_id = it.album_id.take().or(named.album_id);
+    true
+}
+
 /// A row for any card: music links through the library and the resolver,
 /// podcasts and concerts as they are (they open their own page).
 pub(crate) fn card_item(acc: &ServiceAccess, lib: &Library, c: &pm_pubky::pinakes::Card) -> DiscoverItem {
@@ -57,7 +101,7 @@ pub(crate) fn card_item(acc: &ServiceAccess, lib: &Library, c: &pm_pubky::pinake
     DiscoverItem {
         versions: 0,
         uri: c.uri.clone(),
-        title: c.name.clone(),
+        title: card_title(c),
         artist: c.artist_hint(),
         description: c.description.clone().or_else(|| c.start.clone()),
         image: c.image.clone(),
@@ -154,7 +198,7 @@ fn item(acc: &ServiceAccess, lib: &Library, d: &DiscoveredItem) -> DiscoverItem 
     let mut it = DiscoverItem {
         versions: 0,
         uri: d.uri.to_url(),
-        title: d.card.name.clone(),
+        title: card_title(&d.card),
         artist: d.card.artist_hint(),
         description: d.card.description.clone(),
         image: d.card.image.clone(),
@@ -610,6 +654,7 @@ pub(crate) async fn play_plan(
         Some(r) => {
             let (mut it, a) = detail_item(&s, r);
             fill_from_key(&s, &mut it, a).await;
+            name_from_service(&s, &mut it).await;
             let f = r.facts();
             (it, a, f.album.clone(), f.duration_secs())
         }
@@ -778,6 +823,10 @@ async fn pinakes_cached_lookup(
                 .flatten()
                 .and_then(|j| serde_json::from_str::<(i64, DiscoverItem)>(&j).ok())
             {
+                let mut it = it;
+                if only_the_site(u, it.title.as_deref(), it.artist.as_deref()) {
+                    it.title = None;
+                }
                 // Rows Pinakes did not know yet are looked at again after ten minutes.
                 let ttl = if it.pinakes_id.is_some() { 86_400 } else { 600 };
                 if now - at < ttl {
@@ -981,7 +1030,9 @@ pub(crate) fn described_before(
             .ok()
             .flatten()
             .and_then(|j| serde_json::from_str::<(i64, DiscoverItem)>(&j).ok());
-        if let Some((_, mut it)) = kept.filter(|(_, it)| it.title.is_some()) {
+        if let Some((_, mut it)) = kept.filter(|(_, it)| {
+            it.title.is_some() && !only_the_site(u, it.title.as_deref(), it.artist.as_deref())
+        }) {
             it.in_library = None;
             found.insert((*u).to_string(), it);
         }
@@ -1052,6 +1103,20 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], cached_only: bo
         unknown_to_pinakes.push(u.clone());
         if let Some(it) = describe_from_provider(s, u).await {
             fresh.push((u.clone(), it));
+        }
+    }
+    // A card without a name (its page says only the service's): the service names it, a few per call
+    let mut asked = 0;
+    for u in &uris {
+        let Some(it) = found.get_mut(u).filter(|it| it.title.is_none()) else {
+            continue;
+        };
+        if asked >= 20 || service_link(u, false).is_none() {
+            continue;
+        }
+        asked += 1;
+        if name_from_service(s, it).await {
+            fresh.push((u.clone(), it.clone()));
         }
     }
     // Ask Pinakes to read them (paced), so their groups and tags come next time.
@@ -2197,6 +2262,7 @@ pub(crate) async fn item_detail(
     let facts = r.facts();
     let (mut item, in_library_album) = detail_item(&s, &r);
     fill_from_key(&s, &mut item, in_library_album).await;
+    name_from_service(&s, &mut item).await;
     let on_pubky = on_pubky_for(&s, &r.card.uri).await;
     Ok(Json(DiscoverDetail {
         item,
@@ -2328,7 +2394,7 @@ fn detail_item(s: &NodeState, r: &pm_pubky::pinakes::ResourceDetail) -> (Discove
     let mut item = DiscoverItem {
         versions: 0,
         uri: music.map(|m| m.to_url()).unwrap_or_else(|| r.card.uri.clone()),
-        title: r.card.name.clone(),
+        title: card_title(&r.card),
         artist: facts.artist.clone().or_else(|| r.card.artist_hint()),
         description: r.card.description.clone(),
         image: r.card.image.clone(),

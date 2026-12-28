@@ -524,7 +524,7 @@ html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg:empty { margin-top
 .btn.primary.danger { background: var(--bad); border-color: var(--bad); color: var(--on-accent); }
 .btn.primary.danger:hover { background: color-mix(in srgb, var(--bad) 86%, var(--fg)); border-color: color-mix(in srgb, var(--bad) 86%, var(--fg)); }
 .btn.sm { padding: 5px var(--sp-2h); font-size: var(--fs-sm); }
-.btn.heart.on { color: #ff6b8a; border-color: rgba(255, 107, 138, 0.4); }
+.btn.heart.on { color: var(--accent-strong); border-color: var(--accent); }
 .actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 
 /* ---- page scaffolding ---- */
@@ -878,7 +878,7 @@ html[data-shell="phone"] .tile-play { opacity: 1; transform: none; width: 44px; 
 .track:hover .row-actions, .track:focus-within .row-actions { opacity: 1; }
 .track .row-actions .icon-btn { width: 32px; height: 32px; }
 .track .row-actions .icon-btn .ic { width: 18px; height: 18px; }
-.track .row-actions .icon-btn.heart.on { color: #ff6b8a; opacity: 1; }
+.track .row-actions .icon-btn.heart.on { color: var(--accent-strong); opacity: 1; }
 .track .row-actions .icon-btn.heart.on ~ * { }
 .track .heart.on { opacity: 1; }
 .track:not(:hover) .row-actions .heart.on { opacity: 1; }
@@ -1794,7 +1794,7 @@ html[data-shell="phone"] .srcchip.none { padding-left: 3px; }
    without hover, so you can see at a glance which songs are yours. On a touch screen there is nothing to
    hover, so only a bookmarked song's heart shows (docs/ux/responsive.md: "song rows show the heart (when
    on) and the menu without hover"). The phone shell keeps its two-control row. */
-.srow > .heart.on { color: #ff6b8a; }
+.srow > .heart.on { color: var(--accent-strong); }
 @media (hover: hover) {
   .srow > .heart { opacity: 0; transition: opacity var(--dur-fast); }
   .srow:hover > .heart, .srow:focus-within > .heart, .srow > .heart.on, .srow > .heart:focus-visible { opacity: 1; }
@@ -1815,9 +1815,9 @@ html[data-shell="phone"] :is(.track:has(.row-actions .heart.on) .title, .srow:ha
 html[data-shell="phone"] :is(.track:has(.row-actions .heart.on) .title, .srow:has(> .heart.on) .name) > :is(.lnk, .ntext) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 html[data-shell="phone"] :is(.track:has(.row-actions .heart.on) .title, .srow:has(> .heart.on) .name)::before { flex: none; }
 html[data-shell="phone"] :is(.track:has(.row-actions .heart.on) .title, .srow:has(> .heart.on) .name)::after {
-  content: '' / 'Bookmarked'; flex: none; width: 12px; height: 12px; margin-left: var(--sp-1h); background: #ff6b8a;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 20.5s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 8a4.3 4.3 0 0 1 7.5 2.5c0 5.4-7.5 10-7.5 10z'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 20.5s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 8a4.3 4.3 0 0 1 7.5 2.5c0 5.4-7.5 10-7.5 10z'/%3E%3C/svg%3E") center / contain no-repeat;
+  content: '' / 'Bookmarked'; flex: none; width: 12px; height: 12px; margin-left: var(--sp-1h); background: var(--accent-strong);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 4h10a1.5 1.5 0 0 1 1.5 1.5v15L12 16.2l-6.5 4.3v-15A1.5 1.5 0 0 1 7 4z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 4h10a1.5 1.5 0 0 1 1.5 1.5v15L12 16.2l-6.5 4.3v-15A1.5 1.5 0 0 1 7 4z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 /* Row reorder buttons outside the queue (playlist songs), and the up chevron everywhere */

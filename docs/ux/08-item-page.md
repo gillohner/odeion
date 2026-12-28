@@ -33,7 +33,7 @@ Every action is on every kind and every source unless the cell says why not.
 | Play | ✓ | ✓ | ✓ (top songs) | ✓ |
 | Shuffle | — (one song) | ✓ (from two songs, or none listed / still loading) | ✓ (from two songs, or none listed / still loading) | ✓ (from two songs; stays drawn with one left) |
 | Play on… (zone) | ✓ | ✓ | ✓ | ✓ |
-| ♥ Favourite | ✓ | ✓ | ✓ | — (playlists are yours already) |
+| Bookmark | ✓ | ✓ | ✓ | — (playlists are yours already) |
 | ⋯ Add to queue / Play next | ✓ | ✓ | ✓ | ✓ |
 | ⋯ Add to playlist | ✓ | ✓ | ✓ (top songs) | ✓ (copy into another) |
 | ⋯ Go to artist | ✓ | ✓ | — | — |

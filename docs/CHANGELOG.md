@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-28
 
+- **A song saved or tagged as a Qobuz link shows its name, artist and cover** when you are signed in to Qobuz, instead of *Open Qobuz*, the name Qobuz gives all its public pages.
+- **Bookmarks show a bookmark instead of a heart,** on songs, albums and artists, in *Now playing*, in menus and beside bookmarked songs, in the app's own colour. Nothing else changes: your bookmarks stay as they are. Test: `tools/ui-song-heart.js`.
 - **Qobuz is in *Settings › Playback › Where songs play from*,** behind TIDAL until you move it, for the node's owner and for everyone with music access; an order you saved stays as it is and gets Qobuz right behind TIDAL. With Qobuz above TIDAL, a song in a collection that was saved as a TIDAL link, or by its MusicBrainz or ISRC link, plays from Qobuz with your own sign-in when Qobuz has exactly that recording, else from the next service. The first time, a long collection takes a little longer to show where its songs play from. Tests: `crates/pm-api/src/play_from.rs`, `crates/pm-api/src/tests/qobuz_flows.rs`.
 - **A TIDAL song's page shows the cover under *On the album*,** instead of the title's letters. Test: `crates/pm-api/src/tests/tidal_flows.rs`.
 - **Tags are smaller on a phone and on touch screens:** as high as on pubky.app, with ×, the move icon, + and *+N more* to match, on every page that shows tags. A tap still reaches them on 44 px of height, and no two of them share a place. Test: `tools/ui-tag-chip.js`.

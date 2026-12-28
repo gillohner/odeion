@@ -69,7 +69,7 @@ async function mouse(browser) {
     const hov = await shown(page, HEART);
     assert.ok(hov.w >= 28 && hov.h >= 28, `the heart is a real target (${hov.w}x${hov.h})`);
     let h = await heartState(page);
-    assert.deepEqual([h.on, h.icon, h.title], [false, 'heart', 'Add to Bookmarks'], `an outline heart before saving (${JSON.stringify(h)})`);
+    assert.deepEqual([h.on, h.icon, h.title], [false, 'bookmark', 'Add to Bookmarks'], `an outline heart before saving (${JSON.stringify(h)})`);
     assert.equal(h.label, `Add ${fx.track.title} to Bookmarks`, 'a screen reader hears which song');
     assert.equal(h.pressed, 'false', 'and that the heart is a toggle, off (as Now Playing\'s heart says)');
     assert.equal(h.next, true, 'the heart sits right before the row\'s ⋯, as on Songs');
@@ -84,7 +84,7 @@ async function mouse(browser) {
     assert.equal(puts.length, 1, 'one click, one save');
     assert.deepEqual(JSON.parse(puts[0].body), { track_id: 1 }, 'saved by its library track');
     h = await heartState(page);
-    assert.deepEqual([h.on, h.icon, h.title], [true, 'heart-fill', 'Remove from Bookmarks'], `filled and relabelled (${JSON.stringify(h)})`);
+    assert.deepEqual([h.on, h.icon, h.title], [true, 'bookmark-fill', 'Remove from Bookmarks'], `filled and relabelled (${JSON.stringify(h)})`);
     assert.equal(h.label, `Remove ${fx.track.title} from Bookmarks`);
     assert.equal(h.pressed, 'true', 'a screen reader hears it is on now');
     assert.equal(await page.evaluate((s) => document.querySelector(s).dataset.probe, ROW), 'same-node', 'the list was not redrawn under you');
@@ -151,7 +151,7 @@ async function already(browser, width, touch, key) {
     assert.equal(s.opacity, 1, `${width}${touch ? ' touch' : ''}: bookmarked's heart is shown without hover (opacity ${s.opacity})`);
     if (touch) assert.ok(s.w >= 40 && s.h >= 40, `${width} touch: the heart is a 40 px target (${s.w}x${s.h})`);
     const h = await heartState(page);
-    assert.deepEqual([h.on, h.icon, h.title], [true, 'heart-fill', 'Remove from Bookmarks'], `${width}: filled, and it says what pressing it does`);
+    assert.deepEqual([h.on, h.icon, h.title], [true, 'bookmark-fill', 'Remove from Bookmarks'], `${width}: filled, and it says what pressing it does`);
     assert.equal(h.pressed, 'true', `${width}: drawn on, it says so to a screen reader too`);
     await page.screenshot({ path: path.join(shots, `album-${width}${touch ? '-touch' : ''}-favourite.png`) });
     await fx.cleanCopy(page);
@@ -240,7 +240,7 @@ async function late(browser) {
     await page.screenshot({ path: path.join(shots, 'album-1280-late-waiting.png') });
     await page.waitForFunction((s) => document.querySelector(s).classList.contains('on'), HEART, { timeout: 6000 });
     const h = await heartState(page);
-    assert.deepEqual([h.on, h.icon, h.title], [true, 'heart-fill', 'Remove from Bookmarks'], 'the heart fills in once they are in');
+    assert.deepEqual([h.on, h.icon, h.title], [true, 'bookmark-fill', 'Remove from Bookmarks'], 'the heart fills in once they are in');
     assert.equal(h.label, `Remove ${fx.track.title} from Bookmarks`, 'and a screen reader hears the new state');
     assert.equal(await page.evaluate((s) => document.querySelector(s).dataset.probe, ROW), 'same-node', 'only the hearts were painted again, not the list');
     await page.screenshot({ path: path.join(shots, 'album-1280-late-filled.png') });
@@ -306,7 +306,7 @@ async function elsewhere(browser) {
     await page.waitForFunction((s) => document.querySelector(s).classList.contains('on'), H1, { timeout: 4000 });
     await page.waitForFunction((s) => document.querySelector(s).classList.contains('on'), H2, { timeout: 2000 }).catch(() => {});
     const two = await heartState(page, H2);
-    assert.deepEqual([two.on, two.icon, two.label], [true, 'heart-fill', `Remove ${fx.track.title} from Bookmarks`], `the same song's other row turns over at once (${JSON.stringify(two)})`);
+    assert.deepEqual([two.on, two.icon, two.label], [true, 'bookmark-fill', `Remove ${fx.track.title} from Bookmarks`], `the same song's other row turns over at once (${JSON.stringify(two)})`);
     await page.screenshot({ path: path.join(shots, 'album-1280-two-rows-saved.png') });
     // The old answer (no bookmarks) lands now, after the save
     node.release();
@@ -347,7 +347,7 @@ async function songsRow(browser) {
     node.release();
     await page.waitForFunction((s) => document.querySelector(s).classList.contains('on'), T, { timeout: 4000 }).catch(() => {});
     h = await heartState(page, T);
-    assert.deepEqual([h.on, h.pressed, h.icon, h.label], [true, 'true', 'heart-fill', `Remove ${fx.track.title} from Bookmarks`], `it fills in, pressed, once they are in (${JSON.stringify(h)})`);
+    assert.deepEqual([h.on, h.pressed, h.icon, h.label], [true, 'true', 'bookmark-fill', `Remove ${fx.track.title} from Bookmarks`], `it fills in, pressed, once they are in (${JSON.stringify(h)})`);
     assert.equal(await page.evaluate((s) => document.querySelector(s).closest('.track').dataset.probe, T), 'same-node', 'the row was not drawn again');
     await page.locator('.track').first().hover();
     await page.click(T);
