@@ -571,6 +571,13 @@ fn write_event_script(dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Create `dir` and its `cache` folder readable by the node's user only.
+fn prepare_dirs(dir: &Path) -> Result<(), String> {
+    crate::imports::ensure_private_dir(dir)
+        .and_then(|()| crate::imports::ensure_private_dir(&dir.join("cache")))
+        .map_err(|e| format!("Making {}: {e}", dir.display()))
+}
+
 /// Start librespot, supervised.
 pub fn start(s: &Arc<NodeState>) -> Result<(), String> {
     if !cfg!(unix) {
@@ -589,7 +596,7 @@ pub fn start(s: &Arc<NodeState>) -> Result<(), String> {
         st.device_name.trim().to_string()
     };
     let dir = dir_of(s);
-    std::fs::create_dir_all(dir.join("cache")).map_err(|e| format!("Making {}: {e}", dir.display()))?;
+    prepare_dirs(&dir)?;
     let script = write_event_script(&dir)?;
     let events = dir.join("events");
     let _ = std::fs::write(&events, "");
@@ -1067,5 +1074,17 @@ mod tests {
         let b = pcm_block(&[0x01, 0x00, 0xff, 0xff, 0x00, 0x80, 0xff, 0x7f]);
         assert_eq!(b.format, FORMAT);
         assert_eq!(b.samples, pm_model::Samples::PcmI32(vec![1, -1, -32768, 32767]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn librespot_folders_are_the_nodes_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ldir = dir.path().join("librespot");
+        prepare_dirs(&ldir).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&ldir), 0o700);
+        assert_eq!(mode(&ldir.join("cache")), 0o700);
     }
 }

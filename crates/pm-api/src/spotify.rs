@@ -1877,14 +1877,16 @@ impl crate::signin::SignInSource for SpotifySignIn {
                     "Could not stop librespot to replace its sign-in",
                 )
             })?;
-        crate::imports::write_private(&crate::librespot::credentials_path(s), c.json.as_bytes()).map_err(
-            |e| {
+        crate::imports::ensure_private_dir(&crate::librespot::dir_of(s))
+            .and_then(|()| {
+                crate::imports::write_private(&crate::librespot::credentials_path(s), c.json.as_bytes())
+            })
+            .map_err(|e| {
                 ApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("keeping the credentials: {e}"),
                 )
-            },
-        )?;
+            })?;
         {
             let lib = s.library.lock().expect("library poisoned");
             let mut st = crate::librespot::load(&lib);
