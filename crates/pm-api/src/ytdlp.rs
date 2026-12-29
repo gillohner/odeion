@@ -102,6 +102,9 @@ pub fn set_data_dir(d: &Path) {
     p.cookies = Some(d.join("youtube").join("cookies.txt"));
 }
 
+#[cfg(test)]
+pub(crate) static API_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Tests: download from here instead of GitHub.
 pub fn set_releases_base(url: &str) {
     paths().write().expect("ytdlp paths").releases = Some(url.trim_end_matches('/').to_string());
@@ -406,7 +409,7 @@ pub(crate) async fn install(State(s): State<Arc<NodeState>>) -> ApiResult<ZonesS
         .releases
         .clone()
         .unwrap_or_else(|| RELEASES.into());
-    let fetch = |url: String| {
+    let fetch = |url: String, max: usize| {
         let c = s.http_client();
         async move {
             let r = c
@@ -421,11 +424,13 @@ pub(crate) async fn install(State(s): State<Arc<NodeState>>) -> ApiResult<ZonesS
                     r.status()
                 ));
             }
-            r.bytes().await.map_err(|e| e.without_url().to_string())
+            crate::capped::bytes(r, max).await.map_err(|e| e.to_string())
         }
     };
     let up = |e: String| ApiError::new(StatusCode::BAD_GATEWAY, format!("Downloading yt-dlp: {e}"));
-    let sums = fetch(format!("{base}/SHA2-256SUMS")).await.map_err(up)?;
+    let sums = fetch(format!("{base}/SHA2-256SUMS"), crate::capped::SMALL_JSON_MAX)
+        .await
+        .map_err(up)?;
     let want = String::from_utf8_lossy(&sums)
         .lines()
         .find_map(|l| {
@@ -433,7 +438,10 @@ pub(crate) async fn install(State(s): State<Arc<NodeState>>) -> ApiResult<ZonesS
             (f.trim().trim_start_matches('*') == name).then(|| h.trim().to_ascii_lowercase())
         })
         .ok_or_else(|| up(format!("the release lists no checksum for {name}")))?;
-    let bin = fetch(format!("{base}/{name}")).await.map_err(up)?;
+    // yt-dlp standalone release binaries are ~25-35 MiB; 64 MiB leaves generous room
+    let bin = fetch(format!("{base}/{name}"), crate::capped::MEDIA_SERVER_MAX)
+        .await
+        .map_err(up)?;
     if sha256_hex(&bin) != want {
         return Err(up(
             "the download doesn't match the release's checksum; nothing was installed".into(),
@@ -517,5 +525,38 @@ printf 'https://example.org/audio\n'
         assert_eq!(cookies_for(&Who::Owner, saved.clone()), saved);
         assert_eq!(cookies_for(&Who::Listener("abc".into()), saved.clone()), None);
         assert_eq!(cookies_for(&Who::Nobody, saved), None);
+    }
+
+    #[tokio::test]
+    async fn oversized_checksums_is_refused() {
+        let _api_guard = API_TEST_LOCK.lock().await;
+        let Some(name) = super::asset() else { return };
+        let payload = b"#!/bin/sh\n";
+        let sum = super::sha256_hex(payload);
+        let line = format!("{sum}  {name}\n");
+        let base = crate::capped::test_http::serve(move |req| {
+            if req.starts_with("GET /SHA2-256SUMS") {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "text/plain",
+                    stated_len: true,
+                    prefix: Box::leak(line.clone().into_bytes().into_boxed_slice()),
+                    suffix: b"",
+                    total_len: crate::capped::SMALL_JSON_MAX + 1,
+                }
+            } else {
+                crate::capped::test_http::MockReply::Small(
+                    "200 OK",
+                    "application/octet-stream",
+                    payload.to_vec(),
+                )
+            }
+        });
+        set_releases_base(&base);
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let err = super::install(State(s)).await.unwrap_err();
+        let needle = format!("longer than {} KiB", crate::capped::SMALL_JSON_MAX >> 10);
+        assert!(err.message.contains(&needle), "{}", err.message);
     }
 }
