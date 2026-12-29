@@ -178,6 +178,11 @@
     const it = state.browserQueue[index]; if (!it) { state.browserIndex = -1; renderBar(); return; }
     if (!ytStreamHere() && ytOf(it.uri)) { browserPlay(index); return; } // YouTube's player starts from the top
     if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); }
+    state.browserIndex = index;
+    if (ytStreamHere() && ytOf(it.uri) && !ytEnabledHere()) {
+      mediaSessionUpdate(it); renderBar();
+      return;
+    }
     if (!paused) {
       // The seek is for this song only: a later song (this one never loaded) is not moved
       audio.addEventListener('loadedmetadata', () => { if (state.browserIndex !== index) return; try { if (posMs > 1000) audio.currentTime = posMs / 1000; } catch { /* not seekable */ } renderBar(); }, { once: true });
@@ -192,7 +197,7 @@
     mediaSessionUpdate(it); renderBar();
   };
   // Whether this browser can play a queue item: a library file, a stream it reaches, YouTube
-  const browserCanPlay = (it) => !!it && (/^track:\d+$/.test(it.uri || '') || !!ytOf(it.uri) || !!streamUrlFor(it.uri));
+  const browserCanPlay = (it) => !!it && (/^track:\d+$/.test(it.uri || '') || (!!ytOf(it.uri) && (!ytStreamHere() || ytEnabledHere())) || !!streamUrlFor(it.uri));
   // Move what plays to another device (owner, 2026-10-29): the song at its position, the queue,
   // repeat and radio; paused stays paused. Zone to zone is the node's transfer. This browser is no
   // zone of the node's, so out of it the target loads the browser's queue (POST /zones/{id}/load)

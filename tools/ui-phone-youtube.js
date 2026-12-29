@@ -123,6 +123,8 @@ const YT_ITEM_1 = {
     let ytOverride = false;
     let ytHealth = null;
     const searchCalls = [];
+    const streamCalls = [];
+    const iframeCalls = [];
     const pageErrors = [];
 
     const currentSources = () => {
@@ -241,9 +243,15 @@ const YT_ITEM_1 = {
       });
     });
 
+    await context.route(/^https:\/\/www\.youtube\.com\/(iframe_api|embed\/)/, (route) => {
+      iframeCalls.push(route.request().url());
+      return route.fulfill({ status: 204, body: '' });
+    });
+
     await context.route(/\/v1\/sources\/youtube\/stream\/([^/?]+)/, (route) => {
       const m = route.request().url().match(/\/v1\/sources\/youtube\/stream\/([^/?]+)/);
       const id = m ? m[1] : '';
+      streamCalls.push(id);
       if (id === YT_ID_REFUSE) {
         ytHealth = { ok: false, detail: 'YouTube refused this request', at: 1700000000 };
         return route.fulfill({
@@ -358,6 +366,47 @@ const YT_ITEM_1 = {
     const badgeTxt = await page.textContent('#src-youtube .pill');
     check(!!badgeCls && /\bbad\b/.test(badgeCls) && /Problem/.test(badgeTxt || ''),
       `Refused YouTube row renders red Problem badge (cls=${badgeCls}, txt=${badgeTxt})`);
+
+    // 4b. Disabling YouTube with a queued or restored item never requests /v1/sources/youtube/stream or falls back to YT player.
+    await page.evaluate((id) => {
+      window.pmPlayer.play([{ uri: `youtube:video:${id}`, title: 'Retained YT Track' }]);
+    }, YT_ID_1);
+    await until(() => page.evaluate(() => /\/v1\/sources\/youtube\/stream\/ytFixTrack1\b/.test(document.querySelector('audio')?.getAttribute('src') || '')), 5000);
+    await page.evaluate(() => {
+      const a = document.querySelector('audio');
+      if (a && !a.paused) a.pause();
+    });
+    const swOff = page.locator('#src-youtube [data-src-on="youtube"]');
+    await swOff.click();
+    await until(() => !ytEnabled, 4000);
+    const streamCallsBeforeOff = streamCalls.length;
+    await page.evaluate((id) => {
+      window.pmPlayer.play([{ uri: `youtube:video:${id}`, title: 'Retained While Off' }]);
+    }, YT_ID_1);
+    await sleep(500);
+    const offSrc = await page.evaluate(() => document.querySelector('audio')?.getAttribute('src') || '');
+    const offYtPanelOpen = await page.locator('#ytpanel').isVisible().catch(() => false);
+    check(
+      streamCalls.length === streamCallsBeforeOff && iframeCalls.length === 0 && !offYtPanelOpen && !/\/v1\/sources\/youtube\/stream\//.test(offSrc),
+      `Retained queue play while YouTube is off makes zero stream/player requests (calls=${streamCalls.length - streamCallsBeforeOff}, iframe=${iframeCalls.length}, src=${offSrc})`,
+    );
+
+    // Reloading with a restored localStorage YouTube queue while YouTube is off also makes zero requests.
+    await page.evaluate((id) => {
+      localStorage.setItem('pm.browserQueue', JSON.stringify([{ id: 901, uri: `youtube:video:${id}`, title: 'Restored Offline YT' }]));
+      localStorage.setItem('pm.browserAt', JSON.stringify({ index: 0, id: 901, pos: 0 }));
+    }, YT_ID_1);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#src-youtube, #search, #toggle', { timeout: 8000 });
+    await sleep(300);
+    await page.click('#toggle');
+    await sleep(500);
+    const restoredSrc = await page.evaluate(() => document.querySelector('audio')?.getAttribute('src') || '');
+    const restoredYtPanel = await page.locator('#ytpanel').isVisible().catch(() => false);
+    check(
+      streamCalls.length === streamCallsBeforeOff && iframeCalls.length === 0 && !restoredYtPanel && !/\/v1\/sources\/youtube\/stream\//.test(restoredSrc),
+      `Restored YouTube queue while off makes zero stream/player requests (calls=${streamCalls.length - streamCallsBeforeOff}, iframe=${iframeCalls.length}, src=${restoredSrc})`,
+    );
 
     // 5. `.aab` build without `youtube-stream` capability omits all YouTube UI.
     infoCaps = infoCaps.filter((c) => c !== 'youtube-stream');

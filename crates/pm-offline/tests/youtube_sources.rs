@@ -1410,3 +1410,187 @@ async fn close_cancels_in_flight_and_late_youtube_operations_without_backend_or_
         *state.audio_urls.lock().unwrap()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pre_close_requests_paused_before_registration_do_not_run_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+    let state = Arc::new(StallState::default());
+    let st_audio = state.clone();
+    let mock = Router::new().route(
+        "/audio/{file}",
+        get(move |Path(f): Path<String>| {
+            let st = st_audio.clone();
+            let flac = flac.clone();
+            async move {
+                st.audio_urls.lock().unwrap().push(f);
+                (StatusCode::OK, [(header::CONTENT_TYPE, "audio/flac")], flac)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock).await;
+    });
+
+    let backend = Arc::new(BlockingBackend {
+        mock_base: mock_base.clone(),
+        state: state.clone(),
+        release_late: Arc::new(AtomicBool::new(false)),
+    });
+    let phone = Phone::open(Config {
+        dir: dir.path().join("data"),
+        cache: dir.path().join("cache"),
+        version: "0.2.4-test".into(),
+        pubky: None,
+        tidal: TidalConf::default(),
+    })
+    .unwrap();
+    phone.set_youtube_backend(Some(backend));
+    phone.set_youtube_bases(SearchBases {
+        music_base: Some(mock_base.clone()),
+        web_base: Some(mock_base.clone()),
+        watch_base: Some(mock_base.clone()),
+        releases_base: None,
+    });
+
+    // Dedicated router mimicking existing connection tasks surviving `srv_task.abort(); phone.close();`.
+    let conn_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let conn_base = format!("http://127.0.0.1:{}", conn_listener.local_addr().unwrap().port());
+    let conn_router = pm_offline::phone::router(phone.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(conn_listener, conn_router).await;
+    });
+
+    let (addr, srv_task) = pm_offline::phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+    let en = http
+        .put(format!("{base}/v1/sources/youtube/enabled"))
+        .bearer_auth(phone.key())
+        .json(&json!({"enabled": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(en.status(), StatusCode::OK);
+
+    // Pause search, item, and stream handlers right after passing handler entry / enablement
+    // checks and right before register_youtube_op.
+    let hook = pm_offline::phone::YoutubePreRegisterHook::new();
+    phone.set_youtube_pre_register_hook(Some(hook.clone()));
+
+    let h_srch = http.clone();
+    let c_srch = conn_base.clone();
+    let k_srch = phone.key().to_string();
+    let pre_search = tokio::spawn(async move {
+        h_srch
+            .get(format!("{c_srch}/v1/search?q=reopenSrch&in=youtube"))
+            .bearer_auth(k_srch)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+    });
+    let h_itm = http.clone();
+    let c_itm = conn_base.clone();
+    let k_itm = phone.key().to_string();
+    let pre_item = tokio::spawn(async move {
+        h_itm
+            .get(format!("{c_itm}/v1/item/song/youtube-ytReopenItm"))
+            .bearer_auth(k_itm)
+            .send()
+            .await
+    });
+    let h_stm = http.clone();
+    let c_stm = conn_base.clone();
+    let k_stm = phone.key().to_string();
+    let pre_stream = tokio::spawn(async move {
+        h_stm
+            .get(format!(
+                "{c_stm}/v1/sources/youtube/stream/ytReopenStm?pmp=p1&pms=1"
+            ))
+            .bearer_auth(k_stm)
+            .send()
+            .await
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), hook.wait_entered(3))
+        .await
+        .expect("pre-close handlers never reached pre-registration pause");
+
+    // Rapid close followed immediately by reopen via serve() before the paused requests resume.
+    srv_task.abort();
+    phone.close();
+    let (new_addr, new_srv) = pm_offline::phone::serve(phone.clone()).await.unwrap();
+    assert!(!phone.closed());
+
+    // Clear the hook for subsequent fresh requests, then release the 3 pre-close requests.
+    phone.set_youtube_pre_register_hook(None);
+    hook.release();
+
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pre_search)
+        .await
+        .expect("pre-close search hung after reopen")
+        .unwrap();
+    let itm_resp = tokio::time::timeout(std::time::Duration::from_secs(2), pre_item)
+        .await
+        .expect("pre-close item hung after reopen")
+        .unwrap()
+        .unwrap();
+    let stm_resp = tokio::time::timeout(std::time::Duration::from_secs(2), pre_stream)
+        .await
+        .expect("pre-close stream hung after reopen")
+        .unwrap()
+        .unwrap();
+    assert_ne!(itm_resp.status(), StatusCode::OK);
+    assert_ne!(stm_resp.status(), StatusCode::OK);
+
+    assert!(
+        !state.cancels.lock().unwrap().contains_key("search:reopenSrch"),
+        "pre-close search must not run backend.search after close+reopen"
+    );
+    assert_eq!(
+        *state
+            .resolve_entries
+            .lock()
+            .unwrap()
+            .get("ytReopenItm")
+            .unwrap_or(&0),
+        0,
+        "pre-close item must not run backend.resolve after close+reopen"
+    );
+    assert_eq!(
+        *state
+            .resolve_entries
+            .lock()
+            .unwrap()
+            .get("ytReopenStm")
+            .unwrap_or(&0),
+        0,
+        "pre-close stream must not run backend.resolve after close+reopen"
+    );
+    assert!(
+        state.audio_urls.lock().unwrap().is_empty(),
+        "pre-close stream must not request audio HTTP after close+reopen: {:?}",
+        *state.audio_urls.lock().unwrap()
+    );
+
+    // A fresh request made AFTER reopen runs normally.
+    let fresh_stream = http
+        .get(format!(
+            "http://{new_addr}/v1/sources/youtube/stream/ytFreshOpen?pmp=p1&pms=2"
+        ))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fresh_stream.status(), StatusCode::OK);
+    new_srv.abort();
+    phone.close();
+}

@@ -28,6 +28,29 @@
     podSeekPending = startAt > 0 && it && it.ep_id && !state.ytOn ? it : null;
     state.browserIndex = i;
     const yid = ytStreamHere() ? null : ytOf(it.uri);
+    if (ytStreamHere() && ytOf(it.uri)) {
+      if (!Array.isArray(state.sources)) {
+        loadSources().then(() => {
+          if (state.browserQueue[state.browserIndex] === it && state.browserIndex === i) browserPlay(i, startAt, press, preloaded);
+        }).catch(() => {
+          if (state.browserQueue[state.browserIndex] === it && state.browserIndex === i) {
+            audio.pause(); renderBar(); queueShown();
+            toast('YouTube is turned off in Settings › Music services.', 'error');
+          }
+        });
+        return;
+      }
+      if (!ytEnabledHere()) {
+        clearPreload(); audio.pause();
+        if (activeBlobUrl) releaseActiveBlob();
+        audioEl.removeAttribute('src'); audioEl.load();
+        useNative(false);
+        toast(`“${itemName(it)}”: YouTube is turned off in Settings › Music services.`, 'error');
+        if (state.browserIndex === i && i + 1 < state.browserQueue.length) { browserPlay(i + 1, 0, press); return; }
+        renderBar(); queueShown();
+        return;
+      }
+    }
     if (yid) {
       clearPreload();
       if (audioEl.getAttribute('src')) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); }
@@ -211,7 +234,7 @@
     return -1;
   };
   const preloadTargetUrl = (it) => {
-    if (!it || (!ytStreamHere() && ytOf(it.uri)) || isLiveRadio(it) || state.natOn) return null;
+    if (!it || (ytOf(it.uri) && (!ytStreamHere() || !ytEnabledHere())) || isLiveRadio(it) || state.natOn) return null;
     const u = itemUrl(it);
     if (!u || nativeFor(it, u) || it.duration_ms === 0) return null;
     try {
@@ -413,7 +436,13 @@
   // its retry have both failed, "can't play here", a Play is the listener's own new try.)
   // (`press`: the bar's Play pressed, so a song started again here takes its spinner; Move here, none)
   const browserResume = (press = false) => {
-    const i = state.browserIndex; const it = state.browserQueue[i]; const m = cancelPickUp();
+    const i = state.browserIndex; const it = state.browserQueue[i];
+    if (it && ytStreamHere() && ytOf(it.uri) && !ytEnabledHere()) {
+      const m = cancelPickUp();
+      browserPlay(i, state.restoredAt?.it === it ? state.restoredAt.pos : m?.it === it ? m.at : 0, press);
+      return;
+    }
+    const m = cancelPickUp();
     // A song brought back after a reload whose file didn't open (the node busy just then): Play
     // starts it where it was left, with the start's own retry and message (before, Play did
     // nothing and said nothing: no start had run, so there was no retry to wait for)

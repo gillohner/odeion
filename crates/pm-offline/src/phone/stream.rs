@@ -1118,6 +1118,7 @@ pub(crate) async fn youtube(
     axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     headers: HeaderMap,
 ) -> Response {
+    let yt_gen = p.youtube_open_gen();
     if let Err(e) = p.ensure_source_on(pm_sources::youtube::SOURCE_ID) {
         return super::source_err(e);
     }
@@ -1125,6 +1126,8 @@ pub(crate) async fn youtube(
         Ok(v) => v.to_string(),
         Err(e) => return super::source_err(e),
     };
+    #[cfg(any(test, feature = "test-hooks"))]
+    p.wait_youtube_pre_register().await;
     let name = cache_key_hash("youtube", &vid);
     let p_stream = p.clone();
     let vid_c = vid.clone();
@@ -1134,10 +1137,11 @@ pub(crate) async fn youtube(
         &headers,
         raw_query.as_deref(),
         move |stop, cancel| {
-            let _op_guard = p_stream.register_youtube_op(&cancel);
+            let _op_guard = p_stream.register_youtube_op(&cancel, yt_gen);
             let aborted = || {
                 stop.load(std::sync::atomic::Ordering::SeqCst)
                     || cancel.is_cancelled()
+                    || !p_stream.is_youtube_open_gen(yt_gen)
                     || !super::youtube::is_enabled(&p_stream)
             };
             if aborted() {
@@ -1147,14 +1151,16 @@ pub(crate) async fn youtube(
                 ));
             }
             let started = std::time::Instant::now();
-            let tr = super::youtube::resolve_stream_blocking(&p_stream, &vid_c, &cancel).map_err(|msg| {
-                let code = if aborted() {
-                    StatusCode::PRECONDITION_FAILED
-                } else {
-                    StatusCode::BAD_GATEWAY
-                };
-                Fetch::Failed(code, msg)
-            })?;
+            let tr = super::youtube::resolve_stream_blocking(&p_stream, &vid_c, &cancel, yt_gen).map_err(
+                |msg| {
+                    let code = if aborted() {
+                        StatusCode::PRECONDITION_FAILED
+                    } else {
+                        StatusCode::BAD_GATEWAY
+                    };
+                    Fetch::Failed(code, msg)
+                },
+            )?;
             if aborted() {
                 return Err(Fetch::Failed(
                     StatusCode::PRECONDITION_FAILED,

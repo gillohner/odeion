@@ -335,10 +335,10 @@
     set: (_, k, v) => { if (k === 'volume') { audioEl.volume = v; yt.volume = v; nat.volume = v; } else (state.ytOn ? yt : state.natOn ? nat : audioEl)[k] = v; return true; },
   });
   // The URL the page's player opens for a queue item
-  const itemUrl = (it) => (it.stream ? it.stream : streamUrlFor(it.uri) || `/v1/library/tracks/${it.track_id}/file${tokenQ()}`);
+  const itemUrl = (it) => (ytStreamHere() && ytOf(it.uri) ? (ytEnabledHere() ? `/v1/sources/youtube/stream/${ytOf(it.uri)}${tokenQ()}` : null) : it.stream ? it.stream : streamUrlFor(it.uri) || `/v1/library/tracks/${it.track_id}/file${tokenQ()}`);
   // Whether the app plays it itself: in the app, a stream of the node's (this page's origin), not
   // one it already couldn't play
-  const nativeFor = (it, url) => { if (!nativeOk() || !it || it.nativeNo || (!ytStreamHere() && ytOf(it.uri))) return false; try { return new URL(url, location.href).origin === location.origin; } catch { return false; } };
+  const nativeFor = (it, url) => { if (!nativeOk() || !url || !it || it.nativeNo || (!ytStreamHere() && ytOf(it.uri))) return false; try { return new URL(url, location.href).origin === location.origin; } catch { return false; } };
   let activeBlobUrl = null;
   let activeBlobBytes = 0;
   const revokeBlobUrl = (u) => { if (u && u.startsWith('blob:')) try { URL.revokeObjectURL(u); } catch {} };
@@ -358,6 +358,16 @@
   };
   const browserSrc = (it, blobUrl = null, blobBytes = 0) => {
     const u = itemUrl(it);
+    if (!u) {
+      useNative(false);
+      const prevBlob = activeBlobUrl;
+      activeBlobUrl = null;
+      activeBlobBytes = 0;
+      if (blobUrl) revokeBlobUrl(blobUrl);
+      if (prevBlob) revokeBlobUrl(prevBlob);
+      audio.pause(); audioEl.removeAttribute('src'); audioEl.load();
+      return;
+    }
     useNative(nativeFor(it, u));
     const prevBlob = activeBlobUrl;
     if (blobUrl && !state.natOn) {

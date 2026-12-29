@@ -168,12 +168,12 @@ fn off_err() -> SourceError {
     SourceError::not_found("YouTube is turned off in Settings › Music services")
 }
 
-fn check_lookup_active(p: &Phone, cancel: &Cancel) -> Result<(), SourceError> {
+fn check_lookup_active(p: &Phone, cancel: &Cancel, yt_gen: Option<u64>) -> Result<(), SourceError> {
     if !is_enabled(p) {
         cancel.cancel();
         return Err(off_err());
     }
-    if p.closed() || cancel.is_cancelled() {
+    if !p.is_youtube_open_gen(yt_gen) || cancel.is_cancelled() {
         cancel.cancel();
         return Err(SourceError::new(
             StatusCode::PRECONDITION_FAILED,
@@ -183,21 +183,28 @@ fn check_lookup_active(p: &Phone, cancel: &Cancel) -> Result<(), SourceError> {
     Ok(())
 }
 
-pub(crate) async fn search(p: &Arc<Phone>, q: &str, limit: u32) -> Result<Vec<SourceHit>, SourceError> {
+pub(crate) async fn search(
+    p: &Arc<Phone>,
+    q: &str,
+    limit: u32,
+    yt_gen: Option<u64>,
+) -> Result<Vec<SourceHit>, SourceError> {
     let backend = require_enabled(p)?;
+    #[cfg(any(test, feature = "test-hooks"))]
+    p.wait_youtube_pre_register().await;
     let bases = bases_of(p);
     let q = q.to_string();
     let cancel = Cancel::new();
     let mut drop_cancel = CancelOnDrop(Some(cancel.clone()));
-    let _op_guard = p.register_youtube_op(&cancel);
-    check_lookup_active(p, &cancel)?;
+    let _op_guard = p.register_youtube_op(&cancel, yt_gen);
+    check_lookup_active(p, &cancel, yt_gen)?;
     let p_c = p.clone();
     let cancel_c = cancel.clone();
     let res = tokio::task::spawn_blocking(move || backend.search(&q, limit, &bases, &cancel_c))
         .await
         .map_err(|_| SourceError::new(StatusCode::BAD_GATEWAY, "YouTube search stopped"))?;
     drop_cancel.disarm();
-    check_lookup_active(&p_c, &cancel)?;
+    check_lookup_active(&p_c, &cancel, yt_gen)?;
     match res {
         Ok(entries) => {
             record_result(&p_c, &Ok(()));
@@ -211,22 +218,24 @@ pub(crate) async fn search(p: &Arc<Phone>, q: &str, limit: u32) -> Result<Vec<So
     }
 }
 
-pub(crate) async fn item(p: &Arc<Phone>, id: &str) -> Result<SourceItem, SourceError> {
+pub(crate) async fn item(p: &Arc<Phone>, id: &str, yt_gen: Option<u64>) -> Result<SourceItem, SourceError> {
     let vid = valid_video(id)?.to_string();
     let backend = require_enabled(p)?;
+    #[cfg(any(test, feature = "test-hooks"))]
+    p.wait_youtube_pre_register().await;
     let bases = bases_of(p);
     let vid_c = vid.clone();
     let cancel = Cancel::new();
     let mut drop_cancel = CancelOnDrop(Some(cancel.clone()));
-    let _op_guard = p.register_youtube_op(&cancel);
-    check_lookup_active(p, &cancel)?;
+    let _op_guard = p.register_youtube_op(&cancel, yt_gen);
+    check_lookup_active(p, &cancel, yt_gen)?;
     let p_c = p.clone();
     let cancel_c = cancel.clone();
     let res = tokio::task::spawn_blocking(move || backend.resolve(&vid_c, &bases, &cancel_c))
         .await
         .map_err(|_| SourceError::new(StatusCode::BAD_GATEWAY, "YouTube lookup stopped"))?;
     drop_cancel.disarm();
-    check_lookup_active(&p_c, &cancel)?;
+    check_lookup_active(&p_c, &cancel, yt_gen)?;
     match res {
         Ok(tr) => {
             record_result(&p_c, &Ok(()));
@@ -256,15 +265,16 @@ pub(crate) fn resolve_stream_blocking(
     p: &Phone,
     id: &str,
     cancel: &Cancel,
+    yt_gen: Option<u64>,
 ) -> Result<pm_sources::youtube::ResolvedTrack, String> {
     let vid = valid_video(id).map_err(|e| e.message)?;
     let backend = require_backend(p).map_err(|e| e.message)?;
-    if p.closed() || cancel.is_cancelled() || !is_enabled(p) {
+    if !p.is_youtube_open_gen(yt_gen) || cancel.is_cancelled() || !is_enabled(p) {
         return Err("YouTube playback stopped".into());
     }
     let bases = bases_of(p);
     let res = backend.resolve(vid, &bases, cancel);
-    if p.closed() || cancel.is_cancelled() || !is_enabled(p) {
+    if !p.is_youtube_open_gen(yt_gen) || cancel.is_cancelled() || !is_enabled(p) {
         return Err("YouTube playback stopped".into());
     }
     match res {

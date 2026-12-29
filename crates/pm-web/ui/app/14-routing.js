@@ -223,7 +223,7 @@
   };
   // A phone without a node has pages of TIDAL, Qobuz, Jamendo, Audius, Internet Archive, and
   // (when enabled) YouTube items: other services open their site
-  const ytEnabledInPhone = () => ytStreamHere() && (state.sources || []).some((x) => x.id === 'youtube' && x.enabled !== false);
+  const ytEnabledInPhone = () => ytStreamHere() && ytEnabledHere();
   const noPageHere = (uri) => { const s = phoneMode() && !offers('discover') ? svcLink(uri) : null; return !!s && !['tidal', 'qobuz'].includes(s.svc) && !(s.svc === 'youtube' && ytEnabledInPhone()); };
   const discoverLinkKind = (uri) => { const mb = mbPage(uri); if (mb) return mb.kind; const s = svcLink(uri) || phoneFreeLink(uri); return s ? s.kind : 'other'; };
   // On a phone without a node: Spotify/YouTube/Deezer links, external sites, and MusicBrainz albums/artists

@@ -206,6 +206,15 @@ pub(crate) fn unplayable_reason(p: &Phone, svc: &str) -> String {
 }
 
 pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<SourceItem, SourceError> {
+    read_item_with_gen(p, svc, id, p.youtube_open_gen()).await
+}
+
+pub(crate) async fn read_item_with_gen(
+    p: &Arc<Phone>,
+    svc: &str,
+    id: &str,
+    yt_gen: Option<u64>,
+) -> Result<SourceItem, SourceError> {
     p.ensure_source_on(svc)?;
     match svc {
         "tidal" => {
@@ -288,7 +297,7 @@ pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<Sou
             }
             Ok(it)
         }
-        "youtube" => super::youtube::item(p, id.strip_prefix("track:").unwrap_or(id)).await,
+        "youtube" => super::youtube::item(p, id.strip_prefix("track:").unwrap_or(id), yt_gen).await,
         "podcasts" => {
             let feeds = super::radio_podcasts::feeds(p);
             let sid = id
@@ -740,6 +749,7 @@ pub(crate) async fn item(
     Path((kind, id)): Path<(String, String)>,
     Query(q): Query<ItemQuery>,
 ) -> Response {
+    let yt_gen = p.youtube_open_gen();
     if !matches!(kind.as_str(), "song" | "album" | "artist") {
         return err(StatusCode::BAD_REQUEST, "kind is song, album or artist");
     }
@@ -785,7 +795,7 @@ pub(crate) async fn item(
     let page = if skind == "artist" {
         super::artist::page(&p, &id, svc, &sid, q.play.is_some(), q.refresh.is_some()).await
     } else {
-        match read_item(&p, svc, &format!("{skind}:{sid}")).await {
+        match read_item_with_gen(&p, svc, &format!("{skind}:{sid}"), yt_gen).await {
             Ok(it) => {
                 let mut page_val = item_page(&kind, &id, svc, skind, &sid, &it);
                 if svc == "podcasts" {
@@ -952,6 +962,7 @@ pub(crate) async fn source_item(
     State(p): State<Arc<Phone>>,
     Path((source, id)): Path<(String, String)>,
 ) -> Response {
+    let yt_gen = p.youtube_open_gen();
     let svc = match own_source(&source) {
         Ok(s) => s,
         Err(e) => return source_err(e),
@@ -985,7 +996,7 @@ pub(crate) async fn source_item(
         });
         return Json(val).into_response();
     }
-    match read_item(&p, svc, &id).await {
+    match read_item_with_gen(&p, svc, &id, yt_gen).await {
         Ok(it) => Json(it).into_response(),
         Err(e) => source_err(e),
     }

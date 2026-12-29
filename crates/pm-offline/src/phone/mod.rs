@@ -239,6 +239,53 @@ pub struct Phone {
     pub(crate) youtube_update_lock: tokio::sync::Mutex<()>,
     youtube_ops: std::sync::Mutex<Vec<(u64, pm_sources::youtube::Cancel)>>,
     youtube_op_seq: std::sync::atomic::AtomicU64,
+    #[cfg(any(test, feature = "test-hooks"))]
+    youtube_pre_register_hook: std::sync::Mutex<Option<Arc<YoutubePreRegisterHook>>>,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// Test-only async pause point inserted after handler entry checks and right before
+/// `register_youtube_op`, so integration tests can drive close/reopen deterministically.
+#[derive(Default)]
+pub struct YoutubePreRegisterHook {
+    entered: std::sync::atomic::AtomicUsize,
+    arrived: tokio::sync::Notify,
+    released: std::sync::atomic::AtomicBool,
+    gate: tokio::sync::Notify,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl YoutubePreRegisterHook {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub async fn wait_entered(&self, n: usize) {
+        loop {
+            let ntf = self.arrived.notified();
+            if self.entered.load(std::sync::atomic::Ordering::SeqCst) >= n {
+                return;
+            }
+            ntf.await;
+        }
+    }
+
+    pub fn release(&self) {
+        self.released.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.gate.notify_waiters();
+    }
+
+    pub async fn pause(&self) {
+        self.entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.arrived.notify_waiters();
+        loop {
+            let ntf = self.gate.notified();
+            if self.released.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            ntf.await;
+        }
+    }
 }
 
 pub(crate) struct YoutubeOpGuard<'a> {
@@ -376,6 +423,9 @@ struct Life {
     /// Counts the starts after phone mode was left: a Pubky session restored for an earlier
     /// start is not kept.
     opened: u64,
+    /// Bumped on every [`Phone::close`]; pre-close YouTube requests bind the entry value and are
+    /// rejected if `serve` reopens phone mode before they register.
+    youtube_gen: u64,
 }
 
 /// The phone backends alive now, one per person's folder ([`Phone::open`]).
@@ -499,6 +549,8 @@ impl Phone {
             youtube_update_lock: Default::default(),
             youtube_ops: Default::default(),
             youtube_op_seq: Default::default(),
+            #[cfg(any(test, feature = "test-hooks"))]
+            youtube_pre_register_hook: Default::default(),
         });
         if p.songs.needs_repair() {
             // Songs kept before their length could be read (they showed 0:00): worked out beside
@@ -596,7 +648,44 @@ impl Phone {
         *self.youtube_backend.write().unwrap() = backend;
     }
 
-    pub(crate) fn register_youtube_op(&self, cancel: &pm_sources::youtube::Cancel) -> YoutubeOpGuard<'_> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn set_youtube_pre_register_hook(&self, hook: Option<Arc<YoutubePreRegisterHook>>) {
+        *self
+            .youtube_pre_register_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) async fn wait_youtube_pre_register(&self) {
+        let hook = self
+            .youtube_pre_register_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(h) = hook {
+            h.pause().await;
+        }
+    }
+
+    pub(crate) fn youtube_open_gen(&self) -> Option<u64> {
+        let l = self.life.lock().unwrap_or_else(|e| e.into_inner());
+        (!l.closed).then_some(l.youtube_gen)
+    }
+
+    pub(crate) fn is_youtube_open_gen(&self, gen: Option<u64>) -> bool {
+        let Some(g) = gen else {
+            return false;
+        };
+        let l = self.life.lock().unwrap_or_else(|e| e.into_inner());
+        !l.closed && l.youtube_gen == g
+    }
+
+    pub(crate) fn register_youtube_op(
+        &self,
+        cancel: &pm_sources::youtube::Cancel,
+        expected_gen: Option<u64>,
+    ) -> YoutubeOpGuard<'_> {
         let id = self
             .youtube_op_seq
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -604,10 +693,10 @@ impl Phone {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((id, cancel.clone()));
-        // Serialize with `Phone::close`: `close` marks `life.closed = true` before locking
-        // `youtube_ops`, so checking `self.closed()` after inserting guarantees either `close`
-        // cancels this token or we cancel it here.
-        if self.closed() {
+        // Serialize with `Phone::close`: `close` marks `life.closed = true` and bumps `youtube_gen`
+        // before locking `youtube_ops`, so checking `is_youtube_open_gen(expected_gen)` after
+        // inserting rejects both closed phones and pre-close requests resumed after a reopen.
+        if !self.is_youtube_open_gen(expected_gen) {
             cancel.cancel();
         }
         YoutubeOpGuard { phone: self, id }
@@ -906,7 +995,11 @@ impl Phone {
     /// way ends as it would (TIDAL's new tokens are never dropped). Opened again while any of it
     /// still runs, this backend comes back ([`Phone::open`], [`serve`]).
     pub fn close(&self) {
-        self.life.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        {
+            let mut l = self.life.lock().unwrap_or_else(|e| e.into_inner());
+            l.closed = true;
+            l.youtube_gen = l.youtube_gen.wrapping_add(1);
+        }
         *self.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.plex_pins.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.cancel_youtube_ops();
@@ -2166,14 +2259,16 @@ mod tests {
     async fn register_youtube_op_after_close_cancels_token_and_reopen_works() {
         let dir = tempfile::tempdir().unwrap();
         let p = Phone::open(config(dir.path())).unwrap();
+        let pre_gen = p.youtube_open_gen();
         let open_tok = pm_sources::youtube::Cancel::new();
         {
-            let _g = p.register_youtube_op(&open_tok);
+            let _g = p.register_youtube_op(&open_tok, pre_gen);
             assert!(!open_tok.is_cancelled());
         }
         p.close();
+        assert!(p.youtube_open_gen().is_none());
         let late_tok = pm_sources::youtube::Cancel::new();
-        let _late_guard = p.register_youtube_op(&late_tok);
+        let _late_guard = p.register_youtube_op(&late_tok, pre_gen);
         assert!(
             late_tok.is_cancelled(),
             "registering a YouTube op after Phone::close must cancel its token"
@@ -2181,8 +2276,16 @@ mod tests {
         drop(_late_guard);
 
         let (_addr, task) = serve(p.clone()).await.unwrap();
+        let stale_reopen_tok = pm_sources::youtube::Cancel::new();
+        let _stale_guard = p.register_youtube_op(&stale_reopen_tok, pre_gen);
+        assert!(
+            stale_reopen_tok.is_cancelled(),
+            "pre-close generation must stay cancelled after Phone reopens"
+        );
+        drop(_stale_guard);
+
         let reopened_tok = pm_sources::youtube::Cancel::new();
-        let _reopened_guard = p.register_youtube_op(&reopened_tok);
+        let _reopened_guard = p.register_youtube_op(&reopened_tok, p.youtube_open_gen());
         assert!(
             !reopened_tok.is_cancelled(),
             "reopening phone mode via serve must allow fresh YouTube ops"
