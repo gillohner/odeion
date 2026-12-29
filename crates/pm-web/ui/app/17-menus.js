@@ -224,7 +224,7 @@
   // comes as { id, local }: its page id says whether it is matched.
   const stayNote = (tracks) => {
     const n = tracks.length; const localN = tracks.filter((t) => t && ('local' in t ? t.local : !trackHasId(t))).length;
-    return localN ? `. ${localN === n ? (n === 1 ? 'It stays' : 'They stay') : `${localN} ${localN === 1 ? 'stays' : 'stay'}`} on this node until you pick which song ${localN === 1 ? 'it is' : 'each is'} (the ?).` : '';
+    return localN ? `. ${localN === n ? (n === 1 ? 'It stays' : 'They stay') : `${localN} ${localN === 1 ? 'stays' : 'stay'}`} on this node until you pick which song ${localN === 1 ? 'it is' : 'each is'} (⋯ › Which song is this?…).` : '';
   };
   // The toast names the playlist picked (as a new one's "Created “…”" does), so with many of them
   // you can tell which row the tap hit

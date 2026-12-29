@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -185,13 +186,11 @@ impl Songs {
             let Some(raw) = s.canonical.as_deref() else {
                 continue;
             };
-            if keys.contains(raw) {
+            let key = canonical_key(raw);
+            if keys.contains(key.as_ref()) {
+                out.entry(key.into_owned()).or_insert_with(|| s.clone());
+            } else if keys.contains(raw) {
                 out.entry(raw.to_string()).or_insert_with(|| s.clone());
-            } else if let Ok(uri) = pm_model::MusicUri::parse(raw) {
-                let norm = uri.to_url();
-                if keys.contains(&norm) {
-                    out.entry(norm).or_insert_with(|| s.clone());
-                }
             }
         }
         out
@@ -749,11 +748,28 @@ pub(crate) async fn cover(State(p): State<Arc<Phone>>, Path(id): Path<i64>, head
     }
 }
 
+/// Normalize MusicBrainz and ISRC URLs to their canonical `MusicUri::to_url()` form so stored
+/// bookmark keys (which may keep `http://`, `www.`, or hyphenated ISRCs) match `Song::canonical`.
+fn canonical_key(raw: &str) -> Cow<'_, str> {
+    match pm_model::MusicUri::parse(raw) {
+        Ok(uri) => Cow::Owned(uri.to_url()),
+        Err(_) => Cow::Borrowed(raw),
+    }
+}
+
 /// The ids of the songs whose canonical URL is bookmarked.
 fn favourite_ids(songs: &[Song], bookmarks: &std::collections::BTreeMap<String, i64>) -> Vec<i64> {
+    if bookmarks.is_empty() {
+        return Vec::new();
+    }
+    let keys: HashSet<String> = bookmarks.keys().map(|k| canonical_key(k).into_owned()).collect();
     songs
         .iter()
-        .filter(|s| s.canonical.as_ref().is_some_and(|c| bookmarks.contains_key(c)))
+        .filter(|s| {
+            s.canonical
+                .as_deref()
+                .is_some_and(|c| keys.contains(canonical_key(c).as_ref()) || bookmarks.contains_key(c))
+        })
         .map(|s| s.id)
         .collect()
 }
@@ -1268,5 +1284,47 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!(found[mb].id, 1);
         assert_eq!(found[isrc_norm].id, 2);
+    }
+
+    #[test]
+    fn favourite_ids_normalizes_musicbrainz_and_isrc_keys() {
+        let mk = |id: i64, title: &str, canonical: Option<&str>| Song {
+            id,
+            file: format!("{id}.flac"),
+            title: title.into(),
+            artists: vec!["Artist".into()],
+            album: None,
+            album_artist: None,
+            year: None,
+            track_no: None,
+            disc_no: None,
+            duration_ms: Some(10_000),
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            bytes: 100,
+            cover: None,
+            canonical: canonical.map(str::to_string),
+        };
+        let songs = vec![
+            mk(
+                1,
+                "MB Song",
+                Some("https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111"),
+            ),
+            mk(2, "ISRC Song", Some("https://musicbrainz.org/isrc/USRC17607839")),
+            mk(
+                3,
+                "Other MB",
+                Some("https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222"),
+            ),
+            mk(4, "No Canonical", None),
+        ];
+        let mut bookmarks = BTreeMap::new();
+        bookmarks.insert(
+            "http://www.musicbrainz.org/recording/11111111-1111-4111-8111-111111111111".to_string(),
+            100,
+        );
+        bookmarks.insert("http://musicbrainz.org/isrc/US-RC1-76-07839".to_string(), 200);
+        assert_eq!(favourite_ids(&songs, &bookmarks), vec![1, 2]);
     }
 }
