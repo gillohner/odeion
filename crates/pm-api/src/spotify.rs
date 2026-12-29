@@ -752,13 +752,14 @@ impl StreamingService for Spotify {
     fn info(&self, s: &NodeState) -> SourceInfo {
         let app = creds(s);
         let c = app.configured();
-        let u = load_user(s, &crate::accounts::asking());
+        let who = crate::accounts::asking();
+        let u = load_user(s, &who);
         SourceInfo {
             id: SOURCE_ID.into(),
             name: "Spotify".into(),
             description: "Catalogue with ISRC/UPC, your library and playlists imported by ISRC, playback on your Spotify Connect devices (no audio enters the node: DRM)".into(),
             status: {
-                let soloist = crate::soloist::running();
+                let soloist = who.is_owner() && crate::soloist::running();
                 if !c {
                     if soloist {
                         "ready: Soloist plays on this machine; set up your Spotify app for search and import".into()
