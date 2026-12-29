@@ -110,46 +110,106 @@ pub(crate) async fn lossy_text(
     }
 }
 
-/// [`bytes`] for the blocking client, within one overall wait.
-///
-/// The blocking client's timeout bounds each body read on its own (see `sources.rs`), so a
-/// server that sends a byte now and then would hold a reader of many small reads for as long as
-/// it likes. reqwest's own `bytes()`/`text()`/`json()` read under one wait; this keeps one too:
-/// [`BLOCKING_WAIT`] for the whole body, checked after every read, so it ends at most one read
-/// wait past it.
+/// [`bytes`] for the blocking client, within [`BLOCKING_WAIT`] (test helper; production callers pass
+/// an explicit wait to [`bytes_blocking_within`] or [`json_blocking`]).
+#[cfg(test)]
 pub(crate) fn bytes_blocking(resp: reqwest::blocking::Response, max: usize) -> Result<Vec<u8>, Error> {
     bytes_blocking_within(resp, max, BLOCKING_WAIT)
 }
 
-/// [`bytes_blocking`] with its overall wait given.
-fn bytes_blocking_within(
+fn stream_blocking_within(
     resp: reqwest::blocking::Response,
-    max: usize,
+    max: u64,
     wait: std::time::Duration,
-) -> Result<Vec<u8>, Error> {
+    too_long: impl Fn(u64) -> Error,
+    mut sink: impl FnMut(&[u8]) -> Result<(), Error>,
+) -> Result<u64, Error> {
     use std::io::Read;
-    if resp.content_length().is_some_and(|n| n > max as u64) {
-        return Err(Error::TooLong(max));
+    if resp.content_length().is_some_and(|n| n > max) {
+        return Err(too_long(max));
     }
     let deadline = std::time::Instant::now() + wait;
-    let mut body = resp.take(max as u64 + 1);
-    let mut out = Vec::new();
+    let mut body = resp.take(max.saturating_add(1));
+    let mut total = 0u64;
     let mut chunk = [0u8; 16 << 10];
     loop {
         match body.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) => out.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                total = total
+                    .checked_add(n as u64)
+                    .filter(|&sum| sum <= max)
+                    .ok_or_else(|| too_long(max))?;
+                sink(&chunk[..n])?;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(Error::Read(e.to_string())),
-        }
-        if out.len() > max {
-            return Err(Error::TooLong(max));
         }
         if std::time::Instant::now() > deadline {
             return Err(Error::Read("the answer took too long".into()));
         }
     }
+    Ok(total)
+}
+
+/// [`bytes`] for the blocking client, within one overall `wait`.
+///
+/// The blocking client's timeout bounds each body read on its own (see `sources.rs`), so a
+/// server that sends a byte now and then would hold a reader of many small reads for as long as
+/// it likes. `reqwest`'s own `bytes()`/`text()`/`json()` read under one wait; this keeps `wait`
+/// for the whole body, checked after every read, so it ends at most one read wait past it.
+pub(crate) fn bytes_blocking_within(
+    resp: reqwest::blocking::Response,
+    max: usize,
+    wait: std::time::Duration,
+) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    stream_blocking_within(
+        resp,
+        max as u64,
+        wait,
+        |m| Error::TooLong(m as usize),
+        |slice| {
+            out.extend_from_slice(slice);
+            Ok(())
+        },
+    )?;
     Ok(out)
+}
+
+/// Streams a blocking response straight to an unlinked temp file up to `max` bytes and `wait`,
+/// avoiding large heap buffers when a range-ignoring server returns a full file.
+pub(crate) fn spool_blocking_within(
+    resp: reqwest::blocking::Response,
+    max: u64,
+    wait: std::time::Duration,
+) -> Result<(std::fs::File, u64), String> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file: Option<std::fs::File> = None;
+    let total = stream_blocking_within(
+        resp,
+        max,
+        wait,
+        |m| Error::Read(format!("the answer is longer than {m} bytes")),
+        |slice| {
+            let f = match file.as_mut() {
+                Some(f) => f,
+                None => {
+                    file.insert(tempfile::tempfile().map_err(|e| Error::Read(format!("temp file: {e}")))?)
+                }
+            };
+            f.write_all(slice)
+                .map_err(|e| Error::Read(format!("temp file: {e}")))
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let mut file = match file {
+        Some(f) => f,
+        None => tempfile::tempfile().map_err(|e| format!("temp file: {e}"))?,
+    };
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("temp file: {e}"))?;
+    Ok((file, total))
 }
 
 /// The whole-body wait of [`json_blocking`] (HLS playlists, read as text, have the same reader in
@@ -162,7 +222,16 @@ pub(crate) fn json_blocking<T: serde::de::DeserializeOwned>(
     resp: reqwest::blocking::Response,
     max: usize,
 ) -> Result<T, Error> {
-    let body = bytes_blocking(resp, max)?;
+    json_blocking_within(resp, max, BLOCKING_WAIT)
+}
+
+/// [`json_blocking`] with its overall wait given.
+pub(crate) fn json_blocking_within<T: serde::de::DeserializeOwned>(
+    resp: reqwest::blocking::Response,
+    max: usize,
+    wait: std::time::Duration,
+) -> Result<T, Error> {
+    let body = bytes_blocking_within(resp, max, wait)?;
     serde_json::from_slice(&body).map_err(|e| Error::Read(format!("not JSON: {e}")))
 }
 
