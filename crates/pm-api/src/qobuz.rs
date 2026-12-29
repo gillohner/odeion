@@ -315,6 +315,7 @@ pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, 
             url: format!("https://open.qobuz.com/artist/{artist}"),
             tracks: Vec::new(),
             library_album_id: None,
+            ..Default::default()
         })
     };
     let (what, wait, e) = match tokio::time::timeout(NAME_FOR, asked).await {

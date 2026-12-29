@@ -4687,6 +4687,7 @@ mod tests {
                     album_url: None,
                 }],
                 library_album_id: None,
+                ..Default::default()
             },
         );
         assert_eq!(qobuz_tracks.len(), 1);

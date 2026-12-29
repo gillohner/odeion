@@ -154,12 +154,32 @@ fn summary_json(col: &data::StoredCollection, song_map: &HashMap<String, &songs:
 
 type SvcTrackMeta = item::SvcTrackMeta;
 
-fn hydrate_service_tracks_cached_only(items: &[PlaylistItem]) -> HashMap<String, SvcTrackMeta> {
+fn item_service_track(
+    it: &PlaylistItem,
+    local_sources: &std::collections::BTreeMap<String, String>,
+) -> Option<(&'static str, &'static str, String)> {
+    if let Some(hit) = item::service_item_of_url(&it.uri) {
+        return Some(hit);
+    }
+    let local = local_sources
+        .get(&it.uri)
+        .and_then(|u| item::parse_server_track_uri(u))?;
+    match it.source.as_ref() {
+        Some(pin) if pin.service != local.0 => None,
+        _ => Some(local),
+    }
+}
+
+fn hydrate_service_tracks_cached_only(
+    p: &Phone,
+    items: &[PlaylistItem],
+    local_sources: &std::collections::BTreeMap<String, String>,
+) -> HashMap<String, SvcTrackMeta> {
     let mut out = HashMap::new();
     for it in items {
-        if let Some((svc, "track", sid)) = item::service_item_of_url(&it.uri) {
+        if let Some((svc, "track", sid)) = item_service_track(it, local_sources) {
             if !out.contains_key(&it.uri) {
-                if let Some(meta) = item::cached_service_track_now(svc, &sid) {
+                if let Some(meta) = item::cached_service_track_now_for(p, svc, &sid) {
                     out.insert(it.uri.clone(), meta);
                 }
             }
@@ -171,21 +191,22 @@ fn hydrate_service_tracks_cached_only(items: &[PlaylistItem]) -> HashMap<String,
 async fn hydrate_service_tracks_bounded(
     p: &Arc<Phone>,
     items: &[PlaylistItem],
+    local_sources: &std::collections::BTreeMap<String, String>,
     max_lookups: usize,
     budget: std::time::Duration,
 ) -> HashMap<String, SvcTrackMeta> {
     use futures_util::StreamExt;
-    let mut out = hydrate_service_tracks_cached_only(items);
+    let mut out = hydrate_service_tracks_cached_only(p, items, local_sources);
     let mut seen = std::collections::HashSet::new();
     let unique: Vec<(String, String, String)> = items
         .iter()
         .filter_map(|it| {
-            let (svc, "track", sid) = item::service_item_of_url(&it.uri)? else {
+            let (svc, "track", sid) = item_service_track(it, local_sources)? else {
                 return None;
             };
             (p.is_source_active(svc)
                 && !out.contains_key(&it.uri)
-                && !item::recently_failed_service_track(svc, &sid)
+                && !item::recently_failed_service_track_for(p, svc, &sid)
                 && seen.insert(it.uri.clone()))
             .then(|| (it.uri.clone(), svc.to_string(), sid))
         })
@@ -329,26 +350,39 @@ pub(crate) async fn list(State(p): State<Arc<Phone>>, Query(q): Query<ListQuery>
     Json(out).into_response()
 }
 
-/// `POST /v1/playlists` (and `/v1/collections`).
-pub(crate) async fn create(State(p): State<Arc<Phone>>, Json(b): Json<CreatePlaylist>) -> Response {
-    let name = match checked_name(&b.name) {
-        Ok(n) => n,
-        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
-    };
-    let layout = match b.layout.as_deref().map(checked_layout).transpose() {
-        Ok(l) => l.flatten(),
-        Err(e) => return err(StatusCode::BAD_REQUEST, &e),
-    };
-    let items = match resolve_inputs(&p, &b.uris, &b.track_ids) {
-        Ok(i) => i,
-        Err(r) => return *r,
-    };
+pub(crate) fn save_collection_items(
+    p: &Phone,
+    name: String,
+    description: Option<String>,
+    image: Option<String>,
+    layout: Option<String>,
+    items: Vec<PlaylistItem>,
+) -> Result<Value, Box<Response>> {
+    save_collection_with_local_sources(p, name, description, image, layout, items, Default::default())
+}
+
+fn save_collection_with_local_sources(
+    p: &Phone,
+    name: String,
+    description: Option<String>,
+    image: Option<String>,
+    layout: Option<String>,
+    items: Vec<PlaylistItem>,
+    local_sources: std::collections::BTreeMap<String, String>,
+) -> Result<Value, Box<Response>> {
+    let name = checked_name(&name).map_err(|e| Box::new(err(StatusCode::BAD_REQUEST, &e)))?;
+    let layout = layout
+        .as_deref()
+        .map(checked_layout)
+        .transpose()
+        .map_err(|e| Box::new(err(StatusCode::BAD_REQUEST, &e)))?
+        .flatten();
     let now = pm_pubky::ids::now_micros();
     let id = pm_pubky::ids::timestamp_id(now);
     let mut pl = Playlist::new(
         name,
-        b.description.filter(|d| !d.trim().is_empty()),
-        b.image.filter(|i| !i.trim().is_empty()),
+        description.filter(|d| !d.trim().is_empty()),
+        image.filter(|i| !i.trim().is_empty()),
         items,
     )
     .sanitize();
@@ -356,7 +390,7 @@ pub(crate) async fn create(State(p): State<Arc<Phone>>, Json(b): Json<CreatePlay
     pl.updated_at = now;
     pl.layout = layout;
     if let Err(e) = pl.validate(Some(&id)) {
-        return err(StatusCode::BAD_REQUEST, &e.to_string());
+        return Err(Box::new(err(StatusCode::BAD_REQUEST, &e.to_string())));
     }
     let col = data::StoredCollection {
         id: id.clone(),
@@ -367,16 +401,54 @@ pub(crate) async fn create(State(p): State<Arc<Phone>>, Json(b): Json<CreatePlay
         pub_head: None,
         base: None,
         pub_retry: false,
+        local_sources,
     };
-    let detail = detail_json(&p, &col);
-    if let Err(e) = data::change(&p, |l| {
+    let detail = detail_json(p, &col);
+    if let Err(e) = data::change(p, |l| {
         l.playlists.insert(id.clone(), col);
         data::queue_collection_op(l, id.clone(), data::CollectionOp::Save);
     }) {
-        return data::not_kept(e);
+        return Err(Box::new(data::not_kept(e)));
     }
     p.data_soon();
-    Json(detail).into_response()
+    Ok(detail)
+}
+
+/// `POST /v1/playlists` (and `/v1/collections`).
+pub(crate) async fn create(State(p): State<Arc<Phone>>, Json(b): Json<CreatePlaylist>) -> Response {
+    let items = match resolve_inputs(&p, &b.uris, &b.track_ids) {
+        Ok(i) => i,
+        Err(r) => return *r,
+    };
+    match save_collection_items(&p, b.name, b.description, b.image, b.layout, items) {
+        Ok(detail) => Json(detail).into_response(),
+        Err(r) => *r,
+    }
+}
+
+/// Import canonical URIs (from OpenSubsonic or Jellyfin playlists) as a private phone collection,
+/// keeping `service` on `PlaylistItem.source` and native stream URIs in phone-local `local_sources`.
+pub(crate) fn create_imported(
+    p: &Phone,
+    name: String,
+    description: Option<String>,
+    uris: &[String],
+    sources: &[Option<String>],
+) -> Result<Value, Box<Response>> {
+    let mut items = resolve_inputs(p, uris, &[])?;
+    let mut local_sources = std::collections::BTreeMap::new();
+    for (it, src) in items.iter_mut().zip(sources.iter()) {
+        if let Some(raw_src) = src.as_deref() {
+            if let Some((svc, _, _)) = item::parse_server_track_uri(raw_src) {
+                it.source = Some(pm_pubky::ItemSource {
+                    service: svc.to_string(),
+                    uri: None,
+                });
+                local_sources.insert(it.uri.clone(), raw_src.to_string());
+            }
+        }
+    }
+    save_collection_with_local_sources(p, name, description, None, None, items, local_sources)
 }
 
 /// `POST /v1/playlists/from-queue`.
@@ -427,6 +499,7 @@ pub(crate) async fn from_queue(State(p): State<Arc<Phone>>, Json(b): Json<FromQu
         pub_head: None,
         base: None,
         pub_retry: false,
+        local_sources: Default::default(),
     };
     let detail = detail_json(&p, &col);
     if let Err(e) = data::change(&p, |l| {
@@ -448,7 +521,7 @@ pub(crate) async fn get(State(p): State<Arc<Phone>>, Path(id): Path<String>) -> 
     let Some(col) = l.playlists.get(&id).cloned() else {
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     };
-    let svc_meta = hydrate_service_tracks_cached_only(&col.playlist.items);
+    let svc_meta = hydrate_service_tracks_cached_only(&p, &col.playlist.items, &col.local_sources);
     Json(detail_json_with_meta(&p, &col, &svc_meta)).into_response()
 }
 
@@ -949,7 +1022,12 @@ fn schedule_isrc_searches(p: &Arc<Phone>, unfinished: Vec<(String, bool)>) -> bo
     true
 }
 
-async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinakes: bool) -> Value {
+async fn play_from_resolved(
+    p: &Arc<Phone>,
+    items: &[PlaylistItem],
+    local_sources: &std::collections::BTreeMap<String, String>,
+    allow_pinakes: bool,
+) -> Value {
     use futures_util::StreamExt;
     const PLAY_FROM_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
     const MAX_ISRC_LOOKUPS: usize = 16;
@@ -966,7 +1044,7 @@ async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinake
     let hyd_budget = deadline
         .saturating_duration_since(tokio::time::Instant::now())
         .min(std::time::Duration::from_secs(2));
-    let svc_meta = hydrate_service_tracks_bounded(p, items, 20, hyd_budget).await;
+    let svc_meta = hydrate_service_tracks_bounded(p, items, local_sources, 50, hyd_budget).await;
     let all_songs = p.songs.list();
     let mut pending = super::song_ids::schedule_song_probes(p, all_songs.clone());
     let l = data::load(p).ok();
@@ -989,7 +1067,7 @@ async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinake
             })
             .cloned();
         if matched_song.is_none() {
-            let item_svc = item::service_item_of_url(&it.uri).map(|(svc, _, _)| svc);
+            let item_svc = item_service_track(it, local_sources).map(|(svc, _, _)| svc);
             let need_q = active.qobuz && item_svc != Some("qobuz");
             let need_t = active.tidal && item_svc != Some("tidal");
             if (need_q || need_t)
@@ -1045,7 +1123,7 @@ async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinake
             .or_else(|| p.isrc_cache.isrc_of(&it.uri));
         if matched_songs[idx].is_none() {
             if let Some(ref i) = isrc {
-                let item_svc = item::service_item_of_url(&it.uri).map(|(svc, _, _)| svc);
+                let item_svc = item_service_track(it, local_sources).map(|(svc, _, _)| svc);
                 for svc_name in &stored {
                     let target: Option<bool> = match svc_name.as_str() {
                         "qobuz" if active.qobuz && item_svc != Some("qobuz") => Some(true),
@@ -1150,7 +1228,7 @@ async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinake
                 year: s.year,
             });
         }
-        if let Some((svc, "track", sid)) = item::service_item_of_url(&it.uri) {
+        if let Some((svc, "track", sid)) = item_service_track(it, local_sources) {
             let on = active.has(svc);
             let cached_link = p.isrc_cache.entry(&it.uri);
             let meta = svc_meta.get(&it.uri);
@@ -1163,7 +1241,7 @@ async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinake
             sources.push(pm_model::SourceMeta {
                 service: svc.into(),
                 name: name.into(),
-                url: Some(it.uri.clone()),
+                url: item::service_item_of_url(&it.uri).map(|_| it.uri.clone()),
                 label,
                 mode: if on { "full" } else { "none" }.into(),
                 available: on,
@@ -1215,7 +1293,29 @@ async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinake
 
         let pos = |svc: &str| full_order.iter().position(|o| o == svc).unwrap_or(usize::MAX);
         sources.sort_by_key(|s| (!s.available, pos(&s.service)));
-        let win = pm_model::pick_winner(&sources, &full_order).map(|i| sources[i].clone());
+        let (win_idx, by_pin) = if let Some(pin) = it.source.as_ref() {
+            if let Some(pin_i) = sources
+                .iter()
+                .position(|s| {
+                    s.available
+                        && s.service == pin.service
+                        && pin.uri.as_deref().is_none_or(|u| s.url.as_deref() == Some(u))
+                })
+                .or_else(|| {
+                    sources
+                        .iter()
+                        .position(|s| s.available && s.service == pin.service)
+                })
+            {
+                (Some(pin_i), true)
+            } else {
+                (pm_model::pick_winner(&sources, &full_order), false)
+            }
+        } else {
+            (pm_model::pick_winner(&sources, &full_order), false)
+        };
+        let pin_unavailable = it.source.is_some() && !by_pin;
+        let win = win_idx.map(|i| sources[i].clone());
         let plays_from = win.as_ref().map(|w| {
             json!({
                 "service": w.service,
@@ -1225,12 +1325,27 @@ async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinake
             })
         });
         let reason = win.is_none().then(|| {
-            if let Some(first_unconn) = sources.first() {
+            if let Some(pin) = it
+                .source
+                .as_ref()
+                .filter(|pin| sources.iter().any(|s| s.service == pin.service && !s.available))
+            {
+                item::unplayable_reason(p, &pin.service)
+            } else if let Some(first_unconn) = sources.first() {
                 item::unplayable_reason(p, &first_unconn.service)
             } else {
                 "No connected source has this song".to_string()
             }
         });
+        let sources_json: Vec<Value> = sources
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let mut v = json!(s);
+                v["chosen"] = json!(win_idx == Some(i));
+                v
+            })
+            .collect();
         out.push(json!({
             "index": index,
             "uri": it.uri,
@@ -1243,8 +1358,10 @@ async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinake
             "track_id": win.as_ref().and_then(|w| w.track_id),
             "stream_uri": win.as_ref().and_then(|w| w.stream_uri.clone()),
             "plays_from": plays_from,
+            "pin": it.source,
+            "pin_unavailable": pin_unavailable,
             "reason": reason,
-            "sources": sources,
+            "sources": sources_json,
         }));
     }
     let mut services = vec![json!({ "id": "library", "name": "This phone", "connected": true })];
@@ -1278,7 +1395,7 @@ pub(crate) async fn play_from(State(p): State<Arc<Phone>>, Path(id): Path<String
     let Some(col) = l.playlists.get(&id) else {
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     };
-    Json(play_from_resolved(&p, &col.playlist.items, false).await).into_response()
+    Json(play_from_resolved(&p, &col.playlist.items, &col.local_sources, false).await).into_response()
 }
 
 /// `GET /v1/shared/resolve?link=...`.
@@ -1419,7 +1536,8 @@ pub(crate) async fn get_shared(
         Ok(pl) => pl,
         Err(e) => return read_err_resp(e),
     };
-    let play_from = play_from_resolved(&p, &pl.items, true).await;
+    let no_local = std::collections::BTreeMap::new();
+    let play_from = play_from_resolved(&p, &pl.items, &no_local, true).await;
     let entries: Vec<Value> = pl
         .items
         .iter()
@@ -1475,7 +1593,8 @@ pub(crate) async fn shared_play_from(
         Ok(pl) => pl,
         Err(e) => return read_err_resp(e),
     };
-    Json(play_from_resolved(&p, &pl.items, true).await).into_response()
+    let no_local = std::collections::BTreeMap::new();
+    Json(play_from_resolved(&p, &pl.items, &no_local, true).await).into_response()
 }
 
 /// `POST /v1/shared/{user}/collections/{id}/duplicate`.
@@ -1513,6 +1632,7 @@ pub(crate) async fn duplicate(
         pub_head: None,
         base: None,
         pub_retry: false,
+        local_sources: Default::default(),
     };
     let detail = detail_json(&p, &col);
     if let Err(e) = data::change(&p, |l| {

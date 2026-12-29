@@ -2135,52 +2135,11 @@ pub struct JamendoStatus {
     pub can_sign_in: bool,
 }
 
-// ---- your own Subsonic server as a source (opensubsonic.rs) ----
+// ---- your own Subsonic server as a source (pm_sources::opensubsonic) ----
+pub use pm_sources::opensubsonic::{SubsonicPlaylist, SubsonicServerForm, SubsonicServerView};
 
-/// The connected server as the UI sees it: never the password.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubsonicServerView {
-    pub connected: bool,
-    pub url: Option<String>,
-    pub user: Option<String>,
-    /// "Navidrome", "Gonic", … from the server's own answer.
-    pub name: Option<String>,
-    pub version: Option<String>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct SubsonicServerForm {
-    pub url: String,
-    pub user: String,
-    pub password: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubsonicPlaylist {
-    pub id: String,
-    pub name: String,
-    pub songs: usize,
-}
-
-// ---- Jellyfin (jellyfin.rs) ----
-
-/// The signed-in Jellyfin as the UI sees it: never the token.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct JellyfinView {
-    pub connected: bool,
-    pub url: Option<String>,
-    pub user: Option<String>,
-    pub server_name: Option<String>,
-    pub version: Option<String>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct JellyfinSignIn {
-    pub url: String,
-    pub user: String,
-    #[serde(default)]
-    pub password: String,
-}
+// ---- Jellyfin (pm_sources::jellyfin) ----
+pub use pm_sources::jellyfin::{JellyfinSignIn, JellyfinView};
 
 // ---- ListenBrainz (listenbrainz.rs) ----
 

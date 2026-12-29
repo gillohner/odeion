@@ -1421,6 +1421,7 @@ pub async fn track_detail(
         url: page_url("track", tid),
         tracks: source_track(&t, &album).into_iter().collect(),
         library_album_id: None,
+        ..Default::default()
     };
     Ok((item, isrc))
 }
@@ -1458,6 +1459,7 @@ pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> R
             url: page_url("album", aid),
             tracks,
             library_album_id: None,
+            ..Default::default()
         });
     }
     if let Some(tid) = id.strip_prefix("track:") {
@@ -1482,6 +1484,7 @@ pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> R
             url: page_url("track", tid),
             tracks: source_track(&t, &album).into_iter().collect(),
             library_album_id: None,
+            ..Default::default()
         });
     }
     Err(SourceError::bad_request("a Qobuz item is album:<id>, track:<id> or playlist:<id>").into())

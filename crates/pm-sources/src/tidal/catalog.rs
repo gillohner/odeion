@@ -320,6 +320,7 @@ pub async fn track_detail(
         url: page_url("track", tid),
         tracks: source_track(&t).into_iter().collect(),
         library_album_id: None,
+        ..Default::default()
     };
     Ok((item, isrc))
 }
@@ -419,6 +420,7 @@ pub async fn item(
             url: page_url("track", tid),
             tracks: source_track(&t).into_iter().collect(),
             library_album_id: None,
+            ..Default::default()
         });
     }
     if let Some(pid) = id.strip_prefix("playlist:") {
@@ -449,6 +451,7 @@ pub fn album_item(id: &str, aid: &str, a: &Value, tracks: &Value) -> SourceItem 
             .filter_map(source_track)
             .collect(),
         library_album_id: None,
+        ..Default::default()
     }
 }
 

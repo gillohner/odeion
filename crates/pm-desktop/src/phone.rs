@@ -347,6 +347,8 @@ async fn open(
     saved: &Saved,
     seen: bool,
 ) -> Result<Option<String>, String> {
+    #[cfg(target_os = "android")]
+    crate::android::tls_ready().await;
     // The running backend is this person's and still serves; else a new one (the old one ends)
     let (origin, phone) = running_or_started(&RUNNING, &OPENING, &saved.pubky, || async {
         let phone = pm_offline::phone::Phone::open(pm_offline::phone::Config {
@@ -357,6 +359,14 @@ async fn open(
             tidal: tidal_conf(),
         })
         .map_err(|e| format!("Phone mode can't start: {e}"))?;
+        #[cfg(target_os = "android")]
+        {
+            phone.set_network_probe(|| {
+                let (fingerprint, handle) = crate::android::network_identity();
+                pm_offline::phone::NetworkIdentity { fingerprint, handle }
+            });
+            crate::android::set_network_change_phone(std::sync::Arc::downgrade(&phone));
+        }
         #[cfg(feature = "phone-mode-fixture")]
         {
             let fixture_base = env!("ODEION_PHONE_FIXTURE_TIDAL").trim_end_matches('/');

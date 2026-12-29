@@ -17,6 +17,117 @@ static TLS_READY: AtomicBool = AtomicBool::new(false);
 /// Whether [`init_tls`] succeeded: without the verifier, a TLS handshake panics.
 static TLS_OK: AtomicBool = AtomicBool::new(false);
 
+struct NetworkIdHook {
+    vm: jni021::JavaVM,
+    app_ctx: jni021::objects::GlobalRef,
+    class: jni021::objects::GlobalRef,
+}
+
+static NETWORK_ID: std::sync::OnceLock<NetworkIdHook> = std::sync::OnceLock::new();
+static NETWORK_PHONE: std::sync::RwLock<Option<std::sync::Weak<pm_offline::phone::Phone>>> =
+    std::sync::RwLock::new(None);
+
+/// Registers the live phone backend to notify immediately when Android reports a network change.
+pub fn set_network_change_phone(phone: std::sync::Weak<pm_offline::phone::Phone>) {
+    if let Ok(mut slot) = NETWORK_PHONE.write() {
+        *slot = Some(phone);
+    }
+}
+
+extern "system" fn on_network_changed_native(_env: jni021::JNIEnv, _cls: jni021::objects::JClass) {
+    let phone = NETWORK_PHONE
+        .read()
+        .ok()
+        .and_then(|slot| slot.as_ref().and_then(std::sync::Weak::upgrade));
+    if let Some(p) = phone {
+        p.on_network_change();
+    }
+}
+
+fn init_network_id(env: &mut jni021::JNIEnv, activity: &jni021::objects::JObject) {
+    if NETWORK_ID.get().is_some() {
+        return;
+    }
+    let init = (|| -> jni021::errors::Result<NetworkIdHook> {
+        let vm = env.get_java_vm()?;
+        let app_ctx = env
+            .call_method(
+                activity,
+                "getApplicationContext",
+                "()Landroid/content/Context;",
+                &[],
+            )?
+            .l()?;
+        let app_ctx = env.new_global_ref(app_ctx)?;
+        let cls = app_class(env, activity, "NetworkId")?;
+        let methods = [jni021::NativeMethod {
+            name: "onNetworkChangedNative".into(),
+            sig: "()V".into(),
+            fn_ptr: on_network_changed_native as *mut c_void,
+        }];
+        env.register_native_methods(&cls, &methods)?;
+        let _ = env.call_static_method(
+            &cls,
+            "watch",
+            "(Landroid/content/Context;)V",
+            &[jni021::objects::JValue::Object(app_ctx.as_obj())],
+        );
+        let class = env.new_global_ref(cls)?;
+        Ok(NetworkIdHook { vm, app_ctx, class })
+    })();
+    match init {
+        Ok(hook) => {
+            let _ = NETWORK_ID.set(hook);
+        }
+        Err(e) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            tracing::warn!("cannot initialize Android NetworkId hook: {e}");
+        }
+    }
+}
+
+/// Coarse OS network identity (`(fingerprint, handle)`) from Android `NetworkId.current(ctx)`.
+/// Returns `(None, None)` when unavailable or off-network; never requests location permissions.
+pub fn network_identity() -> (Option<String>, Option<String>) {
+    use jni021::objects::{JClass, JValue};
+    let Some(hook) = NETWORK_ID.get() else {
+        return (None, None);
+    };
+    let Ok(mut env) = hook.vm.attach_current_thread() else {
+        return (None, None);
+    };
+    let res = (|| -> jni021::errors::Result<(Option<String>, Option<String>)> {
+        let cls: &JClass = hook.class.as_obj().into();
+        let raw = env
+            .call_static_method(
+                cls,
+                "current",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                &[JValue::Object(hook.app_ctx.as_obj())],
+            )?
+            .l()?;
+        let text: String = env.get_string(&raw.into())?.into();
+        if text.is_empty() {
+            return Ok((None, None));
+        }
+        let (fp, handle) = match text.split_once(':') {
+            Some((a, b)) => (a, b),
+            None => (text.as_str(), ""),
+        };
+        Ok((
+            (!fp.is_empty()).then(|| fp.to_string()),
+            (!handle.is_empty()).then(|| handle.to_string()),
+        ))
+    })();
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    res.unwrap_or((None, None))
+}
+
 /// True once the TLS verifier is set up (after [`tls_ready`]); false if it failed or is late.
 pub fn tls_ok() -> bool {
     TLS_OK.load(Ordering::Acquire)
@@ -54,6 +165,7 @@ pub fn init_tls(window: &tauri::WebviewWindow) {
             } else {
                 tracing::error!("TLS platform verifier failed to initialise; Pubky Ring sign-in will fail");
             }
+            init_network_id(env, activity);
             TLS_READY.store(true, Ordering::Release);
             #[cfg(feature = "ring-transport-probe")]
             tauri::async_runtime::spawn(ring_probe::run());

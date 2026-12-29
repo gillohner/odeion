@@ -1100,11 +1100,7 @@ mod tests {
         let active = |tidal: bool, qobuz: bool| ActiveSources {
             tidal,
             qobuz,
-            jamendo: false,
-            audius: false,
-            archive: false,
-            podcasts: false,
-            radio: false,
+            ..Default::default()
         };
         let song = card(
             json!({"id": "r1", "uri": "https://musicbrainz.org/recording/x", "status": "ok", "type": "MusicRecording",

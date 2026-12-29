@@ -86,7 +86,7 @@
     const index = new Map();
     // (a merged row plays from its first source: in the app without a node, the one that is first in
     // Settings › Playback; the phone's own songs before both)
-    const own = !phoneMode() ? SOURCE_RANK : ['library', ...(state.svcRank && !state.svcRank.failed && state.svcRank.order.length ? state.svcRank.order : ['tidal', 'qobuz', 'jamendo', 'audius', 'archive', 'podcasts', 'radio']).filter((x) => x !== 'library')];
+    const own = !phoneMode() ? SOURCE_RANK : ['library', ...(state.svcRank && !state.svcRank.failed && state.svcRank.order.length ? state.svcRank.order : ['tidal', 'qobuz', 'jamendo', 'audius', 'archive', 'subsonic', 'jellyfin', 'plex', 'podcasts', 'radio']).filter((x) => x !== 'library')];
     // (a source not named there comes after those that are, Pubky last: a merged row opens the page of
     // its first source, and an unlisted Qobuz used to come before your library)
     const at = (src) => { const i = own.indexOf(src); return src === 'pubky' ? 99 : i < 0 ? 98 : i; };
@@ -193,8 +193,9 @@
       if (button.left < row.left + parseFloat(padding.paddingLeft) || button.right > row.right - parseFloat(padding.paddingRight)) chips.scrollLeft += (button.left + button.right - row.left - row.right) / 2;
     }
   };
+  const sourceItemKey = (it) => (it && it.source_item && it.sources && it.sources[0] ? `si:${it.sources[0]}:${it.source_item}` : '');
   const searchItemIds = (it, extra = '') => {
-    const ids = it ? [it.track_id != null ? `t:${it.track_id}` : '', it.id, it.page, it.uri, ...(it.keys || [])].filter(Boolean) : [];
+    const ids = it ? [it.track_id != null ? `t:${it.track_id}` : '', it.id && it.id !== 'u-' ? it.id : '', sourceItemKey(it), it.page, it.uri, ...(it.keys || [])].filter(Boolean) : [];
     if (extra) ids.push(extra);
     return { ids: [...new Set(ids)], title: (it && it.title) || '' };
   };
@@ -404,13 +405,16 @@
     let rowLead = null;
     if (rowKind) {
       const was = run.rowLead;
-      const same = (x) => !!was && ((x.keys || []).some((k) => was.keys.has(k)) || (x.id != null && was.ids.has(x.id)) || (rowKind === 'artist' && !!was.name && searchWords(x.title).join(' ') === was.name));
+      const same = (x) => !!was && ((x.keys || []).some((k) => was.keys.has(k)) || (sourceItemKey(x) && was.ids.has(sourceItemKey(x))) || (x.id != null && x.id !== 'u-' && was.ids.has(x.id)) || (rowKind === 'artist' && !!was.name && searchWords(x.title).join(' ') === was.name));
       const held = byKind[rowKind].find(same);
       rowLead = held || (topInRow ? top : byKind[rowKind][0]) || null;
-      if (rowLead && (held || !allKinds[rowKind].some(same))) run.rowLead = { kind: rowKind, keys: new Set([...(held ? was.keys : []), ...(rowLead.keys || [])]), ids: new Set([...(held ? was.ids : []), ...(rowLead.id != null ? [rowLead.id] : [])]), name: searchWords(rowLead.title).join(' ') };
+      if (rowLead && (held || !allKinds[rowKind].some(same))) {
+        const nextIds = [...(held ? was.ids : []), ...(rowLead.id != null && rowLead.id !== 'u-' ? [rowLead.id] : []), ...(sourceItemKey(rowLead) ? [sourceItemKey(rowLead)] : [])];
+        run.rowLead = { kind: rowKind, keys: new Set([...(held ? was.keys : []), ...(rowLead.keys || [])]), ids: new Set(nextIds), name: searchWords(rowLead.title).join(' ') };
+      }
     }
     // Its cover is drawn as the tiles' are (never an empty square): the picture over its initials
-    if (top && !topInRow) sections.push(`<section class="section fadein" id="stop"><div class="section-head"><h3>Top result</h3></div><div class="card toprow">${mosaic([top.image], top.title, top.kind === 'artist' ? 'round' : '')}<div class="grow"><div class="name big"><a class="lnk" data-sopen="top"${hrefAttr(pathFor('item', { kind: top.kind, id: top.id }))}>${esc(top.title)}</a></div><div class="sub">${esc([{ song: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', podcast: 'Podcast', concert: 'Concert' }[top.kind], top.subtitle].filter(Boolean).join(' · '))} <span class="src-badges">${top.sources.map((x) => svcBadge(x === 'library' ? 'library' : x)).join('')}</span></div>${top.also && top.also.length ? `<div class="sub" id="stopalso">Also on ${esc(top.also.join(' · '))}</div>` : ''}</div><button class="btn primary" data-splaytop>${icon('play')} Play</button></div></section>`);
+    if (top && !topInRow) sections.push(`<section class="section fadein" id="stop"><div class="section-head"><h3>Top result</h3></div><div class="card toprow">${mosaic([top.image], top.title, top.kind === 'artist' ? 'round' : '')}<div class="grow"><div class="name big"><a class="lnk" data-sopen="top"${sourceItemOf(top) ? ' tabindex="0" role="button"' : hrefAttr(pathFor('item', { kind: top.kind, id: top.id }))}>${esc(top.title)}</a></div><div class="sub">${esc([{ song: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', podcast: 'Podcast', concert: 'Concert' }[top.kind], top.subtitle].filter(Boolean).join(' · '))} <span class="src-badges">${top.sources.map((x) => svcBadge(x === 'library' ? 'library' : x)).join('')}</span></div>${top.also && top.also.length ? `<div class="sub" id="stopalso">Also on ${esc(top.also.join(' · '))}</div>` : ''}</div><button class="btn primary" data-splaytop>${icon('play')} Play</button></div></section>`);
     const songCap = run.allSongs ? Infinity : 6;
     // An Artists or Albums row whose one cover is the Top result only drew it a second time (on a
     // phone a row half the screen tall above the songs): it is left out as a row with nothing found
@@ -517,14 +521,14 @@
     dropStaleSelect(); // (no songs left to select from)
     for (const kind of ['album', 'artist']) { const sec = $(`[data-skind="${kind}"]`, box); if (sec && shown[kind].length) bindItemTiles(sec, shown[kind].slice(0, 12), kind); }
     $$('[data-sother]', box).forEach((r) => r.onclick = () => { const [k, n] = r.dataset.sother.split(':'); const h = byKind[k][Number(n)]; if (k === 'person') setView('person', h.id); else if (k === 'podcast' && h.sources.includes('podcasts')) setView('source-item', { source: 'podcasts', id: h.id }); else if (k === 'playlist' && h.sources.includes('library')) setView('playlist', h.id); else { const shared = k === 'playlist' ? sharedOf(h) : null; if (shared) setView('shared', shared); else openWebOrTell(h.page); } });
-    const openTop = () => setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id });
+    const openTop = () => { const si = sourceItemOf(top); if (si) return setView('source-item', si); setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id }); };
     const to = $('[data-sopen="top"]', box); if (to) to.onclick = inAppClick(openTop);
     const topCard = $('#stop .toprow', box); if (topCard && to) topCard.onclick = (e) => { if (e.target.closest('button, a') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || String(window.getSelection()).trim()) return; openTop(); };
     const tp = $('[data-splaytop]', box);
     if (tp) {
       if (keepTpAnchor) state.startAnchor.el = tp;
       if (keepTpSpin) { tp.classList.add('starting'); state.starting.anchor = tp; }
-      tp.onclick = (e) => { const btn = e.currentTarget; if (top.kind === 'song') return playSongs([{ ...top, artist: top.subtitle }], 0, 'replace', null, btn); const artist = phoneArtistOf(top.kind, top); if (artist) return playItemPage(artist, btn); return readAndPlay(top.title || '', (signal) => api('GET', `/item/${top.kind}/${encodeURIComponent(top.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn, gen) => playSongs(pg.songs || [], 0, 'replace', pg.plays_from, btn.isConnected ? btn : (state.startAnchor && state.startAnchor.el) || btn, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, gen, ...(turn ? { turn } : {}) })); };
+      tp.onclick = (e) => { const btn = e.currentTarget; if (top.kind === 'song') return playSongs([{ ...top, artist: top.subtitle }], 0, 'replace', null, btn); const si = sourceItemOf(top); if (si) return playSourceItemTarget(top, si, btn.isConnected ? btn : (state.startAnchor && state.startAnchor.el) || btn); const artist = phoneArtistOf(top.kind, top); if (artist) return playItemPage(artist, btn); return readAndPlay(top.title || '', (signal) => api('GET', `/item/${top.kind}/${encodeURIComponent(top.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn, gen) => playSongs(pg.songs || [], 0, 'replace', pg.plays_from, btn.isConnected ? btn : (state.startAnchor && state.startAnchor.el) || btn, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, gen, ...(turn ? { turn } : {}) })); };
     }
     $$('[data-sretry]', box).forEach((b) => b.onclick = () => { searchRuns.delete(searchKey(run.q, run.scope)); startSearch(run.q, run.scope).rowLeft = run.rowLeft; render(); search.focus(); });
     // (Settings › Discover holds the node's contact: its field takes the keyboard, ready to type)

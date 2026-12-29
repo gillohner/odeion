@@ -89,7 +89,7 @@ pub struct SourceTrack {
     pub album_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SourceItem {
     pub source: String,
     pub id: String,
@@ -109,6 +109,12 @@ pub struct SourceItem {
     /// The library album with the same UPC, when you already have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_album_id: Option<i64>,
+    /// Whether tracks beyond the per-page limit were left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// Total tracks on the source when known and greater than the returned tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tracks: Option<usize>,
 }
 
 /// An artist on a streaming service with their albums.

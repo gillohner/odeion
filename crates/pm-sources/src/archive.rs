@@ -360,6 +360,7 @@ pub fn parse_item_with_files(
         url: page_url(id),
         tracks,
         library_album_id: None,
+        ..Default::default()
     };
     Some((item, raw_files))
 }
