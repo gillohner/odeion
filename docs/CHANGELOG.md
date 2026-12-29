@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **Smart collections are yours on every node and in the app without a node, for owners and listeners.** Smart collections sync through your Pubky homeserver (`smart_collections` in `/priv/pubky.music/prefs.json`), so creating, editing, pinning, or deleting a smart collection on one node, phone, or listener account updates the others—along with saving from tags, saving the queue (*From the queue…*), and AI *Ask*/*Ideas*—while *Suggested* smart collections stay local to each device and deleting or downgrading a synced collection removes any stale feed elsewhere. Listeners keep their own smart collections on their own homeserver (existing approvals continue to work for bookmarks, collections, and tags until making or opening a smart collection asks Pubky Ring once, never unprompted), evaluated strictly from the node's shared library, their own tags/bookmarks/Pubky network, and open zones without seeing the owner's data or play history; rules or sorts a device cannot use (such as genre on a phone without a library, or play counts without play history) stay intact with the collection and explain why. Tests: `crates/pm-pubky/src/smart_prefs.rs`, `crates/pm-api/tests/settings_groups.rs`, `crates/pm-api/tests/listener_collections.rs`, `crates/pm-api/tests/testnet_sync.rs`, `tools/ui-listener-collections.js`, `tools/ui-smart-everywhere.js`.
+
 ### 2026-12-28
 
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.

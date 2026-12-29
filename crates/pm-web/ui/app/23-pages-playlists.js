@@ -1,11 +1,12 @@
         case 'playlists': {
-          // A listener's are their own, on their own homeserver (no imports or smart collections: those are the owner's)
+          // A listener's collections and smart collections live on their own homeserver (no library imports: those are the owner's)
           const mine = isListener();
+          const hasCollections = can('collections');
           // (each draw numbered: one that answers after a newer one was drawn draws nothing, its error
           // neither, so the newer list stays; one that answers first is drawn meanwhile)
           const plNavGen = navGen;
           const plDraw = state.plDraw = (state.plDraw || 0) + 1; const stale = () => plDraw < (state.plShown || 0) || navGen !== plNavGen;
-          let got; try { got = await Promise.all([askPlaylists(), mine ? [] : api('GET', '/smart').catch(() => []), mine ? api('GET', '/me/homeserver').catch(() => null) : null]); } catch (e) { if (stale()) return; throw e; }
+          let got; try { got = await Promise.all([askPlaylists(), hasCollections ? api('GET', '/smart').catch(() => []) : [], mine ? api('GET', '/me/homeserver').catch(() => null) : null]); } catch (e) { if (stale()) return; throw e; }
           if (!mine && state.pubkyUser === undefined) pubkyKnown(() => stale()).then(() => { if (!stale() && state.view === 'playlists' && Array.isArray(state.playlists) && state.playlists.some((p) => p.synced === false)) render(); });
           const cachedFol = Array.isArray(state.followedCache) ? state.followedCache : null;
           const [, smarts, hs] = got; // (the list is in state.playlists, with what changed here since)
@@ -56,9 +57,9 @@
           main.innerHTML = pageHead('Collections', state.playlists.length, newAction) + hsNote
             + (state.playlists.length
               ? `<section class="section">${colHeadHtml}<div class="grid" id="pllist">${state.playlists.map(plTile).join('')}</div></section>`
-              : hs && !hs.connected ? '' : emptyState('playlist', 'No collections yet', mine ? 'Use New to create one, or add songs from any ⋯\u00a0menu. They’re kept on your own homeserver.' : phoneMode() ? 'Use New to create an empty collection or build one from tags.' : 'Use New to create an empty collection, build one from tags or the queue, or import a file.'))
+              : hs && !hs.connected ? '' : emptyState('playlist', 'No collections yet', mine ? 'Use New to create one, build one from tags or the queue, or add songs from any ⋯\u00a0menu. They’re kept on your own homeserver.' : phoneMode() ? 'Use New to create an empty collection or build one from tags.' : 'Use New to create an empty collection, build one from tags or the queue, or import a file.'))
             + '<div id="plfollowedBox"></div>'
-            + (mine ? '' : `<section class="section"><div class="section-head"><h3>Smart collections</h3><button class="btn sm" id="smartnew">${icon('plus')} From tags</button></div><p class="muted small plsmart-note">Songs picked by rules over your library and your tags; they change as your library does.</p>${smarts.length ? `<div class="grid" id="plsmart">${smarts.map(smartTile).join('')}</div>` : ''}</section>`);
+            + (hasCollections ? `<section class="section"><div class="section-head"><h3>Smart collections</h3><button class="btn sm" id="smartnew">${icon('plus')} From tags</button></div><p class="muted small plsmart-note">Songs picked by rules over ${phoneMode() ? 'songs on this phone' : 'the library'} and your tags; they change as your tags and music do.</p>${mine && hs && hs.connected && !hs.lost && state.smartNeedsConnect ? '<div class="notice" id="hssmartnote"><p>Smart collections also need approval to keep settings on your homeserver. Approve this node once in Pubky Ring to sync yours.</p><button class="btn sm primary" type="button" data-hssmartconnect>Approve</button></div>' : ''}${smarts.length ? `<div class="grid" id="plsmart">${smarts.map(smartTile).join('')}</div>` : ''}</section>` : '');
           typed.forEach((t) => { const el = document.getElementById(t.id); if (el) el.value = t.value; });
           { const f = $('#filter', main); const listEl = $('#pllist', main); if (f && listEl) {
             const rows = $$('[data-pl]', listEl).map((el, k) => [el, `${state.playlists[k]?.name || ''} ${state.playlists[k]?.description || ''}`.toLowerCase()]);
@@ -71,6 +72,7 @@
           const tv = $('#pltagsview'); if (tv) tv.onclick = () => setView('tags');
           const pib = $('#plideas'); if (pib) pib.onclick = () => setView('ideas');
           const hc = $('[data-hsconnect]', main); if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) render(); };
+          const hsc = $('[data-hssmartconnect]', main); if (hsc) hsc.onclick = async () => { if (await homeserverDialog(false)) render(); };
           const sn = $('#smartnew'); if (sn) sn.onclick = () => setView('smart-edit', 'new');
           const createEmpty = async () => {
             const gen = navGen;
@@ -134,11 +136,11 @@
           const plNew = $('#plnew');
           if (plNew) plNew.onclick = (e) => showMenu(e.currentTarget, [
             { label: 'Empty collection…', icon: 'playlist', run: createEmpty },
-            ...(mine ? [] : [
+            ...(hasCollections ? [
               { label: 'From tags…', icon: 'tag', run: () => setView('smart-edit', 'new') },
               { label: 'From the queue…', icon: 'queue', run: createFromQueue },
-              ...(!phoneMode() || offers('library') ? [{ label: 'Import M3U, CSV or Roon…', icon: 'upload', run: () => $('#plimport')?.click() }] : []),
-            ]),
+            ] : []),
+            ...(!mine && (!phoneMode() || offers('library')) ? [{ label: 'Import M3U, CSV or Roon…', icon: 'upload', run: () => $('#plimport')?.click() }] : []),
             { label: 'Open shared link…', icon: 'external', run: openSharedLink },
           ]);
           bindPlaylistFile($('#plimport'), 'plimportout');

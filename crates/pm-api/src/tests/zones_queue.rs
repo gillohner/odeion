@@ -449,8 +449,8 @@ async fn listeners_get_the_library_and_their_zones_not_the_owners_settings() {
         ("PUT", "/v1/node/settings"),
         ("POST", "/v1/library/folders"),
         ("POST", "/v1/zones"),
-        // (a listener's own collections are theirs: tests/listener_collections.rs)
-        ("POST", "/v1/playlists/from-queue"),
+        // (a listener's own collections, from-queue, and smart collections are theirs: tests/listener_collections.rs)
+        ("POST", "/v1/playlists/import"),
         ("GET", "/v1/sources/plex/server"),
     ] {
         let (st, v) = send(m, p.into(), tok.clone(), Some(serde_json::json!({}))).await;

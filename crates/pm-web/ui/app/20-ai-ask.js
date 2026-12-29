@@ -493,8 +493,8 @@
         return;
       }
       const hasExisting = !queueEmpty(zid);
-      const canSaveCol = !isListener() && offers('collections');
-      const canSaveSmart = !isListener() && can('owner_music') && !!r.suggested_rules;
+      const canSaveCol = can('collections') && offers('collections');
+      const canSaveSmart = can('collections') && offers('collections') && !!r.suggested_rules;
       const waitingChoice = !sess.applied && hasExisting;
       const isQueueNote = /^(Queued|Playing|Added)\b/.test(sess.queueNote || '');
       const undoLabel = isQueueNote ? 'Undo' : 'Undo last queue change';

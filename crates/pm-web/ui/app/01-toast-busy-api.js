@@ -482,6 +482,7 @@
       });
     } catch (e) { if (opts.signal && opts.signal.aborted) throw opts.signal.why || e; told(0); linkHint(); throw new Error("Can't reach the node."); }
     told(r.status);
+    if (method === 'GET' && path === '/smart') state.smartNeedsConnect = r.headers.get('x-smart-needs-connect') === '1';
     // opts.onHeaders: a caller that reads a header of the answer (x-partial on a listing that may miss some)
     if (opts.onHeaders) opts.onHeaders(r.headers);
     // and again once the change has landed: a read that started meanwhile isn't kept either
@@ -495,7 +496,7 @@
     if (r.status === 401 && json && json.error === NODE_REFUSED) { sessionEnded(sent); throw new Error('Log in to use the node.'); }
     // A listener's collections are on their own homeserver: connect it (or approve it again), then the change goes
     // again (sent as it is: this one is still the change on its way, so api() would hand back this very answer)
-    if (r.status === 409 && json && json.needs_connect && /^\/(?:playlists|collections|tags|bookmarks|ai\/tags\/(apply|undo))\b/.test(path) && await homeserverDialog(!!json.lost)) return apiSend(method, path, body, opts);
+    if (r.status === 409 && json && json.needs_connect && /^\/(?:playlists|collections|smart|tags|bookmarks|ai\/tags\/(apply|undo))\b/.test(path) && await homeserverDialog(!!json.lost)) return apiSend(method, path, body, opts);
     if (!r.ok) { const hasErr = !!(json && json.error); const raw = hasErr ? json.error : htmlErr ? `The node answered ${r.status}` : `HTTP ${r.status}`; const msg = hasErr ? humanError(raw, path) : raw; if (json && json.detail) console.warn(`${method} ${path}: ${json.detail}`); else if (raw !== msg) console.warn(`${method} ${path}: ${raw}`); const err = new Error(msg); err.raw = raw; err.status = r.status; err.body = json; throw err; }
     return json;
   };
