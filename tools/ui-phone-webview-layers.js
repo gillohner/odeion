@@ -110,6 +110,37 @@ const inspect = (page, sel) => page.evaluate((s) => {
   };
 }, sel);
 
+const inspectLibnav = async (page) => {
+  await page.evaluate(() => { document.querySelector('#main').scrollTop = 500; });
+  await page.waitForFunction(() => {
+    const main = document.querySelector('#main');
+    const ln = main && main.querySelector(':scope > .libnav');
+    return main && ln && main.scrollTop >= 300 && ln.getBoundingClientRect().top <= main.getBoundingClientRect().top + 2;
+  }, null, { timeout: 5000 });
+  return page.evaluate(() => {
+    const main = document.querySelector('#main');
+    const ln = main.querySelector(':scope > .libnav');
+    const chip = ln.querySelector('.chip[data-libnav="tracks"]') || ln.querySelector('.chip');
+    const tr = main.querySelector('.tracks');
+    const mr = main.getBoundingClientRect();
+    const lnr = ln.getBoundingClientRect();
+    const cr = chip.getBoundingClientRect();
+    const lcs = getComputedStyle(ln);
+    const bbg = getComputedStyle(document.body).backgroundColor;
+    const hitX = Math.max(mr.left + 8, Math.min(cr.left + cr.width / 2, mr.right - 8));
+    const hitY = Math.max(mr.top + 4, Math.min(cr.top + cr.height / 2, lnr.bottom - 4));
+    const hit = document.elementFromPoint(hitX, hitY);
+    return {
+      trTf: tr ? getComputedStyle(tr).transform : 'none',
+      pos: lcs.position,
+      z: Number(lcs.zIndex),
+      bgOk: lcs.backgroundColor !== 'rgba(0, 0, 0, 0)' && lcs.backgroundColor === bbg,
+      sticky: lnr.top <= mr.top + 2 && lnr.bottom > mr.top + 20,
+      hit: !!(hit && ln.contains(hit)),
+    };
+  });
+};
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -190,6 +221,8 @@ const inspect = (page, sel) => page.evaluate((s) => {
         await page.waitForSelector('#main .tracks', { timeout: 10000 });
         const tr = await inspect(page, '#main .tracks');
         check(tr.els.length > 0 && tr.els.every((e) => e.tf !== 'none'), `${at} songs .tracks has paint layer`);
+        const libnavLayer = await inspectLibnav(page);
+        check(libnavLayer.pos === 'sticky' && libnavLayer.z >= 6 && libnavLayer.bgOk && libnavLayer.sticky && libnavLayer.hit, `${at} scrolled /tracks .libnav stays sticky and layers above .tracks (${JSON.stringify(libnavLayer)})`);
 
         // 4. Scrolled down on Album & Collection: stickyhead, .libnav, menus, dialogs, toasts, selbar, and player bar
         // still sit in the viewport and layer above .list/.tracks/.card even with translateZ(0).
@@ -322,6 +355,33 @@ const inspect = (page, sel) => page.evaluate((s) => {
       await page.waitForSelector('#main .list', { timeout: 10000 });
       const dq = await inspect(page, '#main .list');
       check(dq.els.length > 0 && dq.els.every((e) => e.tf === 'none'), `desktop queue .list does not force phone paint transform`);
+
+      // Settings > Layout > Phone on a wide (1280 px) viewport engages phone paint layers, theme background, and sticky .libnav
+      await fx.go(page, '/settings');
+      await page.waitForSelector('.set-nav .set-tab', { timeout: 10000 });
+      await page.locator('.set-nav .set-tab', { hasText: 'This device' }).click();
+      await page.waitForSelector('[data-layout-pick="phone"]', { timeout: 10000 });
+      await page.locator('[data-layout-pick="phone"]').click();
+      await page.waitForFunction(() => document.documentElement.dataset.shell === 'phone', null, { timeout: 5000 });
+      const wpDark = await inspect(page, '#set-device .set-rows');
+      check(wpDark.shell === 'phone' && wpDark.mainBg !== 'rgba(0, 0, 0, 0)' && wpDark.mainBg === wpDark.bodyBg && wpDark.mainTf !== 'none' && wpDark.els.length > 0 && wpDark.els.every((e) => e.tf !== 'none'), `wide 1280 Settings > Layout > Phone enables #main/.set-rows layers and theme bg (${wpDark.shell}, ${wpDark.mainTf})`);
+      await page.locator('[data-theme-pick="light"]').click();
+      const wpLight = await inspect(page, '#set-device .set-rows');
+      check(wpLight.theme === 'light' && wpLight.mainBg === wpLight.bodyBg && wpLight.mainBg !== 'rgba(0, 0, 0, 0)', `wide 1280 Phone layout updates #main background on theme switch (${wpLight.mainBg})`);
+      await fx.go(page, '/tracks');
+      await page.waitForSelector('#main .tracks', { timeout: 10000 });
+      const wpTracks = await inspectLibnav(page);
+      check(wpTracks.trTf !== 'none' && wpTracks.pos === 'sticky' && wpTracks.z >= 6 && wpTracks.bgOk && wpTracks.sticky && wpTracks.hit, `wide 1280 Phone layout scrolled /tracks .libnav stays sticky above .tracks (${JSON.stringify(wpTracks)})`);
+      await page.screenshot({ path: path.join(SHOTS, `wide-phone-tracks.png`) });
+      await fx.go(page, '/settings');
+      await page.waitForSelector('.set-nav .set-tab', { timeout: 10000 });
+      await page.locator('.set-nav .set-tab', { hasText: 'This device' }).click();
+      await page.waitForSelector('[data-layout-pick="auto"]', { timeout: 10000 });
+      await page.locator('[data-layout-pick="auto"]').click();
+      await page.waitForFunction(() => document.documentElement.dataset.shell === 'desktop', null, { timeout: 5000 });
+      const wpAuto = await inspect(page, '.set-rows');
+      check(wpAuto.shell === 'desktop' && wpAuto.mainTf === 'none', `wide 1280 Layout > Automatic returns to desktop without phone transform (${wpAuto.shell}, ${wpAuto.mainTf})`);
+
       check(!state.errors.length, `desktop no page errors`);
     } finally {
       await context.close();
