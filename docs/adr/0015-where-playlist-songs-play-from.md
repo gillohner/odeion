@@ -47,6 +47,7 @@ item from its resolved source.
 
 ## Consequences
 
-- Play is the same everywhere: the chip, the zone queue and the browser player use one resolution.
-- Re-resolution happens on every page load (accounts may have changed); only lookups are cached.
+- Play is the same everywhere: smart collections, tag pages, Bookmarks, search results, hand-made collections, the queue, and phone mode follow one personal play-order resolution, with the winning source's badge, cover, and album shown and alternate sources offered under **Sources…**.
+- Re-resolution happens on every page load (accounts may have changed); per-link ISRC/MBID/metadata lookups (`isrc.of.link.*` on nodes and permanent `isrc-cache.json` on phones) are kept per link and fetched incrementally in the background so pages render without waiting and without jumping under a held finger.
+- Hand-made collections intentionally keep separate entries; `Add to collection…` checks `?has_track_id=`/`?has_uri=` (`already_has` / `already_in`) to note when the song is already present without deduplicating items.
 - A per-zone order is out of scope (owner: one provider order for the node).

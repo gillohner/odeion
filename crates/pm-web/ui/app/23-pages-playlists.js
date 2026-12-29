@@ -704,35 +704,60 @@
           if (shPfDone) enableSelect($('#shsongs'), songs0); // (on a phone only once the names are in: the rows are drawn again then)
           $('#shplay').onclick = (e) => playSharedAt(null, 'replace', e.currentTarget);
           if (playable0.length || !shPfDone) stickyHead(sp.summary.name, (el) => playSharedAt(null, 'replace', el));
+          const applySharedPf = (x) => {
+            shPfDone = true;
+            if (x && x.items) shCurSp = { ...sp, play_from: x };
+            if (!live()) return;
+            if (x && x.items) {
+              const curSongs = sharedSongs(shCurSp);
+              const curPlayable = curSongs.filter((t) => !t.unavailable && !t.card);
+              const curSongCount = curSongs.filter((t) => !t.card).length;
+              const curLinkCount = curSongs.length - curSongCount;
+              const art = $('.hero .mosaic, .hero .pl-cover', main);
+              if (art) art.outerHTML = mosaic((shCurSp.play_from.items || []).map((r) => r.image), sp.summary.name);
+              const sub = $('#shsub', main);
+              if (sub) sub.textContent = `${countOf(curSongCount, 'songs')}${curLinkCount ? ` · ${countOf(curLinkCount, 'links')}` : ''} · ${curPlayable.length} play here`;
+              const sec = $('#shsongs', main);
+              if (sec) {
+                sec.innerHTML = `<div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on ${phoneMode() ? 'this phone' : 'your node'}</span></div>${curSongs.length ? songRows(curSongs, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}`;
+                bindSongRows(sec, curSongs, { play: playSharedRow });
+              }
+            }
+            enableSelect($('#shsongs', main), sharedSongs(shCurSp));
+            const pb = $('#shplay', main);
+            if (pb) {
+              const curSongs = sharedSongs(shCurSp);
+              const curPlayable = curSongs.filter((t) => !t.unavailable && !t.card);
+              const curSongCount = curSongs.filter((t) => !t.card).length;
+              pb.disabled = !curPlayable.length;
+              pb.title = curPlayable.length ? '' : (curSongCount ? 'None of these songs is on your services' : 'Nothing to play yet');
+            }
+          };
+          const pollSharedPending = (attempt) => {
+            if (attempt >= 4 || !live()) return;
+            const delayMs = [1500, 3000, 5000, 8000][attempt] || 8000;
+            const sig = navCtl && navCtl.signal;
+            const shBusy = () => selOn();
+            const timer = setTimeout(async () => {
+              await waitPollFree(live, shBusy, sig);
+              if (!live()) return;
+              const fresh = await api('GET', `/shared/${a.user}/playlists/${a.id}/play-from`, undefined, phoneMode() ? { signal: null } : {}).catch(() => null);
+              if (!live() || !fresh || !fresh.items) return;
+              await waitPollFree(live, shBusy, sig);
+              if (!live()) return;
+              applySharedPf(fresh);
+              if (fresh.identity_pending) pollSharedPending(attempt + 1);
+            }, delayMs);
+            if (sig) sig.addEventListener('abort', () => clearTimeout(timer), { once: true });
+          };
           if (!shPfDone) {
-            shPfP = api('GET', `/shared/${a.user}/playlists/${a.id}/play-from`, undefined, phoneMode() ? { signal: null } : {}).then((x) => {
-              shPfDone = true;
-              if (x && x.items) shCurSp = { ...sp, play_from: x };
+            const sig = navCtl && navCtl.signal;
+            const shBusy = () => selOn();
+            shPfP = api('GET', `/shared/${a.user}/playlists/${a.id}/play-from`, undefined, phoneMode() ? { signal: null } : {}).then(async (x) => {
+              await waitPollFree(live, shBusy, sig);
               if (!live()) return x;
-              if (x && x.items) {
-                const curSongs = sharedSongs(shCurSp);
-                const curPlayable = curSongs.filter((t) => !t.unavailable && !t.card);
-                const curSongCount = curSongs.filter((t) => !t.card).length;
-                const curLinkCount = curSongs.length - curSongCount;
-                const art = $('.hero .mosaic, .hero .pl-cover', main);
-                if (art) art.outerHTML = mosaic((shCurSp.play_from.items || []).map((r) => r.image), sp.summary.name);
-                const sub = $('#shsub', main);
-                if (sub) sub.textContent = `${countOf(curSongCount, 'songs')}${curLinkCount ? ` · ${countOf(curLinkCount, 'links')}` : ''} · ${curPlayable.length} play here`;
-                const sec = $('#shsongs', main);
-                if (sec) {
-                  sec.innerHTML = `<div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on this phone</span></div>${curSongs.length ? songRows(curSongs, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}`;
-                  bindSongRows(sec, curSongs, { play: playSharedRow });
-                }
-              }
-              enableSelect($('#shsongs', main), sharedSongs(shCurSp));
-              const pb = $('#shplay', main);
-              if (pb) {
-                const curSongs = sharedSongs(shCurSp);
-                const curPlayable = curSongs.filter((t) => !t.unavailable && !t.card);
-                const curSongCount = curSongs.filter((t) => !t.card).length;
-                pb.disabled = !curPlayable.length;
-                pb.title = curPlayable.length ? '' : (curSongCount ? 'None of these songs is on your services' : 'Nothing to play yet');
-              }
+              applySharedPf(x);
+              if (x && x.identity_pending) pollSharedPending(0);
               return x;
             }).catch(() => {
               shPfDone = true;
@@ -745,6 +770,8 @@
               }
               return null;
             });
+          } else if (shCurSp.play_from && shCurSp.play_from.identity_pending) {
+            pollSharedPending(0);
           }
           // (no list kept yet: read now, for Add to collection…)
           const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/collections/${a.id}/duplicate`); clearPlPf(); keepMade(d && d.summary); if (!state.playlists.length || state.playlistsFailed) readPlaylists(true); toast(`Duplicated “${(d && d.summary && d.summary.name) || 'collection'}” to your collections`); const v = state.viewArg || {}; if (d && d.summary && d.summary.id && state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
@@ -842,9 +869,11 @@
           // (drawn again where it stands, its sources found, a pin or a move: no skeleton, the
           // scroll and the focus kept, keepPlace)
           if (state.plSyncTimer) { clearTimeout(state.plSyncTimer); state.plSyncTimer = null; }
+          if (state.plPfPollTimer) { clearTimeout(state.plPfPollTimer); state.plPfPollTimer = null; }
           const again = redrawing('playlist'); if (!again) loading();
           const plRead = ++plDraws; // (plWrite: a change's hold ends with a draw that read after it)
           const plId = state.viewArg;
+          if (state.plPfPoll && (state.plPfPoll.id !== plId || state.plPfPoll.gen !== navGen)) state.plPfPoll = null;
           if (state.plPfRetry && (state.plPfRetry.id !== plId || state.plPfRetry.gen !== navGen)) { state.plPfRetry.ctl.abort(); state.plPfRetry = null; }
           const plChipOf = () => { const c = state.plFilterFocus; return c && c.id === plId && c.gen === navGen ? c : null; };
           if (state.plFilterFocus && !plChipOf()) { state.plFilterFocus.act.stop(); state.plFilterFocus = null; }
@@ -976,6 +1005,30 @@
           // newer draw came meanwhile, but only with the rows on screen: where that draw ended in Try again,
           // or in a collection that is gone, that stays)
           if (pfPending) { pf = null; let pfDone = false; pfP.then((x) => { pfDone = true; const here = state.view === 'playlist' && state.viewArg === plId; const rows = here && !!$('#plsongs', main); if (!here && state.plPfRetry && state.plPfRetry.id === plId) { state.plPfRetry.ctl.abort(); state.plPfRetry = null; } if (!pfReread && x && !fitsList(x) && state.plPf && state.plPf.id === plId && state.plPf.data === x) { if (pfAfterRead) state.plPf.reread = readUris; if (rows && plShown && plShown.id === plId && plShown.uris.join('\n') === readUris.join('\n')) holdForReread(plFocusOf(document.activeElement)); } if (rows && (x || pfSeq === state.plPfSeq)) render(); }); setTimeout(() => { const ps = $('#plsongs'); if (ps && state.view === 'playlist' && state.viewArg === plId) stillLoading(ps, 'Still finding where these songs play… services answer slowly the first time.', () => !pfDone); }, 0); }
+          if (pf && pf.identity_pending && !mine) {
+            const curPoll = state.plPfPoll && state.plPfPoll.id === plId && state.plPfPoll.gen === navGen
+              ? state.plPfPoll
+              : { id: plId, gen: navGen, attempt: 0 };
+            if (curPoll.attempt < 4) {
+              const delayMs = [1500, 3000, 5000, 8000][curPoll.attempt] || 8000;
+              const stale = drawStale;
+              const sig = navCtl && navCtl.signal;
+              const plBusy = () => plHolds.has(plId) || selOn();
+              const tmr = setTimeout(async () => {
+                if (state.plPfPollTimer === tmr) state.plPfPollTimer = null;
+                await waitPollFree(() => !stale(), plBusy, sig);
+                if (stale()) return;
+                const fresh = await askPf();
+                if (!fresh || stale()) return;
+                await waitPollFree(() => !stale(), plBusy, sig);
+                if (stale()) return;
+                state.plPfPoll = { id: plId, gen: navGen, attempt: curPoll.attempt + 1 };
+                render();
+              }, delayMs);
+              state.plPfPollTimer = tmr;
+              if (sig) sig.addEventListener('abort', () => { clearTimeout(tmr); if (state.plPfPollTimer === tmr) state.plPfPollTimer = null; }, { once: true });
+            }
+          }
           state.itemTitle = d.summary.name;
           // Each song as it plays here: the library file, a service, or unavailable (play_from.rs).
           // (a song listed twice: its k-th copy takes the earlier answer's k-th copy, each place its own pin)

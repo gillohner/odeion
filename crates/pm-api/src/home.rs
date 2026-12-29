@@ -76,6 +76,9 @@ pub struct HomeSection {
     /// True when one sub-lookup failed on an otherwise non-empty section (never cached for 60 s).
     #[serde(default, skip_serializing_if = "is_false")]
     pub partial: bool,
+    /// `true` while link ISRCs or MusicBrainz recordings are still being resolved asynchronously.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub identity_pending: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -419,7 +422,7 @@ async fn cached_section_for(
     // "Needs a contact / sign-in", errors, and incomplete partial rows are not cached, and we
     // check both epoch and bucket generation under the cache lock so concurrent writes cannot
     // race into storing stale data.
-    if out.error.is_none() && out.needs.is_none() && !out.partial {
+    if out.error.is_none() && out.needs.is_none() && !out.partial && !out.identity_pending {
         let mut state = cache().lock().expect("home cache");
         let cur_bucket = *state.buckets.get(&(name.to_string(), bucket_id)).unwrap_or(&0);
         if start_epoch == state.gen_no && start_bucket == cur_bucket {
@@ -784,32 +787,122 @@ async fn build_for(
         };
     }
     let acc = service_access(s);
+    let order = {
+        let lib = s.library.lock().expect("library poisoned");
+        crate::play_from::global_order(&lib)
+    };
+    let mut cards_by_uri: HashMap<String, &pm_pubky::pinakes::Card> = HashMap::new();
     let listed: Vec<(Option<String>, DiscoverItem)> = {
         let lib = s.library.lock().expect("library poisoned");
         page.items
             .iter()
             .filter(|c| c.is_ok())
             .filter(|c| !music_only || is_music(&kind_of_card(c)))
-            .take(if matches!(name, "trending-songs" | "new") {
-                fetch_limit
+            .take(if matches!(name, "trending-songs" | "new" | "tag") {
+                fetch_limit.max(limit * 2)
             } else {
                 limit
             })
             .map(|c| {
+                if !c.uri.is_empty() {
+                    cards_by_uri.insert(pm_pubky::smart_rules::norm_url(&c.uri), c);
+                }
+                crate::song_identity::save_card_identity(
+                    &lib,
+                    &c.uri,
+                    c,
+                    Some(&crate::song_identity::CachedLinkMeta {
+                        title: c.name.clone(),
+                        artist: c.artist_hint(),
+                        album: c.album.clone(),
+                        album_id: None,
+                        image: c.image.clone(),
+                        duration_ms: pm_pubky::song_identity::card_duration_ms(c),
+                    }),
+                );
                 let id = c
                     .mbid
                     .clone()
                     .or_else(|| c.isrc.as_ref().map(|i| i.to_ascii_uppercase()));
-                (id, card_item(&acc, &lib, c))
+                (id, crate::discover::card_item_with_order(&acc, &order, &lib, c))
             })
             .collect()
     };
-    let mut items = merge_same(listed);
+    let mut items = {
+        let lib = s.library.lock().expect("library poisoned");
+        merge_same_with(Some(&lib), Some(&acc), &order, &cards_by_uri, listed)
+    };
     name_placeholders(s, &mut items).await;
     if matches!(name, "trending-songs" | "new") {
         filter_owned_or_bookmarked_songs(s, caller, &mut items);
         items.truncate(limit);
     }
+    if name == "tag" {
+        items.truncate(limit);
+        if caller.role == crate::accounts::Role::Listener {
+            if let Some(key) = caller.key.as_deref() {
+                if let Ok(entries) = crate::personal_tags::all_tags(s, key).await {
+                    let mut by_uri: HashMap<String, Vec<String>> = HashMap::new();
+                    for e in entries {
+                        let nu = pm_pubky::smart_rules::norm_url(&e.uri);
+                        let lbl = e.label.trim().to_lowercase();
+                        if !lbl.is_empty() {
+                            by_uri.entry(nu).or_default().push(lbl);
+                        }
+                    }
+                    for it in &mut items {
+                        let mut tags_here = Vec::new();
+                        let mut seen_u = HashSet::new();
+                        for u in
+                            std::iter::once(it.uri.as_str()).chain(it.entry_uris.iter().map(String::as_str))
+                        {
+                            let nu = pm_pubky::smart_rules::norm_url(u);
+                            if seen_u.insert(nu.clone()) {
+                                if let Some(lbls) = by_uri.get(&nu) {
+                                    for lbl in lbls {
+                                        if !tags_here.contains(lbl) {
+                                            tags_here.push(lbl.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        it.tags = tags_here;
+                    }
+                }
+            }
+        } else if caller.role == crate::accounts::Role::Owner {
+            let lib = s.library.lock().expect("library poisoned");
+            for it in &mut items {
+                let mut tags_here = Vec::new();
+                let mut seen_u = HashSet::new();
+                for u in std::iter::once(it.uri.as_str()).chain(it.entry_uris.iter().map(String::as_str)) {
+                    let nu = pm_pubky::smart_rules::norm_url(u);
+                    if seen_u.insert(nu) {
+                        if let Ok(rows) = lib.list_tags(Some(u)) {
+                            for row in rows {
+                                let lbl = row.label.trim().to_lowercase();
+                                if !lbl.is_empty() && !tags_here.contains(&lbl) {
+                                    tags_here.push(lbl);
+                                }
+                            }
+                        }
+                    }
+                }
+                it.tags = tags_here;
+            }
+        }
+    }
+    let identity_pending = if name == "tag" {
+        let sched_uris: Vec<String> = items
+            .iter()
+            .flat_map(|it| std::iter::once(it.uri.clone()).chain(it.entry_uris.iter().cloned()))
+            .filter(|u| u.starts_with("http"))
+            .collect();
+        crate::song_identity::schedule_missing(s, sched_uris, false)
+    } else {
+        false
+    };
     let author_lookup_failed = crate::discover::resolve_playlist_authors(
         s,
         items.iter_mut().map(|it| (None, it)).collect(),
@@ -837,6 +930,7 @@ async fn build_for(
         note: items.is_empty().then(|| empty_line.to_string()),
         items,
         tags: if name == "tag" { tags } else { Vec::new() },
+        identity_pending,
         partial,
         ..Default::default()
     }
@@ -983,56 +1077,215 @@ pub(crate) fn clean_title(t: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The same song listed more than once (in two Pinakes groups, as a remaster, with and without
-/// its artist) shows once, with the others counted in `versions` (owner's Discover finding).
-/// Same MusicBrainz id or ISRC, else the same cleaned title and artist; a listing without an
-/// artist joins the one with the same title that has one.
+/// The same song listed more than once merges ONLY by exact non-chaining song identity
+/// (unambiguous MusicBrainz recording MBID, valid ISRC, exact canonical/service URI, or card id),
+/// never by title and artist.
 pub(crate) fn merge_same(listed: Vec<(Option<String>, DiscoverItem)>) -> Vec<DiscoverItem> {
-    let mut out: Vec<(Option<String>, String, Option<String>, DiscoverItem)> = Vec::new();
-    for (id, it) in listed {
-        let title = it.title.as_deref().map(clean_title).unwrap_or_default();
-        let artist = it
-            .artist
-            .as_deref()
-            .map(|a| a.to_lowercase().trim().to_string())
-            .filter(|a| !a.is_empty());
-        let same = out.iter().position(|(oid, ot, oa, _)| {
-            (id.is_some() && *oid == id)
-                || (!title.is_empty()
-                    && *ot == title
-                    && match (&artist, oa) {
-                        (Some(a), Some(b)) => a == b,
-                        _ => true,
-                    })
-        });
-        match same {
-            Some(k) => {
-                let kept = &mut out[k];
-                kept.3.versions += 1 + it.versions;
-                // Show the plain title ("Bohemian Rhapsody", not "… - Remastered 2011")
-                let plain = |t: &Option<String>| {
-                    t.as_deref().is_some_and(|t| {
-                        t.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ") == clean_title(t)
-                    })
-                };
-                if !plain(&kept.3.title) && plain(&it.title) {
-                    kept.3.title = it.title.clone();
+    merge_same_with(None, None, &[], &HashMap::new(), listed)
+}
+
+pub(crate) fn merge_same_with(
+    lib: Option<&pm_library::Library>,
+    acc: Option<&crate::discover::ServiceAccess>,
+    order: &[String],
+    cards: &HashMap<String, &pm_pubky::pinakes::Card>,
+    listed: Vec<(Option<String>, DiscoverItem)>,
+) -> Vec<DiscoverItem> {
+    use pm_pubky::song_identity::{
+        card_keys, is_multi_recording, norm_mbid, validated_isrc, IdentityGrouper,
+    };
+
+    let mut grouper: IdentityGrouper<DiscoverItem> = IdentityGrouper::new();
+    for (id, mut it) in listed {
+        if !it.uri.is_empty() && !it.entry_uris.contains(&it.uri) {
+            it.entry_uris.push(it.uri.clone());
+        }
+        if let Some(p) = &it.page {
+            if !p.is_empty() && !it.entry_uris.contains(p) {
+                it.entry_uris.push(p.clone());
+            }
+        }
+        // Build source_metas for this entry if not populated yet.
+        if it.sources.is_empty() {
+            if let (Some(a), false) = (acc, it.uri.is_empty()) {
+                it.sources = crate::discover::build_sources_from_item(a, order, &it);
+            }
+        }
+
+        let card = cards
+            .get(&pm_pubky::smart_rules::norm_url(&it.uri))
+            .copied()
+            .or_else(|| {
+                it.page
+                    .as_deref()
+                    .and_then(|p| cards.get(&pm_pubky::smart_rules::norm_url(p)).copied())
+            });
+
+        let mut extra_isrcs: Vec<String> = Vec::new();
+        let mut cached_mbid: Option<String> = None;
+        if let Some(l) = lib {
+            for u in std::iter::once(it.uri.as_str()).chain(it.entry_uris.iter().map(String::as_str)) {
+                let ident = crate::song_identity::cached_link_identity(l, u);
+                if let Some(i) = ident.isrc {
+                    if !extra_isrcs.contains(&i) {
+                        extra_isrcs.push(i);
+                    }
                 }
-                if kept.2.is_none() && artist.is_some() {
-                    kept.2 = artist;
-                    kept.3.artist = it.artist.clone();
-                }
-                if kept.3.image.is_none() {
-                    kept.3.image = it.image.clone();
-                }
-                if kept.0.is_none() {
-                    kept.0 = id;
+                if cached_mbid.is_none() {
+                    cached_mbid = ident.mbid;
                 }
             }
-            None => out.push((id, title, artist, it)),
+        }
+        if let Some(raw_id) = &id {
+            if let Some(i) = validated_isrc(raw_id) {
+                if !extra_isrcs.contains(&i) {
+                    extra_isrcs.push(i);
+                }
+            }
+        }
+        let recs_fn = |isrc: &str| -> Vec<String> {
+            lib.map(|l| crate::song_identity::cached_isrc_recordings(l, isrc))
+                .unwrap_or_default()
+        };
+        let (mut keys, multi) = card_keys(&it.uri, card, &extra_isrcs, recs_fn);
+        if let Some(p) = &it.page {
+            keys.add_url(p);
+        }
+        for u in &it.entry_uris {
+            keys.add_url(u);
+        }
+        if !multi {
+            for v in &it.also_on {
+                keys.add_url(&v.url);
+            }
+            if let Some(m) = cached_mbid.as_deref().and_then(norm_mbid) {
+                if keys.recording.is_none() {
+                    keys.recording = Some(m);
+                }
+            }
+        }
+        if let Some(raw_id) = &id {
+            if validated_isrc(raw_id).is_none() {
+                if let Some(m) = norm_mbid(raw_id) {
+                    if !multi && keys.recording.is_none() {
+                        keys.recording = Some(m);
+                    }
+                } else if !raw_id.trim().is_empty() {
+                    // Preserve synthetic non-UUID test IDs (`"b1a9"`) when explicit.
+                    let tag_key = format!("card-id:{}", raw_id.trim().to_ascii_lowercase());
+                    if !keys.urls.contains(&tag_key) {
+                        keys.urls.push(tag_key);
+                    }
+                }
+            }
+        }
+        if extra_isrcs.iter().any(|i| is_multi_recording(&recs_fn(i))) {
+            // Keep explicit `musicbrainz.org/recording/` URI only, never inferred `mb:` from an ISRC.
+        }
+        grouper.insert_with(&keys, it, |kept, incoming| {
+            kept.versions += 1 + incoming.versions;
+            if kept.in_library.is_none() {
+                kept.in_library = incoming.in_library;
+            }
+            if kept.title.is_none() {
+                kept.title = incoming.title;
+            }
+            if kept.artist.is_none() {
+                kept.artist = incoming.artist;
+            }
+            if kept.album.is_none() {
+                kept.album = incoming.album;
+            }
+            if kept.album_id.is_none() {
+                kept.album_id = incoming.album_id;
+            }
+            if kept.image.is_none() {
+                kept.image = incoming.image;
+            }
+            if kept.playable.is_none() {
+                kept.playable = incoming.playable;
+            }
+            if kept.page.is_none() {
+                kept.page = incoming.page;
+            }
+            if kept.site.is_none() {
+                kept.site = incoming.site;
+            }
+            for u in incoming.entry_uris {
+                if !kept.entry_uris.contains(&u) {
+                    kept.entry_uris.push(u);
+                }
+            }
+            for s in incoming.sources {
+                if !kept
+                    .sources
+                    .iter()
+                    .any(|x| x.service == s.service && x.url == s.url && x.track_id == s.track_id)
+                {
+                    kept.sources.push(s);
+                }
+            }
+            for v in incoming.also_on {
+                if !kept
+                    .also_on
+                    .iter()
+                    .any(|x| x.source == v.source && x.url == v.url)
+                {
+                    kept.also_on.push(v);
+                }
+            }
+        });
+    }
+
+    let mut out = grouper.finish();
+    if let Some(a) = acc {
+        for it in &mut out {
+            let res = crate::discover::resolve_with_order(a, order, it, None);
+            it.plays_from = res.plays_from.clone();
+            it.connect = res.connect;
+            it.sources = crate::discover::build_sources_from_item(a, order, it);
+            if let Some(pf) = &res.plays_from {
+                let win = it
+                    .sources
+                    .iter()
+                    .find(|s| s.service == pf.service && (pf.url.is_none() || s.url == pf.url))
+                    .or_else(|| it.sources.iter().find(|s| s.service == pf.service));
+                if let Some(w) = win {
+                    if w.service == "library" {
+                        it.playable = None;
+                    } else {
+                        it.playable = w
+                            .stream_uri
+                            .clone()
+                            .or_else(|| w.url.as_deref().and_then(crate::discover::playable_uri));
+                    }
+                    if let Some(u) = &w.url {
+                        it.uri = u.clone();
+                        it.page = Some(u.clone());
+                    }
+                    if w.title.is_some() {
+                        it.title = w.title.clone();
+                    }
+                    if w.artist.is_some() {
+                        it.artist = w.artist.clone();
+                    }
+                    if w.album.is_some() {
+                        it.album = w.album.clone();
+                    }
+                    if w.album_id.is_some() {
+                        it.album_id = w.album_id.clone();
+                    }
+                    if w.image.is_some() {
+                        it.image = w.image.clone();
+                    }
+                    if !w.name.is_empty() {
+                        it.site = Some(w.name.clone());
+                    }
+                }
+            }
         }
     }
-    out.into_iter().map(|(_, _, _, it)| it).collect()
+    out
 }
 
 /// Listings Pinakes names only by a placeholder ("ISRC NLS161600475", or nothing): MusicBrainz
@@ -2282,9 +2535,9 @@ pub(crate) async fn explore(
 mod merge_tests {
     use super::*;
 
-    fn item(title: Option<&str>, artist: Option<&str>) -> DiscoverItem {
+    fn item_at(uri: &str, title: Option<&str>, artist: Option<&str>) -> DiscoverItem {
         DiscoverItem {
-            uri: format!("https://x/{}", title.unwrap_or("")),
+            uri: uri.into(),
             title: title.map(Into::into),
             artist: artist.map(Into::into),
             description: None,
@@ -2323,19 +2576,32 @@ mod merge_tests {
             "a dash that is part of the title stays"
         );
         let merged = merge_same(vec![
-            (None, item(Some("Bohemian Rhapsody - Remastered 2011"), None)),
+            (
+                None,
+                item_at("https://x/1", Some("Bohemian Rhapsody - Remastered 2011"), None),
+            ),
             (
                 Some("b1a9".into()),
-                item(Some("Bohemian Rhapsody"), Some("Queen")),
+                item_at("https://x/2", Some("Bohemian Rhapsody"), Some("Queen")),
             ),
-            (None, item(Some("Bohemian Rhapsody"), Some("Queen"))),
+            (
+                None,
+                item_at("https://x/3", Some("Bohemian Rhapsody"), Some("Queen")),
+            ),
             (
                 Some("b1a9".into()),
-                item(Some("Bohemian Rhapsody (Live Aid)"), Some("Queen")),
+                item_at("https://x/4", Some("Bohemian Rhapsody (Live Aid)"), Some("Queen")),
             ),
-            (None, item(Some("Bohemian Rhapsody"), Some("Panic! At The Disco"))),
-            (None, item(Some("Das Boot"), Some("Sefa"))),
-            (None, item(Some("Das Boot"), Some("Sefa"))),
+            (
+                None,
+                item_at(
+                    "https://x/5",
+                    Some("Bohemian Rhapsody"),
+                    Some("Panic! At The Disco"),
+                ),
+            ),
+            (None, item_at("https://x/6", Some("Das Boot"), Some("Sefa"))),
+            (None, item_at("https://x/7", Some("Das Boot"), Some("Sefa"))),
         ]);
         let shown: Vec<(Option<&str>, Option<&str>, u32)> = merged
             .iter()
@@ -2344,9 +2610,12 @@ mod merge_tests {
         assert_eq!(
             shown,
             vec![
-                (Some("Bohemian Rhapsody"), Some("Queen"), 3),
+                (Some("Bohemian Rhapsody - Remastered 2011"), None, 0),
+                (Some("Bohemian Rhapsody"), Some("Queen"), 1),
+                (Some("Bohemian Rhapsody"), Some("Queen"), 0),
                 (Some("Bohemian Rhapsody"), Some("Panic! At The Disco"), 0),
-                (Some("Das Boot"), Some("Sefa"), 1),
+                (Some("Das Boot"), Some("Sefa"), 0),
+                (Some("Das Boot"), Some("Sefa"), 0),
             ]
         );
     }

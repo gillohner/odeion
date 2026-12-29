@@ -2477,3 +2477,193 @@ async fn initial_auth_roaming_stops_jellyfin_subsonic_plex_and_pin_before_sendin
 
     phone.close();
 }
+
+#[tokio::test]
+async fn media_server_album_title_and_account_switch_do_not_poison_isrc_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let slow_song_started = Arc::new(tokio::sync::Notify::new());
+    let release_alice_song = Arc::new(tokio::sync::Notify::new());
+    let sms = slow_song_started.clone();
+    let rms = release_alice_song.clone();
+
+    let mb_switch = "b1a9c0e9-d987-4042-ae91-78d6a3267d69";
+    let mb_clean = "c2b0d1fa-e098-5153-bf02-89e7b4378e70";
+    let sub_app = Router::new()
+        .route(
+            "/rest/ping",
+            get(|| async move {
+                Json(json!({"subsonic-response": {"status": "ok", "type": "navidrome", "serverVersion": "0.52.5"}}))
+            }),
+        )
+        .route(
+            "/rest/getPlaylist",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                if q.get("id").map(String::as_str) == Some("pl-clean") {
+                    return Json(json!({"subsonic-response": {"status": "ok", "playlist": {"id": "pl-clean", "name": "Clean Mix", "entry": [
+                        {"id": "sg-clean", "title": "Clean True Track", "album": "Clean Wrong Album", "musicBrainzId": mb_clean}
+                    ]}}}));
+                }
+                Json(json!({"subsonic-response": {"status": "ok", "playlist": {"id": "pl-meta", "name": "Meta Mix", "entry": [
+                    {"id": "sg-inf", "title": "Alice True Track", "album": "Alice Wrong Album", "musicBrainzId": mb_switch}
+                ]}}}))
+            }),
+        )
+        .route(
+            "/rest/getSong",
+            get(move |Query(q): Query<HashMap<String, String>>| {
+                let sms = sms.clone();
+                let rms = rms.clone();
+                async move {
+                    if q.get("id").map(String::as_str) == Some("sg-clean") {
+                        return Json(json!({"subsonic-response": {"status": "ok", "song": {"id": "sg-clean", "title": "Clean True Track", "album": "Clean Wrong Album", "artist": "Clean Band", "coverArt": "al-clean", "duration": 15, "suffix": "flac", "musicBrainzId": mb_clean}}}));
+                    }
+                    if q.get("u").map(String::as_str) == Some("alice") {
+                        sms.notify_one();
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), rms.notified()).await;
+                        return Json(json!({"subsonic-response": {"status": "ok", "song": {"id": "sg-inf", "title": "Alice True Track", "album": "Alice Wrong Album", "artist": "Alice Band", "coverArt": "al-alice", "duration": 10, "suffix": "flac", "musicBrainzId": mb_switch}}}));
+                    }
+                    Json(json!({"subsonic-response": {"status": "ok", "song": {"id": "sg-inf", "title": "Bob Track", "album": "Bob Album", "artist": "Bob Band", "duration": 12, "suffix": "flac"}}}))
+                }
+            }),
+        );
+
+    let sub_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sub_url = format!("http://127.0.0.1:{}", sub_l.local_addr().unwrap().port());
+    tokio::spawn(async move { axum::serve(sub_l, sub_app).await.unwrap() });
+
+    let phone = Phone::open(Config {
+        dir: dir.path().join("phone"),
+        cache: dir.path().join("cache"),
+        version: "0.0-test".into(),
+        pubky: None,
+        tidal: TidalConf::default(),
+    })
+    .unwrap();
+    let (addr, _t) = pm_offline::phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let http = reqwest::Client::new();
+
+    // 1. In-flight Alice lookup racing with Alice -> Bob switch must not write Alice's album/meta/cover to isrc_cache.
+    assert_eq!(
+        http.put(format!("{base}/v1/sources/subsonic/server"))
+            .bearer_auth(phone.key())
+            .json(&json!({"url": sub_url, "user": "alice", "password": "pw1"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let imp_meta: Value = http
+        .post(format!("{base}/v1/sources/subsonic/playlists/pl-meta/import"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let col_meta = imp_meta["playlist"]["summary"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let pf_url = format!("{base}/v1/playlists/{col_meta}/play-from");
+    let key = phone.key().to_string();
+    let hc = http.clone();
+    let a_meta_task = tokio::spawn(async move { hc.get(&pf_url).bearer_auth(&key).send().await });
+    slow_song_started.notified().await;
+
+    assert_eq!(
+        http.put(format!("{base}/v1/sources/subsonic/server"))
+            .bearer_auth(phone.key())
+            .json(&json!({"url": sub_url, "user": "bob", "password": "pw2"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    release_alice_song.notify_waiters();
+    let _ = a_meta_task.await;
+
+    // 2. Clean media-server hydration keeps the real track title on play-from and must not poison isrc_cache with album-as-title.
+    let imp_clean: Value = http
+        .post(format!("{base}/v1/sources/subsonic/playlists/pl-clean/import"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let col_clean = imp_clean["playlist"]["summary"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let pf_clean: Value = http
+        .get(format!("{base}/v1/playlists/{col_clean}/play-from"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        pf_clean["items"][0]["title"],
+        json!("Clean True Track"),
+        "{pf_clean}"
+    );
+
+    let u_switch = format!("https://musicbrainz.org/recording/{mb_switch}");
+    let u_clean = format!("https://musicbrainz.org/recording/{mb_clean}");
+    let sm_resp = http
+        .post(format!("{base}/v1/smart"))
+        .bearer_auth(phone.key())
+        .json(&json!({"name": "Cache Check", "reach": "me", "tags": ["cache"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sm_resp.status(), StatusCode::CREATED);
+    let sm: Value = sm_resp.json().await.unwrap();
+    let sm_id = sm["id"].as_str().unwrap();
+    for u in [&u_switch, &u_clean] {
+        assert_eq!(
+            http.post(format!("{base}/v1/smart/{sm_id}/pin"))
+                .bearer_auth(phone.key())
+                .json(&json!({"uri": u}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
+    let tracks: Value = http
+        .get(format!("{base}/v1/smart/{sm_id}/tracks"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let items = tracks["items"].as_array().unwrap();
+    for u in [&u_switch, &u_clean] {
+        let it = items
+            .iter()
+            .find(|x| x["uri"] == *u)
+            .unwrap_or_else(|| panic!("missing {u}: {tracks}"));
+        assert!(
+            it["title"].is_null(),
+            "private media-server metadata/album-title must not leak into smart isrc_cache for {u}: {it}"
+        );
+        assert!(
+            it["image"].is_null(),
+            "private media-server cover URL must not leak into smart isrc_cache for {u}: {it}"
+        );
+    }
+
+    phone.close();
+}

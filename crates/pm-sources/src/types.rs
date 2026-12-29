@@ -368,6 +368,16 @@ pub struct DiscoverItem {
     /// Services that have this item but are not connected to this node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connect: Vec<String>,
+    /// All entry URIs merged into this song row, so tag and bookmark removals act on every
+    /// underlying own entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_uris: Vec<String>,
+    /// Available sources ordered by play preference for this merged row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<pm_model::SourceMeta>,
+    /// Tags carried across the merged entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// Other listings of the same song merged into this one (two Pinakes groups, a remaster).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub versions: u32,

@@ -644,6 +644,7 @@ async fn write_part(
     match stored {
         Ok(s) => {
             tracing::info!(song = s.id, "phone mode: a song added");
+            super::song_ids::schedule_song_probes(&p, vec![s]);
             u.state = "stored".into();
             // To the homeserver too, when that is on
             super::files::copy_soon(&p);

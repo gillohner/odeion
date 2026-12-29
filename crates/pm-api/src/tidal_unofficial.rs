@@ -786,6 +786,17 @@ pub(crate) async fn track_isrc(s: &NodeState, id: &str) -> Option<String> {
     asked.ok().flatten()
 }
 
+/// Full detail + ISRC for a TIDAL track via the asking person's full-tracks sign-in.
+pub(crate) async fn track_detail(
+    s: &NodeState,
+    id: &str,
+) -> Option<(pm_sources::types::SourceItem, Option<String>)> {
+    let sess = session_of(s, &crate::accounts::asking()).await?;
+    pm_sources::tidal::catalog::track_detail(&s.http_client(), &v1_base(s), &sess, id)
+        .await
+        .ok()
+}
+
 fn token_blocking(
     library: &pm_library::LibraryLock,
     client: &reqwest::blocking::Client,

@@ -295,6 +295,33 @@ pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<Sou
     }
 }
 
+/// Read full metadata and ISRC for a single service track (`id` is numeric/raw track id).
+pub(crate) async fn read_track_detail(
+    p: &Arc<Phone>,
+    svc: &str,
+    id: &str,
+) -> Result<(SourceItem, Option<String>), SourceError> {
+    match svc {
+        "tidal" => {
+            let sess = tidal::session(p).await?;
+            pm_sources::tidal::catalog::track_detail(&p.http, &p.tidal.v1_base, &sess, id).await
+        }
+        "qobuz" => {
+            let (app, sess) = qobuz::ready(p)?;
+            pm_sources::qobuz::track_detail(&p.http, &app, &sess.token, id)
+                .await
+                .map_err(|e| qobuz::failed(p, e))
+        }
+        _ => read_item(p, svc, &format!("track:{id}"))
+            .await
+            .map(|it| (it, None)),
+    }
+}
+
+pub(crate) fn page_id_of_url(raw: &str) -> String {
+    page_id(raw)
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct SvcTrackMeta {
     pub title: String,
@@ -467,11 +494,12 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
         result: None,
     };
 
-    let fetched = tokio::time::timeout(Duration::from_secs(3), read_item(p, svc, &format!("track:{sid}")))
+    let fetched = tokio::time::timeout(Duration::from_secs(3), read_track_detail(p, svc, sid))
         .await
         .ok()
         .and_then(Result::ok)
-        .map(|it| {
+        .map(|(it, isrc)| {
+            let link_url = it.url;
             let first = it.tracks.first();
             let title = if it.tracks.len() == 1 {
                 first.map(|t| t.title.clone()).unwrap_or(it.title)
@@ -483,14 +511,18 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
             let image = first.and_then(|t| t.image.clone()).or(it.image);
             let album = first.and_then(|t| t.album.clone());
             let album_id = first.and_then(|t| t.album_url.as_deref()).map(page_id);
-            SvcTrackMeta {
-                title,
-                artist,
-                image,
-                duration_ms,
-                album,
-                album_id,
-            }
+            (
+                link_url,
+                isrc,
+                SvcTrackMeta {
+                    title,
+                    artist,
+                    image,
+                    duration_ms,
+                    album,
+                    album_id,
+                },
+            )
         });
 
     let same_lineage = start_lin
@@ -499,6 +531,27 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
     if !same_lineage || !p.is_source_active(svc) {
         return None;
     }
+
+    let fetched = fetched.map(|(link_url, isrc, meta)| {
+        // Persist public catalog link metadata only after checking the active source/lineage,
+        // and never write personal media-server metadata or cover URLs into global isrc-cache.
+        if !link_url.is_empty() && !super::media_servers::is_media_server(svc) {
+            p.isrc_cache.save_link(
+                &link_url,
+                isrc.as_deref(),
+                None,
+                Some(&super::song_ids::CachedLinkMeta {
+                    title: (!meta.title.is_empty()).then(|| meta.title.clone()),
+                    artist: meta.artist.clone(),
+                    album: meta.album.clone(),
+                    album_id: meta.album_id.clone(),
+                    image: meta.image.clone(),
+                    duration_ms: meta.duration_ms,
+                }),
+            );
+        }
+        meta
+    });
 
     {
         let mut cache = track_cache().lock().unwrap_or_else(|e| e.into_inner());

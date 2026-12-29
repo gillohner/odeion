@@ -331,6 +331,13 @@ pub struct Bookmarks {
     /// Every bookmarked canonical URL, for quick "is this bookmarked" checks.
     #[serde(default)]
     pub uris: Vec<String>,
+    /// Merged groups in `other`: maps each representative URL to all underlying bookmarked URIs
+    /// sharing its exact song identity.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub groups: std::collections::HashMap<String, Vec<String>>,
+    /// `true` while link ISRCs or MusicBrainz recordings are still being fetched in the background.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub identity_pending: bool,
     /// A listener's: where their own homeserver stands (personal.rs). The owner's have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub homeserver: Option<PersonalState>,
@@ -792,6 +799,9 @@ pub struct PlaylistSummary {
     /// Made private here, while a public copy on the homeserver could not be removed yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_kept: bool,
+    /// `true` when the queried song (`has_track_id` / `has_uri`) is already present in this collection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already_has: bool,
     /// Up to four distinct album covers of its songs in the library: the playlist's mosaic.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<String>,
@@ -853,6 +863,9 @@ pub struct PlaylistDetail {
     /// only (after the items; never synced). They join the playlist once identified.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_tracks: Vec<Track>,
+    /// Count of newly submitted entries that already matched an item in this collection.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub already_in: usize,
 }
 
 /// What a network scan found, to explain why a device is (not) an output.

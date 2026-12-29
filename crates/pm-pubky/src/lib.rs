@@ -38,6 +38,7 @@ pub mod records;
 pub mod schemas;
 pub mod smart_prefs;
 pub mod smart_rules;
+pub mod song_identity;
 pub mod song_suggestions;
 pub mod tag_ranking;
 pub mod tags_util;

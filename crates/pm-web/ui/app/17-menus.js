@@ -10,6 +10,143 @@
     else if (a._menuPassing) { a._menuPassing = false; if (a._menuWas) { a.setAttribute('aria-haspopup', a._menuWas); a.setAttribute('aria-expanded', 'false'); } else { a.removeAttribute('aria-haspopup'); a.removeAttribute('aria-expanded'); } }
     else if (a.hasAttribute('aria-haspopup')) a.setAttribute('aria-expanded', 'false');
   };
+  // Track pointer/touch/key holds so background refreshes & progressive coalescing never shift rows under a finger or open menu.
+  let uiDown = false; let uiDownAt = 0;
+  for (const [ev, on] of [['pointerdown', true], ['touchstart', true], ['keydown', true], ['pointerup', false], ['pointercancel', false], ['touchend', false], ['touchcancel', false], ['keyup', false]]) {
+    document.addEventListener(ev, () => { uiDown = on; uiDownAt = Date.now(); }, { capture: true, passive: true });
+  }
+  const uiHoldState = () => ({ down: uiDown, at: uiDownAt });
+  const listMoveHeld = (allowMenu = false) => !!(uiDown || (!allowMenu && $('.popover.menu:not([hidden])')) || $('dialog[open]') || $('#filter[data-composing]:focus', main) || (Date.now() - uiDownAt < 300));
+  const waitListFree = async (aliveFn, optsOrMs = 150) => {
+    const allowMenu = typeof optsOrMs === 'object' && optsOrMs !== null ? !!optsOrMs.allowMenu : false;
+    const ms = typeof optsOrMs === 'number' ? optsOrMs : (optsOrMs && optsOrMs.ms) || 150;
+    while (aliveFn() && listMoveHeld(allowMenu)) await new Promise((r) => setTimeout(r, ms));
+  };
+  const waitPollFree = async (aliveFn, busyFn, sig) => {
+    while (aliveFn() && !(sig && sig.aborted)) {
+      await waitListFree(() => aliveFn() && !(sig && sig.aborted));
+      if (!aliveFn() || (sig && sig.aborted) || !busyFn()) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  };
+  const isValidSongAddr = (u) => typeof u === 'string' && (/^track:\d+$/.test(u) || /^(?:https?|pubky):\/\//.test(u));
+  const songUriCandidates = (x) => {
+    if (!x) return [];
+    const seen = new Set(); const out = [];
+    const push = (u) => { if (isValidSongAddr(u) && !seen.has(u)) { seen.add(u); out.push(u); } };
+    if (x.track_id != null) push(`track:${x.track_id}`);
+    if (x.in_library && x.in_library.id != null) push(`track:${x.in_library.id}`);
+    if (Array.isArray(x.entry_uris)) for (const u of x.entry_uris) push(u);
+    if (Array.isArray(x.sources)) for (const s of x.sources) { if (s && s.track_id != null) push(`track:${s.track_id}`); if (s && s.url) push(s.url); }
+    push(x.page); push(x.uri);
+    if (x.id && typeof uriOf === 'function') push(uriOf('song', x.id));
+    return out;
+  };
+  const favRefsOf = (x) => songUriCandidates(x).map((u) => (/^track:(\d+)$/.test(u) ? { track_id: Number(u.slice(6)) } : { uri: u }));
+  // Only delete multiple underlying entries when a row actually merged multiple entries/sources (or
+  // multiple candidate refs are bookmarked); single library tracks preserve `{ track_id }` and
+  // unmerged bookmark cards prefer their own URI/page over any attached `in_library` track.
+  const removeFavRefsOf = (x) => {
+    if (!x) return [];
+    const all = favRefsOf(x);
+    const faved = all.filter(isRefFaved);
+    const merged = (Array.isArray(x.entry_uris) && x.entry_uris.length > 1) || (Array.isArray(x.sources) && x.sources.length > 1);
+    if (faved.length > 1 || (merged && faved.length)) return faved;
+    if (x.track_id != null) return [{ track_id: Number(x.track_id) }];
+    if (faved.length) return faved;
+    const u = [x.page, x.uri, x.id && typeof uriOf === 'function' ? uriOf('song', x.id) : null].find((v) => v && /^(?:https?|pubky):\/\//.test(v));
+    if (u) return [{ uri: u }];
+    if (x.in_library && x.in_library.id != null) return [{ track_id: Number(x.in_library.id) }];
+    return all.slice(0, 1);
+  };
+  const isRefFaved = (ref) => !!(state.favUris && ref && (ref.track_id != null ? state.favUris.has(`track:${ref.track_id}`) : ref.uri && state.favUris.has(ref.uri)));
+  const isItemFaved = (x) => favRefsOf(x).some(isRefFaved);
+  const cleanTagTarget = (t) => { if (!t || typeof t !== 'object') return t; const { entries: _e, ...rest } = t; return rest; };
+  const songTagTarget = (x) => {
+    if (!x) return null;
+    const refs = favRefsOf(x);
+    if (!refs.length) return null;
+    const primary = x.track_id != null ? { track_id: Number(x.track_id) } : (x.in_library && x.in_library.id != null ? { track_id: Number(x.in_library.id) } : refs[0]);
+    const taggable = refs.filter((r) => r.track_id != null || /^(?:https?|pubky):\/\//.test(r.uri || ''));
+    if (!taggable.length) return null;
+    if (taggable.length > 1) return { ...primary, entries: taggable };
+    return taggable[0];
+  };
+  const menuSourcesOf = (x, extraAlso = []) => {
+    if (!x) return [];
+    const out = []; const seen = new Set();
+    const push = (s) => {
+      if (!s) return;
+      const key = s.url || (s.track_id != null ? `track:${s.track_id}` : s.service || '');
+      if (!key || seen.has(key)) return;
+      seen.add(key); out.push(s);
+    };
+    if (Array.isArray(x.sources)) for (const s of x.sources) push(s);
+    const also = Array.isArray(x.also_on) ? x.also_on : extraAlso;
+    for (const v of (also || [])) {
+      if (!v || !v.url) continue;
+      push({ service: v.source || serviceOfUrl(v.url), name: v.label || SERVICE_NAMES[v.source] || v.source, url: v.url, label: v.label || SERVICE_NAMES[v.source] || v.source, mode: 'full', available: true, chosen: false });
+    }
+    if (Array.isArray(x.entry_uris)) {
+      for (const u of x.entry_uris) {
+        if (!u) continue;
+        const tid = /^track:(\d+)$/.test(u) ? Number(u.slice(6)) : null;
+        const svc = tid != null ? 'library' : (serviceOfUrl(u) || 'web');
+        const url = tid != null ? null : u;
+        const key = url || `track:${tid}`;
+        if (seen.has(key)) continue;
+        push({ service: svc, name: SERVICE_NAMES[svc] || svc, url, track_id: tid, label: SERVICE_NAMES[svc] || svc, mode: tid != null ? 'library' : 'web', available: tid != null, chosen: false });
+      }
+    }
+    return out;
+  };
+  const showSourcesSubmenu = (getAnchor, x, sourcesList) => {
+    setTimeout(async () => {
+      if (popPending) await popPending;
+      const a = getAnchor();
+      const targetAnchor = a && a.isConnected ? a : ($('#imore') || a);
+      if (!targetAnchor) return;
+      showMenu(targetAnchor, [
+        { title: 'Sources' },
+        ...sourcesList.map((v) => {
+          const name = v.name || SERVICE_NAMES[v.service] || (v.label || '').split(' · ')[0] || 'Source';
+          return {
+            label: `${name}${v.chosen ? ' · plays by default' : ''}`,
+            svc: srcSvc(v.service),
+            icon: v.chosen ? 'check' : undefined,
+            run: () => {
+              if (v.available && (v.track_id != null || v.stream_uri)) {
+                const row = {
+                  ...(x || {}),
+                  title: v.title || (x && x.title),
+                  artist: v.artist || (x && x.artist),
+                  album: v.album || (x && x.album),
+                  image: v.image || (x && x.image),
+                  duration_ms: v.duration_ms || (x && x.duration_ms),
+                  track_id: v.track_id != null ? v.track_id : null,
+                  uri: v.track_id != null ? null : v.stream_uri,
+                  page: v.url || (x && x.page),
+                };
+                playSongs([row], 0, 'replace', { service: v.service, label: v.label || name }, targetAnchor);
+              } else if (webUrl(v.url)) {
+                openWeb(v.url);
+              }
+            },
+          };
+        }),
+      ]);
+    }, 0);
+  };
+  const colCheckOf = (x) => {
+    if (!x) return null;
+    if (x.track_id != null) return { has_track_id: x.track_id };
+    if (x.in_library && x.in_library.id != null) return { has_track_id: x.in_library.id };
+    const u = (x.page && /^(?:https?|pubky):\/\//.test(x.page) ? x.page : null)
+      || (x.uri && /^(?:https?|pubky):\/\//.test(x.uri) ? x.uri : null)
+      || (Array.isArray(x.entry_uris) ? x.entry_uris.find((e) => /^(?:https?|pubky):\/\//.test(e)) : null)
+      || (x.id && typeof uriOf === 'function' ? uriOf('song', x.id) : null);
+    return u ? { has_uri: u } : null;
+  };
   // Long-press on a phone, in a list that has Select: selection, with that row ticked (owner,
   // 2026-11-08); elsewhere (and right-click) the row's ⋯ menu
   const longPressSelect = (row) => {
@@ -241,24 +378,30 @@
   const postPlaylistItems = async (plId, body) => {
     const seq = playlistWriteSeq();
     const d = await api('POST', `/playlists/${encodeURIComponent(plId)}/items`, body);
-    if (signedOut() || accountForgotten) return;
+    if (signedOut() || accountForgotten) return d;
     await applyPlaylistSummary(plId, seq, d && d.summary);
+    return d;
+  };
+  const alreadyNote = (d, n) => {
+    const a = d && Number(d.already_in);
+    return a > 0 ? ` (${a === 1 && n === 1 ? 'already in it' : `${a} already in it`})` : '';
   };
   const addToPlaylist = async (pl, tracks, uris) => {
     const to = pl.name ? `“${pl.name}”` : 'collection';
     try {
-      await postPlaylistItems(pl.id, uris ? { uris } : { track_ids: tracks.map((t) => t.id) });
+      const d = await postPlaylistItems(pl.id, uris ? { uris } : { track_ids: tracks.map((t) => t.id) });
       const n = uris ? uris.length : tracks.length;
-      toast((n === 1 ? `Added to ${to}` : `${countOf(n, 'songs')} added to ${to}`) + (uris ? '' : stayNote(tracks)));
+      toast((n === 1 ? `Added to ${to}` : `${countOf(n, 'songs')} added to ${to}`) + alreadyNote(d, n) + (uris ? '' : stayNote(tracks)));
     }
     catch (e) { toast(e.message, 'error'); }
   };
   // "Add to playlist" for canonical URLs (Internet Archive files): the same menu, by uris.
-  const uriMenu = async (anchor, uris, name, still = null) => {
+  const uriMenu = async (anchor, uris, name, still = null, check = null) => {
     const gen = navGen;
     await readPlaylists();
     if (gen !== navGen || (still && !still()) || signedOut() || accountForgotten) return;
-    return playlistPicker((pl) => addToPlaylist(pl, [], uris), name || 'New collection', async (n) => { try { const d = await api('POST', '/playlists', { name: n, uris }); await collectionMade(d && d.summary); toast(`Created “${n}”`); } catch (e) { toast(e.message, 'error'); } });
+    const chk = check || (uris.length === 1 ? { has_uri: uris[0] } : null);
+    return playlistPicker((pl) => addToPlaylist(pl, [], uris), name || 'New collection', async (n) => { try { const d = await api('POST', '/playlists', { name: n, uris }); await collectionMade(d && d.summary); toast(`Created “${n}”`); } catch (e) { toast(e.message, 'error'); } }, chk ? { check: chk } : {});
   };
   // (head: items before the song's own, e.g. a queue row's name and its Move up / Move down / Remove;
   // live: whether the menu is still wanted once its reads are in, e.g. that queue row still drawn
@@ -517,8 +660,8 @@
     const lead = it.image
       ? `<span class="thumbwrap"><span class="thumb mono" aria-hidden="true" style="background:linear-gradient(135deg, hsl(${hue(hint)} 38% 30%), hsl(${(hue(hint) + 40) % 360} 42% 18%))">${esc(initials(it.title || 'M'))}</span><img class="thumb" src="${esc(imgSrc(it.image))}" alt="" loading="lazy" data-err="remove"></span>`
       : `<div class="avatar" style="background:hsl(${hue(hint)} 35% 28%)">${esc(initials(it.title || 'M'))}</div>`;
-    const subParts = [it.artist, !it.title && !it.gone ? it.error : null, it.loading ? 'Loading\u2026' : null, it.group_size ? `on ${it.group_size} services` : null, it.taggers ? `${it.taggers} tagger${it.taggers === 1 ? '' : 's'}` : null].filter(Boolean);
-    const badgeSite = it.site ? siteName(it.site) : '';
+    const subParts = [it.artist, it.kind !== 'album' ? it.album : null, !it.title && !it.gone ? it.error : null, it.loading ? 'Loading\u2026' : null, it.group_size ? `on ${it.group_size} services` : null, it.taggers ? `${it.taggers} tagger${it.taggers === 1 ? '' : 's'}` : null].filter(Boolean);
+    const badgeSite = it.site ? siteName(it.site) : (it.plays_from && it.plays_from.label) || '';
     return `<div class="list-row clickable${plays ? ' has-plays' : ''}" data-ditem="${i}"${it.uri ? ` data-uri="${esc(it.uri)}"` : ''} tabindex="0" role="button">${lead}<div class="grow"><div class="name">${esc(label)} ${badgeSite ? `<span class="src-badge">${esc(badgeSite.toUpperCase())}</span>` : ''}${it.in_library ? '<span class="pill ok">in library</span>' : ''}</div><div class="sub">${esc(subParts.join(' \u00b7 '))}${kind ? `<span class="subkind">${subParts.length ? ' \u00b7 ' : ''}${esc(kind)}</span>` : ''}</div></div>${kind ? `<span class="muted small rowkind">${esc(kind)}</span>` : ''}${plays}<span class="row-actions"><button class="icon-btn" data-dplay="${i}" title="Play" aria-label="Play ${it.kind === 'album' ? 'the album ' : ''}${esc(label)}">${icon('play')}</button><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-dmore="${i}" title="More" aria-label="More for ${esc(label)}">${icon('more')}</button></span></div>`;
   };
   const discoverRows = (items) => `<div class="list">${items.map(discoverRowHtml).join('')}</div>`;
@@ -678,7 +821,7 @@
       ? `<button class="chip srcchip none" data-psrc="${k}" title="${esc(t.unavailable)}">${icon('close')}<span>Unavailable</span></button>`
       : t.plays ? `<button class="chip srcchip${t.pinned ? ' pinned' : ''}" data-psrc="${k}" title="${esc(t.plays.label)}${t.pinned ? ' · pinned' : t.pinLost ? ' · pinned source not available here' : ''}">${svcBadge(t.plays.service)}<span>${esc(srcName(t.plays.service))}</span>${t.pinned ? icon('pin') : ''}</button>` : '';
   };
-  const clearPlPf = () => { state.plPf = null; state.plPfAns = state.plPfSeq || 0; };
+  const clearPlPf = () => { if (state.plPfPollTimer) { clearTimeout(state.plPfPollTimer); state.plPfPollTimer = null; } state.plPfPoll = null; state.plPf = null; state.plPfAns = state.plPfSeq || 0; };
   const loadOrder = async () => { const box = $('#gorder'); if (!box) return; try { const o = await api('GET', '/play-order'); box.innerHTML = orderList(o); bindOrderList(box, o.order, async (order) => { try { await api('PUT', '/play-order', { order }); clearPlPf(); homeCache.clear(); loadOrder(); } catch (e) { toast(e.message, 'error'); } }); } catch (e) { box.innerHTML = `<p class="muted small">${esc(e.message)}</p>`; } };
   // The "Play from" order: a short list to drag (or Alt+↑/↓, or the arrow buttons).
   const orderList = (o) => `<ol class="porder" aria-label="Play from, in order">${o.order.map((id, k) => { const sv = o.services.find((x) => x.id === id) || { id, name: id }; return `<li class="porder-row${sv.connected === false ? ' off' : ''}" data-oi="${k}"><span class="porder-grip" data-ogrip="${k}" role="button" tabindex="0" aria-label="Move ${esc(sv.name || id)} (Alt+arrow keys)" title="Drag, or Alt+↑/↓">${icon('menu')}</span><span class="num muted small">${k + 1}</span>${svcBadge(id)}<span class="grow"><span class="porder-name">${esc(sv.name)}</span>${sv.note ? ` <span class="porder-note muted small"><span class="porder-dot">· </span>${esc(sv.note)}</span>` : ''}</span><button class="icon-btn" data-oup="${k}" title="Earlier" aria-label="Move ${esc(sv.name || id)} earlier" ${k === 0 ? 'disabled' : ''}>${icon('chevron', 'ic up')}</button><button class="icon-btn" data-odown="${k}" title="Later" aria-label="Move ${esc(sv.name || id)} later" ${k === o.order.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button></li>`; }).join('')}</ol>`;

@@ -2372,3 +2372,95 @@ async fn from_queue_unmatched_message_ends_after_nothing_to_save() {
     );
     assert!(!err.contains("press the ?"), "stale ? hint in: {err}");
 }
+
+#[tokio::test]
+async fn hand_made_collection_keeps_duplicates_and_add_reports_already_in_by_isrc_or_mbid() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lib.sqlite");
+    let outputs = OutputRegistry::new();
+    outputs.register(Arc::new(NullOutput::new()));
+    let lib = Library::open(&db).unwrap();
+    lib.set_setting("isrc.of.tidal.101", "GBSIN0000001").unwrap();
+    lib.set_setting("isrc.of.qobuz.201", "GBSIN0000001").unwrap();
+    lib.set_setting("isrc.of.tidal.102", "GBREM0000002").unwrap();
+    let s = NodeState::new(
+        NodeSettings {
+            name: "t".into(),
+            version: "0".into(),
+            db_path: db.clone(),
+            scan_folders: vec![],
+            art_dir: dir.path().join("art"),
+            mirror_dir: dir.path().join("homeserver"),
+            pipeline: PipelineConfig::default(),
+            token: None,
+            subsonic_user: "pubky".into(),
+            pubky: Default::default(),
+            public_url: "http://127.0.0.1:7788".into(),
+            upnp: false,
+            cast: false,
+            slimproto_port: 0,
+            session_secret_path: None,
+            tidal: Default::default(),
+            spotify: Default::default(),
+            acoustid_key: String::new(),
+            jamendo: Default::default(),
+        },
+        lib,
+        outputs,
+    );
+    let app = router(s);
+    let (st, made) = call(
+        &app,
+        "POST",
+        "/v1/playlists",
+        Some(serde_json::json!({
+            "name": "My Mix",
+            "uris": ["https://tidal.com/track/101"]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{made}");
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+
+    // Check GET /v1/playlists?has_uri= reports already_has: true for Qobuz track sharing ISRC, false for remix
+    let (_, list_qobuz) = call(
+        &app,
+        "GET",
+        "/v1/playlists?has_uri=https%3A%2F%2Fopen.qobuz.com%2Ftrack%2F201",
+        None,
+    )
+    .await;
+    assert_eq!(list_qobuz[0]["already_has"], true, "{list_qobuz}");
+    let (_, list_remix) = call(
+        &app,
+        "GET",
+        "/v1/playlists?has_uri=https%3A%2F%2Ftidal.com%2Ftrack%2F102",
+        None,
+    )
+    .await;
+    assert_ne!(list_remix[0]["already_has"], true, "{list_remix}");
+
+    // Adding the Qobuz release STILL keeps two entries, and reports already_in == 1
+    let (st, added) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id}/items"),
+        Some(serde_json::json!({ "uris": ["https://open.qobuz.com/track/201"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{added}");
+    assert_eq!(added["playlist"]["items"].as_array().unwrap().len(), 2, "{added}");
+    assert_eq!(added["already_in"], 1, "{added}");
+
+    // Adding remix (different ISRC) keeps all 3 and reports already_in == 0 / null
+    let (st, added_remix) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id}/items"),
+        Some(serde_json::json!({ "uris": ["https://tidal.com/track/102"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{added_remix}");
+    assert_eq!(added_remix["playlist"]["items"].as_array().unwrap().len(), 3);
+    assert_eq!(added_remix["already_in"].as_u64().unwrap_or(0), 0);
+}

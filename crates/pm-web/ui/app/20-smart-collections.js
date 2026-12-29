@@ -22,6 +22,7 @@
           plays: r.plays_from || null,
           unavailable: r.plays_from ? null : (r.reason || (t ? null : 'Not on your connected services')),
           sources: r.sources || [],
+          entry_uris: Array.isArray(r.entry_uris) ? r.entry_uris : [],
           connect: r.connect || [],
           sites: r.sites || [],
           tags: r.tags || [],
@@ -39,6 +40,7 @@
             artist_id: t.artists && t.artists[0] && t.artists[0].id != null ? 'lib-' + t.artists[0].id : null,
             album: t.album && t.album.title,
             album_id: t.album && t.album.id != null ? 'lib-' + t.album.id : null,
+            image: safeImg(r.image) || (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null),
             duration_ms: t.duration_ms,
             track_id: t.id,
             id: trackPageId(t),
@@ -303,24 +305,58 @@
     if (state.view !== 'smart' || state.viewArg !== sid) return;
     state.itemTitle = d.playlist.name;
     // (already here in full: Play must not read them one by one again)
-    rememberTracks(d.tracks, libGen); rememberTracks((d.items || []).map((r) => r.track), libGen);
-    const songs = smartSongsOf(d, libGen);
-    const playable = songs.filter((t) => !t.unavailable && (t.track_id != null || t.uri));
-    const covers = (Array.isArray(d.items) && d.items.length
-      ? d.items.map((it) => (it.track && it.track.album && it.track.album.id != null ? `/v1/library/albums/${it.track.album.id}/cover` : safeImg(it.image)))
-      : (d.tracks || []).map((t) => (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null)));
+    const isAlive = () => state.view === 'smart' && state.viewArg === sid && navGen === navAt;
+    const drawSmart = (res) => {
+      rememberTracks(res.tracks, libGen); rememberTracks((res.items || []).map((r) => r.track), libGen);
+      const songs = smartSongsOf(res, libGen);
+      const playable = songs.filter((t) => !t.unavailable && (t.track_id != null || t.uri));
+      const covers = (Array.isArray(res.items) && res.items.length
+        ? res.items.map((it) => (it.track && it.track.album && it.track.album.id != null ? `/v1/library/albums/${it.track.album.id}/cover` : safeImg(it.image)))
+        : (res.tracks || []).map((t) => (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null)));
+      return { songs, playable, covers };
+    };
+    let { songs, playable, covers } = drawSmart(d);
     const smartWhat = smartSummary(d.playlist);
-    main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}
+    main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub" id="smcounts">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}
         <div class="actions" style="margin-top:12px"><button class="btn primary" id="smplay" ${playable.length ? '' : `disabled title="${esc(songs.length ? 'None of these songs is on your services' : 'Nothing to play yet')}"`}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="smshuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn sm" id="smtagai" data-empty="${songs.length ? '0' : '1'}"${aiReady() && songs.length && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button><button class="btn ghost" id="smedit">${icon('settings')} Edit</button></div></div></div>`
       + `<section class="section" id="smsongs"><div class="section-head"><h3>Songs</h3></div>${songs.length ? songRows(songs, { numbers: 'index', badge: true, under: smartRowUnder(songs) }) : '<p class="muted small">No song matches these rules right now.</p>'}</section>`
       + '<section class="section" id="smsuggest"></section>';
     $('[data-back]', main).onclick = () => goBack('playlists');
     $$('[data-smtaggo]', main).forEach((b) => b.onclick = () => setView('tag', b.dataset.smtaggo));
     if (songs.length) { bindSongRows($('#smsongs'), songs, {}); enableSelect($('#smsongs'), songs); }
-    $('#smplay').onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: false });
-    if (playable.length) stickyHead(d.playlist.name, (el) => playSongs(playable, 0, 'replace', null, el, undefined, { shuffle: false }));
-    const smsh = $('#smshuffle');
-    if (smsh) smsh.onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: true });
+    const wirePlay = () => {
+      const pb = $('#smplay', main);
+      if (pb) {
+        pb.disabled = !playable.length;
+        pb.title = playable.length ? '' : (songs.length ? 'None of these songs is on your services' : 'Nothing to play yet');
+        pb.onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: false });
+      }
+      let shBtn = $('#smshuffle', main);
+      if (playable.length > 1) {
+        if (!shBtn) {
+          const acts = $('.hero .actions', main);
+          const ref = $('#smtagai', acts) || $('#smedit', acts);
+          if (acts) {
+            shBtn = document.createElement('button');
+            shBtn.className = 'btn'; shBtn.id = 'smshuffle';
+            shBtn.innerHTML = `${icon('shuffle')} Shuffle`;
+            acts.insertBefore(shBtn, ref);
+          }
+        }
+        if (shBtn) shBtn.onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: true });
+      } else if (shBtn) {
+        shBtn.remove();
+      }
+      const smTagAi = $('#smtagai', main);
+      if (smTagAi) {
+        smTagAi.dataset.empty = songs.length ? '0' : '1';
+        smTagAi.hidden = !(aiReady() && songs.length && canTag());
+      }
+      const bar = $('.stickyhead', main);
+      if (playable.length && !bar) stickyHead(d.playlist.name, (el) => playSongs(playable, 0, 'replace', null, el, undefined, { shuffle: false }));
+      else if (!playable.length && bar) bar.remove();
+    };
+    wirePlay();
     const smTagAi = $('#smtagai');
     if (smTagAi) smTagAi.onclick = () => openTagProposalsDialog(songs, {
       scope: 'smart collection',
@@ -329,6 +365,51 @@
       onUndo: () => { if (state.view === 'smart' && state.viewArg === sid) render(); },
     });
     $('#smedit').onclick = () => setView('smart-edit', sid);
+    const sig = navCtl ? navCtl.signal : null;
+    const pollSmartPending = (attempt = 0) => {
+      if (attempt >= 8 || !isAlive()) return;
+      const delayMs = attempt === 0 ? 120 : Math.min(800, 200 * attempt);
+      const timer = setTimeout(async () => {
+        await waitPollFree(isAlive, selOn, sig);
+        if (!isAlive()) return;
+        const fresh = await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`).catch(() => null);
+        if (!isAlive() || !fresh) return;
+        await waitPollFree(isAlive, selOn, sig);
+        if (!isAlive()) return;
+        const next = drawSmart(fresh);
+        const art = $('.hero > .art, .hero .mosaic, .hero .pl-cover', main);
+        if (art) art.outerHTML = mosaic(next.covers, d.playlist.name);
+        const box = $('#smsongs', main);
+        if (box) {
+          const rows = $$('.srow', box);
+          const mr = main.getBoundingClientRect();
+          const anchor = main.scrollTop > 0 ? rows.find((r) => r.getBoundingClientRect().bottom >= mr.top) : null;
+          const anchorUri = anchor ? anchor.dataset.suri || anchor.dataset.tid : null;
+          const beforeTop = anchor ? anchor.getBoundingClientRect().top : 0;
+          box.innerHTML = `<div class="section-head"><h3>Songs</h3></div>${next.songs.length ? songRows(next.songs, { numbers: 'index', badge: true, under: smartRowUnder(next.songs) }) : '<p class="muted small">No song matches these rules right now.</p>'}`;
+          if (next.songs.length) { bindSongRows(box, next.songs, {}); enableSelect(box, next.songs); }
+          playable = next.playable; songs = next.songs;
+          wirePlay();
+          const cnt = $('#smcounts', main);
+          if (cnt) cnt.textContent = `${countOf(songs.length, 'songs')}${fresh.matched > songs.length ? ` of ${fresh.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}`;
+          if (anchorUri) {
+            const matchSong = next.songs.find((s) => s && (String(s.track_id || '') === anchorUri || s.uri === anchorUri || s.page === anchorUri || (Array.isArray(s.entry_uris) && s.entry_uris.includes(anchorUri))));
+            const matchKey = matchSong ? (matchSong.uri || matchSong.page || (matchSong.track_id != null ? String(matchSong.track_id) : anchorUri)) : anchorUri;
+            const matchedRow = $$('.srow', box).find((r) => {
+              const k = r.dataset.suri || r.dataset.tid;
+              return k === anchorUri || k === matchKey;
+            });
+            if (matchedRow) {
+              const delta = matchedRow.getBoundingClientRect().top - beforeTop;
+              if (delta) main.scrollTop += delta;
+            }
+          }
+        }
+        if (fresh.identity_pending) pollSmartPending(attempt + 1);
+      }, delayMs);
+      if (sig) sig.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    };
+    if (d.identity_pending) pollSmartPending(0);
     renderSuggestedSongs({
       box: $('#smsuggest', main),
       kind: 'smart',

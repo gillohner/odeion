@@ -83,14 +83,14 @@ Settings is in four groups, the same in the app, the API and this page (`GET /v1
   Phone mode keeps `phone.json` (whose phone mode it is) in the app's config folder, and one folder per
   person in the app's own storage, `phone/<pubky>/`: `pubky-session` (the Ring session), `sign-ins.json`
   (streaming sign-ins, local trusted-network hashes and account lineage tokens in `media_server.*` that never sync, and the `phone.files_on_homeserver` choice; both files readable only by the app; Android's Auto Backup may copy the app's storage),
-  `data.json` (Bookmarks as last known and the writes still to make), `play-history.json` (private local play history for Home › Recently played; never synced and cleared with the phone's storage), `vault/` (the vault key, the vault
+  `data.json` (Bookmarks as last known and the writes still to make), `isrc-cache.json` (permanent per-link and per-phone-song ISRC, recording-count, ambiguity, empty-result TTL markers, and canonical identity cache; independent of suggested tags), `play-history.json` (private local play history for Home › Recently played; never synced and cleared with the phone's storage), `vault/` (the vault key, the vault
   client's records and `synced.json`, hashes of what the last sync saw), `music/` (added songs and songs
   downloaded from TIDAL, Qobuz, Internet Archive, Podcasts, and your own servers, `songs.json`, `covers/`), `port` (the port phone mode serves the page on, kept so the page keeps its
   origin) and `files.json` (which songs in `music/`, added or downloaded, were copied to the
   homeserver, by content hash, and which it refused). Songs being played on the phone are cached in the app's cache folder,
   `phone/<pubky>-streams/`, the last three (at most 1 GiB each).
 - **This node** (admin): node settings in the node's database, backed up to `settings.json` above (service
-  apps: `GET /v1/node/apps`). Not in `settings.json`: `shuffle.skips` (how often each song was skipped by
+  apps: `GET /v1/node/apps`), plus cached per-link identity lookups (`isrc.of.link.*`, `mbid.of.link.*`, `id.ambig.link.*`, `id.no_isrc_at.*`, `id.mb_empty_at.*`, `meta.of.link.*`, `mb.isrc.recs.*`). Not in `settings.json`: `shuffle.skips` (how often each song was skipped by
   hand, the 5000 most skipped, for shuffle), `smart_collections.owner` (the owner's `prefs.json`
   smart-collection replication state and tombstones), and `person.<z32>.smart` (each listener's local
   smart-collection cache/pending state, deleted when removed from People); they stay in the node's

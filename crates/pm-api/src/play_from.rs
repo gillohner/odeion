@@ -225,9 +225,20 @@ pub(crate) fn candidates(
     {
         push(p);
     }
-    for u in [Some(uri), it.page.as_deref()].into_iter().flatten() {
+    for u in [Some(uri), it.page.as_deref()]
+        .into_iter()
+        .flatten()
+        .chain(it.entry_uris.iter().map(String::as_str))
+    {
         if let Some(l) = discover::service_link(u, it.taggers.unwrap_or(0) > 0) {
             push(l);
+        }
+    }
+    for s in &it.sources {
+        if let Some(u) = s.url.as_deref() {
+            if let Some(l) = discover::service_link(u, it.taggers.unwrap_or(0) > 0) {
+                push(l);
+            }
         }
     }
     for v in &it.also_on {
