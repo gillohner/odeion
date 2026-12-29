@@ -38,6 +38,9 @@ fn base_override() -> &'static std::sync::RwLock<Option<String>> {
     B.get_or_init(|| std::sync::RwLock::new(None))
 }
 
+#[cfg(test)]
+pub(crate) static API_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Tests: SoundCloud's API stood in.
 pub fn set_api_base(url: &str) {
     *base_override().write().expect("soundcloud base") = Some(url.trim_end_matches('/').to_string());
@@ -265,7 +268,9 @@ async fn get_json(
     let status = resp.status().as_u16();
     let what = path.split('?').next().unwrap_or(path).to_string();
     match judge(status, &what) {
-        Ok(()) => resp.json().await.map_err(upstream),
+        Ok(()) => crate::capped::json(resp, crate::capped::SERVICE_JSON_MAX)
+            .await
+            .map_err(upstream),
         Err(StreamError::Mode(m)) => {
             // With a token along, a refusal may be the token's, not the client's: a client-only
             // call tells them apart, so a stale token never switches the mode off.
@@ -1060,15 +1065,17 @@ fn stream_url_blocking(
     .send()
     .map_err(|e| StreamError::Track(format!("SoundCloud: {}", e.without_url())))?;
     judge(resp.status().as_u16(), &format!("track {id}"))?;
-    let t: Value = resp
-        .json()
+    let t: Value = crate::capped::json_blocking(resp, crate::capped::SERVICE_JSON_MAX)
         .map_err(|e| StreamError::Track(format!("SoundCloud: {e}")))?;
     resolve_media(&t, |url, q| {
         let resp = with_auth(http.get(url).query(&[("client_id", c.id.as_str())]).query(q))
             .send()
             .map_err(|e| StreamError::Track(format!("SoundCloud: {}", e.without_url())))?;
         let status = resp.status().as_u16();
-        Ok((status, resp.json().unwrap_or(Value::Null)))
+        Ok((
+            status,
+            crate::capped::json_blocking(resp, crate::capped::PLAYBACK_JSON_MAX).unwrap_or(Value::Null),
+        ))
     })
 }
 
@@ -1114,7 +1121,9 @@ async fn stream_url(s: &NodeState, id: &str) -> Result<(String, Pick), StreamErr
         .await
         .map_err(|e| StreamError::Track(format!("SoundCloud: {}", e.without_url())))?;
     judge(resp.status().as_u16(), "the stream")?;
-    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    let v: Value = crate::capped::json(resp, crate::capped::PLAYBACK_JSON_MAX)
+        .await
+        .unwrap_or(Value::Null);
     let url = v["url"]
         .as_str()
         .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
@@ -1349,5 +1358,70 @@ mod tests {
             from: "settings".into(),
         };
         assert!(format!("{c:?}").contains("<set>") && !format!("{c:?}").contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn non_json_error_hides_client_id_and_oversized_is_refused() {
+        let _api_guard = API_TEST_LOCK.lock().await;
+        let secret_id = "sc-secret-client-id-9876543210";
+        let base = crate::capped::test_http::serve(|line| {
+            if line.starts_with("GET /oversized") {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: true,
+                    prefix: br#"{"id":1"#,
+                    suffix: b"}",
+                    total_len: crate::capped::SERVICE_JSON_MAX + 1,
+                }
+            } else {
+                crate::capped::test_http::MockReply::Small("200 OK", "text/plain", b"not json".to_vec())
+            }
+        });
+        set_api_base(&base);
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let c = Client {
+            id: secret_id.into(),
+            token: String::new(),
+            from: "settings".into(),
+        };
+        let err = get_json(&s, &c, "tracks/1", &[]).await.unwrap_err();
+        assert!(
+            !err.message.contains(secret_id),
+            "error must not expose client ID: {}",
+            err.message
+        );
+
+        let err = get_json(&s, &c, "oversized", &[]).await.unwrap_err();
+        let needle = format!("longer than {} KiB", crate::capped::SERVICE_JSON_MAX >> 10);
+        assert!(err.message.contains(&needle), "{}", err.message);
+
+        {
+            let lib = s.library.lock().unwrap();
+            save(
+                &lib,
+                &ModeState {
+                    enabled: true,
+                    health: None,
+                    user: None,
+                },
+            );
+            lib.set_setting(CLIENT_KEY, &serde_json::to_string(&c).unwrap())
+                .unwrap();
+        }
+        let lib = s.library.clone();
+        let err = tokio::task::spawn_blocking(move || {
+            stream_url_blocking(&lib, "1", &crate::accounts::Who::Owner).unwrap_err()
+        })
+        .await
+        .unwrap();
+        let msg = match err {
+            StreamError::Mode(m) | StreamError::Track(m) => m,
+        };
+        assert!(
+            !msg.contains(secret_id),
+            "blocking error must not expose client ID: {msg}"
+        );
     }
 }

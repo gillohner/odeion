@@ -36,7 +36,7 @@
     if (cur && cur.p) return cur.p;
     let done;
     const p = new Promise((res) => { done = res; });
-    const job = { ...(extra || {}), sel, p, ev: ev || { type: 'saving' } };
+    const job = { ...(extra || {}), sel, p, at: Date.now(), ev: ev || { type: 'saving' } };
     jobs.set(key, job);
     let out;
     try { out = fn(); } catch (e) { if (jobs.get(key) === job) jobs.delete(key); done(); throw e; }
@@ -55,7 +55,8 @@
     for (const job of jobs.values()) {
       if (!job.sel || !job.p || (match && !match(job))) continue;
       const els = typeof job.sel === 'function' ? job.sel(root) : $$(job.sel, root);
-      els.forEach((el) => { if (!BUSY.has(el)) busy(el, () => job.p, job.ev); });
+      const ev = job.at != null ? { type: 'redrawn', at: job.at } : job.ev;
+      els.forEach((el) => { if (!BUSY.has(el)) busy(el, () => job.p, ev); });
     }
   };
 

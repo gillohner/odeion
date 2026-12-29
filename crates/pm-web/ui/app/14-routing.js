@@ -305,6 +305,7 @@
     if (p === '/discover') { const sp = new URLSearchParams(location.search); const q = sp.get('q') || ''; const sc = (sp.get('in') || '').toLowerCase(); return { v: 'search', arg: q ? (sc ? { q, in: sc } : { q }) : null }; }
     if (p.startsWith('/discover/')) return { v: 'search', arg: null };
     if (p === '/collections') return { v: 'playlists' };
+    if (p === '/bookmarks') return { v: 'favourites' };
     if (p === '/ideas') return { v: 'ideas' };
     m = p.match(/^\/(playlist|genre|sources?)\/([^/]+)$/);
     if (m) { const a = seg(m[2]); if (a) return m[1] === 'playlist' ? { v: 'playlist', arg: a } : m[1] === 'genre' ? { v: 'genre', arg: /^\d+$/.test(a) ? Number(a) : a } : { v: 'settings', arg: { tab: 'services', source: a } }; }

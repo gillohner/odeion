@@ -334,17 +334,28 @@ async function collectionMenuRedraw(browser, width) {
   let holdPf = true;
   let holdPls = false;
   const run = await fx.create(browser, width, {
+    mobile: width < 600,
+    touch: width < 600,
     fixtures,
     collections: [fx.summary],
     delay: (v, m) => (v === '/playlists/c1/play-from' && holdPf ? pfGate.wait : v === '/playlists' && m === 'GET' && holdPls ? plsGate.wait : 0),
   });
   const { page, state } = run;
   const where = `collection menu redraw ${width}`;
+  const plsReads = () => state.hits.filter((h) => h.v === '/playlists' && h.m === 'GET').length;
+  const smoreState = (sec) => page.evaluate((s) => {
+    const b = document.querySelector(`${s} [data-smore="0"]`);
+    return b ? { busy: b.getAttribute('aria-busy'), dis: b.getAttribute('aria-disabled'), hasBusy: b.classList.contains('is-busy'), spin: b.classList.contains('is-spinning') } : null;
+  }, sec);
+  const waitSpin = (sec, msg) => page.waitForFunction((s) => {
+    const b = document.querySelector(`${s} [data-smore="0"]`);
+    return !!b && b.getAttribute('aria-busy') === 'true' && b.getAttribute('aria-disabled') === 'true' && b.classList.contains('is-busy') && b.classList.contains('is-spinning');
+  }, sec, { timeout: 3000 }).catch(async () => assert.fail(`${where}: ${msg} (${JSON.stringify(await smoreState(sec))})`));
   // A row's ⋯ pressed, and its menu's read of the collections on its way (held)
   const menuAsks = async (sec) => {
-    const n = () => state.hits.filter((h) => h.v === '/playlists' && h.m === 'GET').length; const before = n();
+    const before = plsReads();
     await page.locator(`${sec} [data-smore="0"]`).click();
-    for (let t = 0; n() === before; t++) { assert.ok(t < 200, `${where}: the ⋯ of ${sec} reads the collections`); await page.waitForTimeout(50); }
+    for (let t = 0; plsReads() === before; t++) { assert.ok(t < 200, `${where}: the ⋯ of ${sec} reads the collections`); await page.waitForTimeout(50); }
   };
   try {
     await fx.go(page, '/playlist/c1');
@@ -355,14 +366,26 @@ async function collectionMenuRedraw(browser, width) {
     holdPls = true;
     await page.evaluate(() => { window.__oldRow0 = document.querySelector('#plsongs [data-srow="0"]'); });
     await menuAsks('#plsongs');
+    await waitSpin('#plsongs', 'pressed [data-smore] marks busy and spins while /playlists waits');
+    const readsBeforeDup = plsReads();
+    await page.locator('#plsongs [data-smore="0"]').click({ force: true });
+    await page.waitForTimeout(50);
+    assert.equal(plsReads(), readsBeforeDup, `${where}: second click while [data-smore] is busy is ignored`);
     holdPf = false;
     await fx.landed(page, /\/playlists\/c1\/play-from$/, pfGate.go);
     await page.waitForFunction(() => !window.__oldRow0.isConnected && !!document.querySelector('#plsongs [data-salbum]'), null, { timeout: 6000 });
+    await waitSpin('#plsongs', 'redrawn [data-smore] keeps busy and spins while /playlists still waits');
+    await page.locator('#plsongs [data-smore="0"]').click({ force: true });
+    await page.waitForTimeout(50);
+    assert.equal(plsReads(), readsBeforeDup, `${where}: second click on redrawn [data-smore] while still busy is ignored`);
     holdPls = false;
     await fx.landed(page, /\/playlists$/, plsGate.go);
     await page.locator('.popover.menu:not([hidden])').waitFor();
+    const settled = await smoreState('#plsongs');
+    assert.deepEqual(settled, { busy: null, dis: null, hasBusy: false, spin: false }, `${where}: [data-smore] clears busy state once menu opens (${JSON.stringify(settled)})`);
     const menuItems = await page.locator('.popover.menu:not([hidden]) .pop-item').allTextContents();
-    assert.ok(menuItems.some((t) => t.trim() === 'Go to artist') && menuItems.some((t) => t.trim() === 'Go to album'), `${where}: menu refreshed after play-from offers Go to artist and Go to album (${menuItems.join(' | ')})`);
+    const hasArtistGo = width < 600 ? (menuItems.some((t) => t.trim() === 'Go to Sefa') && menuItems.some((t) => t.trim() === 'Go to Dr. Peacock')) : menuItems.some((t) => t.trim() === 'Go to artist');
+    assert.ok(hasArtistGo && menuItems.some((t) => t.trim() === 'Go to album'), `${where}: menu refreshed after play-from offers artist and Go to album (${menuItems.join(' | ')})`);
     assert.ok(!menuItems.some((t) => /^Search “/.test(t.trim())), `${where}: stale Search “artist” is gone (${menuItems.join(' | ')})`);
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => document.querySelector('.popover.menu').hidden, null, { timeout: 3000 });
@@ -378,9 +401,11 @@ async function collectionMenuRedraw(browser, width) {
     await page.locator('#pllocal [data-smore="0"]').waitFor();
     await page.evaluate(() => { window.__oldLocal0 = document.querySelector('#pllocal [data-srow="0"]'); });
     await menuAsks('#pllocal');
+    await waitSpin('#pllocal', 'pressed #pllocal [data-smore] marks busy and spins while /playlists waits');
     holdPf = false;
     await fx.landed(page, /\/playlists\/c1\/play-from$/, pfGate.go);
     await page.waitForFunction(() => !window.__oldLocal0.isConnected && document.querySelectorAll('#pllocal [data-smore="0"]').length === 1, null, { timeout: 6000 });
+    await waitSpin('#pllocal', 'redrawn #pllocal [data-smore] keeps busy and spins while /playlists still waits');
     holdPls = false;
     await fx.landed(page, /\/playlists$/, plsGate.go);
     await page.locator('.popover.menu:not([hidden])').waitFor();
@@ -409,6 +434,7 @@ async function collectionMenuRedraw(browser, width) {
       await run(`${width}: View all asked again keeps scroll and focus`, () => releasesPage(browser, width));
       await run(`${width}: slow or focused Similar, an error and a late heart`, () => laterParts(browser, width));
     }
+    await run('360: collection row menu keeps busy and section across play-from redraw on phone', () => collectionMenuRedraw(browser, 360));
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

@@ -384,7 +384,13 @@
   };
   const npMoreItems = (b, songPage, it = npMoreItem) => [
     ...(offers('collections') && it && (trackIdOf(it) != null || !!npSongUri(it, songPage)) ? [{ say: 'add to collection', label: 'Add to collection…', icon: 'playlist', run: () => npAddCollection(it, songPage) }] : []),
-    ...(aiReady() && canTag() && it && (trackIdOf(it) != null || !!npSongUri(it, songPage)) ? [{ say: 'tag these', label: 'Tag these', icon: 'ai', run: () => openTagProposalsDialog([{ ...it, uri: npSongUri(it, songPage) || it.uri, track_id: trackIdOf(it), title: itemName(it) }], { scope: 'now-playing', title: itemName(it), onApplied: () => { if (!overlay.hidden && $('#nppubky', overlay)) fillNpPubky(it); }, onUndo: () => { if (!overlay.hidden && $('#nppubky', overlay)) fillNpPubky(it); } }) }] : []),
+    ...(aiReady() && canTag() && it && (trackIdOf(it) != null || !!npSongUri(it, songPage)) ? [{ say: 'tag these', label: 'Tag these', icon: 'ai', run: () => {
+      const refreshNpTags = () => {
+        const cur = currentNowPlayingItem();
+        if (!overlay.hidden && $('#nppubky', overlay) && cur && trackIdOf(cur) === trackIdOf(it) && (cur.uri || '') === (it.uri || '')) fillNpPubky(cur);
+      };
+      return openTagProposalsDialog([{ ...it, uri: npSongUri(it, songPage) || it.uri, track_id: trackIdOf(it), title: itemName(it) }], { scope: 'now-playing', title: itemName(it), opener: () => (!overlay.hidden ? $('#npmore', overlay) : null), onApplied: refreshNpTags, onUndo: refreshNpTags });
+    } }] : []),
     ...(npMoreHasSound() ? [{ say: 'sound', label: 'Sound', note: 'Where it plays from, how it gets to you, DSP', icon: 'volume', run: () => setTimeout(() => openQPanel('#npmore'), 0) }] : []),
     // (listening along with someone: the bar's chip with Leave is out of reach there too)
     ...(state.along && (shellMode() === 'phone' || barAway()) ? [{ say: 'leave listening along', label: `Leave ${personName(state.along)}'s music`, note: 'Stop listening along', icon: 'people', run: leaveAlong }] : []),

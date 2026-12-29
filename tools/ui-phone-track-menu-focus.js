@@ -4,13 +4,13 @@
 //      jumping out of #favsongs; From other services (#favother) Add to collection… cancel and
 //      Remove from Bookmarks advance focus cleanly; Add to Bookmarks keeps focus on the row's ⋯;
 //      touch taps leave focus alone.
-//   2. Songs (/tracks): Which song is this?… and Edit tags… keep focus on the row's ⋯ on cancel
+//   2. Songs (/tracks): Which song is this?… and Edit song info… keep focus on the row's ⋯ on cancel
 //      (even when a background library_changed redraw replaced the old ⋯ node while candidates/tags
 //      loaded) and on accept/save; Add to collection… cancel keeps focus; Remove from library returns
 //      focus on cancel and moves to the next song's ⋯ or .empty > .btn on confirm (even when a stale
 //      background redraw was already in flight).
 //   3. Collection (/playlist/c1), Album (/album/lib-7), and Search (/search) itemMenu: Add to Bookmarks,
-//      Edit tags… save, and Remove from library (including removing the last of 2 results -> previous
+//      Edit song info… save, and Remove from library (including removing the last of 2 results -> previous
 //      result, then last result -> #search) keep or advance keyboard focus.
 //   4. Queue (/queue): Which song is this?… keeps focus on [data-qmore] across the queue redraw.
 // Real candidate assets, isolated API fixtures; no node or external network required.
@@ -336,12 +336,12 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     const keptAccept = await until(() => page.evaluate(() => !window.__olds.has(document.activeElement) && document.activeElement?.closest('.track')?.dataset.tid === '3' && document.activeElement?.dataset.act === 'more'));
     check(!!keptAccept, `${at}: Songs Which song is this?… accept restores focus to row ⋯`);
 
-    // 2c. Songs (/tracks): Edit tags… cancel across background redraw + save restore focus to row ⋯
+    // 2c. Songs (/tracks): Edit song info… cancel across background redraw + save restore focus to row ⋯
     let releaseEdit;
     editGate = new Promise((res) => { releaseEdit = res; });
     await sleep(1100); // pass onLibraryChanged 1s throttle
     await openMenuByKey(page, '.track[data-tid="3"] [data-act="more"]');
-    await pickMenuItemByKey(page, 'Edit tags…');
+    await pickMenuItemByKey(page, 'Edit song info…');
     await sleep(40);
     await page.evaluate(() => { window.__oldEditBtn = document.querySelector('.track[data-tid="3"] [data-act="more"]'); });
     sock.send(JSON.stringify({ type: 'library_changed' }));
@@ -354,15 +354,15 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     await page.locator('dialog[open] [data-close]').waitFor({ state: 'visible' });
     await page.keyboard.press('Escape');
     const keptEdit = await until(() => page.evaluate(() => document.activeElement?.closest('.track')?.dataset.tid === '3' && document.activeElement?.dataset.act === 'more'));
-    check(!!keptEdit, `${at}: Songs Edit tags… cancel after redraw restores focus to row ⋯`);
+    check(!!keptEdit, `${at}: Songs Edit song info… cancel after redraw restores focus to row ⋯`);
 
     await openMenuByKey(page, '.track[data-tid="3"] [data-act="more"]');
-    await pickMenuItemByKey(page, 'Edit tags…');
+    await pickMenuItemByKey(page, 'Edit song info…');
     await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
     await page.locator('dialog[open] [data-save]').focus(); await markOld(page);
     await page.keyboard.press('Enter');
     const keptEditSave = await until(() => page.evaluate(() => !window.__olds.has(document.activeElement) && document.activeElement?.closest('.track')?.dataset.tid === '3' && document.activeElement?.dataset.act === 'more'));
-    check(!!keptEditSave, `${at}: Songs Edit tags… save restores focus to row ⋯`);
+    check(!!keptEditSave, `${at}: Songs Edit song info… save restores focus to row ⋯`);
 
     // 2d. Songs (/tracks): Add to collection… cancel restores focus to row ⋯
     await openMenuByKey(page, '.track[data-tid="3"] [data-act="more"]');
@@ -415,12 +415,12 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     check(!!keptPlMore, `${at}: Collection #plmore Rename… cancel restores focus to #plmore`);
 
     await openMenuByKey(page, '#plsongs [data-srow="2"] [data-smore]');
-    await pickMenuItemByKey(page, 'Edit tags…');
+    await pickMenuItemByKey(page, 'Edit song info…');
     await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
     await page.locator('dialog[open] [data-save]').focus(); await markOld(page);
     await page.keyboard.press('Enter');
     const keptCollEdit = await until(() => page.evaluate(() => !window.__olds.has(document.activeElement) && document.activeElement?.closest('[data-srow]')?.dataset.srow === '2' && document.activeElement?.hasAttribute('data-smore')));
-    check(!!keptCollEdit, `${at}: Collection itemMenu Edit tags… save on duplicate track keeps focus on row 2 ⋯`);
+    check(!!keptCollEdit, `${at}: Collection itemMenu Edit song info… save on duplicate track keeps focus on row 2 ⋯`);
 
     if (mobile) {
       // Swiping a row on a phone while its menu read is in flight, then redrawing the row before the read returns,
@@ -800,12 +800,12 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
 
     await go(page, '/album/lib-7');
     await openMenuByKey(page, '#isongs [data-srow="0"] [data-smore]');
-    await pickMenuItemByKey(page, 'Edit tags…');
+    await pickMenuItemByKey(page, 'Edit song info…');
     await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
     await page.locator('dialog[open] [data-save]').focus();
     await page.keyboard.press('Enter'); await said(page, 'Saved on this node'); // (this page isn't drawn again by it)
     const keptAlbumEdit = await until(() => page.evaluate(() => document.activeElement?.closest('[data-srow]')?.dataset.np === 'track:1' && document.activeElement?.hasAttribute('data-smore')));
-    check(!!keptAlbumEdit, `${at}: Album itemMenu Edit tags… save restores focus to row ⋯`);
+    check(!!keptAlbumEdit, `${at}: Album itemMenu Edit song info… save restores focus to row ⋯`);
 
     await go(page, '/search?q=Journey');
     // Removing the second/last of 2 Search results moves focus to the remaining previous result's ⋯
@@ -858,21 +858,21 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     const keptSourceMore = await until(() => page.evaluate(() => document.activeElement?.dataset.amore1 === '0'));
     check(!!keptSourceMore, `${at}: Source item Add to collection… cancel restores focus to [data-amore1="0"]`);
 
-    // 6. My music (/library): [data-mmore] Edit tags… cancel/save (including delayed reload >15s),
+    // 6. My music (/library): [data-mmore] Edit song info… cancel/save (including delayed reload >15s),
     // Delete moving to remaining [data-mmore] / loose file [data-mdel], and [data-libup] when empty
     await go(page, '/library');
     await page.locator('#mmlist [data-mmore="0"]').waitFor({ state: 'visible' });
     await openMenuByKey(page, '#mmlist [data-mmore="0"]');
-    await pickMenuItemByKey(page, 'Edit tags…');
+    await pickMenuItemByKey(page, 'Edit song info…');
     await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
     await page.keyboard.press('Escape');
     const keptMineCancel = await until(() => page.evaluate(() => document.activeElement?.dataset.mmore === '0' && !!document.activeElement?.closest('#mmlist')));
-    check(!!keptMineCancel, `${at}: My music Edit tags… cancel restores focus to [data-mmore="0"]`);
+    check(!!keptMineCancel, `${at}: My music Edit song info… cancel restores focus to [data-mmore="0"]`);
 
     let releaseMine;
     mineGate = new Promise((res) => { releaseMine = res; });
     await openMenuByKey(page, '#mmlist [data-mmore="0"]');
-    await pickMenuItemByKey(page, 'Edit tags…');
+    await pickMenuItemByKey(page, 'Edit song info…');
     await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
     // Advance clock past mineList's 15 s kept window so render() reloads #mmlist through skelRows
     await page.evaluate(() => {
@@ -882,18 +882,18 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     });
     await page.locator('dialog[open] [data-save]').focus();
     const mine0 = mineWaits; await page.keyboard.press('Enter');
-    check(!!(await until(() => mineWaits > mine0)), `${at}: My music is read again after Edit tags…`);
+    check(!!(await until(() => mineWaits > mine0)), `${at}: My music is read again after Edit song info…`);
     mineGate = null;
     releaseMine();
     await page.evaluate(() => { if (window.__restoreDateNow) { Date.now = window.__restoreDateNow; delete window.__restoreDateNow; } });
     const keptMineSave = await until(() => page.evaluate(() => document.activeElement?.dataset.mmore === '0' && !!document.activeElement?.closest('#mmlist')));
-    check(!!keptMineSave, `${at}: My music Edit tags… save (>15s reload) restores focus to [data-mmore="0"]`);
+    check(!!keptMineSave, `${at}: My music Edit song info… save (>15s reload) restores focus to [data-mmore="0"]`);
 
     // Pressing another control while My music's row redraw is still in flight prevents keepMenuRowFocus from stealing focus
     let releaseMineAct;
     mineGate = new Promise((res) => { releaseMineAct = res; });
     await openMenuByKey(page, '#mmlist [data-mmore="0"]');
-    await pickMenuItemByKey(page, 'Edit tags…');
+    await pickMenuItemByKey(page, 'Edit song info…');
     await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
     await page.evaluate(() => {
       const realNow = Date.now.bind(Date);
@@ -919,7 +919,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     let releaseMineBody;
     mineGate = new Promise((res) => { releaseMineBody = res; });
     await openMenuByKey(page, '#mmlist [data-mmore="0"]');
-    await pickMenuItemByKey(page, 'Edit tags…');
+    await pickMenuItemByKey(page, 'Edit song info…');
     await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
     await page.evaluate(() => {
       const realNow = Date.now.bind(Date);
@@ -952,7 +952,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     let releaseMineKey;
     mineGate = new Promise((res) => { releaseMineKey = res; });
     await openMenuByKey(page, '#mmlist [data-mmore="0"]');
-    await pickMenuItemByKey(page, 'Edit tags…');
+    await pickMenuItemByKey(page, 'Edit song info…');
     await page.locator('dialog[open] [data-save]').waitFor({ state: 'visible' });
     await page.evaluate(() => {
       const realNow = Date.now.bind(Date);

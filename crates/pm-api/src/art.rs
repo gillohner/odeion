@@ -20,6 +20,9 @@ fn itunes_base() -> &'static RwLock<String> {
     B.get_or_init(|| RwLock::new("https://itunes.apple.com".into()))
 }
 
+#[cfg(test)]
+pub(crate) static API_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Point the iTunes lookups somewhere else (tests).
 pub fn set_itunes_base(url: &str) {
     *itunes_base().write().expect("itunes base") = url.trim_end_matches('/').to_string();
@@ -174,7 +177,9 @@ async fn from_itunes(
         tracing::debug!(status = %resp.status(), "itunes search");
         return None;
     }
-    let body: serde_json::Value = resp.json().await.ok()?;
+    let body: serde_json::Value = crate::capped::json(resp, crate::capped::SERVICE_JSON_MAX)
+        .await
+        .ok()?;
     let art = body["results"].as_array()?.iter().find_map(|r| {
         let ok = loose(r["collectionName"].as_str()?) == want_title
             && loose(r["artistName"].as_str()?) == want_artist;
@@ -308,7 +313,7 @@ pub(crate) fn safe_media_type(said: Option<&str>, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::loose;
+    use super::*;
 
     #[test]
     fn loose_titles() {
@@ -316,5 +321,40 @@ mod tests {
         assert_eq!(loose("Random Access Memories [Deluxe]"), "randomaccessmemories");
         assert_eq!(loose("AC/DC"), "acdc");
         assert_ne!(loose("Homework"), loose("Discovery"));
+    }
+
+    #[tokio::test]
+    async fn oversized_itunes_answer_is_ignored() {
+        let _api_guard = API_TEST_LOCK.lock().await;
+        let base_box: std::sync::Arc<std::sync::OnceLock<String>> = Default::default();
+        let base_ref = base_box.clone();
+        let base = crate::capped::test_http::serve(move |line| {
+            if line.starts_with("GET /art.png") {
+                crate::capped::test_http::MockReply::Small(
+                    "200 OK",
+                    "image/png",
+                    vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0],
+                )
+            } else {
+                let b = base_ref.get().unwrap();
+                let prefix = format!(
+                    r#"{{"results":[{{"collectionName":"Discovery","artistName":"Daft Punk","artworkUrl100":"{b}/art.png"}}]"#
+                );
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: true,
+                    prefix: Box::leak(prefix.into_bytes().into_boxed_slice()),
+                    suffix: b"}",
+                    total_len: crate::capped::SERVICE_JSON_MAX + 1,
+                }
+            }
+        });
+        let _ = base_box.set(base.clone());
+        set_itunes_base(&base);
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let got = super::from_itunes(&s, 1, "Discovery", "Daft Punk", dir.path()).await;
+        assert!(got.is_none(), "oversized iTunes response must be rejected");
     }
 }

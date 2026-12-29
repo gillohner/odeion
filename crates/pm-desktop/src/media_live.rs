@@ -144,15 +144,6 @@ pub fn connected(s: Settings) {
     }
 }
 
-fn client() -> Option<reqwest::Client> {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(8))
-        .user_agent(concat!("pubky-music-desktop/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .ok()
-}
-
 impl Media {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.st.lock().unwrap_or_else(|e| e.into_inner())
@@ -435,11 +426,13 @@ impl Media {
         let Some(s) = self.state().settings.clone() else {
             return Err(());
         };
-        let (Some(url), Some(c)) = (url, client()) else {
+        let (Some(url), Some(c)) = (url, crate::node::client().ok()) else {
             return Err(());
         };
         match c.post(url).bearer_auth(&s.token).json(&body).send().await {
-            Ok(r) if r.status().is_success() => Ok(r.json().await.unwrap_or(Value::Null)),
+            Ok(r) if r.status().is_success() => Ok(crate::node::read_json(r, crate::node::ZONES_MAX)
+                .await
+                .unwrap_or(Value::Null)),
             Ok(r) => {
                 tracing::info!(status = %r.status(), "media controls: the node said no");
                 Err(())
@@ -916,7 +909,7 @@ impl Media {
         if let (Some(id), true) = (stale, media) {
             let s = self.state().settings.clone();
             let url = s.as_ref().and_then(|s| media::zone_url(s.base(), &id, "volume"));
-            if let (Some(s), Some(url), Some(c)) = (s, url, client()) {
+            if let (Some(s), Some(url), Some(c)) = (s, url, crate::node::client().ok()) {
                 if let Err(e) = c.get(url).bearer_auth(&s.token).send().await {
                     tracing::debug!("media controls: the node's read of the phone's level: {e}");
                 }
@@ -973,14 +966,16 @@ impl Media {
             return;
         }
         let url = format!("{}/v1/outputs", s.base().trim_end_matches('/'));
-        let Some(c) = client() else { return };
+        let Some(c) = crate::node::client().ok() else {
+            return;
+        };
         let Ok(r) = c.get(url).bearer_auth(&s.token).send().await else {
             return;
         };
-        let Ok(r) = r.error_for_status() else {
+        if !r.status().is_success() {
             return;
-        };
-        let Ok(list) = r.json::<Vec<Value>>().await else {
+        }
+        let Ok(list) = crate::node::read_json::<Vec<Value>>(r, crate::node::OUTPUTS_MAX).await else {
             return;
         };
         let scales = list
@@ -1093,19 +1088,20 @@ impl Media {
     /// An https node: its zones every 3 s instead (the app speaks plain ws:// only).
     async fn poll(&self, s: &Settings, gen: u64) -> Result<(), String> {
         let url = format!("{}/v1/zones", s.base().trim_end_matches('/'));
-        let c = client().ok_or("no client")?;
+        let c = crate::node::client().map_err(|e| e.to_string())?;
         while self.current(gen).is_some() {
-            let zones: Vec<Value> = c
+            let r = c
                 .get(&url)
                 .bearer_auth(&s.token)
                 .send()
                 .await
                 .map_err(|e| e.to_string())?
                 .error_for_status()
-                .map_err(|e| e.to_string())?
-                .json()
-                .await
                 .map_err(|e| e.to_string())?;
+            if !r.status().is_success() {
+                return Err(format!("The node answered {}", r.status().as_u16()));
+            }
+            let zones: Vec<Value> = crate::node::read_json(r, crate::node::ZONES_MAX).await?;
             self.state().zones = zones
                 .into_iter()
                 .filter_map(|z| Some((z.get("id")?.as_str()?.to_string(), z)))
