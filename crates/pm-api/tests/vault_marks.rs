@@ -130,6 +130,7 @@ async fn hs_answer(State(hs): State<Arc<FakeHs>>, req: Request<Body>) -> impl In
 
 struct Env {
     node: Arc<NodeState>,
+    hs: Arc<FakeHs>,
     server: axum_server::Handle<std::net::SocketAddr>,
     _relay: http_relay::HttpRelay,
     dir: tempfile::TempDir,
@@ -164,7 +165,7 @@ impl Env {
         let port = listener.local_addr().unwrap().port();
         let server = axum_server::Handle::new();
         let handle = server.clone();
-        let app = Router::new().fallback(hs_answer).with_state(hs);
+        let app = Router::new().fallback(hs_answer).with_state(hs.clone());
         tokio::spawn(async move {
             axum_server::from_tcp_rustls(listener, tls)
                 .unwrap()
@@ -255,6 +256,7 @@ impl Env {
         node.set_sync(Some(sync));
         Self {
             node,
+            hs,
             server,
             _relay: relay,
             dir,
@@ -291,8 +293,20 @@ async fn corrupt_marks_file_fails_closed_until_new_key_resets_it() {
 
     let (st, reg) = call_owner(&app, "POST", "/v1/vault/register", None).await;
     assert_eq!(st, StatusCode::OK, "{reg}");
+    env.node
+        .library
+        .lock()
+        .unwrap()
+        .set_setting("listenbrainz.account", r#"{"token":"fixture","user":"owner"}"#)
+        .unwrap();
     let (st, sync) = call_owner(&app, "POST", "/v1/vault/sync", None).await;
     assert_eq!(st, StatusCode::OK, "{sync}");
+    let remote_before = env.hs.files.lock().unwrap().clone();
+    assert!(
+        remote_before.keys().any(|k| k.contains("listenbrainz")),
+        "expected synced sign-in in fake homeserver: {:?}",
+        remote_before.keys().collect::<Vec<_>>()
+    );
 
     // Seed a valid marks file, then corrupt it.
     let vault_dir = env.dir.path().join("vault");
@@ -319,15 +333,11 @@ async fn corrupt_marks_file_fails_closed_until_new_key_resets_it() {
     let (st, wipe_err) = call_owner(&app, "POST", "/v1/vault/sign-out-everywhere", None).await;
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{wipe_err}");
     assert_eq!(
-        env.node
-            .library
-            .lock()
-            .unwrap()
-            .get_setting("vault.pending_local_clear")
-            .unwrap(),
-        None,
-        "sign-out-everywhere must not arm pending clear when marks.json cannot be read"
+        *env.hs.files.lock().unwrap(),
+        remote_before,
+        "corrupt marks.json must fail sign-out-everywhere before mutating the remote vault"
     );
+    assert_eq!(std::fs::read(&marks_path).unwrap(), b"{not valid json");
 
     let (st, sync_res) = call_owner(&app, "POST", "/v1/vault/sync", None).await;
     assert_eq!(st, StatusCode::OK, "{sync_res}");
