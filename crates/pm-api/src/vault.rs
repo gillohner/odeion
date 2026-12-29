@@ -96,7 +96,7 @@ pub struct VaultView {
     /// Listed and trusted in the device list.
     pub registered: bool,
     pub devices: Vec<Device>,
-    /// Why the device list couldn't be read (junk, or too large); the sign-ins are still listed.
+    /// Why the device list or the node's own vault marks file couldn't be read; sign-ins remain listed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub devices_problem: Option<String>,
     pub sign_ins: Vec<VaultSignIn>,
@@ -263,7 +263,6 @@ pub(crate) async fn sign_out_everywhere(State(s): State<Arc<NodeState>>) -> ApiR
     // No sync may run between the wipe and the node's own copies going aside (one running is
     // waited for briefly, then this answers 409: try again)
     let _pass = crate::vault_cache::take_pass(&s).await.map_err(vault_error)?;
-    let _ = vault.remembered_marker().map_err(vault_error)?;
     crate::vault_cache::prepare_local_clear(&s, &|| !sync.is_retired()).map_err(vault_error)?;
     let report = vault
         .sign_out_everywhere(|service, _| async move {

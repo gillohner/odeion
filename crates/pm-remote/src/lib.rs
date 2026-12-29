@@ -21,7 +21,7 @@ use anyhow::Context;
 use iroh::endpoint::{presets, Connection, RecvStream, RelayMode, SendStream, VarInt};
 use iroh::Endpoint;
 pub use iroh::{EndpointAddr, EndpointId, RelayUrl, SecretKey};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 
@@ -136,6 +136,9 @@ pub struct Limits {
     pub idle_timeout: Duration,
     /// Maximum time a newly accepted stream may sit silent before sending its first byte.
     pub first_byte_timeout: Duration,
+    /// Maximum time after the first byte for initial HTTP request headers to complete (or the
+    /// target to begin answering), preventing silent 1-byte streams from holding stream slots.
+    pub header_timeout: Duration,
     /// Grace time a peer's send half may stay open after the node's target closes its response.
     pub half_close_timeout: Duration,
 }
@@ -151,6 +154,7 @@ impl Default for Limits {
             max_peer_streams: 128,
             idle_timeout: Duration::from_secs(60),
             first_byte_timeout: Duration::from_secs(30),
+            header_timeout: Duration::from_secs(30),
             half_close_timeout: Duration::from_secs(5),
         }
     }
@@ -458,20 +462,126 @@ async fn proxy_stream(
         }
     };
     match TcpStream::connect(target).await {
-        Ok(mut tcp) => {
+        Ok(tcp) => {
             // (listed before relaying bytes: the node can look it up for every request)
             let _listed = tcp.local_addr().ok().map(|at| Listed::new(open, at, peer));
-            if let Err(e) = tcp.write_all(&buf[..first]).await {
-                tracing::debug!(%target, "tunnel failed writing initial stream bytes: {e}");
-                let _ = send.reset(VarInt::from_u32(5));
-                return;
+            let _ = tcp.set_nodelay(true);
+            let (mut r, mut w) = tcp.into_split();
+            let mut scanner = HeaderScanner::default();
+            let header_done = scanner.feed(&buf[..first]);
+            let phase = tokio::time::timeout(limits.header_timeout, async {
+                if w.write_all(&buf[..first]).await.is_err() {
+                    return HeaderPhase::Abort;
+                }
+                if header_done {
+                    return HeaderPhase::Established;
+                }
+                await_request_headers(&mut r, &mut w, &mut send, &mut recv, &mut scanner).await
+            })
+            .await;
+            match phase {
+                Ok(HeaderPhase::Established) => {
+                    pipe_split(r, w, send, recv, Some(limits.half_close_timeout), None).await;
+                }
+                Ok(HeaderPhase::UpClosed) => {
+                    let _ = tokio::io::copy(&mut r, &mut send).await;
+                    let _ = send.finish();
+                }
+                Ok(HeaderPhase::Abort) => {
+                    let _ = recv.stop(VarInt::from_u32(5));
+                    let _ = send.reset(VarInt::from_u32(5));
+                }
+                Err(_) => {
+                    tracing::debug!(peer = %peer.fmt_short(), "tunnel stream header timeout");
+                    let _ = recv.stop(VarInt::from_u32(5));
+                    let _ = send.reset(VarInt::from_u32(5));
+                }
             }
-            pipe(tcp, send, recv, None, Some(limits.half_close_timeout)).await;
         }
         Err(e) => {
             tracing::warn!(%target, "tunnel cannot reach the node's API: {e}");
             let _ = recv.stop(VarInt::from_u32(5));
             let _ = send.reset(VarInt::from_u32(5));
+        }
+    }
+}
+
+/// Detects HTTP request header termination (`\r\n\r\n` or `\n\n`) across read chunks.
+#[derive(Default)]
+struct HeaderScanner {
+    tail: [u8; 3],
+    len: usize,
+}
+
+impl HeaderScanner {
+    fn feed(&mut self, bytes: &[u8]) -> bool {
+        for &b in bytes {
+            if self.len == 3 {
+                if self.tail == *b"\r\n\r" && b == b'\n' {
+                    return true;
+                }
+                self.tail.copy_within(1.., 0);
+                self.tail[2] = b;
+            } else {
+                self.tail[self.len] = b;
+                self.len += 1;
+            }
+            if self.len >= 2 && self.tail[self.len - 2..self.len] == *b"\n\n" {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+enum HeaderPhase {
+    /// Headers completed or the target already started replying; relay without header timeout.
+    Established,
+    /// Client half-closed its request before the target replied.
+    UpClosed,
+    /// Target or stream failed before headers finished.
+    Abort,
+}
+
+async fn await_request_headers(
+    r: &mut tokio::net::tcp::OwnedReadHalf,
+    w: &mut tokio::net::tcp::OwnedWriteHalf,
+    send: &mut SendStream,
+    recv: &mut RecvStream,
+    scanner: &mut HeaderScanner,
+) -> HeaderPhase {
+    let mut up_buf = [0u8; 4096];
+    let mut down_buf = [0u8; 4096];
+    loop {
+        tokio::select! {
+            res = recv.read(&mut up_buf) => match res {
+                Ok(Some(0)) => continue,
+                Ok(Some(n)) => {
+                    let done = scanner.feed(&up_buf[..n]);
+                    if w.write_all(&up_buf[..n]).await.is_err() {
+                        return HeaderPhase::Abort;
+                    }
+                    if done {
+                        return HeaderPhase::Established;
+                    }
+                }
+                Ok(None) => {
+                    let _ = w.shutdown().await;
+                    return HeaderPhase::UpClosed;
+                }
+                Err(_) => return HeaderPhase::Abort,
+            },
+            res = r.read(&mut down_buf) => match res {
+                // Early response or target close lets `pipe_split` handle the remainder cleanly.
+                Ok(0) => return HeaderPhase::Established,
+                Ok(n) => {
+                    if send.write_all(&down_buf[..n]).await.is_err() {
+                        return HeaderPhase::Abort;
+                    }
+                    return HeaderPhase::Established;
+                }
+                Err(_) => return HeaderPhase::Abort,
+            }
         }
     }
 }
@@ -485,30 +595,41 @@ async fn finish_half(fut: impl std::future::Future<Output = ()>, limit: Option<D
     }
 }
 
-/// Copy both ways; once one side closes, optionally bound how long the other half may linger
-/// half-closed before tearing down the stream.
+/// Copy both ways; once one direction finishes, optionally bound how long the other direction may
+/// linger half-closed before tearing down the stream.
 async fn pipe(
     tcp: TcpStream,
-    mut send: SendStream,
-    mut recv: RecvStream,
-    after_up: Option<Duration>,
-    after_down: Option<Duration>,
+    send: SendStream,
+    recv: RecvStream,
+    after_tcp_to_quic: Option<Duration>,
+    after_quic_to_tcp: Option<Duration>,
 ) {
     let _ = tcp.set_nodelay(true);
-    let (mut r, mut w) = tcp.into_split();
-    let up = async {
+    let (r, w) = tcp.into_split();
+    pipe_split(r, w, send, recv, after_tcp_to_quic, after_quic_to_tcp).await;
+}
+
+async fn pipe_split(
+    mut r: tokio::net::tcp::OwnedReadHalf,
+    mut w: tokio::net::tcp::OwnedWriteHalf,
+    mut send: SendStream,
+    mut recv: RecvStream,
+    after_tcp_to_quic: Option<Duration>,
+    after_quic_to_tcp: Option<Duration>,
+) {
+    let quic_to_tcp = async {
         let _ = tokio::io::copy(&mut recv, &mut w).await;
         let _ = w.shutdown().await;
     };
-    let down = async {
+    let tcp_to_quic = async {
         let _ = tokio::io::copy(&mut r, &mut send).await;
         let _ = send.finish();
     };
-    tokio::pin!(up);
-    tokio::pin!(down);
+    tokio::pin!(quic_to_tcp);
+    tokio::pin!(tcp_to_quic);
     tokio::select! {
-        () = &mut down => finish_half(up, after_down).await,
-        () = &mut up => finish_half(down, after_up).await,
+        () = &mut tcp_to_quic => finish_half(quic_to_tcp, after_tcp_to_quic).await,
+        () = &mut quic_to_tcp => finish_half(tcp_to_quic, after_quic_to_tcp).await,
     }
 }
 
@@ -544,7 +665,7 @@ impl ClientTunnel {
                 let (ep, c, n) = (ep.clone(), c.clone(), n.clone());
                 tokio::spawn(async move {
                     match open_stream(&ep, &c, &n).await {
-                        Ok((send, recv)) => pipe(tcp, send, recv, Some(Duration::from_secs(5)), None).await,
+                        Ok((send, recv)) => pipe(tcp, send, recv, None, None).await,
                         Err(e) => tracing::warn!("cannot reach the node over the tunnel: {e:#}"),
                     }
                 });
@@ -1020,6 +1141,207 @@ mod tests {
             .unwrap();
         assert_eq!(out, b"hello-after-idle");
         assert!(client.route().await.is_some());
+
+        client.close().await;
+        node.close().await;
+    }
+
+    #[tokio::test]
+    async fn one_byte_silent_streams_release_slots_and_allow_idle_close() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let target = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 256];
+                    loop {
+                        match sock.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                buf.extend_from_slice(&chunk[..n]);
+                                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    let _ = sock
+                                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                                        .await;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let limits = Limits {
+            max_streams: 2,
+            max_peer_streams: 2,
+            first_byte_timeout: Duration::from_millis(80),
+            header_timeout: Duration::from_millis(120),
+            idle_timeout: Duration::from_millis(120),
+            ..Default::default()
+        };
+        let node = NodeTunnel::start_with_limits(SecretKey::generate(), &Relays::Off, target, limits)
+            .await
+            .unwrap();
+
+        let (ep, conn) = dial(SecretKey::generate(), &node).await;
+        let conn = conn.unwrap();
+
+        // Hold both stream slots open with a 1-byte partial HTTP request that never finishes headers.
+        let (mut s1, mut r1) = conn.open_bi().await.unwrap();
+        s1.write_all(b"G").await.unwrap();
+        let (mut s2, mut r2) = conn.open_bi().await.unwrap();
+        s2.write_all(b"G").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let (mut s3, mut r3) = conn.open_bi().await.unwrap();
+        let _ = s3.write_all(b"GET / HTTP/1.1\r\n\r\n").await;
+        let _ = s3.finish();
+        let rejected = tokio::time::timeout(Duration::from_secs(2), r3.read_to_end(64))
+            .await
+            .expect("3rd stream must be rejected while 1-byte streams hold slots");
+        assert!(rejected.is_err() || rejected.unwrap().is_empty());
+
+        // Header timeout reclaims both 1-byte silent streams without waiting for peer finish.
+        let res1 = tokio::time::timeout(Duration::from_secs(2), r1.read_to_end(64))
+            .await
+            .expect("1-byte silent stream must close on header timeout");
+        let res2 = tokio::time::timeout(Duration::from_secs(2), r2.read_to_end(64))
+            .await
+            .expect("second 1-byte silent stream must close on header timeout");
+        assert!(res1.is_err() || res1.unwrap().is_empty());
+        assert!(res2.is_err() || res2.unwrap().is_empty());
+
+        // Now that active_streams returned to zero, idle_timeout closes the idle connection.
+        tokio::time::timeout(Duration::from_secs(2), conn.closed())
+            .await
+            .expect("connection must become idle-closable once silent header streams close");
+
+        // Fresh peer can complete a real HTTP request through reclaimed slots.
+        let (ep2, conn2) = dial(SecretKey::generate(), &node).await;
+        let (mut s_ok, mut r_ok) = conn2.unwrap().open_bi().await.unwrap();
+        s_ok.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let ok = tokio::time::timeout(Duration::from_secs(2), r_ok.read_to_end(256))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(ok.ends_with(b"ok"));
+
+        drop(s1);
+        drop(s2);
+        ep2.close().await;
+        ep.close().await;
+        node.close().await;
+    }
+
+    #[tokio::test]
+    async fn completed_headers_allow_delayed_response_and_long_websocket() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let target = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 256];
+                    loop {
+                        let Ok(n) = sock.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    // Wait longer than `header_timeout` before answering, then echo duplex frames.
+                    tokio::time::sleep(Duration::from_millis(160)).await;
+                    let _ = sock.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n").await;
+                    tokio::time::sleep(Duration::from_millis(160)).await;
+                    let mut ping = [0u8; 4];
+                    if sock.read_exact(&mut ping).await.is_ok() {
+                        let _ = sock.write_all(b"pong").await;
+                    }
+                });
+            }
+        });
+
+        let limits = Limits {
+            first_byte_timeout: Duration::from_millis(60),
+            header_timeout: Duration::from_millis(60),
+            idle_timeout: Duration::from_millis(60),
+            ..Default::default()
+        };
+        let node = NodeTunnel::start_with_limits(SecretKey::generate(), &Relays::Off, target, limits)
+            .await
+            .unwrap();
+
+        let (ep, conn) = dial(SecretKey::generate(), &node).await;
+        let conn = conn.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        send.write_all(b"GET /v1/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+
+        let mut hdr = [0u8; 36];
+        tokio::time::timeout(Duration::from_secs(2), recv.read_exact(&mut hdr))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&hdr, b"HTTP/1.1 101 Switching Protocols\r\n\r\n");
+
+        send.write_all(b"ping").await.unwrap();
+        let mut pong = [0u8; 4];
+        tokio::time::timeout(Duration::from_secs(2), recv.read_exact(&mut pong))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&pong, b"pong");
+
+        send.finish().unwrap();
+        ep.close().await;
+        node.close().await;
+    }
+
+    #[tokio::test]
+    async fn client_tunnel_half_closed_request_outlasts_five_seconds() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let target = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut req = Vec::new();
+                    let _ = sock.read_to_end(&mut req).await;
+                    // Outlast the previous 5s half-close regression before answering.
+                    tokio::time::sleep(Duration::from_millis(5200)).await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nlong-ok")
+                        .await;
+                });
+            }
+        });
+
+        let node = NodeTunnel::start(SecretKey::generate(), &Relays::Off, target)
+            .await
+            .unwrap();
+        let client = ClientTunnel::start(node.addr(), &Relays::Off).await.unwrap();
+
+        let mut tcp = TcpStream::connect(client.local_addr()).await.unwrap();
+        tcp.write_all(b"GET /audio.flac HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        tcp.shutdown().await.unwrap();
+
+        let mut resp = Vec::new();
+        tokio::time::timeout(Duration::from_secs(8), tcp.read_to_end(&mut resp))
+            .await
+            .expect("response after 5.2s must arrive on half-closed request")
+            .unwrap();
+        assert!(resp.ends_with(b"long-ok"));
 
         client.close().await;
         node.close().await;
