@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-29
 
+- **On a person’s page, the songs they recently tagged are song rows, as on a tag page or in Search:** ▶ plays one, and its ⋯ queues it, tags it or adds it to a collection, without opening the song’s page first. Albums, artists, collections and links they tagged are listed under the songs and open as before. Tests: `tools/ui-person-tagged-song-rows.js`, `tools/ui-phone-recently-tagged-and-track-reach.js`, `tools/ui-person-shared-focus.js`.
 - **On a phone at enlarged text sizes, *Add to collection* uses the dialog’s full available height and roomier row padding instead of capping the list at half the screen,** keeping *New collection: “…”* unclipped alongside your collections on narrow screens. Test: `tools/ui-collection-picker-first.js`.
 - **On a phone at enlarged text sizes, the *Tag…* dialog shows its full public-tags notice without clipping when suggestions fit, while keeping your current tags unshrunk and the dialog clear on shorter screens.** Test: `tools/ui-phone-tagdlg-and-yourtags.js`.
 - **Bookmarked artists are listed the way *Library › Artists* lists them:** each on its own row with its initials, name and “N albums · N songs”, instead of name chips that looked like the library’s tabs. A click or Enter opens the artist and a right click has *Tag…*, as in *Library › Artists*. Test: `tools/ui-bookmarks-artist-rows.js`.

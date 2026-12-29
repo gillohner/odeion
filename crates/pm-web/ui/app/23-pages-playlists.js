@@ -340,6 +340,15 @@
             return { url: u };
           };
           const taggedTargets = tagged.map(taggedTarget);
+          // A song they tagged that has a page here is a song row, as on a tag page or in Search: ▶ plays it, its ⋯
+          // queues it, tags it or adds it to a collection, without opening its page first. The rest (albums, artists,
+          // collections, links, a song that only opens on the web) stay rows that open where they lead.
+          // (a web address is its page, not something to stream: ▶ asks where it plays, as for any song known by its link)
+          const taggedSong = (h) => {
+            const t = taggedTarget(h); if (t.view !== 'item' || t.arg.kind !== 'song') return null;
+            const web = /^https?:/i.test(h.uri || '');
+            return { ...h, artist: h.subtitle, id: t.arg.id, page: h.page || (web ? h.uri : null), uri: web ? null : h.uri };
+          };
           const sharedHtml = ({ list, err, partial }) => `<div class="section-head"><h3>Collections they share</h3><span class="muted small">${list.length || ''}</span></div>${list.length ? `<div class="list">${list.map((p) => `<div class="list-row clickable" data-pshared="${esc(p.id)}" tabindex="0" role="button"><div class="avatar" style="background:hsl(${hue(p.name)} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}</div></div></div>`).join('')}</div>` : err ? `<div class="notice warn small retry" role="status">${esc(err)} <button type="button" class="btn sm again" id="pshretry">Try again</button></div>` : '<p class="muted small">No shared collections.</p>'}${partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : ''}`;
           const place = again ? keepPlace() : null;
           // known: false: the node found no profile for this key (not on Nexus, none read from their
@@ -347,7 +356,9 @@
           const taggedHtml = (page) => {
             const list = page.tagged || [];
             if (list.length) {
-              return `<div class="section-head"><h3>Recently tagged</h3></div><div class="list">${list.map((h, k) => { const t = taggedTarget(h); const ext = !t.view; return `<div class="list-row clickable" data-ptagged="${k}" tabindex="0" role="${ext && webUrl(t.url) ? 'link' : 'button'}">${h.image ? `<span class="thumbwrap">${rowMono(h.title, false, h.kind === 'artist')}<img class="thumb${h.kind === 'artist' ? ' round' : ''}" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : svcBadge('pubky')}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc([{ song: 'Song', track: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', Collection: 'Collection', podcast: 'Podcast', concert: 'Concert', other: 'Link' }[h.kind] || h.kind, h.subtitle].filter(Boolean).join(' · '))}</div></div>${ext && webUrl(t.url) ? icon('external') : ''}</div>`; }).join('')}</div>`;
+              const songs = list.map(taggedSong).filter(Boolean);
+              const rest = list.map((h, k) => [h, k]).filter(([h]) => !taggedSong(h));
+              return `<div class="section-head"><h3>Recently tagged</h3></div>${songs.length ? songRows(songs, { showAlbum: true, numbers: 'index' }) : ''}${rest.length ? `<div class="list">${rest.map(([h, k]) => { const t = taggedTarget(h); const ext = !t.view; return `<div class="list-row clickable" data-ptagged="${k}" tabindex="0" role="${ext && webUrl(t.url) ? 'link' : 'button'}">${h.image ? `<span class="thumbwrap">${rowMono(h.title, false, h.kind === 'artist')}<img class="thumb${h.kind === 'artist' ? ' round' : ''}" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : svcBadge('pubky')}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc([{ song: 'Song', track: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', Collection: 'Collection', podcast: 'Podcast', concert: 'Concert', other: 'Link' }[h.kind] || h.kind, h.subtitle].filter(Boolean).join(' · '))}</div></div>${ext && webUrl(t.url) ? icon('external') : ''}</div>`; }).join('')}</div>` : ''}`;
             }
             if (page.tagged_error) {
               const noContact = /contact|settings/i.test(page.tagged_error);
@@ -446,6 +457,7 @@
           const bindTagsAndTagged = (page) => {
             const list = page.tagged || [];
             $$('[data-ptag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.ptag }));
+            const tSec = $('#ptaggedSec', main); if (tSec) bindSongRows(tSec, list.map(taggedSong).filter(Boolean), {});
             $$('[data-ptagged]', main).forEach((r) => { const open = () => { const h = list[Number(r.dataset.ptagged)]; const t = taggedTarget(h); if (t.view) setView(t.view, t.arg); else openWebOrTell(t.url); }; r.onclick = open; keyAct(r, open); });
             const tagRetry = $('#ptagretry', main);
             if (tagRetry) tagRetry.onclick = async () => {

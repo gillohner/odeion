@@ -2639,6 +2639,8 @@ html[data-shell="phone"] .page-head { align-items: center; }
    row, Artists' Sort row, Your library's tabs, Trending's week/month chips, a tag page's chosen
    tags) had no space above it: 12 px on every layout (a desktop's sat right on the heading's row) */
 .main > .page-head + .chips, .main > .page-head + .listbar { margin-top: var(--sp-3); }
+/* A person's Recently tagged: the songs' rows, then the albums, collections and links under them */
+#ptaggedSec > .list + .list { margin-top: var(--sp-3); }
 /* Songs and Albums: the filter takes the row's free width, so Play all and Add music (its icon on a
    phone) sit beside it instead of Add music wrapping onto a row of its own. A filter on its own
    (Artists, Collections) keeps its 200 px size when there is room, and shrinks beside a filtered count

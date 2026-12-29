@@ -83,7 +83,7 @@ const seen = (page) => page.evaluate(() => {
           await page.click('#pfollowRetry');
           const s1 = await until(async () => { const v = await seen(page); return v.tags && v.tagged ? v : null; });
           check(!!s1 && s1.line === null && s1.tags && s1.tagged && !s1.shared, `${at}: after, the tag sections show and the one line is gone (${JSON.stringify(s1)})`);
-          check(await page.locator('#ptaggedSec [data-ptagged]').count() === 1 && await page.locator('#ptags [data-ptag="ambient"]').isVisible(), `${at}: the tag and the tagged song are on the page`);
+          check(await page.locator('#ptaggedSec [data-srow]').count() === 1 && await page.locator('#ptags [data-ptag="ambient"]').isVisible(), `${at}: the tag and the tagged song are on the page`);
           check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }
