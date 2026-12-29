@@ -42,36 +42,62 @@ const check = (cond, msg) => {
           '/library/home': { body: { recently_played: [], recently_added: [], forgotten: [] } },
         },
       });
+      await page.addInitScript(() => {
+        window.__seenToasts = [];
+        const watch = () => {
+          const el = document.querySelector('#toast');
+          if (!el || el.__watched) return;
+          el.__watched = true;
+          const note = () => {
+            const t = (el.textContent || '').trim();
+            if (t) window.__seenToasts.push(t);
+          };
+          note();
+          new MutationObserver(note).observe(el, { childList: true, subtree: true, characterData: true });
+        };
+        if (document.readyState !== 'loading') watch();
+        document.addEventListener('DOMContentLoaded', watch);
+      });
       try {
         // 1. Direct open of /bookmarks
+        const bmHits0 = state.hits.length;
         await fx.go(page, '/bookmarks');
-        await page.waitForSelector('#main .page-head h2', { timeout: 5000 }).catch(() => {});
-        await page.waitForTimeout(250);
+        await page.waitForFunction(() => {
+          const h2 = document.querySelector('#main .page-head h2')?.textContent.trim() || '';
+          return location.pathname === '/favourites' && h2.startsWith('Bookmarks') && !document.querySelector('#main .skeleton');
+        }, null, { timeout: 5000 });
+        await page.evaluate(() => new Promise((r) => queueMicrotask(() => setTimeout(r, 0))));
+        const bmLoaded = state.hits.slice(bmHits0).some((h) => h.m === 'GET' && h.v === '/favourites');
         const bmState = await page.evaluate(() => ({
           heading: document.querySelector('#main .page-head h2')?.textContent.trim() || '',
           path: location.pathname,
-          toasts: [...document.querySelectorAll('.toast, #toast')].map((el) => el.textContent.trim()).filter(Boolean),
+          toasts: [...new Set([...(window.__seenToasts || []), ...[...document.querySelectorAll('.toast, #toast')].map((el) => el.textContent.trim()).filter(Boolean)])],
           overflow: document.documentElement.scrollWidth > window.innerWidth,
         }));
         check(
-          bmState.heading.startsWith('Bookmarks') && bmState.path === '/favourites' && !bmState.toasts.some((t) => /No page at/i.test(t)) && !bmState.overflow,
-          `${at}: /bookmarks opens Bookmarks cleanly (${JSON.stringify(bmState)})`,
+          bmLoaded && bmState.heading.startsWith('Bookmarks') && bmState.path === '/favourites' && !bmState.toasts.some((t) => /No page at/i.test(t)) && !bmState.overflow,
+          `${at}: /bookmarks opens Bookmarks cleanly (${JSON.stringify({ bmLoaded, ...bmState })})`,
         );
         await page.screenshot({ path: path.join(SHOTS, `bookmarks-${width}.png`) });
 
         // 2. Direct open of /home
+        const homeHits0 = state.hits.length;
         await fx.go(page, '/home');
-        await page.waitForSelector('#main .page-head h2', { timeout: 5000 }).catch(() => {});
-        await page.waitForTimeout(250);
+        await page.waitForFunction(() => {
+          const h2 = document.querySelector('#main .page-head h2')?.textContent.trim() || '';
+          return location.pathname === '/' && h2 === 'Home' && !document.querySelector('#main .skeleton');
+        }, null, { timeout: 5000 });
+        await page.evaluate(() => new Promise((r) => queueMicrotask(() => setTimeout(r, 0))));
+        const homeLoaded = state.hits.slice(homeHits0).some((h) => h.m === 'GET' && h.v === '/library/home');
         const homeState = await page.evaluate(() => ({
           heading: document.querySelector('#main .page-head h2')?.textContent.trim() || '',
           path: location.pathname,
-          toasts: [...document.querySelectorAll('.toast, #toast')].map((el) => el.textContent.trim()).filter(Boolean),
+          toasts: [...new Set([...(window.__seenToasts || []), ...[...document.querySelectorAll('.toast, #toast')].map((el) => el.textContent.trim()).filter(Boolean)])],
           overflow: document.documentElement.scrollWidth > window.innerWidth,
         }));
         check(
-          homeState.heading === 'Home' && homeState.path === '/' && !homeState.toasts.some((t) => /No page at/i.test(t)) && !homeState.overflow,
-          `${at}: /home opens Home cleanly (${JSON.stringify(homeState)})`,
+          homeLoaded && homeState.heading === 'Home' && homeState.path === '/' && !homeState.toasts.some((t) => /No page at/i.test(t)) && !homeState.overflow,
+          `${at}: /home opens Home cleanly (${JSON.stringify({ homeLoaded, ...homeState })})`,
         );
         await page.screenshot({ path: path.join(SHOTS, `home-${width}.png`) });
 

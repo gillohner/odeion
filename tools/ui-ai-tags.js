@@ -95,6 +95,7 @@ function installAiTagRoutes(page, opts = {}) {
   const applyCalls = [];
   const undoCalls = [];
   const stopCalls = [];
+  const tagGetCalls = [];
   const songTags = opts.songTags || new Map();
 
   let enabled = opts.enabled !== false;
@@ -223,6 +224,7 @@ function installAiTagRoutes(page, opts = {}) {
     }
     if (url.pathname === '/v1/tags' && m === 'GET') {
       const key = url.searchParams.get('uri') || (url.searchParams.get('track_id') ? `track:${url.searchParams.get('track_id')}` : fx.SONG);
+      tagGetCalls.push(key);
       const labels = [...(songTags.get(key) || new Set(['jungle']))];
       return route.fulfill({
         status: 200,
@@ -231,7 +233,7 @@ function installAiTagRoutes(page, opts = {}) {
       });
     }
     return route.fallback();
-  }).then(() => ({ applyCalls, undoCalls, stopCalls }));
+  }).then(() => ({ applyCalls, undoCalls, stopCalls, tagGetCalls }));
 }
 
 (async () => {
@@ -490,7 +492,7 @@ function installAiTagRoutes(page, opts = {}) {
       const errors = []; p.on('pageerror', (e) => errors.push(e.message));
       let releaseProp;
       const holdP = new Promise((res) => { releaseProp = res; });
-      await installAiTagRoutes(p, {
+      const routes = await installAiTagRoutes(p, {
         songTags,
         holdProposal: zoom === 2 ? { wait: () => holdP } : null,
       });
@@ -593,11 +595,15 @@ function installAiTagRoutes(page, opts = {}) {
         });
         await p.waitForFunction(() => /King Tubby/i.test(document.querySelector('#nowplaying .np-titles')?.textContent || ''), null, { timeout: 5000 });
         await p.locator('#nppubky .ptag').first().waitFor({ state: 'visible' });
+        const tagGetsBeforePub = routes.tagGetCalls.length;
+        const applyDone = p.waitForResponse((res) => new URL(res.url()).pathname === '/v1/ai/tags/apply' && res.request().method() === 'POST', { timeout: 5000 });
         await p.locator('.aitag-dialog #aitagpub').click();
+        await applyDone;
         await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
-        await p.waitForTimeout(200);
+        await p.evaluate(() => new Promise((r) => queueMicrotask(() => setTimeout(r, 0))));
+        const tagGetsAfterPub = routes.tagGetCalls.slice(tagGetsBeforePub);
         const npTags = await p.locator('#nppubky .ptag').allTextContents();
-        check(npTags.some((t) => /^dub\b/i.test(t.trim())) && !npTags.some((t) => /ambient-techno|techno|jungle/i.test(t)), `${tag} Publish after track switch with #nppubky open does not overwrite track 1 tags with track 2 (${JSON.stringify(npTags)})`);
+        check(tagGetsAfterPub.length === 0 && npTags.some((t) => /^dub\b/i.test(t.trim())) && !npTags.some((t) => /ambient-techno|techno|jungle/i.test(t)), `${tag} Publish after track switch with #nppubky open does not refresh or overwrite track 1 tags (${tagGetsAfterPub.length} /tags GET, ${JSON.stringify(npTags)})`);
       }
 
       check(errors.length === 0, `${tag} zero page errors (${errors.join('; ')})`);

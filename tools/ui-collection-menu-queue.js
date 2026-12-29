@@ -429,8 +429,7 @@ const waitQueued = async (queued, n, what) => {
                 const q = window.pmPlayer ? window.pmPlayer.queue() : [];
                 return q.length === 3 && q[0].uri === 'track:1';
               }, null, { timeout: 6000 });
-              relPf();
-              await new Promise((r) => setTimeout(r, 250));
+              await fx.landed(page, /\/playlists\/c1\/play-from$/, relPf);
               const keptNewer = await page.evaluate(() => {
                 const q = window.pmPlayer ? window.pmPlayer.queue() : [];
                 return { q: q.map((x) => x.uri), toast: document.querySelector('#toast')?.textContent || '' };

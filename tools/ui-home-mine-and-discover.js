@@ -623,6 +623,30 @@ function checkRowGaps(res, label) {
       let created = false;
       const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track], fixtures });
       await stubArt(context);
+      await page.addInitScript(() => {
+        const origFetch = window.fetch.bind(window);
+        let getN = 0;
+        window.__pl2Settled = false;
+        window.__pl3Settled = false;
+        window.fetch = (...args) => {
+          const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+          const method = (args[1] && args[1].method) || (args[0] && args[0].method) || 'GET';
+          const p = origFetch(...args);
+          if (method.toUpperCase() === 'GET' && /\/v1\/playlists$/.test(url)) {
+            getN += 1;
+            const n = getN;
+            if (n === 2 || n === 3) {
+              p.then((r) => r.clone().text().catch(() => ''), () => {}).finally(() => {
+                setTimeout(() => {
+                  if (n === 2) window.__pl2Settled = true;
+                  if (n === 3) window.__pl3Settled = true;
+                }, 0);
+              });
+            }
+          }
+          return p;
+        };
+      });
       await page.route('**/v1/playlists', async (route, req) => {
         if (req.method() === 'POST') {
           created = true;
@@ -661,10 +685,9 @@ function checkRowGaps(res, label) {
         await page.waitForSelector('dialog[open] [data-ppnew]', { timeout: 5000 });
         await page.fill('dialog[open] #ppq', 'Fresh Collection');
         await page.click('dialog[open] [data-ppnew]');
-        await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
-        await sleep(100);
+        await page.waitForFunction(() => !document.querySelector('dialog[open]') && window.__pl3Settled === true, null, { timeout: 5000 });
         releaseHomePls();
-        await sleep(150);
+        await page.waitForFunction(() => window.__pl2Settled === true && !!document.querySelector('#h-collections'), null, { timeout: 5000 });
         const homeCols = await page.locator('#h-collections').innerText();
         check(homeCols.includes('Fresh Collection'), `slow Home /playlists shows Fresh Collection on Home (${homeCols.replace(/\s+/g, ' ').trim()})`);
         await page.locator('#h-forgotten .srow').first().hover();
