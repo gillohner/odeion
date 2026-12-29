@@ -25,12 +25,23 @@ const queue = [
   { id: 1, uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', album: 'Journey', duration_ms: 240000 },
   { id: 2, uri: 'track:2', title: 'Road Home', artist: 'Sefa, Dr. Peacock', album: 'Journey', duration_ms: 210000 },
 ];
+const longTracks = Array.from({ length: 24 }, (_, i) => ({
+  id: i + 1,
+  track_no: i + 1,
+  uri: `https://musicbrainz.org/recording/00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+  canonical_uri: `https://musicbrainz.org/recording/00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+  title: `Track ${i + 1}`,
+  artists: [{ id: 11, name: 'Sefa' }],
+  album: { id: 7, title: 'Journey', year: 2024 },
+  duration_ms: 180000,
+  file: { container: 'flac', format: { kind: 'pcm', bits: 16, rate_hz: 44100, channels: 2 } },
+}));
 const zones = outputs.map((o, i) => ({
   id: ['living', 'kitchen', 'study'][i],
   name: o.name,
   output: o.id,
   transport: i === 0 ? 'playing' : 'stopped',
-  now_playing: null,
+  now_playing: i === 0 ? { item: { id: 1, uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', album: 'Journey', duration_ms: 240000 }, position_ms: 10000, duration_ms: 240000 } : null,
   queue: i === 0 ? queue : [],
   queue_index: i === 0 ? 0 : null,
   queue_version: 1,
@@ -44,7 +55,7 @@ const zones = outputs.map((o, i) => ({
   volume: o.kind === 'upnp' ? { percent: 40 + i * 20, muted: false } : null,
 }));
 const playlists = [
-  { id: 'c1', name: 'Evening Mix', description: 'Ambient sets', items: 4, covers: [], visibility: 'private', synced: false, layout: 'list' },
+  { id: 'c1', name: 'Evening Mix', description: 'Ambient sets', items: longTracks.length, covers: [], visibility: 'private', synced: false, layout: 'list' },
   { id: 'c2', name: 'Morning Focus', description: '', items: 2, covers: [], visibility: 'private', synced: false, layout: 'list' },
 ];
 const fixtures = {
@@ -52,6 +63,25 @@ const fixtures = {
   '/zones/living/queue': { body: queue },
   '/outputs': { body: outputs },
   '/playlists': { body: playlists },
+  '/playlists/c1': {
+    body: {
+      summary: playlists[0],
+      playlist: { ...playlists[0], items: longTracks.map((t) => ({ uri: t.uri })) },
+      tracks: longTracks,
+      entries: longTracks.map((t) => ({ kind: 'track', uri: t.uri })),
+      local_tracks: [],
+    },
+  },
+  '/playlists/c1/play-from': {
+    body: {
+      order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] },
+      own_order: false,
+      items: longTracks.map((t, idx) => ({ index: idx, uri: t.uri, title: t.title, artist: 'Sefa', track_id: t.id, plays_from: { service: 'library', label: 'Your library' }, sources: [] })),
+    },
+  },
+  '/library/tracks': { body: { tracks: longTracks, next: null } },
+  '/tags': { body: { uri: longTracks[0].uri, tags: [{ label: 'ambient', mine: true, count: 1 }] } },
+  '/tags/suggestions': { body: { mine: ['ambient', 'chill'], following: [], network: [], suggested: ['electronic'], genres: [] } },
   '/smart': { body: [] },
 };
 
@@ -85,7 +115,7 @@ const inspect = (page, sel) => page.evaluate((s) => {
   try {
     for (const [width, android] of [[360, false], [412, true]]) {
       const at = `${android ? 'android' : 'browser'}-${width}`;
-      const { context, page, state } = await fx.create(browser, width, { mobile: true, touch: true, zone: 'living', fixtures });
+      const { context, page, state } = await fx.create(browser, width, { mobile: true, touch: true, zone: 'living', tracks: longTracks, fixtures });
       await context.routeWebSocket(/\/v1\/events/, (ws) => {
         ws.onMessage((m) => {
           let j;
@@ -160,6 +190,113 @@ const inspect = (page, sel) => page.evaluate((s) => {
         await page.waitForSelector('#main .tracks', { timeout: 10000 });
         const tr = await inspect(page, '#main .tracks');
         check(tr.els.length > 0 && tr.els.every((e) => e.tf !== 'none'), `${at} songs .tracks has paint layer`);
+
+        // 4. Scrolled down on Album & Collection: stickyhead, .libnav, menus, dialogs, toasts, selbar, and player bar
+        // still sit in the viewport and layer above .list/.tracks/.card even with translateZ(0).
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#main .srow [data-smore]', { timeout: 10000 });
+        await page.evaluate(() => { document.querySelector('#main').scrollTop = 650; });
+        await page.waitForFunction(() => {
+          const sh = document.querySelector('#main .stickyhead');
+          return sh && !sh.hidden;
+        }, null, { timeout: 5000 });
+        const albLayer = await page.evaluate(() => {
+          const sh = document.querySelector('#main .stickyhead');
+          const main = document.querySelector('#main');
+          const pl = document.querySelector('.player');
+          const bn = document.querySelector('#bottomnav');
+          const shr = sh.getBoundingClientRect();
+          const mr = main.getBoundingClientRect();
+          const plr = pl.getBoundingClientRect();
+          const bnr = bn.getBoundingClientRect();
+          const shHit = document.elementFromPoint(shr.left + 40, shr.top + shr.height / 2);
+          const plHit = document.elementFromPoint(plr.left + 40, plr.top + plr.height / 2);
+          const bnHit = document.elementFromPoint(bnr.left + 40, bnr.top + bnr.height / 2);
+          return {
+            shStuck: Math.abs(shr.top - mr.top) <= 2 && shr.bottom <= plr.top,
+            shHit: !!(shHit && sh.contains(shHit)),
+            plOk: plr.bottom <= bnr.top + 1 && !!(plHit && pl.contains(plHit)),
+            bnOk: bnr.bottom <= innerHeight + 1 && !!(bnHit && bn.contains(bnHit)),
+          };
+        });
+        check(albLayer.shStuck && albLayer.shHit, `${at} scrolled album stickyhead sits and layers above list (${JSON.stringify(albLayer)})`);
+        check(albLayer.plOk && albLayer.bnOk, `${at} scrolled album player bar and bottomnav sit and layer cleanly`);
+
+        await page.locator('#main .srow [data-smore]').nth(10).scrollIntoViewIfNeeded();
+        await page.locator('#main .srow [data-smore]').nth(10).click();
+        await page.waitForSelector('.popover.menu:not([hidden])', { timeout: 5000 });
+        await page.waitForFunction(() => {
+          const m = document.querySelector('.popover.menu');
+          return m && m.getAnimations().every((a) => a.playState === 'finished');
+        }, null, { timeout: 5000 });
+        const menuLayer = await page.evaluate(() => {
+          const m = document.querySelector('.popover.menu');
+          const mr = m.getBoundingClientRect();
+          const hit = document.elementFromPoint(mr.left + mr.width / 2, mr.top + Math.min(40, mr.height / 2));
+          return { inView: mr.left >= 0 && mr.right <= innerWidth + 1 && mr.top >= 0 && mr.bottom <= innerHeight + 1, hit: !!(hit && m.contains(hit)) };
+        });
+        check(menuLayer.inView && menuLayer.hit, `${at} scrolled row menu sits in viewport and layers on top (${JSON.stringify(menuLayer)})`);
+
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: /^Tag/ }).click();
+        await page.waitForSelector('dialog.tagdialog[open]', { timeout: 5000 });
+        await page.waitForFunction(() => {
+          const d = document.querySelector('dialog.tagdialog[open]');
+          return d && d.getAnimations().every((a) => a.playState === 'finished');
+        }, null, { timeout: 5000 });
+        const dlgLayer = await page.evaluate(() => {
+          const d = document.querySelector('dialog.tagdialog[open]');
+          const dr = d.getBoundingClientRect();
+          const hit = document.elementFromPoint(dr.left + dr.width / 2, dr.top + 30);
+          return { inView: dr.left >= 0 && dr.right <= innerWidth + 1 && dr.top >= 0 && dr.bottom <= innerHeight + 1, hit: !!(hit && d.contains(hit)) };
+        });
+        check(dlgLayer.inView && dlgLayer.hit, `${at} scrolled tag dialog sits in viewport and layers on top (${JSON.stringify(dlgLayer)})`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+        await page.locator('#main .srow [data-smore]').nth(10).click();
+        await page.waitForSelector('.popover.menu:not([hidden])', { timeout: 5000 });
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Add to queue' }).click();
+        await page.waitForSelector('#toast.show', { timeout: 5000 });
+        await page.waitForFunction(() => {
+          const t = document.querySelector('#toast');
+          return t && t.getAnimations().every((a) => a.playState === 'finished');
+        }, null, { timeout: 5000 });
+        const toastLayer = await page.evaluate(() => {
+          const t = document.querySelector('#toast');
+          const tr = t.getBoundingClientRect();
+          const pl = document.querySelector('.player').getBoundingClientRect();
+          return {
+            inView: tr.left >= 0 && tr.right <= innerWidth + 1 && tr.top >= 0 && tr.bottom <= pl.top + 1,
+            zOk: Number(getComputedStyle(t).zIndex) >= 65,
+          };
+        });
+        check(toastLayer.inView && toastLayer.zOk, `${at} scrolled toast sits above player bar (${JSON.stringify(toastLayer)})`);
+
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#main [data-selstart]', { timeout: 10000 });
+        await page.click('#main [data-selstart]');
+        await page.waitForSelector('.selbar', { timeout: 5000 });
+        await page.evaluate(() => { document.querySelector('#main').scrollTop = 650; });
+        await page.waitForFunction(() => {
+          const sh = document.querySelector('#main .stickyhead');
+          return sh && !sh.hidden;
+        }, null, { timeout: 5000 });
+        const plLayer = await page.evaluate(() => {
+          const sb = document.querySelector('.selbar');
+          const sbr = sb.getBoundingClientRect();
+          const plr = document.querySelector('.player').getBoundingClientRect();
+          const sh = document.querySelector('#main .stickyhead');
+          const shr = sh.getBoundingClientRect();
+          const sbHit = document.elementFromPoint(sbr.left + sbr.width / 2, sbr.top + sbr.height / 2);
+          const shHit = document.elementFromPoint(shr.left + 40, shr.top + shr.height / 2);
+          return {
+            sbOk: sbr.bottom <= plr.top + 1 && !!(sbHit && sb.contains(sbHit)),
+            shHit: !!(shHit && sh.contains(shHit)),
+          };
+        });
+        check(plLayer.sbOk && plLayer.shHit, `${at} scrolled collection selbar and stickyhead layer above .list (${JSON.stringify(plLayer)})`);
+        await page.screenshot({ path: path.join(SHOTS, `scrolled-layers-${at}.png`) });
+
         check(!state.errors.length, `${at} no page errors${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
       } finally {
         await context.close();
