@@ -16,7 +16,7 @@ pub(crate) const MAX_SMALL_JSON_BYTES: usize = 1024 * 1024;
 const BLOCKING_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[derive(Debug)]
-pub(crate) enum ReadError {
+pub enum ReadError {
     TooLarge(usize),
     Transport(String),
 }
@@ -56,6 +56,14 @@ impl fmt::Display for JsonError {
     }
 }
 
+/// Read an async `reqwest::Response` as UTF-8 text (replacing invalid sequences), capped at `max`.
+pub(crate) async fn text(resp: reqwest::Response, max: usize) -> Result<String, String> {
+    bytes(resp, max)
+        .await
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .map_err(|e| e.to_string())
+}
+
 /// The body of `resp` as text (UTF-8, anything else replaced); an error when it says, or turns
 /// out, to be longer than `max` bytes, or takes longer than `BLOCKING_WAIT` to arrive.
 pub(crate) fn text_blocking(resp: reqwest::blocking::Response, max: usize) -> Result<String, String> {
@@ -76,7 +84,7 @@ pub(crate) fn json_blocking<T: DeserializeOwned>(
     serde_json::from_slice(&raw).map_err(JsonError::Decode)
 }
 
-pub(crate) async fn bytes(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, ReadError> {
+pub async fn bytes(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, ReadError> {
     if resp.content_length().is_some_and(|n| n > max as u64) {
         return Err(ReadError::TooLarge(max));
     }

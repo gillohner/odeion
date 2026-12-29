@@ -235,6 +235,7 @@
     deezer: ['#9B35F4', '#B35CFF'], youtube: ['#E00000', '#FF3232'], soundcloud: ['#C94300', '#FF5500'],
     bandcamp: ['#167A94', '#1DA0C3'], plex: ['#936608', '#E5A00D'], jellyfin: ['#9852AF', '#B26BC8'],
     jamendo: ['#CE364D', '#F24560'], audius: ['#C00ED3', '#D741E7'], archive: ['#3774A9', '#428BCA'], subsonic: ['#086ED5', '#0A84FF'],
+    podcasts: ['#9B35F4', '#B35CFF'], radio: ['#167A94', '#1DA0C3'],
   };
   const colourOn = (k) => { try { return localStorage.getItem(k) !== 'off'; } catch { return true; } };
   const svcOfItem = (it) => {
