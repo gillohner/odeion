@@ -35,9 +35,10 @@
           { const ha = $('#h-ask', main); if (ha) ha.onclick = () => openAskDialog(); }
           mountAiReviewBanner($('#h-aireview', main));
           state.drawnPage = 'home';
-          if (state.homeEdit) wireLayoutEditor(main, { view: 'home', defs: homeDefs, ordered, lay, btnPrefix: 'h', stateKey: 'homeLayout', savedKey: 'homeSaved', editKey: 'homeEdit', prefKey: 'home_layout', preserveForeign: true });
+          if (state.homeEdit) wireLayoutEditor(main, { id: 'h-edit', view: 'home', defs: homeDefs, ordered, lay, btnPrefix: 'h', editBtnId: 'hedit', stateKey: 'homeLayout', savedKey: 'homeSaved', editKey: 'homeEdit', prefKey: 'home_layout', preserveForeign: true });
           const hedit = $('#hedit');
-          hedit.onclick = () => { state.homeEdit = !state.homeEdit; render(); };
+          hedit.onclick = () => { setLayoutFocus('home', 'editBtn', null, document.activeElement === hedit); state.homeEdit = !state.homeEdit; render(); };
+          applyLayoutFocus(main, 'home', 'h', 'hedit', true);
           $('#h-discover-link').onclick = () => setView('search');
           bindShuffleMine(main);
 
@@ -1311,7 +1312,9 @@
             if (redrawing('search')) saveCityDraft(main);
             main.innerHTML = pageHead('Discover', null, `<button class="btn ghost sm" id="dedit" aria-pressed="${!!state.discoverEdit}">${icon('settings')} Edit Discover</button>`) + `<p class="muted small">${hint}</p><div id="sexplore"><div class="skeleton" style="height:180px"></div></div>`;
             state.drawnPage = 'search';
-            $('#dedit', main).onclick = () => { state.discoverEdit = !state.discoverEdit; render(); };
+            const dedit = $('#dedit', main);
+            dedit.onclick = () => { setLayoutFocus('search', 'editBtn', null, document.activeElement === dedit); state.discoverEdit = !state.discoverEdit; render(); };
+            applyLayoutFocus(main, 'search', 'd', 'dedit', true);
             await renderDiscover($('#sexplore', main), api, ordered, lay, !!state.discoverEdit);
             break;
           }
