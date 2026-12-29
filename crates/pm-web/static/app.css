@@ -3593,6 +3593,7 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      need no -8px/-4px ::before expansion, so Connect / Add / Try again never overlap nearby chips. */
   html[data-shell="phone"] :is(.np-pubky, #hsnote, .notice:is([data-failed], [data-gone], .retry)) .btn.sm::before,
   html[data-shell="phone"] .btn.sm:is(.again, .lineact)::before { content: none; }
+  html[data-shell="phone"] :is(.ideas-chips .chip, .ideas-item-actions .btn.sm, .ideas-album-row .btn.sm, .ideas-missing-row .btn.sm, .ai-review-card .btn.sm)::before { content: none; }
   /* A zone card's Previous, Play and Next sit 6 px apart: 6 px round gave each gap to the later
      button (a tap just right of Previous played or paused, just right of Play skipped). The gaps
      are shared half and half instead; the outer edges keep their 6 px (45/46/45 px wide) */
@@ -4462,34 +4463,44 @@ html[data-shell="phone"] #nptagai { min-height: 44px; }
 #ideas-body > .section + .section { margin-top: var(--sp-6); }
 .ideas-chips { margin-top: var(--sp-2); flex-wrap: wrap; }
 .ideas-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--sp-3); }
-.ideas-item-card { display: flex; flex-direction: column; gap: var(--sp-2); }
-.ideas-item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-2); }
-.ideas-item-head .grow { flex: 1; min-width: 0; }
-.ideas-item-head .name { font-weight: var(--fw-semibold); }
-.ideas-item-head .pill { white-space: nowrap; flex: none; margin-left: auto; align-self: flex-start; }
+.ideas-item-card { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.ideas-item-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--sp-2); min-width: 0; }
+.ideas-item-head .grow { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+.ideas-item-head .name { font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.ideas-item-head .pill { white-space: nowrap; flex: none; margin-left: auto; align-self: flex-start; max-width: 100%; }
 .ideas-item-head .thumbwrap,
 .ideas-album-row .thumbwrap,
-.ideas-missing-row .thumbwrap { position: relative; width: 44px; height: 44px; flex: none; }
+.ideas-missing-row .thumbwrap { position: relative; display: block; width: 44px; height: 44px; flex: none; line-height: 0; }
+.ideas-item-head .thumbwrap .thumb { width: 44px; height: 44px; border-radius: var(--r-sm); object-fit: cover; background: var(--surface-3); display: block; }
+.ideas-item-head .thumbwrap .thumb.mono { display: flex; align-items: center; justify-content: center; color: rgba(255, 255, 255, 0.85); font-weight: var(--fw-bold); font-size: var(--fs-sm); line-height: 1; letter-spacing: 0.02em; }
 .ideas-item-head .thumb.mono + img.thumb,
 .ideas-album-row .thumb.mono + img.thumb,
-.ideas-missing-row .thumb.mono + img.thumb { position: absolute; inset: 0; }
-.ideas-samples { margin: 0; }
-.ideas-item-actions { margin-top: auto; margin-bottom: 0; padding-top: var(--sp-1); }
+.ideas-missing-row .thumb.mono + img.thumb { position: absolute; inset: 0; background: transparent; }
+.ideas-item-head .thumb.mono + img.thumb.loaded,
+.ideas-album-row .thumb.mono + img.thumb.loaded,
+.ideas-missing-row .thumb.mono + img.thumb.loaded { background: var(--surface-3); }
+.ideas-samples { margin: 0; overflow-wrap: anywhere; }
+.ideas-item-actions { margin-top: auto; margin-bottom: 0; padding-top: var(--sp-1); flex-wrap: wrap; }
 .ideas-subsec { margin-top: var(--sp-4); }
 .ideas-subsec + .ideas-subsec { margin-top: var(--sp-5); }
 .ideas-subsec h4 { margin: 0 0 var(--sp-2); font-size: var(--fs-md); }
 .ideas-album-row, .ideas-missing-row { align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
 .ideas-album-row .ai-actions, .ideas-missing-row .ai-actions { margin-bottom: 0; }
-html[data-shell="phone"] .ideas-cards { grid-template-columns: 1fr; }
+html[data-shell="phone"] .ideas-cards { grid-template-columns: minmax(0, 1fr); }
+html[data-shell="phone"] .ideas-chips .chip { min-height: 44px; }
 html[data-shell="phone"] .ideas-album-row,
 html[data-shell="phone"] .ideas-missing-row { align-items: flex-start; }
+html[data-shell="phone"] :is(.ideas-album-row, .ideas-missing-row) .grow { min-width: 0; overflow-wrap: anywhere; }
 html[data-shell="phone"] .ideas-album-row .name,
 html[data-shell="phone"] .ideas-missing-row .name { white-space: normal; }
 html[data-shell="phone"] .ideas-album-row .ai-actions,
 html[data-shell="phone"] .ideas-missing-row .ai-actions { flex: 0 0 100%; margin-left: 0; }
 html[data-shell="phone"] .ideas-item-actions .btn,
 html[data-shell="phone"] .ideas-album-row .btn,
-html[data-shell="phone"] .ideas-missing-row .btn { min-height: 44px; }
+html[data-shell="phone"] .ideas-missing-row .btn,
+html[data-shell="phone"] .ai-review-card .btn,
+html[data-shell="phone"] .ai-review-card .section-head > .btn.sm { min-height: 44px; padding: var(--sp-1) var(--sp-2h); line-height: normal; max-width: 100%; white-space: normal; text-align: left; }
+html[data-shell="phone"] .ai-review-card .section-head { flex-wrap: wrap; gap: var(--sp-2); }
 @media (max-width: 599px) {
   .ideas-album-row, .ideas-missing-row { align-items: flex-start; }
   .ideas-album-row .name, .ideas-missing-row .name { white-space: normal; }

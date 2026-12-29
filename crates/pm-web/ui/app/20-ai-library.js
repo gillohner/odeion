@@ -138,20 +138,19 @@
       });
   };
 
-  const renderIdeasPage = async (main, apiCall = api) => {
+  const renderIdeasPage = async (main, apiCall = api, opts = null) => {
     const reqGen = navGen;
-    const renderHead = () => pageHead(
-      'Library ideas',
-      null,
-      `<button class="btn ghost sm" type="button" id="ideas-back">Collections</button>`,
-    );
+    const focusInfo = opts && opts.focus ? opts.focus : null;
+    const restoreOk = () => !!(focusInfo && focusInfo.had && !(focusInfo.act && focusInfo.act.acted()) && focusInfo.gen === navGen && state.view === 'ideas' && lostFocus());
+    const stopFocus = () => { if (focusInfo && focusInfo.act) focusInfo.act.stop(); };
 
-    main.innerHTML = renderHead()
+    main.innerHTML = backBtn('playlists', 'Collections')
+      + pageHead('Library ideas')
       + `<div id="ideas-body"><div class="ai-loading" role="status"><span class="spin" aria-hidden="true"></span><span>Checking your library…</span></div></div>`;
 
     const bindBack = () => {
-      const bb = $('#ideas-back', main);
-      if (bb) bb.onclick = () => setView('playlists');
+      const bb = $('[data-back]', main);
+      if (bb) bb.onclick = () => goBack('playlists');
     };
     bindBack();
 
@@ -160,16 +159,24 @@
       rev = await apiCall('GET', '/ai/library-review');
       state.aiReviewCache = rev;
     } catch (er) {
-      if (reqGen !== navGen || state.view !== 'ideas') return;
+      if (reqGen !== navGen || state.view !== 'ideas') { stopFocus(); return; }
       const bodyEl = $('#ideas-body', main);
       if (bodyEl) {
         bodyEl.innerHTML = `<div class="notice warn retry" role="alert">${esc((er && er.message) || 'Could not inspect library.')} <button class="btn sm ghost" type="button" id="ideas-retry">Try again</button></div>`;
         const rb = $('#ideas-retry', bodyEl);
-        if (rb) rb.onclick = () => renderIdeasPage(main, apiCall);
+        if (rb) {
+          rb.onclick = () => {
+            const had = document.activeElement === rb;
+            const act = watchAct(had, '#ideas-retry');
+            return renderIdeasPage(main, apiCall, { focus: { had, act, gen: navGen, kind: 'retry' } });
+          };
+          if (restoreOk()) rb.focus({ preventScroll: true });
+        }
       }
+      stopFocus();
       return;
     }
-    if (reqGen !== navGen || state.view !== 'ideas') return;
+    if (reqGen !== navGen || state.view !== 'ideas') { stopFocus(); return; }
 
     const sum = rev.summary || {};
     const songN = sum.tracks ?? sum.track_count ?? 0;
@@ -332,25 +339,40 @@
         b.onclick = (ev) => busy(b, async () => {
           const key = b.dataset.ideanotthis || '';
           if (!key) return;
-          const sig = b.dataset.ideasig || '';
-          const allKeys = new Set([key]);
-          if (sig && peerKeysBySig.has(sig)) {
-            peerKeysBySig.get(sig).forEach((pk) => allKeys.add(pk));
+          const card = b.closest('[data-aicolcard], [data-aitagcard], [data-aimiss], [data-ideagroup], [data-untagged], .ideas-album-row');
+          const attr = card && ['data-aicolcard', 'data-aitagcard', 'data-aimiss', 'data-ideagroup', 'data-untagged'].find((a) => card.hasAttribute(a));
+          const kind = attr || (card && card.classList.contains('ideas-album-row') ? 'album' : 'any');
+          const idx = attr ? Number(card.getAttribute(attr)) : (card ? $$('.ideas-album-row', main).indexOf(card) : 0);
+          const had = document.activeElement === b;
+          const gen = navGen;
+          const act = watchAct(had);
+          let redrew = false;
+          try {
+            const sig = b.dataset.ideasig || '';
+            const allKeys = new Set([key]);
+            if (sig && peerKeysBySig.has(sig)) {
+              peerKeysBySig.get(sig).forEach((pk) => allKeys.add(pk));
+            }
+            for (const k of allKeys) {
+              await apiCall('POST', '/ai/library-review/not-this', { key: k });
+            }
+            invalidateAiReviewCache();
+            if (state.aiLibraryResult) {
+              const lkSet = new Set([...allKeys].map((k) => k.toLowerCase()));
+              state.aiLibraryResult = {
+                ...state.aiLibraryResult,
+                collections: (state.aiLibraryResult.collections || []).filter((c) => !lkSet.has(keyOf(c, 'ai_col', c.title))),
+                tag_groups: (state.aiLibraryResult.tag_groups || []).filter((t) => !lkSet.has(keyOf(t, 'ai_tag', t.title))),
+                missing_music: (state.aiLibraryResult.missing_music || []).filter((m) => !lkSet.has(keyOf(m, 'ai_missing', m.uri))),
+              };
+            }
+            if (state.view === 'ideas' && gen === navGen) {
+              redrew = true;
+              await renderIdeasPage(main, apiCall, { focus: { had, act, gen, kind, idx } });
+            }
+          } finally {
+            if (!redrew) act.stop();
           }
-          for (const k of allKeys) {
-            await apiCall('POST', '/ai/library-review/not-this', { key: k });
-          }
-          invalidateAiReviewCache();
-          if (state.aiLibraryResult) {
-            const lkSet = new Set([...allKeys].map((k) => k.toLowerCase()));
-            state.aiLibraryResult = {
-              ...state.aiLibraryResult,
-              collections: (state.aiLibraryResult.collections || []).filter((c) => !lkSet.has(keyOf(c, 'ai_col', c.title))),
-              tag_groups: (state.aiLibraryResult.tag_groups || []).filter((t) => !lkSet.has(keyOf(t, 'ai_tag', t.title))),
-              missing_music: (state.aiLibraryResult.missing_music || []).filter((m) => !lkSet.has(keyOf(m, 'ai_missing', m.uri))),
-            };
-          }
-          if (state.view === 'ideas') await renderIdeasPage(main, apiCall);
         }, ev);
       });
     };
@@ -396,7 +418,7 @@
           scope: 'library-review',
           onApplied: () => {
             invalidateAiReviewCache();
-            renderIdeasPage(main, apiCall);
+            if (state.view === 'ideas') renderIdeasPage(main, apiCall);
           },
           onUndo: () => {
             invalidateAiReviewCache();
@@ -568,12 +590,32 @@
       });
     };
 
-    const runAiReview = async () => {
+    const setAiBusy = (on) => {
+      if (!runBtn) return;
+      if (on) {
+        runBtn.setAttribute('aria-disabled', 'true');
+        runBtn.setAttribute('aria-busy', 'true');
+        runBtn.classList.add('is-busy');
+      } else {
+        runBtn.removeAttribute('aria-disabled');
+        runBtn.removeAttribute('aria-busy');
+        runBtn.classList.remove('is-busy');
+      }
+    };
+
+    const runAiReview = async ({ fromRetry = false, fromRun = false } = {}) => {
       if (!aiReady() || inFlight) return;
       inFlight = true;
+      const hadRun = fromRun || (!!runBtn && document.activeElement === runBtn);
+      const hadRetry = fromRetry && !!errEl && errEl.contains(document.activeElement);
+      const actRun = watchAct(hadRun || hadRetry, '#ideas-ai-run, #ideas-ai-retry, #ideas-ai-stop');
       if (errEl) errEl.hidden = true;
       if (loadEl) loadEl.hidden = false;
-      if (runBtn) runBtn.disabled = true;
+      if (!fromRun) setAiBusy(true);
+      if (hadRetry) {
+        const to = (stopBtn && !loadEl?.hidden ? stopBtn : runBtn);
+        if (to) to.focus({ preventScroll: true });
+      }
       askCtrl = new AbortController();
       try {
         const res = await apiCall('POST', '/ai/library-review/ask', {}, { signal: askCtrl.signal });
@@ -581,26 +623,38 @@
         if (reqGen !== navGen || state.view !== 'ideas') return;
         state.aiLibraryResult = res;
         if (loadEl) loadEl.hidden = true;
-        if (runBtn) { runBtn.disabled = false; runBtn.innerHTML = `${icon('ai')} Review again`; }
+        if (!fromRun) setAiBusy(false);
+        if (runBtn) runBtn.innerHTML = `${icon('ai')} Review again`;
         paintAiResult();
+        if ((hadRun || hadRetry) && !actRun.acted() && lostFocus() && runBtn) {
+          runBtn.focus({ preventScroll: true });
+        }
       } catch (er) {
         inFlight = false;
-        if (reqGen !== navGen || state.view !== 'ideas' || (er && er.name === 'AbortError')) return;
+        if (reqGen !== navGen || state.view !== 'ideas' || (er && er.name === 'AbortError')) {
+          if (!fromRun) setAiBusy(false);
+          return;
+        }
         if (loadEl) loadEl.hidden = true;
-        if (runBtn) runBtn.disabled = false;
+        if (!fromRun) setAiBusy(false);
         if (errEl) {
           errEl.hidden = false;
           errEl.innerHTML = `${esc((er && er.message) || 'Could not ask the AI server.')} <button class="btn sm ghost again" type="button" id="ideas-ai-retry">Try again</button>`;
           const rb = $('#ideas-ai-retry', errEl);
-          if (rb) rb.onclick = () => runAiReview();
+          if (rb) {
+            rb.onclick = () => runAiReview({ fromRetry: true });
+            if ((hadRun || hadRetry) && !actRun.acted() && lostFocus()) rb.focus({ preventScroll: true });
+          }
         }
       } finally {
+        actRun.stop();
         askCtrl = null;
       }
     };
 
     if (stopBtn) {
       stopBtn.onclick = () => {
+        const hadStop = document.activeElement === stopBtn;
         if (askCtrl) {
           try { askCtrl.abort(); } catch { /* */ }
         }
@@ -609,18 +663,46 @@
           apiCall('POST', '/ai/stop').catch(() => {});
         }
         if (loadEl) loadEl.hidden = true;
-        if (runBtn) runBtn.disabled = false;
+        setAiBusy(false);
         if (errEl) {
           errEl.hidden = false;
           errEl.innerHTML = 'Stopped. <button class="btn sm ghost again" type="button" id="ideas-ai-retry">Try again</button>';
           const rb = $('#ideas-ai-retry', errEl);
-          if (rb) rb.onclick = () => runAiReview();
+          if (rb) {
+            rb.onclick = () => runAiReview({ fromRetry: true });
+            if (hadStop) rb.focus({ preventScroll: true });
+          }
+        } else if (hadStop && runBtn) {
+          runBtn.focus({ preventScroll: true });
         }
       };
     }
 
-    if (runBtn) runBtn.onclick = () => runAiReview();
+    if (runBtn) runBtn.onclick = () => {
+      if (!aiReady() || inFlight) return;
+      return runAiReview({ fromRun: true });
+    };
     paintAiResult();
+
+    if (focusInfo) {
+      if (restoreOk()) {
+        const pickFrom = (sel, i) => {
+          const rows = $$(sel, main);
+          const row = rows.length ? rows[Math.min(i, rows.length - 1)] : null;
+          return row && ($('button:not([hidden]):not([disabled])', row) || row);
+        };
+        let to = null;
+        if (focusInfo.kind === 'album') to = pickFrom('.ideas-album-row', focusInfo.idx || 0);
+        else if (focusInfo.kind && focusInfo.kind.startsWith('data-')) to = pickFrom(`[${focusInfo.kind}]`, focusInfo.idx || 0);
+        if (!to) {
+          to = $$('[data-ideatag], [data-ideagroup] button, .ideas-album-row button, [data-untagged] button, #ideas-ai-run', main)
+            .find((el) => !el.disabled && !el.closest('[hidden]'));
+        }
+        if (to) to.focus({ preventScroll: true });
+        else focusPage($('.page-head h2', main));
+      }
+      stopFocus();
+    }
 
     if (state.aiLibraryAutoRun && aiReady()) {
       state.aiLibraryAutoRun = false;
