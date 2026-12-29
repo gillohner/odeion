@@ -425,6 +425,7 @@ ui-collection-scope.js collection-scope-shots
 ui-tag-ranking.js tag-ranking-shots
 ui-collection-suggestions.js collection-suggestions-shots
 ui-collection-suggestions-quiet.js collection-suggestions-quiet-shots
+ui-collection-suggestions-none.js collection-suggestions-none-shots
 ui-ai-ask.js ai-ask-shots
 ui-ai-tags.js ai-tags-shots
 ui-ai-library.js ai-library-shots
