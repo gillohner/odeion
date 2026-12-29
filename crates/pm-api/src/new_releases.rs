@@ -198,10 +198,8 @@ async fn fetch_groups(http: &reqwest::Client, base: &str, artist: Mbid) -> Resul
             ));
         }
         drop(turn);
-        let v: serde_json::Value = resp
-            .error_for_status()
-            .map_err(|e| e.to_string())?
-            .json()
+        let resp = resp.error_for_status().map_err(|e| e.to_string())?;
+        let v: serde_json::Value = crate::capped::json(resp, crate::capped::SERVICE_JSON_MAX)
             .await
             .map_err(|e| e.to_string())?;
         let groups = v["release-groups"].as_array().cloned().unwrap_or_default();
@@ -244,5 +242,25 @@ mod tests {
         assert!(days_ago("2020", now).unwrap() > 365);
         assert!(days_ago("", now).is_none());
         assert!(days_ago("2026-13", now).is_none());
+    }
+
+    #[tokio::test]
+    async fn oversized_release_groups_is_refused() {
+        let base = crate::capped::test_http::serve(|_| crate::capped::test_http::MockReply::Oversized {
+            status: "200 OK",
+            content_type: "application/json",
+            stated_len: true,
+            prefix: br#"{"release-groups":[],"release-group-count":0"#,
+            suffix: b"}",
+            total_len: crate::capped::SERVICE_JSON_MAX + 1,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let mbid = Mbid::parse("11111111-1111-1111-1111-111111111111").unwrap();
+        let err = super::fetch_groups(&s.http_client(), &base, mbid)
+            .await
+            .unwrap_err();
+        let needle = format!("longer than {} KiB", crate::capped::SERVICE_JSON_MAX >> 10);
+        assert!(err.contains(&needle), "{err}");
     }
 }

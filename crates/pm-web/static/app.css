@@ -274,6 +274,10 @@ html[data-shell="phone"] body.np-open .connbar.embed-left:not(.low) { left: 16px
    instead of past the end of the document, which made the whole document scrollable on Search */
 /* (--connbar-room: the phone's connection bar and an open YouTube/TIDAL panel over the page's foot, see placeConnbar) */
 .main { position: relative; flex: 1; overflow: auto; padding: var(--sp-5) var(--sp-5) calc(var(--sp-6) + var(--connbar-room, 0px)); scroll-behavior: smooth; }
+/* Android WebView (swangle) can leave stale/repeated tiles across scrolled views and theme switches
+   unless phone-mode scroll and card/list containers get their own paint layer and opaque background */
+html[data-shell="phone"] .main { background: var(--bg); }
+html[data-shell="phone"] :is(.main, .zone-card, .set-nav, .set-rows, .list, .tracks, .card) { transform: translateZ(0); }
 /* A control reached by Tab (or a part scrolled to) stops a little inside the page's edge, so its whole
    focus ring shows; on a page with the compact header (stickyhead) it stops below that header */
 /* (and over the phone's low connection bar and an open YouTube/TIDAL panel: --connbar-room) */
@@ -480,7 +484,8 @@ html[data-shell="phone"] .dialog.tagdialog[open]:has(> #tdsugg:not(:empty)) > #t
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdnotice { flex: 0 2 auto; min-height: 0; overflow-y: auto; }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdnotice:not(:empty) { min-height: 2.1em; }
 html[data-shell="phone"] .dialog.tagdialog[open]:has(> #tdsugg:not(:empty)) > #tdnotice:not(:empty) { max-height: 16vh; max-height: 16dvh; }
-html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+/* flex-basis 0 lets #tdsugg take only remaining scrollable space instead of shrinking #tdbody and #tdnotice */
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg { flex: 1 1 0; min-height: 0; overflow-y: auto; }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg:not(:empty) { min-height: 44px; }
 html[data-shell="phone"] .dialog.tagdialog[open] > :is(#tdbody, #tdsugg):not(:empty) { padding: var(--sp-1); margin-inline: calc(-1 * var(--sp-1)); scroll-padding-block: var(--sp-1); }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody .chips { margin-bottom: 0; }
@@ -753,6 +758,11 @@ html[data-shell="phone"] :is(.card.small, .notice, p):not([hidden], .hfail, .src
 html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hidden]):has(> .btn.sm):not(:has(> p)) { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2h); }
 html[data-shell="phone"] :is(.card.small, .notice, p):not([hidden], .hfail, .srcmine-status, .copytotals):has(> .btn:is(.lineact, .again)):not(:has(> p)) > .btn,
 html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hidden]):has(> .btn.sm):not(:has(> p)) > .btn { margin: 0; }
+/* Stacked ghost actions in phone prose/notices keep the standard pill surface & border so their 44 px box does not float as indented plain text */
+html[data-shell="phone"] :is(.card.small, .notice, p):not([hidden], .hfail, .srcmine-status, .copytotals):has(> .btn:is(.lineact, .again)):not(:has(> p)) > .btn.sm.ghost,
+html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hidden]):has(> .btn.sm):not(:has(> p)) > .btn.sm.ghost { background: var(--surface-2); border-color: var(--line-strong); color: var(--fg); }
+html[data-shell="phone"] :is(.card.small, .notice, p):not([hidden], .hfail, .srcmine-status, .copytotals):has(> .btn:is(.lineact, .again)):not(:has(> p)) > .btn.sm.ghost:hover,
+html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hidden]):has(> .btn.sm):not(:has(> p)) > .btn.sm.ghost:hover { background: var(--surface-3); }
 /* The Android app on an old System WebView (index.html's script): only CSS such a WebView knows, so no
    gap, inset or :is() here */
 .webview-note { margin: var(--sp-3) var(--sp-4) 0; font-size: var(--fs-sm); }
@@ -1566,7 +1576,7 @@ html:not([data-shell="phone"]) .main > .page-head.shead + .sbar > .scopechips { 
    tiles lift under the pointer and give under the finger; a focus ring fades in; sheets, menus and
    dialogs rise in; the mini player cross-fades on a track change. */
 .main.view-in { animation: viewin var(--dur-base) var(--ease) both; }
-@keyframes viewin { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes viewin { from { opacity: 0; translate: 0 6px; } to { opacity: 1; translate: none; } }
 .main.view-in :is(.grid, .list, .tracks) > :nth-child(-n+12) { animation: fadein var(--dur-base) var(--ease) both; animation-delay: calc(var(--stagger, 0) * var(--dur-step)); }
 .main.view-in :is(.grid, .list, .tracks) > :nth-child(2) { --stagger: 1; }
 .main.view-in :is(.grid, .list, .tracks) > :nth-child(3) { --stagger: 2; }
@@ -1757,9 +1767,10 @@ html[data-shell="phone"] .wikilink::before { content: ''; position: absolute; in
    song's do and the row is as tall (it was 44 px and a margin: the words 18 px further in). In a
    list whose songs show covers, an empty slot as wide as Play comes first (cardLead) and the
    picture keeps a cover's size and place. */
-.card-row:not(:has(> .playslot)) > .thumb { width: 36px; height: 36px; margin-right: 0; }
+.card-row:not(:has(> .playslot)) > :is(.thumb, .thumbwrap),
+.card-row:not(:has(> .playslot)) > .thumbwrap > .thumb { width: 36px; height: 36px; margin-right: 0; }
 .card-row > .playslot { width: 36px; flex: none; }
-@media (pointer: coarse) { html:not([data-shell="phone"]) :is(.card-row:not(:has(> .playslot)) > .thumb, .card-row > .playslot) { width: 40px; height: 40px; } }
+@media (pointer: coarse) { html:not([data-shell="phone"]) :is(.card-row:not(:has(> .playslot)) > :is(.thumb, .thumbwrap), .card-row:not(:has(> .playslot)) > .thumbwrap > .thumb, .card-row > .playslot) { width: 40px; height: 40px; } }
 .card-row .card-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-row.filtered { display: none; }
 .plsummary { margin-bottom: var(--sp-3); }
@@ -3056,7 +3067,7 @@ html[data-shell="phone"] .selacts > .btn:is(.starting, .is-spinning)::after { or
 @media (max-width: 720px) {
   .selecting .track { grid-template-columns: 28px minmax(0, 1fr) minmax(38px, max-content); grid-template-columns: max(28px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content); padding-left: var(--sp-2); }
   .selecting .track .row-actions { display: none; }
-  .selecting .srow [data-splay], .selecting .srow > .playslot, .selecting .card-row:not(:has(> .playslot)) > .thumb, .selecting .card-row > a.btn, .selecting .srow [data-pup], .selecting .srow [data-pdown], .selecting .srow [data-rm], .selecting .srow .srcchip, .selecting .srow [data-sfav], .selecting .srow [data-smore], .selecting .srow [data-cmore] { display: none; }
+  .selecting .srow [data-splay], .selecting .srow > .playslot, .selecting .card-row:not(:has(> .playslot)) > :is(.thumb, .thumbwrap), .selecting .card-row > a.btn, .selecting .srow [data-pup], .selecting .srow [data-pdown], .selecting .srow [data-rm], .selecting .srow .srcchip, .selecting .srow [data-sfav], .selecting .srow [data-smore], .selecting .srow [data-cmore] { display: none; }
 }
 @media not all and (max-width: 720px) {
   html[data-shell="phone"] .selecting .track { grid-template-columns: 40px minmax(0, 2.2fr) minmax(0, 1.4fr) 92px 64px; grid-template-columns: max(40px, 1.5lh) minmax(0, 2.2fr) minmax(0, 1.4fr) max(92px, 3.3lh) max(64px, 2.3lh); }
@@ -3079,7 +3090,7 @@ html[data-shell="phone"] .selecting .track > .selbox::before { content: ''; posi
 }
 /* (the source chip's "finding" placeholder too, so nothing spins and vanishes beside the ticks) */
 /* (a card's Play-sized picture goes with Play, so its title still starts where the songs' do) */
-html[data-shell="phone"] .selecting .srow [data-splay], html[data-shell="phone"] .selecting .srow > .playslot, html[data-shell="phone"] .selecting .card-row:not(:has(> .playslot)) > .thumb, html[data-shell="phone"] .selecting .card-row > a.btn, html[data-shell="phone"] .selecting .srow [data-pup], html[data-shell="phone"] .selecting .srow [data-pdown], html[data-shell="phone"] .selecting .srow [data-rm], html[data-shell="phone"] .selecting .srow .srcchip, html[data-shell="phone"] .selecting .srow [data-sfav], html[data-shell="phone"] .selecting .srow [data-smore], html[data-shell="phone"] .selecting .srow [data-cmore] { display: none; }
+html[data-shell="phone"] .selecting .srow [data-splay], html[data-shell="phone"] .selecting .srow > .playslot, html[data-shell="phone"] .selecting .card-row:not(:has(> .playslot)) > :is(.thumb, .thumbwrap), html[data-shell="phone"] .selecting .card-row > a.btn, html[data-shell="phone"] .selecting .srow [data-pup], html[data-shell="phone"] .selecting .srow [data-pdown], html[data-shell="phone"] .selecting .srow [data-rm], html[data-shell="phone"] .selecting .srow .srcchip, html[data-shell="phone"] .selecting .srow [data-sfav], html[data-shell="phone"] .selecting .srow [data-smore], html[data-shell="phone"] .selecting .srow [data-cmore] { display: none; }
 /* One way back (UX review, sweep A17): phones have the back link only; the desktop layout (tablets
    too) has the trail, and Back only where it goes somewhere the trail doesn't */
 html[data-shell="desktop"] .pagebar > .dupback { display: none; }
@@ -3861,7 +3872,7 @@ html[data-shell="phone"] #nowplaying .np-quality { display: inline-flex; }
    only. The playing song: its title in the accent with a small equaliser. */
 html[data-shell="phone"] .srow { min-height: 60px; padding: var(--sp-1h) 0 var(--sp-1h) var(--sp-3); gap: var(--sp-3); }
 /* (and a card's Play-sized picture, which stands in Play's place; a cover-sized one stays with the covers) */
-html[data-shell="phone"] .srow > :is([data-splay], .playslot), html[data-shell="phone"] .card-row:not(:has(> .playslot)) > .thumb { display: none; }
+html[data-shell="phone"] .srow > :is([data-splay], .playslot), html[data-shell="phone"] .card-row:not(:has(> .playslot)) > :is(.thumb, .thumbwrap) { display: none; }
 html[data-shell="phone"] .srow > :is([data-smore], [data-cmore]) { width: 48px; height: 48px; flex: none; margin-left: -4px; }
 html[data-shell="phone"] :is(.srow, .list-row.srow) > :is([data-smore], [data-cmore])::before { inset: 0; } /* (as strong as the wider reach of a list row's buttons above, which would lie over Remove) */
 /* Collection "On this node only" Remove button stays >= 44x44 px on Layout > Phone too and keeps a
@@ -3877,15 +3888,16 @@ html[data-shell="phone"] .list:has(> .srow) { border-left: 0; border-right: 0; -
 .srow .grow { min-width: 0; }
 html[data-shell="phone"] .srow .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 600px) {
-  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row[data-search]:not(.filtered, :has(> .selbox)) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-1) var(--sp-3); }
+  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-1) var(--sp-3); }
   /* #plsongs hides .playslot + .thumb below 600 px; only #shsongs keeps covers there */
-  html[data-shell="phone"] #shsongs .card-row[data-search]:not(.filtered, :has(> .selbox)):has(> .playslot + .thumb) { grid-template-columns: auto minmax(0, 1fr) auto; }
-  html[data-shell="phone"] #shsongs .card-row[data-search]:not(.filtered, :has(> .selbox)):has(> .playslot + .thumb) > .playslot + .thumb { grid-column: 1; grid-row: 1; }
-  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row[data-search]:not(.filtered, :has(> .selbox)) > .grow { grid-column: 1; grid-row: 1; }
-  html[data-shell="phone"] #shsongs .card-row[data-search]:not(.filtered, :has(> .selbox)):has(> .playslot + .thumb) > .grow { grid-column: 2; }
-  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row[data-search]:not(.filtered, :has(> .selbox)) > [data-cmore] { grid-column: -2 / -1; grid-row: 1; }
-  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row[data-search]:not(.filtered, :has(> .selbox)) > a.btn.sm { grid-column: 1 / -1; grid-row: 2; justify-self: start; min-height: 44px; max-width: 100%; white-space: normal; }
-  html[data-shell="phone"] #shsongs .card-row[data-search]:not(.filtered, :has(> .selbox)):has(> .playslot + .thumb) > a.btn.sm { grid-column: 2 / -1; }
+  html[data-shell="phone"] #shsongs .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)):has(> .playslot + :is(.thumb, .thumbwrap)) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  html[data-shell="phone"] #shsongs .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)):has(> .playslot + :is(.thumb, .thumbwrap)) > .playslot + :is(.thumb, .thumbwrap) { grid-column: 1; grid-row: 1; }
+  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)) > .grow { grid-column: 1; grid-row: 1; }
+  html[data-shell="phone"] #shsongs .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)):has(> .playslot + :is(.thumb, .thumbwrap)) > .grow { grid-column: 2; }
+  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)) > [data-cmore] { grid-column: -2 / -1; grid-row: 1; }
+  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)) > a.btn.sm { grid-column: 1 / -1; grid-row: 2; justify-self: start; min-height: 44px; max-width: 100%; white-space: normal; }
+  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)) > a.btn.sm::before { content: none; }
+  html[data-shell="phone"] #shsongs .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)):has(> .playslot + :is(.thumb, .thumbwrap)) > a.btn.sm { grid-column: 2 / -1; }
 }
 .srow.cur .name, .srow.cur .name .lnk { color: var(--accent-strong); }
 .srow.cur .name::before, .track.cur .title::before { content: ''; display: inline-block; width: 12px; height: 11px; margin-right: var(--sp-1h); vertical-align: -1px;
@@ -4418,7 +4430,8 @@ dialog[open].ai-dialog { display: flex; flex-direction: column; max-height: calc
 .ai-reach { margin-bottom: var(--sp-3); flex-wrap: wrap; }
 .ai-form { display: flex; gap: var(--sp-2); align-items: center; margin-bottom: var(--sp-3); }
 .ai-form .input { flex: 1; min-width: 0; }
-.ai-loading { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) 0; color: var(--muted); font-size: var(--fs-sm); }
+.ai-loading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-2) 0; color: var(--muted); font-size: var(--fs-sm); }
+.ai-loading .spin { flex: none; }
 .ai-asked { margin: 0 0 var(--sp-1); flex: none; }
 .ai-reply { margin-bottom: var(--sp-3); flex: none; }
 .ai-picks { max-height: 36vh; min-height: 96px; overflow-y: auto; margin-bottom: var(--sp-3); flex: 1 1 auto; }
@@ -4436,9 +4449,15 @@ html[data-shell="phone"] .ai-form { flex-wrap: wrap; }
 html[data-shell="phone"] .ai-form .btn { min-height: 44px; min-width: 44px; }
 html[data-shell="phone"] .ai-reach .chip { min-height: 44px; }
 html[data-shell="phone"] .ai-actions .btn { min-height: 44px; min-width: 44px; }
+html[data-shell="phone"] .ai-head .icon-btn { min-width: 44px; min-height: 44px; }
+html[data-shell="phone"] .ai-loading .btn { min-height: 44px; min-width: 44px; }
+html[data-shell="phone"] dialog[open].aitag-dialog { overflow-y: auto; }
+html[data-shell="phone"] .aitag-dialog > :not(#aitagres) { flex: none; }
+html[data-shell="phone"] .aitag-dialog #aitagres { flex: 1 0 auto; }
+html[data-shell="phone"] .aitag-dialog .ai-tag-groups { flex: none; max-height: none; min-height: 0; overflow-y: visible; }
 #aitagres { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1 1 auto; }
-.ai-tag-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); flex: none; }
-.ai-tag-picks { display: inline-flex; gap: var(--sp-1); }
+.ai-tag-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); flex: none; }
+.ai-tag-picks { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1); max-width: 100%; }
 .ai-tag-groups { max-height: 46vh; min-height: 96px; overflow-y: auto; display: flex; flex-direction: column; gap: var(--sp-3); margin-bottom: var(--sp-3); flex: 1 1 auto; }
 .ai-tag-group { border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-2h) var(--sp-3); background: var(--surface-2); }
 .ai-tag-head { display: flex; align-items: center; gap: var(--sp-2h); margin-bottom: var(--sp-1h); }
@@ -4448,13 +4467,14 @@ html[data-shell="phone"] .ai-actions .btn { min-height: 44px; min-width: 44px; }
 .ai-tag-head .thumbwrap .thumb.mono + img.thumb { position: absolute; inset: 0; background: transparent; }
 .ai-tag-head .thumbwrap .thumb.mono + img.thumb.loaded { background: var(--surface-3); }
 .ai-tag-head .grow { min-width: 0; }
-.ai-tag-head .name { font-weight: var(--fw-semibold); }
-.ai-tag-existing { margin-bottom: var(--sp-1h); }
+.ai-tag-head .name { font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.ai-tag-head .sub { overflow-wrap: anywhere; }
+.ai-tag-existing { margin-bottom: var(--sp-1h); overflow-wrap: anywhere; }
 .ai-tag-list { display: flex; flex-direction: column; gap: var(--sp-1); }
 .ai-tag-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); min-height: var(--sp-6); cursor: pointer; }
 .ai-tag-chk { accent-color: var(--accent); width: 18px; height: 18px; flex: none; cursor: pointer; }
-.aitag-chip { display: inline-flex; align-items: center; padding: var(--sp-0h) var(--sp-2h); border-radius: var(--r-pill); background: var(--accent-soft); color: var(--fg); font-size: var(--fs-sm); font-weight: var(--fw-medium); }
-.aitag-why { flex: 1; min-width: 120px; }
+.aitag-chip { display: inline-flex; align-items: center; max-width: 100%; overflow-wrap: anywhere; padding: var(--sp-0h) var(--sp-2h); border-radius: var(--r-pill); background: var(--accent-soft); color: var(--fg); font-size: var(--fs-sm); font-weight: var(--fw-medium); }
+.aitag-why { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
 .aitag-pubnote { margin: 0 0 var(--sp-1); flex: none; text-align: right; }
 .aitag-dialog .dialog-actions { margin-top: var(--sp-1); flex: none; }
 html[data-shell="phone"] .ai-tag-row { min-height: 44px; }

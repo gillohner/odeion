@@ -1,5 +1,5 @@
 // Phone dialog actions fit inside their sheet and have at least 44 px touch targets; so do the
-// items of a row's ⋯ sheet and the rows of the collection picker. The picker, Edit tags and Add a
+// items of a row's ⋯ sheet and the rows of the collection picker. The picker, Edit song info and Add a
 // WebDAV share open on a phone with no keyboard (their heading has the first focus).
 // node tools/ui-phone-dialog-actions.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -16,7 +16,7 @@ const closed = (page) => page.locator('dialog[open]').waitFor({ state: 'detached
 
 async function openTags(page) {
   await page.locator('.track [data-act="more"]').first().tap();
-  await page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).tap();
+  await page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit song info' }).tap();
   await page.locator('dialog[open] [data-save]').waitFor();
 }
 
@@ -80,7 +80,7 @@ const watchFocus = (page) => page.evaluate(() => {
   if (!window.focusWatched) document.addEventListener('focusin', (e) => window.focusSeen.push((e.target.matches('input, textarea') ? 'field:' : '') + (e.target.id || e.target.dataset.k || e.target.tagName)), true);
   window.focusWatched = true;
 });
-// On a phone a dialog with text fields (the collection picker, Edit tags, Add a WebDAV share)
+// On a phone a dialog with text fields (the collection picker, Edit song info, Add a WebDAV share)
 // gives its heading the first focus, so neither a keyboard comes up over it nor the Android app
 // shows a field focused with no keyboard.
 async function headingFirst(page, label, field) {
@@ -116,26 +116,26 @@ async function openWebdav(page, at) {
 }
 
 // Keys pressed on a phone dialog's focused heading stay in the dialog, and a character goes to its
-// first field (Edit tags and Add a WebDAV share, in a 500 px keyboard window).
+// first field (Edit song info and Add a WebDAV share, in a 500 px keyboard window).
 async function auditFieldDialogKeys(browser) {
   const { page, context, state } = await fx.create(browser, 500, { fixtures });
   try {
     await fx.go(page, '/tracks');
     await page.evaluate(() => { window.reached = []; document.addEventListener('keydown', (e) => { if (e.target.matches('dialog h2')) window.reached.push(e.key); }); });
     await page.locator('.track [data-act="more"]').first().click();
-    await page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).click();
+    await page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit song info' }).click();
     await page.locator('dialog[open] [data-save]').waitFor();
-    check(await page.evaluate(() => document.activeElement.matches('dialog[open] h2')), '500 px keyboard window: Edit tags opens on its heading');
+    check(await page.evaluate(() => document.activeElement.matches('dialog[open] h2')), '500 px keyboard window: Edit song info opens on its heading');
     const before = state.hits.length;
     // (Space, like any character, moves into Title: it types a space there, as in the picker)
     for (const key of ['ArrowRight', 'ArrowLeft', 'n', 'Space', '?']) { await page.locator('dialog[open] h2').focus(); await page.keyboard.press(key); }
     const t = await page.evaluate(() => ({ reached: window.reached.join(' '), title: document.querySelector('dialog[open] [data-k="title"]').value, focus: document.activeElement.dataset.k, np: !document.querySelector('#nowplaying').hidden, dialogs: document.querySelectorAll('dialog[open]').length }));
-    check(!t.reached && !t.np && t.dialogs === 1 && state.hits.length === before, `500 px keyboard window: the arrows, N, Space and ? on the Edit tags heading reach no shortcut (${t.reached || 'none'})`);
-    check(t.title === 'n ?' && t.focus === 'title', `500 px keyboard window: characters typed on the Edit tags heading go to Title (“${t.title}”)`);
+    check(!t.reached && !t.np && t.dialogs === 1 && state.hits.length === before, `500 px keyboard window: the arrows, N, Space and ? on the Edit song info heading reach no shortcut (${t.reached || 'none'})`);
+    check(t.title === 'n ?' && t.focus === 'title', `500 px keyboard window: characters typed on the Edit song info heading go to Title (“${t.title}”)`);
     await page.locator('dialog[open] h2').focus();
     await page.keyboard.press('Escape');
     await closed(page);
-    check(!writes(state).length, '500 px keyboard window: Escape closes Edit tags and changes nothing');
+    check(!writes(state).length, '500 px keyboard window: Escape closes Edit song info and changes nothing');
     await fx.go(page, '/library');
     await page.locator('#libadd').click();
     await page.locator('dialog[open] .choice').filter({ hasText: 'Add a folder or network share' }).click();
@@ -538,12 +538,12 @@ async function auditHomeserverAndDrive(browser) {
 
         await watchFocus(page);
         await openTags(page);
-        await headingFirst(page, `${at} Edit tags`, 'title');
+        await headingFirst(page, `${at} Edit song info`, 'title');
         await page.locator('dialog[open] [data-k="artist"]').tap();
         await page.keyboard.type('Sefa X');
-        check(await page.evaluate(() => document.activeElement.dataset.k === 'artist' && document.activeElement.value === 'Sefa X'), `${at} Edit tags: a tap on Artist focuses it and types there`);
+        check(await page.evaluate(() => document.activeElement.dataset.k === 'artist' && document.activeElement.value === 'Sefa X'), `${at} Edit song info: a tap on Artist focuses it and types there`);
         await page.locator('dialog [data-k="artist"]').fill('');
-        await measure(page, `${at} Edit tags`);
+        await measure(page, `${at} Edit song info`);
         await page.screenshot({ path: path.join(SHOTS, `edit-tags-${at}.png`) });
         await page.locator('dialog [data-k="title"]').fill('An unsaved title');
         await tapEdge(page, 'dialog[open] [data-close]');
@@ -641,16 +641,16 @@ async function auditHomeserverAndDrive(browser) {
       check(await desk.page.locator('dialog[open] #pplist .list-row').first().evaluate((r) => r.getBoundingClientRect().height < 44), '1280 px desktop keeps its compact picker rows');
       check(await desk.page.evaluate(() => document.activeElement.id === 'ppq'), '1280 px desktop: the picker opens with the focus in Find a collection');
     } finally { await desk.context.close(); }
-    // Desktop and tablet keep the first field focused in Edit tags and Add a WebDAV share
+    // Desktop and tablet keep the first field focused in Edit song info and Add a WebDAV share
     for (const width of [1280, 768]) {
       const w = await fx.create(browser, width, { fixtures });
       try {
         await fx.go(w.page, '/tracks');
         await w.page.locator('.track').first().hover();
         await w.page.locator('.track [data-act="more"]').first().click();
-        await w.page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).click();
+        await w.page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit song info' }).click();
         await w.page.locator('dialog[open] [data-save]').waitFor();
-        check(await w.page.evaluate(() => document.activeElement.dataset.k === 'title' && !document.querySelector('dialog[open] h2').hasAttribute('tabindex')), `${width} px: Edit tags opens with the focus in Title`);
+        check(await w.page.evaluate(() => document.activeElement.dataset.k === 'title' && !document.querySelector('dialog[open] h2').hasAttribute('tabindex')), `${width} px: Edit song info opens with the focus in Title`);
         await w.page.keyboard.press('Escape'); await closed(w.page);
         await fx.go(w.page, '/library');
         await w.page.locator('#libadd').click();
@@ -660,7 +660,7 @@ async function auditHomeserverAndDrive(browser) {
         check(await w.page.evaluate(() => document.activeElement.id === 'wdurl'), `${width} px: Add a WebDAV share opens with the focus in Folder address`);
       } finally { await w.context.close(); }
     }
-    // Back while Edit tags is fetching initial track info leaves /tracks and never opens the dialog on the previous page
+    // Back while Edit song info is fetching initial track info leaves /tracks and never opens the dialog on the previous page
     {
       const bt = await fx.create(browser, 360, { mobile: true, fixtures });
       try {
@@ -672,12 +672,12 @@ async function auditHomeserverAndDrive(browser) {
         await bt.page.evaluate(() => { window.__samePage = true; document.querySelector('#main .libnav [data-libnav="tracks"]').click(); });
         await bt.page.waitForFunction(() => location.pathname === '/tracks');
         await bt.page.locator('.track [data-act="more"]').first().tap();
-        await bt.page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).tap();
+        await bt.page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit song info' }).tap();
         await bt.page.goBack();
         await bt.page.waitForFunction(() => location.pathname === '/library', null, { timeout: 3000 });
         await fx.landed(bt.page, /\/library\/tracks\/1\/edit$/, relEdit);
         const stay = await bt.page.evaluate(() => ({ path: location.pathname, dialogs: document.querySelectorAll('dialog[open]').length, same: !!window.__samePage }));
-        check(stay.path === '/library' && stay.dialogs === 0 && stay.same, `360 phone: Back while Edit tags loads leaves /tracks without opening dialog (${JSON.stringify(stay)})`);
+        check(stay.path === '/library' && stay.dialogs === 0 && stay.same, `360 phone: Back while Edit song info loads leaves /tracks without opening dialog (${JSON.stringify(stay)})`);
         // Not left meanwhile, the dialog takes the menu's history entry: one pushed that late, with no tap since,
         // is one Android's WebView skips (its Back would leave the page). Back closes the dialog, the page stays
         let relLate; const holdLate = new Promise((res) => { relLate = res; });
@@ -686,7 +686,7 @@ async function auditHomeserverAndDrive(browser) {
         await fx.go(bt.page, '/tracks');
         await bt.page.evaluate(() => { window.__pushes = 0; const push = history.pushState.bind(history); history.pushState = (...x) => { window.__pushes += 1; return push(...x); }; });
         await bt.page.locator('.track [data-act="more"]').first().tap();
-        await bt.page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).tap();
+        await bt.page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit song info' }).tap();
         const opened = await bt.page.evaluate(() => window.__pushes);
         relLate();
         await bt.page.waitForSelector('dialog[open]', { timeout: 4000 });

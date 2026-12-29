@@ -373,13 +373,14 @@
     if (!mark) {
       mark = { ev, n: 0, was: [el.getAttribute('aria-busy'), el.getAttribute('aria-disabled')] };
       el.setAttribute('aria-busy', 'true'); if (ev) el.setAttribute('aria-disabled', 'true'); el.classList.add('is-busy');
-      // (no spinner while a dialog the press opened waits for you, Add to collection… or Edit tags…
+      // (no spinner while a dialog the press opened waits for you, Add to collection… or Edit song info…
       // from a ⋯: it is waiting on your choice, not the node; it turns again if work goes on after the
       // dialog. A dialog it sits in, or one open before the press, doesn't count. Taken off the page,
       // it is no longer looked at.)
+      const delay = ev && ev.type === 'redrawn' && ev.at != null ? Math.max(0, 150 - (Date.now() - ev.at)) : 150;
       const spin = () => { if (!el.isConnected) return; el.classList.toggle('is-spinning', !$$('dialog[open]').some((d) => !d.contains(el) && !dialogsBefore.includes(d))); mark.spin = setTimeout(spin, 150); };
-      mark.spin = setTimeout(spin, 150);
       BUSY.set(el, mark);
+      if (delay === 0) spin(); else mark.spin = setTimeout(spin, delay);
     }
     mark.n++;
     const done = () => {
@@ -408,7 +409,7 @@
     if (!t) return fn.call(self, e);
     if (t.closest('[data-repeat]')) return busy(t, () => fn.call(self, e)); // progress only: every press runs
     const was = BUSY.get(t);
-    if (was && was.ev && was.ev !== e && e.type !== 'change') { e.preventDefault(); return false; }
+    if (was && was.ev && was.ev !== e && e.type !== 'change' && !(e && e._supersede)) { e.preventDefault(); return false; }
     return busy(t, () => fn.call(self, e), e.type === 'change' ? null : e);
   };
   // For a container that handles its controls' events (addEventListener on the container)

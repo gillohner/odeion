@@ -95,6 +95,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       let shTagsRefreshGate = null;
       let shTagsRefreshGate2 = null;
       let shTagsRefreshCount = 0;
+      let shTagsStaleReq = null;
 
       const { page, context, state } = await fx.create(browser, w, {
         mobile,
@@ -174,6 +175,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         if (shTagPutDone && shTagsRefreshGate2) {
           const idx = ++shTagsRefreshCount;
           if (idx === 1) {
+            shTagsStaleReq = r.request();
             const snap = [...shTagList];
             await shTagsRefreshGate2;
             return json(r, { uri: `pubky://${PK1}/pub/social/v1/posts/${SH1}`, tags: snap });
@@ -513,6 +515,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         // Out-of-order post-dialog GET /tags reads: slow GET #1 must not overwrite newer GET #2 tags
         shTagPutDone = false;
         shTagsRefreshCount = 0;
+        shTagsStaleReq = null;
         let relPut1; shTagPutGate = new Promise((res) => { relPut1 = res; });
         const seenPut1 = new Promise((res) => { shTagPutSeen = res; });
         let relRefresh1; shTagsRefreshGate2 = new Promise((res) => { relRefresh1 = res; });
@@ -524,9 +527,34 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await Promise.race([seenPut1, sleep(5000).then(() => { throw new Error('PUT /tags #1 not sent'); })]);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.evaluate(() => {
+          window.__staleTagsApplied = false;
+          const orig = window.fetch.bind(window);
+          let hooked = false;
+          window.__restoreStaleTagsFetch = () => { if (window.fetch !== orig) window.fetch = orig; };
+          window.fetch = function (input, init) {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+            const prom = orig(input, init);
+            if (!hooked && method === 'GET' && /\/v1\/tags(\?|$)/.test(url)) {
+              hooked = true;
+              window.fetch = orig;
+              return prom.then((res) => {
+                const origText = res.text.bind(res);
+                res.text = () => origText().then((t) => {
+                  queueMicrotask(() => setTimeout(() => { window.__staleTagsApplied = true; }, 0));
+                  return t;
+                });
+                return res;
+              });
+            }
+            return prom;
+          };
+        });
         shTagPutGate = null; shTagPutSeen = null;
         relPut1();
-        await until(async () => shTagsRefreshCount >= 1);
+        await until(async () => shTagsRefreshCount >= 1 && !!shTagsStaleReq);
+        const staleRes = shTagsStaleReq.response().then((res) => (res ? res.finished() : null));
         await page.click('#shtag');
         await page.waitForSelector('dialog.tagdialog #tdinput');
         await page.fill('dialog.tagdialog #tdinput', 'ambient');
@@ -536,7 +564,12 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
         await page.waitForSelector('#shtags [data-shtag-open="ambient"]', { timeout: 5000 });
         relRefresh1(); shTagsRefreshGate2 = null;
-        await sleep(100);
+        try {
+          await Promise.race([staleRes, sleep(5000).then(() => { throw new Error('Stale GET /tags response timed out'); })]);
+          await page.waitForFunction(() => window.__staleTagsApplied === true, null, { timeout: 5000 });
+        } finally {
+          await page.evaluate(() => { if (window.__restoreStaleTagsFetch) window.__restoreStaleTagsFetch(); }).catch(() => {});
+        }
         const keptNewer = await page.evaluate(() => ({
           hasDub: !!document.querySelector('#shtags [data-shtag-open="dub"]'),
           hasLate: !!document.querySelector('#shtags [data-shtag-open="late"]'),

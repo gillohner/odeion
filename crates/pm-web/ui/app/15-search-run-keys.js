@@ -51,7 +51,7 @@
   const goneSince = (since) => removedTracks.slice(since).filter((m) => !m.back).map((m) => m.id);
   const broughtBack = (path) => { restoredPaths.push(path); for (const m of removedTracks) if (m.path && m.path === path) m.back = true; };
   // An answer without library song id: the library's copy goes; a service's copy stays, without the
-  // library's id (no Remove or Edit tags on it, its page not the removed song's)
+  // library's id (no Remove or Edit song info on it, its page not the removed song's)
   const withoutTrack = (a, src, id) => {
     const gone = (h) => h.kind === 'song' && h.track_id != null && Number(h.track_id) === Number(id);
     if (!a || !Array.isArray(a.hits) || !a.hits.some(gone)) return a;

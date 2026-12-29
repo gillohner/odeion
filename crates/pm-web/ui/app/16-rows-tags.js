@@ -291,19 +291,31 @@
   // (a song's row as the list has it now: in its place, else wherever it is)
   const trackRowNow = (tid, k) => { const s = `.track[data-tid="${CSS.escape(String(tid))}"]`; return $(`${s}[data-i="${k}"]`, main) || $(s, main); };
   const pendingMenus = new Set();
+  let pendingMenusObserved = false;
+  const ensurePendingMenuObserver = () => {
+    if (pendingMenusObserved || typeof main === 'undefined' || !main) return;
+    pendingMenusObserved = true;
+    new MutationObserver(() => {
+      for (const m of pendingMenus) {
+        if (m.done || m.gen !== navGen) { pendingMenus.delete(m); continue; }
+        const next = liveMenuAnchor(m.cur);
+        if (!next || next === m.cur || !next.isConnected) continue;
+        m.cur = next;
+        busy(next, () => m.p, { type: 'redrawn' });
+      }
+    }).observe(main, { childList: true, subtree: true });
+  };
+  const trackPendingMenu = (btn, promise) => {
+    if (!promise || typeof promise.then !== 'function') return promise;
+    ensurePendingMenuObserver();
+    const m = { cur: btn, gen: navGen, done: false, p: null };
+    m.p = Promise.resolve(promise).finally(() => { m.done = true; pendingMenus.delete(m); });
+    pendingMenus.add(m);
+    return m.p;
+  };
   const bindTrackRows = (container, pageLists) => {
     rowLists = pageLists; if (rowsBound) return; rowsBound = true;
-    if (typeof main !== 'undefined' && main) {
-      new MutationObserver(() => {
-        for (const m of pendingMenus) {
-          if (m.done || m.gen !== navGen) { pendingMenus.delete(m); continue; }
-          const next = liveMenuAnchor(m.cur);
-          if (!next || next === m.cur || !next.isConnected) continue;
-          m.cur = next;
-          busy(next, () => m.p, { type: 'redrawn' });
-        }
-      }).observe(main, { childList: true, subtree: true });
-    }
+    ensurePendingMenuObserver();
     // A song row's second click of a double click selects no word of it (the first one plays). This
     // stays on every row: a word selected on the next row would hold that row's click
     container.addEventListener('mousedown', (e) => { if (e.detail > 1 && e.target.closest('[data-list] .track') && !e.target.closest('a, button, input, select, textarea, label')) e.preventDefault(); });
@@ -378,13 +390,10 @@
           const found = seed && seed.id != null ? nowList.find((t) => t && t.id === seed.id) : null;
           return [found || seed];
         };
-        const m = { cur: btn, gen: navGen, done: false, p: null };
-        m.p = trackMenu(btn, [seed], {
+        return trackPendingMenu(btn, trackMenu(btn, [seed], {
           tracksNow,
           live: () => { const a = liveMenuAnchor(btn); return a && a.isConnected ? a : null; },
-        }).finally(() => { m.done = true; pendingMenus.delete(m); });
-        pendingMenus.add(m);
-        return m.p;
+        }));
       }
       else if (act === 'fav') {
         const on = btn.classList.contains('on');

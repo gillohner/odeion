@@ -157,7 +157,22 @@
         el = vis($(`[data-${had.kind === 'add' ? 'sgadd' : 'sgno'}="${idx}"]`, box));
       }
       if (!el) el = othersBtn || $('[data-sgadd="0"]', box);
+      if (!el && (had.kind === 'retry' || had.kind === 'others')) {
+        const h = $('h3', box);
+        if (h) { focusPage(h); return; }
+      }
       if (el) el.focus({ preventScroll: true });
+    };
+
+    const removeSuggestion = (uri) => {
+      if (!entry.page || !Array.isArray(entry.page.items)) return;
+      const hadMore = !!entry.page.has_more;
+      entry.page.items = entry.page.items.filter((x) => x.uri !== uri);
+      if (!entry.page.items.length) {
+        entry.page = null;
+        entry.err = null;
+        if (!hadMore && entry.offset > 0) { entry.offset = 0; entry.want = 0; }
+      }
     };
 
     const paint = (act = null) => {
@@ -173,6 +188,7 @@
         if (ob) ob.onclick = () => fetchPage(0, ob);
         const rt = $('#sgsretry', box);
         if (rt) rt.onclick = () => fetchPage(entry.offset, rt);
+        if (had && had.kind === 'others' && !(act && act.acted()) && lostFocus() && rt) rt.focus({ preventScroll: true });
         return;
       }
       if (!entry.page) {
@@ -195,56 +211,44 @@
         extra: (t, k) => `<span class="sg-actions"><button type="button" class="icon-btn sg-add" data-sgadd="${k}" title="${kind === 'smart' ? 'Pin to collection' : 'Add to collection'}" aria-label="${esc((kind === 'smart' ? 'Pin ' : 'Add ') + t.title)}">${icon('plus')}</button><button type="button" class="btn sm ghost sg-no" data-sgno="${k}" aria-label="Not this: ${esc(t.title)}">Not this</button></span>`,
       });
       bindSongRows(box, rows, {});
+      const writeSuggestion = async (e, r, fn, after) => {
+        e.stopPropagation();
+        if (!r || !r.rawUri) return;
+        entry.reqSeq++;
+        try {
+          await fn(r);
+        } catch (er) {
+          if (entry.want !== entry.offset) entry.want = null;
+          throw er;
+        }
+        if (!isCurrent()) return;
+        removeSuggestion(r.rawUri);
+        after(r);
+      };
       $$('[data-sgadd]', box).forEach((btn) => {
-        btn.onclick = async (e) => {
-          e.stopPropagation();
-          const idx = Number(btn.dataset.sgadd);
-          const r = rows[idx];
-          if (!r || !r.rawUri) return;
-          try {
-            const p = busy(btn, async () => {
-              if (kind === 'smart') {
-                await api('POST', `/smart/${encodeURIComponent(id)}/pin`, { uri: r.rawUri });
-              } else {
-                const payload = r.track_id != null && (r.rawUri.startsWith('track:') || r.rawUri.startsWith('library:'))
-                  ? { track_ids: [r.track_id] }
-                  : { uris: [r.rawUri] };
-                await api('POST', `/playlists/${encodeURIComponent(id)}/items`, payload);
-              }
-            });
-            await p;
-            if (!isCurrent()) return;
-            if (entry.page && Array.isArray(entry.page.items)) {
-              entry.page.items = entry.page.items.filter((x) => x.uri !== r.rawUri);
-              if (!entry.page.items.length) { entry.page = null; entry.err = null; }
-            }
-            toast(kind === 'smart' ? `Pinned “${r.title}”` : `Added “${r.title}”`);
-            entry.reqSeq++;
-            if (onAdded) onAdded(r);
-            else {
-              paint();
-              fetchPage(entry.want != null ? entry.want : entry.offset);
-            }
-          } catch {}
-        };
-      });
-      $$('[data-sgno]', box).forEach((btn) => {
-        btn.onclick = async (e) => {
-          e.stopPropagation();
-          const idx = Number(btn.dataset.sgno);
-          const r = rows[idx];
-          if (!r || !r.rawUri) return;
-          try {
-            await busy(btn, () => api('POST', `/${kind}/${encodeURIComponent(id)}/suggestions/dismiss`, { uri: r.rawUri }));
-            if (!isCurrent()) return;
-            if (entry.page && Array.isArray(entry.page.items)) {
-              entry.page.items = entry.page.items.filter((x) => x.uri !== r.rawUri);
-              if (!entry.page.items.length) { entry.page = null; entry.err = null; }
-            }
+        btn.onclick = (e) => writeSuggestion(e, rows[Number(btn.dataset.sgadd)], async (r) => {
+          if (kind === 'smart') {
+            await api('POST', `/smart/${encodeURIComponent(id)}/pin`, { uri: r.rawUri });
+          } else {
+            const payload = r.track_id != null && (r.rawUri.startsWith('track:') || r.rawUri.startsWith('library:'))
+              ? { track_ids: [r.track_id] }
+              : { uris: [r.rawUri] };
+            await api('POST', `/playlists/${encodeURIComponent(id)}/items`, payload);
+          }
+        }, (r) => {
+          toast(kind === 'smart' ? `Pinned “${r.title}”` : `Added “${r.title}”`);
+          if (onAdded) onAdded(r);
+          else {
             paint();
             fetchPage(entry.want != null ? entry.want : entry.offset);
-          } catch {}
-        };
+          }
+        });
+      });
+      $$('[data-sgno]', box).forEach((btn) => {
+        btn.onclick = (e) => writeSuggestion(e, rows[Number(btn.dataset.sgno)], (r) => api('POST', `/${kind}/${encodeURIComponent(id)}/suggestions/dismiss`, { uri: r.rawUri }), () => {
+          paint();
+          fetchPage(entry.want != null ? entry.want : entry.offset);
+        });
       });
       const ob = $('#sgsothers', box);
       if (ob) {
@@ -674,8 +678,7 @@
           if (!b || b === skip) continue;
           if (lock) {
             if (busyEdit && s === busyEdit.sel) {
-              if (!BUSY.has(b)) busy(b, () => busyEdit.p.catch(() => {}), { type: 'redrawn' });
-              if (Date.now() - busyEdit.at >= 150) b.classList.add('is-spinning');
+              if (!BUSY.has(b)) busy(b, () => busyEdit.p.catch(() => {}), { type: 'redrawn', at: busyEdit.at });
             } else {
               b.setAttribute('aria-disabled', 'true');
               b.setAttribute('aria-busy', 'true');

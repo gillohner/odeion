@@ -96,10 +96,28 @@
     let stateData = null;
     let checked = [];
 
+    const rawOpener = typeof opts.opener === 'function'
+      ? null
+      : (opts.opener && opts.opener.isConnected ? opts.opener : (document.activeElement && document.activeElement !== document.body ? document.activeElement : null));
+    const openerId = rawOpener && rawOpener.id ? rawOpener.id : null;
+    const openerInNp = !!(rawOpener && rawOpener.closest && rawOpener.closest('#nowplaying'));
+    const resolveOpener = () => {
+      if (typeof opts.opener === 'function') return opts.opener();
+      if (rawOpener && rawOpener.isConnected) return rawOpener;
+      if (!openerId) return null;
+      const scope = openerInNp ? $('#nowplaying') : $('#main');
+      return scope && (!openerInNp || !scope.hidden) ? $(`#${CSS.escape(openerId)}`, scope) : null;
+    };
+    const restoreOpener = () => {
+      const target = resolveOpener();
+      if (target && target.isConnected && !target.disabled && shown(target)) target.focus({ preventScroll: true });
+    };
+
     const tr = { open: () => d.open, close: (fromBack) => done(fromBack, false) };
     const done = (fromBack, ok = false) => {
       if (settled) return;
       settled = true;
+      const hadFocus = d.contains(document.activeElement);
       if (askCtrl) {
         try { askCtrl.abort(); } catch { /* */ }
       }
@@ -115,6 +133,7 @@
       }
       d.remove();
       if (fromBack !== true) popTransient();
+      if (!ok && (hadFocus || lostFocus())) restoreOpener();
       resolve(!!ok);
     };
     transients.push(tr);
@@ -125,6 +144,13 @@
     const resEl = $('#aitagres', d);
     const pubBtn = $('#aitagpub', d);
     const stopBtn = $('#aitagstop', d);
+    // Only move focus when the user is still on the loading wait (heading, Stop, dialog, or lost),
+    // never stealing focus if they already tabbed onto Cancel or Close.
+    const shouldMoveFocus = () => {
+      const fa = document.activeElement;
+      const h = $('h2', d);
+      return !fa || fa === document.body || fa === d || fa === h || fa === stopBtn || !d.contains(fa);
+    };
 
     const selectedPairs = () => {
       if (!stateData || !Array.isArray(stateData.items)) return [];
@@ -223,12 +249,15 @@
         ));
         loadEl.hidden = true;
         paintLoaded();
-        const firstChk = $('.ai-tag-chk', resEl);
-        if (firstChk) firstChk.focus({ preventScroll: true });
-        else { const closeBtn = $('#aitagfoot [data-close]', d); if (closeBtn) closeBtn.focus({ preventScroll: true }); }
+        if (shouldMoveFocus()) {
+          const firstChk = $('.ai-tag-chk', resEl);
+          if (firstChk) firstChk.focus({ preventScroll: true });
+          else { const closeBtn = $('#aitagfoot [data-close]', d); if (closeBtn) closeBtn.focus({ preventScroll: true }); }
+        }
       } catch (er) {
         inFlight = false;
         if (!d.isConnected || settled || (er && er.name === 'AbortError')) return;
+        const moveFocus = shouldMoveFocus();
         loadEl.hidden = true;
         errEl.hidden = false;
         errEl.innerHTML = `${esc((er && er.message) || 'Could not ask the AI server.')} <button class="btn sm ghost again" type="button" id="aitagretry">Try again</button>`;
@@ -238,7 +267,7 @@
             runFetch();
             stopBtn.focus({ preventScroll: true });
           };
-          rb.focus({ preventScroll: true });
+          if (moveFocus) rb.focus({ preventScroll: true });
         }
       } finally {
         askCtrl = null;
@@ -296,6 +325,7 @@
       done(undefined, true);
       const ub = toast(msg, '', { label: 'Undo', run: () => undoAiTagBatch(batch) });
       focusUndo(ub);
+      if (lostFocus()) restoreOpener();
     }, ev);
 
     $$('[data-close]', d).forEach((b) => { b.onclick = () => done(undefined, false); });

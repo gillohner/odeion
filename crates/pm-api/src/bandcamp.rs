@@ -295,8 +295,7 @@ async fn tralbum(s: &NodeState, band: &str, kind: &str, slug: &str) -> Result<Va
         .await
         .map_err(|e| Failure::Item(format!("Bandcamp: {}", e.without_url())))?;
     judge(resp.status().as_u16(), &format!("{kind} {band}/{slug}"))?;
-    let html = resp
-        .text()
+    let html = crate::capped::text(resp, crate::capped::SERVICE_JSON_MAX)
         .await
         .map_err(|e| Failure::Item(format!("Bandcamp: {e}")))?;
     attr_json(&html, "data-tralbum")
@@ -309,7 +308,13 @@ fn tralbum_blocking(band: &str, kind: &str, slug: &str) -> Result<Value, Failure
         .send()
         .map_err(|e| Failure::Item(format!("Bandcamp: {}", e.without_url())))?;
     judge(resp.status().as_u16(), &format!("{kind} {band}/{slug}"))?;
-    let html = resp.text().map_err(|e| Failure::Item(format!("Bandcamp: {e}")))?;
+    let html_bytes = crate::capped::bytes_blocking_within(
+        resp,
+        crate::capped::SERVICE_JSON_MAX,
+        crate::sources::STREAM_WAIT,
+    )
+    .map_err(|e| Failure::Item(format!("Bandcamp: {e}")))?;
+    let html = String::from_utf8_lossy(&html_bytes).into_owned();
     attr_json(&html, "data-tralbum")
         .ok_or_else(|| Failure::Mode("Bandcamp's pages changed: no track data on an album page".into()))
 }
@@ -500,7 +505,9 @@ impl StreamingService for Bandcamp {
                 Failure::Item(m) => upstream(m),
             });
         }
-        let v: Value = resp.json().await.map_err(upstream)?;
+        let v: Value = crate::capped::json(resp, crate::capped::SERVICE_JSON_MAX)
+            .await
+            .map_err(upstream)?;
         let Some(results) = v["auto"]["results"].as_array() else {
             let m = "Bandcamp's search changed: no results list";
             mark_down(&s.library, Some(s), m);
@@ -638,7 +645,9 @@ async fn fan_of(s: &NodeState, cookie: &str) -> Result<Fan, ApiError> {
             resp.status()
         )));
     }
-    let v: Value = resp.json().await.map_err(upstream)?;
+    let v: Value = crate::capped::json(resp, crate::capped::SERVICE_JSON_MAX)
+        .await
+        .map_err(upstream)?;
     let fan_id = v["fan_id"]
         .as_u64()
         .or(v["collection_summary"]["fan_id"].as_u64())
@@ -729,7 +738,9 @@ async fn collection_of(
                 Failure::Item(m) => upstream(m),
             });
         }
-        let v: Value = resp.json().await.map_err(upstream)?;
+        let v: Value = crate::capped::json(resp, crate::capped::SERVICE_JSON_MAX)
+            .await
+            .map_err(upstream)?;
         if let Some(m) = v["redownload_urls"].as_object() {
             for (k, u) in m {
                 if let Some(u) = u.as_str() {
@@ -1047,11 +1058,11 @@ async fn run_download(
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
     set_job(id, |j| j.state = "downloading".into());
-    let html = with_cookie(s.http_client().get(page), cookie)
+    let resp = with_cookie(s.http_client().get(page), cookie)
         .send()
         .await
-        .map_err(|e| format!("Bandcamp: {}", e.without_url()))?
-        .text()
+        .map_err(|e| format!("Bandcamp: {}", e.without_url()))?;
+    let html = crate::capped::text(resp, crate::capped::SERVICE_JSON_MAX)
         .await
         .map_err(|e| e.to_string())?;
     let blob = attr_json(&html, "data-blob").ok_or("Bandcamp's download page changed: no download data")?;
@@ -1062,13 +1073,13 @@ async fn run_download(
     let format = choose_format(offered, want).ok_or("Bandcamp offers no format the node knows")?;
     let link = offered[&format]["url"].as_str().unwrap_or_default().to_string();
     set_job(id, |j| j.format = Some(format.clone()));
-    let stat = s
+    let resp = s
         .http_client()
         .get(stat_url(&link))
         .send()
         .await
-        .map_err(|e| format!("Bandcamp: {}", e.without_url()))?
-        .text()
+        .map_err(|e| format!("Bandcamp: {}", e.without_url()))?;
+    let stat = crate::capped::text(resp, crate::capped::SMALL_JSON_MAX)
         .await
         .map_err(|e| e.to_string())?;
     let file_url =
@@ -1344,5 +1355,54 @@ mod tests {
         );
         assert!(stat_result("nothing").is_none());
         assert_eq!(safe_name("AC/DC: Live?"), "AC_DC_ Live_");
+    }
+
+    #[tokio::test]
+    async fn oversized_tralbum_and_search_are_refused() {
+        let _api_guard = API_TEST_LOCK.lock().await;
+        let base = crate::capped::test_http::serve(|line| {
+            if line.starts_with("GET /_band/") {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "text/html",
+                    stated_len: true,
+                    prefix: br#"<div data-tralbum="{}">"#,
+                    suffix: b"",
+                    total_len: crate::capped::SERVICE_JSON_MAX + 1,
+                }
+            } else {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: true,
+                    prefix: br#"{"auto":{"results":[]}"#,
+                    suffix: b"}",
+                    total_len: crate::capped::SERVICE_JSON_MAX + 1,
+                }
+            }
+        });
+        set_site_base(&base);
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let needle = format!("longer than {} KiB", crate::capped::SERVICE_JSON_MAX >> 10);
+
+        let err = tralbum(&s, "daftpunk", "album", "ram").await.unwrap_err();
+        let msg = match err {
+            Failure::Mode(m) | Failure::Item(m) => m,
+        };
+        assert!(msg.contains(&needle), "{msg}");
+
+        {
+            let lib = s.library.lock().unwrap();
+            save(
+                &lib,
+                &ModeState {
+                    enabled: true,
+                    ..Default::default()
+                },
+            );
+        }
+        let err = Bandcamp.search(&s, "daft", 10).await.unwrap_err();
+        assert!(err.message.contains(&needle), "{}", err.message);
     }
 }

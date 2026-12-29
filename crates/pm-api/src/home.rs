@@ -913,8 +913,7 @@ async fn geocode(s: &NodeState, city: &str) -> Result<HomeLocation, ApiError> {
         .send()
         .await
         .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, format!("OpenStreetMap: {e}")))?;
-    let v: serde_json::Value = resp
-        .json()
+    let v: serde_json::Value = crate::capped::json(resp, crate::capped::SMALL_JSON_MAX)
         .await
         .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, format!("OpenStreetMap: {e}")))?;
     let first = v
@@ -5216,5 +5215,23 @@ mod my_network_tests {
             Some(crate::profiles::short(UNKNOWN).as_str()),
             "{unknown:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn oversized_geocode_is_refused() {
+        let base = crate::capped::test_http::serve(|_| crate::capped::test_http::MockReply::Oversized {
+            status: "200 OK",
+            content_type: "application/json",
+            stated_len: true,
+            prefix: br#"[{"name":"Berlin","lat":"52.5","lon":"13.4"}"#,
+            suffix: b"]",
+            total_len: crate::capped::SMALL_JSON_MAX + 1,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        *s.nominatim_base.write().unwrap() = base;
+        let err = super::geocode(&s, "Berlin").await.unwrap_err();
+        let needle = format!("longer than {} KiB", crate::capped::SMALL_JSON_MAX >> 10);
+        assert!(err.message.contains(&needle), "{}", err.message);
     }
 }

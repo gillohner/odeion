@@ -335,6 +335,7 @@ const reachMetrics = (el) => {
     //    tight: too short for all of it. #tdsugg still keeps its 44 px (32 without its least height), and the
     //    outer dialog scrolls the few px that are missing. over: shorter still, all of the dialog scrolls.
     for (const cfg of [
+      { label: '360x740-zoom200', width: 360, height: 740, zoom: 2 },
       { label: '360x640-zoom200', width: 360, height: 640, zoom: 2 },
       { label: '320x568-zoom200', width: 320, height: 568, zoom: 2 },
       { label: '360x360-kbd', width: 360, height: 360, zoom: 1 },
@@ -370,6 +371,21 @@ const reachMetrics = (el) => {
         await page.locator('#imore').tap();
         await page.locator('.menu .pop-item').filter({ hasText: /^Tag…$/ }).tap();
         await page.waitForSelector('dialog.tagdialog #tdsugg [data-tsugg]');
+        const openM = cfg.label === '360x740-zoom200' || cfg.label === '360x640-zoom200' ? await page.evaluate(() => {
+          const body = document.querySelector('#tdbody');
+          const br = body.getBoundingClientRect();
+          const chipsFit = [...body.querySelectorAll('.ptag')].every((c) => {
+            const cr = c.getBoundingClientRect();
+            return cr.top >= br.top - 0.5 && cr.bottom <= br.bottom + 0.5;
+          });
+          const notice = document.querySelector('#tdnotice');
+          return {
+            bodyH: Math.round(br.height),
+            chipsFit,
+            noticeH: Math.round(notice.getBoundingClientRect().height),
+          };
+        }) : null;
+        if (openM) check(openM.chipsFit && openM.noticeH >= 96, `${cfg.label}: #tdbody chips fit unclipped and #tdnotice keeps room while #tdsugg scrolls (${JSON.stringify(openM)})`);
         await page.locator('#tdadd').tap();
         await page.waitForFunction(() => /Enter a tag/i.test(document.querySelector('#tdmsg')?.textContent || ''));
         await sleep(150);

@@ -786,23 +786,31 @@
     const wait = startWait('play', zid, st.name, true, true);
     try { await zoneOp(zid, (t) => { startSending(wait, zid); return api('POST', '/radio/play', { zone: zid, station: st }, { signal: t.signal }); }); startSent(wait); toast(`Tuning to ${st.name}`); refreshQueue(); } catch (e) { startFail(e.message, true, wait); toast(e.message, 'error'); }
   };
+  const albumSongItem = (t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, album_id: libAlbumPage(t), duration_ms: t.duration_ms });
+  const readCollectionAlbums = async (d, signal, read = () => {}, libGen = state.libGen || 0) => {
+    const albums = new Map();
+    const ids = [...new Set((d.entries || []).filter((e) => e && e.kind === 'album' && e.album && e.album.id != null).map((e) => e.album.id))];
+    const opts = signal ? { signal } : undefined;
+    await Promise.all(ids.map(async (aid) => {
+      try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`, undefined, opts)).tracks || []); }
+      catch (e) { if (!e || e.status !== 404 || (signal && signal.aborted)) throw e; albums.set(aid, []); }
+      read();
+    }));
+    albums.forEach((ts) => rememberTracks(ts, libGen));
+    return albums;
+  };
   // A listener's own collection as what this library has of it, in its order: a song as itself, a
   // library album as its songs (as the node's Play on a zone queues it); `out` counts the items
   // with nothing here. Where songs play from is the owner's: no play-from for a listener.
   const listenerSongs = async (d, signal, read = () => {}, libGen = state.libGen || 0) => {
-    const albums = new Map();
-    const ids = [...new Set((d.entries || []).filter((e) => e && e.kind === 'album' && e.album && e.album.id != null).map((e) => e.album.id))];
-    const opts = signal ? { signal } : undefined;
-    await Promise.all(ids.map(async (aid) => { try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`, undefined, opts)).tracks || []); } catch (e) { if (signal && signal.aborted) throw e; albums.set(aid, []); } read(); }));
-    albums.forEach((ts) => rememberTracks(ts, libGen));
+    const albums = await readCollectionAlbums(d, signal, read, libGen);
     rememberTracks(d.tracks, libGen);
-    const song = (t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, album_id: libAlbumPage(t), duration_ms: t.duration_ms });
     let out = 0;
     const songs = d.playlist.items.flatMap((it, k) => {
       const t = d.tracks[k]; const e = d.entries && d.entries[k];
       const here = t ? [t] : e && e.kind === 'album' && e.album ? albums.get(e.album.id) || [] : [];
       if (!here.length) out += 1;
-      return here.map(song);
+      return here.map(albumSongItem);
     });
     return { songs, out };
   };
@@ -835,30 +843,41 @@
       // devices) has just its canonical page, which is never audio, so it is left out and
       // said so. Every other row keeps its place, duplicates included.
       const finding = 'Finding where these songs play…';
-      await readAndPlay(title, async (signal, ask) => {
+      await readAndPlay(title, async (signal, ask, read, libGen) => {
         let showed = false;
         const slow = setTimeout(() => { if (lastAsked(BROWSER, ask)) { showed = true; findingAsk = ask; toast(finding, 'wait'); } }, 800);
         const opts = signal ? { signal } : undefined;
         try {
-          return await Promise.all([
+          const [d, pf] = await Promise.all([
             api('GET', `/playlists/${encodeURIComponent(id)}`, undefined, opts),
             api('GET', `/playlists/${encodeURIComponent(id)}/play-from`, undefined, opts),
           ]);
+          const albums = await readCollectionAlbums(d, signal, read, libGen);
+          return [d, pf, albums];
         } finally { clearTimeout(slow); if (showed && (lastAsked(BROWSER, ask) || findingAsk === ask)) { if (findingAsk === ask) findingAsk = null; toastDone(finding); } }
-      }, async ([d, pf], ask, turn, gen, libGen) => {
+      }, async ([d, pf, albums], ask, turn, gen, libGen) => {
         rememberTracks(d.tracks, libGen); rememberTracks(d.local_tracks, libGen);
         const elsewhere = [];
+        let missingAlbums = 0;
         const songs = pf.items.flatMap((r, k) => {
-          if (['link', 'post'].includes(d.entries && d.entries[k] && d.entries[k].kind)) return [];
+          const e = d.entries && d.entries[k];
+          const kind = e && e.kind;
+          if (kind === 'link' || kind === 'post') return [];
+          if (kind === 'album') {
+            if (!e.album || e.album.id == null) return [];
+            const ts = albums.get(e.album.id) || [];
+            if (!ts.length) missingAlbums += 1;
+            return ts.map(albumSongItem);
+          }
           if (!r.plays_from) { elsewhere.push(null); return []; }
           const lib = r.plays_from.service === 'library'; const t = lib ? d.tracks[k] : null;
           const song = { uri: r.stream_uri || null, track_id: lib ? (r.track_id ?? (t && t.id)) : null, artists: t ? t.artists : undefined, title: r.title, artist: r.artist, album: r.album, album_id: r.album_id || libAlbumPage(t), duration_ms: r.duration_ms, image: r.image };
           if (song.track_id != null || song.uri) return [song];
           elsewhere.push(r.plays_from); return [];
         });
-        const local = (d.local_tracks || []).map((t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, album_id: libAlbumPage(t), duration_ms: t.duration_ms }));
+        const local = (d.local_tracks || []).map(albumSongItem);
         const left = elsewhereWords(elsewhere);
-        if (!songs.length && !local.length) return toast(left ? `${left}; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
+        if (!songs.length && !local.length) return toast(left ? `${left}; nothing here plays ${hereIn()}` : (missingAlbums ? 'None of its songs is in this library' : 'Nothing here plays on your services'), 'error');
         // Say what was omitted before starting: a playback failure must remain the last notice.
         if (left) toast(`${left}; left out of ${hereName().toLowerCase()}'s queue`);
         return playSongs([...songs, ...local], 0, 'replace', undefined, undefined, undefined, { shuffle: false, ask, ...(turn ? { turn } : {}) });
