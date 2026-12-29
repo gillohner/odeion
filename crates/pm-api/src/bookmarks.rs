@@ -506,6 +506,33 @@ fn best_key_is_lib(lib_key: (usize, usize), other_key: (usize, usize)) -> bool {
     lib_key <= other_key
 }
 
+/// Library track ids matching any track URI in `uris`.
+pub(crate) fn join_track_ids(
+    lib: &Library,
+    uris: &[String],
+) -> Result<std::collections::HashSet<i64>, ApiError> {
+    let mut ids = std::collections::HashSet::new();
+    for raw in uris {
+        let Ok(uri) = MusicUri::parse(raw) else {
+            continue;
+        };
+        if matches!(
+            uri,
+            MusicUri::Recording { .. } | MusicUri::Isrc { .. } | MusicUri::Service(_)
+        ) {
+            if let Some(id) = lib
+                .tracks_by_canonical(&uri)?
+                .into_iter()
+                .next()
+                .and_then(|t| t.id)
+            {
+                ids.insert(id.0);
+            }
+        }
+    }
+    Ok(ids)
+}
+
 /// What a listener's bookmark keeps: a post's link or the canonical URL. A song, album or artist
 /// not identified yet can't be one (node-only bookmarks belong to the owner's library): 422.
 fn listener_uri(lib: &Library, r: &ItemRef) -> Result<String, ApiError> {

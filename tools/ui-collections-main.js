@@ -791,7 +791,7 @@ const ZONES = [{
       await context.close();
     }
 
-    // Listener view at 1280, 412, and 360 px: + New hides owner-only options, hides Smart collections, shows Following & hs notice
+    // Listener view at 1280, 412, and 360 px: + New hides Import while offering From tags/queue, shows Smart collections, Following & hs notice
     for (const [lW, lMob] of [[1280, false], [412, true], [360, true]]) {
       const { page, context, state: lState } = await fx.create(browser, lW, {
         mobile: lMob,
@@ -807,10 +807,10 @@ const ZONES = [{
       await page.locator('#pllist .tile[data-pl="l1"]').waitFor();
       await page.locator('#plfollowed .tile[data-followed="0"]').waitFor();
       check(/waiting/.test(await page.locator('#pllist .tile[data-pl="l1"] .a').innerText()), `listener ${lW}px: unsynced collection shows waiting label`);
-      check(await page.locator('#plsmart, #smartnew').count() === 0, `listener ${lW}px: no Smart collections section`);
+      check(await page.locator('#smartnew').count() === 1, `listener ${lW}px: Smart collections section shown`);
       await page.locator('#plnew').click();
       const lMenu = await page.locator('.popover.menu:not([hidden])').innerText();
-      check(/Empty collection/.test(lMenu) && /Open shared link/.test(lMenu) && !/From tags|From the queue|Import/.test(lMenu), `listener ${lW}px: New menu hides owner-only actions (${lMenu})`);
+      check(/Empty collection/.test(lMenu) && /From tags/.test(lMenu) && /From the queue/.test(lMenu) && /Open shared link/.test(lMenu) && !/Import/.test(lMenu), `listener ${lW}px: New menu hides Import (${lMenu})`);
       await page.keyboard.press('Escape');
       if (lW === 1280) {
         await fx.go(page, '/playlist/l1');

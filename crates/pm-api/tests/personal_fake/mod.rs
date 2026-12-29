@@ -27,6 +27,8 @@ pub const SONG_C: &str = "https://musicbrainz.org/recording/6f2b1c7e-1d2a-4b3c-8
 pub struct Fake {
     pub bookmarks: Mutex<HashMap<String, Vec<(String, i64)>>>,
     pub connected: Mutex<HashSet<String>>,
+    /// Keys whose grant does not include `PREFS_CAPABILITY` (`/priv/pubky.music/prefs.json:rw`).
+    pub no_prefs: Mutex<HashSet<String>>,
     /// Their grant was revoked: every call is refused.
     pub refused: Mutex<HashSet<String>>,
     /// The homeserver doesn't answer.
@@ -270,6 +272,37 @@ impl PersonalHomeserver for Fake {
         }
         Ok(())
     }
+    async fn may_prefs(&self, key: &str) -> bool {
+        !self.no_prefs.lock().unwrap().contains(key)
+    }
+}
+
+pub async fn call_with_headers(
+    app: &axum::Router,
+    token: &str,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(
+            body.map(|b| Body::from(b.to_string()))
+                .unwrap_or_else(Body::empty),
+        )
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        headers,
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| serde_json::json!(String::from_utf8_lossy(&bytes))),
+    )
 }
 
 pub async fn call(
@@ -300,7 +333,14 @@ pub async fn call(
 
 /// A node with an owner token, two listeners (Ann and Bo) and a fake homeserver for them.
 pub fn node(dir: &std::path::Path) -> (Arc<NodeState>, Arc<Fake>, String, String) {
-    node_on(dir, OutputRegistry::new(), vec![])
+    node_on(dir, OutputRegistry::new(), vec![], Default::default())
+}
+
+pub fn node_with_pubky(
+    dir: &std::path::Path,
+    pubky: pm_pubky::PmPubkyConfig,
+) -> (Arc<NodeState>, Arc<Fake>, String, String) {
+    node_on(dir, OutputRegistry::new(), vec![], pubky)
 }
 
 /// The library album of [`SONG_A`] in [`node_with_zone`].
@@ -344,7 +384,7 @@ pub async fn node_with_zone(dir: &std::path::Path) -> (Arc<NodeState>, Arc<Fake>
     tag.write_to_path(&wav, id3::Version::Id3v24).unwrap();
     let outputs = OutputRegistry::new();
     outputs.register(Arc::new(pm_zones::outputs::NullOutput::new()));
-    let (s, fake, ann, bo) = node_on(dir, outputs, vec![music]);
+    let (s, fake, ann, bo) = node_on(dir, outputs, vec![music], Default::default());
     s.zones_for_all_outputs();
     let app = pm_api::router(s.clone());
     let (st, v) = call(
@@ -373,6 +413,7 @@ fn node_on(
     dir: &std::path::Path,
     outputs: OutputRegistry,
     scan_folders: Vec<std::path::PathBuf>,
+    pubky: pm_pubky::PmPubkyConfig,
 ) -> (Arc<NodeState>, Arc<Fake>, String, String) {
     let db = dir.join("lib.sqlite");
     let s = NodeState::new(
@@ -386,7 +427,7 @@ fn node_on(
             pipeline: PipelineConfig::default(),
             token: Some(OWNER.into()),
             subsonic_user: "pubky".into(),
-            pubky: Default::default(),
+            pubky,
             public_url: "http://127.0.0.1:7788".into(),
             upnp: false,
             cast: false,

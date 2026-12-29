@@ -84,6 +84,7 @@ pub mod people;
 pub(crate) mod person_store;
 pub mod personal;
 pub mod personal_collections;
+pub mod personal_smart;
 pub mod personal_tags;
 pub mod pinakes_reader;
 pub mod play_from;

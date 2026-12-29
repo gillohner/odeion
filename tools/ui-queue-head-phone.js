@@ -32,7 +32,8 @@ async function zoneQueue(browser, width, opts = {}) {
   const z1 = Z('z1', 'Kitchen'); const z2 = Z('z2', 'Living room');
   const fixtures = { '/zones': { body: [z1, z2] }, '/zones/z1': { body: z1 }, '/zones/z2': { body: z2 }, '/zones/z1/queue': { body: items }, '/zones/z2/queue': { body: items2 },
     '/outputs': { body: [{ id: 'upnp:z1', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }, { id: 'upnp:z2', name: 'Living room', kind: 'upnp', caps: {} }] },
-    '/playlists/from-queue': { body: { playlist: { summary: { id: 'q1', name: 'Queue · kitchen' } }, skipped: [] } } };
+    '/playlists/from-queue': { body: { playlist: { summary: { id: 'q1', name: 'Queue · kitchen' } }, skipped: [] } },
+    ...(opts.fixtures || {}) };
   const run = await fx.create(browser, width, { fixtures, zone: opts.browser ? 'browser' : 'z1', tracks, role: opts.role || 'owner', ...(width < 600 ? { mobile: true } : {}) });
   if (opts.android) await run.context.addInitScript(() => { window.pmDesktop = { platform: 'android' }; });
   if (opts.browser) await run.context.addInitScript((q) => { localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', JSON.stringify({ index: 0, id: 101, pos: 0 })); }, JSON.stringify(items));
@@ -96,14 +97,14 @@ const hit = (state, m, re) => state.hits.some((h) => h.m === m && re.test(h.v));
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
-    await check('360: a listener\'s ⋯ has Clear queue and Move to, not Save as collection', async () => {
+    await check('360: a listener\'s ⋯ has Save as collection, Clear queue and Move to', async () => {
       const { page, context, state } = await zoneQueue(browser, 360, { role: 'listener' });
       try {
         const h = await head(page);
         assert.equal(h.ids, 'qradio,qshuffle,qmenu', 'visible head buttons');
         await page.click('#qmenu');
         await until(async () => (await menu(page)).includes('Clear queue'), `the ⋯ menu opens (${await menu(page)})`);
-        assert.equal(await menu(page), '# Queue | Clear queue | # Move to | This browser | Living room', 'the ⋯ menu');
+        assert.equal(await menu(page), '# Queue | Save as collection | Clear queue | # Move to | This browser | Living room', 'the ⋯ menu');
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
@@ -145,8 +146,18 @@ const hit = (state, m, re) => state.hits.some((h) => h.m === m && re.test(h.v));
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
-    await check('360: a listener on this browser\'s queue: ⋯ is Move to only, with no empty Queue heading', async () => {
+    await check('360: a listener on this browser\'s queue: ⋯ has Save as collection and Move to', async () => {
       const { page, context, state } = await zoneQueue(browser, 360, { browser: true, role: 'listener' });
+      try {
+        assert.equal((await head(page)).ids, 'qshuffle,qmenu', 'visible head buttons');
+        await page.click('#qmenu');
+        await until(async () => (await menu(page)).includes('Save as collection'), `the ⋯ menu opens (${await menu(page)})`);
+        assert.match(await menu(page), /^# Queue \| Save as collection \| # Move to \| .*Kitchen/, 'the ⋯ menu');
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+    await check('360: without collections capability on this browser\'s queue: ⋯ is Move to only, with no empty Queue heading', async () => {
+      const { page, context, state } = await zoneQueue(browser, 360, { browser: true, role: 'listener', fixtures: { '/me': { body: { role: 'listener', key: null, zones: null, can: ['artwork', 'session', 'library', 'zone_list', 'zone_use'] } } } });
       try {
         assert.equal((await head(page)).ids, 'qshuffle,qmenu', 'visible head buttons');
         await page.click('#qmenu');

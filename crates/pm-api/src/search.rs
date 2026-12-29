@@ -325,10 +325,26 @@ async fn one_source(
         "library" => {
             let st = s.clone();
             let q = q.to_string();
-            let hits = tokio::task::spawn_blocking(move || library(&st, &q, limit, owner, include_suggested))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
+            let personal_tags = if !hash_tags(&q).is_empty() {
+                match crate::accounts::asking() {
+                    crate::accounts::Who::Listener(k) | crate::accounts::Who::ListenerOnNode(k) => {
+                        let tags = crate::personal_tags::all_tags(&st, &k)
+                            .await
+                            .map_err(|e| e.message)?;
+                        Some(tags.into_iter().map(|t| (t.uri, t.label)).collect())
+                    }
+                    crate::accounts::Who::Nobody => Some(Vec::new()),
+                    crate::accounts::Who::Owner => None,
+                }
+            } else {
+                None
+            };
+            let hits = tokio::task::spawn_blocking(move || {
+                library(&st, &q, limit, owner, include_suggested, personal_tags)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
             Ok((hits, Vec::new()))
         }
         "pubky" => pubky(s, q, limit, owner).await,
@@ -450,14 +466,19 @@ fn library_tagged(
     limit: u32,
     owner: bool,
     include_suggested: bool,
+    personal_tags: Option<Vec<(String, String)>>,
 ) -> pm_library::Result<Vec<SearchHit>> {
     let mut by_uri: HashMap<String, Vec<String>> = HashMap::new();
-    for t in lib
-        .list_tags(None)?
-        .into_iter()
-        .filter(|t| labels.contains(&t.label))
-    {
-        by_uri.entry(t.uri).or_default().push(t.label);
+    let tag_rows = match personal_tags {
+        Some(rows) => rows,
+        None => lib
+            .list_tags(None)?
+            .into_iter()
+            .map(|t| (t.uri, t.label))
+            .collect(),
+    };
+    for (uri, label) in tag_rows.into_iter().filter(|(_, l)| labels.contains(l)) {
+        by_uri.entry(uri).or_default().push(label);
     }
     let shown = labels
         .iter()
@@ -624,11 +645,12 @@ fn library(
     limit: u32,
     owner: bool,
     include_suggested: bool,
+    personal_tags: Option<Vec<(String, String)>>,
 ) -> pm_library::Result<Vec<SearchHit>> {
     let lib = s.library.lock().expect("library poisoned");
     let hashed = hash_tags(q);
     if !hashed.is_empty() {
-        return library_tagged(&lib, &hashed, limit, owner, include_suggested);
+        return library_tagged(&lib, &hashed, limit, owner, include_suggested, personal_tags);
     }
     let needle = q.to_lowercase();
     let mut out = Vec::new();
@@ -1390,6 +1412,7 @@ async fn pubky(s: &Arc<NodeState>, q: &str, limit: u32, owner: bool) -> Result<F
 /// tagged), then everyone's on Pubky (Nexus).
 pub(crate) async fn tag_suggestions(
     State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<crate::accounts::Caller>,
     Query(p): Query<std::collections::HashMap<String, String>>,
 ) -> axum::Json<serde_json::Value> {
     let prefix: String = p
@@ -1400,12 +1423,30 @@ pub(crate) async fn tag_suggestions(
         return axum::Json(serde_json::json!({"mine": [], "others": []}));
     }
     let mut mine: Vec<(String, usize)> = Vec::new();
-    if let Ok(rows) = s.library.lock().expect("library poisoned").list_tags(None) {
-        for t in rows.into_iter().filter(|t| t.label.starts_with(&prefix)) {
-            match mine.iter_mut().find(|(l, _)| *l == t.label) {
-                Some(m) => m.1 += 1,
-                None => mine.push((t.label, 1)),
-            }
+    let labels: Vec<String> = match crate::accounts::Who::of(&c) {
+        crate::accounts::Who::Owner => s
+            .library
+            .lock()
+            .expect("library poisoned")
+            .list_tags(None)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.label)
+            .collect(),
+        crate::accounts::Who::Listener(key) | crate::accounts::Who::ListenerOnNode(key) => {
+            crate::personal_tags::all_tags(&s, &key)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| t.label)
+                .collect()
+        }
+        crate::accounts::Who::Nobody => Vec::new(),
+    };
+    for label in labels.into_iter().filter(|l| l.starts_with(&prefix)) {
+        match mine.iter_mut().find(|(l, _)| *l == label) {
+            Some(m) => m.1 += 1,
+            None => mine.push((label, 1)),
         }
     }
     mine.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));

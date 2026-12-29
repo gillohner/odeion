@@ -2299,7 +2299,6 @@ mod tests {
             );
         }
         for (m, p) in [
-            (Method::POST, "/playlists/from-queue"),
             (Method::POST, "/playlists/import"),
             (Method::GET, "/playlists/import"),
             (Method::POST, "/playlists/import/file"),

@@ -671,10 +671,27 @@ fn canonical_for_queue_uri(lib: &Library, uri: &str) -> Option<MusicUri> {
 /// identity are reported in `skipped` rather than failing the whole save.
 pub(crate) async fn from_queue(
     State(s): State<Arc<NodeState>>,
+    axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
     Json(body): Json<PlaylistFromQueue>,
-) -> ApiResult<PlaylistFromQueueResult> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    let listener_key = (caller.role == crate::accounts::Role::Listener)
+        .then_some(caller.key.as_deref())
+        .flatten()
+        .map(str::to_string);
+    if caller.role == crate::accounts::Role::Listener && listener_key.is_none() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "listener identity missing"));
+    }
     let (entries, default_name): (Vec<(String, String)>, String) = match &body.zone {
         Some(z) => {
+            if caller.role == crate::accounts::Role::Listener
+                && !crate::accounts::may_use_zone(&s, &caller, z)
+            {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "the owner has not opened that zone to listeners",
+                ));
+            }
             let zone = s
                 .zones
                 .get(&ZoneId::new(z))
@@ -690,24 +707,32 @@ pub(crate) async fn from_queue(
             "Queue".to_string(),
         ),
     };
-    let lib = s.library.lock().expect("library poisoned");
-    let mut items = Vec::with_capacity(entries.len());
-    let mut skipped = Vec::new();
-    let mut local = Vec::new();
-    for (uri, label) in &entries {
-        match canonical_for_queue_uri(&lib, uri) {
-            Some(m) => items.push(PlaylistItem::new(&m)),
-            // A library song not identified yet stays in the playlist on this node
-            None => match uri
-                .strip_prefix(crate::sources::TRACK_SCHEME)
-                .and_then(|r| r.parse::<i64>().ok())
-                .filter(|n| lib.get_track(TrackId(*n)).ok().flatten().is_some())
-            {
-                Some(n) => local.push(n),
-                None => skipped.push(label.clone()),
-            },
+    let (items, local, skipped) = {
+        let lib = s.library.lock().expect("library poisoned");
+        let mut items = Vec::with_capacity(entries.len());
+        let mut skipped = Vec::new();
+        let mut local = Vec::new();
+        for (uri, label) in &entries {
+            match canonical_for_queue_uri(&lib, uri) {
+                Some(m) => items.push(PlaylistItem::new(&m)),
+                // A library song not identified yet stays in the playlist on this node (owner only).
+                None => {
+                    if listener_key.is_none() {
+                        if let Some(n) = uri
+                            .strip_prefix(crate::sources::TRACK_SCHEME)
+                            .and_then(|r| r.parse::<i64>().ok())
+                            .filter(|n| lib.get_track(TrackId(*n)).ok().flatten().is_some())
+                        {
+                            local.push(n);
+                            continue;
+                        }
+                    }
+                    skipped.push(label.clone());
+                }
+            }
         }
-    }
+        (items, local, skipped)
+    };
     if items.is_empty() && local.is_empty() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -719,6 +744,32 @@ pub(crate) async fn from_queue(
         ));
     }
     let name = body.name.filter(|n| !n.trim().is_empty()).unwrap_or(default_name);
+    if listener_key.is_some() {
+        let uris: Vec<String> = items.into_iter().map(|it| it.uri).collect();
+        let create_body = CreatePlaylist {
+            name,
+            description: None,
+            image: None,
+            track_ids: Vec::new(),
+            uris,
+            sources: Vec::new(),
+            public: None,
+            layout: None,
+            original: None,
+        };
+        let resp =
+            crate::personal_collections::create(State(s), axum::Extension(caller), Json(create_body)).await?;
+        if resp.status() != StatusCode::OK {
+            return Ok(resp);
+        }
+        let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let d: PlaylistDetail = serde_json::from_slice(&bytes)
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        return Ok(Json(PlaylistFromQueueResult { playlist: d, skipped }).into_response());
+    }
+    let lib = s.library.lock().expect("library poisoned");
     let playlist = Playlist::new(name, None, None, items);
     let post = MusicPost::new(MusicContent::Playlist(playlist));
     let id = post.create_id();
@@ -730,7 +781,7 @@ pub(crate) async fn from_queue(
     let d = detail(&lib, &row, &p);
     drop(lib);
     s.notify_library();
-    Ok(Json(PlaylistFromQueueResult { playlist: d, skipped }))
+    Ok(Json(PlaylistFromQueueResult { playlist: d, skipped }).into_response())
 }
 
 pub(crate) async fn get(

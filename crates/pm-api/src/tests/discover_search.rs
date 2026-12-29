@@ -2486,7 +2486,7 @@ async fn smart_collections_unify_sources_dedupe_and_play_by_order() {
     assert_eq!(played["queued"], 1, "{played}");
     assert_eq!(played["missing"].as_array().unwrap().len(), 3, "{played}");
 
-    // Listener and guest are refused from owner smart collection play
+    // A listener never reads or plays the owner's smart collection (409 until connected, and 404 for owner ids once connected); unauthenticated stays 401
     let key = "tbepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy";
     s.library
         .lock()
@@ -2497,14 +2497,15 @@ async fn smart_collections_unify_sources_dedupe_and_play_by_order() {
         )
         .unwrap();
     let ltok = accounts::mint(&s, key).unwrap();
-    let (st, _) = send(
+    let (st, need) = send(
         "POST",
         format!("/v1/smart/{sid}/play"),
         Some(ltok.clone()),
         Some(serde_json::json!({"zone": zid})),
     )
     .await;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::CONFLICT, "{need}");
+    assert_eq!(need["needs_connect"], true, "{need}");
     let (st, _) = send(
         "POST",
         format!("/v1/smart/{sid}/play"),
@@ -2513,13 +2514,14 @@ async fn smart_collections_unify_sources_dedupe_and_play_by_order() {
     )
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
-    // Rules-only GET /v1/smart/{id} works for owner and is refused for listener
+    // Rules-only GET /v1/smart/{id} works for owner and never leaks owner's smart collection to listener
     let (st, got) = send("GET", format!("/v1/smart/{sid}"), Some("s3cret".into()), None).await;
     assert_eq!(st, StatusCode::OK, "{got}");
     assert_eq!(got["name"], "Night");
     assert!(got["items"].is_null());
-    let (st, _) = send("GET", format!("/v1/smart/{sid}"), Some(ltok), None).await;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, need) = send("GET", format!("/v1/smart/{sid}"), Some(ltok), None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{need}");
+    assert_eq!(need["needs_connect"], true, "{need}");
     assert_eq!(
         lookup_calls.load(std::sync::atomic::Ordering::SeqCst),
         0,

@@ -2675,6 +2675,22 @@ impl NodeState {
         }
     }
 
+    pub(crate) fn active_owner_z32(&self) -> Option<String> {
+        if let Some(sync) = self.sync_handle() {
+            return Some(crate::sync::raw_key(sync.z32()).to_string());
+        }
+        if let Some(k) = self.test_owner_z32() {
+            return Some(crate::sync::raw_key(&k).to_string());
+        }
+        self.library
+            .lock()
+            .expect("library poisoned")
+            .get_setting(crate::sync::OWNER_Z32_KEY)
+            .ok()
+            .flatten()
+            .map(|k| crate::sync::raw_key(&k).to_string())
+    }
+
     pub fn set_sync(&self, sync: Option<Arc<crate::sync::PubkySync>>) {
         let derived = sync.as_ref().map(|s| profile_url(s.z32()));
         // The same, as nodes before 2026-12-14 derived it (with the SDK's `pubky` prefix)
@@ -2726,6 +2742,27 @@ impl NodeState {
         if loads {
             if let Err(e) = crate::accounts::keep_current_owner_sessions(self) {
                 tracing::warn!("ending another identity's browser sessions failed: {}", e.message);
+            }
+            if let Some(owner) = self
+                .sync_handle()
+                .map(|h| crate::sync::raw_key(h.z32()).to_string())
+            {
+                let lib = self.library.lock().expect("library poisoned");
+                if let Err(e) = crate::smart::switch_active_owner_storage_lib(&lib, &owner) {
+                    tracing::warn!("switching owner smart collections failed: {}", e.message);
+                }
+                if let Err(e) = crate::prefs::switch_active_owner_storage_lib(&lib, &owner) {
+                    tracing::warn!("switching owner preferences failed: {}", e.message);
+                }
+                if lib
+                    .get_setting(crate::sync::OWNER_Z32_KEY)
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    != Some(owner.as_str())
+                {
+                    let _ = lib.set_setting(crate::sync::OWNER_Z32_KEY, &owner);
+                }
             }
         }
         // The owner's pubky.app profile is a public URL that reaches them,
