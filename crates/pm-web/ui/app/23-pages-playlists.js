@@ -229,13 +229,9 @@
                     const nextItem = next[Math.min(useIdx, Math.max(0, next.length - 1))];
                     const liveBox = $('#plfollowedBox', main);
                     const curFocus = followedFocusOf(liveBox);
-                    const nextFocus = navGen === plNavGen
-                      ? (had && !act.acted()
-                        ? { link: (nextItem && nextItem.link) || null, kind: 'tile' }
-                        : (curFocus && curFocus.link !== link ? curFocus : null))
-                      : (!curFocus ? null : curFocus.link === link
-                        ? { link: (nextItem && nextItem.link) || null, kind: 'tile' }
-                        : curFocus);
+                    const nextFocus = curFocus
+                      ? (curFocus.link === link ? { link: (nextItem && nextItem.link) || null, kind: 'tile' } : curFocus)
+                      : (navGen === plNavGen && had && !act.acted() ? { link: (nextItem && nextItem.link) || null, kind: 'tile' } : null);
                     if (navGen === plNavGen && state.view === 'playlists') renderFollowed(next, null, nextFocus);
                     else if (state.view === 'playlists') {
                       if (state.plFollow && state.plFollow.gen === navGen) state.plFollow.draw(next, nextFocus);
