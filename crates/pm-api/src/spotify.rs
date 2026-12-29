@@ -280,7 +280,9 @@ async fn token_request(s: &NodeState, form: &[(&str, &str)]) -> Result<Value, Ap
     }
     let resp = req.body(body).send().await.map_err(upstream)?;
     let status = resp.status();
-    let v: Value = resp.json().await.map_err(upstream)?;
+    let v: Value = crate::capped::json(resp, crate::capped::SMALL_JSON_MAX)
+        .await
+        .map_err(upstream)?;
     if !status.is_success() {
         return Err(upstream(token_refusal(status, &v)));
     }
@@ -361,7 +363,9 @@ async fn account_of_token(s: &NodeState, access_token: &str) -> Option<String> {
     if !r.status().is_success() {
         return None;
     }
-    r.json::<Value>().await.ok()?["id"]
+    crate::capped::json::<Value>(r, crate::capped::SMALL_JSON_MAX)
+        .await
+        .ok()?["id"]
         .as_str()
         .filter(|id| !id.trim().is_empty())
         .map(str::to_string)
@@ -577,7 +581,9 @@ async fn get_json(s: &NodeState, path: &str, query: &[(&str, String)]) -> Result
         if status == StatusCode::NOT_FOUND {
             return Err(ApiError::not_found(format!("Spotify has no {path}")));
         }
-        let text = resp.text().await.map_err(upstream)?;
+        let text = crate::capped::text(resp, crate::capped::SERVICE_JSON_MAX)
+            .await
+            .map_err(upstream)?;
         if !status.is_success() {
             let msg = serde_json::from_str::<Value>(&text)
                 .ok()
@@ -1186,7 +1192,9 @@ async fn finish_login(
         .send()
         .await;
     let me = match me {
-        Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
+        Ok(r) if r.status().is_success() => crate::capped::json::<Value>(r, crate::capped::SMALL_JSON_MAX)
+            .await
+            .ok(),
         _ => None,
     };
     if let Some(me) = me {
@@ -1627,11 +1635,6 @@ async fn play_for(
         .map_err(upstream)?;
     let status = resp.status();
     if !status.is_success() {
-        let text = resp.text().await.unwrap_or_default();
-        let msg = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-            .unwrap_or(text);
         let hint = if status == StatusCode::NOT_FOUND {
             " (no active Spotify device: open Spotify on a device first, or pass device_id)"
         } else if status == StatusCode::FORBIDDEN {
@@ -1639,6 +1642,13 @@ async fn play_for(
         } else {
             ""
         };
+        let text = crate::capped::lossy_text(resp, crate::capped::SMALL_JSON_MAX, false)
+            .await
+            .map_err(|e| upstream(format!("play answered {status}: {e}{hint}")))?;
+        let msg = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+            .unwrap_or(text);
         return Err(upstream(format!("play answered {status}: {msg}{hint}")));
     }
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -1918,5 +1928,407 @@ mod refusal_tests {
             assert!(!refused_for_good(&said(status, v.clone())), "{status} {v}");
         }
         assert!(!refused_for_good(&upstream("connection refused")));
+    }
+
+    async fn spotify_oversized_state(stated: bool) -> (tempfile::TempDir, Arc<NodeState>) {
+        let base = crate::capped::test_http::serve(move |line| {
+            let path = line.split_whitespace().nth(1).unwrap_or("");
+            if path.starts_with("/api/token") {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"access_token":"a","expires_in":3600"#,
+                    suffix: b"}",
+                    total_len: crate::capped::SMALL_JSON_MAX + 1,
+                }
+            } else if path == "/me" {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"id":"u1""#,
+                    suffix: b"}",
+                    total_len: crate::capped::SMALL_JSON_MAX + 1,
+                }
+            } else if path.starts_with("/me/player/play") {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "503 Service Unavailable",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"error":{"message":"huge"}"#,
+                    suffix: b"}",
+                    total_len: crate::capped::SMALL_JSON_MAX + 1,
+                }
+            } else {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"id":"1""#,
+                    suffix: b"}",
+                    total_len: crate::capped::SERVICE_JSON_MAX + 1,
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        {
+            let mut ep = s.spotify.write().unwrap();
+            ep.api_base = base.clone();
+            ep.accounts_base = base;
+            ep.creds = SpotifyCredentials {
+                client_id: "cid".into(),
+                client_secret: "sec".into(),
+            };
+        }
+        store_user(
+            &s,
+            &Who::Owner,
+            Some(&UserSession {
+                access_token: "tok".into(),
+                refresh_token: None,
+                expires_at: now_unix() + 3600,
+                user_id: Some("u1".into()),
+                display_name: None,
+                country: None,
+                product: None,
+                scope: String::new(),
+            }),
+        )
+        .unwrap();
+        (dir, s)
+    }
+
+    async fn check_finish_me_oversized(stated: bool) {
+        let base = crate::capped::test_http::serve(move |line| {
+            let path = line.split_whitespace().nth(1).unwrap_or("");
+            if path.starts_with("/api/token") {
+                crate::capped::test_http::MockReply::Small(
+                    "200 OK",
+                    "application/json",
+                    br#"{"access_token":"tok","expires_in":3600}"#.to_vec(),
+                )
+            } else {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"id":"u1""#,
+                    suffix: b"}",
+                    total_len: crate::capped::SMALL_JSON_MAX + 1,
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        {
+            let mut ep = s.spotify.write().unwrap();
+            ep.api_base = base.clone();
+            ep.accounts_base = base;
+            ep.creds = SpotifyCredentials {
+                client_id: "cid".into(),
+                client_secret: "sec".into(),
+            };
+        }
+        let nonce = format!("fin-{stated}");
+        pending().lock().unwrap().insert(
+            nonce.clone(),
+            Pending {
+                verifier: "v".into(),
+                redirect: "http://127.0.0.1/cb".into(),
+                who: Who::Owner,
+                binding: None,
+                started: std::time::Instant::now(),
+            },
+        );
+        finish_login(
+            &s,
+            CallbackQuery {
+                code: Some("c".into()),
+                state: Some(nonce),
+                error: None,
+            },
+            crate::accounts::LoginFinish::Pasted(Who::Owner),
+        )
+        .await
+        .unwrap();
+        assert_eq!(load_user(&s, &Who::Owner).unwrap().user_id, None);
+    }
+
+    #[tokio::test]
+    async fn token_request_stated_oversized_is_refused() {
+        let (_dir, s) = spotify_oversized_state(true).await;
+        let e = token_request(&s, &[("grant_type", "client_credentials")])
+            .await
+            .unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn token_request_unstated_oversized_is_refused() {
+        let (_dir, s) = spotify_oversized_state(false).await;
+        let e = token_request(&s, &[("grant_type", "client_credentials")])
+            .await
+            .unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn account_of_token_stated_oversized_is_ignored() {
+        let (_dir, s) = spotify_oversized_state(true).await;
+        assert_eq!(account_of_token(&s, "tok").await, None);
+    }
+
+    #[tokio::test]
+    async fn account_of_token_unstated_oversized_is_ignored() {
+        let (_dir, s) = spotify_oversized_state(false).await;
+        assert_eq!(account_of_token(&s, "tok").await, None);
+    }
+
+    #[tokio::test]
+    async fn get_json_stated_oversized_is_refused() {
+        let (_dir, s) = spotify_oversized_state(true).await;
+        let e = crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SERVICE_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn get_json_unstated_oversized_is_refused() {
+        let (_dir, s) = spotify_oversized_state(false).await;
+        let e = crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SERVICE_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn finish_login_me_stated_oversized_is_ignored() {
+        check_finish_me_oversized(true).await;
+    }
+
+    #[tokio::test]
+    async fn finish_login_me_unstated_oversized_is_ignored() {
+        check_finish_me_oversized(false).await;
+    }
+
+    #[tokio::test]
+    async fn play_error_stated_oversized_is_refused() {
+        let (_dir, s) = spotify_oversized_state(true).await;
+        let e = crate::accounts::as_owner(play(
+            State(s),
+            Json(PlayOnSpotify {
+                uris: vec!["spotify:track:track1".into()],
+                device_id: None,
+            }),
+        ))
+        .await
+        .unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn play_error_unstated_oversized_is_refused() {
+        let (_dir, s) = spotify_oversized_state(false).await;
+        let e = crate::accounts::as_owner(play(
+            State(s),
+            Json(PlayOnSpotify {
+                uris: vec!["spotify:track:track1".into()],
+                device_id: None,
+            }),
+        ))
+        .await
+        .unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn normal_and_status_errors_stay_the_same() {
+        use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+        let mode = Arc::new(AtomicUsize::new(0));
+        let attempts = Arc::new(AtomicU32::new(0));
+        let m = mode.clone();
+        let a = attempts.clone();
+        let base = crate::capped::test_http::serve(move |line| {
+            let path = line.split_whitespace().nth(1).unwrap_or("");
+            let cur = m.load(Ordering::SeqCst);
+            if path == "/me" {
+                return match cur {
+                    0 => crate::capped::test_http::MockReply::Small(
+                        "401 Unauthorized",
+                        "text/plain",
+                        Vec::new(),
+                    ),
+                    _ => crate::capped::test_http::MockReply::Small(
+                        "200 OK",
+                        "application/json",
+                        br#"{"id":"u1"}"#.to_vec(),
+                    ),
+                };
+            }
+            if path.starts_with("/me/player/play") {
+                return match cur {
+                    0 => crate::capped::test_http::MockReply::Small(
+                        "404 Not Found",
+                        "application/json",
+                        br#"{"error":{"message":"no device"}}"#.to_vec(),
+                    ),
+                    1 => crate::capped::test_http::MockReply::Small(
+                        "403 Forbidden",
+                        "application/json",
+                        br#"{"error":{"message":"free"}}"#.to_vec(),
+                    ),
+                    _ => {
+                        crate::capped::test_http::MockReply::Small("204 No Content", "text/plain", Vec::new())
+                    }
+                };
+            }
+            match cur {
+                0 => crate::capped::test_http::MockReply::Small(
+                    "401 Unauthorized",
+                    "application/json",
+                    br#"{"error":{"message":"bad tok"}}"#.to_vec(),
+                ),
+                1 => crate::capped::test_http::MockReply::Small("404 Not Found", "text/plain", Vec::new()),
+                2 => {
+                    if a.fetch_add(1, Ordering::SeqCst) == 0 {
+                        crate::capped::test_http::MockReply::Raw(
+                            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 2\r\nConnection: close\r\n\r\n"
+                                .into(),
+                            b"{}".to_vec(),
+                        )
+                    } else {
+                        crate::capped::test_http::MockReply::Small(
+                            "200 OK",
+                            "application/json",
+                            br#"{"id":"1"}"#.to_vec(),
+                        )
+                    }
+                }
+                3 => crate::capped::test_http::MockReply::Raw(
+                    "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 2\r\nConnection: close\r\n\r\n"
+                        .into(),
+                    b"{}".to_vec(),
+                ),
+                _ => crate::capped::test_http::MockReply::Small(
+                    "503 Service Unavailable",
+                    "text/plain",
+                    b"down".to_vec(),
+                ),
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        {
+            let mut ep = s.spotify.write().unwrap();
+            ep.api_base = base.clone();
+            ep.accounts_base = base;
+            ep.creds = SpotifyCredentials {
+                client_id: "cid".into(),
+                client_secret: "sec".into(),
+            };
+        }
+        store_user(
+            &s,
+            &Who::Owner,
+            Some(&UserSession {
+                access_token: "tok".into(),
+                refresh_token: None,
+                expires_at: now_unix() + 3600,
+                user_id: Some("u1".into()),
+                display_name: None,
+                country: None,
+                product: None,
+                scope: String::new(),
+            }),
+        )
+        .unwrap();
+
+        mode.store(0, Ordering::SeqCst);
+        assert_eq!(account_of_token(&s, "tok").await, None);
+        let e = crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+            .await
+            .unwrap_err();
+        assert!(
+            e.message.contains("401") && e.message.contains("bad tok"),
+            "{}",
+            e.message
+        );
+        let e = crate::accounts::as_owner(play(
+            State(s.clone()),
+            Json(PlayOnSpotify {
+                uris: vec!["spotify:track:track1".into()],
+                device_id: None,
+            }),
+        ))
+        .await
+        .unwrap_err();
+        assert!(e.message.contains("no active Spotify device"), "{}", e.message);
+
+        mode.store(1, Ordering::SeqCst);
+        assert_eq!(account_of_token(&s, "tok").await.as_deref(), Some("u1"));
+        let e = crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.status, StatusCode::NOT_FOUND);
+        let e = crate::accounts::as_owner(play(
+            State(s.clone()),
+            Json(PlayOnSpotify {
+                uris: vec!["spotify:track:track1".into()],
+                device_id: None,
+            }),
+        ))
+        .await
+        .unwrap_err();
+        assert!(e.message.contains("needs Premium"), "{}", e.message);
+
+        mode.store(2, Ordering::SeqCst);
+        assert_eq!(
+            crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+                .await
+                .unwrap()["id"],
+            "1"
+        );
+        assert!(crate::accounts::as_owner(play(
+            State(s.clone()),
+            Json(PlayOnSpotify {
+                uris: vec!["spotify:track:track1".into()],
+                device_id: None,
+            }),
+        ))
+        .await
+        .is_ok());
+
+        mode.store(3, Ordering::SeqCst);
+        let e = crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("429"), "{}", e.message);
+
+        mode.store(4, Ordering::SeqCst);
+        let e = crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("503"), "{}", e.message);
     }
 }

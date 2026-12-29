@@ -269,7 +269,8 @@ fn token_post(d: &Drives, p: Provider, form: &[(&str, &str)]) -> Result<Value, S
         .send()
         .map_err(|e| e.without_url().to_string())?;
     let st = resp.status();
-    let v: Value = resp.json().map_err(|e| e.to_string())?;
+    let v: Value =
+        crate::capped::json_blocking(resp, crate::capped::SMALL_JSON_MAX).map_err(|e| e.to_string())?;
     if !st.is_success() {
         return Err(format!(
             "the sign-in server answered {st}: {}",
@@ -332,7 +333,7 @@ fn api_get(shared: &Shared, p: Provider, url: &str) -> Result<Value, String> {
     if !st.is_success() {
         return Err(format!("the drive answered {st}"));
     }
-    resp.json().map_err(|e| e.to_string())
+    crate::capped::json_blocking(resp, crate::capped::SERVICE_JSON_MAX).map_err(|e| e.to_string())
 }
 
 // ---- listing ----
@@ -480,9 +481,10 @@ impl Read for RangeReader {
         }
         let inside = self.pos >= self.buf_at && self.pos < self.buf_at + self.buf.len() as u64;
         if !inside {
-            let end = (self.pos + (out.len() as u64).max(CHUNK))
-                .min(self.len)
-                .saturating_sub(1);
+            let ask = (out.len() as u64)
+                .max(CHUNK)
+                .min(crate::capped::SERVICE_JSON_MAX as u64);
+            let end = (self.pos + ask).min(self.len).saturating_sub(1);
             let resp = crate::sources::http_client()
                 .get(&self.url)
                 .bearer_auth(&self.token)
@@ -491,17 +493,23 @@ impl Read for RangeReader {
                 .send()
                 .map_err(|e| std::io::Error::other(e.without_url().to_string()))?;
             let st = resp.status().as_u16();
-            let bytes = resp.bytes().map_err(|e| std::io::Error::other(e.to_string()))?;
+            let max = match st {
+                206 => ((end - self.pos + 1) as usize).max(CHUNK as usize),
+                200 => crate::capped::SERVICE_JSON_MAX,
+                st => return Err(std::io::Error::other(format!("the drive answered {st}"))),
+            };
+            let bytes =
+                crate::capped::bytes_blocking(resp, max).map_err(|e| std::io::Error::other(e.to_string()))?;
             match st {
                 206 => {
-                    self.buf = bytes.to_vec();
+                    self.buf = bytes;
                     self.buf_at = self.pos;
                 }
                 200 => {
-                    self.buf = bytes.to_vec();
+                    self.buf = bytes;
                     self.buf_at = 0;
                 }
-                st => return Err(std::io::Error::other(format!("the drive answered {st}"))),
+                _ => unreachable!(),
             }
         }
         let off = (self.pos - self.buf_at) as usize;
@@ -1143,5 +1151,260 @@ mod tests {
             content_url(&Endpoints::default(), Provider::Google, "f1"),
             "https://www.googleapis.com/drive/v3/files/f1?alt=media"
         );
+    }
+
+    fn setup_oversized_drives(stated: bool) -> (String, Shared) {
+        let base = crate::capped::test_http::serve(move |line| {
+            let path = line.split_whitespace().nth(1).unwrap_or("");
+            if path.starts_with("/token") {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"access_token":"a""#,
+                    suffix: b"}",
+                    total_len: crate::capped::SMALL_JSON_MAX + 1,
+                }
+            } else if path.starts_with("/range206") {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "206 Partial Content",
+                    content_type: "application/octet-stream",
+                    stated_len: stated,
+                    prefix: b"AB",
+                    suffix: b"",
+                    total_len: CHUNK as usize + 1,
+                }
+            } else if path.starts_with("/range200") {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/octet-stream",
+                    stated_len: stated,
+                    prefix: b"AB",
+                    suffix: b"",
+                    total_len: crate::capped::SERVICE_JSON_MAX + 1,
+                }
+            } else {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"files":[]"#,
+                    suffix: b"}",
+                    total_len: crate::capped::SERVICE_JSON_MAX + 1,
+                }
+            }
+        });
+        let mut drives = Drives::default();
+        drives.endpoints.google_token = format!("{base}/token");
+        drives.apps.insert(
+            Provider::Google,
+            App {
+                client_id: "id".into(),
+                client_secret: "sec".into(),
+            },
+        );
+        drives.accounts.insert(
+            Provider::Google,
+            Account {
+                access_token: "tok".into(),
+                expires_at: now() + 3600,
+                ..Default::default()
+            },
+        );
+        (base, Arc::new(RwLock::new(drives)))
+    }
+
+    #[test]
+    fn token_post_stated_oversized_is_refused() {
+        let (_, shared) = setup_oversized_drives(true);
+        let e = token_post(&shared.read().unwrap(), Provider::Google, &[("grant_type", "x")]).unwrap_err();
+        assert!(e.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[test]
+    fn token_post_unstated_oversized_is_refused() {
+        let (_, shared) = setup_oversized_drives(false);
+        let e = token_post(&shared.read().unwrap(), Provider::Google, &[("grant_type", "x")]).unwrap_err();
+        assert!(e.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[test]
+    fn api_get_stated_oversized_is_refused() {
+        let (base, shared) = setup_oversized_drives(true);
+        let e = api_get(&shared, Provider::Google, &format!("{base}/api")).unwrap_err();
+        assert!(e.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SERVICE_JSON_MAX >> 10
+        )));
+    }
+
+    #[test]
+    fn api_get_unstated_oversized_is_refused() {
+        let (base, shared) = setup_oversized_drives(false);
+        let e = api_get(&shared, Provider::Google, &format!("{base}/api")).unwrap_err();
+        assert!(e.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SERVICE_JSON_MAX >> 10
+        )));
+    }
+
+    #[test]
+    fn range_reader_206_stated_oversized_is_refused() {
+        let (base, _) = setup_oversized_drives(true);
+        let mut r = RangeReader {
+            url: format!("{base}/range206"),
+            token: "tok".into(),
+            len: 2,
+            pos: 0,
+            buf: Vec::new(),
+            buf_at: 0,
+        };
+        let e = r.read(&mut [0u8; 2]).unwrap_err();
+        assert!(e
+            .to_string()
+            .contains(&format!("longer than {} KiB", (CHUNK as usize) >> 10)));
+    }
+
+    #[test]
+    fn range_reader_206_unstated_oversized_is_refused() {
+        let (base, _) = setup_oversized_drives(false);
+        let mut r = RangeReader {
+            url: format!("{base}/range206"),
+            token: "tok".into(),
+            len: 2,
+            pos: 0,
+            buf: Vec::new(),
+            buf_at: 0,
+        };
+        let e = r.read(&mut [0u8; 2]).unwrap_err();
+        assert!(e
+            .to_string()
+            .contains(&format!("longer than {} KiB", (CHUNK as usize) >> 10)));
+    }
+
+    #[test]
+    fn range_reader_200_stated_oversized_is_refused() {
+        let (base, _) = setup_oversized_drives(true);
+        let mut r = RangeReader {
+            url: format!("{base}/range200"),
+            token: "tok".into(),
+            len: 2,
+            pos: 0,
+            buf: Vec::new(),
+            buf_at: 0,
+        };
+        let e = r.read(&mut [0u8; 2]).unwrap_err();
+        assert!(e.to_string().contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SERVICE_JSON_MAX >> 10
+        )));
+    }
+
+    #[test]
+    fn range_reader_200_unstated_oversized_is_refused() {
+        let (base, _) = setup_oversized_drives(false);
+        let mut r = RangeReader {
+            url: format!("{base}/range200"),
+            token: "tok".into(),
+            len: 2,
+            pos: 0,
+            buf: Vec::new(),
+            buf_at: 0,
+        };
+        let e = r.read(&mut [0u8; 2]).unwrap_err();
+        assert!(e.to_string().contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SERVICE_JSON_MAX >> 10
+        )));
+    }
+
+    #[test]
+    fn normal_and_status_errors_stay_the_same() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mode = Arc::new(AtomicUsize::new(0));
+        let m = mode.clone();
+        let base = crate::capped::test_http::serve(move |line| {
+            let path = line.split_whitespace().nth(1).unwrap_or("");
+            let cur = m.load(Ordering::SeqCst);
+            if path.starts_with("/range") {
+                return match cur {
+                    0 => crate::capped::test_http::MockReply::Small(
+                        "401 Unauthorized",
+                        "text/plain",
+                        Vec::new(),
+                    ),
+                    _ => crate::capped::test_http::MockReply::Small(
+                        "206 Partial Content",
+                        "application/octet-stream",
+                        b"AB".to_vec(),
+                    ),
+                };
+            }
+            match cur {
+                0 => crate::capped::test_http::MockReply::Small("401 Unauthorized", "text/plain", Vec::new()),
+                1 => crate::capped::test_http::MockReply::Small("404 Not Found", "text/plain", Vec::new()),
+                2 => crate::capped::test_http::MockReply::Small(
+                    "429 Too Many Requests",
+                    "text/plain",
+                    Vec::new(),
+                ),
+                3 => crate::capped::test_http::MockReply::Small(
+                    "503 Service Unavailable",
+                    "text/plain",
+                    Vec::new(),
+                ),
+                _ => crate::capped::test_http::MockReply::Small(
+                    "200 OK",
+                    "application/json",
+                    br#"{"files":[]}"#.to_vec(),
+                ),
+            }
+        });
+        let mut drives = Drives::default();
+        drives.accounts.insert(
+            Provider::Google,
+            Account {
+                access_token: "tok".into(),
+                expires_at: now() + 3600,
+                ..Default::default()
+            },
+        );
+        let shared = Arc::new(RwLock::new(drives));
+        mode.store(0, Ordering::SeqCst);
+        let e = api_get(&shared, Provider::Google, &format!("{base}/api")).unwrap_err();
+        assert!(e.contains("sign in again"), "{e}");
+        let mut r_err = RangeReader {
+            url: format!("{base}/range"),
+            token: "tok".into(),
+            len: 2,
+            pos: 0,
+            buf: Vec::new(),
+            buf_at: 0,
+        };
+        assert!(r_err.read(&mut [0u8; 2]).unwrap_err().to_string().contains("401"));
+        for (step, code) in [(1, "404"), (2, "429"), (3, "503")] {
+            mode.store(step, Ordering::SeqCst);
+            let e = api_get(&shared, Provider::Google, &format!("{base}/api")).unwrap_err();
+            assert!(e.contains(code), "{code}: {e}");
+        }
+        mode.store(4, Ordering::SeqCst);
+        assert!(api_get(&shared, Provider::Google, &format!("{base}/api")).unwrap()["files"].is_array());
+        let mut r_ok = RangeReader {
+            url: format!("{base}/range"),
+            token: "tok".into(),
+            len: 2,
+            pos: 0,
+            buf: Vec::new(),
+            buf_at: 0,
+        };
+        let mut out = [0u8; 2];
+        assert_eq!(r_ok.read(&mut out).unwrap(), 2);
+        assert_eq!(&out, b"AB");
     }
 }
