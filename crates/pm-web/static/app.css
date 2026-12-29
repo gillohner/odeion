@@ -1756,9 +1756,10 @@ html[data-shell="phone"] .wikilink::before { content: ''; position: absolute; in
    song's do and the row is as tall (it was 44 px and a margin: the words 18 px further in). In a
    list whose songs show covers, an empty slot as wide as Play comes first (cardLead) and the
    picture keeps a cover's size and place. */
-.card-row:not(:has(> .playslot)) > .thumb { width: 36px; height: 36px; margin-right: 0; }
+.card-row:not(:has(> .playslot)) > :is(.thumb, .thumbwrap),
+.card-row:not(:has(> .playslot)) > .thumbwrap > .thumb { width: 36px; height: 36px; margin-right: 0; }
 .card-row > .playslot { width: 36px; flex: none; }
-@media (pointer: coarse) { html:not([data-shell="phone"]) :is(.card-row:not(:has(> .playslot)) > .thumb, .card-row > .playslot) { width: 40px; height: 40px; } }
+@media (pointer: coarse) { html:not([data-shell="phone"]) :is(.card-row:not(:has(> .playslot)) > :is(.thumb, .thumbwrap), .card-row:not(:has(> .playslot)) > .thumbwrap > .thumb, .card-row > .playslot) { width: 40px; height: 40px; } }
 .card-row .card-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-row.filtered { display: none; }
 .plsummary { margin-bottom: var(--sp-3); }
@@ -3044,7 +3045,7 @@ html[data-shell="phone"] .selacts > .btn:is(.starting, .is-spinning)::after { or
 @media (max-width: 720px) {
   .selecting .track { grid-template-columns: 28px minmax(0, 1fr) minmax(38px, max-content); grid-template-columns: max(28px, 1.2lh) minmax(0, 1fr) minmax(max(38px, 1.8lh), max-content); padding-left: var(--sp-2); }
   .selecting .track .row-actions { display: none; }
-  .selecting .srow [data-splay], .selecting .srow > .playslot, .selecting .card-row:not(:has(> .playslot)) > .thumb, .selecting .card-row > a.btn, .selecting .srow [data-pup], .selecting .srow [data-pdown], .selecting .srow [data-rm], .selecting .srow .srcchip, .selecting .srow [data-sfav], .selecting .srow [data-smore], .selecting .srow [data-cmore] { display: none; }
+  .selecting .srow [data-splay], .selecting .srow > .playslot, .selecting .card-row:not(:has(> .playslot)) > :is(.thumb, .thumbwrap), .selecting .card-row > a.btn, .selecting .srow [data-pup], .selecting .srow [data-pdown], .selecting .srow [data-rm], .selecting .srow .srcchip, .selecting .srow [data-sfav], .selecting .srow [data-smore], .selecting .srow [data-cmore] { display: none; }
 }
 @media not all and (max-width: 720px) {
   html[data-shell="phone"] .selecting .track { grid-template-columns: 40px minmax(0, 2.2fr) minmax(0, 1.4fr) 92px 64px; grid-template-columns: max(40px, 1.5lh) minmax(0, 2.2fr) minmax(0, 1.4fr) max(92px, 3.3lh) max(64px, 2.3lh); }
@@ -3067,7 +3068,7 @@ html[data-shell="phone"] .selecting .track > .selbox::before { content: ''; posi
 }
 /* (the source chip's "finding" placeholder too, so nothing spins and vanishes beside the ticks) */
 /* (a card's Play-sized picture goes with Play, so its title still starts where the songs' do) */
-html[data-shell="phone"] .selecting .srow [data-splay], html[data-shell="phone"] .selecting .srow > .playslot, html[data-shell="phone"] .selecting .card-row:not(:has(> .playslot)) > .thumb, html[data-shell="phone"] .selecting .card-row > a.btn, html[data-shell="phone"] .selecting .srow [data-pup], html[data-shell="phone"] .selecting .srow [data-pdown], html[data-shell="phone"] .selecting .srow [data-rm], html[data-shell="phone"] .selecting .srow .srcchip, html[data-shell="phone"] .selecting .srow [data-sfav], html[data-shell="phone"] .selecting .srow [data-smore], html[data-shell="phone"] .selecting .srow [data-cmore] { display: none; }
+html[data-shell="phone"] .selecting .srow [data-splay], html[data-shell="phone"] .selecting .srow > .playslot, html[data-shell="phone"] .selecting .card-row:not(:has(> .playslot)) > :is(.thumb, .thumbwrap), html[data-shell="phone"] .selecting .card-row > a.btn, html[data-shell="phone"] .selecting .srow [data-pup], html[data-shell="phone"] .selecting .srow [data-pdown], html[data-shell="phone"] .selecting .srow [data-rm], html[data-shell="phone"] .selecting .srow .srcchip, html[data-shell="phone"] .selecting .srow [data-sfav], html[data-shell="phone"] .selecting .srow [data-smore], html[data-shell="phone"] .selecting .srow [data-cmore] { display: none; }
 /* One way back (UX review, sweep A17): phones have the back link only; the desktop layout (tablets
    too) has the trail, and Back only where it goes somewhere the trail doesn't */
 html[data-shell="desktop"] .pagebar > .dupback { display: none; }
@@ -3847,7 +3848,7 @@ html[data-shell="phone"] #nowplaying .np-quality { display: inline-flex; }
    only. The playing song: its title in the accent with a small equaliser. */
 html[data-shell="phone"] .srow { min-height: 60px; padding: var(--sp-1h) 0 var(--sp-1h) var(--sp-3); gap: var(--sp-3); }
 /* (and a card's Play-sized picture, which stands in Play's place; a cover-sized one stays with the covers) */
-html[data-shell="phone"] .srow > :is([data-splay], .playslot), html[data-shell="phone"] .card-row:not(:has(> .playslot)) > .thumb { display: none; }
+html[data-shell="phone"] .srow > :is([data-splay], .playslot), html[data-shell="phone"] .card-row:not(:has(> .playslot)) > :is(.thumb, .thumbwrap) { display: none; }
 html[data-shell="phone"] .srow > :is([data-smore], [data-cmore]) { width: 48px; height: 48px; flex: none; margin-left: -4px; }
 html[data-shell="phone"] :is(.srow, .list-row.srow) > :is([data-smore], [data-cmore])::before { inset: 0; } /* (as strong as the wider reach of a list row's buttons above, which would lie over Remove) */
 /* Collection "On this node only" Remove button stays >= 44x44 px on Layout > Phone too and keeps a
@@ -3863,15 +3864,16 @@ html[data-shell="phone"] .list:has(> .srow) { border-left: 0; border-right: 0; -
 .srow .grow { min-width: 0; }
 html[data-shell="phone"] .srow .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 600px) {
-  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row[data-search]:not(.filtered, :has(> .selbox)) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-1) var(--sp-3); }
+  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-1) var(--sp-3); }
   /* #plsongs hides .playslot + .thumb below 600 px; only #shsongs keeps covers there */
-  html[data-shell="phone"] #shsongs .card-row[data-search]:not(.filtered, :has(> .selbox)):has(> .playslot + .thumb) { grid-template-columns: auto minmax(0, 1fr) auto; }
-  html[data-shell="phone"] #shsongs .card-row[data-search]:not(.filtered, :has(> .selbox)):has(> .playslot + .thumb) > .playslot + .thumb { grid-column: 1; grid-row: 1; }
-  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row[data-search]:not(.filtered, :has(> .selbox)) > .grow { grid-column: 1; grid-row: 1; }
-  html[data-shell="phone"] #shsongs .card-row[data-search]:not(.filtered, :has(> .selbox)):has(> .playslot + .thumb) > .grow { grid-column: 2; }
-  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row[data-search]:not(.filtered, :has(> .selbox)) > [data-cmore] { grid-column: -2 / -1; grid-row: 1; }
-  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row[data-search]:not(.filtered, :has(> .selbox)) > a.btn.sm { grid-column: 1 / -1; grid-row: 2; justify-self: start; min-height: 44px; max-width: 100%; white-space: normal; }
-  html[data-shell="phone"] #shsongs .card-row[data-search]:not(.filtered, :has(> .selbox)):has(> .playslot + .thumb) > a.btn.sm { grid-column: 2 / -1; }
+  html[data-shell="phone"] #shsongs .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)):has(> .playslot + :is(.thumb, .thumbwrap)) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  html[data-shell="phone"] #shsongs .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)):has(> .playslot + :is(.thumb, .thumbwrap)) > .playslot + :is(.thumb, .thumbwrap) { grid-column: 1; grid-row: 1; }
+  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)) > .grow { grid-column: 1; grid-row: 1; }
+  html[data-shell="phone"] #shsongs .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)):has(> .playslot + :is(.thumb, .thumbwrap)) > .grow { grid-column: 2; }
+  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)) > [data-cmore] { grid-column: -2 / -1; grid-row: 1; }
+  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)) > a.btn.sm { grid-column: 1 / -1; grid-row: 2; justify-self: start; min-height: 44px; max-width: 100%; white-space: normal; }
+  html[data-shell="phone"] :is(#plsongs, #shsongs) .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)) > a.btn.sm::before { content: none; }
+  html[data-shell="phone"] #shsongs .card-row:is([data-search], [data-albumcard]):not(.filtered, :has(> .selbox)):has(> .playslot + :is(.thumb, .thumbwrap)) > a.btn.sm { grid-column: 2 / -1; }
 }
 .srow.cur .name, .srow.cur .name .lnk { color: var(--accent-strong); }
 .srow.cur .name::before, .track.cur .title::before { content: ''; display: inline-block; width: 12px; height: 11px; margin-right: var(--sp-1h); vertical-align: -1px;
