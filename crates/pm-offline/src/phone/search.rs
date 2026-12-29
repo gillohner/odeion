@@ -96,7 +96,6 @@ async fn one_source(
     source: &str,
     q: &str,
     limit: u32,
-    yt_gen: Option<u64>,
 ) -> Result<Vec<SourceHit>, pm_sources::SourceError> {
     p.ensure_source_on(source)?;
     match source {
@@ -181,21 +180,13 @@ async fn one_source(
                 })
                 .collect())
         }
-        "youtube" => super::youtube::search(p, q, limit, yt_gen).await,
+        "youtube" => super::youtube::search(p, q, limit).await,
         _ => Err(pm_sources::SourceError::not_found("not on this phone")),
     }
 }
 
-async fn one(
-    p: &Arc<Phone>,
-    source: &str,
-    q: &str,
-    limit: u32,
-    yt_gen: Option<u64>,
-) -> Result<Vec<SourceHit>, String> {
-    one_source(p, source, q, limit, yt_gen)
-        .await
-        .map_err(|e| e.message)
+async fn one(p: &Arc<Phone>, source: &str, q: &str, limit: u32) -> Result<Vec<SourceHit>, String> {
+    one_source(p, source, q, limit).await.map_err(|e| e.message)
 }
 
 #[derive(Deserialize)]
@@ -220,7 +211,6 @@ pub(crate) async fn source_search(
     Path(source): Path<String>,
     Query(q): Query<SourceSearchParams>,
 ) -> Response {
-    let yt_gen = p.youtube_open_gen();
     if let Err(e) = p.ensure_source_on(&source) {
         return source_err(e);
     }
@@ -232,7 +222,7 @@ pub(crate) async fn source_search(
         return err(axum::http::StatusCode::BAD_REQUEST, "q is too long");
     }
     let limit = q.limit.unwrap_or(30).clamp(1, 100);
-    match one_source(&p, &source, term, limit, yt_gen).await {
+    match one_source(&p, &source, term, limit).await {
         Ok(items) => axum::Json(SourceSearchResults { source, items }).into_response(),
         Err(e) => source_err(e),
     }
@@ -370,7 +360,6 @@ async fn answer(
     labels: Vec<String>,
     include_suggested: bool,
     limit: u32,
-    yt_gen: Option<u64>,
 ) -> SourceAnswer {
     let started = Instant::now();
     if source == "library" {
@@ -389,7 +378,7 @@ async fn answer(
             cached: false,
         };
     }
-    let r = tokio::time::timeout(SOURCE_TIMEOUT, one(&p, source, &q, limit, yt_gen)).await;
+    let r = tokio::time::timeout(SOURCE_TIMEOUT, one(&p, source, &q, limit)).await;
     let ms = started.elapsed().as_millis() as u64;
     let (status, error, hits) = match r {
         Ok(Ok(hits)) => (
@@ -414,7 +403,6 @@ async fn answer(
 }
 
 pub(crate) async fn search(State(p): State<Arc<Phone>>, Query(q): Query<Params>) -> Response {
-    let yt_gen = p.youtube_open_gen();
     let scope = q.scope.unwrap_or_else(|| "everywhere".into());
     let term = q.q.trim().to_string();
     if term.len() > QUERY_MAX {
@@ -435,7 +423,7 @@ pub(crate) async fn search(State(p): State<Arc<Phone>>, Query(q): Query<Params>)
     for source in sources {
         let (p, tx, term, labels) = (p.clone(), tx.clone(), term.clone(), labels.clone());
         tokio::spawn(async move {
-            let a = answer(p, source, term, labels, include_suggested, limit, yt_gen).await;
+            let a = answer(p, source, term, labels, include_suggested, limit).await;
             let mut line = serde_json::to_string(&a).unwrap_or_default();
             line.push('\n');
             let _ = tx.send(line).await;

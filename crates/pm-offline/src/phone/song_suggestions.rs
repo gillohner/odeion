@@ -672,7 +672,6 @@ pub(crate) async fn smart_suggestions(
     Path(id): Path<String>,
     Query(q): Query<SuggestQuery>,
 ) -> Response {
-    let yt_gen = p.youtube_open_gen();
     let l = match data::load(&p) {
         Ok(l) => l,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -680,7 +679,7 @@ pub(crate) async fn smart_suggestions(
     let Some(sp) = l.smart.get(&id).cloned() else {
         return err(StatusCode::NOT_FOUND, "Smart collection not found");
     };
-    let eval = smart::evaluate_for_suggestions(&p, &l, &sp.rules, yt_gen).await;
+    let eval = smart::evaluate_for_suggestions(&p, &l, &sp.rules).await;
     let all_songs = p.songs.list();
     let by_id: HashMap<i64, &songs::Song> = all_songs.iter().map(|s| (s.id, s)).collect();
     let by_url: HashMap<String, &songs::Song> = all_songs

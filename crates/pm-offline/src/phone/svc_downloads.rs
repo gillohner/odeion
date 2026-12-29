@@ -160,7 +160,6 @@ pub(crate) async fn start(
     Path(source): Path<String>,
     Json(body): Json<Start>,
 ) -> Response {
-    let yt_gen = p.youtube_open_gen();
     if !matches!(
         source.as_str(),
         "tidal" | "qobuz" | "archive" | "podcasts" | "subsonic" | "jellyfin" | "plex"
@@ -244,7 +243,7 @@ pub(crate) async fn start(
             };
             return enqueue_job(p, source, body.id, ep.title, vec![(tr, meta)]);
         }
-        let it = match item::read_item_with_gen(&p, "podcasts", &body.id, yt_gen).await {
+        let it = match item::read_item(&p, "podcasts", &body.id).await {
             Ok(it) => it,
             Err(e) => return source_err(e),
         };
@@ -258,7 +257,7 @@ pub(crate) async fn start(
             let Some((item_id, file)) = pm_sources::archive::parse_track_token(tok) else {
                 return err(StatusCode::BAD_REQUEST, "bad Internet Archive track token");
             };
-            let it = match item::read_item_with_gen(&p, "archive", &item_id, yt_gen).await {
+            let it = match item::read_item(&p, "archive", &item_id).await {
                 Ok(it) => it,
                 Err(e) => return source_err(e),
             };
@@ -273,7 +272,7 @@ pub(crate) async fn start(
             one_songs.truncate(1);
             enqueue_job(p, source, body.id, one_songs[0].1.title.clone(), one_songs)
         } else {
-            let it = match item::read_item_with_gen(&p, "archive", &body.id, yt_gen).await {
+            let it = match item::read_item(&p, "archive", &body.id).await {
                 Ok(it) => it,
                 Err(e) => return source_err(e),
             };
@@ -284,7 +283,7 @@ pub(crate) async fn start(
             enqueue_job(p, source, body.id, it.title, songs)
         }
     } else {
-        let it = match item::read_item_with_gen(&p, &source, &body.id, yt_gen).await {
+        let it = match item::read_item(&p, &source, &body.id).await {
             Ok(it) => it,
             Err(e) => return source_err(e),
         };

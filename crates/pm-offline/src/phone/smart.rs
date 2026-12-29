@@ -230,18 +230,12 @@ pub(crate) async fn pin(
     Json(smart_json(&s)).into_response()
 }
 
-pub(crate) async fn evaluate_for_suggestions(
-    p: &Arc<Phone>,
-    l: &data::Local,
-    rules: &Rules,
-    yt_gen: Option<u64>,
-) -> Value {
-    evaluate(p, l, rules, yt_gen).await
+pub(crate) async fn evaluate_for_suggestions(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
+    evaluate(p, l, rules).await
 }
 
 /// `GET /v1/smart/{id}/tracks`.
 pub(crate) async fn tracks(State(p): State<Arc<Phone>>, Path(id): Path<String>) -> Response {
-    let yt_gen = p.youtube_open_gen();
     let l = match data::load(&p) {
         Ok(l) => l,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -259,7 +253,7 @@ pub(crate) async fn tracks(State(p): State<Arc<Phone>>, Path(id): Path<String>) 
             "network_note": "This version of Odeion can\u{2019}t fill collections with that choice yet.",
         })
     } else {
-        evaluate(&p, &l, &s.rules, yt_gen).await
+        evaluate(&p, &l, &s.rules).await
     };
     Json(json!({
         "playlist": smart_json(&s),
@@ -274,7 +268,6 @@ pub(crate) async fn tracks(State(p): State<Arc<Phone>>, Path(id): Path<String>) 
 
 /// `POST /v1/smart/preview`.
 pub(crate) async fn preview(State(p): State<Arc<Phone>>, Json(rules): Json<Rules>) -> Response {
-    let yt_gen = p.youtube_open_gen();
     let rules = match normalize_rules(rules) {
         Ok(r) => r,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
@@ -283,7 +276,7 @@ pub(crate) async fn preview(State(p): State<Arc<Phone>>, Json(rules): Json<Rules
         Ok(l) => l,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
-    Json(evaluate(&p, &l, &rules, yt_gen).await).into_response()
+    Json(evaluate(&p, &l, &rules).await).into_response()
 }
 
 struct Cand {
@@ -364,7 +357,6 @@ async fn hydrate_cands(
     p: &Arc<Phone>,
     cands: &mut [Cand],
     reqs: Vec<(usize, String, String)>,
-    yt_gen: Option<u64>,
 ) -> Vec<(String, String)> {
     if reqs.is_empty() {
         return Vec::new();
@@ -377,12 +369,7 @@ async fn hydrate_cands(
     let mut stream = futures_util::stream::iter(reqs)
         .map(|(idx, svc, sid)| {
             let p = p.clone();
-            async move {
-                (
-                    idx,
-                    item::cached_service_track_with_gen(&p, &svc, &sid, yt_gen).await,
-                )
-            }
+            async move { (idx, item::cached_service_track(&p, &svc, &sid).await) }
         })
         .buffer_unordered(8);
     while let Ok(Some((idx, meta))) = tokio::time::timeout_at(deadline, stream.next()).await {
@@ -1132,7 +1119,7 @@ fn track_access(p: &Phone, active: ActiveSources, svc: &'static str, sid: String
     }
 }
 
-async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules, yt_gen: Option<u64>) -> Value {
+async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     if !pm_pubky::smart_rules::is_known_reach(&rules.reach) {
         return json!({
             "matched": 0,
@@ -1965,7 +1952,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules, yt_gen: Option
         } else {
             (pre_all.as_slice(), &[][..])
         };
-        let unfinished = hydrate_cands(p, &mut tag_matched, head.to_vec(), yt_gen).await;
+        let unfinished = hydrate_cands(p, &mut tag_matched, head.to_vec()).await;
         for (svc, sid) in unfinished
             .into_iter()
             .chain(tail.iter().map(|(_, svc, sid)| (svc.clone(), sid.clone())))
@@ -2047,7 +2034,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules, yt_gen: Option
         } else {
             (lookups_all.as_slice(), &[][..])
         };
-        let unfinished = hydrate_cands(p, &mut kept, head.to_vec(), yt_gen).await;
+        let unfinished = hydrate_cands(p, &mut kept, head.to_vec()).await;
         for (svc, sid) in unfinished
             .into_iter()
             .chain(tail.iter().map(|(_, svc, sid)| (svc.clone(), sid.clone())))
@@ -2063,7 +2050,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules, yt_gen: Option
             let _ = futures_util::stream::iter(bg_remaining)
                 .map(|(svc, sid)| {
                     let p = p_bg.clone();
-                    async move { item::cached_service_track_with_gen(&p, &svc, &sid, yt_gen).await }
+                    async move { item::cached_service_track(&p, &svc, &sid).await }
                 })
                 .buffer_unordered(8)
                 .collect::<Vec<_>>()
