@@ -214,17 +214,16 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
           const saveBtn = page.locator('.popover.menu:not([hidden]) button', { hasText: 'Save as collection' });
           await saveBtn.waitFor();
           await saveBtn.click();
-          await page.waitForSelector('[data-plplay], #toast', { timeout: 5000 }).catch(() => {});
+          await page.waitForSelector('#toast');
           check(fromQueuePayloads.length === 1, `${at} listener /queue #qmenu Save as collection posts /playlists/from-queue`);
         } else {
           await page.waitForSelector('#qsave');
           await page.click('#qsave');
-          await page.waitForSelector('[data-plplay], #toast', { timeout: 5000 }).catch(() => {});
+          await page.waitForSelector('#toast');
           check(fromQueuePayloads.length === 1, `${at} listener /queue #qsave posts /playlists/from-queue`);
         }
 
         // AI Ask: listener sees #aisavecol and #aisavesmart
-        await fx.go(page, '/queue');
         await page.waitForSelector('#qask');
         await page.click('#qask');
         await page.fill('#aiinput', 'dub');
