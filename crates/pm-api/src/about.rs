@@ -93,7 +93,9 @@ pub(crate) async fn get_json(s: &NodeState, url: &str) -> Option<Value> {
     if !resp.status().is_success() {
         return None;
     }
-    resp.json().await.ok()
+    crate::capped::json(resp, crate::capped::SERVICE_JSON_MAX)
+        .await
+        .ok()
 }
 
 pub(crate) fn urlencode(s: &str) -> String {
@@ -857,5 +859,68 @@ mod tests {
         // A band: inception and dissolution
         let band = serde_json::json!({"claims": {"P571": [t("1985")], "P576": [t("1996")]}});
         assert_eq!(active_years(&band, false).as_deref(), Some("1985–1996"));
+    }
+
+    async fn check_get_json_oversized(stated: bool) {
+        let base = crate::capped::test_http::serve(move |_| crate::capped::test_http::MockReply::Oversized {
+            status: "200 OK",
+            content_type: "application/json",
+            stated_len: stated,
+            prefix: br#"{"ok":true"#,
+            suffix: b"}",
+            total_len: crate::capped::SERVICE_JSON_MAX + 1,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        assert_eq!(get_json(&s, &format!("{base}/x")).await, None);
+    }
+
+    #[tokio::test]
+    async fn get_json_stated_oversized_is_ignored() {
+        check_get_json_oversized(true).await;
+    }
+
+    #[tokio::test]
+    async fn get_json_unstated_oversized_is_ignored() {
+        check_get_json_oversized(false).await;
+    }
+
+    #[tokio::test]
+    async fn normal_and_status_errors_stay_the_same() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mode = std::sync::Arc::new(AtomicUsize::new(0));
+        let m = mode.clone();
+        let base = crate::capped::test_http::serve(move |_| match m.load(Ordering::SeqCst) {
+            0 => crate::capped::test_http::MockReply::Small("401 Unauthorized", "text/plain", Vec::new()),
+            1 => crate::capped::test_http::MockReply::Small("404 Not Found", "text/plain", Vec::new()),
+            2 => {
+                crate::capped::test_http::MockReply::Small("429 Too Many Requests", "text/plain", Vec::new())
+            }
+            3 => crate::capped::test_http::MockReply::Small(
+                "503 Service Unavailable",
+                "text/plain",
+                Vec::new(),
+            ),
+            _ => crate::capped::test_http::MockReply::Small(
+                "200 OK",
+                "application/json",
+                br#"{"ok":true}"#.to_vec(),
+            ),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        for step in [0, 1, 2, 3] {
+            mode.store(step, Ordering::SeqCst);
+            assert_eq!(
+                get_json(&s, &format!("{base}/x")).await,
+                None,
+                "status step {step}"
+            );
+        }
+        mode.store(4, Ordering::SeqCst);
+        assert_eq!(
+            get_json(&s, &format!("{base}/x")).await,
+            Some(serde_json::json!({"ok": true}))
+        );
     }
 }

@@ -41,6 +41,7 @@ pub fn private_files(
     ] {
         v.push(data_dir.join(name));
     }
+    v.push(data_dir.join("librespot").join("credentials.json"));
     v
 }
 
@@ -83,7 +84,7 @@ pub fn tighten(data_dir: &Path, files: &[PathBuf]) -> Tightened {
         if !kind_ok {
             return;
         }
-        if !dir {
+        if p != root {
             // Its real folder, links in the path resolved: inside the data folder, or not ours
             let inside = p
                 .parent()
@@ -107,6 +108,11 @@ pub fn tighten(data_dir: &Path, files: &[PathBuf]) -> Tightened {
     };
     // The folder: no reading or writing by others; searching stays
     fix(&root, !0o066, 0o711, true);
+    for name in ["librespot", "soloist"] {
+        let sub = root.join(name);
+        fix(&sub, 0o7700, 0o700, true);
+        fix(&sub.join("cache"), 0o7700, 0o700, true);
+    }
     for f in files {
         fix(f, 0o7700, 0o600, false);
     }
@@ -286,5 +292,46 @@ mod tests {
                 .all(|(p, _, _)| p == &data.canonicalize().unwrap()),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn librespot_and_soloist_folders_and_credentials_become_the_nodes_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o711)).unwrap();
+        let librespot = data.join("librespot");
+        let lcache = librespot.join("cache");
+        let creds = librespot.join("credentials.json");
+        let soloist = data.join("soloist");
+        let scache = soloist.join("cache");
+        for d in [&librespot, &lcache, &soloist, &scache] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(&creds, "{}").unwrap();
+        std::fs::set_permissions(&creds, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let outside = dir.path().join("outside-soloist");
+        std::fs::create_dir_all(outside.join("cache")).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(outside.join("cache"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data_link = dir.path().join("data-link");
+        std::fs::create_dir(&data_link).unwrap();
+        std::os::unix::fs::symlink(&outside, data_link.join("soloist")).unwrap();
+
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let db = data.join("library.sqlite");
+        let secret = data.join("pubky-session.secret");
+        tighten(&data, &private_files(&data, &db, None, &secret));
+        for d in [&librespot, &lcache, &soloist, &scache] {
+            assert_eq!(mode(d), 0o700, "{d:?}");
+        }
+        assert_eq!(mode(&creds), 0o600);
+        assert_eq!(mode(&data), 0o711);
+
+        tighten(&data_link, &private_files(&data_link, &db, None, &secret));
+        assert_eq!(mode(&outside), 0o755);
+        assert_eq!(mode(&outside.join("cache")), 0o755);
     }
 }

@@ -95,7 +95,11 @@ pub(crate) async fn get_json(
         // Recommendations not computed yet
         StatusCode::NO_CONTENT => Ok(None),
         StatusCode::NOT_FOUND => Err(ApiError::not_found("ListenBrainz has no such user or playlist")),
-        st if st.is_success() => Ok(Some(resp.json().await.map_err(|e| upstream(e.without_url()))?)),
+        st if st.is_success() => Ok(Some(
+            crate::capped::json(resp, crate::capped::SERVICE_JSON_MAX)
+                .await
+                .map_err(upstream)?,
+        )),
         st => Err(upstream(format!("{path} answered {st}"))),
     }
 }
@@ -715,4 +719,89 @@ pub(crate) async fn import_playlist(
         playlist: Some(detail),
         ..Default::default()
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn check_get_json_oversized(stated: bool) {
+        let base = crate::capped::test_http::serve(move |_| crate::capped::test_http::MockReply::Oversized {
+            status: "200 OK",
+            content_type: "application/json",
+            stated_len: stated,
+            prefix: br#"{"payload":{}"#,
+            suffix: b"}",
+            total_len: crate::capped::SERVICE_JSON_MAX + 1,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        *s.listenbrainz_base.write().unwrap() = base;
+        let e = get_json(&s, "/1/user/u/listens", None, &[]).await.unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SERVICE_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn get_json_stated_oversized_is_refused() {
+        check_get_json_oversized(true).await;
+    }
+
+    #[tokio::test]
+    async fn get_json_unstated_oversized_is_refused() {
+        check_get_json_oversized(false).await;
+    }
+
+    #[tokio::test]
+    async fn normal_and_status_errors_stay_the_same() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mode = Arc::new(AtomicUsize::new(0));
+        let m = mode.clone();
+        let base = crate::capped::test_http::serve(move |_| match m.load(Ordering::SeqCst) {
+            0 => crate::capped::test_http::MockReply::Small("204 No Content", "text/plain", Vec::new()),
+            1 => crate::capped::test_http::MockReply::Small("404 Not Found", "text/plain", Vec::new()),
+            2 => crate::capped::test_http::MockReply::Small("401 Unauthorized", "text/plain", Vec::new()),
+            3 => {
+                crate::capped::test_http::MockReply::Small("429 Too Many Requests", "text/plain", Vec::new())
+            }
+            4 => crate::capped::test_http::MockReply::Small(
+                "503 Service Unavailable",
+                "text/plain",
+                Vec::new(),
+            ),
+            _ => crate::capped::test_http::MockReply::Small(
+                "200 OK",
+                "application/json",
+                br#"{"payload":{"count":1}}"#.to_vec(),
+            ),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        *s.listenbrainz_base.write().unwrap() = base;
+        mode.store(0, Ordering::SeqCst);
+        assert_eq!(get_json(&s, "/1/user/u/listens", None, &[]).await.unwrap(), None);
+        mode.store(1, Ordering::SeqCst);
+        assert_eq!(
+            get_json(&s, "/1/user/u/listens", None, &[])
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::NOT_FOUND
+        );
+        for (step, code) in [(2, "401"), (3, "429"), (4, "503")] {
+            mode.store(step, Ordering::SeqCst);
+            let e = get_json(&s, "/1/user/u/listens", None, &[]).await.unwrap_err();
+            assert!(e.message.contains(code), "{code}: {}", e.message);
+        }
+        mode.store(5, Ordering::SeqCst);
+        assert_eq!(
+            get_json(&s, "/1/user/u/listens", None, &[])
+                .await
+                .unwrap()
+                .unwrap()["payload"]["count"],
+            1
+        );
+    }
 }

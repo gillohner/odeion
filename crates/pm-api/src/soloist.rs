@@ -342,6 +342,13 @@ fn record_health(lib: &Arc<pm_library::LibraryLock>, ok: bool, detail: String) {
     save(&lib, &st);
 }
 
+/// Create `dir` and its `cache` folder readable by the node's user only.
+fn prepare_dirs(dir: &Path) -> Result<(), String> {
+    crate::imports::ensure_private_dir(dir)
+        .and_then(|()| crate::imports::ensure_private_dir(&dir.join("cache")))
+        .map_err(|e| format!("Making {}: {e}", dir.display()))
+}
+
 /// Start Soloist for this node, supervised: the watcher thread restarts it after a crash (with a
 /// pause, up to five times in a row), stops on an expired build, and records why it stopped.
 pub fn start(s: &NodeState) -> Result<(), String> {
@@ -361,7 +368,7 @@ pub fn start(s: &NodeState) -> Result<(), String> {
         st.device_name.trim().to_string()
     };
     let dir = soloist_dir(s);
-    std::fs::create_dir_all(dir.join("cache")).map_err(|e| format!("Making {}: {e}", dir.display()))?;
+    prepare_dirs(&dir)?;
     #[cfg(unix)]
     stop_stale(&dir);
     let generation = {
@@ -1155,5 +1162,17 @@ mod tests {
         );
         assert_eq!(tail_detail(&["".into(), "a".into(), "b".into()]), ": a · b");
         assert_eq!(tail_detail(&[]), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn soloist_folders_are_the_nodes_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sdir = dir.path().join("soloist");
+        prepare_dirs(&sdir).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&sdir), 0o700);
+        assert_eq!(mode(&sdir.join("cache")), 0o700);
     }
 }
