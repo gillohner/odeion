@@ -2304,8 +2304,40 @@ pub(crate) struct CollectionQuery {
     refresh: Option<u8>,
 }
 
+fn artist_hit(id: &str, title: String, downloads: Option<u64>, image: Option<String>) -> SourceHit {
+    SourceHit {
+        id: format!("artist:{id}"),
+        title,
+        creator: None,
+        year: None,
+        downloads,
+        image,
+        kind: "artist".into(),
+        duration_ms: None,
+        library_artist_id: None,
+        isrc: None,
+        upc: None,
+        library_track_id: None,
+        library_album_id: None,
+        uri: None,
+        album: None,
+        album_url: None,
+        url: tidal_url("artist", id),
+    }
+}
+
 /// Artist hits with their portrait, by id (≤ 20 per call).
 pub(crate) async fn artist_hits(s: &NodeState, ids: &[String]) -> Result<Vec<SourceHit>, ApiError> {
+    if let Some((v1, sess)) = unofficial_v1(s).await {
+        let mut out = Vec::with_capacity(ids.len().min(20));
+        for id in ids.iter().take(20) {
+            let aid = id.strip_prefix("artist:").unwrap_or(id);
+            let m = pm_sources::tidal::catalog::describe_item(&s.http_client(), &v1, &sess, "artist", aid)
+                .await?;
+            out.push(artist_hit(aid, m.title, None, m.image));
+        }
+        return Ok(out);
+    }
     let mut q: Vec<(&str, String)> = vec![("countryCode", country(s)), ("include", "profileArt".into())];
     for id in ids.iter().take(20) {
         q.push(("filter[id]", id.clone()));
@@ -2318,25 +2350,12 @@ pub(crate) async fn artist_hits(s: &NodeState, ids: &[String]) -> Result<Vec<Sou
             a.iter()
                 .filter_map(|ar| {
                     let id = ar["id"].as_str()?;
-                    Some(SourceHit {
-                        id: format!("artist:{id}"),
-                        title: ar["attributes"]["name"].as_str().unwrap_or("").to_string(),
-                        creator: None,
-                        year: None,
-                        downloads: ar["attributes"]["numberOfFollowers"].as_u64(),
-                        image: profile_art_url(&inc, ar),
-                        kind: "artist".into(),
-                        duration_ms: None,
-                        library_artist_id: None,
-                        isrc: None,
-                        upc: None,
-                        library_track_id: None,
-                        library_album_id: None,
-                        uri: None,
-                        album: None,
-                        album_url: None,
-                        url: tidal_url("artist", id),
-                    })
+                    Some(artist_hit(
+                        id,
+                        ar["attributes"]["name"].as_str().unwrap_or("").to_string(),
+                        ar["attributes"]["numberOfFollowers"].as_u64(),
+                        profile_art_url(&inc, ar),
+                    ))
                 })
                 .collect()
         })

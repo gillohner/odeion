@@ -833,6 +833,47 @@ async fn mb_album_keeps_target_and_builtin_tidal_app_uses_unofficial_facts() {
                 }))
                 .into_response();
             }
+            if path == "/v1/artists/7777" {
+                return Json(json!({
+                    "id": 7777,
+                    "name": "Cold Unofficial Artist",
+                    "picture": "11111111-2222-3333-4444-555555555555"
+                }))
+                .into_response();
+            }
+            if path == "/v1/artists/7777/albums" {
+                let items = if query.contains("EPSANDSINGLES") {
+                    json!([])
+                } else {
+                    json!([{
+                        "id": 7778,
+                        "title": "Cold Album",
+                        "type": "ALBUM",
+                        "releaseDate": "2020-01-01"
+                    }])
+                };
+                return Json(json!({
+                    "items": items,
+                    "totalNumberOfItems": items.as_array().map_or(0, Vec::len)
+                }))
+                .into_response();
+            }
+            if path == "/v1/artists/7777/toptracks" {
+                return Json(json!({
+                    "items": [{
+                        "id": 7779,
+                        "trackNumber": 1,
+                        "title": "Cold Song",
+                        "duration": 200,
+                        "streamReady": true,
+                        "allowStreaming": true,
+                        "artist": {"id": 7777, "name": "Cold Unofficial Artist"},
+                        "album": {"id": 7778, "title": "Cold Album"}
+                    }],
+                    "totalNumberOfItems": 1
+                }))
+                .into_response();
+            }
             let target = if query.is_empty() {
                 format!("{up}{path}")
             } else {
@@ -934,4 +975,18 @@ async fn mb_album_keeps_target_and_builtin_tidal_app_uses_unofficial_facts() {
     assert_eq!(pg["plays_from"]["service"], "tidal", "{pg}");
     assert_eq!(pg["songs"][0]["title"], "Death on Two Legs", "{pg}");
     assert_ne!(pg["pending"], true, "{pg}");
+
+    // Cold TIDAL artist page under built-in TIDAL app + unofficial session gets name and contents
+    let (code, pg) = call(&app, "GET", "/v1/item/artist/tidal-7777", None).await;
+    assert_eq!(code, StatusCode::OK, "{pg}");
+    assert_eq!(
+        pg["title"], "Cold Unofficial Artist",
+        "cold TIDAL artist with unofficial session must not be Untitled: {pg}"
+    );
+    assert!(
+        pg["image"].as_str().is_some_and(|u| u.contains("11111111")),
+        "cold TIDAL artist portrait must come through: {pg}"
+    );
+    assert_eq!(pg["albums"][0]["title"], "Cold Album", "{pg}");
+    assert_eq!(pg["songs"][0]["title"], "Cold Song", "{pg}");
 }
