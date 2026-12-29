@@ -783,6 +783,7 @@
           };
           bmP.then(drawFollowSlot);
           let shTags = [];
+          let shTagsSeq = 0;
           const drawShTags = () => {
             const box = $('#shtags', main);
             if (!box || !live()) return;
@@ -790,21 +791,36 @@
             $$('[data-shtag-open]', box).forEach((b) => b.onclick = () => setView('tag', b.dataset.shtagOpen));
             const tb = $('#shtag', box);
             if (tb) tb.onclick = () => {
-              openTagDialog({ uri: sp.summary.link }, sp.summary.name, {
-                onDone: async (ch) => {
+              const was = document.activeElement === tb;
+              const act = watchAct(was, 'dialog');
+              let active = true;
+              let doneWait = null;
+              const waitDone = async () => {
+                for (let p; (p = doneWait);) {
+                  await Promise.resolve(p);
+                  if (p === doneWait) break;
+                }
+              };
+              return openTagDialog({ uri: sp.summary.link }, sp.summary.name, {
+                onDone: (ch) => {
                   if (!ch || !live()) return;
-                  const res = await api('GET', `/tags?uri=${encodeURIComponent(sp.summary.link)}`).catch(() => null);
-                  if (live() && res) {
-                    shTags = res.tags || [];
-                    drawShTags();
-                    const nt = $('#shtag', box);
-                    if (nt && lostFocus()) nt.focus({ preventScroll: true });
-                  }
+                  const readSeq = ++shTagsSeq;
+                  doneWait = api('GET', `/tags?uri=${encodeURIComponent(sp.summary.link)}`).then((res) => {
+                    if (live() && res && readSeq === shTagsSeq) {
+                      shTags = res.tags || [];
+                      drawShTags();
+                      if (was && active && !act.acted() && lostFocus()) {
+                        const nt = $('#shtag', box);
+                        if (nt) nt.focus({ preventScroll: true });
+                      }
+                    }
+                  }).catch(() => {});
                 },
-              });
+              }).finally(() => waitDone().finally(() => { active = false; act.stop(); }));
             };
           };
-          shTagsP.then((res) => { if (!live()) return; shTags = (res && res.tags) || []; drawShTags(); });
+          const initTagsSeq = shTagsSeq;
+          shTagsP.then((res) => { if (!live() || shTagsSeq !== initTagsSeq) return; shTags = (res && res.tags) || []; drawShTags(); });
           const sha = $('#shauthor'); if (sha) { sha.onclick = inAppClick(() => setView('person', a.user)); fillAuthorNames(sha); }
           break;
         }
@@ -1341,7 +1357,8 @@
               ...(t.connect && t.connect.length ? [{ label: `Connect ${t.connect.map((c) => SERVICE_NAMES[c] || c).join(' or ')}`, icon: 'plus', run: () => setView('sources', connectArg(t.connect)) }] : []),
               ...(t.id ? [{ label: 'Find another version', icon: 'disc', run: () => setView('item', { kind: 'song', id: t.id }) }] : [])]);
           });
-          const visBusy = () => plBusy.has('vis:' + plId);
+          const visKey = 'vis:' + plId;
+          const visBusy = () => plBusy.has(visKey);
           const applyVis = async (nextPub, r, was, act, gen, { note = null, to = null } = {}) => {
             const rSum = (r && r.summary) || {};
             toast(
@@ -1367,26 +1384,31 @@
               }
             }
           };
-          const saveVis = async (nextPub, keepOnOk = false) => {
+          const saveVis = async (nextPub, keepOnOk = false, onLock = null) => {
             if (visBusy()) { toast('Still updating sharing…', 'wait'); return null; }
             let ok = false;
-            plBusy.add('vis:' + plId);
+            plBusy.add(visKey);
+            if (onLock) onLock(true);
             try {
               const res = await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: nextPub });
               ok = true;
               return res;
             } finally {
-              if (!(ok && keepOnOk)) plBusy.delete('vis:' + plId);
+              if (!(ok && keepOnOk)) {
+                plBusy.delete(visKey);
+                if (onLock) onLock(false);
+              }
             }
           };
           const setVis = async (nextPub, had = false) => {
             const gen = navGen;
             const was = had || document.activeElement === $('#plshare', main);
             const act = watchAct(was, 'dialog');
+            let locked = false;
             try {
-              const r = await saveVis(nextPub, true);
+              const r = await saveVis(nextPub, true, (v) => { locked = v; });
               if (r) await applyVis(nextPub, r, was, act, gen);
-            } catch (e) { toast(e.message, 'error'); } finally { plBusy.delete('vis:' + plId); act.stop(); }
+            } catch (e) { toast(e.message, 'error'); } finally { if (locked) plBusy.delete(visKey); act.stop(); }
           };
           const askPubkyAccount = async (forTag = false, needShare = false) => {
             const gen = navGen;
@@ -1427,9 +1449,11 @@
           const startAskShare = (forTag, was, act, gen, visOpts = {}) => {
             let pending = null;
             let settled = false;
+            let locked = false;
             const run = askShare(forTag, (isClosed) => {
+              settled = false;
               pending = (async () => {
-                const res = await saveVis(true, true);
+                const res = await saveVis(true, true, (v) => { locked = v; });
                 if (isClosed() && res) {
                   const opts = forTag && !(res.summary && res.summary.synced)
                     ? { note: phoneMode() ? 'Sharing on Pubky. You can tag it once synced.' : 'Shared. You can tag it once your homeserver has it.', ...visOpts }
@@ -1440,7 +1464,7 @@
               })().finally(() => { settled = true; });
               return pending;
             });
-            const release = () => { plBusy.delete('vis:' + plId); };
+            const release = () => { if (locked) { locked = false; plBusy.delete(visKey); } };
             const stop = () => {
               if (pending && !settled) pending.catch(() => {}).finally(() => { release(); act.stop(); });
               else { release(); act.stop(); }
