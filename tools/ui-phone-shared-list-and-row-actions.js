@@ -136,13 +136,15 @@ const fixtures = {
         const stacked = phone && cfg.zoom > 1;
         check(hero.art === (stacked ? 96 : phone ? 112 : 220) && (stacked ? hero.stacked : hero.beside) && !hero.over.length && !hero.out.length && hero.doc <= 0 && hero.main <= 0, `${cfg.name}: a shared collection's header with a long title fits, no part over another (${JSON.stringify(hero)})`);
         if (phone) check(hero.tagsLine, `${cfg.name}: its tags have a line of their own under the buttons, as wide as the header (${JSON.stringify(hero)})`);
-        // (the tags stand in several lines at 320 px: each reaches 44 px, at most half of the 8 px to the line above and under it)
-        const tagReach = await page.evaluate(() => [...document.querySelectorAll('#shtags .chip')].map((c) => {
+        // (the tags stand in several lines at 320 px: each reaches 44 px, at most half of the 12 px to the line above and under it)
+        const tagReach = await page.evaluate(() => [...document.querySelectorAll('#shtags .ptag:not(.ptag-add)')].map((c) => {
           c.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = c.getBoundingClientRect(); const x = r.left + r.width / 2; const on = (y) => { const t = document.elementFromPoint(x, y); return !!t && c.contains(t); };
           let up = 0; while (up < 40 && on(r.top - up - 0.5)) up += 0.5; let down = 0; while (down < 40 && on(r.bottom + down + 0.5)) down += 0.5;
           return { top: Math.round(r.top + scrollY), all: on(r.top + 1) && on(r.bottom - 0.75), h: r.height + up + down, up, down };
         }));
-        if (phone) check(tagReach.length === 4 && tagReach.every((t) => t.all && t.h >= 43.5 && t.up <= 4 && t.down <= 4) && (cfg.name !== '320-phone' || new Set(tagReach.map((t) => t.top)).size > 1), `${cfg.name}: every tag takes a press on all of its height and reaches 44 px, also in several lines (${JSON.stringify(tagReach)})`);
+        if (phone) check(tagReach.length === 3 && tagReach.every((t) => t.all && t.h >= 43.5 && t.up <= 6.5 && t.down <= 6.5) && (cfg.name !== '320-phone' || new Set(tagReach.map((t) => t.top)).size > 1), `${cfg.name}: every tag takes a press on all of its height and reaches 44 px, also in several lines (${JSON.stringify(tagReach)})`);
+        const shPlus = phone ? await page.evaluate(() => { const p = document.querySelector('#shtags .ptag-add'); if (!p) return null; p.scrollIntoView({ block: 'center', behavior: 'instant' }); const r = p.getBoundingClientRect(); const cx = r.left + r.width / 2, cy = r.top + r.height / 2; const on = (x, y) => { const h = document.elementFromPoint(x, y); return !!h && (h === p || p.contains(h)); }; const out = (sx, sy) => { let d = 0; while (d < 40 && on(cx + sx * (d + 0.5), cy + sy * (d + 0.5))) d += 0.5; return d; }; return { rw: out(-1, 0) + out(1, 0), rh: out(0, -1) + out(0, 1) }; }) : null;
+        if (phone) check(shPlus && shPlus.rw >= 43.5 && shPlus.rh >= 43.5, `${cfg.name}: #shtags + button reaches 44x44 px (${JSON.stringify(shPlus)})`);
         if (phone) check(!hero.small.length && hero.author, `${cfg.name}: its buttons and the author's link are 44 px (${JSON.stringify(hero)})`);
         await page.screenshot({ path: path.join(SHOTS, `shared-one-${cfg.name}.png`) });
       } finally { await context.close(); }

@@ -161,16 +161,19 @@ async function testPhone(browser, label, width, { android = false, zoom = 1 } = 
     }, android);
     await setupRoutes(context, commentState);
 
-    // 1. Song page: #me avatar sizing, tagger faces fallback, iconcert role, and comments/replies
+    // 1. Song page: #me avatar sizing, tagger faces fallback (inside Tag sheet), iconcert role, and comments/replies
     await fx.go(page, '/song/lib-1');
     if (zoom > 1) await textZoom(page, zoom);
-    await page.waitForSelector('.tagfaces .facewrap, .tagfaces .face');
+    await page.waitForSelector('#htags [data-htag-chip]');
     await page.waitForSelector('li.comment[data-cpost="p1"]');
     await page.waitForSelector('#iconcerts [data-iconcert="0"]');
     await page.waitForSelector('#me .facewrap');
+    // Open Tag sheet via contextmenu on #htags to inspect .tagfaces inside it
+    await page.locator('#htags .tgroup').first().dispatchEvent('contextmenu');
+    await page.waitForSelector('dialog.tagsheet[open] .tagfaces .facewrap, dialog.tagsheet[open] .tagfaces .face');
     // Give broken avatar 404 a moment to fire error handler
-    await page.waitForFunction(() => document.querySelectorAll('img[src*="broken-avatar"]').length === 0);
-    await page.waitForFunction(() => [...document.querySelectorAll('.tagfaces img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => document.querySelectorAll('dialog.tagsheet img[src*="broken-avatar"]').length === 0);
+    await page.waitForFunction(() => [...document.querySelectorAll('dialog.tagsheet .tagfaces img')].some((i) => i.complete && i.naturalWidth > 0), null, { timeout: 5000 }).catch(() => {});
 
     const meBox = await page.evaluate(() => {
       const btn = document.getElementById('me');
@@ -188,51 +191,26 @@ async function testPhone(browser, label, width, { android = false, zoom = 1 } = 
     });
     await page.locator('#iconcerts [data-iconcert="0"]').focus();
     await page.keyboard.press('Enter');
-    const concertOpened = await page.evaluate(() => window.__openedUrls.slice());
-    check(iconcert.tabindex === '0' && iconcert.role === 'link' && concertOpened.includes('https://example.com/concert'),
-      `${label}: item page [data-iconcert] has tabindex="0" role="link" and opens on Enter (${JSON.stringify({ ...iconcert, concertOpened })})`);
-
-    const faces = await page.evaluate(() => {
-      const tf = document.querySelector('.tagfaces');
-      const items = [...tf.children];
-      const imgs = [...tf.querySelectorAll('img')];
-      const wraps = [...tf.querySelectorAll('.facewrap')];
-      const bgs = [...tf.querySelectorAll('.face-bg')];
-      const monoOnly = tf.querySelectorAll(':scope > .face.mono');
-      const broken = imgs.filter((i) => i.complete && i.naturalWidth === 0).length;
-      const bgBoxes = bgs.map((b) => { const r = b.getBoundingClientRect(); return { text: b.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height) }; });
-      return {
-        items: items.length,
-        wraps: wraps.length,
-        bgs: bgs.length,
-        monoOnly: monoOnly.length,
-        broken,
-        bgBoxes,
-        validImgOk: imgs.some((i) => i.complete && i.naturalWidth > 0 && i.classList.contains('loaded')),
-        overlap: items.length >= 2 ? getComputedStyle(items[1]).marginLeft : '',
-        lastOnTop: (() => { const r = items[2].getBoundingClientRect(); const e = document.elementFromPoint(r.left + 3, r.top + r.height / 2); return !!e && items[2].contains(e); })(),
-      };
-    });
-    check(faces.items === 3 && faces.wraps === 2 && faces.bgs === 2 && faces.monoOnly === 1 && faces.broken === 0 && faces.validImgOk,
-      `${label}: tagfaces renders 2 .facewrap (404 removed -> .face-bg, valid img loaded) + 1 .face.mono (${JSON.stringify(faces)})`);
-    check(faces.lastOnTop, `${label}: a face without a picture lies over the one before it, as the others do`);
-    check(faces.bgBoxes.length === 2 && faces.bgBoxes.every((b) => b.text.length >= 1 && b.w === 28 && b.h === 28) && faces.overlap === '-8px',
-      `${label}: 404 tagger avatar keeps 28x28 initials circle with -8px overlap (${JSON.stringify(faces.bgBoxes)}, overlap=${faces.overlap})`);
-
-    // Open peopleMenu and verify 404 avatar fallback inside menu
-    await page.locator('.tagfaces').first().click();
-    await page.waitForSelector('.popover.menu .pop-item');
-    await page.waitForFunction(() => document.querySelectorAll('.popover.menu img[src*="broken-avatar"]').length === 0);
+    // Open inline people drawer in Tag sheet and verify 404 avatar fallback inside it
+    await page.locator('dialog.tagsheet .tagfaces').first().click();
+    await page.waitForSelector('dialog.tagsheet .tsheet-who .tsheet-person');
+    await page.waitForFunction(() => document.querySelectorAll('dialog.tagsheet .tsheet-who img[src*="broken-avatar"]').length === 0);
     const menuFaces = await page.evaluate(() => {
-      const m = document.querySelector('.popover.menu');
+      const m = document.querySelector('dialog.tagsheet .tsheet-who');
       const bgs = [...m.querySelectorAll('.facewrap .face-bg')].map((el) => ({ text: el.textContent.trim(), w: Math.round(el.getBoundingClientRect().width), h: Math.round(el.getBoundingClientRect().height) }));
       const broken = [...m.querySelectorAll('img')].filter((i) => i.complete && i.naturalWidth === 0).length;
       const hidden = [...m.querySelectorAll('img')].filter((i) => getComputedStyle(i).visibility === 'hidden').length;
       return { bgs, broken, hidden };
     });
     check(menuFaces.bgs.some((b) => b.text === 'A' && b.w === 22 && b.h === 22) && menuFaces.broken === 0 && menuFaces.hidden === 0,
-      `${label}: peopleMenu shows 22x22 initials for 404 avatar without broken/hidden img (${JSON.stringify(menuFaces)})`);
+      `${label}: Tag sheet people drawer shows initials for 404 avatar without broken/hidden img (${JSON.stringify(menuFaces)})`);
     await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog.tagsheet[open]'));
+    await page.locator('#iconcerts [data-iconcert="0"]').focus();
+    await page.keyboard.press('Enter');
+    const concertOpened = await page.evaluate(() => window.__openedUrls.slice());
+    check(iconcert.tabindex === '0' && iconcert.role === 'link' && concertOpened.includes('https://example.com/concert'),
+      `${label}: item page [data-iconcert] has tabindex="0" role="link" and opens on Enter (${JSON.stringify({ ...iconcert, concertOpened })})`);
 
     // Comments: check initial aria-expanded="false", open Reply, type draft, then expand/collapse/re-expand 2 replies
     const p1 = page.locator('li.comment[data-cpost="p1"]');

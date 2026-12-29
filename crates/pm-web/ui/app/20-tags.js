@@ -4,7 +4,7 @@
   const TAG_D1_KEY = 'pm.tagPublicNoticeSeen';
   const hasSeenTagNotice = () => { try { return localStorage.getItem(TAG_D1_KEY) === '1'; } catch { return false; } };
   const markTagNoticeSeen = () => { try { localStorage.setItem(TAG_D1_KEY, '1'); } catch { /* private mode */ } };
-  const canTag = () => offers('tags') && !signedOut() && !accountForgotten && (isOwner() || isListener());
+  const canTag = () => offers('tags') && !signedOut() && !accountForgotten && !(state.me && (state.me.role === 'party_guest' || state.me.role === 'guest')) && (can('own') || can('owner_music'));
   const cleanTag = (raw) => String(raw || '').trim().replace(/^#+/, '').toLowerCase();
   const invalidateTagCaches = () => {
     if (typeof tagLabels !== 'undefined' && tagLabels) tagLabels.mine = null;

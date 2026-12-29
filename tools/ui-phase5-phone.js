@@ -569,9 +569,13 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
         }
 
         // 6b. Song page /song/tidal-123 resolves discover/uri faces map + batch /v1/profiles cleanly
+        const discP = page.waitForResponse((r) => r.url().includes('/v1/discover/uri'));
         await fx.go(page, '/song/tidal-123');
-        await page.locator('#htags [data-htag-open="dub"]').waitFor();
-        await page.locator('#htags [data-htag-faces][data-label="dub"] .face').first().waitFor();
+        await discP;
+        await page.locator('#htags [data-htag-chip="dub"]').waitFor();
+        await page.locator('#htags .tgroup').first().dispatchEvent('contextmenu');
+        await page.locator('dialog.tagsheet [data-tsheet-faces][data-label="dub"] .face').first().waitFor();
+        await page.keyboard.press('Escape');
         await fx.cleanCopy(page);
         check(!state.hits.some((h) => h.v === '/profiles' && (h.q || '').includes('object')), `${at}: Item tag faces do not query [object Object]`);
         check(state.hits.some((h) => h.v === '/profiles' && (h.q || '').includes(BEN)), `${at}: Item tag faces hydrate via batch /v1/profiles`);

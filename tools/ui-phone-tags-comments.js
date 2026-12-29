@@ -48,7 +48,7 @@ const fixtures = {
   '/discover/uri': {
     body: {
       uri: SONG, indexed: true, taggers: 9,
-      tags: [['a', 3], ['abcdefghijklmnopqrst', 2], ['frenchcore', 7], ['hardcore', 5], ['melodic', 3], ['uptempo', 2], ['classical', 2], ['dutch', 1]],
+      tags: [['a', 3], ['abcdefghijklmnopqrst', 2], ['frenchcore', 7], ['hardcore', 5], ['melodic', 3], ['uptempo', 2], ['classical', 2], ['dutch', 1], ['trance', 1], ['techno', 1], ['ambient', 1], ['house', 1], ['breakbeat', 1], ['jungle', 1]],
       faces: { abcdefghijklmnopqrst: P.slice(0, 5), a: [P[0]], frenchcore: P.slice(0, 5), hardcore: [P[1]], melodic: P.slice(2, 4) },
     },
   },
@@ -140,31 +140,39 @@ async function checkAlbumTagsAndComments(browser, { width, android = false, touc
     await page.waitForSelector('#htags .ptag');
     await page.waitForSelector('#icomments .comment');
     // (the public tags and their faces are read after your own)
-    await page.waitForFunction(() => !document.querySelector('#htags .tag-skel') && document.querySelector('#htags .tagfaces'), null, { timeout: 6000 });
+    await page.waitForFunction(() => !document.querySelector('#htags .tag-skel') && document.querySelector('#htags .ptag[data-htag-chip]'), null, { timeout: 6000 });
     if (zoom) { await textZoom(page, 170); await page.waitForTimeout(100); }
 
     const more = page.locator('#htags [data-htag-more]').first();
     const hasMore = await more.count() && await more.isVisible();
-    check(hasMore, `${at} album +N more is shown (${hasMore})`);
+    check(hasMore, `${at} album +N is shown (${hasMore})`);
     if (hasMore) {
       const mBoxes = await measureEls(page, '#htags [data-htag-more]');
-      check(mBoxes.length > 0 && mBoxes.every(tagOk), `${at} album +N more reaches 44 px and is clean (${tagSays(mBoxes)})`);
-      await more.click();
+      check(mBoxes.length > 0 && mBoxes.every(tagOk), `${at} album +N reaches 44 px and is clean (${tagSays(mBoxes)})`);
     }
 
-    const parts = await measureEls(page, '#htags :is(button.ptag:not(.ptag-add), .chiplink, .chipx, .tagfaces)');
+    const parts = await measureEls(page, '#htags button.ptag:not(.ptag-add)');
     check(parts.length > 0 && parts.every((p) => tagOk(p)),
-      `${at} album tag chips/links/x/move/faces reach 44 px (${tagSays(parts)})`);
-
-    const kinds = await page.evaluate(() => ['button.ptag:not(.ptag-add)', '.chiplink', '[data-htag-del]', '[data-htag-move]', '.tagfaces'].filter((s) => ![...document.querySelectorAll(`#htags ${s}`)].some((e) => e.getClientRects().length)));
-    check(!kinds.length, `${at} album: every kind of tag control was measured (missing: ${kinds.join(', ') || 'none'})`);
-    // The faces stay inside their button, clear of the × beside a long tag
-    const spill = await page.evaluate(() => [...document.querySelectorAll('#htags .tagfaces')].filter((f) => f.getClientRects().length).map((f) => { const b = f.getBoundingClientRect(); return Math.max(0, ...[...f.children].map((c) => { const r = c.getBoundingClientRect(); return Math.max(b.left - r.left, r.right - b.right); })); }));
-    check(spill.every((x) => x < 1), `${at} album: faces stay inside their button (${spill.map((x) => x.toFixed(1)).join(', ')})`);
+      `${at} album small-view tag chips reach 44 px (${tagSays(parts)})`);
 
     const plus = await measureEls(page, '#htags .ptag-add');
-    check(plus.length >= 1 && plus.every((p) => Math.abs(p.w - 36) < 0.6 && Math.abs(p.h - 32) < 0.6 && p.rw >= 43.5 && p.rh >= 43.5),
-      `${at} album .ptag-add stays 36x32 drawn with >= 44 reach (${plus.map((p) => `${p.w.toFixed(1)}x${p.h.toFixed(1)}->${p.rw.toFixed(1)}x${p.rh.toFixed(1)}`).join(', ')})`);
+    check(plus.length === 1 && plus.every((p) => Math.abs(p.w - 38) < 0.6 && Math.abs(p.h - 32) < 0.6 && p.rw >= 43.5 && p.rh >= 43.5),
+      `${at} album .ptag-add stays 38x32 drawn with >= 44 reach (${plus.map((p) => `${p.w.toFixed(1)}x${p.h.toFixed(1)}->${p.rw.toFixed(1)}x${p.rh.toFixed(1)}`).join(', ')})`);
+
+    if (hasMore) {
+      await more.click();
+      await page.waitForSelector('dialog.tagsheet[open] .tagfaces');
+      const sheetKinds = await page.evaluate(() => ['[data-tsheet-open]', '[data-tsheet-del]', '[data-tsheet-move]', '.tagfaces'].filter((s) => ![...document.querySelectorAll(`dialog.tagsheet ${s}`)].some((e) => e.getClientRects().length)));
+      check(!sheetKinds.length, `${at} album Tag sheet: every kind of control present (missing: ${sheetKinds.join(', ') || 'none'})`);
+      const sheetBtns = await measureEls(page, 'dialog.tagsheet :is(.tsheet-acts button, .faces.tagfaces)');
+      check(sheetBtns.length > 0 && sheetBtns.every((b) => b.h >= 43.5 && b.w >= 43.5 && b.clean), `${at} album Tag sheet buttons & faces >= 44 px (${sheetBtns.filter((b) => b.h < 43.5 || b.w < 43.5 || !b.clean).map((b) => `${b.txt}:${b.w.toFixed(1)}x${b.h.toFixed(1)}`).join('; ') || `${sheetBtns.length} ok`})`);
+      const sheetChips = await measureEls(page, 'dialog.tagsheet .tsheet-row .ptag');
+      check(sheetChips.length > 0 && sheetChips.every((b) => b.rh >= 43.5 && b.rw >= 43.5 && b.clean), `${at} album Tag sheet .ptag chips reach >= 44 px cleanly (${sheetChips.filter((b) => b.rh < 43.5 || b.rw < 43.5 || !b.clean).map((b) => `${b.txt}:${b.rw.toFixed(1)}x${b.rh.toFixed(1)}:clean=${b.clean}`).join('; ') || `${sheetChips.length} ok`})`);
+      const spill = await page.evaluate(() => [...document.querySelectorAll('dialog.tagsheet .tagfaces')].filter((f) => f.getClientRects().length).map((f) => { const b = f.getBoundingClientRect(); return Math.max(0, ...[...f.children].map((c) => { const r = c.getBoundingClientRect(); return Math.max(b.left - r.left, r.right - b.right); })); }));
+      check(spill.every((x) => x < 1), `${at} album Tag sheet: faces stay inside their button (${spill.map((x) => x.toFixed(1)).join(', ')})`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('dialog.tagsheet[open]'));
+    }
 
     // Comment reply count singular/plural + button tap targets
     const replyLabels = await page.locator('#icomments [data-creplies]').allTextContents();

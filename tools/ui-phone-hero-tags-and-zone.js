@@ -125,7 +125,7 @@ async function runCase(browser, cfg) {
   });
 
   await fx.go(page, '/song/lib-1');
-  await page.waitForSelector('[data-htag-open="ambient"]');
+  await page.waitForSelector('[data-htag-chip="ambient"]');
   await page.waitForSelector('[data-htag-plus="song"]');
 
   // 1. Suggestion chips & datalist exclude already-applied tags ("ambient", "melodic")
@@ -249,7 +249,7 @@ async function runCase(browser, cfg) {
   const redraw = async () => {
     await page.evaluate(() => { document.querySelector('#htags').dataset.before = '1'; });
     await page.click('#ifav');
-    check(await page.waitForFunction(() => { const h = document.querySelector('#htags'); return !!h && !h.dataset.before && !!h.querySelector('[data-htag-open="ambient"]'); }, null, { timeout: 15000 }).then(() => true, () => false), `${cfg.label}: the page was drawn again`);
+    check(await page.waitForFunction(() => { const h = document.querySelector('#htags'); return !!h && !h.dataset.before && !!h.querySelector('[data-htag-chip="ambient"]'); }, null, { timeout: 15000 }).then(() => true, () => false), `${cfg.label}: the page was drawn again`);
   };
   await redraw();
   const afterRedrawInput = await page.evaluate(() => document.querySelector('input[data-htag-add="song"]')?.value ?? null);
@@ -282,7 +282,7 @@ async function runCase(browser, cfg) {
   releaseDiscover();
   holdDiscover = null;
   await sleep(80);
-  check(!(await page.$('#htags [data-htag-open="synth"]')), `${cfg.label}: askPub redraw stays held while suggestion tap is in flight`);
+  check(!(await page.$('#htags [data-htag-chip="synth"]')), `${cfg.label}: askPub redraw stays held while suggestion tap is in flight`);
   await page.evaluate(() => {
     window.__focusLog = [];
     window.__focusAc = new AbortController();
@@ -291,7 +291,7 @@ async function runCase(browser, cfg) {
   releaseHeldFail();
   holdPut = null;
   await refused();
-  await page.waitForSelector('#htags [data-htag-open="synth"]', { state: 'attached' });
+  await page.waitForSelector('#htags [data-htag-chip="synth"]', { state: 'attached' });
   const focusAfterHeldFail = await until(() => page.evaluate(() => {
     const a = document.activeElement;
     if (a && a.dataset && a.dataset.tsugg) return a.dataset.tsugg;
@@ -330,7 +330,7 @@ async function runCase(browser, cfg) {
   // and focus does not jump onto an unrelated .tgroup button
   await page.fill('input[data-htag-add="song"]', 'amb');
   await page.click('[data-htag-sugg="song"] [data-tsugg="chill"]');
-  await page.waitForSelector('#htags [data-htag-open="chill"]', { state: 'attached' });
+  await page.waitForSelector('#htags [data-htag-chip="chill"]', { state: 'attached' });
   const keptAfterSucc = await page.evaluate(() => {
     const inp = document.querySelector('input[data-htag-add="song"]');
     const a = document.activeElement;
@@ -354,13 +354,13 @@ async function runCase(browser, cfg) {
   // with no typed draft, focus returns to + without opening inp
   failPut = true;
   await page.waitForSelector('#htags [data-htag-plus="song"]');
-  const delBtn = await page.waitForSelector('#htags [data-htag-del="song"][data-label="melodic"]', { state: 'attached' });
-  await delBtn.evaluate((b) => b.closest('.tagitem')?.removeAttribute('hidden'));
+  const delBtn = await page.waitForSelector('#htags [data-htag-chip="melodic"].own', { state: 'attached' });
+  await delBtn.evaluate((b) => { b.hidden = false; });
   let releaseDelEmpty;
   let releasePutRenderFail;
   holdDel = new Promise((res) => { releaseDelEmpty = res; });
   const delsBefore1 = dels;
-  await page.click('#htags [data-htag-del="song"][data-label="melodic"]');
+  await page.click('#htags [data-htag-chip="melodic"].own');
   await until(() => dels > delsBefore1, 4000);
   await page.click('[data-htag-plus="song"]');
   await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
@@ -370,7 +370,7 @@ async function runCase(browser, cfg) {
   await until(() => puts.length > putsBeforeR2a, 4000);
   releaseDelEmpty();
   holdDel = null;
-  await page.waitForFunction(() => !document.querySelector('#htags [data-htag-del="song"][data-label="melodic"]'));
+  await page.waitForFunction(() => !document.querySelector('#htags [data-htag-chip="melodic"].own'));
   releasePutRenderFail();
   holdPut = null;
   await refused();
@@ -387,13 +387,13 @@ async function runCase(browser, cfg) {
     failPut = true;
     if (slow) { await page.fill('input[data-htag-add="song"]', ''); await page.press('input[data-htag-add="song"]', 'Escape'); }
     await redraw();
-    const delBtn2 = await page.waitForSelector('#htags [data-htag-del="song"][data-label="melodic"]', { state: 'attached' });
-    await delBtn2.evaluate((b) => b.closest('.tagitem')?.removeAttribute('hidden'));
+    const delBtn2 = await page.waitForSelector('#htags [data-htag-chip="melodic"].own', { state: 'attached' });
+    await delBtn2.evaluate((b) => { b.hidden = false; });
     let releaseDelDraft;
     let releasePutDraftRenderFail;
     holdDel = new Promise((res) => { releaseDelDraft = res; });
     const delsBefore2 = dels;
-    await page.click('#htags [data-htag-del="song"][data-label="melodic"]');
+    await page.click('#htags [data-htag-chip="melodic"].own');
     await until(() => dels > delsBefore2, 4000);
     await page.click('[data-htag-plus="song"]');
     await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
@@ -406,7 +406,7 @@ async function runCase(browser, cfg) {
     if (slow) holdSugg = new Promise((res) => { releaseSugg = res; });
     releaseDelDraft();
     holdDel = null;
-    await page.waitForFunction(() => !document.querySelector('#htags [data-htag-del="song"][data-label="melodic"]'));
+    await page.waitForFunction(() => !document.querySelector('#htags [data-htag-chip="melodic"].own'));
     let lost = true;
     if (slow) {
       await page.waitForSelector('input[data-htag-add="song"]');
@@ -444,7 +444,7 @@ async function runCase(browser, cfg) {
   await page.keyboard.type('am');
   releaseSuccTyping();
   holdPut = null;
-  await page.waitForSelector('#htags [data-htag-open="chill"]', { state: 'attached' });
+  await page.waitForSelector('#htags [data-htag-chip="chill"]', { state: 'attached' });
   const keptTypingFocus = await page.evaluate(() => {
     const inp = document.querySelector('input[data-htag-add="song"]');
     return {
@@ -491,12 +491,12 @@ async function runCase(browser, cfg) {
   ownTags = [{ label: 'ambient', uri: SONG }, { label: 'melodic', uri: SONG }];
   failPut = true;
   await redraw();
-  const delBtn3 = await page.waitForSelector('#htags [data-htag-del="song"][data-label="melodic"]', { state: 'attached' });
-  await delBtn3.evaluate((b) => b.closest('.tagitem')?.removeAttribute('hidden'));
+  const delBtn3 = await page.waitForSelector('#htags [data-htag-chip="melodic"].own', { state: 'attached' });
+  await delBtn3.evaluate((b) => { b.hidden = false; });
   let releaseDelPend; let releasePutPend; let releaseSuggPend = () => {};
   holdDel = new Promise((res) => { releaseDelPend = res; });
   const delsBefore3 = dels;
-  await page.click('#htags [data-htag-del="song"][data-label="melodic"]');
+  await page.click('#htags [data-htag-chip="melodic"].own');
   await until(() => dels > delsBefore3, 4000);
   await page.click('[data-htag-plus="song"]');
   await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="chill"]');
@@ -510,13 +510,13 @@ async function runCase(browser, cfg) {
   holdDiscover = new Promise((res) => { releaseDiscPend = res; });
   discoverTags = [['ambient', 2], ['melodic', 1], ['synth', 1]];
   releaseDelPend(); holdDel = null;
-  await page.waitForFunction(() => !document.querySelector('#htags [data-htag-del="song"][data-label="melodic"]'));
+  await page.waitForFunction(() => !document.querySelector('#htags [data-htag-chip="melodic"].own'));
   releasePutPend(); holdPut = null;
   await refused();
   await page.waitForFunction(() => document.querySelector('[data-htag-sugg="song"]')?.dataset?.pendingSugg != null, null, { timeout: 4000 });
   await page.focus('input[data-htag-add="song"]');
   releaseDiscPend(); holdDiscover = null;
-  await page.waitForSelector('#htags [data-htag-open="synth"]', { state: 'attached' });
+  await page.waitForSelector('#htags [data-htag-chip="synth"]', { state: 'attached' });
   const pendAfterInputRedraw = await page.evaluate(() => ({
     focused: document.activeElement === document.querySelector('input[data-htag-add="song"]'),
     pending: document.querySelector('[data-htag-sugg="song"]')?.dataset?.pendingSugg ?? null,
@@ -556,14 +556,14 @@ async function runCase(browser, cfg) {
     await page.evaluate(() => { document.querySelector('#htags').dataset.before = '1'; });
     releaseInBox();
     holdPut = null;
-    await page.waitForFunction(() => { const h = document.querySelector('#htags'); return !!h && !h.dataset.before && !!h.querySelector('[data-htag-open="chill"]'); });
+    await page.waitForFunction(() => { const h = document.querySelector('#htags'); return !!h && !h.dataset.before && !!h.querySelector('[data-htag-chip="chill"]'); });
     await page.evaluate(() => new Promise((res) => { setTimeout(res, 250); }));
     const redrawn = await focusNow();
     const wantIn = JSON.stringify({ on: 'box', val: word, caret: word ? [2, 2] : [0, 0] });
     const wantNow = word ? wantIn : JSON.stringify({ on: '+', val: null, caret: null });
     releasePub();
     holdDiscover = null;
-    await page.waitForSelector('#htags [data-htag-open="synth"]', { state: 'attached' });
+    await page.waitForSelector('#htags [data-htag-chip="synth"]', { state: 'attached' });
     const afterPub = await focusNow();
     check(JSON.stringify(inBox) === wantIn && JSON.stringify(redrawn) === wantNow && (!word || JSON.stringify(afterPub) === wantIn), `${cfg.label}: a suggestion saved while ${word ? 'the caret is inside a word being typed keeps both (including after Pubky answers)' : 'the person is in the empty box leaves the focus on +'} (${JSON.stringify(inBox)} -> ${JSON.stringify(redrawn)} -> ${JSON.stringify(afterPub)})`);
     ownTags = ownTags.filter((t) => t.label !== 'chill');
@@ -587,7 +587,7 @@ async function runCase(browser, cfg) {
   await page.fill('input[data-htag-add="song"]', '#Late-Night');
   await page.press('input[data-htag-add="song"]', 'Enter');
   await until(() => puts.includes('late-night'));
-  await page.waitForSelector('[data-htag-open="late-night"]', { state: 'attached' });
+  await page.waitForSelector('[data-htag-chip="late-night"]', { state: 'attached' });
   check(puts.every((x) => x && x !== '#') && puts[puts.length - 1] === 'late-night', `${cfg.label}: "#Late-Night" normalized to "late-night" in PUT /tags`);
 
   // 3b. Tab out of suggestions while pointer hovers them closes empty box; refused suggestion after focus left also closes empty box
@@ -650,7 +650,7 @@ async function runCase(browser, cfg) {
   await page.fill('input[data-htag-add="song"]', 'amb');
   releaseCrossVisit();
   holdPut = null;
-  await page.waitForSelector('#htags [data-htag-open="chill"]', { state: 'attached' });
+  await page.waitForSelector('#htags [data-htag-chip="chill"]', { state: 'attached' });
   const keptNewDraft = await page.evaluate(() => document.querySelector('input[data-htag-add="song"]')?.value ?? null);
   check(keptNewDraft === 'amb', `${cfg.label}: earlier typed Enter tag finishing after leave+return keeps new draft (${JSON.stringify(keptNewDraft)})`);
   ownTags = ownTags.filter((t) => t.label !== 'chill');
@@ -660,12 +660,12 @@ async function runCase(browser, cfg) {
 
   // 3d. Two tags in flight, background render replaces #htags and the later tag is refused while the first
   //     keeps drawHeroTags held, then user navigates away before it settles: returning drops stale hero focus intent
-  const delBtn3d = await page.waitForSelector('#htags [data-htag-del="song"][data-label="melodic"]', { state: 'attached' });
-  await delBtn3d.evaluate((b) => b.closest('.tagitem')?.removeAttribute('hidden'));
+  const delBtn3d = await page.waitForSelector('#htags [data-htag-chip="melodic"].own', { state: 'attached' });
+  await delBtn3d.evaluate((b) => { b.hidden = false; });
   let releaseDel3d; let releaseFirst; let releaseSecond; let releaseItem;
   holdDel = new Promise((res) => { releaseDel3d = res; });
   const delsBefore3d = dels;
-  await page.click('#htags [data-htag-del="song"][data-label="melodic"]');
+  await page.click('#htags [data-htag-chip="melodic"].own');
   await until(() => dels > delsBefore3d, 4000);
   await page.click('[data-htag-plus="song"]');
   await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="electronic"]');
@@ -682,7 +682,7 @@ async function runCase(browser, cfg) {
   await page.evaluate(() => { document.querySelector('#htags').dataset.before = '1'; });
   releaseDel3d();
   holdDel = null;
-  await page.waitForFunction(() => { const h = document.querySelector('#htags'); return !!h && !h.dataset.before && !h.querySelector('[data-htag-del="song"][data-label="melodic"]') && document.querySelector('input[data-htag-add="song"]')?.value === 'amb'; });
+  await page.waitForFunction(() => { const h = document.querySelector('#htags'); return !!h && !h.dataset.before && !h.querySelector('[data-htag-chip="melodic"].own') && document.querySelector('input[data-htag-add="song"]')?.value === 'amb'; });
   await until(() => puts.length > putsBeforeTwo, 4000);
   // Hold GET /item/song/lib-1 so chill stays in heroTagJobs (awaiting latestDraw) while electronic is refused
   holdItem = new Promise((res) => { releaseItem = res; });
@@ -704,7 +704,7 @@ async function runCase(browser, cfg) {
   holdSugg = new Promise((res) => { releaseSugg3d = res; });
   releaseSugg3dPre();
   await goTo('/song/lib-1');
-  await page.waitForSelector('#htags [data-htag-open="chill"]', { state: 'attached' });
+  await page.waitForSelector('#htags [data-htag-chip="chill"]', { state: 'attached' });
   await page.evaluate(() => { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); });
   const pendingOnReturn = await page.evaluate(() => document.querySelector('[data-htag-sugg="song"]')?.dataset?.pendingSugg ?? null);
   holdSugg = null;
@@ -817,18 +817,20 @@ async function runCase(browser, cfg) {
   };
   await context.route(/\/v1\/tags(\?.*)?$/, dualTagsRoute);
   await fx.go(page, `/song/${dualId}`);
-  await page.waitForSelector('[data-htag-plus="song"]');
-  await page.waitForSelector('[data-htag-plus="link"]');
-  await page.click('[data-htag-plus="song"]');
-  await page.click('[data-htag-plus="link"]');
+  await page.waitForSelector('#htags .tgroup [data-htag-plus="song"]');
+  await page.locator('#htags .tgroup').first().dispatchEvent('contextmenu');
+  await page.waitForSelector('dialog.tagsheet [data-tsheet-in="song"]');
+  await page.waitForSelector('dialog.tagsheet [data-tsheet-in="link"]');
   const listsOk = await until(() => page.evaluate(() => {
-    const sInp = document.querySelector('input[data-htag-add="song"]');
-    const lInp = document.querySelector('input[data-htag-add="link"]');
+    const sInp = document.querySelector('dialog.tagsheet input[data-tsheet-in="song"]');
+    const lInp = document.querySelector('dialog.tagsheet input[data-tsheet-in="link"]');
     const sList = sInp && sInp.getAttribute('list') && [...document.querySelectorAll(`#${sInp.getAttribute('list')} option`)].map((o) => o.value);
     const lList = lInp && lInp.getAttribute('list') && [...document.querySelectorAll(`#${lInp.getAttribute('list')} option`)].map((o) => o.value);
     return sList && lList && sList.length && lList.length ? { sId: sInp.getAttribute('list'), lId: lInp.getAttribute('list'), sList, lList } : null;
   }), 20000);
   check(listsOk && listsOk.sId !== listsOk.lId && !listsOk.sList.includes('ambient') && listsOk.sList.includes('late-night') && listsOk.lList.includes('ambient') && !listsOk.lList.includes('late-night'), `${cfg.label}: song and link tag boxes keep separate typing datalists (${JSON.stringify(listsOk)})`);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('dialog.tagsheet[open]'));
   await page.unroute(/\/v1\/tags(\?.*)?$/, dualTagsRoute);
 
   // Back while uriMenu (Add to collection… on a source-item page) is fetching playlists leaves the page without opening the picker

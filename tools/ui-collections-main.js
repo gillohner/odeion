@@ -1475,7 +1475,7 @@ const ZONES = [{
           const doc = document.documentElement;
           const main = document.getElementById('main');
           const mr = main.getBoundingClientRect();
-          const chips = [...document.querySelectorAll(`${sel} .chip`)].map((c) => {
+          const chips = [...document.querySelectorAll(`${sel} .ptag`)].map((c) => {
             const r = c.getBoundingClientRect();
             return { text: c.textContent.trim(), right: Math.round(r.right), mrRight: Math.round(mr.right) };
           });

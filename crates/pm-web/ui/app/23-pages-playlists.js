@@ -685,7 +685,7 @@
           const playable0 = songs0.filter((t) => !t.unavailable && !t.card);
           const songCount0 = songs0.filter((t) => !t.card).length; const linkCount0 = songs0.length - songCount0;
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic((shCurSp.play_from.items || []).map((r) => r.image), sp.summary.name)}<div><div class="eyebrow">Shared collection · by ${byAuthor}</div><h1>${esc(sp.summary.name)}</h1><p class="sub" id="shsub">${countOf(songCount0, 'songs')}${linkCount0 ? ` · ${countOf(linkCount0, 'links')}` : ''} · ${playable0.length} play here</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${shPlayTitle(songs0, songCount0, !shPfDone)}>${icon('play')} Play</button>${canFollow ? `<button class="btn" id="shfollow" disabled style="visibility:hidden">${icon('plus')} Follow</button>` : ''}${can('owner_music') ? `<button class="btn" id="shcopy">${icon('copy')} Duplicate</button>` : ''}${sp.summary.link ? `<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button>` : ''}</div>${canTag() && sp.summary.link ? '<div class="pl-tags" id="shtags"></div>' : ''}</div></div>`
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${shPlayTitle(songs0, songCount0, !shPfDone)}>${icon('play')} Play</button>${canFollow ? `<button class="btn" id="shfollow" disabled style="visibility:hidden">${icon('plus')} Follow</button>` : ''}${can('owner_music') ? `<button class="btn" id="shcopy">${icon('copy')} Duplicate</button>` : ''}${sp.summary.link ? `<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button>` : ''}</div>${(canTag() || offers('home') || offers('discover')) && sp.summary.link ? '<div class="pl-tags" id="shtags"></div>' : ''}</div></div>`
             + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on ${phoneMode() ? 'this phone' : 'your node'}</span></div>${songs0.length ? songRows(songs0, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
             + (sp.summary.description ? `<section class="section"><div class="section-head"><h3>About</h3></div><p>${esc(sp.summary.description)}</p></section>` : '');
           bindSongRows($('#shsongs'), songs0, { play: playSharedRow });
@@ -783,28 +783,108 @@
           };
           bmP.then(drawFollowSlot);
           let shTags = [];
-          const drawShTags = () => {
+          let shPub = { state: 'none', tags: [], faces: {} };
+          let shTagsSeq = 0;
+          let shUnread = false;
+          const drawShTags = (wantFocusLabel = null, keepAddFocus = false) => {
             const box = $('#shtags', main);
             if (!box || !live()) return;
-            box.innerHTML = `${shTags.map((t) => `<button class="chip" data-shtag-open="${esc(t.label)}">#${esc(t.label)}</button>`).join('')}${canTag() && sp.summary.link ? `<button class="chip" id="shtag">${icon('plus')} Tag…</button>` : ''}`;
-            $$('[data-shtag-open]', box).forEach((b) => b.onclick = () => setView('tag', b.dataset.shtagOpen));
+            const counts = new Map(shPub.tags || []);
+            const mine = new Map(shTags.map((t) => [t.label, t]));
+            const list = [...new Set([...(shPub.tags || []).map(([l]) => l), ...mine.keys()])]
+              .map((label, i) => ({ label, count: Math.max(counts.get(label) || 0, mine.has(label) ? 1 : 0), own: mine.get(label), i }))
+              .sort((a, b) => b.count - a.count || a.i - b.i);
+            const edit = !!(canTag() && sp.summary.link && !shUnread);
+            const hadFocus = box.contains(document.activeElement);
+            box.innerHTML = `${list.map((t) => tagChip(t.label, {
+              count: t.count, own: !!t.own,
+              ariaLabel: tagCountAria(t.label, { count: t.count, kind: 'collection', own: !!t.own }),
+              attrs: `data-shtag-open="${esc(t.label)}"${edit ? ` aria-pressed="${!!t.own}"` : ''}`,
+              title: t.own ? `Your tag · tap to remove` : `${t.count} ${t.count === 1 ? 'person' : 'people'}`,
+            })).join('')}${shUnread ? '<span class="muted small">Your tags didn’t load.</span>' : ''}${edit ? `<button type="button" class="ptag ptag-add" id="shtag" aria-label="Add a tag" title="Add a tag: public on your homeserver">${icon('plus')}</button>` : ''}`;
+            const refreshSh = async () => {
+              const seq = ++shTagsSeq;
+              let unread = false;
+              const [res, disc] = await Promise.all([
+                canTag() && sp.summary.link ? api('GET', `/tags?uri=${encodeURIComponent(sp.summary.link)}`).catch(() => { unread = true; return null; }) : Promise.resolve(null),
+                (offers('home') || offers('discover')) && sp.summary.link ? api('GET', `/discover/uri?uri=${encodeURIComponent(sp.summary.link)}`).catch(() => null) : Promise.resolve(null),
+              ]);
+              if (!live() || seq !== shTagsSeq) return;
+              if (res) { shTags = res.tags || []; shUnread = false; }
+              else if (unread) { shTags = []; shUnread = true; }
+              if (disc) shPub = { state: 'ok', tags: disc.tags || [], faces: disc.faces || {} };
+              drawShTags();
+            };
+            const openShSheet = (lbl = null, anchor = null) => openTagSheet({
+              title: sp.summary.name,
+              kind: 'collection',
+              groups: [{ scope: 'song', name: 'On this collection', ref: sp.summary.link ? { uri: sp.summary.link } : null, own: canTag() ? shTags : null, unread: shUnread, pub: shPub }],
+              canEdit: edit,
+              focusLabel: lbl,
+              returnFocus: anchor,
+              fallbackFocus: () => {
+                const cur = $('#shtags', main);
+                if (!cur) return null;
+                return (lbl && $(`[data-shtag-open="${CSS.escape(lbl)}"]`, cur)) || $('[data-shtag-open], #shtag', cur);
+              },
+              onMutate: refreshSh,
+            });
+            bindTagLongPress(box, openShSheet);
+            $$('[data-shtag-open]', box).forEach((b) => b.onclick = async (e) => {
+              const lbl = b.dataset.shtagOpen;
+              if (!canTag() || !sp.summary.link) { setView('tag', lbl); return; }
+              if (shUnread) { toast('Your tags didn’t load yet', 'error'); return; }
+              const hasOwn = shTags.some((t) => t.label === lbl);
+              const had = document.activeElement === b;
+              await busy(b, async () => {
+                if (hasOwn) await api('DELETE', `/tags?uri=${encodeURIComponent(sp.summary.link)}&label=${encodeURIComponent(lbl)}`);
+                else { await api('PUT', '/tags', { uri: sp.summary.link, label: lbl }); markTagNoticeSeen(); }
+                shTagsSeq++;
+                shTags = hasOwn ? shTags.filter((t) => t.label !== lbl) : [...shTags, { label: lbl, synced: true }];
+                invalidateTagCaches();
+                toast(hasOwn ? `Removed #${lbl}` : `Tagged #${lbl}`, '', {
+                  label: 'Undo',
+                  run: async () => {
+                    if (hasOwn) await api('PUT', '/tags', { uri: sp.summary.link, label: lbl });
+                    else await api('DELETE', `/tags?uri=${encodeURIComponent(sp.summary.link)}&label=${encodeURIComponent(lbl)}`);
+                    shTagsSeq++;
+                    invalidateTagCaches();
+                    await refreshSh();
+                  },
+                });
+                await refreshSh();
+                if (had && lostFocus()) {
+                  const cur = $('#shtags', main);
+                  const nt = cur && ($(`[data-shtag-open="${CSS.escape(lbl)}"]`, cur) || $('[data-shtag-open], #shtag', cur));
+                  if (nt) nt.focus({ preventScroll: true });
+                }
+              }, e).catch(() => {});
+            });
             const tb = $('#shtag', box);
             if (tb) tb.onclick = () => {
               openTagDialog({ uri: sp.summary.link }, sp.summary.name, {
                 onDone: async (ch) => {
                   if (!ch || !live()) return;
-                  const res = await api('GET', `/tags?uri=${encodeURIComponent(sp.summary.link)}`).catch(() => null);
-                  if (live() && res) {
-                    shTags = res.tags || [];
-                    drawShTags();
-                    const nt = $('#shtag', box);
-                    if (nt && lostFocus()) nt.focus({ preventScroll: true });
-                  }
+                  shTagsSeq++;
+                  await refreshSh();
+                  const nt = $('#shtag', $('#shtags', main));
+                  if (nt && lostFocus()) nt.focus({ preventScroll: true });
                 },
               });
             };
+            if ((wantFocusLabel || (keepAddFocus && hadFocus)) && lostFocus()) {
+              const to = (wantFocusLabel && $(`[data-shtag-open="${CSS.escape(wantFocusLabel)}"]`, box)) || (keepAddFocus && tb) || $('[data-shtag-open], #shtag', box);
+              if (to) to.focus({ preventScroll: true });
+            }
           };
-          shTagsP.then((res) => { if (!live()) return; shTags = (res && res.tags) || []; drawShTags(); });
+          shTagsP.then((res) => { if (!live() || shTagsSeq > 0) return; shTags = (res && res.tags) || []; shUnread = canTag() && !res; drawShTags(); });
+          if (sp.summary.link && (offers('home') || offers('discover'))) {
+            api('GET', `/discover/uri?uri=${encodeURIComponent(sp.summary.link)}`).then((disc) => {
+              if (!live() || !disc || shTagsSeq > 0) return;
+              shPub = { state: 'ok', tags: disc.tags || [], faces: disc.faces || {} };
+              drawShTags();
+            }).catch(() => {});
+          }
           const sha = $('#shauthor'); if (sha) { sha.onclick = inAppClick(() => setView('person', a.user)); fillAuthorNames(sha); }
           break;
         }
@@ -1051,7 +1131,7 @@
           // (the eyebrow is the kind alone: who sees the playlist and where it is kept is the sharing
           // note's sentence under the buttons, said once, at every width)
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(d.summary.covers, d.summary.name)}<div><div class="eyebrow">Collection</div><h1>${esc(d.summary.name)}</h1><p class="sub">${countOf(songCount + localSongs.length, 'songs')}${cardCount ? ` · ${countOf(cardCount, 'links')}` : ''}${total ? ' · ' + mins(total) : ''}${libNote}</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay"${songsHere ? '' : ' disabled title="Nothing to play yet"'}>${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button><button class="btn sm" id="pltagai" data-empty="${songsHere ? '0' : '1'}"${aiReady() && songsHere && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button><button class="btn danger pldel" id="pldel">${icon('trash')} Delete</button></div><p class="muted small" id="plsyncnote" role="status">${sharingNote}</p><div class="pl-tags" id="pltags"><span class="pill ${pub ? 'ok' : ''}" id="plvis">${pub ? 'Public' : 'Private'}</span>${canTag() ? `<button class="chip" id="pltag">${icon('plus')} Tag…</button>` : ''}</div></div></div>`
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay"${songsHere ? '' : ' disabled title="Nothing to play yet"'}>${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button><button class="btn sm" id="pltagai" data-empty="${songsHere ? '0' : '1'}"${aiReady() && songsHere && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button><button class="btn danger pldel" id="pldel">${icon('trash')} Delete</button></div><p class="muted small" id="plsyncnote" role="status">${sharingNote}</p><div class="pl-tags" id="pltags"><span class="pill ${pub ? 'ok' : ''}" id="plvis">${pub ? 'Public' : 'Private'}</span>${canTag() ? `<button type="button" class="ptag ptag-add" id="pltag" aria-label="Add a tag" title="Add a tag: public on your homeserver">${icon('plus')}</button>` : ''}</div></div></div>`
             // (a collection whose songs are all on this node only lists them below: no Songs card
             // saying "This collection is empty" over them; it stays in the page, hidden, for its bindings)
             + `<section class="section" id="plsongs"${!songs.length && localSongs.length ? ' hidden' : ''}><div class="section-head"><h3>Songs</h3></div>${summaryBar}${pfNote}${songs.length ? songRows(songs, { numbers: 'index', rowClass: (t) => `${t.unavailable ? 'unavail' : ''}${filt && !t.pending && (t.unavailable ? 'none' : t.plays && t.plays.service) !== filt ? ' filtered' : ''}`, extra: (t, k) => `${sourceChip(t, k)}<span class="row-actions q-actions"><button class="icon-btn" data-pup="${k}" data-wd="up" title="Move up" aria-label="${esc(rowWords.up(t.title))}" ${k === 0 ? 'disabled' : ''}>${icon('chevron', 'ic up')}</button><button class="icon-btn" data-pdown="${k}" data-wd="down" title="Move down" aria-label="${esc(rowWords.down(t.title))}" ${k === songs.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button><button class="icon-btn" data-rm="${k}" data-wd="unlist" title="Remove" aria-label="${esc(rowWords.unlist(t.title))}">${icon('close')}</button></span>` }) : emptyState('playlist', 'This collection is empty', (mine || phoneMode()) ? 'Add songs from any ⋯\u00a0menu.' : 'Add songs from any ⋯\u00a0menu, or import a file.')}</section>`
@@ -1553,17 +1633,98 @@
             };
           };
           bindTagBtn();
-          if (pub && postUri && canTag() && tagsBox) {
+          if (pub && postUri && (canTag() || offers('home') || offers('discover')) && tagsBox) {
             const tagsGen = navGen;
-            api('GET', `/tags?uri=${encodeURIComponent(postUri)}`).then((tr) => {
+            let plTags = [];
+            let plPub = { state: 'none', tags: [], faces: {} };
+            let plTagsSeq = 0;
+            let plUnread = false;
+            const drawPlTags = (wantFocusLabel = null, keepAddFocus = false) => {
               if (tagsGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId || !tagsBox.isConnected) return;
-              const tags = (tr && tr.tags) || [];
-              if (!tags.length) return;
+              const counts = new Map(plPub.tags || []);
+              const mine = new Map(plTags.map((t) => [t.label, t]));
+              const list = [...new Set([...(plPub.tags || []).map(([l]) => l), ...mine.keys()])]
+                .map((label, i) => ({ label, count: Math.max(counts.get(label) || 0, mine.has(label) ? 1 : 0), own: mine.get(label), i }))
+                .sort((a, b) => b.count - a.count || a.i - b.i);
+              const edit = canTag() && !plUnread;
               const hadFocus = tagsBox.contains(document.activeElement);
-              tagsBox.innerHTML = `<span class="pill ok" id="plvis">Public</span>${tags.map((t) => `<button class="chip" data-pltag-open="${esc(t.label)}">#${esc(t.label)}</button>`).join('')}${canTag() ? `<button class="chip" id="pltag">${icon('plus')} Tag…</button>` : ''}`;
-              $$('[data-pltag-open]', tagsBox).forEach((b) => b.onclick = () => setView('tag', b.dataset.pltagOpen));
+              tagsBox.innerHTML = `<span class="pill ok" id="plvis">Public</span>${list.map((t) => tagChip(t.label, {
+                count: t.count, own: !!t.own,
+                ariaLabel: tagCountAria(t.label, { count: t.count, kind: 'collection', own: !!t.own }),
+                attrs: `data-pltag-open="${esc(t.label)}"${edit ? ` aria-pressed="${!!t.own}"` : ''}`,
+                title: t.own ? `Your tag · tap to remove` : `${t.count} ${t.count === 1 ? 'person' : 'people'}`,
+              })).join('')}${plUnread ? '<span class="muted small">Your tags didn’t load.</span>' : ''}${edit ? `<button type="button" class="ptag ptag-add" id="pltag" aria-label="Add a tag" title="Add a tag: public on your homeserver">${icon('plus')}</button>` : ''}`;
+              const refreshPl = async () => {
+                const seq = ++plTagsSeq;
+                let unread = false;
+                const [tr2, dr2] = await Promise.all([
+                  canTag() ? api('GET', `/tags?uri=${encodeURIComponent(postUri)}`).catch(() => { unread = true; return null; }) : Promise.resolve(null),
+                  (offers('home') || offers('discover')) ? api('GET', `/discover/uri?uri=${encodeURIComponent(postUri)}`).catch(() => null) : Promise.resolve(null),
+                ]);
+                if (tagsGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId || !tagsBox.isConnected || seq !== plTagsSeq) return;
+                if (tr2) { plTags = tr2.tags || []; plUnread = false; }
+                else if (unread) { plTags = []; plUnread = true; }
+                if (dr2) plPub = { state: 'ok', tags: dr2.tags || [], faces: dr2.faces || {} };
+                drawPlTags(wantFocusLabel, !wantFocusLabel && hadFocus);
+              };
+              const openPlSheet = (lbl = null, anchor = null) => openTagSheet({
+                title: d.summary.name,
+                kind: 'collection',
+                groups: [{ scope: 'song', name: 'On this collection', ref: { uri: postUri }, own: canTag() ? plTags : null, unread: plUnread, pub: plPub }],
+                canEdit: edit,
+                focusLabel: lbl,
+                returnFocus: anchor,
+                fallbackFocus: () => {
+                  const cur = $('#pltags', main);
+                  if (!cur) return null;
+                  return (lbl && $(`[data-pltag-open="${CSS.escape(lbl)}"]`, cur)) || $('[data-pltag-open], #pltag', cur);
+                },
+                onMutate: () => { plTagsSeq++; return refreshPl(); },
+              });
+              bindTagLongPress(tagsBox, openPlSheet);
+              $$('[data-pltag-open]', tagsBox).forEach((b) => b.onclick = async (e) => {
+                const lbl = b.dataset.pltagOpen;
+                if (!canTag()) { setView('tag', lbl); return; }
+                if (plUnread) { toast('Your tags didn’t load yet', 'error'); return; }
+                const hasOwn = plTags.some((t) => t.label === lbl);
+                const had = document.activeElement === b;
+                await busy(b, async () => {
+                  if (hasOwn) await api('DELETE', `/tags?uri=${encodeURIComponent(postUri)}&label=${encodeURIComponent(lbl)}`);
+                  else { await api('PUT', '/tags', { uri: postUri, label: lbl }); markTagNoticeSeen(); }
+                  plTagsSeq++;
+                  plTags = hasOwn ? plTags.filter((t) => t.label !== lbl) : [...plTags, { label: lbl, synced: true }];
+                  invalidateTagCaches();
+                  toast(hasOwn ? `Removed #${lbl}` : `Tagged #${lbl}`, '', {
+                    label: 'Undo',
+                    run: async () => {
+                      if (hasOwn) await api('PUT', '/tags', { uri: postUri, label: lbl });
+                      else await api('DELETE', `/tags?uri=${encodeURIComponent(postUri)}&label=${encodeURIComponent(lbl)}`);
+                      plTagsSeq++;
+                      invalidateTagCaches();
+                      await refreshPl();
+                    },
+                  });
+                  await refreshPl();
+                  if (had && lostFocus()) {
+                    const nt = $(`[data-pltag-open="${CSS.escape(lbl)}"]`, tagsBox) || $('[data-pltag-open], #pltag', tagsBox);
+                    if (nt) nt.focus({ preventScroll: true });
+                  }
+                }, e).catch(() => {});
+              });
               bindTagBtn();
-              if (hadFocus) { const nb = $('#pltag', tagsBox); if (nb) nb.focus({ preventScroll: true }); }
+              if ((wantFocusLabel || (keepAddFocus && hadFocus)) && lostFocus()) {
+                const nb = (wantFocusLabel && $(`[data-pltag-open="${CSS.escape(wantFocusLabel)}"]`, tagsBox)) || (keepAddFocus && $('#pltag', tagsBox)) || $('[data-pltag-open], #pltag', tagsBox);
+                if (nb) nb.focus({ preventScroll: true });
+              }
+            };
+            Promise.all([
+              canTag() ? api('GET', `/tags?uri=${encodeURIComponent(postUri)}`).catch(() => { plUnread = true; return null; }) : Promise.resolve(null),
+              (offers('home') || offers('discover')) ? api('GET', `/discover/uri?uri=${encodeURIComponent(postUri)}`).catch(() => null) : Promise.resolve(null),
+            ]).then(([tr, dr]) => {
+              if (tagsGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId || !tagsBox.isConnected || plTagsSeq > 0) return;
+              plTags = (tr && tr.tags) || [];
+              if (dr) plPub = { state: 'ok', tags: dr.tags || [], faces: dr.faces || {} };
+              if (plTags.length || plPub.tags.length || plUnread) drawPlTags();
             }).catch(() => {});
           }
           $$('[data-pfilter]', main).forEach((b) => b.onclick = () => { state.plFilter = b.dataset.pfilter ? { id: plId, key: b.dataset.pfilter } : null; render(); });

@@ -691,22 +691,25 @@
     if (!$('#nppubky', overlay)) { clearNpTagWait(); return; }
     const target = t ? { track_id: Number(tid) } : pageUri ? { uri: pageUri } : null;
     const pageRow = songPage && !$('.np-bsheet', overlay) ? `<div class="np-pubky-row"><button class="btn ghost sm" id="nppage">${icon('compass')} Go to song page</button></div>` : '';
-    let tags = []; let hs = null; let needsMatch = false; let sugAsk = null; let tagsErr = null; let pinakesSugg = null;
-    if (target && (canTag() || offers('suggested-tags'))) {
+    let tags = []; let hs = null; let needsMatch = false; let sugAsk = null; let tagsErr = null; let pinakesSugg = null; let pubData = null;
+    const canPubTags = offers('discover') || offers('home');
+    if (target && (canTag() || offers('suggested-tags') || canPubTags)) {
       const qs = tagTargetQs(target);
       if (canTag()) {
         const wait = $('#nppubky', overlay);
         if (wait && !wait.innerHTML.trim()) wait.innerHTML = '<p class="muted small" id="nptagload"><span class="spin"></span> Loading tags…</p>';
         sugAsk = api('GET', `/tags/suggestions?${qs}`).catch(() => null);
       }
-      const [tr, psr] = await Promise.all([
+      const [tr, psr, dr] = await Promise.all([
         canTag() ? api('GET', `/tags?${qs}`).catch((e) => { tagsErr = e; return null; }) : Promise.resolve(null),
         offers('suggested-tags') ? api('GET', `/tags/suggested?${qs}`).catch(() => null) : Promise.resolve(null),
+        canPubTags ? api('GET', `/discover/uri?${qs}`).catch(() => null) : Promise.resolve(null),
       ]);
       tags = (tr && tr.tags) || [];
       needsMatch = !!(tr && tr.needs_match) && isListener(); // (the owner's tags wait for the match)
       hs = (tr && tr.homeserver) || null;
       pinakesSugg = (psr && psr.tags) || [];
+      pubData = dr ? { state: 'ok', tags: dr.tags || [], faces: dr.faces || {} } : { state: 'none', tags: [], faces: {} };
     }
     await waitNpPress();
     const box = $('#nppubky', overlay);
@@ -724,14 +727,18 @@
         : act === curTa ? { kind: 'input', sel: [curTa.selectionStart, curTa.selectionEnd, curTa.selectionDirection || 'none'] }
           : act.id === 'nptagbtn' ? { kind: 'btn' }
             : act.id === 'nptagretry' ? { kind: 'retry' }
-              : act.dataset.nptagrm ? { kind: 'rm', label: act.dataset.nptagrm, idx: Math.max(0, $$('[data-nptagrm]', box).indexOf(act)) }
-                : act.dataset.tsugg ? { kind: 'sugg', label: act.dataset.tsugg, idx: Math.max(0, $$('[data-tsugg]', box).indexOf(act)) }
-                  : act.dataset.npTag ? { kind: 'open', label: act.dataset.npTag } : null);
+              : act.dataset.npTag ? { kind: 'open', label: act.dataset.npTag, idx: Math.max(0, $$('[data-np-tag]', box).indexOf(act)) }
+                : act.dataset.tsugg ? { kind: 'sugg', label: act.dataset.tsugg, idx: Math.max(0, $$('[data-tsugg]', box).indexOf(act)) } : null);
     const hsNote = hs && (!hs.connected || hs.lost)
       ? `<p class="muted small warn-text">${hs.lost ? 'Approve this node again in Ring to keep saving your tags.' : 'Connect your homeserver to keep your own tags.'} <button type="button" class="btn sm ghost lineact" data-hsconnect>${hs.lost ? 'Approve again' : 'Connect'}</button></p>`
       : '';
     const savingHere = npFormSaving(song);
-    const existingTagSet = new Set(tags.map((x) => cleanTag(x.label)).filter(Boolean));
+    const pubCounts = new Map((pubData && pubData.tags) || []);
+    const mineByLabel = new Map(tags.map((x) => [x.label, x]));
+    const npExisting = [...new Set([...((pubData && pubData.tags) || []).map(([l]) => l), ...mineByLabel.keys()])]
+      .map((label, i) => ({ label, count: Math.max(pubCounts.get(label) || 0, mineByLabel.has(label) ? 1 : 0), own: mineByLabel.get(label), i }))
+      .sort((a, b) => b.count - a.count || a.i - b.i);
+    const existingTagSet = new Set(npExisting.map((x) => cleanTag(x.label)).filter(Boolean));
     const seenNpSugg = new Set(existingTagSet);
     const npSugg = [];
     for (const s of (pinakesSugg || [])) {
@@ -739,29 +746,45 @@
       if (k && !seenNpSugg.has(k)) { seenNpSugg.add(k); npSugg.push(s); }
     }
     const NP_SUGG_CAP = 4;
-    const npOpen = state.npSuggOpenFor === song;
     const npRest = Math.max(0, npSugg.length - NP_SUGG_CAP);
-    const npExtraChips = npSugg.map((x, idx) => tagChip(x.label, { attrs: `data-np-tag="${esc(x.label)}"${!npOpen && idx >= NP_SUGG_CAP ? ' hidden' : ''}` })).join('')
-      + (!npOpen && npRest > 0 ? `<button type="button" class="ptag ptag-more" data-npsugg-more>+${npRest} more</button>` : '');
+    const npTagEdit = !!(target && canTag() && !needsMatch && !tagsErr);
+    const npExistingHtml = npExisting.map((x) => {
+      const waitTag = x.own && x.own.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : '';
+      return `${tagChip(x.label, { count: x.count, own: !!x.own, ariaLabel: tagCountAria(x.label, { count: x.count, kind: 'song', own: !!x.own }), attrs: `data-np-tag="${esc(x.label)}"${npTagEdit ? ` aria-pressed="${!!x.own}"` : ''}`, title: x.own ? `Your tag · tap to remove` : `${x.count} ${x.count === 1 ? 'person' : 'people'}` })}${waitTag}`;
+    }).join('');
+    const npExtraChips = npSugg.map((x, idx) => tagChip(x.label, { suggested: true, ariaLabel: tagCountAria(x.label, { suggested: true }), attrs: `data-np-tag="${esc(x.label)}" data-np-sugg="1"${idx >= NP_SUGG_CAP ? ' hidden' : ''}` })).join('')
+      + (npRest > 0 ? `<button type="button" class="ptag ptag-more" data-npsugg-more>+${npRest}</button>` : '');
+    const npChipsAll = `${npExistingHtml}${npExtraChips}`;
     const morePart = $('#nppart-tags', overlay);
-    if (morePart && !canTag() && !npSugg.length) morePart.hidden = true;
+    if (morePart && !canTag() && !npChipsAll) morePart.hidden = true;
     box.innerHTML = pageRow + (target && !canTag()
-      ? (npExtraChips ? `<div class="np-tags"><span class="eyebrow">Tags</span>${npExtraChips}</div>` : '<p class="muted small">No tags yet.</p>')
+      ? (npChipsAll ? `<div class="np-tags"><span class="eyebrow">Tags</span>${npChipsAll}</div>` : '<p class="muted small">No tags yet.</p>')
       : target && needsMatch
         ? `<p class="muted small">This song needs a MusicBrainz match before you can tag it.</p>${npExtraChips ? `<div class="np-tags">${npExtraChips}</div>` : ''}`
         : target
-          ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}${npExtraChips}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" enterkeyhint="done" autocomplete="off" aria-label="Add a tag to this song"${savingHere ? ' readonly aria-busy="true"' : ''}><button class="btn sm${savingHere ? ' is-busy is-spinning' : ''}" type="submit" id="nptagbtn"${savingHere ? ' aria-disabled="true" aria-busy="true"' : ''}>Add</button><button class="btn sm ghost" type="button" id="nptagai"${aiReady() ? '' : ' hidden'}>${icon('ai')} Tag these</button></form></div>${tagsErr ? `<p class="muted small warn-text">Couldn’t read your tags: ${esc(tagsErr.message)} <button type="button" class="btn sm ghost again" id="nptagretry">Try again</button></p>` : ''}${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${sugWas}</div>`
+          ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${npChipsAll}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" enterkeyhint="done" autocomplete="off" aria-label="Add a tag to this song"${savingHere ? ' readonly aria-busy="true"' : ''}><button class="btn sm${savingHere ? ' is-busy is-spinning' : ''}" type="submit" id="nptagbtn"${savingHere ? ' aria-disabled="true" aria-busy="true"' : ''}>Add</button><button class="btn sm ghost" type="button" id="nptagai"${aiReady() ? '' : ' hidden'}>${icon('ai')} Tag these</button></form></div>${tagsErr ? `<p class="muted small warn-text">Couldn’t read your tags: ${esc(tagsErr.message)} <button type="button" class="btn sm ghost again" id="nptagretry">Try again</button></p>` : ''}${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${sugWas}</div>`
           : t ? '<p class="muted small">Pick which song this is (the ? on its row) to tag it and keep it in collections.</p>'
             : `<p class="muted">Nothing to tag here: ${it.stream || np2Stream(it) ? 'this is a live stream' : 'this song has no page yet'}.</p>`);
+    const openNpTagSheet = (focusLabel = null, returnFocus = null) => openTagSheet({
+      title: itemName(it),
+      kind: 'song',
+      groups: [{ scope: 'song', name: 'On this song', ref: target, own: canTag() ? tags : null, unread: !!tagsErr, pub: pubData || { state: 'ok', tags: [], faces: {} } }],
+      suggested: npSugg,
+      canEdit: npTagEdit,
+      focusLabel,
+      returnFocus,
+      fallbackFocus: () => {
+        const cur = $('#nppubky', overlay);
+        if (!cur) return null;
+        return (focusLabel && $(`[data-np-tag="${CSS.escape(focusLabel)}"]`, cur))
+          || $('[data-npsugg-more], [data-np-tag], #nptagadd', cur);
+      },
+      onMutate: () => { if (npTagSong === song) return fillNpPubky(it, npGen); },
+    });
+    const npWrap = $('.np-tags', box);
+    if (npWrap) bindTagLongPress(npWrap, openNpTagSheet);
     const npsm = $('[data-npsugg-more]', box);
-    if (npsm) npsm.onclick = () => {
-      state.npSuggOpenFor = song;
-      const wrap = npsm.closest('.np-tags');
-      const next = wrap ? $('[data-np-tag][hidden]', wrap) : null;
-      if (wrap) $$('[data-np-tag][hidden]', wrap).forEach((el) => { el.hidden = false; });
-      npsm.remove();
-      if (next) next.focus({ preventScroll: true });
-    };
+    if (npsm) npsm.onclick = () => openNpTagSheet(null, npsm);
     const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
     const setFormBusy = (on, skipBtn = null) => {
       const curIn = $('#nptagadd', overlay); const curBtn = $('#nptagbtn', overlay);
@@ -796,39 +819,53 @@
       };
     }
     const pb = $('#nppage', box); if (pb) pb.onclick = () => setView('item', { kind: 'song', id: songPage });
-    $$('[data-np-tag]', box).forEach((x) => x.onclick = () => setView('tag', x.dataset.npTag));
-    $$('[data-nptagrm]', box).forEach((b, idx) => {
+    const undoNpTag = (adding, lbl) => {
+      const undoRun = async () => {
+        if (adding) await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
+        else await api('PUT', '/tags', { ...target, label: lbl });
+        invalidateTagCaches();
+        if (npTagSong === song) await fillNpPubky(it, npGen);
+      };
+      toast(adding ? `Tagged #${lbl}` : `Removed #${lbl}`, '', { label: 'Undo', run: undoRun });
+    };
+    $$('[data-np-tag]', box).forEach((b, idx) => {
       b.onkeydown = noRepeat;
       b.onclick = (e) => {
-        if (!target) return;
-        const lbl = b.dataset.nptagrm;
-        const jobKey = `${song}|rm\n${lbl}`; // (no tag has a line break: never the key of one being added)
-        if (npTagJobs.has(jobKey)) return;
+        const lbl = b.dataset.npTag;
+        if (tagsErr) { const rtEl = $('#nptagretry', box); if (rtEl) rtEl.focus({ preventScroll: true }); return; }
+        if (!npTagEdit) { setView('tag', lbl); return; }
+        const adding = b.dataset.npSugg === '1' || !mineByLabel.has(lbl);
+        const clean = adding ? cleanTag(lbl) : lbl;
+        const jobKey = `${song}|${adding ? clean : `rm\n${clean}`}`;
+        if (npTagJobs.has(jobKey) || (adding && npTagJobs.has(`${song}|rm\n${clean}`))) return;
         const had = document.activeElement === b;
         const wa = had ? watchAct(true, b) : null;
         const stopAct = wa ? () => wa.stop() : null;
-        // (saved, its read still on the way: once taken off it can be added again. Looked at now and once it is off, for
-        // one saved only meanwhile; one typed since goes out after the removal, so it isn't saved then and stays)
-        const addDone = () => { const k = `${song}|${cleanTag(lbl)}`; if (npTagJobs.get(k)?.saved) npTagJobs.delete(k); };
-        addDone();
-        return trackBusyJob(npTagJobs, jobKey, `[data-nptagrm="${CSS.escape(lbl)}"]`, e, async () => {
+        const addDone = () => { const k = `${song}|${clean}`; if (npTagJobs.get(k)?.saved) npTagJobs.delete(k); };
+        if (!adding) addDone();
+        return trackBusyJob(npTagJobs, jobKey, `[data-np-tag="${CSS.escape(lbl)}"]`, e, async () => {
           try {
-            await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
+            if (adding) {
+              await api('PUT', '/tags', { ...target, label: clean });
+              markTagNoticeSeen();
+            } else {
+              await api('DELETE', `/tags?${tagTargetQs({ ...target, label: clean })}`);
+            }
             invalidateTagCaches();
             if (npTagJobs.get(jobKey)?.song === song) npTagJobs.delete(jobKey);
-            addDone();
-            if (npTagSong === song) await fillNpPubky(it, npGen, had ? { focus: { kind: 'rm', label: lbl, idx }, acted: () => wa.acted(), stopAct } : {});
+            if (!adding) addDone();
+            undoNpTag(adding, clean);
+            if (npTagSong === song) await fillNpPubky(it, npGen, had ? { focus: { kind: 'open', label: clean, rawLabel: lbl, idx }, acted: () => wa.acted(), stopAct } : {});
           } catch (er) {
             toast(er.message, 'error');
-            const curBtn = b.isConnected ? b : npTagSong === song ? $(`[data-nptagrm="${CSS.escape(lbl)}"]`, overlay) : null;
+            const curBtn = b.isConnected ? b : npTagSong === song ? $(`[data-np-tag="${CSS.escape(lbl)}"]`, overlay) : null;
             if (curBtn) {
               if (had && !wa.acted() && (lostFocus() || $('#nppubky', overlay)?.contains(document.activeElement))) curBtn.focus({ preventScroll: true });
             } else if (npTagSong === song && had && !wa.acted()) {
-              if (npTagJobs.get(jobKey)?.song === song) npTagJobs.delete(jobKey);
-              await fillNpPubky(it, npGen, { focus: { kind: 'rm', label: lbl, idx }, acted: () => wa.acted(), stopAct });
+              await fillNpPubky(it, npGen, { focus: { kind: 'open', label: clean, rawLabel: lbl, idx }, acted: () => wa.acted(), stopAct });
             }
           } finally { stopIfUnused(stopAct); }
-        }, { song, label: lbl, form: false });
+        }, { song, label: clean, form: false });
       };
     });
     reapplyBusyJobs(box, npTagJobs, (j) => j.song === song);
@@ -840,7 +877,7 @@
       invalidateTagCaches();
       const job = npTagJobs.get(`${song}|${clean}`);
       if (job) { job.form = false; job.saved = true; }
-      toast(`Tagged #${clean}`);
+      undoNpTag(true, clean);
       const dr = state.npTagDraft;
       if (dr && dr.song === song && cleanTag(dr.value) === clean) state.npTagDraft = null;
       if (npTagSong === song) await fillNpPubky(it, npGen, nextOpts || {});
@@ -913,17 +950,15 @@
           if (focusInfo.sel && ta.value) { try { ta.setSelectionRange(...focusInfo.sel); } catch { /* no caret */ } }
         } else {
           const escVal = (s) => CSS.escape(s);
-          const rmRest = $$('[data-nptagrm]', box);
+          const openRest = $$('[data-np-tag]', box);
           const sugRest = $$('[data-tsugg]', box);
-          const to = focusInfo.kind === 'rm'
-            ? $(`[data-nptagrm="${escVal(focusInfo.label)}"]`, box) || (focusInfo.idx != null && rmRest.length ? rmRest[Math.min(focusInfo.idx, rmRest.length - 1)] : rmRest[0]) || besideField()
-            : focusInfo.kind === 'sugg'
-              ? tagSuggsOf(box, focusInfo.label)[0] || (focusInfo.idx != null && sugRest.length ? sugRest[Math.min(focusInfo.idx, sugRest.length - 1)] : sugRest[0]) || besideField()
-              : focusInfo.kind === 'open'
-                ? $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || $('[data-np-tag]', box) || besideField()
-                : focusInfo.kind === 'retry'
-                  ? $('#nptagretry', box) || $('[data-np-tag]', box) || besideField()
-                  : $('#nptagbtn', box) || besideField();
+          const to = focusInfo.kind === 'sugg'
+            ? tagSuggsOf(box, focusInfo.label)[0] || (focusInfo.idx != null && sugRest.length ? sugRest[Math.min(focusInfo.idx, sugRest.length - 1)] : sugRest[0]) || besideField()
+            : focusInfo.kind === 'open'
+              ? $(`[data-np-tag="${escVal(focusInfo.rawLabel || focusInfo.label)}"]`, box) || $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || (focusInfo.idx != null && openRest.length ? openRest[Math.min(focusInfo.idx, openRest.length - 1)] : openRest[0]) || besideField()
+              : focusInfo.kind === 'retry'
+                ? $('#nptagretry', box) || $('[data-np-tag]', box) || besideField()
+                : $('#nptagbtn', box) || besideField();
           if (to) to.focus({ preventScroll: true });
         }
       }

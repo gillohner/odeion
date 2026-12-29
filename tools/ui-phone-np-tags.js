@@ -276,24 +276,24 @@ const CONFIGS = [
       )));
       check(afterLastSugg === (cfg.touch ? 'tag' : 'nptagadd'), `${at}: the final suggestion ${cfg.touch ? 'tapped moves focus to a tag, not into the field' : 'pressed moves focus to #nptagadd'} (${afterLastSugg})`);
       for (const rm of ['live', 'hardstyle']) {
-        await page.click(`#nppubky [data-nptagrm="${rm}"]`);
+        await page.click(`#nppubky [data-np-tag="${rm}"].own`);
         await until(() => page.evaluate((l) => !document.querySelector(`#nppubky [data-np-tag="${l}"]`), rm));
       }
 
-      // Remove middle tag (ambient) -> focus should move to next tag's remove button (dusk)
-      await page.locator('#nppubky [data-nptagrm="ambient"]').focus();
+      // Remove middle tag (ambient) -> focus should move to next tag chip (dusk)
+      await page.locator('#nppubky [data-np-tag="ambient"].own').focus();
       await page.keyboard.press('Enter');
       const afterDelMid = await until(() => page.evaluate(() => (
         !document.querySelector('#nppubky [data-np-tag="ambient"]') && document.querySelector('#nptagsugg [data-tsugg="ambient"]')
-          ? { rm: document.activeElement?.dataset?.nptagrm || null }
+          ? { rm: document.activeElement?.dataset?.npTag || null }
           : null
       )));
-      check(afterDelMid && afterDelMid.rm === 'dusk', `${at}: deleting middle tag restores +#ambient and advances focus to next [data-nptagrm] (${JSON.stringify(afterDelMid)})`);
+      check(afterDelMid && afterDelMid.rm === 'dusk', `${at}: deleting middle tag restores +#ambient and advances focus to next [data-np-tag] (${JSON.stringify(afterDelMid)})`);
 
       // Delete remaining two tags -> focus lands on #nptagadd
       await page.keyboard.press('Enter');
       await until(() => page.evaluate(() => !document.querySelector('#nppubky [data-np-tag="dusk"]')));
-      await page.locator('#nppubky [data-nptagrm="electronic"]').focus();
+      await page.locator('#nppubky [data-np-tag="electronic"].own').focus();
       await page.keyboard.press('Enter');
       const afterDelLast = await until(() => page.evaluate(() => (
         !document.querySelector('#nppubky [data-np-tag]') ? document.activeElement?.id || null : null
@@ -359,14 +359,14 @@ const CONFIGS = [
       check(sugFailForm && !sugFailForm.ro && !sugFailForm.dis, `${at}: failed suggestion tap across redraw keeps form editable (${JSON.stringify(sugFailForm)})`);
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
 
-      // 6c. In-flight [data-nptagrm] across redraw keeps busy mark, focus, and cancels second Enter
+      // 6c. In-flight [data-np-tag] removal across redraw keeps busy mark, focus, and cancels second Enter
       holdDel = true;
-      await page.locator('#nppubky [data-nptagrm="late"]').focus();
+      await page.locator('#nppubky [data-np-tag="late"].own').focus();
       await page.keyboard.press('Enter');
       const goDel = await until(() => releaseDel); releaseDel = null;
       await redraw(110, { stream_title: 'After rm redraw' });
       const rmDuringRedraw = await page.evaluate(() => {
-        const b = document.querySelector('#nppubky [data-nptagrm="late"]');
+        const b = document.querySelector('#nppubky [data-np-tag="late"]');
         window.__npSecondRmPrevented = null;
         b?.addEventListener('click', (e) => { window.__npSecondRmPrevented = e.defaultPrevented; }, { once: true });
         return { ad: b?.getAttribute('aria-disabled'), ab: b?.getAttribute('aria-busy'), busy: !!b?.classList.contains('is-busy'), on: document.activeElement === b };
@@ -374,7 +374,7 @@ const CONFIGS = [
       await page.keyboard.press('Enter');
       await sleep(60);
       const rmSecondPrevented = await page.evaluate(() => window.__npSecondRmPrevented);
-      check(rmDuringRedraw.ad === 'true' && rmDuringRedraw.ab === 'true' && rmDuringRedraw.busy && rmDuringRedraw.on && rmSecondPrevented === true, `${at}: [data-nptagrm="late"] keeps busy mark across redraw and cancels second Enter (${JSON.stringify(rmDuringRedraw)}, prevented=${rmSecondPrevented})`);
+      check(rmDuringRedraw.ad === 'true' && rmDuringRedraw.ab === 'true' && rmDuringRedraw.busy && rmDuringRedraw.on && rmSecondPrevented === true, `${at}: [data-np-tag="late"] keeps busy mark across redraw and cancels second Enter (${JSON.stringify(rmDuringRedraw)}, prevented=${rmSecondPrevented})`);
       holdDel = false; if (goDel) goDel();
       await until(() => page.evaluate(() => !document.querySelector('#nppubky [data-np-tag="late"]')));
 
@@ -423,13 +423,13 @@ const CONFIGS = [
       // 7. GET /tags failure -> #nptagretry (44 px on phone / Layout > Phone), focusable retry, moves focus on success
       getFail = true;
       tags = [{ label: 'ambient', synced: true }];
-      // (a tag both songs have: the focus on its remove button doesn't go to the other song's)
+      // (a tag both songs have: the focus on it doesn't go to the other song's)
       getFail = false; tags = [{ label: 'ambient', synced: true }];
       await redraw(13, { ...second, stream_title: 'Tags read' });
-      await page.locator('#nppubky [data-nptagrm="ambient"]').focus();
+      await page.locator('#nppubky [data-np-tag="ambient"].own').focus();
       await redraw(14, {});
-      await page.waitForSelector('#nppubky [data-nptagrm="ambient"]');
-      const otherSong = await page.evaluate(() => document.activeElement?.dataset?.nptagrm || '');
+      await page.waitForSelector('#nppubky [data-np-tag="ambient"].own');
+      const otherSong = await page.evaluate(() => document.activeElement?.dataset?.npTag || '');
       check(!otherSong, `${at}: another song's button for the same tag doesn't take the focus (${otherSong || 'none'})`);
       // (the same song with its suggestions first: they go when its tags can't be read)
       await redraw(15, { ...second, stream_title: 'Tags read again' });
@@ -493,7 +493,7 @@ const CONFIGS = [
       // (that first read still unanswered: taken off, and typed again while the removal is on its way: one PUT after the
       // DELETE, and the form stays shut until it is answered)
       holdDel = true; holdPut = true;
-      await page.focus('#nppubky [data-nptagrm="dusk"]');
+      await page.focus('#nppubky [data-np-tag="dusk"].own');
       await page.keyboard.press('Enter');
       const goQueuedDel = await until(() => releaseDel); releaseDel = null; holdDel = false;
       await page.fill('#nptagadd', 'dusk');
@@ -505,14 +505,14 @@ const CONFIGS = [
       if (goQueuedPut) goQueuedPut();
       const queuedBack = await until(() => page.evaluate(() => !!document.querySelector('#nppubky [data-np-tag="dusk"]') && !document.querySelector('#nptagadd').readOnly));
       check(!!goQueuedDel && !!goQueuedPut && !!shut && shut.ro && shut.busy === 'true' && queuedBack && putCalls === putDup + 1, `${at}: a tag just saved can be taken off and typed again meanwhile: saved once after that, the form shut until then (${JSON.stringify(shut)}, ${queuedBack}, ${putCalls - putDup})`);
-      // (typed though it is there, and × pressed before that is saved: it comes off after it, and can be typed again while
+      // (typed though it is there, and chip pressed before that is saved: it comes off after it, and can be typed again while
       // that save's own read is unanswered)
       holdPut = true; const putsBeforeOver = putCalls;
       await page.fill('#nptagadd', 'dusk');
       await page.focus('#nptagbtn');
       await page.keyboard.press('Enter');
       const goOverPut = await until(() => releasePut); releasePut = null; holdPut = false;
-      await page.focus('#nppubky [data-nptagrm="dusk"]');
+      await page.focus('#nppubky [data-np-tag="dusk"].own');
       await page.keyboard.press('Enter');
       holdDel = true; holdGet = true;
       if (goOverPut) goOverPut();
@@ -555,7 +555,7 @@ const CONFIGS = [
       await settled();
 
       holdGet = true;
-      await page.locator('#nppubky [data-nptagrm="electronic"]').focus();
+      await page.locator('#nppubky [data-np-tag="electronic"].own').focus();
       await page.keyboard.press('Enter');
       const goRmGet = await until(nextGet);
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
@@ -566,25 +566,25 @@ const CONFIGS = [
       if (goRmGet2) goRmGet2();
       const rmOvertake = await until(() => page.evaluate(() => {
         const b = document.querySelector('#nppubky');
-        return b && !b.dataset.before && b.querySelector('[data-nptagrm]') && !b.querySelector('[data-np-tag="electronic"]') ? {
-          rm: document.activeElement?.dataset?.nptagrm || null,
+        return b && !b.dataset.before && b.querySelector('[data-np-tag]') && !b.querySelector('[data-np-tag="electronic"]') ? {
+          rm: document.activeElement?.dataset?.npTag || null,
           id: document.activeElement?.id || null,
           body: document.activeElement === document.body,
         } : null;
       }));
-      check(rmOvertake && !rmOvertake.body && rmOvertake.rm === 'dusk', `${at}: redraw overtaking tag removal still moves focus to next remove button (${JSON.stringify(rmOvertake)})`);
+      check(rmOvertake && !rmOvertake.body && rmOvertake.rm === 'dusk', `${at}: redraw overtaking tag removal still moves focus to next chip (${JSON.stringify(rmOvertake)})`);
       await settled();
 
       // 10. Failed tag removal: (a) player drawn again after DELETE fails while retry GET /tags is in flight restores focus; (b) song changed leaves new song alone
       delMode = 'fail'; holdDel = true;
-      await page.locator('#nppubky [data-nptagrm="dusk"]').focus();
+      await page.locator('#nppubky [data-np-tag="dusk"].own').focus();
       await page.keyboard.press('Enter');
       const goFailDel = await until(() => releaseDel); releaseDel = null;
       holdGet = true;
       await page.evaluate(() => { document.querySelector('#nppubky').dataset.before = '1'; });
       wsRef.send(JSON.stringify({ type: 'snapshot', seq: 25, boot: 'fixture-boot', library_rev: 0, zones: [{ ...zoneBase, now_playing: { ...zoneBase.now_playing, ...second, stream_title: 'Del fail redraw' } }] }));
       const goDelRedrawGet = await until(nextGet);
-      // Fail DELETE before GET /tags draws #dusk's remove button, then overtake the retry GET /tags with another redraw
+      // Fail DELETE before GET /tags draws #dusk's chip, then overtake the retry GET /tags with another redraw
       if (goFailDel) goFailDel();
       const goDelRetryGet = await until(nextGet, 1200);
       check(!!goDelRetryGet, `${at}: failed tag removal during redraw triggers retry GET /tags`);
@@ -601,15 +601,15 @@ const CONFIGS = [
       }
       const delFailRefocus = await until(() => page.evaluate(() => {
         const t = document.querySelector('#toast')?.textContent || '';
-        const rm = document.activeElement?.dataset?.nptagrm || null;
+        const rm = document.activeElement?.dataset?.npTag || null;
         return t.includes('rejected') && rm === 'dusk' ? rm : null;
       }));
-      check(delFailRefocus === 'dusk', `${at}: failed tag removal during redraw restores focus to [data-nptagrm="dusk"] (${delFailRefocus})`);
+      check(delFailRefocus === 'dusk', `${at}: failed tag removal during redraw restores focus to [data-np-tag="dusk"] (${delFailRefocus})`);
       await settled();
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
 
       // (b) Song changed while DELETE is in flight: new song keeps its own focus
-      await page.locator('#nppubky [data-nptagrm="dusk"]').focus();
+      await page.locator('#nppubky [data-np-tag="dusk"].own').focus();
       await page.keyboard.press('Enter');
       const goFailDel2 = await until(() => releaseDel); releaseDel = null;
       await redraw(26, { stream_title: 'Song 1 again' });
@@ -722,11 +722,11 @@ const CONFIGS = [
       }
       holdSugg = false;
       holdGet = true;
-      await page.click('#nppubky [data-nptagrm="live"]');
+      await page.click('#nppubky [data-np-tag="live"].own');
       const goHoldGet = await until(nextGet);
-      await page.locator('#nppubky [data-nptagrm="ambient"]').scrollIntoViewIfNeeded();
-      const rmBtn = await page.locator('#nppubky [data-nptagrm="ambient"]').boundingBox();
-      check(!!rmBtn, `${at}: remove button visible before held /tags read finishes`);
+      await page.locator('#nppubky [data-np-tag="ambient"].own').scrollIntoViewIfNeeded();
+      const rmBtn = await page.locator('#nppubky [data-np-tag="ambient"].own').boundingBox();
+      check(!!rmBtn, `${at}: tag chip visible before held /tags read finishes`);
       if (rmBtn) {
         await page.mouse.move(rmBtn.x + rmBtn.width / 2, rmBtn.y + rmBtn.height / 2);
         await page.mouse.down();
@@ -746,10 +746,10 @@ const CONFIGS = [
       // Swiping > 10 px off a button inside Now playing while /tags is in flight still flushes waitNpPress
       if (cfg.phoneShell) {
         holdGet = true;
-        await page.click('#nppubky [data-nptagrm="ambient"]');
+        await page.click('#nppubky [data-np-tag="ambient"].own');
         const goSwipeGet = await until(nextGet);
-        await page.locator('#nppubky [data-nptagrm="ambient"]').scrollIntoViewIfNeeded();
-        const rmBox = await page.locator('#nppubky [data-nptagrm="ambient"]').boundingBox();
+        await page.locator('#nppubky [data-np-tag="ambient"].own').scrollIntoViewIfNeeded();
+        const rmBox = await page.locator('#nppubky [data-np-tag="ambient"].own').boundingBox();
         check(!!rmBox, `${at}: remove button visible before swipe-scroll`);
         if (rmBox) {
           await page.evaluate(({ x, y }) => {

@@ -98,7 +98,10 @@
       return `<div class="tile" data-hcol="${k}" tabindex="0" role="button" aria-label="${esc([c.name, sub].filter(Boolean).join(', '))}">${mosaic(c.covers || [], c.name)}<div class="t">${esc(c.name)}</div><div class="a">${esc(sub)}</div></div>`;
     }).join('')}</div>` : '';
     const peopleHtml = people.length ? `<div class="list hpeople">${people.slice(0, full ? 60 : 8).map((p) => {
-      const chips = (p.tags || []).slice(0, 3).map((l) => tagChip(l, { attrs: `data-tag-open="${esc(l)}"`, title: `#${l}` })).join('');
+      const pTags = p.tags || [];
+      const rest = Math.max(0, pTags.length - 3);
+      const chips = pTags.slice(0, 3).map((l) => tagChip(l, { attrs: `data-tag-open="${esc(l)}"`, title: `#${l}` })).join('')
+        + (rest > 0 ? `<button type="button" class="ptag ptag-more" data-persontag-more="${esc(p.id)}" aria-label="${rest} more tags for ${esc(p.name)}">+${rest}</button>` : '');
       const followLabel = `${p.following ? 'Following' : 'Follow'} ${p.name}`;
       const rowLabel = [p.name, p.reason].filter(Boolean).join(', ');
       const followBtn = !p.you && p.follow_known !== false && can('owner_music') ? `<button class="btn sm ${p.following ? '' : 'primary'}" type="button" data-hfollow="${esc(p.id)}" data-hpname="${esc(p.name)}" aria-pressed="${!!p.following}" aria-label="${esc(followLabel)}">${p.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>` : '';
@@ -171,8 +174,25 @@
       b.onclick = open; keyAct(b, open);
     });
     $$('[data-hperson]', el).forEach((b) => {
-      const open = (e) => { if (e && e.target.closest('[data-tag-open],[data-hfollow]')) return; if (e) e.stopPropagation(); setView('person', b.dataset.hperson); };
+      const open = (e) => { if (e && e.target.closest('[data-tag-open],[data-persontag-more],[data-hfollow]')) return; if (e) e.stopPropagation(); setView('person', b.dataset.hperson); };
       b.onclick = open; if (b.classList.contains('hperson-row')) keyAct(b, () => setView('person', b.dataset.hperson));
+    });
+    const openPersonTagSheet = (pid, lbl = null, anchor = null) => {
+      const person = (sec.people || []).find((x) => x.id === pid);
+      if (!person) return;
+      openTagSheet({
+        title: person.name,
+        kind: 'person',
+        groups: [{ scope: 'song', name: 'Tags they use', ref: null, own: null, pub: { state: 'ok', tags: (person.tags || []).map((l) => [l, 0]), faces: {} } }],
+        readOnlyCounts: true,
+        focusLabel: lbl,
+        returnFocus: anchor,
+      });
+    };
+    $$('[data-persontag-more]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); openPersonTagSheet(b.dataset.persontagMore, null, b); });
+    $$('.hperson-tags', el).forEach((box) => {
+      const row = box.closest('[data-hperson]');
+      if (row) bindTagLongPress(box, (lbl, anchor) => openPersonTagSheet(row.dataset.hperson, lbl, anchor));
     });
     $$('[data-hfollow]', el).forEach((b) => b.onclick = async (e) => {
       e.stopPropagation();

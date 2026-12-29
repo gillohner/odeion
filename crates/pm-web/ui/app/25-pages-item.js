@@ -82,16 +82,17 @@
           const pubKey = (g) => `${g.scope}|${refQs(g.ref)}`;
           // (kept: { ask, p }; p null when the newest answer said "no identity")
           const keptOf = (scope, ref) => { const k = kept.get(pubKey({ scope, ref })); return k && k.p; };
-          const pubFrom = (uri, scope, ref) => (uri && pg.on_pubky && pg.on_pubky.uri === uri ? { state: 'ok', tags: pg.on_pubky.tags || [], faces: pg.on_pubky.faces || {} } : scope === 'song' && songUnmatched ? { state: 'none', tags: [], faces: {}, unknown: true } : keptOf(scope, ref) ? { ...keptOf(scope, ref), kept: true } : { state: 'loading', tags: [], faces: {} });
+          const canPubTags = offers('discover') || offers('home');
+          const pubFrom = (uri, scope, ref) => (!canPubTags ? { state: 'none', tags: [], faces: {} } : uri && pg.on_pubky && pg.on_pubky.uri === uri ? { state: 'ok', tags: pg.on_pubky.tags || [], faces: pg.on_pubky.faces || {} } : scope === 'song' && songUnmatched ? { state: 'none', tags: [], faces: {}, unknown: true } : keptOf(scope, ref) ? { ...keptOf(scope, ref), kept: true } : { state: 'loading', tags: [], faces: {} });
           const linkName = pg.source || 'source';
-          const tagGroups = !offers('tags') ? [] : [
+          const tagGroups = !(offers('tags') || canPubTags) ? [] : [
             ...(shownSong ? [{ scope: 'song', name: `On this ${kind}`, ref: songRef, own: songOwn.tags, unread: !!songOwn.unread, pub: pubFrom(songUri, 'song', songRef) }] : []),
             ...(linkRef ? [{ scope: 'link', name: `On the ${linkName} link`, ref: linkRef, own: linkOwn.tags, unread: !!linkOwn.unread, pub: pubFrom(linkRef.uri, 'link', linkRef) }] : []),
           ];
           const htKey = `${kind}:${id}:${++heroTagsGen}`;
           const suggTarget = songRef || linkRef || (target && (target.track_id != null || target.album_id != null || target.artist_id != null || target.uri) ? target : null);
           const initSugg = Array.isArray(pg.suggested_tags) ? pg.suggested_tags : (Array.isArray(pg.suggested) ? pg.suggested : null);
-          const ht = { key: htKey, page: `${kind}:${id}`, kind, linkName, groups: tagGroups, canEdit: canTag(), note: '', match: null, open: state.heroTagsOpen && state.heroTagsOpen.page === `${kind}:${id}` ? state.heroTagsOpen.set : new Set(), suggested: initSugg };
+          const ht = { key: htKey, page: `${kind}:${id}`, title: state.itemTitle, kind, linkName, groups: tagGroups, canEdit: canTag(), note: '', match: null, open: state.heroTagsOpen && state.heroTagsOpen.page === `${kind}:${id}` ? state.heroTagsOpen.set : new Set(), suggested: initSugg };
           // No identity: say so; the owner's album or song leads to matching it so it can be tagged
           const unmatched = () => {
             ht.note = 'Not matched to MusicBrainz yet, so other apps can\'t tell what it is.';
@@ -365,7 +366,7 @@
               });
             }
           }).catch(() => { /* extras are a bonus */ });
-          const showHeroTags = offers('tags') || offers('suggested-tags');
+          const showHeroTags = offers('tags') || offers('discover') || offers('home') || offers('suggested-tags');
           if (showHeroTags) {
             drawHeroTags(ht);
             if (haScope && haSel) {
