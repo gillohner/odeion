@@ -3324,7 +3324,7 @@ async fn listener_smart_collections_round_trip_on_testnet() {
     let dir_b = dir.path().join("node_b");
     std::fs::create_dir_all(&dir_a).unwrap();
     std::fs::create_dir_all(&dir_b).unwrap();
-    let a = node(&dir_a, "list_a");
+    let a = node_with_token(&dir_a, "list_a", "owner-a", false);
     a.library
         .lock()
         .unwrap()
@@ -3360,7 +3360,7 @@ async fn listener_smart_collections_round_trip_on_testnet() {
     let sc_id = created["id"].as_str().unwrap().to_string();
 
     // Second node with fresh database, Ann connects grant -> pulls Listener Testnet Dub from prefs.json.
-    let b = node(&dir_b, "list_b");
+    let b = node_with_token(&dir_b, "list_b", "owner-b", false);
     b.library
         .lock()
         .unwrap()
