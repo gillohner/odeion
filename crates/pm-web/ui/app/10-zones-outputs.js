@@ -200,7 +200,7 @@
   // is the node's: it does not come along). The node's errors (403: a zone not open to listeners;
   // 400: an empty queue) show in the menu when it is open, else as a toast.
   let queueSaving = false; // one Save as collection at a time (shared by Collections and Queue)
-  const saveQueueCollection = async (zid, { name, verb = 'Saved', refresh = true, rethrow = false } = {}) => {
+  const saveQueueCollection = async (zid, { name, verb = 'Saved', refresh = true, rethrow = false, open = false } = {}) => {
     if (queueSaving) { toast('Still saving the queue as a collection…', 'wait'); return null; }
     const browserUris = zid === BROWSER ? state.browserQueue.map((it) => it.uri) : null;
     if (zid === BROWSER && !browserUris.length) { toast('Nothing in the queue yet', 'error'); return null; }
@@ -215,11 +215,38 @@
       else keepMade(summary);
       const skipped = (r.skipped && r.skipped.length) || 0;
       const savedName = (summary && summary.name) || name || 'Queue';
+      // (saved from Queue, the page stays: the message has the way to the new collection, as an import's does)
       toast(skipped
         ? `Saved “${savedName}”; ${countOf(skipped, 'songs')} left out: not matched to a song yet`
-        : `${verb} “${savedName}”`);
+        : `${verb} “${savedName}”`, '', open && summary && summary.id ? { label: 'Open collection', run: () => setView('playlist', summary.id) } : null);
       return summary || null;
     } catch (e) { if (rethrow) throw e; toast(e.message, 'error'); return null; } finally { queueSaving = false; }
+  };
+  // Queue › Save as collection and Collections › New › From the queue: one job, one way. Both ask
+  // for the name first, filled in with "Queue · <where it plays>" (saved without asking, every save
+  // was another collection of that same name, renamed later on its own page). A save the node
+  // refuses keeps the dialog and what is typed in it. `saved(summary, closed)` runs when the node
+  // has answered: closed, the dialog was closed (Back) before that.
+  const saveQueueNamed = async (zid, { verb = 'Saved', refresh = true, open = false, saved = null } = {}) => {
+    if (queueSaving) { toast('Still saving the queue as a collection…', 'wait'); return null; }
+    if (zid !== BROWSER && !needZone(zid)) return null;
+    if (zid === BROWSER && !state.browserQueue.length) { toast('Nothing in the queue yet', 'error'); return null; }
+    const z = zid === BROWSER ? null : state.zones[zid];
+    const def = zid === BROWSER ? `Queue · ${hereName().toLowerCase()}` : `Queue · ${(z && z.name) || 'zone'}`;
+    let summary = null; let closed = false;
+    const r = await choiceDialog({
+      title: 'New collection from the queue',
+      field: { label: 'Name', value: def, required: true },
+      choices: [{ label: 'Create', value: 'create', primary: true }],
+      onPick: async ({ text, focusField }) => {
+        if (!text) { focusField(); return false; }
+        summary = await saveQueueCollection(zid, { name: text, verb, refresh, rethrow: true, open });
+        if (!summary) return false;
+        if (saved) saved(summary, closed);
+      },
+    });
+    closed = true;
+    return r ? summary : null;
   };
   let moving = false; // one move at a time (review: a second Move here sent the same queue twice)
   let moveTarget = null; // where that move goes: its Move here still says "Moving…" when the menu is drawn again

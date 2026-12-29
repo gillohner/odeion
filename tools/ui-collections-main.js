@@ -1537,7 +1537,9 @@ const ZONES = [{
       const postsBefore = savePosts;
       await fx.go(page, '/queue');
       await page.locator('#qsave').click();
+      await page.locator('dialog[open] .choice.primary').click(); // (named first)
       await Promise.race([saveHit, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /playlists/from-queue did not start')), 10000))]);
+      await page.keyboard.press('Escape'); // (the dialog closed while the save is on its way; the save goes on)
       await page.locator('.sidebar .nav-item[data-view="playlists"]').click();
       await page.waitForFunction(() => location.pathname === '/playlists');
       await page.locator('#plnew').click();
