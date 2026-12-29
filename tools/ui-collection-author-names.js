@@ -86,6 +86,11 @@ const profileReads = (state) => state.hits.filter((h) => h.v === '/profiles' && 
         const heroOk = await waitText(page, '#shauthor', 'Alice');
         check(heroOk, `${at}: the shared collection's page names its author ("${await page.locator('#shauthor').textContent().catch(() => '')}")`);
         check(await page.locator('#shauthor').getAttribute('href') === `/person/${PK1}`, `${at}: the name still opens their page`);
+        // A person's name reads as a name: plain type, as written, whole; not a key's monospace code box
+        const look = await page.evaluate(() => { const a = document.querySelector('#shauthor'); const n = a.querySelector('[data-pkey]') || a; const cs = getComputedStyle(n); return { code: !!a.querySelector('code'), mono: /mono/i.test(cs.fontFamily), bg: cs.backgroundColor, tt: cs.textTransform, cut: n.scrollWidth > n.clientWidth + 1, line: cs.textDecorationLine }; });
+        check(!look.code && !look.mono && /rgba\(0, 0, 0, 0\)|transparent/.test(look.bg), `${at}: the author's name is in plain type, not a code box (${JSON.stringify(look)})`);
+        check(look.tt === 'none' && !look.cut, `${at}: the author's name is shown as written and whole, not in capitals (${JSON.stringify(look)})`);
+        if (mobile) check(/underline/.test(look.line), `${at}: on a phone the name is underlined as a link (${look.line})`);
         await page.screenshot({ path: path.join(SHOTS, `shared-${width}.png`) });
         await page.click('#shauthor');
         check(await page.waitForURL(`**/person/${PK1}`, { timeout: 10000 }).then(() => true, () => false), `${at}: clicking the name opens their page`);
@@ -145,6 +150,7 @@ const profileReads = (state) => state.hits.filter((h) => h.v === '/profiles' && 
         await page.waitForTimeout(500);
         const h = await page.locator('#shauthor').textContent();
         check(h.includes(short(PK1)), `${at}: without profiles the author link keeps the key (${h})`);
+        check(await page.locator('#shauthor code').count() === 0, `${at}: the key in its place is in the same plain type`);
         await fx.go(page, '/discover');
         await page.waitForSelector('#ex-new-collections [data-hcol="0"]', { timeout: 15000 });
         await page.waitForTimeout(400);
