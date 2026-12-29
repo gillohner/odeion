@@ -789,6 +789,33 @@ const within = (p, ms = 15000) => Promise.race([p.then(() => true), new Promise(
       check(!state.errors.length, `${at}: Last.fm held: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
+    // 13. #spotcopy falls back cleanly or shows error toast instead of leaking the redirect URI when clipboard refuses
+    {
+      const REDIR = 'https://node.example/spotify/callback';
+      const { context, page, state } = await open({
+        '/sources/spotify/signin': { body: { source: 'spotify', chosen: 'app', in_use: null, ways: [{ id: 'app', label: 'Your own Spotify app', note: 'Create app', action: 'setup', available: true, recommended: true }], details: { status: { configured: false, redirect_uri: REDIR, client_id: '' }, librespot: { enabled: false, supported: false } }, imports: [], places: [] } },
+      });
+      await fx.go(page, '/settings/sources');
+      await page.locator(`${svc('spotify')} > summary`).click();
+      await page.locator('#spotcopy').waitFor({ timeout: 6000 });
+      await page.locator('#spotcopy').click();
+      const spotOk = await page.waitForFunction(() => (document.querySelector('#toast')?.textContent || '').trim() || null, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => '');
+      check(spotOk === 'Redirect URI copied', `${at}: #spotcopy copies redirect URI (${spotOk})`);
+      await page.evaluate(() => {
+        document.querySelector('#toast').textContent = '';
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => Promise.reject(new Error('denied')) }, configurable: true });
+        document.execCommand = () => false;
+      });
+      await page.locator('#spotcopy').click();
+      const spotFail = await page.waitForFunction(() => {
+        const el = document.querySelector('#toast');
+        const t = (el?.textContent || '').trim();
+        return t ? { text: t, err: el.classList.contains('error') } : null;
+      }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
+      check(spotFail && spotFail.err && spotFail.text === 'Couldn’t copy to clipboard' && !spotFail.text.includes('node.example'), `${at}: #spotcopy refused clipboard shows error toast without leaking URI (${JSON.stringify(spotFail)})`);
+      check(!state.errors.length, `${at}: #spotcopy: no page errors (${state.errors.join('; ')})`);
+      await context.close();
+    }
   }
   await browser.close();
   console.log(`\n${passed} ok, ${failed} FAIL`);
