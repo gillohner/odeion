@@ -456,6 +456,10 @@
     const unmatchedSong = !!((!o.kind || o.kind === 'song') && !o.uri && song && song.track_id != null && (!song.id || /^lib-\d+$/.test(String(song.id))));
     const identifyRun = o.identify || (unmatchedSong ? () => identifySongTrack(song.track_id, song) : null);
     const liveBtn = () => liveMore(anchorEl);
+    // A collection's ⋯ tags the songs in it; the collection itself is tagged by its page's + Tag… (which shares
+    // it first). So this item and its dialog name the songs: before, both said "Tag…" and the dialog "Tag <collection>".
+    const tagRows = !tagTarget && o.kind === 'playlist' ? canBeTagged(o.songs) : [];
+    const tagCount = tagRows.length ? countOf(tagRows.length, rowsNoun(tagRows)) : '';
     const keepItemFocus = (fn) => keepMenuRowFocus(liveBtn(), { tid: song && song.track_id != null ? song.track_id : null }, fn);
     showMenu(anchorEl, [{ title: songTitle(o) },
       // (a collection with nothing that plays: nothing to queue, as its Play can't be pressed)
@@ -467,7 +471,7 @@
         if (song && song.track_id != null) return pickTrackCollection(song.track_id, song.title || o.title, { skipRead: true });
         return playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } });
       }) }] : []),
-      ...(canTag() && (tagTarget || (o.kind === 'playlist' && canBeTagged(o.songs).length)) ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || canBeTagged(o.songs), o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
+      ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
       ...(song && !pageHeart && (song.track_id != null || songUri) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { if (await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri }, !singleFav, true, false, favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }))) { if (['favourites', 'item', 'smart'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),

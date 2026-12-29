@@ -713,7 +713,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       // The whole collection from its menu: the same
       puts.length = 0;
       await fx.go(page, '/playlist/m1');
-      await page.click('#plmore'); await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+      await page.click('#plmore'); await page.locator('.menu .pop-item', { hasText: /^Tag 1 item…$/ }).click();
       await page.waitForSelector('.tagdialog #tdinput', { timeout: 5000 });
       const menuBtnWord = await page.textContent('.tagdialog #tdadd');
       check(menuBtnWord.trim() === 'Tag items', `listener: collection menu Tag… button says Tag items (${menuBtnWord})`);
@@ -728,7 +728,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.click('#plmore');
       await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
       const linkMenu = await page.$$eval('.popover.menu:not([hidden]) .pop-item', (els) => els.map((e) => e.textContent.trim()));
-      check(linkMenu.length > 0 && !linkMenu.includes('Tag…'), `listener: link-only collection has no Tag… in #plmore (${JSON.stringify(linkMenu)})`);
+      check(linkMenu.length > 0 && !linkMenu.some((t) => /^Tag\b/.test(t)), `listener: link-only collection has no Tag… in #plmore (${JSON.stringify(linkMenu)})`);
       await page.keyboard.press('Escape');
       await context.close();
     }
