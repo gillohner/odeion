@@ -605,9 +605,9 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     check(/Saved · 2 min ago/.test(await p.textContent('#libsaved')) && (await p.textContent('#sync')).trim() === 'Save now', 'the save status in a few words, with Save now');
     await p.click('#main [data-mmore]');
     const mItems = await p.$$eval('.popover.menu:not([hidden]) .pop-item', (els) => els.map((e) => e.textContent.trim()));
-    check(['Edit tags…', 'Download', 'Delete from my homeserver'].every((x) => mItems.includes(x)), `a song’s ⋯: edit, download, delete (${mItems.join(', ')})`);
-    // Edit tags: on the node, the file untouched; then back to the file's tags
-    await p.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Edit tags…' }).click();
+    check(['Edit song info…', 'Download', 'Delete from my homeserver'].every((x) => mItems.includes(x)), `a song’s ⋯: edit, download, delete (${mItems.join(', ')})`);
+    // Edit song info: on the node, the file untouched; then back to the file's info
+    await p.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Edit song info…' }).click();
     await p.waitForSelector('dialog[open] [data-k="title"]');
     check(await p.inputValue('dialog[open] [data-k="title"]') === '' && await p.getAttribute('dialog[open] [data-k="title"]', 'placeholder') === lt0.title, 'the edit dialog shows what the file says (an empty field keeps it)');
     await p.fill('dialog[open] [data-k="title"]', 'Edited by ui-setup'); await p.click('dialog[open] [data-save]');
@@ -616,7 +616,7 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     const ed = await api('GET', `/library/tracks/${lt0.id}/edit`);
     check(ed.edit && ed.edit.title === 'Edited by ui-setup' && !ed.edit.artist && !ed.edit.album, `only the changed field is pinned (${JSON.stringify(ed.edit)})`);
     await api('DELETE', `/library/tracks/${lt0.id}/edit`);
-    check((await api('GET', `/library/tracks/${lt0.id}`)).title === lt0.title, 'and it goes back to the file’s tags');
+    check((await api('GET', `/library/tracks/${lt0.id}`)).title === lt0.title, 'and it goes back to the file’s info');
     // Delete a file from the homeserver, after asking
     await p.goto(BASE + '/library'); await p.waitForSelector('#main [data-mdel]');
     await p.click('#main [data-mdel]'); await choose('Delete'); await p.waitForTimeout(400);
@@ -867,7 +867,7 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     await p.goto(BASE + '/tracks'); await p.waitForSelector('.track'); await p.hover('.track'); await p.click('.track [data-act="more"]');
     await p.waitForSelector('.popover.menu:not([hidden]) .pop-item');
     const lItems = await p.$$eval('.popover.menu:not([hidden]) .pop-item', (els) => els.map((e) => e.textContent.trim()));
-    check(lItems.includes('Play next') && !lItems.includes('Edit tags…') && !lItems.includes('Remove from library'), `no edit controls for a listener (${lItems.join(', ')})`);
+    check(lItems.includes('Play next') && !lItems.includes('Edit song info…') && !lItems.includes('Remove from library'), `no edit controls for a listener (${lItems.join(', ')})`);
     await shut(c);
     // ---- Search: groups, facets, tag:, keyboard ----
     // A mocked /v1/search stream (the real sources are pm-api's tests): the page groups, narrows

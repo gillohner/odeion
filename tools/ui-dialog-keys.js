@@ -89,7 +89,7 @@ for (const t of tracks) fixtures[`/library/tracks/${t.id}`] = { body: t };
     check((await seen()).calls > e.calls, `${at}: and Space plays or pauses`);
     await page.keyboard.press('n'); await sleep(400);
     check((await seen()).np, `${at}: and N opens Now playing`);
-    // Field dialogs: Rename collection (choiceDialog with field), Edit tags, and WebDAV share
+    // Field dialogs: Rename collection (choiceDialog with field), Edit song info, and WebDAV share
     await page.keyboard.press('Escape'); await sleep(200);
     const renamePuts = [];
     await page.route('**/v1/playlists/c1', (route) => {
@@ -168,7 +168,7 @@ for (const t of tracks) fixtures[`/library/tracks/${t.id}`] = { body: t };
       await page.waitForSelector('.track');
       await page.locator('.track').first().hover();
       await page.locator('.track [data-act="more"]').first().click();
-      await page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).click();
+      await page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit song info' }).click();
       await page.waitForSelector('dialog[open] [data-k="title"]');
       const hitsBeforeTags = state.hits.length;
       await page.locator('dialog[open] [data-k="title"]').fill('Updated Title');
@@ -177,7 +177,7 @@ for (const t of tracks) fixtures[`/library/tracks/${t.id}`] = { body: t };
       const tagsPutNow = () => state.hits.slice(hitsBeforeTags).find((h) => h.v === '/library/tracks/1/edit' && h.m === 'PUT');
       for (let i = 0; i < 80 && !tagsPutNow(); i++) await sleep(25);
       const tagsPut = tagsPutNow();
-      check(!!tagsPut && JSON.parse(tagsPut.body).title === 'Updated Title', `${at}: Enter in Edit tags saves`);
+      check(!!tagsPut && JSON.parse(tagsPut.body).title === 'Updated Title', `${at}: Enter in Edit song info saves`);
 
       await fx.go(page, '/library');
       await page.waitForSelector('#libadd');

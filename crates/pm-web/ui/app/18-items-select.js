@@ -437,7 +437,7 @@
     const col = collectionItems(o.songs, o.uri);
     const trackIds = (o.songs || []).filter((t) => t && t.track_id != null).map((t) => t.track_id); // (every library song of the list)
     const single = (o.songs || []).length === 1 ? o.songs[0] : null;
-    // What only a song's menu has (its Download, Bookmarks, Start radio, its page, Edit tags…, Remove from library):
+    // What only a song's menu has (its Download, Bookmarks, Start radio, its page, Edit song info…, Remove from library):
     // an album, artist or collection page with one song keeps its own menu (o.kind), as with two;
     // before, those acted on that song under the album's name, beside the page's heart for the album
     const song = single && (!o.kind || o.kind === 'song') ? single : null;
@@ -488,8 +488,8 @@
       })(),
       ...(o.alsoHere && o.alsoHere.length ? [{ label: 'Also on…', icon: 'compass', run: () => { setTimeout(async () => { if (popPending) await popPending; const a = liveBtn(); showMenu(a.isConnected ? a : ($('#imore') || a), [{ title: 'Also on' }, ...o.alsoHere.map((x) => ({ label: x.label, svc: x.svc, run: () => o.switchTo(x.k) }))]); }, 0); } }] : []),
       ...(o.extra || []).filter((it) => !it.out).map((it) => (it.run ? { ...it, run: () => keepItemFocus(it.run) } : it)),
-      // The owner's library: edit tags on the node (Your library › Node library); taking a song out is last
-      ...(isOwner() && offers('library-admin') && song && song.track_id != null ? [{ label: 'Edit tags…', icon: 'notes', run: () => keepItemFocus(() => editTrackTags(song.track_id)) }] : []),
+      // The owner's library: edit a song's info on the node (Your library › Node library); taking a song out is last
+      ...(isOwner() && offers('library-admin') && song && song.track_id != null ? [{ label: 'Edit song info…', icon: 'notes', run: () => keepItemFocus(() => editTrackTags(song.track_id)) }] : []),
       ...(isOwner() && offers('library-admin') && /^\/album\/lib-\d+$/.test(o.path || '') ? [{ label: 'Rename album…', icon: 'disc', run: () => keepItemFocus(() => editAlbumTags(Number(o.path.split('-').pop()), o.title)) }] : []),
       ...(isOwner() && offers('library-admin') && identifyRun ? [{ label: 'Which song is this?…', icon: 'search', run: () => keepItemFocus(identifyRun) }] : []),
       // A library song's or album's match corrected: the Confirm matches view for its songs

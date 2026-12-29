@@ -1,6 +1,6 @@
 // What takes a thing out ends its ⋯ menu. Queue's own ⋯ ends with Clear queue and a homeserver
 // file's ⋯ with Delete from my homeserver. A song's ⋯ had Remove
-// from library in the middle instead: after Edit tags…, before Which song is this?… / Wrong
+// from library in the middle instead: after Edit song info…, before Which song is this?… / Wrong
 // match?…, Copy link and Copy to my homeserver (on Songs, on an album page, in search, on its page).
 // A collection's ⋯ had Delete collection… before Copy link. Now each is its menu's last item.
 // Checked at 360 and 412 px (phone, its menus are a sheet) and 1280 px: a matched and an unmatched
@@ -40,7 +40,7 @@ async function run(browser, w) {
     check(a.includes('Copy link') && a.includes('Wrong match?…'), `${w}: Songs, matched song: the menu has Wrong match?… and Copy link (${a.join(' · ')})`);
     check(last(a) === 'Remove from library', `${w}: Songs, matched song: Remove from library is the last item (${a.join(' · ')})`);
     check(a.filter((l) => l === 'Remove from library').length === 1, `${w}: Songs, matched song: Remove from library once`);
-    check(a.indexOf('Edit tags…') >= 0 && a.indexOf('Edit tags…') < a.indexOf('Copy link'), `${w}: Songs, matched song: Edit tags… keeps its place before Copy link`);
+    check(a.indexOf('Edit song info…') >= 0 && a.indexOf('Edit song info…') < a.indexOf('Copy link'), `${w}: Songs, matched song: Edit song info… keeps its place before Copy link`);
     await close(page);
 
     // 2. Songs: a song not matched yet (Which song is this?… was below Remove)
@@ -54,7 +54,7 @@ async function run(browser, w) {
     await page.waitForSelector('#isongs [data-smore="0"]');
     const c = await openMenu(page, '#isongs [data-smore="0"]');
     if (w !== 1280) await page.screenshot({ path: path.join(SHOTS, `album-row-${w}.png`) });
-    check(c.includes('Copy link') && c.includes('Edit tags…'), `${w}: album row: the menu has Edit tags… and Copy link (${c.join(' · ')})`);
+    check(c.includes('Copy link') && c.includes('Edit song info…'), `${w}: album row: the menu has Edit song info… and Copy link (${c.join(' · ')})`);
     check(last(c) === 'Remove from library', `${w}: album row: Remove from library is the last item (${c.join(' · ')})`);
     await close(page);
 
