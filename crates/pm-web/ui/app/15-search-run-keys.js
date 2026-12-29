@@ -218,8 +218,8 @@
   const searchServices = () => (state.sources || []).filter((x) => x.enabled !== false && (!x.features || x.features.includes('search')) && !/^not configured/.test(x.status) && x.status !== 'needs_config' && x.status !== 'browser');
   // A source a search can't go to here: Library or Pubky where not offered; in the app with no node,
   // a service not among its chips. Until its sources are read (or when that read fails), one that
-  // isn't among the services the app always offers (TIDAL, Qobuz, Audius, Internet Archive; Jamendo only when offered)
-  const PHONE_SERVICES = ['tidal', 'qobuz', 'audius', 'archive'];
+  // isn't among the services the app always offers (TIDAL, Qobuz, Audius, Internet Archive, Podcasts, Internet radio; Jamendo only when offered)
+  const PHONE_SERVICES = ['tidal', 'qobuz', 'audius', 'archive', 'podcasts', 'radio'];
   const notSearchedHere = (scope) => (['library', 'pubky'].includes(scope) ? !offers(scope) : phoneMode() && scope !== 'everywhere' && (state.sources ? !searchServices().some((x) => x.id === scope) : !PHONE_SERVICES.includes(scope)));
   // One table for Pubky person and shared-collection links pasted into Search. A link with words after
   // it is a search, no link: no address has a space in it.

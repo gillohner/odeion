@@ -8,6 +8,8 @@
     else if (phoneMode() && it.uri && !it.moved && offers('listens')) api('POST', '/library/history', { uri: it.uri, title: it.title || undefined, artist: it.artist || undefined, album: it.album || undefined, image: it.image || undefined, duration_ms: it.duration_ms || undefined, zone: 'browser' }).catch(() => {});
     it.moved = false;
   };
+  let podProgAt = 0; let podProgKey = ''; let podSeekPending = null;
+  const podReady = () => (state.natOn ? !!(nat.status && nat.status()) : !state.ytOn && audio.readyState >= 1);
   const browserPlay = (i, startAt = 0, press = false, preloaded = null) => {
     const preloadedBlobUrl = preloaded && typeof preloaded === 'object' ? preloaded.url : preloaded;
     const preloadedBytes = preloaded && typeof preloaded === 'object' ? (preloaded.bytes || 0) : 0;
@@ -19,6 +21,11 @@
     // The end of the queue: the last song stays on the bar, stopped, ready to play again
     if (!it && i >= state.browserQueue.length && state.browserQueue.length) { clearPreload(); audio.pause(); if (activeBlobUrl) { releaseActiveBlob(); if (!state.natOn && !state.ytOn) { audioEl.removeAttribute('src'); audioEl.load(); } } try { audio.currentTime = 0; } catch { /* not loaded */ } renderBar(); return; }
     if (!it) { clearPreload(); audio.pause(); releaseActiveBlob(); if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); } state.browserIndex = -1; renderBar(); return; }
+    const prevIt = state.browserQueue[state.browserIndex];
+    if (prevIt && prevIt !== it && prevIt.ep_id && podReady()) {
+      reportPodcastProgress(prevIt, browserTime() * 1000, true, false);
+    }
+    podSeekPending = startAt > 0 && it && it.ep_id && !state.ytOn ? it : null;
     state.browserIndex = i;
     const yid = ytOf(it.uri);
     if (yid) {
@@ -42,7 +49,21 @@
     if (!audioEl.getAttribute('src')) { try { audioEl.currentTime = 0; } catch {} }
     browserSrc(it, preloadedBlobUrl, preloadedBytes);
     // (a retry opens the song where it was)
-    if (startAt > 0) audio.currentTime = startAt;
+    if (startAt > 0) {
+      audio.currentTime = startAt;
+      if (!state.natOn && !state.ytOn) {
+        audio.addEventListener('loadedmetadata', () => {
+          if (podSeekPending === it) podSeekPending = null;
+          if (state.browserQueue[state.browserIndex] !== it) return;
+          try { if (startAt > 1 && Math.abs((audio.currentTime || 0) - startAt) > 1.5) audio.currentTime = startAt; } catch { /* not seekable */ }
+          renderBar();
+        }, { once: true });
+      } else if (state.natOn) {
+        audio.addEventListener('loadedmetadata', () => {
+          if (podSeekPending === it) podSeekPending = null;
+        }, { once: true });
+      }
+    }
     if (state.browserRetry && state.browserRetry.asking) { state.browserRetry.asking.stopped = true; state.browserRetry.asking.ac.abort(); state.browserRetry.asking = null; }
     // (counted per song: another song at the same place in a new queue gets its own retry)
     state.browserRetry = state.browserRetry && state.browserRetry.it === it ? state.browserRetry : { it, n: 0 };
@@ -183,7 +204,7 @@
     return -1;
   };
   const preloadTargetUrl = (it) => {
-    if (!it || ytOf(it.uri) || state.natOn) return null;
+    if (!it || ytOf(it.uri) || isLiveRadio(it) || state.natOn) return null;
     const u = itemUrl(it);
     if (!u || nativeFor(it, u) || it.duration_ms === 0) return null;
     try {
@@ -284,11 +305,27 @@
     audio.addEventListener('loadedmetadata', () => mediaSessionPosition(true));
     audio.addEventListener('seeked', () => mediaSessionPosition(true));
   }
+  const reportPodcastProgress = (it, posMs, force = false, ended = false) => {
+    if (!it || !it.ep_id || (!offers('podcasts') && !phoneMode())) return;
+    const dur = Number(it.duration_ms) || (Number.isFinite(audio.duration) && audio.duration > 0 ? Math.round(audio.duration * 1000) : 0);
+    const pos = Math.max(0, Math.round(posMs || 0));
+    const played = ended || (dur > 0 && pos * 100 >= dur * 95);
+    const key = `${it.ep_id}|${played}|${Math.floor(pos / 5000)}`;
+    const now = Date.now();
+    if (!force && (key === podProgKey || now - podProgAt < 5000)) return;
+    podProgKey = key; podProgAt = now;
+    it.resume_ms = played ? 0 : pos;
+    api('PUT', `/podcasts/progress/${encodeURIComponent(it.ep_id)}`, { position_ms: pos, played }).catch(() => {});
+  };
   audio.addEventListener('progress', maybePreloadNext);
   audio.addEventListener('canplaythrough', maybePreloadNext);
   audio.addEventListener('playing', maybePreloadNext);
+  audio.addEventListener('timeupdate', () => { const cur = state.browserQueue[state.browserIndex]; if (cur && cur.ep_id && !audio.paused && podReady() && podSeekPending !== cur) reportPodcastProgress(cur, browserTime() * 1000); });
+  audio.addEventListener('pause', () => { const cur = state.browserQueue[state.browserIndex]; if (cur && cur.ep_id && podReady() && podSeekPending !== cur) reportPodcastProgress(cur, browserTime() * 1000, true, false); });
+  audio.addEventListener('seeked', () => { const cur = state.browserQueue[state.browserIndex]; if (podSeekPending === cur) podSeekPending = null; if (cur && cur.ep_id && podReady()) reportPodcastProgress(cur, browserTime() * 1000, true, false); });
   // The end of a song in this browser: repeat one replays synchronously on the same <audio>; next swaps any preloaded blob synchronously
   audio.addEventListener('ended', () => {
+    { const cur = state.browserQueue[state.browserIndex]; if (cur && cur.ep_id) reportPodcastProgress(cur, cur.duration_ms || browserTime() * 1000, true, true); }
     const r = browserRepeat();
     if (r === 'one') {
       const cur = state.browserQueue[state.browserIndex];
@@ -360,7 +397,7 @@
     const dur = audioEl.duration;
     return Number.isFinite(dur) && dur > 0 && t <= dur + 0.05 && bufferedHasRange(t, bufferedEndTarget(dur), 0.05, 0);
   };
-  const browserSeek = (t) => { const r = state.restoredAt; if (r && r.it === state.browserQueue[state.browserIndex]) r.pos = t; const g = state.browserRetry; if (g && g.it === state.browserQueue[state.browserIndex]) { if (g.gaveUp) g.gaveUp.at = t; if (g.asking) g.asking.at = t; } const m = cancelPickUp(); const up = m && state.browserQueue[state.browserIndex] === m.it && !(state.natOn && nat.held); if (up) { if (!String(m.src || '').startsWith('blob:') && activeBlobUrl) releaseActiveBlob(); audio.src = m.src; } else if (!state.natOn && !state.ytOn && !bufferedAt(t)) clearPreload(); audio.currentTime = t; if (up) audio.play().catch(() => {}); };
+  const browserSeek = (t) => { const r = state.restoredAt; if (r && r.it === state.browserQueue[state.browserIndex]) r.pos = t; const g = state.browserRetry; if (g && g.it === state.browserQueue[state.browserIndex]) { if (g.gaveUp) g.gaveUp.at = t; if (g.asking) g.asking.at = t; } const m = cancelPickUp(); const up = m && state.browserQueue[state.browserIndex] === m.it && !(state.natOn && nat.held); if (up) { if (!String(m.src || '').startsWith('blob:') && activeBlobUrl) releaseActiveBlob(); audio.src = m.src; } else if (!state.natOn && !state.ytOn && !bufferedAt(t)) clearPreload(); audio.currentTime = t; if (state.natOn) { const cur = state.browserQueue[state.browserIndex]; if (podSeekPending === cur) podSeekPending = null; if (cur && cur.ep_id && podReady()) reportPodcastProgress(cur, browserTime() * 1000, true, false); } if (up) audio.play().catch(() => {}); };
   // Play on a song whose stream broke off opens it again where it was: at once when its pick-up is
   // still due (before, Play went on and the pick-up opened it a second time 1.5 s later), and when
   // the pick-up is off or used (a Pause or a failed Move in the wait: before, Play went on with the
@@ -730,10 +767,16 @@
   };
   const playStation = async (st) => {
     if (isBrowser()) {
+      if (phoneMode()) {
+        const radioUri = `radio:track:u-${b64u(st.url)}`;
+        askQueue(BROWSER);
+        browserLoad([{ id: Date.now(), uri: radioUri, stream: streamUrlFor(radioUri) || st.url, title: st.name, artist: [st.country, (st.tags || []).slice(0, 3).join(', ')].filter(Boolean).join(' · '), album: 'Internet radio', duration_ms: 0, image: st.favicon || null }], undefined, 0);
+        toast(`Tuning to ${st.name}`); return;
+      }
       if (location.protocol === 'https:' && /^http:\/\//i.test(st.url)) { toast(`This page is served over HTTPS, so ${hereName().toLowerCase()} will not play an http:// stream. Pick a node zone, or a station with an https stream.`, 'error'); return; }
       askQueue(BROWSER);
-      state.browserQueue = [{ id: Date.now(), uri: st.url, stream: st.url, title: st.name, artist: [st.country, (st.tags || []).slice(0, 3).join(', ')].filter(Boolean).join(' · '), album: 'Internet radio', duration_ms: 0 }];
-      browserPlay(0, 0, true); toast(`Tuning to ${st.name}`); return;
+      browserLoad([{ id: Date.now(), uri: st.url, stream: st.url, title: st.name, artist: [st.country, (st.tags || []).slice(0, 3).join(', ')].filter(Boolean).join(' · '), album: 'Internet radio', duration_ms: 0 }], undefined, 0);
+      toast(`Tuning to ${st.name}`); return;
     }
     // (in the zone's turn, like a page's Play: while it is on its way the zone's Play doesn't take the
     // queue for empty and offer a shuffle, and it goes after the zone's changes asked before it)
@@ -1023,12 +1066,20 @@
   const browserAppend = (items) => { const top = state.browserQueue.reduce((m, it) => (typeof it.ord === 'number' ? Math.max(m, it.ord) : m), -1); items.forEach((it, k) => { it.ord = top + 1 + k; }); state.browserQueue.push(...items); if (state.browserIndex === state.browserQueue.length - items.length - 1) clearPreload(); };
   // A new queue here: in its order, shuffled after the first song when shuffle is on (`shuffle`, from a
   // page's Play or Shuffle, sets the mode first; Shuffle starts on a random song)
-  const browserLoad = (items, shuffle) => {
+  const browserLoad = (items, shuffle, startAt) => {
     clearPreload();
+    const prevCur = state.browserQueue[state.browserIndex];
+    if (prevCur && prevCur.ep_id && podReady()) {
+      reportPodcastProgress(prevCur, browserTime() * 1000, true, false);
+    }
+    state.browserIndex = -1;
+    podSeekPending = null;
     if (shuffle !== undefined) setBrowserShuffle(shuffle);
     items.forEach((it, k) => { it.ord = k; });
     if (browserShuffle()) shuffleFrom(items, shuffle ? 0 : 1);
-    state.browserQueue = items; browserPlay(0, 0, true); renderModes();
+    state.browserQueue = items;
+    const s0 = startAt !== undefined ? startAt : (items[0] && items[0].resume_ms > 5000 ? items[0].resume_ms / 1000 : 0);
+    browserPlay(0, s0, true); renderModes();
   };
   // (`ifChanged`: asked by the bar's draw, several times a second: nothing to do while both modes are
   // as they were; whoever draws mode buttons anew (Now playing, the Queue page) asks without it)

@@ -352,7 +352,7 @@
   // tag stream requests with a tab id and sequence so fast clicks replace earlier downloads cleanly.
   const webPlayId = Math.random().toString(36).slice(2, 10); let webPlaySeq = 0;
   const webStreamUrl = (u) => {
-    if (state.natOn || !/^\/v1\/sources\/(?:tidal|qobuz|jamendo|audius|archive)\/stream\//.test(u)) return u;
+    if (state.natOn || !/^\/v1\/sources\/(?:tidal|qobuz|jamendo|audius|archive|podcasts|radio)\/stream\//.test(u)) return u;
     webPlaySeq += 1;
     return `${u}${u.includes('?') ? '&' : '?'}pmp=${webPlayId}&pms=${webPlaySeq}`;
   };
@@ -377,8 +377,8 @@
     if (!state.natOn) return;
     const q = state.browserQueue; const r = browserRepeat(); const i = state.browserIndex;
     const n = r === 'one' ? i : i + 1 < q.length ? i + 1 : r === 'all' && q.length ? 0 : -1;
-    const it = q[n]; const u = it && itemUrl(it);
-    nat.ahead(it && nativeFor(it, u) ? u : null, it && it.duration_ms);
+    const it = q[n]; const u = it && !isLiveRadio(it) ? itemUrl(it) : null;
+    nat.ahead(it && u && nativeFor(it, u) ? u : null, it && it.duration_ms);
   };
   // ---- Downloads in the Android app: songs, albums and playlists kept on this phone ----
   // The app keeps them (pm-offline) and says what it has (`pmdesktop:downloads`); online, the

@@ -33,6 +33,7 @@ import time
 import zlib
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+import xml.etree.ElementTree as ET
 
 PKG = "to.synonym.pubkymusic"
 PORT = 18490
@@ -137,10 +138,65 @@ MEDIA_FINISHED = {}
 JAMENDO_TRACK = 1369762
 JAMENDO_TITLE = "Jamendo Fixture Tone"
 JAMENDO_SECS = 14
+PODCAST_FEED = "/podcasts/fixture.xml"
+RADIO_STATION_ID = "rb-fixture-1"
+PODCAST_EP_ID = "ep-fixture-1"
+
+
+def radio_podcasts_answers(path, query):
+    """Internet radio & Podcasts fixture answers for phone mode CI."""
+    base = f"http://127.0.0.1:{PORT}"
+    if path == "/json/stations/search":
+        with STATE_LOCK:
+            FREE_ASKED.append(path)
+        term = (query.get("name") or [""])[0].strip().lower()
+        if "jazz" in term or "fixture" in term:
+            return 200, [{
+                "stationuuid": RADIO_STATION_ID,
+                "name": "Fixture Radio Jazz",
+                "url_resolved": f"{base}/media/tone-{TRACK}.flac",
+                "url": f"{base}/media/tone-{TRACK}.flac",
+                "homepage": "https://jazz.example/",
+                "favicon": "",
+                "tags": "jazz,live",
+                "countrycode": "FR",
+                "codec": "FLAC",
+                "bitrate": 1411,
+                "votes": 42,
+            }]
+        return 200, []
+    if path == "/somafm/channels.json":
+        with STATE_LOCK:
+            FREE_ASKED.append(path)
+        return 200, {"channels": [{
+            "id": "groovesalad",
+            "title": "Groove Salad",
+            "description": "Ambient chill",
+            "genre": "ambient",
+            "image": "",
+            "playlists": [{"url": f"{base}/media/tone-{TRACK}.flac", "format": "flac", "quality": "highest"}],
+        }]}
+    if path == "/search":
+        with STATE_LOCK:
+            FREE_ASKED.append(path)
+        term = (query.get("term") or [""])[0].strip().lower()
+        if "synth" in term or "podcast" in term:
+            return 200, {"results": [{
+                "collectionId": 9001,
+                "collectionName": "Fixture Podcast Show",
+                "artistName": "Fixture Host",
+                "feedUrl": f"{base}{PODCAST_FEED}",
+                "artworkUrl600": "",
+            }]}
+        return 200, {"results": []}
+    return None
 
 
 def free_answers(path, query):
-    """Jamendo, Internet Archive, and Audius answers (separate from authenticated TIDAL ASKED)."""
+    """Jamendo, Internet Archive, Audius, Radio, and Podcasts answers."""
+    rp = radio_podcasts_answers(path, query)
+    if rp is not None:
+        return rp
     base = f"http://127.0.0.1:{PORT}"
     if path in ("/albums/", "/tracks/"):
         with STATE_LOCK:
@@ -286,6 +342,21 @@ def serve(tracks_audio):
                     MEDIA_FINISHED[tid] = time.time()
                 return
             r = free_answers(u.path, parse_qs(u.query))
+            if u.path == PODCAST_FEED:
+                rss = (
+                    f'<?xml version="1.0" encoding="UTF-8"?>'
+                    f'<rss version="2.0"><channel>'
+                    f'<title>Fixture Podcast Show</title>'
+                    f'<item><guid>{PODCAST_EP_ID}</guid><title>Fixture Podcast Episode</title>'
+                    f'<enclosure url="{f"http://127.0.0.1:{PORT}"}/media/tone-{TRACK}.flac" type="audio/flac"/>'
+                    f'</item></channel></rss>'
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/rss+xml")
+                self.send_header("Content-Length", str(len(rss)))
+                self.end_headers()
+                self.wfile.write(rss)
+                return
             if r is None:
                 r = answers(u.path, parse_qs(u.query), self.headers.get("Authorization", ""))
             status, body = r if r else (404, {"userMessage": "not found"})
@@ -1366,6 +1437,11 @@ def self_test():
         finally:
             g["adb"], subprocess.run, g["NO_IDLE_UNTIL"] = real_adb_idle, real_sub_run, 0.0
         assert any('resource-id="iplay"' in n for n in fb_nodes), fb_nodes
+    # radio_podcasts_answers serves stand-in radio directory, SomaFM & iTunes Search cleanly
+    rs = radio_podcasts_answers("/json/stations/search", {"name": ["jazz"]})
+    assert rs and rs[0] == 200 and rs[1][0]["stationuuid"] == RADIO_STATION_ID, rs
+    ps = radio_podcasts_answers("/search", {"term": ["synth"]})
+    assert ps and ps[0] == 200 and ps[1]["results"][0]["collectionName"] == "Fixture Podcast Show", ps
     print("android-phone-mode self-test: ok")
 
 

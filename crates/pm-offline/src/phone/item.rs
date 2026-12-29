@@ -25,6 +25,67 @@ pub(crate) fn service_item_of_url(url: &str) -> Option<(&'static str, &'static s
         .filter(|(svc, _, _)| matches!(*svc, "tidal" | "qobuz" | "jamendo" | "audius" | "archive"))
 }
 
+fn radio_pages() -> &'static std::sync::Mutex<std::collections::HashMap<String, (String, String)>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (String, String)>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+fn podcast_pages() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+pub(crate) fn remember_radio_page(page: &str, id: &str, stream_url: &str) {
+    let mut m = radio_pages().lock().unwrap_or_else(|e| e.into_inner());
+    if m.len() > 2000 {
+        m.clear();
+    }
+    m.insert(page.to_string(), (id.to_string(), stream_url.to_string()));
+}
+
+pub(crate) fn remember_podcast_show(page: &str, show_id: &str) {
+    let mut m = podcast_pages().lock().unwrap_or_else(|e| e.into_inner());
+    if m.len() > 2000 {
+        m.clear();
+    }
+    m.insert(page.to_string(), show_id.to_string());
+}
+
+fn service_item_for_phone(p: &Phone, kind: &str, id: &str) -> Option<(&'static str, &'static str, String)> {
+    if let Some(hit) = service_item(kind, id) {
+        return Some(hit);
+    }
+    let url = url_of_page(kind, id)?;
+    if let Some((sid, _)) = radio_pages()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&url)
+        .cloned()
+    {
+        return Some(("radio", "track", sid));
+    }
+    if let Some(sh_id) = podcast_pages()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&url)
+        .cloned()
+    {
+        return Some(("podcasts", "album", sh_id));
+    }
+    if let Some(sh_id) = super::radio_podcasts::resolved_show_id_for_url(p, &url) {
+        return Some(("podcasts", "album", sh_id));
+    }
+    if let Some(st) = super::radio_podcasts::saved_stations(p)
+        .into_iter()
+        .find(|s| s.url == url || s.homepage.as_deref() == Some(url.as_str()))
+    {
+        return Some(("radio", "track", st.id));
+    }
+    None
+}
+
 /// Builds a self-describing queue URI for an Audius track (encoding its permalink when known so
 /// restored queues across restarts retain listens and collection saves).
 pub(crate) fn audius_queue_uri(id_or_path: &str, page: Option<&str>) -> String {
@@ -72,6 +133,8 @@ pub(crate) fn label(svc: &str) -> &'static str {
         "jamendo" => "Jamendo",
         "audius" => "Audius",
         "archive" => "Internet Archive",
+        "podcasts" => "Podcasts",
+        "radio" => "Internet radio",
         "library" => "This phone",
         _ => "Another service",
     }
@@ -154,6 +217,43 @@ pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<Sou
                 }
                 Ok(it)
             }
+        }
+        "radio" => {
+            let sid = id
+                .strip_prefix("track:")
+                .or_else(|| id.strip_prefix("album:"))
+                .unwrap_or(id);
+            let dir_base = p.radio_dir_base.read().unwrap().clone();
+            let somafm_url = p.somafm_url.read().unwrap().clone();
+            let saved = super::radio_podcasts::saved_stations(p);
+            let st = pm_sources::radio::station_by_id(&p.http, &dir_base, &somafm_url, &saved, sid).await?;
+            let mut it = pm_sources::radio::item_from_station(&st);
+            remember_radio_page(&it.url, &st.id, &st.url);
+            if let Some(t) = it.tracks.first_mut() {
+                t.url = pm_sources::radio::track_uri(&st.url);
+            }
+            Ok(it)
+        }
+        "podcasts" => {
+            let feeds = super::radio_podcasts::feeds(p);
+            let sid = id
+                .strip_prefix("album:")
+                .or_else(|| id.strip_prefix("show:"))
+                .unwrap_or(id);
+            let in_saved = feeds
+                .iter()
+                .any(|f| f.id == sid || pm_sources::podcasts::show_id(&f.url) == sid);
+            if !in_saved {
+                if let Some(u) = pm_sources::podcasts::feed_from_show_id(sid) {
+                    pm_sources::guarded::parse_public_http_url(&u, &p.test_origins)?;
+                }
+            }
+            let f = pm_sources::podcasts::resolve_feed(&p.guarded_http, &feeds, sid).await?;
+            let mut it = pm_sources::podcasts::item_from_feed(&f);
+            for (t, ep) in it.tracks.iter_mut().zip(f.episodes.iter()) {
+                t.url = super::radio_podcasts::episode_track_uri(&feeds, &ep.id, &ep.url);
+            }
+            Ok(it)
         }
         _ => Err(SourceError::not_found("not on this phone")),
     }
@@ -524,10 +624,10 @@ pub(crate) async fn item(
     if let Some(page) = own_page(&p, &kind, &id) {
         return Json(attach_suggested(&p, page, &kind)).into_response();
     }
-    let Some((svc, skind, sid)) = service_item(&kind, &id) else {
+    let Some((svc, skind, sid)) = service_item_for_phone(&p, &kind, &id) else {
         return err(
             StatusCode::NOT_FOUND,
-            "On a phone without a node, pages come from TIDAL, Qobuz, Jamendo, Audius and Internet Archive",
+            "On a phone without a node, pages come from TIDAL, Qobuz, Jamendo, Audius, Internet Archive, Podcasts and Internet radio",
         );
     };
     if svc == "jamendo" && !p.jamendo_configured() {
@@ -564,7 +664,28 @@ pub(crate) async fn item(
         super::artist::page(&p, &id, svc, &sid, q.play.is_some(), q.refresh.is_some()).await
     } else {
         match read_item(&p, svc, &format!("{skind}:{sid}")).await {
-            Ok(it) => Ok(item_page(&kind, &id, svc, skind, &sid, &it)),
+            Ok(it) => {
+                let mut page_val = item_page(&kind, &id, svc, skind, &sid, &it);
+                if svc == "podcasts" {
+                    let feeds = super::radio_podcasts::feeds(&p);
+                    let sub = feeds
+                        .iter()
+                        .find(|f| f.id == sid || pm_sources::podcasts::show_id(&f.url) == sid);
+                    let feed_url = sub
+                        .map(|f| f.url.clone())
+                        .or_else(|| pm_sources::podcasts::feed_from_show_id(&sid));
+                    if let Some(obj) = page_val.as_object_mut() {
+                        obj.insert("subscribed".into(), json!(sub.is_some()));
+                        if let Some(f) = sub {
+                            obj.insert("feed_id".into(), json!(f.id));
+                        }
+                        if let Some(u) = feed_url {
+                            obj.insert("feed_url".into(), json!(u));
+                        }
+                    }
+                }
+                Ok(page_val)
+            }
             Err(e) if e.status == StatusCode::FORBIDDEN => {
                 let url = url_of_page(&kind, &id).unwrap_or_default();
                 let canonical = canonical_link(&url);
@@ -692,8 +813,10 @@ fn own_source(source: &str) -> Result<&'static str, SourceError> {
         "jamendo" => Ok("jamendo"),
         "audius" => Ok("audius"),
         "archive" => Ok("archive"),
+        "podcasts" => Ok("podcasts"),
+        "radio" => Ok("radio"),
         _ => Err(SourceError::not_found(
-            "phone mode has TIDAL, Qobuz, Jamendo, Audius and Internet Archive",
+            "phone mode has TIDAL, Qobuz, Jamendo, Audius, Internet Archive, Podcasts and Internet radio",
         )),
     }
 }
@@ -709,6 +832,32 @@ pub(crate) async fn source_item(
     };
     if let Err(e) = p.ensure_source_on(svc) {
         return source_err(e);
+    }
+    if svc == "podcasts" {
+        let feeds = super::radio_podcasts::feeds(&p);
+        let sid = id
+            .strip_prefix("album:")
+            .or_else(|| id.strip_prefix("show:"))
+            .unwrap_or(&id);
+        let in_saved = feeds
+            .iter()
+            .any(|f| f.id == sid || pm_sources::podcasts::show_id(&f.url) == sid);
+        if !in_saved {
+            if let Some(u) = pm_sources::podcasts::feed_from_show_id(sid) {
+                if let Err(e) = pm_sources::guarded::parse_public_http_url(&u, &p.test_origins) {
+                    return source_err(e);
+                }
+            }
+        }
+        let f = match pm_sources::podcasts::resolve_feed(&p.guarded_http, &feeds, sid).await {
+            Ok(f) => f,
+            Err(e) => return source_err(e),
+        };
+        let prog = super::radio_podcasts::progress_map(&p);
+        let val = pm_sources::podcasts::item_json(&f, &feeds, &prog, |ep| {
+            super::radio_podcasts::episode_track_uri(&feeds, &ep.id, &ep.url)
+        });
+        return Json(val).into_response();
     }
     match read_item(&p, svc, &id).await {
         Ok(it) => Json(it).into_response(),
