@@ -549,7 +549,10 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/discover/tag/{label}"),
             (Get, "/home/tag"),
             (Get, "/discover/friends/{viewer}"),
+            (Get, "/library/new-releases"),
             (Get, "/discover/layout"),
+            (Get, "/home/layout"),
+            (Post, "/discover/describe"),
             (Get, "/library/artists/{id}/similar"),
             (Get, "/radio/search"),
             (Get, "/podcasts/search"),
@@ -653,6 +656,10 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Put, "/playlists/{id}/visibility"),
             (Get, "/me/prefs"),
             (Put, "/me/prefs"),
+            (Get, "/library/home"),
+            (Get, "/home/location"),
+            (Put, "/home/location"),
+            (Get, "/home/{section}"),
             (Get, "/library/history"),
             (Post, "/library/history"),
             (Get, "/me/listens"),
@@ -747,9 +754,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
         OwnerMusic,
         &[
             (Get, "/me/music"),
-            (Get, "/library/new-releases"),
             (Post, "/library/new-releases/refresh"),
-            (Get, "/library/home"),
             (Delete, "/collections/{id}/local/{index}"),
             (Get, "/collections/{id}/play-from"),
             (Put, "/collections/{id}/order"),
@@ -773,13 +778,8 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Post, "/shared/{user}/playlists/{id}/copy"),
             (Post, "/shared/{user}/collections/{id}/duplicate"),
             (Get, "/cards"),
-            (Post, "/discover/describe"),
-            (Get, "/home/location"),
-            (Put, "/home/location"),
-            (Get, "/home/layout"),
             (Put, "/home/layout"),
             (Put, "/discover/layout"),
-            (Get, "/home/{section}"),
             (Get, "/sources"),
             (Get, "/sources/{source}/search"),
             (Get, "/sources/{source}/items/{id}"),
@@ -1571,12 +1571,29 @@ mod tests {
                                         | "/me/listens/settings"
                                         | "/me/listens/visibility"
                                 );
+                                // Listeners have Home, location, layouts, new releases and
+                                // discover/describe per person (`personal_listens`, `home`, `prefs`).
+                                let opened_home = matches!(
+                                    (verb, *route),
+                                    (Verb::Get, "/library/home")
+                                        | (Verb::Get, "/library/new-releases")
+                                        | (Verb::Get, "/home/location")
+                                        | (Verb::Put, "/home/location")
+                                        | (Verb::Get, "/home/layout")
+                                        | (Verb::Get, "/home/{section}")
+                                        | (Verb::Post, "/discover/describe")
+                                );
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");
                                 } else if sign_out {
                                     assert_eq!(was, Some(crate::accounts::NODE_SOURCES_ONLY), "{ctx}");
                                     assert_eq!(now, None, "listener: {ctx}");
-                                } else if opened_tags || opened_ai || opened_smart || opened_history {
+                                } else if opened_tags
+                                    || opened_ai
+                                    || opened_smart
+                                    || opened_history
+                                    || opened_home
+                                {
                                     assert!(was.is_some() && now.is_none(), "listener opened: {ctx}");
                                 } else {
                                     assert_eq!(

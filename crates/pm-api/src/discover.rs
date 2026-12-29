@@ -776,6 +776,7 @@ async fn pinakes_cached_lookup(
         }
     }
     {
+        let acc = service_access(s);
         let lib = s.library.lock().expect("library poisoned");
         for u in uris {
             if let Some((at, it)) = lib
@@ -788,6 +789,9 @@ async fn pinakes_cached_lookup(
                 if only_the_site(u, it.title.as_deref()) {
                     it.title = None;
                 }
+                let res = resolve(&acc, &it, None);
+                it.plays_from = res.plays_from;
+                it.connect = res.connect;
                 // Rows Pinakes did not know yet are looked at again after ten minutes.
                 let ttl = if it.pinakes_id.is_some() { 86_400 } else { 600 };
                 if now - at < ttl {
@@ -955,6 +959,8 @@ pub(crate) fn described_before(
             kept.filter(|(_, it)| it.title.is_some() && !only_the_site(u, it.title.as_deref()))
         {
             it.in_library = None;
+            it.plays_from = None;
+            it.connect.clear();
             found.insert((*u).to_string(), it);
         }
     }
@@ -997,11 +1003,13 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], cached_only: bo
         .collect();
     if cached_only {
         let now = pm_library::db::now_unix();
+        let acc = service_access(s);
         let lib = s.library.lock().expect("library poisoned");
         return uris
             .iter()
             .map(|u| {
-                lib.get_setting(&format!("describe2.{u}"))
+                let mut it = lib
+                    .get_setting(&format!("describe2.{u}"))
                     .ok()
                     .flatten()
                     .and_then(|j| serde_json::from_str::<(i64, DiscoverItem)>(&j).ok())
@@ -1016,7 +1024,11 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], cached_only: bo
                         }
                         it
                     })
-                    .unwrap_or_else(|| bare_item(u))
+                    .unwrap_or_else(|| bare_item(u));
+                let res = resolve(&acc, &it, None);
+                it.plays_from = res.plays_from;
+                it.connect = res.connect;
+                it
             })
             .collect();
     }

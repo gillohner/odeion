@@ -136,7 +136,6 @@ async fn a_listener_reads_the_library_but_not_the_owners_things() {
         "/v1/collections/0034A0Z1Y2X3W/play-from",
         "/v1/activity",
         "/v1/reviews",
-        "/v1/library/home",
         "/v1/sources",
         "/v1/sources/tidal/collection",
         "/v1/podcasts/subscriptions",

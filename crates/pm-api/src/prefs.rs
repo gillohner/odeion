@@ -691,6 +691,199 @@ pub(crate) fn store_owner_from_sync_lib(
     Ok(())
 }
 
+fn listener_pending_key(key: &str) -> String {
+    format!("person.{}.prefs_pending", crate::sync::raw_key(key))
+}
+
+async fn has_listener_prefs_cap(b: &dyn crate::personal::PersonalHomeserver, key: &str) -> bool {
+    b.connected(key)
+        && tokio::time::timeout(HOMESERVER_FOR, b.may_prefs(key))
+            .await
+            .unwrap_or(true)
+}
+
+async fn save_listener_prefs(
+    s: &NodeState,
+    key: &str,
+    prefs: &Prefs,
+    pending: Option<&Value>,
+    started: u64,
+) -> Result<(), ApiError> {
+    let roster = s.roster.lock().await;
+    crate::personal::require_access(s, key, started)?;
+    let lib = s.library.lock().expect("library poisoned");
+    lib.set_setting(
+        &storage_key_of(key),
+        &serde_json::to_string(prefs).expect("prefs serialize"),
+    )?;
+    match pending {
+        Some(v) => lib.set_setting(
+            &listener_pending_key(key),
+            &serde_json::to_string(v).expect("pending"),
+        )?,
+        None => {
+            lib.delete_setting(&listener_pending_key(key))?;
+        }
+    }
+    drop(lib);
+    drop(roster);
+    Ok(())
+}
+
+async fn settle_listener_prefs(
+    s: &NodeState,
+    c: &Caller,
+    key: &str,
+    patch_opt: Option<&Value>,
+    started: u64,
+) -> Result<(Prefs, &'static str), ApiError> {
+    let raw_key = crate::sync::raw_key(key).to_string();
+    crate::personal::require_access(s, &raw_key, started)?;
+    let l = load_checked(s, c)?;
+    let (local, mut unsaved) = {
+        let lib = s.library.lock().expect("library poisoned");
+        let u = lib
+            .get_setting(&listener_pending_key(&raw_key))?
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+        (l, u)
+    };
+    if let Some(patch) = patch_opt {
+        unsaved = Some(match unsaved {
+            Some(mut cur) => {
+                merge(&mut cur, patch);
+                cur
+            }
+            None => patch.clone(),
+        });
+    }
+
+    let b = crate::personal::backend(s);
+    if !has_listener_prefs_cap(b.as_ref(), &raw_key).await || crate::personal::is_lost(s, &raw_key)? {
+        if let Some(patch) = patch_opt {
+            let mut p = local;
+            let ch: PrefsUpdate = serde_json::from_value(patch.clone())
+                .map_err(|e| ApiError::bad_request(format!("preferences: {e}")))?;
+            apply(&mut p, ch)?;
+            p.updated_at = now_ms().max(p.updated_at + 1);
+            save_listener_prefs(s, &raw_key, &p, unsaved.as_ref(), started).await?;
+            return Ok((p, "node"));
+        }
+        return Ok((local, "node"));
+    }
+
+    let rd = tokio::time::timeout(HOMESERVER_FOR, b.read(&raw_key, pm_pubky::homeserver::PREFS_PATH)).await;
+    crate::personal::require_access(s, &raw_key, started)?;
+    let remote: Option<Prefs> = match rd {
+        Ok(Ok(None)) => None,
+        Ok(Ok(Some(bytes))) => match serde_json::from_slice::<Prefs>(&bytes) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                tracing::warn!(person = %raw_key, "listener prefs.json unreadable; leaving untouched: {e}");
+                if let Some(patch) = patch_opt {
+                    let mut p = local;
+                    let ch: PrefsUpdate = serde_json::from_value(patch.clone())
+                        .map_err(|e| ApiError::bad_request(format!("preferences: {e}")))?;
+                    apply(&mut p, ch)?;
+                    p.updated_at = now_ms().max(p.updated_at + 1);
+                    save_listener_prefs(s, &raw_key, &p, unsaved.as_ref(), started).await?;
+                    return Ok((p, "node"));
+                }
+                return Ok((local, "node"));
+            }
+        },
+        Ok(Err(crate::personal::PersonalError::Refused(m))) => {
+            if let Some(patch) = patch_opt {
+                let mut p = local.clone();
+                let ch: PrefsUpdate = serde_json::from_value(patch.clone())
+                    .map_err(|e| ApiError::bad_request(format!("preferences: {e}")))?;
+                apply(&mut p, ch)?;
+                p.updated_at = now_ms().max(p.updated_at + 1);
+                save_listener_prefs(s, &raw_key, &p, unsaved.as_ref(), started).await?;
+                crate::personal::mark_lost(s, &raw_key, &m, started).await?;
+                return Ok((p, "node"));
+            }
+            crate::personal::mark_lost(s, &raw_key, &m, started).await?;
+            return Ok((local, "node"));
+        }
+        _ => {
+            if let Some(patch) = patch_opt {
+                let mut p = local;
+                let ch: PrefsUpdate = serde_json::from_value(patch.clone())
+                    .map_err(|e| ApiError::bad_request(format!("preferences: {e}")))?;
+                apply(&mut p, ch)?;
+                p.updated_at = now_ms().max(p.updated_at + 1);
+                save_listener_prefs(s, &raw_key, &p, unsaved.as_ref(), started).await?;
+                return Ok((p, "node"));
+            }
+            return Ok((local, "node"));
+        }
+    };
+
+    let theirs_newer = remote
+        .as_ref()
+        .is_some_and(|r| r != &local && r.updated_at >= local.updated_at);
+    let to_push: Option<Prefs> = match (remote.as_ref(), unsaved.as_ref()) {
+        (Some(r), Some(pending_patch)) if theirs_newer => {
+            let mut p = r.clone();
+            let ch: PrefsUpdate = serde_json::from_value(pending_patch.clone())
+                .map_err(|e| ApiError::bad_request(format!("unsaved preferences: {e}")))?;
+            apply(&mut p, ch)?;
+            p.updated_at = now_ms().max(r.updated_at + 1);
+            Some(p)
+        }
+        (Some(r), None) if theirs_newer => {
+            save_listener_prefs(s, &raw_key, r, None, started).await?;
+            return Ok((r.clone(), "homeserver"));
+        }
+        (r, _) => {
+            let behind = unsaved.is_some() || r != Some(&local);
+            if !behind && patch_opt.is_none() {
+                None
+            } else {
+                let mut p = local.clone();
+                if let Some(patch) = patch_opt {
+                    let ch: PrefsUpdate = serde_json::from_value(patch.clone())
+                        .map_err(|e| ApiError::bad_request(format!("preferences: {e}")))?;
+                    apply(&mut p, ch)?;
+                    p.updated_at = now_ms().max(p.updated_at + 1);
+                } else if p.updated_at == 0 {
+                    let rem_at = r.map(|x| x.updated_at).unwrap_or(0);
+                    p.updated_at = now_ms().max(rem_at + 1);
+                }
+                // Preserve smart_collections managed on the homeserver by personal_smart.rs
+                if let Some(smart) = r.and_then(|x| x.extra.get("smart_collections")) {
+                    p.extra.insert("smart_collections".into(), smart.clone());
+                }
+                Some(p)
+            }
+        }
+    };
+
+    let Some(p) = to_push else {
+        return Ok((local, "homeserver"));
+    };
+    save_listener_prefs(s, &raw_key, &p, unsaved.as_ref(), started).await?;
+    let val = serde_json::to_value(&p)
+        .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let wr = tokio::time::timeout(
+        HOMESERVER_FOR,
+        b.write(&raw_key, pm_pubky::homeserver::PREFS_PATH, &val),
+    )
+    .await;
+    crate::personal::require_access(s, &raw_key, started)?;
+    match wr {
+        Ok(Ok(())) => {
+            save_listener_prefs(s, &raw_key, &p, None, started).await?;
+            Ok((p, "homeserver"))
+        }
+        Ok(Err(crate::personal::PersonalError::Refused(m))) => {
+            crate::personal::mark_lost(s, &raw_key, &m, started).await?;
+            Ok((p, "node"))
+        }
+        _ => Ok((p, "node")),
+    }
+}
+
 /// `GET /v1/me/prefs`: the caller's preferences, each with the value that applies.
 pub(crate) async fn get(
     State(s): State<Arc<NodeState>>,
@@ -718,6 +911,13 @@ pub(crate) async fn get(
         };
         let bound = OwnerContext::capture(&s);
         let (p, saved_on) = settle_owner_for(&s, &c, &bound).await?;
+        return Ok(Json(view(&s, &p, saved_on)));
+    }
+    if let (Role::Listener, Some(key)) = (c.role, c.key.as_deref()) {
+        let started = crate::personal::request_started(&s);
+        let lock = crate::personal::person_lock(&s, key);
+        let _one = lock.lock().await;
+        let (p, saved_on) = settle_listener_prefs(&s, &c, key, None, started).await?;
         return Ok(Json(view(&s, &p, saved_on)));
     }
     Ok(Json(view(&s, &load_checked(&s, &c)?, "node")))
@@ -800,6 +1000,13 @@ pub(crate) async fn put(
     };
     let u = parse(raw.clone())?;
     if !matches!(c.role, Role::Owner | Role::App) {
+        if let (Role::Listener, Some(key)) = (c.role, c.key.as_deref()) {
+            let started = crate::personal::request_started(&s);
+            let lock = crate::personal::person_lock(&s, key);
+            let _one = lock.lock().await;
+            let (p, saved_on) = settle_listener_prefs(&s, &c, key, Some(&raw), started).await?;
+            return Ok(Json(view(&s, &p, saved_on)));
+        }
         let mut p = load_checked(&s, &c)?;
         apply(&mut p, u)?;
         p.updated_at = now_ms();

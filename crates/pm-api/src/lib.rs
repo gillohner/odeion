@@ -3022,8 +3022,15 @@ async fn record_play(
     Ok(Json(History { plays: Vec::new() }))
 }
 
-async fn home(State(s): State<Arc<NodeState>>, Query(p): Query<Limit>) -> ApiResult<HomePage> {
+async fn home(
+    State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<accounts::Caller>,
+    Query(p): Query<Limit>,
+) -> ApiResult<HomePage> {
     let limit = p.limit.unwrap_or(12).min(100);
+    if let accounts::Who::Listener(key) = accounts::Who::of(&c) {
+        return listener_home(&s, &key, limit).await;
+    }
     let lib = s.library.lock().expect("library poisoned");
     let favs = bookmarks::collect(&lib)?;
     let bookmarked_albums: Vec<_> = favs.albums.into_iter().take(limit as usize).collect();
@@ -3054,6 +3061,100 @@ async fn home(State(s): State<Arc<NodeState>>, Query(p): Query<Limit>) -> ApiRes
         most_played_albums: lib.most_played_albums(limit)?,
         most_played: lib.most_played_tracks(limit)?,
         history: lib.history(limit)?,
+        stats: lib.stats()?,
+    }))
+}
+
+async fn listener_home(s: &NodeState, key: &str, limit: u32) -> ApiResult<HomePage> {
+    let limit_usize = limit as usize;
+    let (bm_uris, _bm_state) = personal::bookmark_uris(s, key).await?;
+    let (plays, by_track, by_uri) = personal_listens::last_played_maps(s, key)?;
+
+    let lib = s.library.lock().expect("library poisoned");
+    let mut favs = Bookmarks::default();
+    bookmarks::join(&lib, bm_uris.into_iter(), &mut favs)?;
+    let bookmarked_albums: Vec<_> = favs.albums.into_iter().take(limit_usize).collect();
+
+    let cutoff = pm_library::db::now_unix() - 60 * 86_400;
+    let mut forgotten: Vec<(i64, pm_model::Track)> = favs
+        .tracks
+        .into_iter()
+        .filter_map(|t| {
+            let last =
+                t.id.and_then(|id| by_track.get(&id.0).copied())
+                    .or_else(|| t.publishable_uri().and_then(|u| by_uri.get(&u.to_url()).copied()))
+                    .unwrap_or(0);
+            (last < cutoff).then_some((last, t))
+        })
+        .collect();
+    forgotten.sort_by_key(|(last, _)| *last);
+    let forgotten: Vec<pm_model::Track> = forgotten.into_iter().map(|(_, t)| t).take(limit_usize).collect();
+
+    // Build recently_played / most_played / most_played_albums from listener's own plays.
+    let mut seen_recent_albums = std::collections::HashSet::new();
+    let mut recently_played = Vec::new();
+    let mut track_counts: std::collections::HashMap<String, (pm_model::Track, u64, i64)> = Default::default();
+    let mut album_counts: std::collections::HashMap<i64, (pm_model::Album, u64)> = Default::default();
+    let mut history = Vec::with_capacity(limit_usize.min(plays.len()));
+
+    for p in &plays {
+        let pe = personal_listens::to_play_entry(&lib, p);
+        if let Some(ref al) = pe.track.album {
+            if let Some(aid) = al.id {
+                if seen_recent_albums.insert(aid) && recently_played.len() < limit_usize {
+                    recently_played.push(al.clone());
+                }
+                album_counts
+                    .entry(aid)
+                    .and_modify(|e| e.1 += 1)
+                    .or_insert_with(|| (al.clone(), 1));
+            }
+        }
+        let tk_key = p
+            .track_id
+            .map(|id| format!("t:{id}"))
+            .unwrap_or_else(|| format!("u:{}", p.uri));
+        track_counts
+            .entry(tk_key)
+            .and_modify(|e| {
+                e.1 += 1;
+                e.2 = e.2.max(p.played_at);
+            })
+            .or_insert_with(|| (pe.track.clone(), 1, p.played_at));
+        if history.len() < limit_usize {
+            history.push(pe);
+        }
+    }
+
+    let mut most_played_albums: Vec<(pm_model::Album, u64)> = album_counts.into_values().collect();
+    most_played_albums.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title)));
+    let most_played_albums = most_played_albums
+        .into_iter()
+        .take(limit_usize)
+        .map(|(a, _)| a)
+        .collect();
+
+    let mut most_played_pairs: Vec<(pm_model::Track, u64, i64)> = track_counts.into_values().collect();
+    most_played_pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title)));
+    let most_played = most_played_pairs
+        .into_iter()
+        .take(limit_usize)
+        .map(|(track, plays, last_played_at)| pm_library::PlayedTrack {
+            track,
+            plays,
+            last_played_at,
+        })
+        .collect();
+
+    Ok(Json(HomePage {
+        forgotten,
+        favourite_albums: bookmarked_albums.clone(),
+        bookmarked_albums,
+        recently_added: lib.recent_albums(0, limit)?,
+        recently_played,
+        most_played_albums,
+        most_played,
+        history,
         stats: lib.stats()?,
     }))
 }

@@ -142,13 +142,11 @@ pub(crate) fn behind(s: &NodeState, key: &str) -> Result<bool, ApiError> {
     Ok(load_listens(&lib, key)?.unread)
 }
 
-#[allow(dead_code)]
 pub(crate) fn has_played(s: &NodeState, key: &str) -> bool {
     let lib = s.library.lock().expect("library poisoned");
     load_play_history(&lib, key).is_ok_and(|p| !p.is_empty())
 }
 
-#[allow(dead_code)]
 pub(crate) fn last_played_maps(
     s: &NodeState,
     key: &str,

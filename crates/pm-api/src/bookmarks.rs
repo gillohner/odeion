@@ -315,7 +315,11 @@ pub(crate) fn collect(lib: &Library) -> Result<Bookmarks, ApiError> {
 
 /// Bookmarked URIs (their stored form) joined to the library where it has them: songs, albums
 /// and artists; posts and the rest by their URI.
-fn join(lib: &Library, uris: impl Iterator<Item = String>, out: &mut Bookmarks) -> Result<(), ApiError> {
+pub(crate) fn join(
+    lib: &Library,
+    uris: impl Iterator<Item = String>,
+    out: &mut Bookmarks,
+) -> Result<(), ApiError> {
     for stored in uris {
         out.uris.push(stored.clone());
         let Ok(uri) = MusicUri::parse(&stored) else {
