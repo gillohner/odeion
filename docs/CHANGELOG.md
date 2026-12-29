@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **On a phone, wrapped notices and error messages with inline action buttons keep even line spacing instead of stretching one line around a tall button,** stacking *Add it*, *Sign in*, *Open Settings › This node*, *Open Identify*, *Open on MusicBrainz*, and *Try again* cleanly beneath the text across *Discover*, *Home*, *Confirm matches*, *Comments*, item, collection, person, tag, and source screens. Tests: `tools/ui-home-contact.js`, `tools/ui-comments-unread.js`, `tools/ui-phone-inline-retry.js`.
+
 ### 2026-12-28
 
 - **Homeserver listings and external service lookups cap each answer's size,** so an oversized answer stops cleanly instead of filling memory. Tests: `crates/pm-pubky/tests/list_bounds.rs`, `crates/pm-pubky/src/pinakes.rs`, `crates/pm-pubky/src/nexus.rs`, `crates/pm-sources/src/qobuz/mod.rs`, `crates/pm-sources/src/tidal/catalog.rs`, `crates/pm-sources/src/lrclib.rs`, `crates/pm-library/src/musicbrainz.rs`, `crates/pm-library/src/identify.rs`.

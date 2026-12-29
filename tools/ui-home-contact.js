@@ -44,7 +44,7 @@ const note = (page) => page.evaluate((names) => {
 (async () => {
   const browser = await chromium.launch();
   try {
-    for (const width of [1280, 1024, 768, 360]) {
+    for (const width of [1280, 1024, 768, 412, 360]) {
       // Discover without contact: one line in the Pubky rows' place, with Add it
       {
         const T = `${width} owner, Discover without contact:`;
@@ -64,6 +64,31 @@ const note = (page) => page.evaluate((names) => {
             const b = page.locator('#ex-needcontact button');
             const box = await b.boundingBox();
             check(box && box.height >= (width < 600 ? 40 : 28), `${T} Add it is a full-size button (${box && box.height})`);
+            if (width < 600) {
+              const wrap = await page.evaluate(() => {
+                const card = document.querySelector('#ex-needcontact .card');
+                const btn = card && card.querySelector('button');
+                if (!card || !btn) return null;
+                const rects = [...card.childNodes]
+                  .filter((x) => x.nodeType === 3 && x.textContent.trim())
+                  .flatMap((t) => { const r = document.createRange(); r.selectNodeContents(t); return [...r.getClientRects()]; })
+                  .filter((r) => r.width > 1 && r.height > 1);
+                if (!rects.length) return null;
+                const lines = [];
+                for (const r of rects) {
+                  const prev = lines[lines.length - 1];
+                  if (prev && Math.abs(r.top - prev.top) < 4) {
+                    prev.top = Math.min(prev.top, r.top);
+                    prev.bottom = Math.max(prev.bottom, r.bottom);
+                  } else lines.push({ top: r.top, bottom: r.bottom });
+                }
+                const maxLineGap = lines.slice(1).reduce((m, l, i) => Math.max(m, Math.round(l.top - lines[i].bottom)), 0);
+                const br = btn.getBoundingClientRect();
+                const last = lines[lines.length - 1];
+                return { lineCount: lines.length, maxLineGap, btnGap: Math.round(br.top - last.bottom) };
+              });
+              check(!!(wrap && wrap.lineCount >= 2 && wrap.maxLineGap <= 6 && wrap.btnGap >= 8), `${T} wrapped text keeps even line spacing and Add it sits below (${JSON.stringify(wrap)})`);
+            }
             await b.click();
             const ok = await page.waitForFunction(() => location.pathname === '/settings/discover' && document.activeElement && document.activeElement.id === 'contact').then(() => true, () => false);
             check(ok, `${T} Add it opens Settings › Discover with the field ready to type (1 click)`);

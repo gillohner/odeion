@@ -95,6 +95,31 @@ const READ = (u) => u.pathname === '/v1/comments' && u.searchParams.has('uri');
           if (c.not) check(!text.includes(c.not), `${at}: not "${c.not}" (${text})`);
           const buttons = await sec.locator('.comments-body > p button, .comments-body > .notice button').evaluateAll((bs) => bs.map((b) => b.textContent.trim()));
           check(c.button ? buttons.length === 1 && buttons[0] === c.button : !buttons.length, `${at}: ${c.button ? `one button, ${c.button}` : 'no button'} (${buttons.join(', ')})`);
+          if (width < 600 && c.button && !c.movedOn && !c.postDuring) {
+            const wrap = await sec.evaluate(() => {
+              const box = document.querySelector('#icomments [data-cunread]');
+              const btn = box && box.querySelector('button');
+              if (!box || !btn) return null;
+              const rects = [...box.childNodes]
+                .filter((x) => x.nodeType === 3 && x.textContent.trim())
+                .flatMap((t) => { const r = document.createRange(); r.selectNodeContents(t); return [...r.getClientRects()]; })
+                .filter((r) => r.width > 1 && r.height > 1);
+              if (!rects.length) return null;
+              const lines = [];
+              for (const r of rects) {
+                const prev = lines[lines.length - 1];
+                if (prev && Math.abs(r.top - prev.top) < 4) {
+                  prev.top = Math.min(prev.top, r.top);
+                  prev.bottom = Math.max(prev.bottom, r.bottom);
+                } else lines.push({ top: r.top, bottom: r.bottom });
+              }
+              const maxLineGap = lines.slice(1).reduce((m, l, i) => Math.max(m, Math.round(l.top - lines[i].bottom)), 0);
+              const br = btn.getBoundingClientRect();
+              const last = lines[lines.length - 1];
+              return { lineCount: lines.length, maxLineGap, btnGap: Math.round(br.top - last.bottom) };
+            });
+            check(!!(wrap && wrap.maxLineGap <= 6 && wrap.btnGap >= 8), `${at}: wrapped prose keeps even line spacing and button sits below (${JSON.stringify(wrap)})`);
+          }
           check((await sec.locator('form.comment-form').count()) === (c.form ? 1 : 0), `${at}: ${c.form ? 'the comment form is there' : 'no comment form'}`);
           if (c.list != null) check((await sec.locator('li.comment').count()) === c.list, `${at}: ${c.list} comment listed`);
           const o = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
