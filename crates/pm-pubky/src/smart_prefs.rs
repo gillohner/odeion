@@ -77,17 +77,46 @@ pub fn deleted_at_of(val: &Value) -> Option<i64> {
     val.get("deleted_at").and_then(Value::as_i64)
 }
 
+fn canonical_value(v: &Value) -> Value {
+    match v {
+        Value::Array(arr) => Value::Array(arr.iter().map(canonical_value).collect()),
+        Value::Object(map) => {
+            let sorted: BTreeMap<&String, Value> =
+                map.iter().map(|(k, val)| (k, canonical_value(val))).collect();
+            Value::Object(sorted.into_iter().map(|(k, val)| (k.clone(), val)).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Deterministic order-independent tie-breaker when two differing live entries share `updated_at`.
+fn smart_tie_key(s: &StoredSmart) -> String {
+    serde_json::to_value(s)
+        .map(|v| canonical_value(&v).to_string())
+        .unwrap_or_default()
+}
+
+fn validate_prefs_smart_object(prefs: &Value) -> Result<Option<&Map<String, Value>>, String> {
+    if !prefs.is_object() {
+        return Err("prefs.json is not a JSON object".into());
+    }
+    match prefs.get("smart_collections") {
+        None => Ok(None),
+        Some(Value::Object(obj)) => Ok(Some(obj)),
+        Some(_) => Err("prefs.json smart_collections is not a JSON object".into()),
+    }
+}
+
 /// Merge remote `prefs["smart_collections"]` with local `items`, `deleted`, and `extra`.
 ///
 /// Returns `(id, timestamp)` pairs that should be queued or written to `prefs.json` because our
 /// local entry or local tombstone is newer than (or missing from) `prefs["smart_collections"]`.
-pub fn merge_smart_map(local: SmartStoreMut<'_>, prefs: &Value) -> Vec<(String, i64)> {
+/// Fails without modifying `local` if `prefs` or `prefs["smart_collections"]` is not a JSON
+/// object.
+pub fn merge_smart_map(local: SmartStoreMut<'_>, prefs: &Value) -> Result<Vec<(String, i64)>, String> {
     let empty = Map::new();
-    let remote_obj = prefs
-        .get("smart_collections")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
-    merge_smart_object(local, remote_obj)
+    let remote_obj = validate_prefs_smart_object(prefs)?.unwrap_or(&empty);
+    Ok(merge_smart_object(local, remote_obj))
 }
 
 /// Merge a remote `smart_collections` map object with `local`.
@@ -95,26 +124,48 @@ pub fn merge_smart_object(local: SmartStoreMut<'_>, remote_obj: &Map<String, Val
     let mut next_smart: BTreeMap<String, StoredSmart> = BTreeMap::new();
     let mut next_extra: BTreeMap<String, Value> = BTreeMap::new();
     let mut deleted_remote: BTreeMap<String, i64> = BTreeMap::new();
+    let mut rem_live_at: BTreeMap<String, i64> = BTreeMap::new();
     let mut to_queue: Vec<(String, i64)> = Vec::new();
+    let mut push_queue = |id: &str, ts: i64| {
+        if !to_queue.iter().any(|(qid, _)| qid == id) {
+            to_queue.push((id.to_string(), ts));
+        }
+    };
 
     for (id, val) in remote_obj {
         if let Some(rem_del) = deleted_at_of(val) {
+            let pend_del = local.deleted.get(id).copied();
+            let ret_del = local.extra.get(id).and_then(|v| deleted_at_of(v).map(|t| (t, v)));
+            let local_del = pend_del.into_iter().chain(ret_del.map(|(t, _)| t)).max();
             if let Some(loc) = local.items.get(id) {
-                if loc.rules.reach != "suggested" && loc.updated_at > rem_del {
+                if loc.rules.reach != "suggested"
+                    && loc.updated_at > rem_del
+                    && !pend_del.is_some_and(|d| d >= loc.updated_at)
+                {
                     // A local edit or re-share strictly post-dates the remote tombstone.
                     next_smart.insert(id.clone(), loc.clone());
-                    to_queue.push((id.clone(), loc.updated_at));
+                    push_queue(id, loc.updated_at);
                     continue;
                 }
             }
             // A tombstone with a deletion time beats any copy that does not post-date it
             // (`deleted_at >= updated_at`), and stays byte for byte in `extra`.
             deleted_remote.insert(id.clone(), rem_del);
-            next_extra.insert(id.clone(), val.clone());
+            if local_del.is_some_and(|ld| ld > rem_del) {
+                if let Some((et, ev)) = ret_del.filter(|(et, _)| pend_del.is_none_or(|pd| *et >= pd)) {
+                    next_extra.insert(id.clone(), ev.clone());
+                    push_queue(id, et);
+                }
+            } else {
+                next_extra.insert(id.clone(), val.clone());
+            }
             continue;
         }
         match serde_json::from_value::<StoredSmart>(val.clone()) {
             Ok(rem) => {
+                if rem.rules.reach != "suggested" {
+                    rem_live_at.insert(id.clone(), rem.updated_at);
+                }
                 if rem.rules.reach == "suggested"
                     || local
                         .items
@@ -123,9 +174,17 @@ pub fn merge_smart_object(local: SmartStoreMut<'_>, remote_obj: &Map<String, Val
                 {
                     continue;
                 }
-                if let Some(&del_at) = local.deleted.get(id) {
+                let pend_del = local.deleted.get(id).copied();
+                let ret_del = local.extra.get(id).and_then(|v| deleted_at_of(v).map(|t| (t, v)));
+                let eff_del = pend_del.into_iter().chain(ret_del.map(|(t, _)| t)).max();
+                if let Some(del_at) = eff_del {
                     if del_at >= rem.updated_at {
-                        to_queue.push((id.clone(), del_at));
+                        if pend_del != Some(del_at) {
+                            if let Some((_, ev)) = ret_del {
+                                next_extra.insert(id.clone(), ev.clone());
+                            }
+                        }
+                        push_queue(id, del_at);
                         continue;
                     }
                     local.deleted.remove(id);
@@ -133,10 +192,15 @@ pub fn merge_smart_object(local: SmartStoreMut<'_>, remote_obj: &Map<String, Val
                 if let Some(loc) = local.items.get(id) {
                     if rem.updated_at > loc.updated_at {
                         next_smart.insert(id.clone(), rem);
+                    } else if loc.updated_at > rem.updated_at {
+                        push_queue(id, loc.updated_at);
+                        next_smart.insert(id.clone(), loc.clone());
+                    } else if rem == *loc {
+                        next_smart.insert(id.clone(), loc.clone());
+                    } else if smart_tie_key(&rem) >= smart_tie_key(loc) {
+                        next_smart.insert(id.clone(), rem);
                     } else {
-                        if loc.updated_at > rem.updated_at {
-                            to_queue.push((id.clone(), loc.updated_at));
-                        }
+                        push_queue(id, loc.updated_at);
                         next_smart.insert(id.clone(), loc.clone());
                     }
                 } else {
@@ -160,7 +224,32 @@ pub fn merge_smart_object(local: SmartStoreMut<'_>, remote_obj: &Map<String, Val
         }
         // Missing remotely: ours stays and is queued again.
         next_smart.insert(id.clone(), loc.clone());
-        to_queue.push((id.clone(), loc.updated_at));
+        push_queue(id, loc.updated_at);
+    }
+
+    // Preserve retained tombstones from `extra` when a stale remote snapshot omitted them or held
+    // an older tombstone/live copy, and queue them so they are rewritten to prefs.json.
+    for (id, val) in local.extra.iter() {
+        let Some(extra_del) = deleted_at_of(val) else {
+            continue;
+        };
+        if next_smart
+            .get(id)
+            .is_some_and(|loc| loc.rules.reach != "suggested" && loc.updated_at > extra_del)
+        {
+            continue;
+        }
+        if rem_live_at.get(id).is_some_and(|&ra| ra > extra_del) {
+            continue;
+        }
+        if deleted_remote.get(id).is_some_and(|&rd| rd >= extra_del) {
+            continue;
+        }
+        if local.deleted.get(id).is_some_and(|&pd| pd > extra_del) {
+            continue;
+        }
+        next_extra.insert(id.clone(), val.clone());
+        push_queue(id, extra_del);
     }
 
     // Retire local pending deletions once remote holds a tombstone >= our local deletion.
@@ -168,9 +257,7 @@ pub fn merge_smart_object(local: SmartStoreMut<'_>, remote_obj: &Map<String, Val
         .deleted
         .retain(|id, del_at| deleted_remote.get(id).is_none_or(|rem_del| *del_at > *rem_del));
     for (id, &del_at) in local.deleted.iter() {
-        if !to_queue.iter().any(|(qid, _)| qid == id) {
-            to_queue.push((id.clone(), del_at));
-        }
+        push_queue(id, del_at);
     }
 
     *local.items = next_smart;
@@ -260,7 +347,14 @@ fn apply_one_id(
     if let Some(sm) = items.get(id).filter(|sm| sm.rules.reach != "suggested") {
         let should_write = match rem_del {
             Some(d) => sm.updated_at > d,
-            None => !obj.contains_key(id) || sm.updated_at > rem_at,
+            None => match obj.get(id) {
+                None => true,
+                Some(_) if sm.updated_at > rem_at => true,
+                Some(raw) if sm.updated_at == rem_at => serde_json::from_value::<StoredSmart>(raw.clone())
+                    .ok()
+                    .is_some_and(|rem| rem != *sm && smart_tie_key(sm) > smart_tie_key(&rem)),
+                Some(_) => false,
+            },
         };
         if should_write {
             if let Ok(v) = serde_json::to_value(sm) {
@@ -280,7 +374,8 @@ fn apply_one_id(
 
 /// Update `prefs["smart_collections"]` and bump `prefs["updated_at"]`, preserving every other
 /// field on `prefs`. Returns `(updated_at_ms, changed)` where `changed` indicates either the map
-/// changed or `smart_collections` was added.
+/// changed or `smart_collections` was added. Returns `Err` without mutating `prefs` when `prefs`
+/// or `prefs["smart_collections"]` is present and not a JSON object.
 pub fn prepare_prefs_for_smart_write(
     items: &BTreeMap<String, StoredSmart>,
     deleted: &BTreeMap<String, i64>,
@@ -288,21 +383,15 @@ pub fn prepare_prefs_for_smart_write(
     prefs: &mut Value,
     scope: SmartWriteScope<'_>,
     now_ms: u64,
-) -> (u64, bool) {
-    if !prefs.is_object() {
-        *prefs = json!({ "version": 1 });
-    }
-    let had_obj = prefs.get("smart_collections").is_some_and(Value::is_object);
-    let mut obj = prefs
-        .get("smart_collections")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+) -> Result<(u64, bool), String> {
+    let existing = validate_prefs_smart_object(prefs)?;
+    let had_obj = existing.is_some();
+    let mut obj = existing.cloned().unwrap_or_default();
     let changed = apply_smart_to_object(items, deleted, extra, &mut obj, scope) || !had_obj;
     let at = (prefs["updated_at"].as_u64().unwrap_or(0) + 1).max(now_ms);
     prefs["smart_collections"] = Value::Object(obj);
     prefs["updated_at"] = json!(at);
-    (at, changed)
+    Ok((at, changed))
 }
 
 #[cfg(test)]
@@ -342,7 +431,7 @@ mod tests {
             }
         });
 
-        let queued = merge_smart_map(st.as_mut(), &prefs);
+        let queued = merge_smart_map(st.as_mut(), &prefs).unwrap();
         assert_eq!(st.items["a"].name, "Local Newer");
         assert_eq!(st.items["b"].name, "Remote Newer");
         assert_eq!(st.items["c"].name, "Only Local");
@@ -373,7 +462,7 @@ mod tests {
             }
         });
 
-        let queued = merge_smart_map(st.as_mut(), &prefs);
+        let queued = merge_smart_map(st.as_mut(), &prefs).unwrap();
         assert!(!st.items.contains_key("t1"), "deleted_at > updated_at wins");
         assert!(
             !st.items.contains_key("t2"),
@@ -414,7 +503,8 @@ mod tests {
             &mut prefs,
             SmartWriteScope::All,
             900,
-        );
+        )
+        .unwrap();
         assert!(changed);
         assert_eq!(at, 1001);
         assert_eq!(prefs["home_layout"]["order"][0], "recent");
@@ -436,7 +526,7 @@ mod tests {
                 "x": { "deleted_at": 200 }
             }
         });
-        let queued = merge_smart_map(st.as_mut(), &prefs);
+        let queued = merge_smart_map(st.as_mut(), &prefs).unwrap();
         assert!(queued.is_empty());
         assert_eq!(st.items["x"].rules.reach, "suggested");
         assert_eq!(st.extra["x"]["deleted_at"], 200);
@@ -454,7 +544,8 @@ mod tests {
             &mut prefs_out,
             SmartWriteScope::Ids(&["x".into()]),
             1,
-        );
+        )
+        .unwrap();
         assert!(prefs_out["smart_collections"]["x"].get("deleted_at").is_none());
         assert_eq!(prefs_out["smart_collections"]["x"]["reach"], "all");
     }
@@ -475,7 +566,7 @@ mod tests {
             "updated_at": 5_000,
             "smart_collections": { "p1": raw_remote.clone() }
         });
-        let queued = merge_smart_map(st.as_mut(), &prefs);
+        let queued = merge_smart_map(st.as_mut(), &prefs).unwrap();
         assert!(queued.is_empty());
 
         let (_, changed) = prepare_prefs_for_smart_write(
@@ -485,8 +576,170 @@ mod tests {
             &mut prefs,
             SmartWriteScope::All,
             6_000,
-        );
+        )
+        .unwrap();
         assert!(!changed);
         assert_eq!(prefs["smart_collections"]["p1"], raw_remote);
+    }
+
+    #[test]
+    fn merge_to_write_to_merge_keeps_retired_tombstone_against_stale_live_and_omitted_prefs() {
+        let mut st = SmartState::default();
+        st.items.insert("x".into(), smart("x", "Gone Soon", "all", 100));
+        st.items.insert("y".into(), smart("y", "Keep", "all", 100));
+        st.deleted.insert("x".into(), 500);
+        st.items.remove("x");
+
+        let mut prefs = json!({
+            "version": 1,
+            "updated_at": 1000,
+            "smart_collections": {
+                "x": smart("x", "Gone Soon", "all", 100),
+                "y": smart("y", "Keep", "all", 100)
+            }
+        });
+
+        let to_q = merge_smart_map(st.as_mut(), &prefs).unwrap();
+        assert_eq!(to_q, vec![("x".into(), 500)]);
+        assert!(!st.items.contains_key("x"));
+        prepare_prefs_for_smart_write(
+            &st.items,
+            &st.deleted,
+            &st.extra,
+            &mut prefs,
+            SmartWriteScope::Ids(&["x".into()]),
+            1100,
+        )
+        .unwrap();
+        // Sync finishes: retires `st.deleted["x"]` into `st.extra["x"]`.
+        let after_sync = merge_smart_map(st.as_mut(), &prefs).unwrap();
+        assert!(after_sync.is_empty());
+        assert!(st.deleted.is_empty());
+        assert_eq!(st.extra["x"]["deleted_at"], 500);
+
+        // Case A: another device writes a stale snapshot restoring live `x` (updated_at 200 < 500).
+        let stale_live = json!({
+            "version": 1,
+            "updated_at": 1200,
+            "smart_collections": {
+                "x": smart("x", "Resurrected", "all", 200),
+                "y": smart("y", "Keep", "all", 100)
+            }
+        });
+        let q_live = merge_smart_map(st.as_mut(), &stale_live).unwrap();
+        assert!(
+            !st.items.contains_key("x"),
+            "retired tombstone must beat stale live entry"
+        );
+        assert_eq!(st.extra.get("x").and_then(deleted_at_of), Some(500));
+        assert_eq!(q_live, vec![("x".into(), 500)]);
+
+        // Case B: a restored prefs.json omits `x` entirely.
+        let stale_omitted = json!({
+            "version": 1,
+            "updated_at": 1300,
+            "smart_collections": {
+                "y": smart("y", "Keep", "all", 100)
+            }
+        });
+        let q_omit = merge_smart_map(st.as_mut(), &stale_omitted).unwrap();
+        assert_eq!(
+            st.extra.get("x").and_then(deleted_at_of),
+            Some(500),
+            "retired tombstone must survive omitted remote entry"
+        );
+        assert_eq!(q_omit, vec![("x".into(), 500)]);
+    }
+
+    #[test]
+    fn differing_equal_timestamp_entries_converge_deterministically() {
+        let a_item = smart("z", "Alpha", "all", 500);
+        let b_item = smart("z", "Beta", "all", 500);
+
+        let mut dev_a = SmartState::default();
+        dev_a.items.insert("z".into(), a_item.clone());
+        let mut dev_b = SmartState::default();
+        dev_b.items.insert("z".into(), b_item.clone());
+
+        let mut prefs_from_b = json!({
+            "version": 1,
+            "updated_at": 1000,
+            "smart_collections": { "z": b_item.clone() }
+        });
+        let q_a = merge_smart_map(dev_a.as_mut(), &prefs_from_b).unwrap();
+        if !q_a.is_empty() {
+            prepare_prefs_for_smart_write(
+                &dev_a.items,
+                &dev_a.deleted,
+                &dev_a.extra,
+                &mut prefs_from_b,
+                SmartWriteScope::All,
+                1100,
+            )
+            .unwrap();
+        }
+
+        let mut prefs_from_a = json!({
+            "version": 1,
+            "updated_at": 1000,
+            "smart_collections": { "z": a_item }
+        });
+        let q_b = merge_smart_map(dev_b.as_mut(), &prefs_from_a).unwrap();
+        if !q_b.is_empty() {
+            prepare_prefs_for_smart_write(
+                &dev_b.items,
+                &dev_b.deleted,
+                &dev_b.extra,
+                &mut prefs_from_a,
+                SmartWriteScope::All,
+                1100,
+            )
+            .unwrap();
+        }
+
+        // Now both merge the resulting prefs and must agree on the exact same collection.
+        let _ = merge_smart_map(dev_a.as_mut(), &prefs_from_b).unwrap();
+        let _ = merge_smart_map(dev_b.as_mut(), &prefs_from_a).unwrap();
+        let _ = merge_smart_map(dev_a.as_mut(), &prefs_from_a).unwrap();
+        let _ = merge_smart_map(dev_b.as_mut(), &prefs_from_b).unwrap();
+        assert_eq!(
+            dev_a.items["z"], dev_b.items["z"],
+            "equal-timestamp differing entries must converge on both devices"
+        );
+        assert_eq!(
+            prefs_from_a["smart_collections"]["z"], prefs_from_b["smart_collections"]["z"],
+            "written prefs.json must converge to the same winner"
+        );
+    }
+
+    #[test]
+    fn non_object_prefs_or_smart_collections_are_rejected_without_overwriting() {
+        let mut st = SmartState::default();
+        st.items.insert("s1".into(), smart("s1", "Mine", "me", 100));
+
+        for mut bad in [
+            json!([]),
+            json!("future"),
+            json!({ "version": 2, "smart_collections": [] }),
+            json!({ "version": 2, "smart_collections": "v2" }),
+            json!({ "version": 2, "smart_collections": null }),
+        ] {
+            let orig = bad.clone();
+            assert!(merge_smart_map(st.as_mut(), &bad).is_err(), "{orig}");
+            assert!(
+                prepare_prefs_for_smart_write(
+                    &st.items,
+                    &st.deleted,
+                    &st.extra,
+                    &mut bad,
+                    SmartWriteScope::All,
+                    200
+                )
+                .is_err(),
+                "{orig}"
+            );
+            assert_eq!(bad, orig, "must not mutate bad prefs: {orig}");
+        }
+        assert_eq!(st.items["s1"].name, "Mine");
     }
 }

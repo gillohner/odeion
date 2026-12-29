@@ -1540,7 +1540,7 @@ async fn write_collection(
 /// pending smart IDs. Missing or older remote entries stay and are queued again; tombstones
 /// (`{"deleted_at": <micros>}`) beat copies that do not post-date them, and unreadable entries stay
 /// byte for byte.
-fn merge_smart_map(l: &mut Local, prefs: &Value) -> bool {
+fn merge_smart_map(l: &mut Local, prefs: &Value) -> Result<bool, String> {
     let to_queue = pm_pubky::smart_prefs::merge_smart_map(
         pm_pubky::smart_prefs::SmartStoreMut {
             items: &mut l.smart,
@@ -1548,7 +1548,7 @@ fn merge_smart_map(l: &mut Local, prefs: &Value) -> bool {
             extra: &mut l.smart_extra,
         },
         prefs,
-    );
+    )?;
     let mut queued_any = false;
     for (id, at) in to_queue {
         let already = l
@@ -1560,17 +1560,25 @@ fn merge_smart_map(l: &mut Local, prefs: &Value) -> bool {
             queued_any = true;
         }
     }
-    queued_any
+    Ok(queued_any)
+}
+
+fn remote_prefs_object(raw: Option<Value>) -> Result<Value, String> {
+    match raw {
+        None => Ok(json!({ "version": 1 })),
+        Some(v) if v.is_object() => Ok(v),
+        Some(_) => Err("prefs.json is not a JSON object".into()),
+    }
 }
 
 async fn write_smart_prefs(acct: &Account, p: &Phone) -> Result<WriteOutcome, WriteFailure> {
-    let prefs = acct
-        .hs
-        .read_prefs(&acct.session)
-        .await
-        .map_err(WriteFailure::from_hs)?
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({ "version": 1 }));
+    let prefs = remote_prefs_object(
+        acct.hs
+            .read_prefs(&acct.session)
+            .await
+            .map_err(WriteFailure::from_hs)?,
+    )
+    .map_err(WriteFailure::permanent)?;
     let (prepared, at, start_rev) = {
         let mut l = load(p).map_err(|e| WriteFailure::permanent(e.to_string()))?;
         let queued_ids: Vec<String> = l
@@ -1599,7 +1607,8 @@ async fn write_smart_prefs(acct: &Account, p: &Phone) -> Result<WriteOutcome, Wr
             &mut next_prefs,
             scope,
             now_ms,
-        );
+        )
+        .map_err(WriteFailure::permanent)?;
         l.smart_synced = true;
         (next_prefs, at, l.smart_rev)
     };
@@ -1611,7 +1620,9 @@ async fn write_smart_prefs(acct: &Account, p: &Phone) -> Result<WriteOutcome, Wr
     change(p, |l| {
         l.prefs_at = at;
         l.smart_synced = true;
-        let _ = merge_smart_map(l, &prepared);
+        if let Err(e) = merge_smart_map(l, &prepared) {
+            tracing::warn!("phone mode: merging written smart_collections failed: {e}");
+        }
         if l.smart_rev == start_rev {
             l.pending.retain(|op| !matches!(op, Pending::Smart { .. }));
         }
@@ -1671,13 +1682,12 @@ fn quality_of(p: &Phone, source: &str) -> Option<String> {
 /// prefs.json with the phone's quality for `source` in it (every other member as it is), newer
 /// than what is there. The quality it wrote.
 async fn write_prefs(acct: &Account, p: &Phone, source: &str) -> Result<Option<String>, String> {
-    let mut prefs = acct
-        .hs
-        .read_prefs(&acct.session)
-        .await
-        .map_err(|e| e.to_string())?
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({ "version": 1 }));
+    let mut prefs = remote_prefs_object(
+        acct.hs
+            .read_prefs(&acct.session)
+            .await
+            .map_err(|e| e.to_string())?,
+    )?;
     let now = (pm_pubky::ids::now_micros() / 1000) as u64;
     let at = (prefs["updated_at"].as_u64().unwrap_or(0) + 1).max(now);
     if !prefs["quality"].is_object() {
@@ -1732,6 +1742,9 @@ async fn take_prefs(acct: &Account, p: &Phone) -> Result<bool, String> {
 /// and only then noted as taken: a quality the phone couldn't save is an error, and taken again
 /// next time.
 fn took_prefs(p: &Phone, prefs: &Value) -> Result<bool, String> {
+    if !prefs.is_object() {
+        return Err("prefs.json is not a JSON object".into());
+    }
     let applied_at = apply_if_newer(p, prefs)?;
     let need_smart = load(p).map(|l| !l.smart_synced).unwrap_or(false);
     if applied_at.is_none() && !need_smart {
@@ -1739,18 +1752,30 @@ fn took_prefs(p: &Phone, prefs: &Value) -> Result<bool, String> {
     }
     let mut merged = false;
     let mut queued_any = false;
+    let mut merge_err: Option<String> = None;
     change(p, |l| {
+        if applied_at.is_some() || !l.smart_synced {
+            match merge_smart_map(l, prefs) {
+                Ok(q) => {
+                    queued_any = q;
+                    l.smart_synced = true;
+                    merged = true;
+                }
+                Err(e) => {
+                    merge_err = Some(e);
+                    return;
+                }
+            }
+        }
         if let Some(at) = applied_at {
             l.prefs_at = at;
             merge_layouts(l, prefs);
         }
-        if applied_at.is_some() || !l.smart_synced {
-            queued_any = merge_smart_map(l, prefs);
-            l.smart_synced = true;
-            merged = true;
-        }
     })
     .map_err(|e| e.to_string())?;
+    if let Some(e) = merge_err {
+        return Err(e);
+    }
     if queued_any {
         p.data_soon();
     }
@@ -1796,13 +1821,13 @@ fn merge_layouts(l: &mut Local, prefs: &Value) {
 }
 
 async fn write_layout_prefs(acct: &Account, p: &Phone) -> Result<WriteOutcome, WriteFailure> {
-    let mut prefs = acct
-        .hs
-        .read_prefs(&acct.session)
-        .await
-        .map_err(WriteFailure::from_hs)?
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({ "version": 1 }));
+    let mut prefs = remote_prefs_object(
+        acct.hs
+            .read_prefs(&acct.session)
+            .await
+            .map_err(WriteFailure::from_hs)?,
+    )
+    .map_err(WriteFailure::permanent)?;
     let (start_rev, dirty_home, dirty_disc, home_layout, discover_layout) = load(p)
         .map(|l| {
             let mut dh = false;
@@ -3528,6 +3553,32 @@ mod tests {
 
         task.abort();
         srv.abort();
+        p.close();
+    }
+
+    #[test]
+    fn took_prefs_refuses_non_object_smart_collections_without_marking_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: None,
+            tidal: Default::default(),
+        })
+        .unwrap();
+        let bad = json!({
+            "version": 1,
+            "updated_at": 50,
+            "smart_collections": ["future-v2"]
+        });
+        assert!(
+            took_prefs(&p, &bad).is_err(),
+            "non-object smart_collections must error instead of treating it as empty"
+        );
+        let l = load(&p).unwrap();
+        assert!(!l.smart_synced);
+        assert_eq!(l.prefs_at, 0);
         p.close();
     }
 }

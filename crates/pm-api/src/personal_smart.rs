@@ -155,14 +155,22 @@ async fn sync_prefs(
                 return Ok(SyncState { lost: false });
             }
             let before = c.clone();
-            let to_queue = merge_smart_map(
+            let to_queue = match merge_smart_map(
                 SmartStoreMut {
                     items: &mut c.items,
                     deleted: &mut c.deleted,
                     extra: &mut c.extra,
                 },
                 &val,
-            );
+            ) {
+                Ok(q) => q,
+                Err(e) => {
+                    tracing::warn!(person = %key, error = %e, "listener prefs.json smart_collections unreadable; leaving it untouched");
+                    c.unread = true;
+                    save(s, key, c, started)?;
+                    return Ok(SyncState { lost: false });
+                }
+            };
             for (qid, _) in &to_queue {
                 c.pending.insert(qid.clone());
             }
@@ -207,7 +215,14 @@ async fn sync_prefs(
         SmartWriteScope::Ids(&ids)
     };
     let now_ms = (pm_pubky::ids::now_micros() / 1000) as u64;
-    prepare_prefs_for_smart_write(&c.items, &c.deleted, &c.extra, &mut next_prefs, scope, now_ms);
+    if let Err(e) =
+        prepare_prefs_for_smart_write(&c.items, &c.deleted, &c.extra, &mut next_prefs, scope, now_ms)
+    {
+        tracing::warn!(person = %key, error = %e, "cannot prepare listener prefs.json without overwriting unreadable data");
+        c.unread = true;
+        save(s, key, c, started)?;
+        return Ok(SyncState { lost: false });
+    }
 
     let write_res = tokio::time::timeout(REQUEST_TIME, b.write(key, PREFS_PATH, &next_prefs)).await;
     require_access(s, key, started)?;
@@ -220,7 +235,8 @@ async fn sync_prefs(
                     extra: &mut c.extra,
                 },
                 &next_prefs,
-            );
+            )
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             c.pending = remaining.into_iter().map(|(id, _)| id).collect();
             c.needs_full = false;
             c.unread = false;

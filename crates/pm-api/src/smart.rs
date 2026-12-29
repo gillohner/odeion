@@ -950,7 +950,8 @@ pub(crate) fn merge_owner_from_remote_prefs_lib(
             extra: &mut st.extra,
         },
         prefs_val,
-    );
+    )
+    .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e))?;
     for (qid, _) in &to_queue {
         st.pending.insert(qid.clone());
     }
@@ -1048,7 +1049,8 @@ pub(crate) fn apply_owner_smart_to_prefs_lib(
         &mut val,
         pm_pubky::smart_prefs::SmartWriteScope::All,
         now_ms,
-    );
+    )
+    .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e))?;
     if let Some(sc) = val.get("smart_collections").cloned() {
         prefs.extra.insert("smart_collections".into(), sc);
     }
@@ -1079,7 +1081,8 @@ pub(crate) fn mark_owner_smart_synced_lib(
             extra: &mut st.extra,
         },
         &val,
-    );
+    )
+    .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e))?;
     st.pending = still_needed.into_iter().map(|(id, _)| id).collect();
     st.needs_full = false;
     for (id, item) in &st.items {
