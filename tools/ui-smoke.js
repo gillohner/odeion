@@ -137,7 +137,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const save = w.document.querySelector('#qsave');
   if (save) {
     const plBefore = await (await fetch(BASE + '/v1/playlists', { headers: { authorization: 'Bearer ' + TOKEN } })).json();
-    save.click(); await sleep(600);
+    save.click(); await sleep(300);
+    // (it asks for the name first, filled in)
+    const create = w.document.querySelector('dialog[open] .choice.primary');
+    if (create) { create.click(); await sleep(600); } else errors.push('Save as collection asked for no name');
     const plAfter = await (await fetch(BASE + '/v1/playlists', { headers: { authorization: 'Bearer ' + TOKEN } })).json();
     console.log('save queue as collection: collections', plBefore.length, '->', plAfter.length);
     for (const p of plAfter) if (!plBefore.some((b) => b.id === p.id)) await fetch(BASE + '/v1/playlists/' + encodeURIComponent(p.id), { method: 'DELETE', headers: { authorization: 'Bearer ' + TOKEN } });

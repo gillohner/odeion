@@ -97,27 +97,9 @@
             else render();
           };
           const createFromQueue = async () => {
-            if (queueSaving) { toast('Still saving the queue as a collection…', 'wait'); return; }
-            const z = currentZone();
-            const zId = state.zone;
-            if (zId !== BROWSER && !needZone(zId)) return;
-            if (zId === BROWSER && !state.browserQueue.length) { toast('Nothing in the queue yet', 'error'); return; }
-            const def = zId === BROWSER ? `Queue · ${hereName().toLowerCase()}` : `Queue · ${(z && z.name) || 'zone'}`;
             const gen = navGen;
-            let summary = null; let closed = false;
-            const r = await choiceDialog({
-              title: 'New collection from the queue',
-              field: { label: 'Name', value: def, required: true },
-              choices: [{ label: 'Create', value: 'create', primary: true }],
-              onPick: async ({ text, focusField }) => {
-                if (!text) { focusField(); return false; }
-                summary = await saveQueueCollection(zId, { name: text, verb: 'Created', refresh: false, rethrow: true });
-                if (!summary) return false;
-                if (closed && gen === navGen && state.view === 'playlists') render();
-              },
-            });
-            closed = true;
-            if (!r || !summary || gen !== navGen || state.view !== 'playlists') return;
+            const summary = await saveQueueNamed(state.zone, { verb: 'Created', refresh: false, saved: (made, closed) => { if (closed && gen === navGen && state.view === 'playlists') render(); } });
+            if (!summary || gen !== navGen || state.view !== 'playlists') return;
             if (summary.id) setView('playlist', summary.id);
             else render();
           };
