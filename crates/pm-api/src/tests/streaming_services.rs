@@ -533,7 +533,7 @@ async fn plex_signs_in_with_a_pin_and_keeps_the_token_to_itself() {
                 assert_eq!(h["x-plex-token"], "ACCOUNT");
                 Json(serde_json::json!([
                     {"name": "Phone", "provides": "player", "connections": []},
-                    {"name": "Rigiplex", "provides": "server", "owned": true, "accessToken": "T1", "connections": [
+                    {"name": "Rigiplex", "provides": "server", "owned": true, "clientIdentifier": "m1", "accessToken": "T1", "connections": [
                         {"uri": "http://127.0.0.1:1", "local": true, "relay": false},
                         {"uri": format!("http://127.0.0.1:{pms_port}"), "local": false, "relay": false}]}]))
             }),
@@ -1505,6 +1505,7 @@ async fn youtube_search_uses_the_owners_key() {
 #[tokio::test]
 async fn soundcloud_searches_and_streams_from_a_mock() {
     use pm_zones::SourceFactory;
+    let _api_guard = soundcloud::API_TEST_LOCK.lock().await;
     let flac = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../pm-audio/tests/fixtures/60_mono_audio.flac"
@@ -2458,6 +2459,7 @@ exec sleep 300
 async fn youtube_plays_on_zones_through_a_checked_ytdlp() {
     use pm_zones::SourceFactory;
     use sha2::Digest;
+    let _api_guard = ytdlp::API_TEST_LOCK.lock().await;
     let flac = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../pm-audio/tests/fixtures/60_mono_audio.flac"

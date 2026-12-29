@@ -610,6 +610,361 @@ function checkRowGaps(res, label) {
       check(state.errors.length === 0, '412px node Discover needcontact + failLine: zero page errors');
       await context.close();
     }
+    // Slow Home GET /playlists must not overwrite a newer collection list kept by askPlaylists()
+    {
+      const fixtures = buildNodeFixtures({ role: 'owner' });
+      fixtures['/library/home'].body.forgotten = [fx.track];
+      const oldList = [{ id: 'c-old', name: 'Old Collection', items: 1, tracks_only: true, covers: [] }];
+      const newList = [
+        { id: 'c-new', name: 'Fresh Collection', items: 1, tracks_only: true, covers: [] },
+        ...oldList,
+      ];
+      let releaseHomePls = null;
+      let plGets = 0;
+      let created = false;
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track], fixtures });
+      await stubArt(context);
+      await page.addInitScript(() => {
+        const origFetch = window.fetch.bind(window);
+        let getN = 0;
+        window.__pl2Settled = false;
+        window.__pl3Settled = false;
+        window.fetch = (...args) => {
+          const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+          const method = (args[1] && args[1].method) || (args[0] && args[0].method) || 'GET';
+          const p = origFetch(...args);
+          if (method.toUpperCase() === 'GET' && /\/v1\/playlists$/.test(url)) {
+            getN += 1;
+            const n = getN;
+            if (n === 2 || n === 3) {
+              p.then((r) => r.clone().text().catch(() => ''), () => {}).finally(() => {
+                setTimeout(() => {
+                  if (n === 2) window.__pl2Settled = true;
+                  if (n === 3) window.__pl3Settled = true;
+                }, 0);
+              });
+            }
+          }
+          return p;
+        };
+      });
+      await page.route('**/v1/playlists', async (route, req) => {
+        if (req.method() === 'POST') {
+          created = true;
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ summary: newList[0] }),
+          });
+        }
+        if (req.method() !== 'GET') return route.fallback();
+        plGets += 1;
+        if (plGets === 2) {
+          await new Promise((res) => { releaseHomePls = res; });
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(oldList) });
+        }
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(created ? newList : oldList) });
+      });
+      await page.route('**/v1/playlists/c-new/items', (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ summary: newList[0] }),
+      }));
+      try {
+        await fx.go(page, '/collections');
+        await page.waitForSelector('[data-pl="c-old"]', { timeout: 5000 });
+        await page.click('.nav-item[data-view="home"]');
+        await page.waitForSelector('#h-forgotten [data-smore]', { timeout: 5000 });
+        const waitPls = Date.now() + 5000;
+        while (!releaseHomePls) {
+          if (Date.now() > waitPls) throw new Error('Home GET /playlists was not sent');
+          await sleep(20);
+        }
+        await page.locator('#h-forgotten .srow').first().hover();
+        await page.click('#h-forgotten [data-smore="0"]', { force: true });
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection…' }).click();
+        await page.waitForSelector('dialog[open] [data-ppnew]', { timeout: 5000 });
+        await page.fill('dialog[open] #ppq', 'Fresh Collection');
+        await page.click('dialog[open] [data-ppnew]');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]') && window.__pl3Settled === true, null, { timeout: 5000 });
+        releaseHomePls();
+        await page.waitForFunction(() => window.__pl2Settled === true && !!document.querySelector('#h-collections'), null, { timeout: 5000 });
+        const homeCols = await page.locator('#h-collections').innerText();
+        check(homeCols.includes('Fresh Collection'), `slow Home /playlists shows Fresh Collection on Home (${homeCols.replace(/\s+/g, ' ').trim()})`);
+        await page.locator('#h-forgotten .srow').first().hover();
+        await page.click('#h-forgotten [data-smore="0"]', { force: true });
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection…' }).click();
+        await page.waitForSelector('dialog[open] .picker', { timeout: 5000 });
+        const pickerText = await page.locator('dialog[open]').innerText();
+        check(pickerText.includes('Fresh Collection'), `slow Home /playlists does not overwrite newer state.playlists (${pickerText.replace(/\s+/g, ' ').trim()})`);
+        check(state.errors.length === 0, `slow Home /playlists: zero page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    // Regression: delayed stale Home GET /playlists + failed follow-up (503) must keep kept collections on Home
+    {
+      const fixtures = buildNodeFixtures({ role: 'owner' });
+      fixtures['/library/home'].body.forgotten = [fx.track];
+      const oldList = [{ id: 'c-old', name: 'Old Collection', items: 1, tracks_only: true, covers: [] }];
+      const fresh = { id: 'c-new', name: 'Fresh Collection', items: 1, tracks_only: true, covers: [] };
+      let releaseHomePls = null;
+      let plGets = 0;
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track], fixtures });
+      await stubArt(context);
+      await page.addInitScript(() => {
+        const origFetch = window.fetch.bind(window);
+        let getN = 0;
+        window.__pl4Settled = false;
+        window.fetch = (...args) => {
+          const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+          const method = (args[1] && args[1].method) || (args[0] && args[0].method) || 'GET';
+          const p = origFetch(...args);
+          if (method.toUpperCase() === 'GET' && /\/v1\/playlists$/.test(url)) {
+            getN += 1;
+            if (getN === 4) {
+              p.then((r) => r.clone().text().catch(() => ''), () => {}).finally(() => {
+                setTimeout(() => { window.__pl4Settled = true; }, 0);
+              });
+            }
+          }
+          return p;
+        };
+      });
+      await page.route('**/v1/playlists', async (route, req) => {
+        if (req.method() === 'POST') {
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: fresh }) });
+        }
+        if (req.method() !== 'GET') return route.fallback();
+        plGets += 1;
+        if (plGets === 1) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(oldList) });
+        if (plGets === 2) {
+          await new Promise((res) => { releaseHomePls = res; });
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(oldList) });
+        }
+        return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'busy' }) });
+      });
+      await page.route('**/v1/playlists/c-new/items', (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ summary: fresh }),
+      }));
+      try {
+        await fx.go(page, '/collections');
+        await page.waitForSelector('[data-pl="c-old"]', { timeout: 5000 });
+        await page.click('.nav-item[data-view="home"]');
+        await page.waitForSelector('#h-forgotten [data-smore]', { timeout: 5000 });
+        await page.waitForFunction(() => !!document.querySelector('#h-collections'), null, { timeout: 5000 });
+        const waitPls = Date.now() + 5000;
+        while (!releaseHomePls) {
+          if (Date.now() > waitPls) throw new Error('Home GET /playlists was not sent');
+          await sleep(20);
+        }
+        await page.locator('#h-forgotten .srow').first().hover();
+        await page.click('#h-forgotten [data-smore="0"]', { force: true });
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection…' }).click();
+        await page.waitForSelector('dialog[open] [data-ppnew]', { timeout: 5000 });
+        await page.fill('dialog[open] #ppq', 'Fresh Collection');
+        await page.click('dialog[open] [data-ppnew]');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
+        const waitGet3 = Date.now() + 5000;
+        while (plGets < 3) {
+          if (Date.now() > waitGet3) throw new Error('Follow-up GET /playlists after create was not sent');
+          await sleep(20);
+        }
+        releaseHomePls();
+        await page.waitForFunction(() => window.__pl4Settled === true, null, { timeout: 5000 });
+        const hasCols = await page.locator('#h-collections').count();
+        const colText = hasCols ? await page.locator('#h-collections').innerText() : '';
+        check(hasCols === 1 && colText.includes('Fresh Collection') && colText.includes('Old Collection'), `failed follow-up /playlists keeps Fresh Collection and Old Collection on Home (count=${hasCols}, text=${colText.replace(/\s+/g, ' ').trim()})`);
+        check(state.errors.length === 0, `failed follow-up /playlists: zero page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    // Edit Home and Edit Discover keep keyboard focus across toggle, checkbox, Move up/down (including boundary arrows), Done, and PUT /me/prefs rollback
+    for (const cfg of [{ width: 360, mobile: true, label: '360px phone' }, { width: 1280, mobile: false, label: '1280px desktop' }]) {
+      const fixtures = buildNodeFixtures({ role: 'owner' });
+      let failPut = false;
+      let putCount = 0;
+      let holdPut = null;
+      const { context, page, state } = await fx.create(browser, cfg.width, { mobile: cfg.mobile, tracks: [fx.track], fixtures });
+      await stubArt(context);
+      await context.route('**/v1/me/prefs', async (r) => {
+        if (r.request().method() !== 'PUT') return r.fallback();
+        putCount++;
+        if (holdPut) await holdPut();
+        if (failPut) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'prefs save failed' }) });
+        const body = JSON.parse(r.request().postData() || '{}');
+        return r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            home_layout: { applies: 'yours', value: body.home_layout || { order: [], hidden: [] } },
+            discover_layout: { applies: 'yours', value: body.discover_layout || { order: [], hidden: [] } },
+            quality: {},
+          }),
+        });
+      });
+
+      const active = () => page.evaluate(() => {
+        const el = document.activeElement;
+        return el ? { tag: el.tagName, id: el.id, ds: { ...el.dataset }, disabled: !!el.disabled } : null;
+      });
+      const rowShowKey = (prefix, idx) => page.evaluate(({ prefix, idx }) => {
+        const rows = document.querySelectorAll('.homeedit .list-row');
+        const input = rows[idx]?.querySelector(`[data-${prefix}show]`);
+        return input ? input.dataset[`${prefix}show`] : null;
+      }, { prefix, idx });
+      const waitQuiet = async (fn) => {
+        const putP = page.waitForResponse((res) => res.url().endsWith('/v1/me/prefs') && res.request().method() === 'PUT', { timeout: 6000 });
+        await fn();
+        await putP;
+        await sleep(50);
+      };
+
+      // Home editor
+      await fx.go(page, '/');
+      await page.waitForSelector('#hedit', { timeout: 6000 });
+      await page.focus('#hedit');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('#h-edit', { timeout: 6000 });
+      let a = await active();
+      check(a && a.id === 'hedit', `${cfg.label} Edit Home: Enter on #hedit keeps focus on #hedit (${JSON.stringify(a)})`);
+
+      const homeKey1 = await rowShowKey('h', 1);
+      await page.focus(`[data-hshow="${homeKey1}"]`);
+      await waitQuiet(() => page.keyboard.press('Space'));
+      a = await active();
+      check(a && a.ds.hshow === homeKey1, `${cfg.label} Edit Home: Space on row checkbox keeps focus on ${homeKey1} (${JSON.stringify(a)})`);
+
+      // Move row 1 -> 0: up becomes disabled at 0 so focus moves to row 0's down button
+      await page.focus('#h-edit [data-hup="1"]');
+      await waitQuiet(() => page.keyboard.press('Enter'));
+      a = await active();
+      check(a && a.ds.hdown === '0' && !a.disabled && (await rowShowKey('h', 0)) === homeKey1, `${cfg.label} Edit Home: moving row 1 to top focuses enabled Move down at 0 (${JSON.stringify(a)})`);
+
+      // Move row 0 -> 1: down stays enabled at 1
+      await waitQuiet(() => page.keyboard.press('Enter'));
+      a = await active();
+      check(a && a.ds.hdown === '1' && !a.disabled && (await rowShowKey('h', 1)) === homeKey1, `${cfg.label} Edit Home: moving row 0 down keeps focus on Move down at 1 (${JSON.stringify(a)})`);
+
+      // Move second-to-last row to bottom: down becomes disabled so focus moves to Move up at last
+      const homeLen = await page.locator('#h-edit .list-row').count();
+      const homePenultKey = await rowShowKey('h', homeLen - 2);
+      await page.focus(`#h-edit [data-hdown="${homeLen - 2}"]`);
+      await waitQuiet(() => page.keyboard.press('Enter'));
+      a = await active();
+      check(a && a.ds.hup === String(homeLen - 1) && !a.disabled && (await rowShowKey('h', homeLen - 1)) === homePenultKey, `${cfg.label} Edit Home: moving row to bottom focuses enabled Move up at ${homeLen - 1} (${JSON.stringify(a)})`);
+
+      // Failed PUT /me/prefs rollback while focused on an editor control restores focus on the rolled-back row
+      failPut = true;
+      const beforeFailPuts = putCount;
+      const failResP = page.waitForResponse((res) => res.url().endsWith('/v1/me/prefs') && res.request().method() === 'PUT' && res.status() === 500, { timeout: 6000 });
+      await page.focus(`#h-edit [data-hup="${homeLen - 1}"]`);
+      await page.keyboard.press('Enter');
+      await failResP;
+      await page.waitForFunction(({ idx, want }) => {
+        const rows = document.querySelectorAll('#h-edit .list-row');
+        const input = rows[idx]?.querySelector('[data-hshow]');
+        return input && input.dataset.hshow === want;
+      }, { idx: homeLen - 1, want: homePenultKey }, { timeout: 6000 });
+      a = await active();
+      check(putCount === beforeFailPuts + 1 && a && a.ds.hup === String(homeLen - 1) && !a.disabled && (await rowShowKey('h', homeLen - 1)) === homePenultKey, `${cfg.label} Edit Home: failed PUT /me/prefs rollback reverts order and keeps focus on Move up at ${homeLen - 1} (${JSON.stringify(a)})`);
+      failPut = false;
+
+      // Delayed PUT /me/prefs fails after leaving and returning to Home: visible order rolls back
+      const homeKey0 = await rowShowKey('h', 0);
+      const homeMoveKey = await rowShowKey('h', 1);
+      let relHomePut = null;
+      let homePutSent = false;
+      holdPut = () => new Promise((res) => { homePutSent = true; relHomePut = res; });
+      failPut = true;
+      await page.focus('#h-edit [data-hup="1"]');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => true);
+      while (!homePutSent) await sleep(20);
+      await page.locator(cfg.mobile ? '[data-bnav="playlists"]' : '.nav-item[data-view="playlists"]').click();
+      await page.waitForSelector('#pllist', { timeout: 6000 });
+      await page.locator(cfg.mobile ? '[data-bnav="home"]' : '.nav-item[data-view="home"]').click();
+      await page.waitForSelector('#h-edit', { timeout: 6000 });
+      check((await rowShowKey('h', 0)) === homeMoveKey, `${cfg.label} Edit Home: returning before delayed PUT settles shows pending order`);
+      const homeFailP = page.waitForResponse((res) => res.url().endsWith('/v1/me/prefs') && res.request().method() === 'PUT' && res.status() === 500, { timeout: 6000 });
+      relHomePut();
+      await homeFailP;
+      const homeRolledBack = await page.waitForFunction(({ want }) => {
+        const input = document.querySelector('#h-edit .list-row [data-hshow]');
+        return input && input.dataset.hshow === want;
+      }, { want: homeKey0 }, { timeout: 3000 }).then(() => true, () => false);
+      check(homeRolledBack, `${cfg.label} Edit Home: failed PUT /me/prefs after leaving and returning redraws rolled-back order (${await rowShowKey('h', 0)})`);
+      holdPut = null;
+      failPut = false;
+
+      await page.focus('#hdone');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => !document.querySelector('#h-edit'), null, { timeout: 6000 });
+      a = await active();
+      check(a && a.id === 'hedit', `${cfg.label} Edit Home: Done returns focus to #hedit (${JSON.stringify(a)})`);
+
+      // Discover editor (even while /discover/explore/* sections are still slow)
+      await context.route('**/discover/explore/*', async (r) => { await sleep(200); return r.fallback(); });
+      await fx.go(page, '/discover');
+      await page.waitForSelector('#dedit', { timeout: 6000 });
+      await page.focus('#dedit');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('#ex-edit', { timeout: 6000 });
+      a = await active();
+      check(a && a.id === 'dedit', `${cfg.label} Edit Discover: Enter on #dedit keeps focus on #dedit (${JSON.stringify(a)})`);
+
+      const discKey1 = await rowShowKey('d', 1);
+      await page.focus(`[data-dshow="${discKey1}"]`);
+      await waitQuiet(() => page.keyboard.press('Space'));
+      a = await active();
+      check(a && a.ds.dshow === discKey1, `${cfg.label} Edit Discover: Space on row checkbox keeps focus on ${discKey1} (${JSON.stringify(a)})`);
+
+      await page.focus('#ex-edit [data-dup="1"]');
+      await waitQuiet(() => page.keyboard.press('Enter'));
+      a = await active();
+      check(a && a.ds.ddown === '0' && !a.disabled && (await rowShowKey('d', 0)) === discKey1, `${cfg.label} Edit Discover: moving row 1 to top focuses enabled Move down at 0 (${JSON.stringify(a)})`);
+
+      // Delayed PUT /me/prefs fails after leaving and returning to Discover: visible order rolls back without stealing #city focus
+      const discKey0 = await rowShowKey('d', 0);
+      const discMoveKey = await rowShowKey('d', 1);
+      let relDiscPut = null;
+      let discPutSent = false;
+      holdPut = () => new Promise((res) => { discPutSent = true; relDiscPut = res; });
+      failPut = true;
+      await page.focus('#ex-edit [data-dup="1"]');
+      await page.keyboard.press('Enter');
+      while (!discPutSent) await sleep(20);
+      await page.locator(cfg.mobile ? '[data-bnav="playlists"]' : '.nav-item[data-view="playlists"]').click();
+      await page.waitForSelector('#pllist', { timeout: 6000 });
+      await page.locator(cfg.mobile ? '[data-bnav="search"]' : '.nav-item[data-view="search"]').click();
+      await page.waitForSelector('#ex-edit', { timeout: 6000 });
+      await page.waitForSelector('[data-city]', { timeout: 6000 });
+      const hasCity = (await page.locator('[data-city]').count()) > 0;
+      if (hasCity) await page.focus('[data-city]');
+      check((await rowShowKey('d', 0)) === discMoveKey, `${cfg.label} Edit Discover: returning before delayed PUT settles shows pending order`);
+      const discFailP = page.waitForResponse((res) => res.url().endsWith('/v1/me/prefs') && res.request().method() === 'PUT' && res.status() === 500, { timeout: 6000 });
+      relDiscPut();
+      await discFailP;
+      const discRolledBack = await page.waitForFunction(({ want }) => {
+        const input = document.querySelector('#ex-edit .list-row [data-dshow]');
+        return input && input.dataset.dshow === want;
+      }, { want: discKey0 }, { timeout: 3000 }).then(() => true, () => false);
+      if (hasCity) await page.waitForSelector('[data-city]', { timeout: 6000 });
+      const afterDiscRb = await active();
+      check(discRolledBack && (!hasCity || afterDiscRb?.ds?.city != null), `${cfg.label} Edit Discover: failed PUT /me/prefs after leaving and returning redraws rolled-back order without stealing focus (${await rowShowKey('d', 0)}, active=${JSON.stringify(afterDiscRb)})`);
+      holdPut = null;
+      failPut = false;
+
+      await page.focus('#ddone');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => !document.querySelector('#ex-edit'), null, { timeout: 6000 });
+      a = await active();
+      check(a && a.id === 'dedit', `${cfg.label} Edit Discover: Done returns focus to #dedit (${JSON.stringify(a)})`);
+
+      check(state.errors.length === 0, `${cfg.label} Edit Home/Discover focus: zero page errors`);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

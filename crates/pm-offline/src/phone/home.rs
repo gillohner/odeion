@@ -217,6 +217,338 @@ fn kind_of(c: &Card) -> Option<&'static str> {
     }
 }
 
+fn card_sources(
+    p: &Phone,
+    c: &Card,
+    kind: &str,
+    order: &[String],
+    active: ActiveSources,
+) -> (Vec<pm_model::SourceMeta>, Option<super::songs::Song>) {
+    let img = c
+        .image
+        .as_deref()
+        .filter(|u| u.starts_with("https://"))
+        .map(str::to_string);
+    let cached = p.isrc_cache.entry(&c.uri);
+    let album = c
+        .album
+        .clone()
+        .or_else(|| cached.as_ref().and_then(|e| e.meta.album.clone()));
+    let album_id = cached.as_ref().and_then(|e| e.meta.album_id.clone());
+    let title = c
+        .name
+        .clone()
+        .or_else(|| cached.as_ref().and_then(|e| e.meta.title.clone()));
+    let artist = c
+        .artist_hint()
+        .or_else(|| cached.as_ref().and_then(|e| e.meta.artist.clone()));
+
+    let mut local_match: Option<super::songs::Song> = None;
+    let l = super::data::load(p).ok();
+    let card_keys = super::song_ids::keys_for_uri(p, l.as_ref(), &c.uri, Some(c)).to_strings();
+    for s in p.songs.list() {
+        let sk = super::song_ids::keys_for_song(p, &s).to_strings();
+        if sk.iter().any(|k| card_keys.contains(k)) {
+            local_match = Some(s);
+            break;
+        }
+    }
+
+    let mut sources: Vec<pm_model::SourceMeta> = Vec::new();
+    if let Some(s) = &local_match {
+        sources.push(pm_model::SourceMeta {
+            service: "library".into(),
+            name: "This phone".into(),
+            url: None,
+            label: "This phone".into(),
+            mode: "full".into(),
+            available: true,
+            stream_uri: Some(format!("track:{}", s.id)),
+            track_id: Some(s.id),
+            title: Some(s.title.clone()),
+            artist: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+            album: s.album.clone(),
+            album_id: s.album_id().map(|a| format!("lib-{a}")),
+            image: s
+                .cover
+                .is_some()
+                .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
+                .flatten(),
+            duration_ms: s.duration_ms.filter(|&d| d > 0),
+            year: s.year,
+        });
+    }
+    for u in std::iter::once(c.uri.as_str()).chain(c.also_on.iter().map(|a| a.uri.as_str())) {
+        let Some((svc, skind, id)) = super::item::service_item_of_url(u) else {
+            continue;
+        };
+        if skind != kind {
+            continue;
+        }
+        let on = active.has(svc);
+        let svc_name = super::item::label(svc);
+        let u_cached = p.isrc_cache.entry(u);
+        let is_own = norm_uri(u) == norm_uri(&c.uri);
+        sources.push(pm_model::SourceMeta {
+            service: svc.into(),
+            name: svc_name.into(),
+            url: Some(u.to_string()),
+            label: if on {
+                svc_name.into()
+            } else {
+                format!("{svc_name} · not connected")
+            },
+            mode: if on { "full" } else { "none" }.into(),
+            available: on,
+            stream_uri: on.then(|| super::item::playable_uri(svc, skind, &id)).flatten(),
+            track_id: None,
+            title: if is_own {
+                title.clone()
+            } else {
+                u_cached
+                    .as_ref()
+                    .and_then(|e| e.meta.title.clone())
+                    .or_else(|| title.clone())
+            },
+            artist: if is_own {
+                artist.clone()
+            } else {
+                u_cached
+                    .as_ref()
+                    .and_then(|e| e.meta.artist.clone())
+                    .or_else(|| artist.clone())
+            },
+            album: if is_own {
+                album.clone()
+            } else {
+                u_cached.as_ref().and_then(|e| e.meta.album.clone())
+            },
+            album_id: if is_own {
+                album_id.clone()
+            } else {
+                u_cached.as_ref().and_then(|e| e.meta.album_id.clone())
+            },
+            image: if is_own {
+                img.clone()
+            } else {
+                u_cached
+                    .as_ref()
+                    .and_then(|e| e.meta.image.clone())
+                    .or_else(|| img.clone())
+            },
+            duration_ms: u_cached.as_ref().and_then(|e| e.meta.duration_ms),
+            year: None,
+        });
+    }
+    let mut full_order = vec!["library".to_string()];
+    for o in order {
+        if !full_order.contains(o) {
+            full_order.push(o.clone());
+        }
+    }
+    let pos = |svc: &str| full_order.iter().position(|o| o == svc).unwrap_or(usize::MAX);
+    sources.sort_by_key(|s| (!s.available, pos(&s.service)));
+    (sources, local_match)
+}
+
+/// Merge tag page cards strictly by exact non-chaining identity (`mb:` / `isrc:` / exact URL),
+/// never by title and artist, and pick presentation fields from the winning source in `order`.
+fn merge_tag_cards(
+    p: &Arc<Phone>,
+    l: &data::Local,
+    cards: &[Card],
+    order: &[String],
+    active: ActiveSources,
+    limit: usize,
+) -> (Vec<Value>, bool) {
+    #[derive(Clone)]
+    struct GroupRow {
+        kind: &'static str,
+        uri: String,
+        title: Option<String>,
+        artist: Option<String>,
+        album: Option<String>,
+        album_id: Option<String>,
+        description: Option<String>,
+        image: Option<String>,
+        site: Option<String>,
+        pinakes_id: String,
+        entry_uris: Vec<String>,
+        sources: Vec<pm_model::SourceMeta>,
+        also_on: Vec<Value>,
+        local: Option<super::songs::Song>,
+    }
+
+    let mut grouper: pm_pubky::song_identity::IdentityGrouper<GroupRow> =
+        pm_pubky::song_identity::IdentityGrouper::new();
+    let mut sched_uris: Vec<String> = Vec::new();
+    for c in cards {
+        if !c.is_ok() {
+            continue;
+        }
+        let Some(kind) = kind_of(c) else {
+            continue;
+        };
+        let img = c
+            .image
+            .as_deref()
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_string);
+        p.isrc_cache.save_card(
+            &c.uri,
+            c,
+            Some(&super::song_ids::CachedLinkMeta {
+                title: c.name.clone(),
+                artist: c.artist_hint(),
+                album: c.album.clone(),
+                album_id: None,
+                image: img.clone(),
+                duration_ms: pm_pubky::song_identity::card_duration_ms(c),
+            }),
+        );
+        if c.uri.starts_with("http") && !sched_uris.contains(&c.uri) {
+            sched_uris.push(c.uri.clone());
+        }
+        let (sources, local) = card_sources(p, c, kind, order, active);
+        if sources.iter().all(|s| !s.available) {
+            continue;
+        }
+        let keys = super::song_ids::keys_for_uri(p, Some(l), &c.uri, Some(c));
+        let also_on: Vec<Value> = c
+            .also_on
+            .iter()
+            .map(|a| json!({ "uri": a.uri, "site": a.site, "label": a.site.clone().unwrap_or_else(|| "Link".into()) }))
+            .collect();
+        let row = GroupRow {
+            kind,
+            uri: c.uri.clone(),
+            title: c.name.clone(),
+            artist: c.artist_hint(),
+            album: c.album.clone(),
+            album_id: None,
+            description: c.description.clone(),
+            image: img,
+            site: c.site.clone(),
+            pinakes_id: c.id.clone(),
+            entry_uris: vec![c.uri.clone()],
+            sources,
+            also_on,
+            local,
+        };
+        grouper.insert_with(&keys, row, |kept, inc| {
+            if kept.local.is_none() {
+                kept.local = inc.local;
+            }
+            if kept.title.is_none() {
+                kept.title = inc.title;
+            }
+            if kept.artist.is_none() {
+                kept.artist = inc.artist;
+            }
+            if kept.album.is_none() {
+                kept.album = inc.album;
+            }
+            if kept.image.is_none() {
+                kept.image = inc.image;
+            }
+            for u in inc.entry_uris {
+                if !kept.entry_uris.contains(&u) {
+                    kept.entry_uris.push(u);
+                }
+            }
+            for s in inc.sources {
+                if !kept
+                    .sources
+                    .iter()
+                    .any(|x| x.service == s.service && x.url == s.url && x.track_id == s.track_id)
+                {
+                    kept.sources.push(s);
+                }
+            }
+            for v in inc.also_on {
+                if !kept.also_on.iter().any(|x| x["uri"] == v["uri"]) {
+                    kept.also_on.push(v);
+                }
+            }
+        });
+    }
+
+    let mut identity_pending = super::song_ids::schedule_links(p, sched_uris, true);
+    if super::song_ids::schedule_song_probes(p, p.songs.list()) {
+        identity_pending = true;
+    }
+    let mut full_order = vec!["library".to_string()];
+    for o in order {
+        if !full_order.contains(o) {
+            full_order.push(o.clone());
+        }
+    }
+    let pos = |svc: &str| full_order.iter().position(|o| o == svc).unwrap_or(usize::MAX);
+    let mut out = Vec::new();
+    for mut g in grouper.finish() {
+        g.sources.sort_by_key(|s| (!s.available, pos(&s.service)));
+        let win = pm_model::pick_winner(&g.sources, &full_order).map(|i| g.sources[i].clone());
+        let plays_from = win.as_ref().map(|w| {
+            let sid = w
+                .url
+                .as_deref()
+                .and_then(super::item::service_item_of_url)
+                .map(|(_, k, id)| format!("{k}:{id}"))
+                .or_else(|| w.track_id.map(|id| format!("track:{id}")))
+                .unwrap_or_default();
+            json!({
+                "service": w.service,
+                "kind": g.kind,
+                "id": sid,
+                "label": w.label,
+                "url": w.url,
+                "mode": w.mode,
+            })
+        });
+        let win_url = win
+            .as_ref()
+            .and_then(|w| w.url.clone())
+            .unwrap_or_else(|| g.uri.clone());
+        let playable = win
+            .as_ref()
+            .filter(|w| w.service != "library")
+            .and_then(|w| w.stream_uri.clone());
+        let mut tags: Vec<String> = Vec::new();
+        for t in l.tags.values() {
+            if g.entry_uris.iter().any(|eu| norm_uri(eu) == norm_uri(&t.uri)) {
+                let lbl = pm_pubky::smart_rules::norm_tag(&t.label);
+                if !tags.contains(&lbl) {
+                    tags.push(lbl);
+                }
+            }
+        }
+        tags.sort();
+        out.push(json!({
+            "uri": win_url,
+            "page": win_url,
+            "title": win.as_ref().and_then(|w| w.title.clone()).or(g.title),
+            "artist": win.as_ref().and_then(|w| w.artist.clone()).or(g.artist),
+            "album": win.as_ref().and_then(|w| w.album.clone()).or(g.album),
+            "album_id": win.as_ref().and_then(|w| w.album_id.clone()).or(g.album_id),
+            "description": g.description,
+            "image": win.as_ref().and_then(|w| w.image.clone()).or(g.image),
+            "kind": g.kind,
+            "site": win.as_ref().map(|w| w.name.clone()).or(g.site),
+            "pinakes_id": g.pinakes_id,
+            "playable": playable,
+            "plays_from": plays_from,
+            "sources": g.sources,
+            "entry_uris": g.entry_uris,
+            "also_on": g.also_on,
+            "tags": tags,
+        }));
+        if out.len() >= limit {
+            break;
+        }
+    }
+    (out, identity_pending)
+}
+
 /// A card as a Home item (the node's `DiscoverItem` fields the page reads).
 pub(crate) fn item_of(c: &Card, order: &[String], active: ActiveSources) -> Option<Value> {
     let kind = kind_of(c)?;
@@ -405,6 +737,7 @@ pub(crate) async fn section(
         .filter(|w| ["24h", "7d", "30d"].contains(&w.as_str()))
         .unwrap_or_else(|| "7d".into());
     let disc = data::discovery();
+    let (_, mem_base) = p.pinakes_snapshot();
     if name == "similar-people" {
         return Json(json!({ "section": "similar-people", "people": [] })).into_response();
     }
@@ -458,7 +791,11 @@ pub(crate) async fn section(
             return Json(json!({ "section": "tag", "items": [], "tags": [], "note": "No tag given." }))
                 .into_response();
         }
-        let key = format!("tag|{labels}|{limit}|{}|{}", active.cache_key(), order.join(","));
+        let key = format!(
+            "tag|{labels}|{limit}|{}|{}|{mem_base}",
+            active.cache_key(),
+            order.join(",")
+        );
         if let Some((at, v)) = kept().lock().expect("home kept").get(&key) {
             if at.elapsed() < TTL {
                 return Json(v.clone()).into_response();
@@ -488,13 +825,9 @@ pub(crate) async fn section(
                     .as_ref()
                     .map(|f| f.tags.iter().map(|t| (t.label.clone(), t.count)).collect())
                     .unwrap_or_default();
-                let items: Vec<Value> = page
-                    .items
-                    .iter()
-                    .filter(|c| c.is_ok())
-                    .filter_map(|c| item_of(c, &order, active))
-                    .take(limit)
-                    .collect();
+                let local_data = data::load(&p).unwrap_or_default();
+                let (items, identity_pending) =
+                    merge_tag_cards(&p, &local_data, &page.items, &order, active, limit);
                 let note = if items.is_empty() {
                     if page.items.is_empty() {
                         Some("Nothing carries all of these tags yet.")
@@ -504,17 +837,25 @@ pub(crate) async fn section(
                 } else {
                     None
                 };
-                json!({ "section": "tag", "items": items, "tags": tags, "note": note })
+                json!({
+                    "section": "tag",
+                    "items": items,
+                    "tags": tags,
+                    "note": note,
+                    "identity_pending": identity_pending,
+                })
             }
             Err(e) => {
                 return Json(json!({ "section": "tag", "items": [], "tags": [], "error": e.to_string() }))
                     .into_response();
             }
         };
-        kept()
-            .lock()
-            .expect("home kept")
-            .insert(key, (Instant::now(), v.clone()));
+        if !v["identity_pending"].as_bool().unwrap_or(false) {
+            kept()
+                .lock()
+                .expect("home kept")
+                .insert(key, (Instant::now(), v.clone()));
+        }
         return Json(v).into_response();
     }
     let me = p
@@ -537,7 +878,7 @@ pub(crate) async fn section(
     }
     let cache_ok = !matches!(name.as_str(), "trending-songs" | "new" | "following" | "yours");
     let key = format!(
-        "{name}|{window}|{limit}|{}|{}|{}",
+        "{name}|{window}|{limit}|{}|{}|{}|{mem_base}",
         active.cache_key(),
         order.join(","),
         me.as_deref().unwrap_or("")
@@ -759,11 +1100,7 @@ mod tests {
         let active = |tidal: bool, qobuz: bool| ActiveSources {
             tidal,
             qobuz,
-            jamendo: false,
-            audius: false,
-            archive: false,
-            podcasts: false,
-            radio: false,
+            ..Default::default()
         };
         let song = card(
             json!({"id": "r1", "uri": "https://musicbrainz.org/recording/x", "status": "ok", "type": "MusicRecording",

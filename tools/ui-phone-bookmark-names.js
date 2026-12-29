@@ -233,6 +233,21 @@ function makeMeta(uri, idx) {
               total_ms: 120000, albums: [], versions: [], also_on: [], open_on: [], about: [], section: 'home',
             },
           },
+          // (its album: a song row's ⋯ there keeps Add to Bookmarks; the song page's ⋯ leaves it to its heart)
+          '/item/album/tidal-999': {
+            body: {
+              kind: 'album', id: 'tidal-999', uri: 'https://tidal.com/album/999',
+              target: { uri: 'https://tidal.com/album/999' },
+              title: 'Page Album', artist: { name: 'Page Artist' }, image: COVER_SVG,
+              source: 'TIDAL', source_id: 'tidal',
+              plays_from: { service: 'tidal', kind: 'album', id: 'album:999', label: 'TIDAL', url: 'https://tidal.com/album/999', mode: 'full' },
+              songs: [
+                { no: 1, title: 'Saved From Page', artist: 'Page Artist', uri: 'tidal:track:888', page: 'https://tidal.com/track/888', image: COVER_SVG },
+                { no: 2, title: 'Second On Page', artist: 'Page Artist', uri: 'tidal:track:889', page: 'https://tidal.com/track/889', image: COVER_SVG },
+              ],
+              total_ms: 240000, albums: [], versions: [], also_on: [], open_on: [], about: [], section: 'home',
+            },
+          },
         },
       });
       await page.route('**/v1/discover/describe', (r) => {
@@ -281,10 +296,11 @@ function makeMeta(uri, idx) {
         const putHit = await until(() => state.hits.find((h) => h.v === '/favourites' && h.m === 'PUT'));
         const putBody = putHit ? JSON.parse(putHit.body || '{}') : {};
         check(putBody.title === 'Saved From Page' && putBody.artist === 'Page Artist', `412 bookmark in app: PUT /v1/favourites carries shown name (${JSON.stringify(putBody)})`);
-        // The ⋯ menu's Add to Bookmarks too, with the service's name as people read it
-        await fx.go(page, '/song/tidal-888');
+        // A song row's ⋯ Add to Bookmarks too, with the service's name as people read it
+        await fx.go(page, '/album/tidal-999');
+        await page.waitForSelector('#isongs [data-smore]');
         const putsBefore = state.hits.filter((h) => h.v === '/favourites' && h.m === 'PUT').length;
-        await page.click('#imore');
+        await page.locator('#isongs [data-smore]').first().click();
         await page.locator('.popover.menu .pop-item', { hasText: 'Add to Bookmarks' }).click({ timeout: 6000 });
         const menuPut = await until(() => state.hits.filter((h) => h.v === '/favourites' && h.m === 'PUT')[putsBefore]);
         const menuBody = menuPut ? JSON.parse(menuPut.body || '{}') : {};
@@ -784,6 +800,137 @@ function makeMeta(uri, idx) {
         const mbBody = mbPut ? JSON.parse(mbPut.body || '{}') : {};
         check(mbBody.site === 'MusicBrainz', `412 MB favMeta: keeps "MusicBrainz", not lowercase (${JSON.stringify(mbBody)})`);
         check(!state.errors.length, `412 MB & siteName: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    // 11. In-place Bookmarks redraw keeps kept Try again active while describe is slow, returns focus to Try again if retry fails again, and moves focus off cleared errors
+    {
+      const EXT = 'https://tidal.com/track/15001';
+      let descCall = 0;
+      let releaseSecond = null;
+      const { context, page, state } = await fx.create(browser, 1280, {
+        tracks: [fx.track],
+        fixtures: {
+          '/favourites': { body: { uris: ['track:1', EXT], tracks: [fx.track], albums: [], artists: [], other: [EXT] } },
+        },
+      });
+      await page.route('**/v1/**', async (route, req) => {
+        const u = new URL(req.url());
+        if (req.method() === 'DELETE' && u.pathname === '/v1/favourites') {
+          state.fixtures['/favourites'] = { body: { uris: [EXT], tracks: [], albums: [], artists: [], other: [EXT] } };
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: fx.SONG, on: false }) });
+        }
+        if (u.pathname === '/v1/discover/describe') {
+          descCall += 1;
+          if (descCall === 1) {
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ uri: EXT, page: EXT, title: '', site: 'TIDAL', error: 'Timed out', kind: 'track' }]) });
+          }
+          if (descCall === 2) {
+            await new Promise((res) => { releaseSecond = res; });
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ uri: EXT, page: EXT, title: '', site: 'TIDAL', error: 'Still timed out', kind: 'track' }]) });
+          }
+          if (descCall === 3) {
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ uri: EXT, page: EXT, title: '', site: 'TIDAL', error: 'Third time out', kind: 'track' }]) });
+          }
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ uri: EXT, page: EXT, title: 'Recovered Name', artist: 'Artist', site: 'TIDAL', kind: 'track' }]) });
+        }
+        return route.fallback();
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-favretry]', { timeout: 5000 });
+        await page.locator('#favsongs .track').first().hover();
+        await page.click('#favsongs .track:first-child [data-act="more"]', { force: true });
+        await page.locator('.popover.menu .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        const redrawn = await until(() => page.evaluate(() => !document.querySelector('#favsongs') && !!document.querySelector('#favother [data-favretry]')), 5000);
+        check(!!redrawn, '1280 kept Try again: in-place redraw keeps Try again while describe is pending');
+        await page.locator('#favother [data-favretry]').focus();
+        await page.keyboard.press('Enter');
+        const busyDuringRedraw = await until(() => page.evaluate(() => document.querySelector('#favother [data-favretry]')?.getAttribute('aria-busy') === 'true'), 1500);
+        check(!!busyDuringRedraw, '1280 kept Try again after in-place redraw enters aria-busy while describe is pending');
+        await until(() => !!releaseSecond, 5000);
+        releaseSecond();
+        const stillTimedOut = await until(() => page.evaluate(() => document.querySelector('#favother [data-ditem="0"] .sub')?.textContent?.includes('Still timed out') && !!document.activeElement?.hasAttribute('data-favretry')), 5000);
+        check(!!stillTimedOut, '1280 kept Try again: keeps Try again focused after redraw describe fails');
+        await page.keyboard.press('Enter');
+        const failedAgainFocus = await until(() => page.evaluate(() => document.querySelector('#favother [data-ditem="0"] .sub')?.textContent?.includes('Third time out') && !!document.activeElement?.hasAttribute('data-favretry')), 5000);
+        check(!!failedAgainFocus, '1280 retryFailed: when retry fails again, focus returns to Try again');
+        await page.keyboard.press('Enter');
+        const recovered = await until(() => page.evaluate(() => document.querySelector('#favother .list-row .name')?.textContent?.includes('Recovered Name')), 5000);
+        check(!!recovered, '1280 kept Try again resolves cleanly on next retry with Recovered Name');
+        check(await page.evaluate(() => !!document.activeElement?.closest('#favother')), '1280 kept Try again preserves focus inside #favother after errors clear');
+        check(!state.errors.length, `1280 kept Try again: no page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
+
+    // 12. Over-50 batch path: kept Try again triggers retry after cached_only, syncBannerAndOnline moves focus off cleared banner, and failed retry returns focus to Try again
+    {
+      const many = Array.from({ length: 51 }, (_, i) => `https://tidal.com/track/${16000 + i}`);
+      let batchCalls = 0;
+      let releaseCached = null;
+      let releaseRetry1 = null;
+      const { context, page, state } = await fx.create(browser, 1280, {
+        tracks: [fx.track],
+        fixtures: {
+          '/favourites': { body: { uris: ['track:1', ...many], tracks: [fx.track], albums: [], artists: [], other: many } },
+        },
+      });
+      await page.route('**/v1/**', async (route, req) => {
+        const u = new URL(req.url());
+        if (req.method() === 'DELETE' && u.pathname === '/v1/favourites') {
+          state.fixtures['/favourites'] = { body: { uris: many, tracks: [], albums: [], artists: [], other: many } };
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: fx.SONG, on: false }) });
+        }
+        if (u.pathname === '/v1/discover/describe') {
+          const body = JSON.parse(req.postData() || '{}');
+          const uris = body.uris || [];
+          if (body.cached_only) {
+            if (releaseCached !== undefined && releaseCached === null) {
+              await new Promise((res) => { releaseCached = res; });
+            }
+            return route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify(uris.map((uri, idx) => idx === 0
+                ? { uri, page: uri, title: '', site: 'TIDAL', error: 'Cached miss', kind: 'track' }
+                : { uri, page: uri, title: `Song ${idx}`, artist: 'Artist', site: 'TIDAL', kind: 'track' })),
+            });
+          }
+          batchCalls += 1;
+          if (batchCalls === 1) {
+            await new Promise((res) => { releaseRetry1 = res; });
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(uris.map((uri) => ({ uri, page: uri, title: '', site: 'TIDAL', error: 'Batch timed out', kind: 'track' }))) });
+          }
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(uris.map((uri) => ({ uri, page: uri, title: 'Recovered Batch Item', artist: 'Artist', site: 'TIDAL', kind: 'track' }))) });
+        }
+        return route.fallback();
+      });
+      try {
+        releaseCached = 'skip';
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-favretry]', { timeout: 5000 });
+        releaseCached = null;
+        await page.locator('#favsongs .track').first().hover();
+        await page.click('#favsongs .track:first-child [data-act="more"]', { force: true });
+        await page.locator('.popover.menu .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        await until(() => page.evaluate(() => !document.querySelector('#favsongs') && !!document.querySelector('#favother [data-favretry]')), 5000);
+        await page.locator('#favother [data-favretry]').focus();
+        await page.keyboard.press('Enter');
+        const busyOnKept = await until(() => page.evaluate(() => document.querySelector('#favother [data-favretry]')?.getAttribute('aria-busy') === 'true'), 1500);
+        check(!!busyOnKept, '1280 >50 kept Try again enters aria-busy while cached_only is pending');
+        await until(() => typeof releaseCached === 'function', 5000);
+        releaseCached();
+        await until(() => typeof releaseRetry1 === 'function', 5000);
+        const movedOffClearedBanner = await page.evaluate(() => !document.querySelector('#favother [data-favretry]') && !!document.activeElement?.closest('#favother [data-dmore], #favother [data-dplay]'));
+        check(!!movedOffClearedBanner, '1280 >50 batch retry: moves focus onto row action instead of body when error banner clears');
+        releaseRetry1();
+        const returnedToRetry = await until(() => page.evaluate(() => document.querySelector('#favother [data-ditem="0"] .sub')?.textContent?.includes('Batch timed out') && !!document.activeElement?.hasAttribute('data-favretry')), 5000);
+        check(!!returnedToRetry, '1280 >50 batch retry: returns focus to Try again when batch retry fails again');
+        await page.keyboard.press('Enter');
+        const batchDone = await until(() => page.evaluate(() => document.querySelector('#favother [data-ditem="0"] .name')?.textContent?.includes('Recovered Batch Item')), 5000);
+        check(!!batchDone, '1280 >50 batch retry: patchRows updates retried row to Recovered Batch Item');
+        check(await page.evaluate(() => !!document.activeElement?.closest('#favother')), '1280 >50 batch retry: keeps focus inside #favother after patchRows');
+        check(!state.errors.length, `1280 >50 batch retry: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
   } finally {

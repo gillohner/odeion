@@ -1000,7 +1000,7 @@
     if (slot && vb && chip && window.MutationObserver) { let was = chip.hidden; new MutationObserver(() => { if (chip.hidden !== was) { was = chip.hidden; swap(); } }).observe(chip, { attributes: true, attributeFilter: ['hidden'] }); }
   }
   // A queue URI the browser can play directly: TIDAL tracks go through the node's proxy.
-  const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|audius|archive|subsonic|jellyfin|podcasts|radio):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
+  const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|audius|archive|subsonic|jellyfin|plex|podcasts|radio):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
   // Source tracks (TIDAL, archive…) as queue items for the current zone.
   // `o.shuffle` (a page's Play or Shuffle): the queue is loaded with that mode (see playTracks)
   const needZone = (zid, { play = false, gen = navGen, ref = null, opener } = {}) => {

@@ -108,9 +108,23 @@ pub(crate) fn playable_uri(svc: &str, kind: &str, id: &str) -> Option<String> {
     }
     match svc {
         "audius" => Some(audius_queue_uri(id, None)),
-        "tidal" | "qobuz" | "jamendo" | "archive" => Some(format!("{svc}:track:{id}")),
+        "tidal" | "qobuz" | "jamendo" | "archive" | "subsonic" | "jellyfin" | "plex" => {
+            Some(format!("{svc}:track:{id}"))
+        }
         _ => None,
     }
+}
+
+/// Parses a phone-local service stream URI such as `subsonic:track:<id>` or `jellyfin:track:<id>`.
+pub(crate) fn parse_server_track_uri(uri: &str) -> Option<(&'static str, &'static str, String)> {
+    let (svc, rest) = uri.split_once(":track:")?;
+    let svc = match svc {
+        "subsonic" => "subsonic",
+        "jellyfin" => "jellyfin",
+        "plex" => "plex",
+        _ => return None,
+    };
+    (!rest.is_empty()).then(|| (svc, "track", rest.to_string()))
 }
 
 /// The service page of a queue URI (`qobuz:track:1` → `https://open.qobuz.com/track/1`).
@@ -133,6 +147,9 @@ pub(crate) fn label(svc: &str) -> &'static str {
         "jamendo" => "Jamendo",
         "audius" => "Audius",
         "archive" => "Internet Archive",
+        "subsonic" => "Your server",
+        "jellyfin" => "Jellyfin",
+        "plex" => "Plex",
         "podcasts" => "Podcasts",
         "radio" => "Internet radio",
         "library" => "This phone",
@@ -146,6 +163,8 @@ pub(crate) fn unplayable_reason(p: &Phone, svc: &str) -> String {
         format!("Turn on {label} in Settings › Music services to play")
     } else if svc == "jamendo" && !p.jamendo_configured() {
         "Not set up in this build".to_string()
+    } else if super::media_servers::is_untrusted_server(p, svc) {
+        format!("Confirm this network in Settings › Music services to use {label}")
     } else {
         format!("Connect {label} in Sources to play")
     }
@@ -255,8 +274,52 @@ pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<Sou
             }
             Ok(it)
         }
+        "subsonic" => {
+            let srv = super::media_servers::require_subsonic(p)?;
+            let http =
+                super::media_servers::async_http_client(p, pm_sources::opensubsonic::SOURCE_ID, &srv.url)?;
+            pm_sources::opensubsonic::item(&http, &srv, id).await
+        }
+        "jellyfin" => {
+            let srv = super::media_servers::require_jellyfin(p)?;
+            let http = super::media_servers::async_http_client(p, pm_sources::jellyfin::SOURCE_ID, &srv.url)?;
+            pm_sources::jellyfin::item(&http, &srv, id).await
+        }
+        "plex" => {
+            let srv = super::media_servers::require_plex(p)?;
+            let cid = super::media_servers::plex_client_id(p);
+            let http = super::media_servers::plex_async_client(p, &srv)?;
+            pm_sources::plex::item(&http, &cid, &srv, id).await
+        }
         _ => Err(SourceError::not_found("not on this phone")),
     }
+}
+
+/// Read full metadata and ISRC for a single service track (`id` is numeric/raw track id).
+pub(crate) async fn read_track_detail(
+    p: &Arc<Phone>,
+    svc: &str,
+    id: &str,
+) -> Result<(SourceItem, Option<String>), SourceError> {
+    match svc {
+        "tidal" => {
+            let sess = tidal::session(p).await?;
+            pm_sources::tidal::catalog::track_detail(&p.http, &p.tidal.v1_base, &sess, id).await
+        }
+        "qobuz" => {
+            let (app, sess) = qobuz::ready(p)?;
+            pm_sources::qobuz::track_detail(&p.http, &app, &sess.token, id)
+                .await
+                .map_err(|e| qobuz::failed(p, e))
+        }
+        _ => read_item(p, svc, &format!("track:{id}"))
+            .await
+            .map(|it| (it, None)),
+    }
+}
+
+pub(crate) fn page_id_of_url(raw: &str) -> String {
+    page_id(raw)
 }
 
 #[derive(Clone, Debug)]
@@ -280,10 +343,36 @@ fn track_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, 
     CACHE.get_or_init(Default::default)
 }
 
+pub(crate) fn invalidate_service_cache(svc: &str) {
+    let prefix = format!("{svc}:");
+    track_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|k, _| !k.starts_with(&prefix));
+}
+
+fn service_cache_key(p: Option<&Phone>, svc: &str, sid: &str) -> Option<String> {
+    if super::media_servers::is_media_server(svc) {
+        let lin = p.map(|phone| super::media_servers::account_lineage(phone, svc))?;
+        Some(format!("{svc}:{lin}:{sid}"))
+    } else {
+        Some(format!("{svc}:{sid}"))
+    }
+}
+
 /// Synchronous cache-only lookup for a TIDAL or Qobuz track (no network call).
 pub(crate) fn cached_service_track_now(svc: &str, sid: &str) -> Option<SvcTrackMeta> {
+    cached_service_track_now_for_opt(None, svc, sid)
+}
+
+/// Synchronous cache-only lookup scoped to `p` (isolating personal media server lineages).
+pub(crate) fn cached_service_track_now_for(p: &Phone, svc: &str, sid: &str) -> Option<SvcTrackMeta> {
+    cached_service_track_now_for_opt(Some(p), svc, sid)
+}
+
+fn cached_service_track_now_for_opt(p: Option<&Phone>, svc: &str, sid: &str) -> Option<SvcTrackMeta> {
     const TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
-    let key = format!("{svc}:{sid}");
+    let key = service_cache_key(p, svc, sid)?;
     match track_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         Some(CachedTrack::Ok(at, meta)) if at.elapsed() < TTL => Some(meta.clone()),
         _ => None,
@@ -301,8 +390,19 @@ pub(crate) fn keep_service_track(svc: &str, sid: &str, meta: SvcTrackMeta) {
 
 /// Whether this track's lookup failed within the last minute (negative cache).
 pub(crate) fn recently_failed_service_track(svc: &str, sid: &str) -> bool {
+    recently_failed_service_track_opt(None, svc, sid)
+}
+
+/// Lineage-scoped negative cache lookup for service tracks.
+pub(crate) fn recently_failed_service_track_for(p: &Phone, svc: &str, sid: &str) -> bool {
+    recently_failed_service_track_opt(Some(p), svc, sid)
+}
+
+fn recently_failed_service_track_opt(p: Option<&Phone>, svc: &str, sid: &str) -> bool {
     const FAIL_TTL: std::time::Duration = std::time::Duration::from_secs(60);
-    let key = format!("{svc}:{sid}");
+    let Some(key) = service_cache_key(p, svc, sid) else {
+        return false;
+    };
     matches!(
         track_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key),
         Some(CachedTrack::Err(at)) if at.elapsed() < FAIL_TTL
@@ -322,7 +422,15 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
     type Inflight = Mutex<HashMap<String, tokio::sync::watch::Sender<Option<Option<SvcTrackMeta>>>>>;
     static INFLIGHT: OnceLock<Inflight> = OnceLock::new();
 
-    let key = format!("{svc}:{sid}");
+    if !p.is_source_active(svc) {
+        return None;
+    }
+    let start_lin =
+        super::media_servers::is_media_server(svc).then(|| super::media_servers::account_lineage(p, svc));
+    let key = match &start_lin {
+        Some(lin) => format!("{svc}:{lin}:{sid}"),
+        None => format!("{svc}:{sid}"),
+    };
     {
         let guard = track_cache().lock().unwrap_or_else(|e| e.into_inner());
         match guard.get(&key) {
@@ -330,10 +438,6 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
             Some(CachedTrack::Err(at)) if at.elapsed() < FAIL_TTL => return None,
             _ => {}
         }
-    }
-
-    if !p.is_source_active(svc) {
-        return None;
     }
 
     enum Role {
@@ -361,7 +465,7 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
             if let Some(res) = rx.borrow().clone() {
                 return res;
             }
-            return cached_service_track_now(svc, sid);
+            return cached_service_track_now_for(p, svc, sid);
         }
         Role::Leader(tx) => tx,
     };
@@ -390,11 +494,12 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
         result: None,
     };
 
-    let fetched = tokio::time::timeout(Duration::from_secs(3), read_item(p, svc, &format!("track:{sid}")))
+    let fetched = tokio::time::timeout(Duration::from_secs(3), read_track_detail(p, svc, sid))
         .await
         .ok()
         .and_then(Result::ok)
-        .map(|it| {
+        .map(|(it, isrc)| {
+            let link_url = it.url;
             let first = it.tracks.first();
             let title = if it.tracks.len() == 1 {
                 first.map(|t| t.title.clone()).unwrap_or(it.title)
@@ -406,15 +511,47 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
             let image = first.and_then(|t| t.image.clone()).or(it.image);
             let album = first.and_then(|t| t.album.clone());
             let album_id = first.and_then(|t| t.album_url.as_deref()).map(page_id);
-            SvcTrackMeta {
-                title,
-                artist,
-                image,
-                duration_ms,
-                album,
-                album_id,
-            }
+            (
+                link_url,
+                isrc,
+                SvcTrackMeta {
+                    title,
+                    artist,
+                    image,
+                    duration_ms,
+                    album,
+                    album_id,
+                },
+            )
         });
+
+    let same_lineage = start_lin
+        .as_ref()
+        .is_none_or(|lin| super::media_servers::account_lineage(p, svc) == *lin);
+    if !same_lineage || !p.is_source_active(svc) {
+        return None;
+    }
+
+    let fetched = fetched.map(|(link_url, isrc, meta)| {
+        // Persist public catalog link metadata only after checking the active source/lineage,
+        // and never write personal media-server metadata or cover URLs into global isrc-cache.
+        if !link_url.is_empty() && !super::media_servers::is_media_server(svc) {
+            p.isrc_cache.save_link(
+                &link_url,
+                isrc.as_deref(),
+                None,
+                Some(&super::song_ids::CachedLinkMeta {
+                    title: (!meta.title.is_empty()).then(|| meta.title.clone()),
+                    artist: meta.artist.clone(),
+                    album: meta.album.clone(),
+                    album_id: meta.album_id.clone(),
+                    image: meta.image.clone(),
+                    duration_ms: meta.duration_ms,
+                }),
+            );
+        }
+        meta
+    });
 
     {
         let mut cache = track_cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -507,6 +644,8 @@ pub(crate) fn item_page(kind: &str, id: &str, svc: &str, skind: &str, sid: &str,
         "about": [],
         "blurb": it.description,
         "licence": it.licence,
+        "truncated": it.truncated,
+        "total_tracks": it.total_tracks,
         "unavailable": it.tracks.is_empty().then(|| format!("{} lists nothing playable here", label(svc))),
         "section": "home",
         "suggested_tags": [],
@@ -813,10 +952,13 @@ fn own_source(source: &str) -> Result<&'static str, SourceError> {
         "jamendo" => Ok("jamendo"),
         "audius" => Ok("audius"),
         "archive" => Ok("archive"),
+        "subsonic" => Ok("subsonic"),
+        "jellyfin" => Ok("jellyfin"),
+        "plex" => Ok("plex"),
         "podcasts" => Ok("podcasts"),
         "radio" => Ok("radio"),
         _ => Err(SourceError::not_found(
-            "phone mode has TIDAL, Qobuz, Jamendo, Audius, Internet Archive, Podcasts and Internet radio",
+            "phone mode has TIDAL, Qobuz, Jamendo, Audius, Internet Archive, your own servers, Podcasts and Internet radio",
         )),
     }
 }
@@ -984,6 +1126,7 @@ mod tests {
                 ..Default::default()
             }],
             library_album_id: None,
+            ..Default::default()
         };
         let id = page_id(&it.url);
         let pg = item_page("album", &id, "qobuz", "album", "a1", &it);
@@ -1018,6 +1161,7 @@ mod tests {
                 ..Default::default()
             }],
             library_album_id: None,
+            ..Default::default()
         };
         let id = page_id(&it.url);
         let pg = item_page("playlist", &id, "tidal", "playlist", "pl-1", &it);
@@ -1062,6 +1206,7 @@ mod tests {
                 track("Finale", 2, 2, 22),
             ],
             library_album_id: None,
+            ..Default::default()
         };
         let id = page_id(&it.url);
         let pg = item_page("album", &id, "qobuz", "album", "a2", &it);

@@ -96,6 +96,31 @@ fn literal_allowed(u: &Url, allow: &TestAllow) -> bool {
     }
 }
 
+/// Validates a third-party shared URL: must be `https://` on a public address (non-loopback,
+/// non-private, non-metadata), unless explicitly allowlisted as a test origin.
+pub fn parse_shared_https_url(raw: &str, allow: &TestAllow) -> Result<Url, SourceError> {
+    let u = parse_public_http_url(raw, allow)?;
+    if u.scheme() != "https" {
+        #[cfg(any(test, feature = "test-hooks"))]
+        let is_test = u.host_str().is_some_and(|host| {
+            let bare = host.trim_matches(['[', ']']).to_ascii_lowercase();
+            let port = u.port_or_known_default().unwrap_or(80);
+            allow
+                .origins
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|(ah, ap)| ah.trim_matches(['[', ']']) == bare && *ap == port)
+        });
+        #[cfg(not(any(test, feature = "test-hooks")))]
+        let is_test = false;
+        if !is_test {
+            return Err(SourceError::bad_request("shared servers must use https://"));
+        }
+    }
+    Ok(u)
+}
+
 /// Validate a stream or feed URL as HTTP(S) on a public (non-loopback, non-private, non-metadata) address.
 pub fn parse_public_http_url(raw: &str, allow: &TestAllow) -> Result<Url, SourceError> {
     let trimmed = raw.trim();
@@ -156,12 +181,16 @@ fn redirect_policy(allow: TestAllow) -> reqwest::redirect::Policy {
     })
 }
 
-pub fn async_client(timeout: Option<Duration>, allow: TestAllow) -> reqwest::Client {
+fn build_async_client(
+    timeout: Option<Duration>,
+    allow: TestAllow,
+    redirect: reqwest::redirect::Policy,
+) -> reqwest::Client {
     let mut b = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .no_proxy()
-        .dns_resolver(Arc::new(GuardResolver(allow.clone())))
-        .redirect(redirect_policy(allow))
+        .dns_resolver(Arc::new(GuardResolver(allow)))
+        .redirect(redirect)
         .user_agent(concat!("odeion/", env!("CARGO_PKG_VERSION")));
     if let Some(t) = timeout {
         b = b.timeout(t);
@@ -169,16 +198,40 @@ pub fn async_client(timeout: Option<Duration>, allow: TestAllow) -> reqwest::Cli
     b.build().expect("guarded async client")
 }
 
-pub fn blocking_client(timeout: Duration, allow: TestAllow) -> reqwest::blocking::Client {
+pub fn async_client(timeout: Option<Duration>, allow: TestAllow) -> reqwest::Client {
+    let redir = redirect_policy(allow.clone());
+    build_async_client(timeout, allow, redir)
+}
+
+/// Async client for third-party shared URLs: public-only DNS, no proxy, and same-origin redirects.
+pub fn same_origin_async_client(timeout: Option<Duration>, allow: TestAllow) -> reqwest::Client {
+    build_async_client(timeout, allow, crate::media_server::same_origin_redirect_policy())
+}
+
+fn build_blocking_client(
+    timeout: Duration,
+    allow: TestAllow,
+    redirect: reqwest::redirect::Policy,
+) -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
         .no_proxy()
-        .dns_resolver(Arc::new(GuardResolver(allow.clone())))
-        .redirect(redirect_policy(allow))
+        .dns_resolver(Arc::new(GuardResolver(allow)))
+        .redirect(redirect)
         .user_agent(concat!("odeion/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("guarded blocking client")
+}
+
+pub fn blocking_client(timeout: Duration, allow: TestAllow) -> reqwest::blocking::Client {
+    let redir = redirect_policy(allow.clone());
+    build_blocking_client(timeout, allow, redir)
+}
+
+/// Blocking client for third-party shared URLs: public-only DNS, no proxy, and same-origin redirects.
+pub fn same_origin_blocking_client(timeout: Duration, allow: TestAllow) -> reqwest::blocking::Client {
+    build_blocking_client(timeout, allow, crate::media_server::same_origin_redirect_policy())
 }
 
 /// Validate upstream `Content-Type` on audio proxy endpoints: never reflect active types such as
@@ -195,6 +248,7 @@ pub fn safe_audio_mime(raw_ct: Option<&str>, fallback: &'static str) -> Result<&
         && !ct.starts_with("audio/")
         && ct != "application/ogg"
         && ct != "application/octet-stream"
+        && ct != "video/mp4"
     {
         return Err("upstream answered non-audio content");
     }

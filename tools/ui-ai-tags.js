@@ -95,6 +95,7 @@ function installAiTagRoutes(page, opts = {}) {
   const applyCalls = [];
   const undoCalls = [];
   const stopCalls = [];
+  const tagGetCalls = [];
   const songTags = opts.songTags || new Map();
 
   let enabled = opts.enabled !== false;
@@ -223,6 +224,7 @@ function installAiTagRoutes(page, opts = {}) {
     }
     if (url.pathname === '/v1/tags' && m === 'GET') {
       const key = url.searchParams.get('uri') || (url.searchParams.get('track_id') ? `track:${url.searchParams.get('track_id')}` : fx.SONG);
+      tagGetCalls.push(key);
       const labels = [...(songTags.get(key) || new Set(['jungle']))];
       return route.fulfill({
         status: 200,
@@ -231,12 +233,14 @@ function installAiTagRoutes(page, opts = {}) {
       });
     }
     return route.fallback();
-  }).then(() => ({ applyCalls, undoCalls, stopCalls }));
+  }).then(() => ({ applyCalls, undoCalls, stopCalls, tagGetCalls }));
 }
 
 (async () => {
   if (WRITE_SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({
+    args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'],
+  });
   try {
     // 1. Off by default: Tag these controls hidden on Queue, Collection, Selection, and Now Playing
     {
@@ -367,6 +371,7 @@ function installAiTagRoutes(page, opts = {}) {
       await p.locator('#qtag').waitFor({ state: 'visible' });
       await noOverflow(p, `${tag} Queue`);
       await p.locator('#qtag').click();
+      await p.locator('.aitag-dialog #aitagres').waitFor({ state: 'visible' });
       await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
       await p.waitForFunction(() => [...document.querySelectorAll('.aitag-dialog .ai-tag-head img.thumb')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 4000 }).catch(() => {});
       check(tracker.applyCalls.length === 0, `${tag} nothing published before clicking Publish`);
@@ -438,6 +443,167 @@ function installAiTagRoutes(page, opts = {}) {
         await p.locator('.aitag-dialog #aitagerr').waitFor({ state: 'visible' });
         check(holdTracker.stopCalls.length >= 1, `${tag} Stop aborts request and calls /v1/ai/stop`);
         await p.locator('.aitag-dialog [data-close]').first().click();
+      }
+
+      check(errors.length === 0, `${tag} zero page errors (${errors.join('; ')})`);
+      await run.context.close();
+    }
+
+    // 3. Phone (360x740) at 100% & 200% text zoom: touch targets >= 44px, toolbar & groups unclipped/uncrushed,
+    // loading focus preserved, #npmore opener focus restored, and stale track onApplied guarded
+    for (const zoom of [1, 2]) {
+      const tag = `[phone-360-z${zoom}]`;
+      const songTags = new Map([
+        [REAL_TRACKS[0].canonical_uri, new Set(['dub'])],
+        [REAL_TRACKS[1].canonical_uri, new Set(['techno'])],
+        ['track:1', new Set(['dub'])],
+        ['track:2', new Set(['techno'])],
+      ]);
+      const run = await fx.create(browser, 360, {
+        mobile: true,
+        touch: true,
+        realAudio: true,
+        tracks: REAL_TRACKS,
+        fixtures: {
+          '/info': {
+            body: {
+              name: 'Fixture node',
+              offline: false,
+              capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'ai'],
+              library: { tracks: REAL_TRACKS.length, albums: REAL_TRACKS.length, artists: REAL_TRACKS.length, files: REAL_TRACKS.length, missing_files: 0 },
+            },
+          },
+          '/ai/status': {
+            body: {
+              available: true,
+              enabled: true,
+              configured: true,
+              provider: 'openai_compatible',
+              model: 'tag-model',
+              running: false,
+              disclosure: 'Sends song details and tag spellings.',
+            },
+          },
+          ...SIX_FIXTURES,
+        },
+      });
+      const p = run.page;
+      await p.setViewportSize({ width: 360, height: 740 });
+      const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      let releaseProp;
+      const holdP = new Promise((res) => { releaseProp = res; });
+      const routes = await installAiTagRoutes(p, {
+        songTags,
+        holdProposal: zoom === 2 ? { wait: () => holdP } : null,
+      });
+
+      await fx.go(p, '/playlist/c1');
+      if (zoom > 1) await p.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(zoom * 100)}%; text-size-adjust: ${Math.round(zoom * 100)}%; }` });
+      await p.locator('#pltagai').waitFor({ state: 'visible' });
+      await p.locator('#pltagai').click();
+
+      if (zoom === 2) {
+        await p.locator('.aitag-dialog #aitagstop').waitFor({ state: 'visible' });
+        const loading = await p.evaluate(() => {
+          const d = document.querySelector('.aitag-dialog');
+          const close = d.querySelector('.ai-head [data-close]').getBoundingClientRect();
+          const stop = d.querySelector('#aitagstop').getBoundingClientRect();
+          const spin = d.querySelector('#aitagload .spin').getBoundingClientRect();
+          return {
+            overflow: d.scrollWidth > d.clientWidth,
+            closeW: Math.round(close.width), closeH: Math.round(close.height),
+            stopH: Math.round(stop.height),
+            spinW: Math.round(spin.width),
+          };
+        });
+        check(!loading.overflow, `${tag} loading dialog has no horizontal overflow`);
+        check(loading.closeW >= 44 && loading.closeH >= 44, `${tag} close button >= 44x44 (${loading.closeW}x${loading.closeH})`);
+        check(loading.stopH >= 44, `${tag} Stop button >= 44px tall (${loading.stopH})`);
+        check(loading.spinW >= 14, `${tag} loading spinner stays round (${loading.spinW}px wide)`);
+
+        // Move focus to Cancel while loading; resolving proposals must keep focus on Cancel
+        await p.locator('.aitag-dialog #aitagfoot [data-close]').focus();
+        releaseProp();
+        await p.locator('.aitag-dialog #aitagres').waitFor({ state: 'visible' });
+        const stayedCancel = await p.evaluate(() => document.activeElement?.closest('#aitagfoot [data-close]') !== null);
+        check(stayedCancel, `${tag} resolving proposals keeps user focus on Cancel`);
+      } else {
+        await p.locator('.aitag-dialog #aitagres').waitFor({ state: 'visible' });
+      }
+
+      const layout = await p.evaluate(() => {
+        const d = document.querySelector('.aitag-dialog');
+        const dr = d.getBoundingClientRect();
+        const cs = getComputedStyle(d);
+        const innerRight = dr.right - parseFloat(cs.borderRightWidth || 0) - parseFloat(cs.paddingRight || 0);
+        const close = d.querySelector('.ai-head [data-close]').getBoundingClientRect();
+        const none = d.querySelector('#aitagnone').getBoundingClientRect();
+        const all = d.querySelector('#aitagall').getBoundingClientRect();
+        const groups = d.querySelector('.ai-tag-groups').getBoundingClientRect();
+        const firstRow = d.querySelector('.ai-tag-row').getBoundingClientRect();
+        return {
+          overflow: d.scrollWidth > d.clientWidth,
+          closeW: Math.round(close.width), closeH: Math.round(close.height),
+          allH: Math.round(all.height), noneH: Math.round(none.height),
+          noneFits: none.right <= innerRight + 1,
+          groupsH: Math.round(groups.height),
+          firstRowVisible: firstRow.height >= 44 && firstRow.bottom <= groups.bottom + 1,
+        };
+      });
+      check(!layout.overflow, `${tag} loaded dialog has no horizontal overflow`);
+      check(layout.closeW >= 44 && layout.closeH >= 44, `${tag} loaded close button >= 44x44 (${layout.closeW}x${layout.closeH})`);
+      check(layout.allH >= 44 && layout.noneH >= 44, `${tag} Select all / Clear >= 44px tall (${layout.allH}, ${layout.noneH})`);
+      check(layout.noneFits, `${tag} Clear button is unclipped inside dialog right edge`);
+      check(layout.groupsH >= 150 && layout.firstRowVisible, `${tag} tag proposals list stays uncrushed with first row visible (groups ${layout.groupsH}px)`);
+      await p.locator('.aitag-dialog #aitagfoot [data-close]').click();
+      await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+
+      if (zoom === 1) {
+        // Now playing More menu -> Tag these: Cancel restores focus to #npmore, and track switch guards onApplied
+        await p.locator('#plplay').click();
+        await p.waitForFunction(() => /King Tubby/i.test(document.querySelector('.player')?.textContent || '') && !/Starting on/i.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 });
+        await p.locator('#np').click();
+        await p.locator('#nowplaying #npmore').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #npmore').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.popover.menu .pop-item', { hasText: 'Tag these' }).click();
+        await p.locator('.aitag-dialog #aitagres').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagfoot [data-close]').click();
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        const backToMore = await p.evaluate(() => document.activeElement?.id === 'npmore');
+        check(backToMore, `${tag} closing Tag these from #npmore restores focus to #npmore`);
+
+        // Re-open Tag these from #npmore on track 1, advance track via Next (detaching the old #npmore),
+        // then cancel: focus must still return to the redrawn #npmore
+        await p.locator('#nowplaying #npmore').click();
+        await p.locator('.popover.menu .pop-item', { hasText: 'Tag these' }).click();
+        await p.locator('.aitag-dialog #aitagres').waitFor({ state: 'visible' });
+        await p.evaluate(() => document.querySelector('#nowplaying [data-npt="next"]')?.click());
+        await p.waitForFunction(() => /Blurred/i.test(document.querySelector('#nowplaying .np-titles')?.textContent || ''), null, { timeout: 5000 });
+        await p.locator('.aitag-dialog #aitagfoot [data-close]').click();
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        check(await p.evaluate(() => document.activeElement?.id === 'npmore'), `${tag} closing Tag these after Now playing redraw restores focus to #npmore`);
+
+        // Re-open Tag these from #npmore on track 2, open More sheet so #nppubky is mounted, switch back to track 1,
+        // wait for track 1 tags in #nppubky, then Publish track 2's proposals: track 1's #dub must NOT be overwritten
+        await p.locator('#nowplaying #npmore').click();
+        await p.locator('.popover.menu .pop-item', { hasText: 'Tag these' }).click();
+        await p.locator('.aitag-dialog #aitagres').waitFor({ state: 'visible' });
+        await p.evaluate(() => {
+          document.querySelector('#nowplaying [data-npt="prev"]')?.click();
+          document.querySelector('#nowplaying .np-dock [data-npsheet="more"]')?.click();
+        });
+        await p.waitForFunction(() => /King Tubby/i.test(document.querySelector('#nowplaying .np-titles')?.textContent || ''), null, { timeout: 5000 });
+        await p.locator('#nppubky .ptag').first().waitFor({ state: 'visible' });
+        const tagGetsBeforePub = routes.tagGetCalls.length;
+        const applyDone = p.waitForResponse((res) => new URL(res.url()).pathname === '/v1/ai/tags/apply' && res.request().method() === 'POST', { timeout: 5000 });
+        await p.locator('.aitag-dialog #aitagpub').click();
+        await applyDone;
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.evaluate(() => new Promise((r) => queueMicrotask(() => setTimeout(r, 0))));
+        const tagGetsAfterPub = routes.tagGetCalls.slice(tagGetsBeforePub);
+        const npTags = await p.locator('#nppubky .ptag').allTextContents();
+        check(tagGetsAfterPub.length === 0 && npTags.some((t) => /^dub\b/i.test(t.trim())) && !npTags.some((t) => /ambient-techno|techno|jungle/i.test(t)), `${tag} Publish after track switch with #nppubky open does not refresh or overwrite track 1 tags (${tagGetsAfterPub.length} /tags GET, ${JSON.stringify(npTags)})`);
       }
 
       check(errors.length === 0, `${tag} zero page errors (${errors.join('; ')})`);

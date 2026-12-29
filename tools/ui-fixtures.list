@@ -98,6 +98,7 @@ ui-library-sort.js library-sort-shots
 ui-artist-row-chevron.js artist-row-chevron-shots
 ui-list-redraw.js list-redraw-shots
 ui-song-links.js song-links-shots
+ui-song-identity-merge.js song-identity-merge-shots
 ui-phone-song-rows.js phone-song-rows-shots
 ui-playlist-remove-window.js playlist-remove-window-shots
 ui-playlist-menu-remove-focus.js playlist-menu-remove-focus-shots
@@ -266,6 +267,7 @@ ui-row-baseline.js row-baseline-shots
 ui-menu-word-wrap.js menu-word-wrap-shots
 ui-menu-place.js menu-place-shots
 ui-person-no-profile.js person-no-profile-shots
+ui-person-empty-sections.js person-empty-sections-shots
 ui-node-library-unread.js node-library-unread-shots
 ui-comments-unread.js comments-unread-shots
 ui-comments-public.js comments-public-shots
@@ -299,6 +301,7 @@ ui-collection-picker-first.js collection-picker-first-shots
 ui-np-mute.js np-mute-shots
 ui-match-untitled.js match-untitled-shots
 ui-picker-long-names.js picker-long-names-shots
+ui-picker-collection-art.js picker-collection-art-shots
 ui-picker-unread.js picker-unread-shots
 ui-play-untitled.js play-untitled-shots
 ui-np-untitled.js np-untitled-shots
@@ -363,6 +366,7 @@ ui-phone-social-collections.js phone-social-collections-shots
 ui-phone-collection-select-and-sources.js phone-collection-select-and-sources-shots
 ui-collections-from-tags.js collections-from-tags-shots
 ui-tagging-one-tap.js tagging-one-tap-shots
+ui-collection-tag-songs.js collection-tag-songs-shots
 ui-phone-search-facets-and-top.js phone-search-facets-and-top-shots
 ui-phone-bookmarks-chips-hero.js phone-bookmarks-chips-hero-shots
 ui-phone-select-retry-and-tag-gap.js phone-select-retry-and-tag-gap-shots
@@ -382,6 +386,7 @@ ui-search-redraw-focus-and-review.js search-redraw-focus-review-shots
 ui-phone-track-menu-focus.js phone-track-menu-focus-shots
 ui-phone-sources-and-bulk-tag.js phone-sources-and-bulk-tag-shots
 ui-tag-retry-focus.js tag-retry-focus-shots
+ui-tag-dialog-one-song.js tag-dialog-one-song-shots
 ui-item-match-and-relretry-focus.js item-match-and-relretry-shots
 ui-phone-shared-discovery.js phone-shared-discovery-shots
 ui-phone-card-longpress-and-picker.js phone-card-longpress-and-picker-shots
@@ -428,3 +433,6 @@ ui-collection-menu-queue.js collection-menu-queue-shots
 ui-phone-radio-sources.js phone-radio-sources-shots
 ui-phone-np-tags-redraw-wrap.js phone-np-tags-redraw-wrap-shots
 ui-listener-home.js listener-home-shots
+ui-phone-webview-layers.js phone-webview-layers-shots
+ui-bookmarks-and-home-routes.js bookmarks-home-routes-shots
+ui-phone-server-sources.js phone-server-sources-shots

@@ -1,9 +1,10 @@
 // An album, artist or collection page's ⋯ is that album's, artist's or collection's menu, also when it has
 // only one song. Before, a page with one song got the song's own items too (Add to Bookmarks, Start radio,
-// Go to song page, Edit tags…, Remove from library; in the Android app also Download) under the album's or artist's name: "Add to Bookmarks"
+// Go to song page, Edit song info…, Remove from library; in the Android app also Download) under the album's or artist's name: "Add to Bookmarks"
 // there bookmarked the song while the heart beside it, also "Add to Bookmarks", bookmarked the album or
 // artist, and "Remove from library" in Sefa's ⋯ took out the song. With two songs those items were never
-// there. Now the page's ⋯ is the same with one song as with two; a song's page and a song row's ⋯ keep them.
+// there. Now the page's ⋯ is the same with one song as with two; a song's page and a song row's ⋯ keep them,
+// except Bookmarks on a song's page: its heart beside the ⋯ does that, as on an album or artist page.
 // Phone (360, touch) and computer (1280). Real candidate assets, isolated responses:
 // node tools/ui-item-menu-kind.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -19,7 +20,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 7000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await sleep(50); } };
 
 // The song-only items (itemMenu in 18-items-select.js)
-const SONG_ONLY = ['Download', 'Remove download', 'Add to Bookmarks', 'Remove from Bookmarks', 'Start radio', 'Go to song page', 'Edit tags…', 'Remove from library'];
+const SONG_ONLY = ['Download', 'Remove download', 'Add to Bookmarks', 'Remove from Bookmarks', 'Start radio', 'Go to song page', 'Edit song info…', 'Remove from library'];
 // A second library song on the same album, by Sefa only (Dr. Peacock keeps one song)
 const second = { ...fx.track, id: 2, title: 'Second Song', artists: [fx.artists[0]], mbid: null, canonical_uri: null };
 // A collection with one library song and nothing else
@@ -64,7 +65,10 @@ const closeMenu = async (page) => { await page.keyboard.press('Escape'); await u
         seen[`${w} ${what} ${n}`] = items;
         const own = items.filter((t) => SONG_ONLY.includes(t));
         if (what === 'song page') {
-          check(['Add to Bookmarks', 'Start radio', 'Edit tags…', 'Remove from library'].every((t) => items.includes(t)), `${w}: the song page's ⋯ (${n}) keeps the song's items: ${own.join(', ')}`);
+          check(['Start radio', 'Edit song info…', 'Remove from library'].every((t) => items.includes(t)), `${w}: the song page's ⋯ (${n}) keeps the song's items: ${own.join(', ')}`);
+          // its heart beside the ⋯ is the one way to bookmark the song, as on an album or artist page
+          const heart = await page.evaluate(() => { const b = document.querySelector('#ifav'); return !!b && !b.disabled && b.getClientRects().length > 0; });
+          check(heart && !items.some((t) => /Bookmarks$/.test(t)), `${w}: the song page (${n}) has its heart and no Bookmarks item in its ⋯${items.some((t) => /Bookmarks$/.test(t)) ? ' (has one)' : ''}`);
         } else {
           check(own.length === 0, `${w}: the ${what} page's ⋯ (${n}) has no song-only item${own.length ? ' (has ' + own.join(', ') + ')' : ''}`);
           if (what === 'album Journey') check(items.includes('Rename album…') && items.includes('Play next') && items.includes('Add to collection…'), `${w}: the album's ⋯ (${n}) still has Play next, Add to collection… and Rename album…`);
@@ -77,8 +81,21 @@ const closeMenu = async (page) => { await page.keyboard.press('Escape'); await u
       // A song row's ⋯ on the album page is still the song's menu (Bookmarks, its page, Remove from library)
       await fx.go(page, '/album/lib-7');
       const row = await openMenu(page, '#isongs [data-smore]', phone);
-      check(!!row && ['Add to Bookmarks', 'Edit tags…', 'Remove from library'].every((t) => row.includes(t)), `${w}: a song row's ⋯ on the album page (${n}) keeps the song's items`);
+      check(!!row && ['Add to Bookmarks', 'Edit song info…', 'Remove from library'].every((t) => row.includes(t)), `${w}: a song row's ⋯ on the album page (${n}) keeps the song's items`);
       await closeMenu(page);
+      // The song page's heart bookmarks that song (its ⋯ has no Bookmarks item any more), and the row's ⋯ then says so
+      if (one) {
+        await fx.go(page, '/song/lib-1');
+        await page.waitForSelector('#ifav', { timeout: 8000 });
+        const from = state.hits.length;
+        await press(page, page.locator('#ifav'), phone);
+        const put = await until(() => state.hits.slice(from).find((h) => h.m === 'PUT' && /^\/(bookmarks|favourites)/.test(h.v)));
+        check(!!put && /"track_id":1/.test(put.body || ''), `${w}: the song page's heart bookmarks the song: ${put ? put.body : 'no PUT'}`);
+        const on = await until(() => page.evaluate(() => document.querySelector('#ifav')?.getAttribute('aria-pressed') === 'true'));
+        const sp = on && await openMenu(page, '#imore', phone);
+        check(!!on && !!sp && !sp.some((t) => /Bookmarks$/.test(t)), `${w}: the bookmarked song page's ⋯ has no Remove from Bookmarks either (heart pressed: ${!!on})`);
+        await closeMenu(page);
+      }
       // The page's heart is the one way to bookmark the album there: it sends the album, not its song
       if (one) {
         await fx.go(page, '/album/lib-7');

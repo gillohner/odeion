@@ -379,7 +379,7 @@ async function runWidth(browser, width) {
       await page.click('[data-mmmore]'); await until(async () => stateCfg.musicAsks === 1);
       const was0 = files[0].song.title; stateCfg.editOk = (v) => { files[0] = { ...files[0], song: { ...files[0].song, title: v.title } }; };
       await page.click('[data-mrow="0"] [data-mmore]');
-      await page.locator('.popover.menu .pop-item', { hasText: 'Edit tags…' }).click();
+      await page.locator('.popover.menu .pop-item', { hasText: 'Edit song info…' }).click();
       const tagsDlg = page.locator('dialog[open]'); await tagsDlg.locator('[data-k="title"]').fill('Renamed song');
       const hSt = hold(); stateCfg.storageHold = hSt; stateCfg.storageAsks = 0;
       await tagsDlg.locator('[data-save]').click();
@@ -661,7 +661,7 @@ async function runWidth(browser, width) {
       await until(async () => (await page.locator('dialog.copydlg').count()) === 0 && await page.evaluate(() => !(history.state && history.state.transient)));
       stateCfg.editHold = hold();
       await page.click('[data-mrow="0"] [data-mmore]');
-      await page.locator('.popover.menu .pop-item', { hasText: 'Edit tags…' }).click();
+      await page.locator('.popover.menu .pop-item', { hasText: 'Edit song info…' }).click();
       await until(async () => page.evaluate(() => document.querySelector('.popover.menu')?.hidden && !!(history.state && history.state.transient)));
       stateCfg.startHold.go(); stateCfg.startHold = null;
       check(await until(async () => await page.isVisible('#jobchip')), `${tag} Copy dialog: Escape while start is in flight still watches started job`);

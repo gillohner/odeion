@@ -36,7 +36,7 @@
     if (cur && cur.p) return cur.p;
     let done;
     const p = new Promise((res) => { done = res; });
-    const job = { ...(extra || {}), sel, p, ev: ev || { type: 'saving' } };
+    const job = { ...(extra || {}), sel, p, at: Date.now(), ev: ev || { type: 'saving' } };
     jobs.set(key, job);
     let out;
     try { out = fn(); } catch (e) { if (jobs.get(key) === job) jobs.delete(key); done(); throw e; }
@@ -55,7 +55,8 @@
     for (const job of jobs.values()) {
       if (!job.sel || !job.p || (match && !match(job))) continue;
       const els = typeof job.sel === 'function' ? job.sel(root) : $$(job.sel, root);
-      els.forEach((el) => { if (!BUSY.has(el)) busy(el, () => job.p, job.ev); });
+      const ev = job.at != null ? { type: 'redrawn', at: job.at } : job.ev;
+      els.forEach((el) => { if (!BUSY.has(el)) busy(el, () => job.p, ev); });
     }
   };
 
@@ -200,15 +201,17 @@
     const multi = Array.isArray(targetOrList);
     const items = multi ? targetOrList : null;
     const itemNoun = multi ? rowsNoun(items) : 'songs';
-    const target = multi ? null : targetOrList;
+    const rawTarget = multi ? null : targetOrList;
+    const entryTargets = !multi && rawTarget && Array.isArray(rawTarget.entries) && rawTarget.entries.length > 1 ? rawTarget.entries.map(cleanTagTarget) : rawTarget ? [cleanTagTarget(rawTarget)] : [];
+    const target = entryTargets[0] || null;
     if (!multi && !target) { toast('Nothing to tag for this item'); resolve(false); return; }
 
     const d = document.createElement('dialog'); d.className = 'dialog tagdialog';
     d.innerHTML = `<div class="tagdlg-head"><h2>Tag ${esc(title || (multi ? countOf(items.length, itemNoun) : 'item'))}</h2><button type="button" class="icon-btn" id="tdclose" aria-label="Close">${icon('close')}</button></div>
-      <div id="tdbody">${multi ? '<p class="muted small">Tap a tag below or type one.</p>' : '<p class="muted small"><span class="spin"></span> Loading tags…</p>'}</div>
+      <div id="tdbody">${multi ? '' : '<p class="muted small"><span class="spin"></span> Loading tags…</p>'}</div>
       <div id="tdnotice">${tagNoticeHtml()}</div>
       <div id="tdsugg"></div>
-      <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" placeholder="New tag…" maxlength="20" autocomplete="off" enterkeyhint="done" aria-label="Add a new tag"><button class="btn primary" type="submit" id="tdadd">${multi ? `Tag ${itemNoun}` : 'Add tag'}</button></form>
+      <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" placeholder="New tag…" maxlength="20" autocomplete="off" enterkeyhint="done" aria-label="Add a new tag"><button class="btn primary" type="submit" id="tdadd">${multi ? `Tag ${items.length === 1 ? itemNoun.replace(/s$/, '') : itemNoun}` : 'Add tag'}</button></form>
       <p class="muted small" id="tdmsg" role="status"></p>`;
     document.body.appendChild(d);
 
@@ -227,7 +230,8 @@
     $('#tdclose', d).onclick = () => finish();
     d.addEventListener('cancel', (e) => { e.preventDefault(); finish(); });
 
-    let applied = null; let sugg = null; let hsState = null; let blocked = false; let dlgGen = 0; let sugGen = 0;
+    let applied = null; let sugg = null; let hsState = null; let blocked = false; let partialErr = null; let dlgGen = 0; let sugGen = 0;
+    const tagBuckets = new Map();
     const saving = new Map();
     // What a change came to: in the dialog, or as a toast once it is closed (nothing is lost unsaid)
     const say = (text, bad = false) => {
@@ -261,15 +265,33 @@
         const hsNote = hsState && (!hsState.connected || hsState.lost)
           ? `<p class="muted small warn-text">${hsState.lost ? 'Approve this node again in Ring to save your tags.' : 'Connect your homeserver to keep your own tags.'} <button type="button" class="btn sm ghost lineact" data-tdconnect>${hsState.lost ? 'Approve again' : 'Connect'}</button></p>`
           : '';
-        body.innerHTML = hsNote + (applied.length
-          ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-tdopen="${esc(t.label)}"` })).join('')}</div>`
+        const partialNote = partialErr
+          ? `<div class="notice warn retry" role="alert"><p class="small">${esc(partialErr)}</p><button type="button" class="btn sm again" id="tdretry">Try again</button></div>`
+          : '';
+        body.innerHTML = hsNote + partialNote + (applied.length
+          ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: partialErr ? `data-tdrm="${esc(t.label)}" disabled title="Load all entries before removing tags"` : `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-tdopen="${esc(t.label)}"` })).join('')}</div>`
           : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : 'No tags on this yet. Pick one below or type your own.'}</p>`);
         $('#tdform', d).hidden = blocked;
+        const dr = $('#tdretry', body);
+        if (dr) dr.onclick = () => {
+          const hadRetry = document.activeElement === dr;
+          const wa = hadRetry ? watchAct(true, dr) : null;
+          body.innerHTML = '<p class="muted small"><span class="spin"></span> Loading tags…</p>';
+          if (!sugg) loadSugg();
+          loadDlg().then(() => {
+            if (closed || (wa && wa.acted())) return;
+            if (hadRetry && lostFocus()) {
+              const to = $('#tdretry', d) || $('[data-tdrm]:not(:disabled)', d) || $('[data-tsugg]', d) || (keyedLast && !blocked ? $('#tdinput', d) : null) || $('#tdclose', d);
+              if (to) to.focus({ preventScroll: true });
+            }
+          }).finally(() => { if (wa) wa.stop(); });
+        };
         const dc = $('[data-tdconnect]', body);
         if (dc) dc.onclick = async () => { if (await homeserverDialog(!!(hsState && hsState.lost))) loadDlg(); };
         $$('[data-tdopen]', body).forEach((b) => b.onclick = () => { const lbl = b.dataset.tdopen; finish(); setView('tag', lbl); });
         $$('[data-tdrm]', body).forEach((b) => {
           b.onclick = (e) => {
+            if (partialErr || b.disabled) return;
             // (busy() in 01-toast-busy-api.js sets aria-disabled/aria-busy during the request)
             const lbl = b.dataset.tdrm;
             const sel = `[data-tdrm="${CSS.escape(lbl)}"]`;
@@ -279,14 +301,46 @@
               const idx = rmBtns.indexOf(b);
               const nextFocus = rmBtns[idx + 1]?.dataset?.tdrm || rmBtns[idx - 1]?.dataset?.tdrm || '';
               try {
-                await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
-                dlgGen++; // (a read from before this has the tag still)
-                applied = applied.filter((t) => t.label !== lbl);
-                if (closed) say(`Removed #${lbl}`);
-                const stillOn = document.activeElement === b || (!b.isConnected && document.activeElement?.dataset?.tdrm === lbl);
-                paint(stillOn || !d.contains(document.activeElement) ? nextFocus : null);
-                landed();
-                loadSugg();
+                const holders = (tagBuckets.get(lbl) || entryTargets).map(cleanTagTarget);
+                if (holders.length <= 1) {
+                  await api('DELETE', `/tags?${tagTargetQs({ ...(holders[0] || target), label: lbl })}`);
+                  dlgGen++; // (a read from before this has the tag still)
+                  tagBuckets.delete(lbl);
+                  applied = applied.filter((t) => t.label !== lbl);
+                  if (closed) say(`Removed #${lbl}`);
+                  const stillOn = document.activeElement === b || (!b.isConnected && document.activeElement?.dataset?.tdrm === lbl);
+                  paint(stillOn || !d.contains(document.activeElement) ? nextFocus : null);
+                  landed();
+                  loadSugg();
+                } else {
+                  let ok = 0; let failed = 0; let firstErr = null; const left = [];
+                  for (const h of holders) {
+                    try {
+                      await api('DELETE', `/tags?${tagTargetQs({ ...h, label: lbl })}`);
+                      ok++;
+                    } catch (er) {
+                      failed++; left.push(h); if (!firstErr) firstErr = er;
+                    }
+                  }
+                  if (failed === 0) {
+                    dlgGen++;
+                    tagBuckets.delete(lbl);
+                    applied = applied.filter((t) => t.label !== lbl);
+                    if (closed) say(`Removed #${lbl}`);
+                    const stillOn = document.activeElement === b || (!b.isConnected && document.activeElement?.dataset?.tdrm === lbl);
+                    paint(stillOn || !d.contains(document.activeElement) ? nextFocus : null);
+                    landed();
+                    loadSugg();
+                  } else if (ok > 0) {
+                    dlgGen++;
+                    tagBuckets.set(lbl, left);
+                    say(`Removed #${lbl} from ${ok} of ${holders.length} entries (${failed} failed${firstErr && firstErr.message ? `: ${firstErr.message}` : ''})`, true);
+                    landed();
+                    loadSugg();
+                  } else {
+                    say((firstErr && firstErr.message) || 'Could not remove tag', true);
+                  }
+                }
               } catch (er) {
                 say(er.message, true);
               }
@@ -309,6 +363,10 @@
     };
 
     const applyLabel = (raw, from, ev) => {
+      if (!multi && partialErr) {
+        say('Some entries couldn\u2019t be read. Try again before changing tags.', true);
+        return false;
+      }
       const clean = cleanTag(raw);
       const key = clean ? `tsugg:${clean}` : (from ? `tsugg:${raw}` : null);
       const sel = clean || from ? (root) => tagSuggsOf(root, clean || raw) : null;
@@ -335,7 +393,9 @@
           landed();
           finish();
         } else {
-          say(res.refused ? `No ${itemNoun} tagged: your homeserver refused this tag.` : `No ${itemNoun} tagged (${res.unmatched} need a MusicBrainz match first).`, true);
+          // (one song: "Not tagged", and "needs" agrees with it)
+          const none = items.length === 1 ? 'Not tagged' : `No ${itemNoun} tagged`;
+          say(res.refused ? `${none}: your homeserver refused this tag.` : items.length === 1 ? `${none}: it needs a MusicBrainz match first.` : `${none} (${res.unmatched} need a MusicBrainz match first).`, true);
         }
         return;
       }
@@ -355,6 +415,7 @@
       dlgGen++; // (a read from before this hasn't got the tag)
       markTagNoticeSeen();
       if (applied && !applied.some((x) => cleanTag(x.label) === label)) applied.push({ label, uri: r.uri || '', pending: !!r.pending });
+      if (!tagBuckets.has(label)) tagBuckets.set(label, [target]);
       sugg = newTagsOnly(sugg, [label]);
       say(`Tagged #${label}`);
       const nextSugg = at < 0 ? '' : all.slice(at + 1).concat(all.slice(0, at).reverse()).find((x) => (clean ? cleanTag(x) !== label : x !== raw)) || '';
@@ -395,7 +456,7 @@
     const loadSugg = async () => {
       const mine = ++sugGen;
       const ref = multi ? items.map(trackTagTarget).find(Boolean) : target; if (!ref) return;
-      const got = await api('GET', `/tags/suggestions?${tagTargetQs(ref)}`).catch(() => null);
+      const got = await api('GET', `/tags/suggestions?${tagTargetQs(cleanTagTarget(ref))}`).catch(() => null);
       if (closed || mine !== sugGen || !got) return;
       sugg = got;
       paint();
@@ -405,14 +466,58 @@
       if (multi || reading) return;
       reading = true;
       try {
-        let cur; let at;
-        do { at = dlgGen; cur = await api('GET', `/tags?${tagTargetQs(target)}`); } while (!closed && at !== dlgGen); // (again when a tag was written meanwhile)
-        if (closed) return;
-        applied = cur.tags || [];
-        hsState = cur.homeserver || null;
-        // (the owner's songs wait for their match; an album, an artist and a listener's song can't)
-        blocked = !!cur.needs_match && (isListener() || target.track_id == null);
-        paint();
+        if (entryTargets.length <= 1) {
+          let cur; let at;
+          do { at = dlgGen; cur = await api('GET', `/tags?${tagTargetQs(target)}`); } while (!closed && at !== dlgGen); // (again when a tag was written meanwhile)
+          if (closed) return;
+          applied = cur.tags || [];
+          tagBuckets.clear();
+          for (const t of applied) tagBuckets.set(t.label, [target]);
+          hsState = cur.homeserver || null;
+          partialErr = null;
+          // (the owner's songs wait for their match; an album, an artist and a listener's song can't)
+          blocked = !!cur.needs_match && (isListener() || target.track_id == null);
+          paint();
+        } else {
+          let resList; let at;
+          do {
+            at = dlgGen;
+            resList = await Promise.allSettled(entryTargets.map((ref) => api('GET', `/tags?${tagTargetQs(ref)}`)));
+          } while (!closed && at !== dlgGen);
+          if (closed) return;
+          const okRes = []; const failedRefs = []; let firstErr = null;
+          resList.forEach((r, idx) => {
+            if (r.status === 'fulfilled') okRes.push({ ref: entryTargets[idx], cur: r.value });
+            else {
+              failedRefs.push(entryTargets[idx]);
+              if (!firstErr) firstErr = r.reason;
+            }
+          });
+          if (!okRes.length && firstErr) throw firstErr;
+          partialErr = failedRefs.length
+            ? `Couldn\u2019t read tags for ${failedRefs.length} of ${entryTargets.length} entries${firstErr && firstErr.message ? ` (${firstErr.message})` : ''}. Try again before changing tags.`
+            : null;
+          const byLabel = new Map();
+          tagBuckets.clear();
+          let anyHs = null; let allBlocked = okRes.length > 0;
+          for (const { ref, cur } of okRes) {
+            if (!anyHs && cur.homeserver) anyHs = cur.homeserver;
+            if (!(cur.needs_match && (isListener() || ref.track_id == null))) allBlocked = false;
+            for (const t of (cur.tags || [])) {
+              if (!byLabel.has(t.label)) {
+                byLabel.set(t.label, { ...t });
+                tagBuckets.set(t.label, [ref]);
+              } else {
+                const list = tagBuckets.get(t.label);
+                list.push(ref);
+              }
+            }
+          }
+          applied = [...byLabel.values()];
+          hsState = anyHs;
+          blocked = allBlocked;
+          paint();
+        }
       } catch (er) {
         if (!closed && !applied) {
           const body = $('#tdbody', d);
@@ -447,9 +552,7 @@
   // The page's own read draws nothing while a change is on its way, a dialog is open, a word is being typed in the filter (a phone
   // keyboard's word would end), or a finger, mouse button or key is down (its click would be lost, or go to the row now in that
   // place). Down for 10 s at the most: a release this window never got doesn't hold it for good
-  let ytDown = false; let ytDownAt = 0;
-  for (const [type, on] of [['pointerdown', true], ['keydown', true], ['pointerup', false], ['pointercancel', false], ['keyup', false]]) document.addEventListener(type, () => { ytDown = on; ytDownAt = Date.now(); }, { capture: true, passive: true });
-  const ytHeld = () => ytBusy || !!$('dialog[open]') || !!$('#filter[data-composing]:focus', main) || Date.now() - ytTypedAt < 2000 || Date.now() - ytDownAt < (ytDown ? 10000 : 300);
+  const ytHeld = () => { const u = uiHoldState(); return ytBusy || !!$('dialog[open]') || !!$('#filter[data-composing]:focus', main) || Date.now() - ytTypedAt < 2000 || Date.now() - u.at < (u.down ? 10000 : 300); };
   const renderYourTagsPage = async (apiFn) => {
     clearYtSync();
     const autoSync = ytSyncAuto; ytSyncAuto = false;

@@ -476,9 +476,12 @@ function installLibraryRoutes(page, opts = {}) {
   }));
 }
 
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
+
 (async () => {
   if (WRITE_SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
   try {
     // 1. Off-by-default: Home banner hidden when AI off/unconfigured, but Collections -> Ideas works fully without AI
     for (const width of [1280, 412]) {
@@ -709,6 +712,10 @@ function installLibraryRoutes(page, opts = {}) {
       await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
       check(tr.tagApplyCalls.length === 1, `${tag} Tag group publishes via PR 2 dialog`);
       await p.locator('#ideas-tag-undo').waitFor({ state: 'visible' });
+      if (mobile) {
+        const undoH = await p.locator('#ideas-tag-undo').evaluate((el) => el.getBoundingClientRect().height);
+        check(undoH >= 44, `${tag} Undo last tags reaches >= 44 px on phone (${undoH.toFixed(1)})`);
+      }
       await p.locator('#ideas-tag-undo').click();
       await p.locator('#ideas-tag-undo').waitFor({ state: 'hidden' });
       check(tr.tagUndoCalls.length === 1, `${tag} Undo last tags works from /ideas`);
@@ -790,6 +797,203 @@ function installLibraryRoutes(page, opts = {}) {
         tr.notThisList().includes('tag:#dub') && tr.notThisList().includes('ai_col:#dub'),
         'Not this on #dub dismisses both non-AI and AI peer keys',
       );
+      await run.context.close();
+    }
+
+    // 4. Phone /ideas (360x740 & 200% text zoom): standard back button (< Collections / < Home),
+    //    44x44 monograms and chips, no card widening, and keyboard focus preservation
+    {
+      const run = await fx.create(browser, 360, {
+        mobile: true,
+        tracks: REAL_TRACKS,
+        fixtures: {
+          '/info': {
+            body: {
+              name: 'Fixture node',
+              offline: false,
+              capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'ai'],
+              library: { tracks: LIB_COUNTS.tracks, albums: LIB_COUNTS.albums, artists: LIB_COUNTS.artists, files: LIB_COUNTS.tracks, missing_files: 0 },
+            },
+          },
+          '/ai/status': { body: { available: true, enabled: true, configured: true, provider: 'openai_compatible', model: 'library-model', running: false, disclosure: 'Sends summary.' } },
+          ...fx.twoSongs,
+        },
+      });
+      const p = run.page;
+      await p.setViewportSize({ width: 360, height: 740 });
+      const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      let reviewStatus = 200;
+      let holdAsk = null;
+      const dismissedKeys = [];
+      const bodyWithNoCover = () => {
+        const base = sampleReviewBody(false, dismissedKeys);
+        return {
+          ...base,
+          groups: base.groups.map((g, idx) => (idx === 0 && !dismissedKeys.length ? { ...g, tracks: [{ uri: fx.SONG, track_id: 1, title: REAL_TRACKS[0].title, artist: 'Augustus Pablo' }] } : g)),
+          missing_albums: base.missing_albums.map((a) => ({ ...a, album_title: 'UnbrokenMissingAlbumTitleWithoutSpaces1234567890' })),
+          untagged_groups: base.untagged_groups.map((u) => ({ ...u, tracks: [{ uri: fx.SONG, track_id: 1, title: REAL_TRACKS[0].title, artist: 'Augustus Pablo' }] })),
+        };
+      };
+      await p.route('**/v1/ai/**', async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === '/v1/ai/library-review') {
+          if (reviewStatus !== 200) return route.fulfill({ status: reviewStatus, contentType: 'application/json', body: JSON.stringify({ error: 'Review unavailable' }) });
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(bodyWithNoCover()) });
+        }
+        if (url.pathname === '/v1/ai/library-review/ask') {
+          if (holdAsk) await holdAsk.wait();
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              reply: 'Your 24 songs center on Dub.',
+              collections: [{ title: 'Late Night Ambient Mix', matched_count: 9, rules: { tags: ['ambient'], reach: 'me', limit: 1000 } }],
+              tag_groups: [],
+              missing_music: [{ uri: 'tidal:track:999', title: 'SuperlongMissingMusicTitleWithoutSpaces1234567890', artist: 'VeryLongUnbrokenArtistIdentifier9876543210', album: 'Unknown', year: 2021, reason: 'Recommended nearby release' }],
+              dropped_count: 0,
+            }),
+          });
+        }
+        if (url.pathname === '/v1/ai/stop') {
+          if (holdAsk) holdAsk.release();
+          return route.fulfill({ status: 200, contentType: 'application/json', body: '{"stopped":true}' });
+        }
+        if (url.pathname === '/v1/ai/library-review/not-this') {
+          const payload = JSON.parse(route.request().postData() || '{}');
+          if (payload.key && !dismissedKeys.includes(payload.key)) dismissedKeys.push(payload.key);
+          return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+        }
+        return route.fallback();
+      });
+
+      // 4a. Standard Back button from Collections (< Collections) and from Home (< Home)
+      await fx.go(p, '/collections');
+      await p.locator('#plideas').click();
+      await p.locator('[data-ideagroup="0"]').waitFor({ state: 'visible' });
+      const backMetrics = await p.evaluate(() => {
+        const b = document.querySelector('#main [data-back]');
+        const old = document.querySelector('#ideas-back');
+        const afterH = b ? parseFloat(getComputedStyle(b, '::after').height) || 0 : 0;
+        const boxH = b ? b.getBoundingClientRect().height : 0;
+        return {
+          hasBack: !!b,
+          hasOld: !!old,
+          text: b ? b.textContent.trim() : '',
+          h: Math.max(boxH, afterH),
+          chipH: document.querySelector('.ideas-chips .chip')?.getBoundingClientRect().height || 0,
+        };
+      });
+      check(backMetrics.hasBack && !backMetrics.hasOld, '360px /ideas uses standard [data-back] instead of #ideas-back');
+      check(backMetrics.text === 'Collections' && backMetrics.h >= 44, `360px /ideas [data-back] says Collections and reach is >= 44 px (${backMetrics.h.toFixed(1)})`);
+      check(backMetrics.chipH >= 44, `360px /ideas .ideas-chips .chip is >= 44 px (${backMetrics.chipH.toFixed(1)})`);
+      await p.locator('#main [data-back]').click();
+      await p.locator('#plideas').waitFor({ state: 'visible' });
+      check(new URL(p.url()).pathname === '/playlists', '360px /ideas [data-back] returns to /playlists');
+
+      await fx.go(p, '/');
+      await p.locator('#aireview-go').click();
+      await p.locator('[data-ideagroup="0"]').waitFor({ state: 'visible' });
+      check((await p.locator('#main [data-back]').textContent()).trim() === 'Home', '360px /ideas opened from Home shows Home on [data-back]');
+      await p.locator('#main [data-back]').click();
+      await p.locator('#aireview-banner').waitFor({ state: 'visible' });
+      check(new URL(p.url()).pathname === '/', '360px /ideas [data-back] pops back to Home');
+
+      // 4b. Monogram 44x44 & 200% text zoom geometry
+      await fx.go(p, '/ideas');
+      await p.locator('[data-ideagroup="0"]').waitFor({ state: 'visible' });
+      await p.locator('#ideas-ai-run').click();
+      await p.locator('[data-aicolcard="0"]').waitFor({ state: 'visible' });
+      const geo1 = await p.evaluate(() => {
+        const thumbs = [...document.querySelectorAll('.ideas-item-head .thumb.mono')].map((el) => {
+          const r = el.getBoundingClientRect();
+          return { w: r.width, h: r.height };
+        });
+        return { overflowX: document.documentElement.scrollWidth - innerWidth, thumbs };
+      });
+      check(geo1.overflowX === 0, `360px /ideas 100% zoom has 0 overflow (got ${geo1.overflowX})`);
+      check(geo1.thumbs.length > 0 && geo1.thumbs.every((t) => t.w >= 43.5 && t.h >= 43.5), `360px /ideas monograms stay 44x44 (${JSON.stringify(geo1.thumbs)})`);
+
+      await textZoom(p, 2);
+      await p.waitForTimeout(150);
+      const geo2 = await p.evaluate(() => {
+        const bodyR = document.querySelector('#ideas-body').getBoundingClientRect();
+        const cards = [...document.querySelectorAll('.ideas-item-card')].map((c) => {
+          const r = c.getBoundingClientRect();
+          const gr = c.querySelector('.ideas-item-head .grow')?.getBoundingClientRect();
+          const th = c.querySelector('.ideas-item-head .thumb.mono')?.getBoundingClientRect();
+          return { right: r.right, bodyRight: bodyR.right, growW: gr ? gr.width : 0, thumbW: th ? th.width : 0, thumbH: th ? th.height : 0 };
+        });
+        const rows = [...document.querySelectorAll('.ideas-album-row, .ideas-missing-row')].map((el) => ({
+          cls: el.className,
+          right: el.getBoundingClientRect().right,
+          bodyRight: bodyR.right,
+        }));
+        return { overflowX: document.documentElement.scrollWidth - innerWidth, cards, rows };
+      });
+      check(geo2.overflowX === 0, `360px /ideas 200% zoom has 0 overflow (got ${geo2.overflowX})`);
+      check(geo2.cards.every((c) => c.right <= c.bodyRight + 1 && c.growW >= 180 && c.thumbW >= 43.5 && c.thumbH >= 43.5), `360px /ideas 200% zoom keeps cards inside column, grow >= 180 px, and 44x44 monograms (${JSON.stringify(geo2.cards)})`);
+      check(geo2.rows.length >= 2 && geo2.rows.every((r) => r.right <= r.bodyRight + 1), `360px /ideas 200% zoom wraps missing album and missing music rows inside column (${JSON.stringify(geo2.rows)})`);
+
+      // 4c. Keyboard focus preservation on #ideas-retry, #ideas-ai-run / #ideas-ai-stop, and Not this
+      reviewStatus = 500;
+      await fx.go(p, '/ideas');
+      await p.locator('#ideas-retry').waitFor({ state: 'visible' });
+      await p.locator('#ideas-retry').focus();
+      await p.keyboard.press('Enter');
+      await p.locator('#ideas-retry').waitFor({ state: 'visible' });
+      await p.waitForTimeout(50);
+      check(await p.evaluate(() => document.activeElement?.id === 'ideas-retry'), '360px /ideas #ideas-retry keeps focus after repeated failure');
+
+      reviewStatus = 200;
+      await p.keyboard.press('Enter');
+      await p.locator('[data-ideagroup="0"]').waitFor({ state: 'visible' });
+      check(await p.evaluate(() => !!document.activeElement && document.activeElement !== document.body && document.querySelector('#main').contains(document.activeElement)), '360px /ideas #ideas-retry moves focus into recovered page');
+
+      let relAsk;
+      const askGate = new Promise((r) => { relAsk = r; });
+      holdAsk = { wait: () => askGate, release: () => relAsk && relAsk() };
+      await p.locator('#ideas-ai-run').focus();
+      await p.keyboard.press('Enter');
+      await p.locator('#ideas-ai-stop').waitFor({ state: 'visible' });
+      check(await p.evaluate(() => document.activeElement?.id === 'ideas-ai-run' && document.activeElement.getAttribute('aria-disabled') === 'true'), '360px /ideas #ideas-ai-run stays focused with aria-disabled while loading');
+      relAsk();
+      await p.locator('[data-aicolcard="0"]').waitFor({ state: 'visible' });
+      await p.waitForFunction(() => {
+        const b = document.getElementById('ideas-ai-run');
+        return !!b && !b.hasAttribute('aria-disabled') && !b.hasAttribute('aria-busy') && !b.classList.contains('is-busy');
+      });
+      check(await p.evaluate(() => {
+        const b = document.getElementById('ideas-ai-run');
+        return document.activeElement === b && !b.hasAttribute('aria-disabled') && !b.hasAttribute('aria-busy');
+      }), '360px /ideas #ideas-ai-run keeps focus and clears busy attributes when AI review completes');
+
+      let relStop;
+      const stopGate = new Promise((r) => { relStop = r; });
+      holdAsk = { wait: () => stopGate, release: () => relStop && relStop() };
+      await p.locator('#ideas-ai-run').focus();
+      await p.keyboard.press('Enter');
+      await p.locator('#ideas-ai-stop').waitFor({ state: 'visible' });
+      await p.locator('#ideas-ai-stop').focus();
+      await p.keyboard.press('Enter');
+      await p.locator('#ideas-ai-retry').waitFor({ state: 'visible' });
+      await p.waitForFunction(() => {
+        const b = document.getElementById('ideas-ai-run');
+        return !!b && !b.hasAttribute('aria-disabled') && !b.hasAttribute('aria-busy') && !b.classList.contains('is-busy');
+      });
+      check(await p.evaluate(() => {
+        const b = document.getElementById('ideas-ai-run');
+        return document.activeElement?.id === 'ideas-ai-retry' && !!b && !b.hasAttribute('aria-disabled') && !b.hasAttribute('aria-busy');
+      }), '360px /ideas #ideas-ai-stop moves focus to #ideas-ai-retry and clears busy attributes');
+      holdAsk = null;
+
+      const groupsBefore = await p.locator('[data-ideagroup]').count();
+      await p.locator('[data-ideagroup="0"] [data-ideanotthis]').focus();
+      await p.keyboard.press('Enter');
+      await p.waitForFunction((n) => document.querySelectorAll('[data-ideagroup]').length === n - 1, groupsBefore);
+      await p.waitForTimeout(50);
+      check(await p.evaluate(() => !!document.activeElement && document.activeElement !== document.body && document.querySelector('#main').contains(document.activeElement)), '360px /ideas Not this keeps keyboard focus inside #main after removing card');
+
+      check(errors.length === 0, `360px /ideas zero page errors (${errors.join('; ')})`);
       await run.context.close();
     }
   } finally {

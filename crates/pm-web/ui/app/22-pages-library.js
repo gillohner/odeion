@@ -35,9 +35,10 @@
           { const ha = $('#h-ask', main); if (ha) ha.onclick = () => openAskDialog(); }
           mountAiReviewBanner($('#h-aireview', main));
           state.drawnPage = 'home';
-          if (state.homeEdit) wireLayoutEditor(main, { view: 'home', defs: homeDefs, ordered, lay, btnPrefix: 'h', stateKey: 'homeLayout', savedKey: 'homeSaved', editKey: 'homeEdit', prefKey: 'home_layout', preserveForeign: true });
+          if (state.homeEdit) wireLayoutEditor(main, { id: 'h-edit', view: 'home', defs: homeDefs, ordered, lay, btnPrefix: 'h', editBtnId: 'hedit', stateKey: 'homeLayout', savedKey: 'homeSaved', editKey: 'homeEdit', prefKey: 'home_layout', preserveForeign: true });
           const hedit = $('#hedit');
-          hedit.onclick = () => { state.homeEdit = !state.homeEdit; render(); };
+          hedit.onclick = () => { setLayoutFocus('home', 'editBtn', null, document.activeElement === hedit); state.homeEdit = !state.homeEdit; render(); };
+          applyLayoutFocus(main, 'home', 'h', 'hedit', true);
           $('#h-discover-link').onclick = () => setView('search');
           bindShuffleMine(main);
 
@@ -88,11 +89,11 @@
 
           // Collections row
           if (visible.includes('collections')) {
-            rowChecks.push(api('GET', '/playlists').then((pls) => {
-              state.playlists = pls || [];
+            const drawCollections = () => {
+              const pls = state.playlists || [];
               const el = $('#h-collections .hbody', main);
               if (!el || !here()) return;
-              const list = (pls || []).slice(0, 12);
+              const list = pls.slice(0, 12);
               homeCount('collections', list.length);
               if (!list.length) { el.parentElement.remove(); return; }
               const plCard = (p) => {
@@ -103,7 +104,11 @@
               el.parentElement.hidden = false; el.parentElement.classList.add('fadein');
               $$('[data-pl]', el).forEach((t) => { t.onclick = (e) => { if (!e.target.closest('[data-plplay]')) setView('playlist', t.dataset.pl); }; keyAct(t, () => setView('playlist', t.dataset.pl)); });
               $$('[data-plplay]', el).forEach((b) => { b.onclick = (e) => { e.stopPropagation(); return playPlaylist(b.dataset.plplay); }; keyAct(b); });
-            }).catch(() => { const s = $('#h-collections', main); if (s) s.remove(); }));
+            };
+            rowChecks.push(askPlaylists().then(drawCollections, () => {
+              if (!signedOut() && !accountForgotten && (state.playlists || []).length) drawCollections();
+              else { const s = $('#h-collections', main); if (s && here()) s.remove(); }
+            }));
           }
 
           // Local + phone library/history rows (played, added, forgotten) + service bookmarks in added
@@ -287,9 +292,8 @@
           // A read that didn't answer has Try again, as Home's rows: it asks again in place (the
           // picked tags stay; an answer for a page since left or drawn again draws nothing)
           const el = $('#tagbody'); const cot = $('#tagcotags');
-          const fill = async (place) => {
-            const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch((e) => ({ items: [], tags: [], error: e.message }));
-            if (state.view !== 'tag' || !el.isConnected) return;
+          const tagNav = navGen;
+          const paintTag = (sc) => {
             sc.items = sc.items || []; sc.tags = sc.tags || [];
             // Narrowing further only while another label fits
             const co = labels.length < MATCH_ALL_MAX ? sc.tags.filter(([l]) => !labels.includes(l)).slice(0, 24) : [];
@@ -297,7 +301,40 @@
             $$('[data-tag-add]', cot).forEach((b) => b.onclick = () => setView('tag', [...labels, b.dataset.tagAdd].join(',')));
             el.innerHTML = homeBody(sc, 'tag', true); el.classList.add('fadein'); bindHome(el, sc, true);
             retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); }, false);
+          };
+          const pollTagPending = (attempt = 0) => {
+            if (attempt >= 8 || state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+            const timer = setTimeout(async () => {
+              await waitListFree(() => state.view === 'tag' && navGen === tagNav && el.isConnected);
+              if (state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+              const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch(() => null);
+              if (!sc || state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+              await waitListFree(() => state.view === 'tag' && navGen === tagNav && el.isConnected);
+              if (state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+              const mr = main.getBoundingClientRect();
+              const anchor = main.scrollTop > 0 ? $$('.srow', el).find((r) => r.getBoundingClientRect().bottom >= mr.top) : null;
+              const anchorUri = anchor ? (anchor.dataset.suri || anchor.dataset.tid) : null;
+              const beforeTop = anchor ? anchor.getBoundingClientRect().top : 0;
+              paintTag(sc);
+              if (anchorUri) {
+                const winMatch = (sc.items || []).find((x) => x && (x.uri === anchorUri || x.page === anchorUri || (Array.isArray(x.entry_uris) && x.entry_uris.includes(anchorUri))));
+                const matchUri = winMatch ? (winMatch.uri || winMatch.page || anchorUri) : anchorUri;
+                const matched = $$('.srow', el).find((r) => {
+                  const key = r.dataset.suri || r.dataset.tid;
+                  return key === anchorUri || key === matchUri;
+                });
+                if (matched) { const delta = matched.getBoundingClientRect().top - beforeTop; if (delta) main.scrollTop += delta; }
+              }
+              if (sc.identity_pending) pollTagPending(attempt + 1);
+            }, attempt === 0 ? 150 : Math.min(800, 200 * attempt));
+            if (navCtl) navCtl.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+          };
+          const fill = async (place) => {
+            const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch((e) => ({ items: [], tags: [], error: e.message }));
+            if (state.view !== 'tag' || !el.isConnected) return;
+            paintTag(sc);
             if (place) place('[data-hretry]');
+            if (sc.identity_pending) pollTagPending(0);
           };
           await fill(null);
           break;
@@ -337,16 +374,33 @@
           const place = again ? keepPlace() : null;
           // (drawn again: the other services' rows stay as they are until their new ones come)
           const oldOther = again ? $('#favother', main) : null; const favMine = state.favDraw = (state.favDraw || 0) + 1;
+          let retryNow = null; let pendingFavOther = null;
+          const retryAfterPending = f.other.length > 0 && !(offers('discover') && f.other.length <= 50);
           // (Play songs and Shuffle, as an album's or a collection's Play and Shuffle; Shuffle from two songs)
-          main.innerHTML = pageHead('Bookmarks', favCount, (favTotal > 12 ? filterBox('Filter bookmarks') : '') + (f.tracks.length ? `<button class="btn primary" id="favplay">${icon('play')} Play songs</button>` : '') + (f.tracks.length > 1 ? `<button class="btn" id="favshuffle">${icon('shuffle')} Shuffle</button>` : ''))
+          const favTracks = (f.tracks || []).map((t) => (f.groups && t && t.id != null && Array.isArray(f.groups['track:' + t.id])
+            ? { ...t, entry_uris: f.groups['track:' + t.id] }
+            : t));
+          main.innerHTML = pageHead('Bookmarks', favCount, (favTotal > 12 ? filterBox('Filter bookmarks') : '') + (favTracks.length ? `<button class="btn primary" id="favplay">${icon('play')} Play songs</button>` : '') + (favTracks.length > 1 ? `<button class="btn" id="favshuffle">${icon('shuffle')} Shuffle</button>` : ''))
             + hsNote
             + (none && !(hs && !hs.connected) ? emptyState('bookmark', 'No bookmarks yet', favHowTo(hs), favWayOn(), true) : '')
             + (f.albums.length ? `<section class="section" id="favalbums"><div class="section-head"><h3>Albums</h3></div>${albumGrid(f.albums)}</section>` : '')
             + (f.artists.length ? `<section class="section" id="favartists"><div class="section-head"><h3>Artists</h3></div><div class="chips">${f.artists.map((a) => `<button class="chip" data-artist="${a.id}">${esc(a.name)}</button>`).join('')}</div></section>` : '')
-            + (f.tracks.length ? `<section class="section" id="favsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(f.tracks, { key: 'fav', libGen })}</section>` : '')
+            + (favTracks.length ? `<section class="section" id="favsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(favTracks, { key: 'fav', libGen })}</section>` : '')
             + (f.other.length ? `<section class="section" id="favothersec"><div class="section-head"><h3>From other services</h3></div><div id="favother"><div class="skeleton" style="height:56px"></div></div></section>` : '');
-          lists.fav = f.tracks; bindTrackRows(main, lists); // (its rows work while the rest is still coming)
-          if (oldOther) { const nb = $('#favother', main); if (nb) nb.replaceWith(oldOther); }
+          lists.fav = favTracks; bindTrackRows(main, lists); // (its rows work while the rest is still coming)
+          if (oldOther) {
+            const nb = $('#favother', main);
+            if (nb) nb.replaceWith(oldOther);
+            // Keep a kept Try again button wired to the new draw's refresh/retry while oldOther is on screen.
+            const oldRetry = $('[data-favretry]', oldOther);
+            if (oldRetry) {
+              oldRetry.onclick = async () => {
+                if (state.view !== 'favourites' || state.favDraw !== favMine) return;
+                if (pendingFavOther) await pendingFavOther.catch(() => {});
+                if ((oldRetry.isConnected || retryAfterPending) && state.view === 'favourites' && state.favDraw === favMine && retryNow) return retryNow();
+              };
+            }
+          }
           const hc = $('[data-hsconnect]', main); if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) render(); };
           const fp = $('#favplay'); const fsh = $('#favshuffle');
           const fEl = $('#filter', main);
@@ -390,16 +444,21 @@
             if (pick) { pick.focus({ preventScroll: true }); return; }
             const h = $('.page-head h2', main); if (h) focusPage(h);
           };
-          if (f.tracks.length) {
-            enableSelect($('#favsongs', main), trackSelectItems(f.tracks), {
+          if (favTracks.length) {
+            enableSelect($('#favsongs', main), trackSelectItems(favTracks), {
               remove: async (idx) => {
                 let n = 0;
                 try {
                   for (const k of idx) {
-                    const t = f.tracks[k]; if (!t) continue;
-                    const ref = t.id != null ? { track_id: t.id } : (t.page ? { uri: t.page } : null);
-                    if (!ref) continue;
-                    if (!(await setFavourite(ref, false, true, true))) break;
+                    const t = favTracks[k]; if (!t) continue;
+                    if (Array.isArray(t.entry_uris) && t.entry_uris.length > 1) {
+                      const refs = t.entry_uris.map((u) => (/^track:(\d+)$/.test(u) ? { track_id: Number(u.slice(6)) } : { uri: u }));
+                      if (!(await removeFavourites(refs, true, true))) break;
+                    } else {
+                      const ref = t.id != null ? { track_id: t.id } : (t.page ? { uri: t.page } : null);
+                      if (!ref) continue;
+                      if (!(await setFavourite(ref, false, true, true))) break;
+                    }
                     n++;
                   }
                   if (n) toast(`Removed ${countOf(n, 'songs')} from Bookmarks`);
@@ -438,16 +497,74 @@
             let items = [];
             let runGen = 0;
             const pausedSvc = new Set();
+            const syncFavCount = () => {
+              const c = $('.page-head .count', main);
+              if (!c) return;
+              const txt = [[f.albums, 'albums'], [f.artists, 'artists'], [f.tracks, 'songs']].filter(([l]) => l.length).map(([l, w]) => countOf(l.length, w))
+                .concat(items.length ? [`${fmtCount(items.length)} from other services`] : []).join(' · ') || '';
+              if (txt) c.textContent = txt;
+            };
+            const attachGroups = (it) => {
+              if (!it) return it;
+              const grp = f.groups && it.uri && Array.isArray(f.groups[it.uri]) ? f.groups[it.uri] : null;
+              if (!grp || !grp.length) return it;
+              const merged = [...new Set([...(Array.isArray(it.entry_uris) ? it.entry_uris : []), ...grp])];
+              return { ...it, entry_uris: merged };
+            };
+            // Coalesce rows that share exact identity entry_uris (non-chaining; winner source leads).
+            const coalesceFavItems = (list) => {
+              const out = [];
+              const mergedIdx = new Set();
+              const keyOf = (it) => (it && (it.uri || it.page)) || '';
+              const sameExactGroup = (a, b) => {
+                const ea = Array.isArray(a && a.entry_uris) && a.entry_uris.length > 1 ? a.entry_uris : null;
+                if (!ea) return false;
+                const ka = keyOf(a); const kb = keyOf(b);
+                if (!kb || !ea.includes(kb)) return false;
+                const eb = Array.isArray(b && b.entry_uris) && b.entry_uris.length > 1 ? b.entry_uris : null;
+                return !eb || (ka && eb.includes(ka));
+              };
+              const winScore = (it) => {
+                const wUrl = it && Array.isArray(it.sources) && it.sources.length ? ((it.sources.find((s) => s && s.chosen) || it.sources[0]) || {}).url : null;
+                return (wUrl && keyOf(it) === wUrl ? 2 : 0) + (it && it.title ? 1 : 0);
+              };
+              for (let i = 0; i < list.length; i++) {
+                if (mergedIdx.has(i)) continue;
+                const grp = [list[i]];
+                mergedIdx.add(i);
+                for (let j = i + 1; j < list.length; j++) {
+                  if (mergedIdx.has(j)) continue;
+                  if (sameExactGroup(list[i], list[j]) || sameExactGroup(list[j], list[i])) {
+                    grp.push(list[j]);
+                    mergedIdx.add(j);
+                  }
+                }
+                if (grp.length === 1) { out.push(attachGroups(grp[0])); continue; }
+                let winner = grp[0];
+                for (let g = 1; g < grp.length; g++) {
+                  if (winScore(grp[g]) > winScore(winner)) winner = grp[g];
+                }
+                const allUris = [...new Set(grp.flatMap((x) => [keyOf(x), ...(Array.isArray(x.entry_uris) ? x.entry_uris : [])]).filter(Boolean))];
+                const sources = winner.sources && winner.sources.length ? winner.sources : (grp.find((x) => Array.isArray(x.sources) && x.sources.length)?.sources || []);
+                out.push(attachGroups({ ...winner, entry_uris: allUris, sources }));
+              }
+              return out;
+            };
 
             const syncBannerAndOnline = (box) => {
               const fb = $('#favfailbox', box);
               if (fb) {
+                const hadRetry = fb.contains(document.activeElement);
                 const prevH = fb.offsetHeight;
                 fb.innerHTML = favFailHtml(items);
                 const delta = fb.offsetHeight - prevH;
                 if (delta && main.scrollTop > 0) main.scrollTop += delta;
                 const rb = $('[data-favretry]', fb);
                 if (rb) rb.onclick = () => retryFailed();
+                if (hadRetry && lostFocus()) {
+                  if (rb) rb.focus({ preventScroll: true });
+                  else focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]']);
+                }
               }
               const hasFail = items.some((it) => it && !it.title && it.error && !it.gone);
               if (hasFail && !state.favOnline) {
@@ -482,8 +599,11 @@
                   // Replace inner contents & attributes on the focused row so keyboard focus does not drop during progressive updates.
                   oldEl.className = nextEl.className;
                   oldEl.innerHTML = nextEl.innerHTML;
-                  if (fSel) { const btn = $(fSel, oldEl); if (btn) btn.focus({ preventScroll: true }); }
-                  else if (document.activeElement !== oldEl) oldEl.focus({ preventScroll: true });
+                  if (fSel) {
+                    const btn = $(fSel, oldEl) || $('[data-dmore], [data-dplay]', oldEl);
+                    if (btn) btn.focus({ preventScroll: true });
+                    else focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]', '#favother [data-favretry]']);
+                  } else if (document.activeElement !== oldEl) oldEl.focus({ preventScroll: true });
                   otherEls[idx] = [oldEl, favFilterText(items[idx])];
                 } else {
                   oldEl.replaceWith(nextEl);
@@ -542,6 +662,51 @@
               return vis;
             };
 
+            const redrawCoalesced = (box, nextItems) => {
+              const mr = main.getBoundingClientRect();
+              const anchor = main.scrollTop > 0 ? otherEls.find(([el]) => el && !el.hidden && el.getBoundingClientRect().bottom >= mr.top) : null;
+              const anchorKey = anchor && anchor[0] ? anchor[0].dataset.uri : null;
+              const anchorBefore = anchor && anchor[0] ? anchor[0].getBoundingClientRect().top : 0;
+              const act = document.activeElement;
+              const fRow = act && box.contains(act) ? act.closest('[data-ditem]') : null;
+              const fUri = fRow ? fRow.dataset.uri : null;
+              const fSel = act && fRow ? (act.hasAttribute('data-dplay') ? '[data-dplay]' : act.hasAttribute('data-dmore') ? '[data-dmore]' : null) : null;
+              items = nextItems;
+              box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
+              bindDiscoverRows(items, box);
+              otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), favFilterText(it)]);
+              otherRead = true;
+              syncFavCount();
+              applyFilter();
+              syncBannerAndOnline(box);
+              if (fUri) {
+                const match = items.findIndex((it) => it && (it.uri === fUri || (Array.isArray(it.entry_uris) && it.entry_uris.includes(fUri))));
+                const r = match >= 0 ? $(`[data-ditem="${match}"]`, box) : null;
+                const to = r && fSel ? $(fSel, r) : r;
+                if (to) to.focus({ preventScroll: true });
+              }
+              if (anchorKey) {
+                const aIdx = items.findIndex((it) => it && (it.uri === anchorKey || (Array.isArray(it.entry_uris) && it.entry_uris.includes(anchorKey))));
+                const aEl = aIdx >= 0 ? otherEls[aIdx]?.[0] : null;
+                if (aEl && aEl.isConnected) {
+                  const delta = aEl.getBoundingClientRect().top - anchorBefore;
+                  if (delta) main.scrollTop += delta;
+                }
+              }
+            };
+            const applyBatchUpdates = async (touchedIndices) => {
+              await waitListFree(() => !!aliveFav(), { allowMenu: true });
+              const box = aliveFav();
+              if (!box) return false;
+              const nextItems = coalesceFavItems(items);
+              if (nextItems.length < items.length) {
+                redrawCoalesced(box, nextItems);
+              } else {
+                patchRows(box, touchedIndices);
+                syncBannerAndOnline(box);
+              }
+              return true;
+            };
             const runBatchLoop = async () => {
               const myRun = ++runGen;
               const svcStreak = new Map(); // service -> consecutive error count + first reason across batches
@@ -563,7 +728,7 @@
                 let hardStop = null;
                 for (let k = 0; k < batchIdx.length; k++) {
                   const idx = batchIdx[k];
-                  const res = fresh[k] || { ...items[idx], error: 'Name couldn\u2019t be loaded' };
+                  const res = attachGroups(fresh[k] || { ...items[idx], error: 'Name couldn\u2019t be loaded' });
                   items[idx] = { ...res, loading: false };
                   if (res.stop) hardStop = res.error || 'Name couldn\u2019t be loaded';
                   const svc = favSvcKey(res);
@@ -589,8 +754,7 @@
                       touched.push(j);
                     }
                   }
-                  patchRows(bx2, touched);
-                  syncBannerAndOnline(bx2);
+                  await applyBatchUpdates(touched);
                   return;
                 }
                 if (newPaused.size) {
@@ -602,7 +766,7 @@
                     }
                   }
                 }
-                patchRows(bx2, touched);
+                if (!(await applyBatchUpdates(touched)) || runGen !== myRun) return;
               }
             };
 
@@ -626,61 +790,82 @@
                 syncBannerAndOnline(box);
                 if (offers('discover') && f.other.length <= 50) {
                   const fresh = await describe(failedIdx.map((i) => items[i].uri));
-                  const bx2 = aliveFav();
-                  if (!bx2) return;
+                  if (!aliveFav()) return;
                   for (let k = 0; k < failedIdx.length; k++) {
                     const idx = failedIdx[k];
-                    items[idx] = { ...(fresh[k] || { ...items[idx], error: 'Name couldn\u2019t be loaded' }), loading: false };
+                    items[idx] = { ...attachGroups(fresh[k] || { ...items[idx], error: 'Name couldn\u2019t be loaded' }), loading: false };
                   }
-                  patchRows(bx2, failedIdx);
-                  syncBannerAndOnline(bx2);
+                  if (!(await applyBatchUpdates(failedIdx))) return;
                 } else {
                   await runBatchLoop();
                 }
-                if (hadRetryFocus && !act.acted() && aliveFav() && lostFocus()) {
-                  focusFavFallback(['#favother [data-favretry]', '#favother [data-dmore]', '#favother [data-dplay]']);
+                const bx = aliveFav();
+                if (hadRetryFocus && !act.acted() && bx) {
+                  const rb = $('[data-favretry]', bx);
+                  if (rb && (lostFocus() || bx.contains(document.activeElement))) rb.focus({ preventScroll: true });
+                  else if (lostFocus()) focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]']);
                 }
               } finally {
                 act.stop();
               }
             };
 
+            retryNow = retryFailed;
+
             if (offers('discover') && f.other.length <= 50) {
-              state.favOther = describe(f.other).then((got) => {
+              pendingFavOther = state.favOther = describe(f.other).then(async (got) => {
+                await waitListFree(() => !!aliveFav(), { allowMenu: true });
                 const box = aliveFav(); if (!box) return;
-                items = got;
+                items = coalesceFavItems(got.map(attachGroups));
                 const hadBox = box.contains(document.activeElement);
+                const hadRetry = hadBox && !!document.activeElement?.hasAttribute('data-favretry');
                 const back = hadBox ? keepPlace() : null;
                 box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
                 bindDiscoverRows(items, box);
                 otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), favFilterText(it)]);
                 otherRead = true;
+                syncFavCount();
                 applyFilter();
                 syncBannerAndOnline(box);
                 if (back) back();
-                if (hadBox && lostFocus()) focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]']);
+                if (hadBox && lostFocus()) focusFavFallback(hadRetry ? ['#favother [data-favretry]', '#favother [data-dmore]', '#favother [data-dplay]'] : ['#favother [data-dmore]', '#favother [data-dplay]', '#favother [data-favretry]']);
               });
             } else {
               const cachedChunks = [];
               for (let i = 0; i < f.other.length; i += 500) {
                 cachedChunks.push(describe(f.other.slice(i, i + 500), { cachedOnly: true }));
               }
-              state.favOther = Promise.all(cachedChunks).then((parts) => {
+              pendingFavOther = state.favOther = Promise.all(cachedChunks).then(async (parts) => {
+                await waitListFree(() => !!aliveFav(), { allowMenu: true });
                 const box = aliveFav(); if (!box) return;
-                items = parts.flat().map((it) => (it && !it.title && !it.gone && !it.error ? { ...it, loading: true } : it));
+                items = coalesceFavItems(parts.flat().map((it) => attachGroups(it && !it.title && !it.gone && !it.error ? { ...it, loading: true } : it)));
                 const hadBox = box.contains(document.activeElement);
+                const hadRetry = hadBox && !!document.activeElement?.hasAttribute('data-favretry');
                 const back = hadBox ? keepPlace() : null;
                 box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
                 bindDiscoverRows(items, box);
                 otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), favFilterText(it)]);
                 otherRead = true;
+                syncFavCount();
                 applyFilter();
                 syncBannerAndOnline(box);
                 if (back) back();
-                if (hadBox && lostFocus()) focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]']);
+                if (hadBox && lostFocus()) focusFavFallback(hadRetry ? ['#favother [data-favretry]', '#favother [data-dmore]', '#favother [data-dplay]'] : ['#favother [data-dmore]', '#favother [data-dplay]', '#favother [data-favretry]']);
                 runBatchLoop();
               });
             }
+          }
+          if (f.identity_pending) {
+            const favNav = navGen;
+            const timer = setTimeout(async () => {
+              await waitListFree(() => state.view === 'favourites' && navGen === favNav && state.favDraw === favMine);
+              if (state.view !== 'favourites' || navGen !== favNav || state.favDraw !== favMine) return;
+              await loadFavourites().catch(() => {});
+              await waitListFree(() => state.view === 'favourites' && navGen === favNav && state.favDraw === favMine);
+              if (state.view === 'favourites' && navGen !== favNav && state.favDraw !== favMine) return;
+              if (state.view === 'favourites' && navGen === favNav && state.favDraw === favMine) render();
+            }, 350);
+            if (navCtl) navCtl.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
           }
           break;
         }
@@ -1300,7 +1485,9 @@
             if (redrawing('search')) saveCityDraft(main);
             main.innerHTML = pageHead('Discover', null, `<button class="btn ghost sm" id="dedit" aria-pressed="${!!state.discoverEdit}">${icon('settings')} Edit Discover</button>`) + `<p class="muted small">${hint}</p><div id="sexplore"><div class="skeleton" style="height:180px"></div></div>`;
             state.drawnPage = 'search';
-            $('#dedit', main).onclick = () => { state.discoverEdit = !state.discoverEdit; render(); };
+            const dedit = $('#dedit', main);
+            dedit.onclick = () => { setLayoutFocus('search', 'editBtn', null, document.activeElement === dedit); state.discoverEdit = !state.discoverEdit; render(); };
+            applyLayoutFocus(main, 'search', 'd', 'dedit', true);
             await renderDiscover($('#sexplore', main), api, ordered, lay, !!state.discoverEdit);
             break;
           }

@@ -65,21 +65,33 @@ homeserver, so a node you add later has it too.
   includes a Jamendo client id, and omitted everywhere on the phone otherwise) with no account.
   Podcasts lets you subscribe by RSS address, refresh feeds, resume newest episodes, and mark
   episodes played or unplayed; Internet radio links to the Radio page with featured channels
-  (Radio Paradise and SomaFM) and station search. Every source has its own on/off switch;
-  turning one off hides it from Search, Home and item pages so nothing asks it again until you turn it
-  back on. Your TIDAL and Qobuz sign-ins go to your
+  (Radio Paradise and SomaFM) and station search. You can also connect your own
+  **OpenSubsonic** (Navidrome, Airsonic, Gonic, Ampache, LMS, or another Odeion node),
+  **Jellyfin / Emby**, or **Plex** media server (either by *Sign in with Plex* or server address and
+  token). Remote servers must use `https://` so your address and sign-in stay encrypted; plain
+  `http://` is allowed only for local addresses on your network (`localhost`, `.local`, or a private
+  IP); when roaming onto another network with a saved plain `http://` server, Settings › Music services
+  asks you to confirm the network before sending credentials or playing. Server sign-ins stay on the phone and sync between your devices only through the encrypted
+  sources vault on your homeserver. Every source has its own on/off switch; turning one off hides
+  it from Search, Home and item pages so nothing asks it again until you turn it back on. Your
+  TIDAL and Qobuz sign-ins go to your
   sources vault on your homeserver, encrypted, and your nodes can use them. A sign-in you already made on
   your node shows up on the phone the same way, when the node made it with the same app (the built-in
   one, not a TIDAL client of your own).
-- **Search** finds songs, albums and artists on TIDAL, Qobuz, Jamendo and among your own songs; choose
+- **Search** finds songs, albums and artists on TIDAL, Qobuz, Jamendo, your connected personal
+  servers (OpenSubsonic, Jellyfin, Plex), and among your own songs; choose
   the Internet Archive, Audius, Podcasts or Internet radio chip to search them without slowing down
   everyday search. Their pages, bookmarks, collections and queue work as on a node, and you can
-  download podcast episodes, recordings from Internet Archive items, and songs from TIDAL and Qobuz
-  to keep on this phone (live internet radio is never downloaded).
+  download podcast episodes, recordings from Internet Archive items, and songs from TIDAL, Qobuz,
+  and your personal servers (OpenSubsonic, Jellyfin, Plex) to keep on this phone (live internet radio
+  is never downloaded). You can also import playlists from OpenSubsonic and Jellyfin into private
+  Pubky collections.
 - **Bookmarks** and **listens** are written to your homeserver as your node writes them, and so is the
   streaming quality you choose. Listens follow the listen history setting you chose on your node (off,
-  private or public). What you change while offline goes up at the next sync once the phone is online again: within
-  15 minutes, or at once with your next change.
+  private or public). Songs with the same MusicBrainz recording or ISRC appear once across Search, tag
+  pages, smart collections, and Bookmarks (showing the winning source in your play order), with
+  per-link ISRCs kept in a permanent cache (`isrc-cache.json`). What you change while offline goes up at
+  the next sync once the phone is online again: within 15 minutes, or at once with your next change.
 - **My songs** (the Library tab on a phone, Library or My songs in the sidebar) lists the songs on the phone.
   **Add songs** opens the phone's file picker. The files are copied into the app's own storage, and
   nothing else on the phone sees them. A song you added can be bookmarked, and its plays kept as listens,

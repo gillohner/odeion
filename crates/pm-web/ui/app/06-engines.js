@@ -352,7 +352,7 @@
   // tag stream requests with a tab id and sequence so fast clicks replace earlier downloads cleanly.
   const webPlayId = Math.random().toString(36).slice(2, 10); let webPlaySeq = 0;
   const webStreamUrl = (u) => {
-    if (state.natOn || !/^\/v1\/sources\/(?:tidal|qobuz|jamendo|audius|archive|podcasts|radio)\/stream\//.test(u)) return u;
+    if (state.natOn || !/^\/v1\/sources\/(?:tidal|qobuz|jamendo|audius|archive|subsonic|jellyfin|plex|podcasts|radio)\/stream\//.test(u)) return u;
     webPlaySeq += 1;
     return `${u}${u.includes('?') ? '&' : '?'}pmp=${webPlayId}&pms=${webPlaySeq}`;
   };

@@ -1398,6 +1398,34 @@ pub async fn track_isrc(
     Ok(t["isrc"].as_str().map(str::to_string))
 }
 
+/// One `track:<id>` read returning its item metadata and optional ISRC in a single Qobuz request.
+pub async fn track_detail(
+    http: &reqwest::Client,
+    app: &App,
+    token: &str,
+    id: &str,
+) -> Result<(SourceItem, Option<String>), CallError> {
+    let tid = numeric(id.strip_prefix("track:").unwrap_or(id))?;
+    let t = get_json(http, app, token, "track/get", &[("track_id", tid.to_string())]).await?;
+    let isrc = t["isrc"].as_str().map(str::to_string);
+    let album = t["album"].clone();
+    let item = SourceItem {
+        source: SOURCE_ID.into(),
+        id: format!("track:{tid}"),
+        title: t["title"].as_str().unwrap_or_default().to_string(),
+        creator: artist_of(&t),
+        year: year_of(&album),
+        description: album["title"].as_str().map(|a| format!("From {a}")),
+        licence: None,
+        image: image_of(&album),
+        url: page_url("track", tid),
+        tracks: source_track(&t, &album).into_iter().collect(),
+        library_album_id: None,
+        ..Default::default()
+    };
+    Ok((item, isrc))
+}
+
 /// An album (`album:<id>`, its streamable tracks) or a track (`track:<id>`).
 pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> Result<SourceItem, CallError> {
     if let Some(pid) = id.strip_prefix("playlist:") {
@@ -1431,6 +1459,7 @@ pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> R
             url: page_url("album", aid),
             tracks,
             library_album_id: None,
+            ..Default::default()
         });
     }
     if let Some(tid) = id.strip_prefix("track:") {
@@ -1455,6 +1484,7 @@ pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> R
             url: page_url("track", tid),
             tracks: source_track(&t, &album).into_iter().collect(),
             library_album_id: None,
+            ..Default::default()
         });
     }
     Err(SourceError::bad_request("a Qobuz item is album:<id>, track:<id> or playlist:<id>").into())

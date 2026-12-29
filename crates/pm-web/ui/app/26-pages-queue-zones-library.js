@@ -309,8 +309,9 @@
           { const fr = $('[data-failed] [data-retry]', main); if (fr) fr.onclick = (ev) => busy(fr, () => retryPage(render, null, fr.closest('[data-failed]') || fr), ev); }
           const moveItems = () => zoneList().filter((o) => o.id !== drawnZone).map((o) => ({ label: o.name, icon: 'zone', note: deviceWords(o), run: forDrawn(() => moveTo(o.id)) }));
           // (for the zone the page was drawn for; one save at a time, a second tap while the first is
-          // on its way made a second playlist, and one the node hasn't answered yet says so)
-          const saveQueue = (zid) => saveQueueCollection(zid);
+          // on its way made a second playlist, and one the node hasn't answered yet says so. Named
+          // first, as from Collections; the page stays, and the message opens the new collection.)
+          const saveQueue = (zid) => saveQueueNamed(zid, { open: true });
           const clearQueue = async (zid) => { try { await zoneOp(zid, (t) => api('DELETE', `/zones/${encodeURIComponent(zid)}/queue`, undefined, { signal: t.signal })); refreshQueue(); } catch (e) { toast(e.message, 'error'); } };
           const qaskBtn = $('#qask'); if (qaskBtn) qaskBtn.onclick = () => openAskDialog();
           const qundoBtn = $('#qundo'); if (qundoBtn) qundoBtn.onclick = forDrawn((ev) => busy(qundoBtn, () => undoAiQueue(drawnZone), ev));
@@ -703,7 +704,7 @@
             const acidSaid = again ? acidSays($('#acidout', main)) : null;
             const scanErrsOpen = again && !!$('#scanerrs', main)?.open;
             const oldFix = again ? $('#fixout', main) : null;
-            main.innerHTML = head + libPanel(tab, `<div class="libstatus lsline" role="status"><span class="lsrow">${scanLine.map((t) => lsPart(t)).join('')}${unsureSlot(idUnsure(idSt.st))}</span></div><p class="muted small">Edit a song’s tags or take it out of the library from its ⋯\u00a0menu, an album from the album’s ⋯\u00a0menu. Edits stay on this node; files are never changed.</p>`
+            main.innerHTML = head + libPanel(tab, `<div class="libstatus lsline" role="status"><span class="lsrow">${scanLine.map((t) => lsPart(t)).join('')}${unsureSlot(idUnsure(idSt.st))}</span></div><p class="muted small">Edit a song’s info or take it out of the library from its ⋯\u00a0menu, an album from the album’s ⋯\u00a0menu. Edits stay on this node; files are never changed.</p>`
               + nodeLibraryHtml({ info, folders, ns, shares, drv })
               // (a hidden list it couldn't read says so: the songs taken out are still there to bring back)
               + (hidden.unread ? sGroup('Taken out of the library', unreadRow('the songs taken out of the library', hidden)) : hidden.length ? sGroup('Taken out of the library', hidden.map((h) => sRow(`<code class="path">${esc(h.path.split('/').slice(-2).join('/'))}</code>`, `Taken out ${ago(h.hidden_at)}; the file is still there.`, `<button class="btn sm ghost" data-unhide="${esc(h.path)}">Bring back</button>`)).join('')) : ''));

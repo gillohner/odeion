@@ -5,7 +5,7 @@
 //   * Cancel's word sits within 6 px of the title's distance from the top, and nearer the list than
 //     before (<= 26 px); the button stays 44 px tall, inside the dialog, and a tap on its lowest pixel
 //     still closes the dialog; the dialog doesn't scroll;
-//   * a dialog with Save beside Cancel (Edit tags), forced colours (Cancel drawn as an outlined pill)
+//   * a dialog with Save beside Cancel (Edit song info), forced colours (Cancel drawn as an outlined pill)
 //     and the desktop layout (1280 px) keep their spacing;
 //   * no page errors.
 // Real candidate assets, isolated responses: node tools/ui-phone-dialog-cancel.js [repo] [shots]
@@ -60,11 +60,11 @@ const pick = async (page, tap, text) => { const it = menuItem(page, text); await
       const gone = await page.locator('dialog[open]').waitFor({ state: 'detached', timeout: 3000 }).then(() => true, () => false);
       check(gone, `${tag} ${what}: a tap on Cancel's lowest pixel closes it`);
     }
-    // Edit tags: Save beside Cancel keeps its 16 px above the actions
-    await openMenu(page, true); await pick(page, true, 'Edit tags');
+    // Edit song info: Save beside Cancel keeps its 16 px above the actions
+    await openMenu(page, true); await pick(page, true, 'Edit song info');
     await page.locator('dialog[open] [data-save]').waitFor();
     const e = await measure(page);
-    check(e.actTop === 16, `${tag} Edit tags: Save and Cancel keep their 16 px above (${e.actTop})`);
+    check(e.actTop === 16, `${tag} Edit song info: Save and Cancel keep their 16 px above (${e.actTop})`);
     await page.locator('dialog[open] [data-close]').tap();
     await page.locator('dialog[open]').waitFor({ state: 'detached' });
     // Forced colours: Cancel is an outlined pill there, so it keeps its 16 px above and 24 px below

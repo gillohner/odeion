@@ -42,6 +42,14 @@ pub(crate) struct CachedName {
     pub site: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isrc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     #[serde(default)]
     pub at: i64,
 }
@@ -174,6 +182,10 @@ impl NameCache {
                 kind: resolved_kind,
                 site: resolved_site,
                 playable,
+                album: None,
+                album_id: None,
+                isrc: None,
+                duration_ms: None,
                 at: pm_sources::now_unix(),
             },
         )])
@@ -289,6 +301,8 @@ fn local_song_item(p: &Phone, uri: &str, key: &str, s: &super::songs::Song) -> D
         uri: uri.to_string(),
         title: Some(s.title.clone()),
         artist,
+        album: s.album.clone(),
+        album_id: s.album_id().map(|a| a.to_string()),
         image,
         kind: "track".into(),
         playable: Some(format!("track:{}", s.id)),
@@ -451,6 +465,8 @@ fn cached_item(
         uri: uri.to_string(),
         title: Some(c.title.clone()),
         artist: c.artist.clone(),
+        album: c.album.clone(),
+        album_id: c.album_id.clone(),
         image: c.image.clone(),
         kind: c.kind.clone(),
         site: clean_site(c.site.clone())
@@ -464,12 +480,21 @@ fn cached_item(
     }
 }
 
+#[derive(Clone)]
+struct FetchedMeta {
+    meta: DescribeMeta,
+    album: Option<String>,
+    album_id: Option<String>,
+    isrc: Option<String>,
+    duration_ms: Option<u64>,
+}
+
 fn named_item(
     uri: &str,
     svc: &str,
     kind: &str,
     id: &str,
-    meta: DescribeMeta,
+    fetched: FetchedMeta,
     active: ActiveSources,
 ) -> (DiscoverItem, Option<(String, CachedName)>) {
     let key = cache_key(uri);
@@ -477,8 +502,13 @@ fn named_item(
     let (plays_from, connect) = access_fields(svc, kind, id, &page, active);
     let site = service_label(svc).to_string();
     let playable = playable_uri(svc, kind, id);
+    let meta = fetched.meta;
     let title = (!meta.title.trim().is_empty()).then_some(meta.title);
     let error = title.is_none().then(|| format!("{site} gave no title"));
+    let isrc = fetched
+        .isrc
+        .as_deref()
+        .and_then(pm_pubky::song_identity::validated_isrc);
     let cached = title.as_ref().map(|t| {
         (
             key,
@@ -489,6 +519,10 @@ fn named_item(
                 kind: kind.to_string(),
                 site: Some(site.clone()),
                 playable: playable.clone(),
+                album: fetched.album.clone(),
+                album_id: fetched.album_id.clone(),
+                isrc,
+                duration_ms: fetched.duration_ms,
                 at: pm_sources::now_unix(),
             },
         )
@@ -497,6 +531,8 @@ fn named_item(
         uri: uri.to_string(),
         title,
         artist: meta.artist,
+        album: fetched.album,
+        album_id: fetched.album_id,
         image: meta.image,
         kind: kind.to_string(),
         site: Some(site),
@@ -558,7 +594,7 @@ async fn fetch_service<F, Fut>(
 ) -> ServiceFetchResult
 where
     F: Fn(&'static str, &str) -> Fut,
-    Fut: std::future::Future<Output = Result<DescribeMeta, FetchErr>>,
+    Fut: std::future::Future<Output = Result<FetchedMeta, FetchErr>>,
 {
     let mut out = Vec::with_capacity(jobs.len());
     let mut to_cache = Vec::new();
@@ -690,7 +726,36 @@ async fn fetch_tidal(p: &Arc<Phone>, jobs: Vec<Job>, active: ActiveSources) -> S
         let sess = sess.clone();
         let id = id.to_string();
         async move {
-            let fut = pm_sources::tidal::catalog::describe_item(&http, &base, &sess, kind, &id);
+            let fut = async {
+                if kind == "track" {
+                    let (it, isrc) =
+                        pm_sources::tidal::catalog::track_detail(&http, &base, &sess, &id).await?;
+                    let first = it.tracks.first();
+                    Ok::<_, pm_sources::SourceError>(FetchedMeta {
+                        meta: DescribeMeta {
+                            title: it.title,
+                            artist: first.and_then(|t| t.artist.clone()).or(it.creator),
+                            image: first.and_then(|t| t.image.clone()).or(it.image),
+                        },
+                        album: first.and_then(|t| t.album.clone()),
+                        album_id: first
+                            .and_then(|t| t.album_url.as_deref())
+                            .map(super::item::page_id_of_url),
+                        isrc,
+                        duration_ms: first.and_then(|t| t.duration_ms),
+                    })
+                } else {
+                    let meta =
+                        pm_sources::tidal::catalog::describe_item(&http, &base, &sess, kind, &id).await?;
+                    Ok::<_, pm_sources::SourceError>(FetchedMeta {
+                        meta,
+                        album: None,
+                        album_id: None,
+                        isrc: None,
+                        duration_ms: None,
+                    })
+                }
+            };
             match tokio::time::timeout(LOOKUP_TIMEOUT, fut).await {
                 Ok(Ok(meta)) => Ok(meta),
                 Ok(Err(e)) if e.status == StatusCode::NOT_FOUND => {
@@ -743,7 +808,34 @@ async fn fetch_qobuz(p: &Arc<Phone>, jobs: Vec<Job>, active: ActiveSources) -> S
         let token = sess.token.clone();
         let id = id.to_string();
         async move {
-            let fut = pm_sources::qobuz::describe_item(&http, &app, &token, kind, &id);
+            let fut = async {
+                if kind == "track" {
+                    let (it, isrc) = pm_sources::qobuz::track_detail(&http, &app, &token, &id).await?;
+                    let first = it.tracks.first();
+                    Ok(FetchedMeta {
+                        meta: DescribeMeta {
+                            title: it.title,
+                            artist: first.and_then(|t| t.artist.clone()).or(it.creator),
+                            image: first.and_then(|t| t.image.clone()).or(it.image),
+                        },
+                        album: first.and_then(|t| t.album.clone()),
+                        album_id: first
+                            .and_then(|t| t.album_url.as_deref())
+                            .map(super::item::page_id_of_url),
+                        isrc,
+                        duration_ms: first.and_then(|t| t.duration_ms),
+                    })
+                } else {
+                    let meta = pm_sources::qobuz::describe_item(&http, &app, &token, kind, &id).await?;
+                    Ok(FetchedMeta {
+                        meta,
+                        album: None,
+                        album_id: None,
+                        isrc: None,
+                        duration_ms: None,
+                    })
+                }
+            };
             match tokio::time::timeout(LOOKUP_TIMEOUT, fut).await {
                 Ok(Ok(meta)) => Ok(meta),
                 Ok(Err(call_err)) => {
@@ -787,19 +879,31 @@ async fn fetch_free(
         async move {
             match tokio::time::timeout(LOOKUP_TIMEOUT, read_item(&p, svc, &item_id)).await {
                 Ok(Ok(it)) => {
+                    let first = it.tracks.first();
                     let artist = it
                         .creator
                         .clone()
-                        .or_else(|| it.tracks.first().and_then(|t| t.artist.clone()));
+                        .or_else(|| first.and_then(|t| t.artist.clone()));
+                    let album = first.and_then(|t| t.album.clone());
+                    let album_id = first
+                        .and_then(|t| t.album_url.as_deref())
+                        .map(super::item::page_id_of_url);
+                    let duration_ms = first.and_then(|t| t.duration_ms);
                     let title = if kind == "track" && it.tracks.len() == 1 {
                         it.tracks[0].title.clone()
                     } else {
                         it.title
                     };
-                    Ok(DescribeMeta {
-                        title,
-                        artist,
-                        image: it.image,
+                    Ok(FetchedMeta {
+                        meta: DescribeMeta {
+                            title,
+                            artist,
+                            image: it.image,
+                        },
+                        album,
+                        album_id,
+                        isrc: None,
+                        duration_ms,
                     })
                 }
                 Ok(Err(e)) if e.status == StatusCode::NOT_FOUND => {
@@ -935,6 +1039,23 @@ pub(crate) async fn describe(
         combined_cache.extend(j_cache);
         combined_cache.extend(a_cache);
         combined_cache.extend(r_cache);
+        for (k, c) in &combined_cache {
+            if c.kind == "track" {
+                p.isrc_cache.save_link(
+                    k,
+                    c.isrc.as_deref(),
+                    None,
+                    Some(&super::song_ids::CachedLinkMeta {
+                        title: Some(c.title.clone()),
+                        artist: c.artist.clone(),
+                        album: c.album.clone(),
+                        album_id: c.album_id.clone(),
+                        image: c.image.clone(),
+                        duration_ms: c.duration_ms,
+                    }),
+                );
+            }
+        }
         p.names.put_many(combined_cache).await;
     }
 

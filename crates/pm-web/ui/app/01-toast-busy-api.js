@@ -270,7 +270,7 @@
       return null;
     }
     toast.next = null; clearTimeout(toast.nextT);
-    toast.keep = kind === 'error' || action ? performance.now() + 2500 : 0;
+    toast.keep = kind === 'error' || kind === 'warn' || action ? performance.now() + 2500 : 0;
     // (an error interrupts a screen reader, as the errors written into the page do; the rest wait their turn)
     t.setAttribute('role', kind === 'error' ? 'alert' : 'status'); t.setAttribute('aria-live', kind === 'error' ? 'assertive' : 'polite');
     t.textContent = msg;
@@ -285,7 +285,7 @@
     clearTimeout(toast.h);
     // (a toast with an action waits while the pointer or the focus is on it: it goes 4 s after both left)
     // (a 'wait' toast stays until the next toast replaces it: the answer's, or its error)
-    const stay = kind === 'error' ? 6000 : action ? 8000 : 3800;
+    const stay = kind === 'error' || kind === 'warn' ? 6000 : action ? 8000 : 3800;
     const arm = (ms) => { clearTimeout(toast.h); toast.h = setTimeout(hide, ms); };
     if (kind !== 'wait') arm(stay);
     unhook();
@@ -373,13 +373,14 @@
     if (!mark) {
       mark = { ev, n: 0, was: [el.getAttribute('aria-busy'), el.getAttribute('aria-disabled')] };
       el.setAttribute('aria-busy', 'true'); if (ev) el.setAttribute('aria-disabled', 'true'); el.classList.add('is-busy');
-      // (no spinner while a dialog the press opened waits for you, Add to collection… or Edit tags…
+      // (no spinner while a dialog the press opened waits for you, Add to collection… or Edit song info…
       // from a ⋯: it is waiting on your choice, not the node; it turns again if work goes on after the
       // dialog. A dialog it sits in, or one open before the press, doesn't count. Taken off the page,
       // it is no longer looked at.)
+      const delay = ev && ev.type === 'redrawn' && ev.at != null ? Math.max(0, 150 - (Date.now() - ev.at)) : 150;
       const spin = () => { if (!el.isConnected) return; el.classList.toggle('is-spinning', !$$('dialog[open]').some((d) => !d.contains(el) && !dialogsBefore.includes(d))); mark.spin = setTimeout(spin, 150); };
-      mark.spin = setTimeout(spin, 150);
       BUSY.set(el, mark);
+      if (delay === 0) spin(); else mark.spin = setTimeout(spin, delay);
     }
     mark.n++;
     const done = () => {
@@ -408,7 +409,7 @@
     if (!t) return fn.call(self, e);
     if (t.closest('[data-repeat]')) return busy(t, () => fn.call(self, e)); // progress only: every press runs
     const was = BUSY.get(t);
-    if (was && was.ev && was.ev !== e && e.type !== 'change') { e.preventDefault(); return false; }
+    if (was && was.ev && was.ev !== e && e.type !== 'change' && !(e && e._supersede)) { e.preventDefault(); return false; }
     return busy(t, () => fn.call(self, e), e.type === 'change' ? null : e);
   };
   // For a container that handles its controls' events (addEventListener on the container)
@@ -435,7 +436,7 @@
   // Errors in people's words: what happened and what to do, in one line. The node's own wording
   // passes through; raw service answers ("…answered 403 Forbidden: …") are translated, and the raw
   // text stays on the error as `raw` (UX review: wording leaks internals).
-  const SVC_WORDS = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', deezer: 'Deezer', jamendo: 'Jamendo', subsonic: 'Subsonic', jellyfin: 'Jellyfin', archive: 'The Internet Archive', audius: 'Audius', radio: 'The radio directory', pubky: 'Your homeserver', homeserver: 'Your homeserver', pinakes: 'Pinakes', listenbrainz: 'ListenBrainz', lastfm: 'Last.fm', youtube: 'YouTube' };
+  const SVC_WORDS = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', deezer: 'Deezer', jamendo: 'Jamendo', subsonic: 'Subsonic', jellyfin: 'Jellyfin', plex: 'Plex', archive: 'The Internet Archive', audius: 'Audius', radio: 'The radio directory', pubky: 'Your homeserver', homeserver: 'Your homeserver', pinakes: 'Pinakes', listenbrainz: 'ListenBrainz', lastfm: 'Last.fm', youtube: 'YouTube' };
   const SVC_LEAD = { 'last.fm': 'lastfm', 'internet archive': 'archive', 'the internet archive': 'archive', 'youtube search': 'youtube', youtube: 'youtube', 'radio directory': 'radio', 'the radio directory': 'radio', 'your subsonic server': 'subsonic' };
   const NO_SVC_SETTINGS = new Set(['pubky', 'homeserver', 'pinakes', 'listenbrainz', 'lastfm', 'radio', 'archive', 'audius']);
   const isBusyError = (raw) => /answered 429|\b429\b|rate.?limit|too many|\bis busy\b/i.test(String(raw || ''));

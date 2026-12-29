@@ -344,6 +344,13 @@ pub struct Bookmarks {
     /// Every bookmarked canonical URL, for quick "is this bookmarked" checks.
     #[serde(default)]
     pub uris: Vec<String>,
+    /// Merged groups in `other`: maps each representative URL to all underlying bookmarked URIs
+    /// sharing its exact song identity.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub groups: std::collections::HashMap<String, Vec<String>>,
+    /// `true` while link ISRCs or MusicBrainz recordings are still being fetched in the background.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub identity_pending: bool,
     /// A listener's: where their own homeserver stands (personal.rs). The owner's have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub homeserver: Option<PersonalState>,
@@ -808,6 +815,9 @@ pub struct PlaylistSummary {
     /// Made private here, while a public copy on the homeserver could not be removed yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_kept: bool,
+    /// `true` when the queried song (`has_track_id` / `has_uri`) is already present in this collection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already_has: bool,
     /// Up to four distinct album covers of its songs in the library: the playlist's mosaic.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<String>,
@@ -869,6 +879,9 @@ pub struct PlaylistDetail {
     /// only (after the items; never synced). They join the playlist once identified.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_tracks: Vec<Track>,
+    /// Count of newly submitted entries that already matched an item in this collection.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub already_in: usize,
 }
 
 /// What a network scan found, to explain why a device is (not) an output.
@@ -2138,52 +2151,11 @@ pub struct JamendoStatus {
     pub can_sign_in: bool,
 }
 
-// ---- your own Subsonic server as a source (opensubsonic.rs) ----
+// ---- your own Subsonic server as a source (pm_sources::opensubsonic) ----
+pub use pm_sources::opensubsonic::{SubsonicPlaylist, SubsonicServerForm, SubsonicServerView};
 
-/// The connected server as the UI sees it: never the password.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubsonicServerView {
-    pub connected: bool,
-    pub url: Option<String>,
-    pub user: Option<String>,
-    /// "Navidrome", "Gonic", … from the server's own answer.
-    pub name: Option<String>,
-    pub version: Option<String>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct SubsonicServerForm {
-    pub url: String,
-    pub user: String,
-    pub password: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubsonicPlaylist {
-    pub id: String,
-    pub name: String,
-    pub songs: usize,
-}
-
-// ---- Jellyfin (jellyfin.rs) ----
-
-/// The signed-in Jellyfin as the UI sees it: never the token.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct JellyfinView {
-    pub connected: bool,
-    pub url: Option<String>,
-    pub user: Option<String>,
-    pub server_name: Option<String>,
-    pub version: Option<String>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct JellyfinSignIn {
-    pub url: String,
-    pub user: String,
-    #[serde(default)]
-    pub password: String,
-}
+// ---- Jellyfin (pm_sources::jellyfin) ----
+pub use pm_sources::jellyfin::{JellyfinSignIn, JellyfinView};
 
 // ---- ListenBrainz (listenbrainz.rs) ----
 

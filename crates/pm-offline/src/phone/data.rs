@@ -49,6 +49,8 @@ pub struct StoredCollection {
     pub base: Option<Playlist>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pub_retry: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub local_sources: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -537,6 +539,15 @@ pub(crate) fn pubky_config() -> pm_pubky::PmPubkyConfig {
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn has_discovery_override() -> bool {
+    #[cfg(test)]
+    if TEST_DISCOVERY.try_with(|_| ()).is_ok() {
+        return true;
+    }
+    DISCOVERY_OVERRIDE.get().is_some()
+}
+
 pub(crate) fn discovery() -> Option<Arc<pm_pubky::Discovery>> {
     #[cfg(test)]
     if let Ok(d) = TEST_DISCOVERY.try_with(|d| d.clone()) {
@@ -793,9 +804,18 @@ fn fold_bookmarks(entries: impl IntoIterator<Item = (String, i64)>) -> BTreeMap<
     normalized
 }
 
-/// `GET /v1/favourites`: the Bookmarks (the node's shape; on a phone they are links, no library,
-/// plus `track:<id>` aliases in `uris` for local songs matching any normalized bookmark).
-pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>) -> Response {
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct BookmarksQuery {
+    #[serde(default)]
+    merge: Option<String>,
+}
+
+/// `GET /v1/favourites` (and `/v1/bookmarks`): the Bookmarks (the node's shape; on a phone they
+/// are links, no library, plus `track:<id>` aliases in `uris` for local songs matching any
+/// normalized bookmark). With `?merge=1`, merges duplicates by exact identity and play order in
+/// `other` while returning every bookmarked URI in `uris`.
+pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>, Query(q): Query<BookmarksQuery>) -> Response {
+    let merge = matches!(q.merge.as_deref(), Some("1" | "true"));
     let l = match load(&p) {
         Ok(l) => l,
         Err(e) => return super::err(axum::http::StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -804,21 +824,85 @@ pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>) -> Response {
     let mut urls: Vec<(String, i64)> = normalized.into_iter().collect();
     urls.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let mut posts: Vec<String> = Vec::new();
-    let mut other: Vec<String> = Vec::new();
+    let mut raw_other: Vec<String> = Vec::new();
     let mut all: Vec<String> = Vec::with_capacity(urls.len());
     for (u, _) in urls {
+        all.push(u.clone());
         if pm_pubky::schemas::post_uri(&u).is_some() {
-            posts.push(u.clone());
+            posts.push(u);
         } else {
-            other.push(u.clone());
+            raw_other.push(u);
         }
-        all.push(u);
     }
     for id in super::songs::favourite_ids(&p.songs.list(), &l.bookmarks) {
         all.push(format!("track:{id}"));
     }
-    Json(json!({ "tracks": [], "albums": [], "artists": [], "posts": posts, "other": other, "uris": all }))
-        .into_response()
+    let sched_uris: Vec<String> = raw_other
+        .iter()
+        .filter(|u| u.starts_with("http"))
+        .cloned()
+        .collect();
+    let identity_pending = super::song_ids::schedule_links(&p, sched_uris, false);
+
+    let mut other: Vec<String> = Vec::new();
+    let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    if merge {
+        let active = p.active_sources();
+        let order = super::stored_play_order(p.store.as_ref());
+        let mut grouper: pm_pubky::song_identity::IdentityGrouper<Vec<String>> =
+            pm_pubky::song_identity::IdentityGrouper::new();
+        for u in raw_other {
+            let keys = super::song_ids::keys_for_uri(&p, Some(&l), &u, None);
+            grouper.insert_with(&keys, vec![u], |kept, inc| {
+                for x in inc {
+                    if !kept.contains(&x) {
+                        kept.push(x);
+                    }
+                }
+            });
+        }
+
+        let rank_url = |u: &str| -> (usize, usize) {
+            if let Some((svc, _, _)) = super::item::service_item_of_url(u) {
+                let tier = if active.has(svc) { 0usize } else { 1usize };
+                let pos = order.iter().position(|o| o == svc).unwrap_or(usize::MAX);
+                return (tier, pos);
+            }
+            (2, usize::MAX)
+        };
+        for mut g in grouper.finish() {
+            let mut ranked = g.clone();
+            ranked.sort_by_key(|u| rank_url(u));
+            let winner = ranked.into_iter().next().unwrap_or_default();
+            if winner.is_empty() {
+                continue;
+            }
+            if g.len() > 1 {
+                g.sort();
+                g.dedup();
+                groups.insert(winner.clone(), g);
+            }
+            other.push(winner);
+        }
+    } else {
+        other = raw_other;
+    }
+
+    let mut body = json!({
+        "tracks": [],
+        "albums": [],
+        "artists": [],
+        "posts": posts,
+        "other": other,
+        "uris": all,
+    });
+    if !groups.is_empty() {
+        body["groups"] = json!(groups);
+    }
+    if identity_pending {
+        body["identity_pending"] = json!(true);
+    }
+    Json(body).into_response()
 }
 
 async fn bookmark(p: &Arc<Phone>, it: &Item, on: bool) -> Response {
@@ -2973,6 +3057,7 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
                     priv_head: Some(head.edit_id),
                     pub_head: pub_h,
                     pub_retry: false,
+                    local_sources: Default::default(),
                 }),
                 None => non_cols.push((id, head.edit_id)),
             }
@@ -2991,7 +3076,7 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
                 for (id, eid) in non_cols {
                     l.priv_not_collections.insert(id, eid);
                 }
-                for sc in fetched {
+                for mut sc in fetched {
                     l.priv_not_collections.remove(&sc.id);
                     if !pending_ids.contains(&sc.id) && !priv_deleted.contains(&sc.id) {
                         let was_pub = l
@@ -2999,6 +3084,9 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
                             .get(&sc.id)
                             .is_some_and(|c| c.pub_head.is_some() || c.visibility == "public");
                         let turned_priv = was_pub && sc.pub_head.is_none();
+                        if let Some(prev) = l.playlists.get(&sc.id) {
+                            sc.local_sources = prev.local_sources.clone();
+                        }
                         let cid = sc.id.clone();
                         l.playlists.insert(sc.id.clone(), sc);
                         if turned_priv {
@@ -3358,7 +3446,10 @@ mod tests {
         assert!(load(&p).unwrap().pending.is_empty());
         let wait = std::time::Duration::from_millis(50);
         assert!(tokio::time::timeout(wait, p.data_now.notified()).await.is_err());
-        assert_eq!(body(bookmarks(State(p.clone())).await).await["uris"], json!([]));
+        assert_eq!(
+            body(bookmarks(State(p.clone()), Query(Default::default())).await).await["uris"],
+            json!([])
+        );
     }
 
     async fn body(r: Response) -> Value {
@@ -3402,7 +3493,7 @@ mod tests {
         .await;
         assert_eq!(r.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(std::fs::read(path(&p)).unwrap(), cut);
-        let r = bookmarks(State(p.clone())).await;
+        let r = bookmarks(State(p.clone()), Query(Default::default())).await;
         assert_eq!(r.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         // The sync neither writes nor reads the person's data meanwhile (nothing replaces it)
         let s = super::super::stalled::homeserver().await;
@@ -3848,7 +3939,7 @@ mod tests {
         let off = body(super::super::songs::listing(State(p.clone())).await).await;
         assert_eq!(off["favourites"]["track_ids"], json!([1, 2]));
 
-        let favs = body(bookmarks(State(p.clone())).await).await;
+        let favs = body(bookmarks(State(p.clone()), Query(Default::default())).await).await;
         let uris: Vec<&str> = favs["uris"]
             .as_array()
             .unwrap()
@@ -3901,7 +3992,7 @@ mod tests {
 
         let after_off = body(super::super::songs::listing(State(p.clone())).await).await;
         assert_eq!(after_off["favourites"]["track_ids"], json!([]));
-        let after_favs = body(bookmarks(State(p.clone())).await).await;
+        let after_favs = body(bookmarks(State(p.clone()), Query(Default::default())).await).await;
         assert_eq!(after_favs["uris"], json!([]));
         let after_local = load(&p).unwrap();
         assert!(after_local.bookmarks.is_empty());
@@ -3964,7 +4055,7 @@ mod tests {
         .unwrap();
 
         // GET /v1/favourites normalizes legacy post aliases as well as MB/ISRC links.
-        let favs = body(bookmarks(State(p.clone())).await).await;
+        let favs = body(bookmarks(State(p.clone()), Query(Default::default())).await).await;
         assert_eq!(favs["posts"], json!([post_norm]));
         let uris: Vec<&str> = favs["uris"]
             .as_array()

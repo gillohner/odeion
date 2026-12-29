@@ -298,6 +298,33 @@ pub async fn track_isrc(
     Ok(t["isrc"].as_str().map(str::to_string))
 }
 
+/// One `track:<id>` read returning its item metadata and optional ISRC in a single TIDAL request.
+pub async fn track_detail(
+    http: &reqwest::Client,
+    v1_base: &str,
+    sess: &Session,
+    id: &str,
+) -> Result<(SourceItem, Option<String>), SourceError> {
+    let tid = numeric(id.strip_prefix("track:").unwrap_or(id))?;
+    let t = get(http, v1_base, sess, &format!("/tracks/{tid}"), &[]).await?;
+    let isrc = t["isrc"].as_str().map(str::to_string);
+    let item = SourceItem {
+        source: SOURCE_ID.into(),
+        id: format!("track:{tid}"),
+        title: t["title"].as_str().unwrap_or_default().to_string(),
+        creator: artists_of(&t),
+        year: year_of(t["album"]["releaseDate"].as_str()),
+        description: t["album"]["title"].as_str().map(|a| format!("From {a}")),
+        licence: None,
+        image: image(t["album"]["cover"].as_str(), "640x640"),
+        url: page_url("track", tid),
+        tracks: source_track(&t).into_iter().collect(),
+        library_album_id: None,
+        ..Default::default()
+    };
+    Ok((item, isrc))
+}
+
 /// Search: an artist of exactly that name first (at most one), then albums, then songs.
 pub async fn search(
     http: &reqwest::Client,
@@ -393,6 +420,7 @@ pub async fn item(
             url: page_url("track", tid),
             tracks: source_track(&t).into_iter().collect(),
             library_album_id: None,
+            ..Default::default()
         });
     }
     if let Some(pid) = id.strip_prefix("playlist:") {
@@ -423,6 +451,7 @@ pub fn album_item(id: &str, aid: &str, a: &Value, tracks: &Value) -> SourceItem 
             .filter_map(source_track)
             .collect(),
         library_album_id: None,
+        ..Default::default()
     }
 }
 

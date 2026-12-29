@@ -97,6 +97,7 @@ mod tests {
             url: "https://archive.org/details/gd1977".into(),
             tracks: Vec::new(),
             library_album_id: None,
+            ..Default::default()
         };
         let track = SourceTrack {
             title: "Loser".into(),

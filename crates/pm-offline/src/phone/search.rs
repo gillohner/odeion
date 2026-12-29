@@ -73,6 +73,9 @@ pub(crate) fn sources_for(p: &Phone, scope: &str) -> Vec<&'static str> {
         ("jamendo", active.jamendo, true),
         ("audius", active.audius, false),
         ("archive", active.archive, false),
+        ("subsonic", active.subsonic, true),
+        ("jellyfin", active.jellyfin, true),
+        ("plex", active.plex, true),
         ("podcasts", active.podcasts, false),
         ("radio", active.radio, false),
     ]
@@ -117,6 +120,23 @@ async fn one_source(
         "archive" => {
             let base = p.archive_base.read().unwrap().clone();
             pm_sources::archive::search(&p.guarded_http, &base, q, limit).await
+        }
+        "subsonic" => {
+            let srv = super::media_servers::require_subsonic(p)?;
+            let http =
+                super::media_servers::async_http_client(p, pm_sources::opensubsonic::SOURCE_ID, &srv.url)?;
+            pm_sources::opensubsonic::search(&http, &srv, q, limit).await
+        }
+        "jellyfin" => {
+            let srv = super::media_servers::require_jellyfin(p)?;
+            let http = super::media_servers::async_http_client(p, pm_sources::jellyfin::SOURCE_ID, &srv.url)?;
+            pm_sources::jellyfin::search(&http, &srv, q, limit).await
+        }
+        "plex" => {
+            let srv = super::media_servers::require_plex(p)?;
+            let cid = super::media_servers::plex_client_id(p);
+            let http = super::media_servers::plex_async_client(p, &srv)?;
+            pm_sources::plex::search(&http, &cid, &srv, q, limit).await
         }
         "radio" => {
             let dir_base = p.radio_dir_base.read().unwrap().clone();
@@ -308,20 +328,30 @@ fn library(p: &Phone, q: &str, limit: u32) -> Vec<SearchHit> {
     p.songs
         .find(q, limit as usize)
         .into_iter()
-        .map(|s| SearchHit {
-            kind: "song".into(),
-            title: s.title.clone(),
-            subtitle: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
-            image: s
-                .album_id()
-                .filter(|_| s.cover.is_some())
-                .map(|a| format!("/v1/library/albums/{a}/cover")),
-            id: format!("lib-{}", s.id),
-            track_id: Some(s.id),
-            album: s.album.clone(),
-            duration_ms: s.duration_ms.filter(|&d| d > 0),
-            year: s.year,
-            ..Default::default()
+        .map(|s| {
+            let mut keys: Vec<String> = super::song_ids::keys_for_song(p, &s)
+                .to_strings()
+                .into_iter()
+                .filter(|k| k.starts_with("mb:") || k.starts_with("isrc:"))
+                .collect();
+            keys.sort();
+            keys.dedup();
+            SearchHit {
+                kind: "song".into(),
+                title: s.title.clone(),
+                subtitle: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+                image: s
+                    .album_id()
+                    .filter(|_| s.cover.is_some())
+                    .map(|a| format!("/v1/library/albums/{a}/cover")),
+                id: format!("lib-{}", s.id),
+                track_id: Some(s.id),
+                album: s.album.clone(),
+                duration_ms: s.duration_ms.filter(|&d| d > 0),
+                year: s.year,
+                keys,
+                ..Default::default()
+            }
         })
         .collect()
 }
@@ -336,6 +366,7 @@ async fn answer(
 ) -> SourceAnswer {
     let started = Instant::now();
     if source == "library" {
+        super::song_ids::schedule_song_probes(&p, p.songs.list());
         let hits = if !labels.is_empty() {
             library_tagged(&p, &labels, limit, include_suggested)
         } else {
@@ -354,13 +385,60 @@ async fn answer(
     let r = tokio::time::timeout(SOURCE_TIMEOUT, one(&p, source, &q, limit)).await;
     let ms = started.elapsed().as_millis() as u64;
     let (status, error, hits) = match r {
-        Ok(Ok(hits)) => (
-            "ok",
-            None,
-            hits.iter()
-                .filter_map(|h| hit_of(h, pm_sources::pages::page_id))
-                .collect(),
-        ),
+        Ok(Ok(hits)) => {
+            for h in &hits {
+                if h.kind == "track" {
+                    let isrc = h
+                        .isrc
+                        .as_deref()
+                        .and_then(pm_pubky::song_identity::validated_isrc);
+                    if !h.url.is_empty() && (isrc.is_some() || !h.title.is_empty()) {
+                        p.isrc_cache.save_link(
+                            &h.url,
+                            isrc.as_deref(),
+                            None,
+                            Some(&super::song_ids::CachedLinkMeta {
+                                title: (!h.title.is_empty()).then(|| h.title.clone()),
+                                artist: h.creator.clone(),
+                                album: None,
+                                album_id: None,
+                                image: h.image.clone(),
+                                duration_ms: h.duration_ms,
+                            }),
+                        );
+                    }
+                }
+            }
+            (
+                "ok",
+                None,
+                hits.iter()
+                    .filter_map(|h| {
+                        let mut sh = hit_of(h, pm_sources::pages::page_id)?;
+                        if let Some(page) = sh.page.as_deref() {
+                            if let Some(cached) = p.isrc_cache.entry(page) {
+                                if let Some(i) = cached.isrc {
+                                    let k = format!("isrc:{i}");
+                                    if !sh.keys.contains(&k) {
+                                        sh.keys.push(k);
+                                    }
+                                }
+                                if let Some(m) = cached.mbid {
+                                    let isrc_opt = sh.keys.iter().find_map(|k| k.strip_prefix("isrc:"));
+                                    if !isrc_opt.is_some_and(|i| p.isrc_cache.is_multi_recording(i)) {
+                                        let k = format!("mb:{m}");
+                                        if !sh.keys.contains(&k) {
+                                            sh.keys.push(k);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some(sh)
+                    })
+                    .collect(),
+            )
+        }
         Ok(Err(e)) => ("error", Some(e), Vec::new()),
         Err(_) => ("timeout", Some(format!("{source} took too long")), Vec::new()),
     };

@@ -481,6 +481,7 @@ mod tests {
                 },
             ],
             library_album_id: None,
+            ..Default::default()
         };
         let songs = songs_of(&album);
         assert_eq!(songs[1].1.disc_no, Some(2), "its disc too");

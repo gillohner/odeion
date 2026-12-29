@@ -202,6 +202,7 @@ fn album_item(v: &Value) -> Option<SourceItem> {
         url: page_url("album", &id),
         tracks,
         library_album_id: None,
+        ..Default::default()
     })
 }
 
@@ -220,6 +221,7 @@ fn track_item(v: &Value) -> Option<SourceItem> {
         url: page_url("track", &id),
         tracks: track(v, 1, artist.as_deref()).into_iter().collect(),
         library_album_id: None,
+        ..Default::default()
     })
 }
 

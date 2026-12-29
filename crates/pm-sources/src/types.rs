@@ -89,7 +89,7 @@ pub struct SourceTrack {
     pub album_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SourceItem {
     pub source: String,
     pub id: String,
@@ -109,6 +109,12 @@ pub struct SourceItem {
     /// The library album with the same UPC, when you already have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_album_id: Option<i64>,
+    /// Whether tracks beyond the per-page limit were left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// Total tracks on the source when known and greater than the returned tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tracks: Option<usize>,
 }
 
 /// An artist on a streaming service with their albums.
@@ -362,6 +368,16 @@ pub struct DiscoverItem {
     /// Services that have this item but are not connected to this node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connect: Vec<String>,
+    /// All entry URIs merged into this song row, so tag and bookmark removals act on every
+    /// underlying own entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_uris: Vec<String>,
+    /// Available sources ordered by play preference for this merged row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<pm_model::SourceMeta>,
+    /// Tags carried across the merged entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// Other listings of the same song merged into this one (two Pinakes groups, a remaster).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub versions: u32,

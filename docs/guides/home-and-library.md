@@ -59,7 +59,10 @@ already own or bookmark, on a node and in the app without a node:
   (on a node), **Podcasts**, and **New on Pubky**.
 
 Songs already in your library or bookmarks (including your saved songs on TIDAL and Qobuz) are left
-out of the new-music rows on Discover, while **Yours on Pubky** on Home keeps them. Change what
+out of the new-music rows on Discover, while **Yours on Pubky** on Home keeps them. Smart collections,
+tag pages, and **Bookmarks** show one row per song across matching MusicBrainz recordings and ISRCs
+(with the winning source's badge, cover, and album in your play order, and other sources under **⋯ › Sources…**),
+while hand-made collections keep each entry as you added it and note when a song is already in the collection. Change what
 shows on Discover with **Edit Discover** (`discover_layout`, starting from your existing Home row
 order and hidden rows when Discover hasn't been arranged separately). Setting **Make my Home the
 default for everyone** in Settings › This node copies both your Home and Discover layouts.

@@ -26,6 +26,10 @@ use std::sync::{Arc, Mutex};
 const KEEP_DONE: usize = 20;
 /// The most downloads waiting or running at once.
 const MAX_WAITING: usize = 20;
+/// Maximum tracks allowed in one download job.
+const MAX_JOB_TRACKS: usize = 250;
+/// Maximum remaining tracks queued across all active download jobs.
+const MAX_QUEUED_TRACKS: usize = 500;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Job {
@@ -77,6 +81,18 @@ impl Downloads {
             .find(|(j, _)| j.id == id)
             .is_none_or(|(_, c)| c.load(Ordering::SeqCst))
     }
+
+    pub(crate) fn cancel_source(&self, src: &str) {
+        let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        for (j, cancel) in jobs.iter_mut() {
+            if j.source == src {
+                cancel.store(true, Ordering::SeqCst);
+                if j.state == "queued" {
+                    j.state = "cancelled".into();
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,7 +140,9 @@ fn songs_of(it: &SourceItem) -> Vec<(SourceTrack, Meta)> {
                     .artist
                     .clone()
                     .or_else(|| (!collection).then(|| it.creator.clone()).flatten()),
-                album: album.clone(),
+                album: album
+                    .clone()
+                    .or_else(|| single.then(|| t.album.clone()).flatten()),
                 album_artist: (!collection && !single).then(|| it.creator.clone()).flatten(),
                 track_no: (!collection && !single).then_some(t.track_no).flatten(),
                 disc_no: (!collection && !single).then_some(t.disc_no).flatten(),
@@ -142,10 +160,13 @@ pub(crate) async fn start(
     Path(source): Path<String>,
     Json(body): Json<Start>,
 ) -> Response {
-    if !matches!(source.as_str(), "tidal" | "qobuz" | "archive" | "podcasts") {
+    if !matches!(
+        source.as_str(),
+        "tidal" | "qobuz" | "archive" | "podcasts" | "subsonic" | "jellyfin" | "plex"
+    ) {
         return err(
             StatusCode::NOT_FOUND,
-            "downloads are from TIDAL, Qobuz, Internet Archive or Podcasts",
+            "downloads are from TIDAL, Qobuz, Internet Archive, Podcasts or your own server",
         );
     }
     if let Err(e) = p.ensure_source_on(&source) {
@@ -281,13 +302,27 @@ fn enqueue_job(
     title: String,
     songs: Vec<(SourceTrack, Meta)>,
 ) -> Response {
-    let waiting = {
+    if songs.len() > MAX_JOB_TRACKS {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "too many songs to download at once (at most 250 per download)",
+        );
+    }
+    let expected_lineage = super::media_servers::is_media_server(&source)
+        .then(|| super::media_servers::account_lineage(&p, &source));
+    let (waiting, queued_tracks) = {
         let jobs = p.downloads.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        jobs.iter()
-            .filter(|(j, _)| j.state == "queued" || j.state == "running")
-            .count()
+        let mut w = 0usize;
+        let mut t = 0usize;
+        for (j, _) in jobs.iter() {
+            if j.state == "queued" || j.state == "running" {
+                w += 1;
+                t = t.saturating_add(j.total.saturating_sub(j.done.saturating_add(j.failed)));
+            }
+        }
+        (w, t)
     };
-    if waiting >= MAX_WAITING {
+    if waiting >= MAX_WAITING || queued_tracks.saturating_add(songs.len()) > MAX_QUEUED_TRACKS {
         return err(
             StatusCode::TOO_MANY_REQUESTS,
             "wait for the downloads under way to end",
@@ -324,7 +359,7 @@ fn enqueue_job(
         }
     }
     let (p2, id) = (p.clone(), job.id.clone());
-    tokio::spawn(async move { run(p2, id, source, songs).await });
+    tokio::spawn(async move { run(p2, id, source, songs, expected_lineage).await });
     (StatusCode::ACCEPTED, Json(job)).into_response()
 }
 
@@ -351,7 +386,13 @@ pub(crate) async fn cancel(State(p): State<Arc<Phone>>, Path(id): Path<String>) 
     StatusCode::NO_CONTENT.into_response()
 }
 
-async fn run(p: Arc<Phone>, id: String, source: String, songs: Vec<(SourceTrack, Meta)>) {
+async fn run(
+    p: Arc<Phone>,
+    id: String,
+    source: String,
+    songs: Vec<(SourceTrack, Meta)>,
+    expected_lineage: Option<String>,
+) {
     let _one = p.downloads.running.lock().await;
     if p.downloads.cancelled(&id) {
         p.downloads.update(&id, |j| j.state = "cancelled".into());
@@ -363,24 +404,35 @@ async fn run(p: Arc<Phone>, id: String, source: String, songs: Vec<(SourceTrack,
         if p.downloads.cancelled(&id) {
             break;
         }
+        if let Some(ref lin) = expected_lineage {
+            if super::media_servers::account_lineage(&p, &source) != *lin {
+                p.downloads.cancel_source(&source);
+                break;
+            }
+        }
         p.downloads.update(&id, |j| j.current = Some(t.title.clone()));
         // The cover once per album (each song of a collection has its own)
         let pic = match (&cover, &meta.cover) {
             (Some((u, c)), Some(m)) if u == m => c.clone(),
             (_, Some(m)) => {
-                let m2 = m.clone();
-                let allow = p.test_origins.clone();
-                let c =
+                let c = if m.starts_with("/v1/sources/") {
+                    super::media_servers::fetch_cover_for_download(&p, &source, m)
+                        .await
+                        .map(|(mime, data)| (data, mime))
+                } else {
+                    let m2 = m.clone();
+                    let allow = p.test_origins.clone();
                     tokio::task::spawn_blocking(move || download::fetch_cover_blocking_guarded(&m2, &allow))
                         .await
                         .ok()
-                        .flatten();
+                        .flatten()
+                };
                 cover = Some((m.clone(), c.clone()));
                 c
             }
             _ => None,
         };
-        let r = one(&p, &source, &t, &meta, pic, &id).await;
+        let r = one(&p, &source, &t, &meta, pic, &id, expected_lineage.as_deref()).await;
         p.downloads.update(&id, |j| match &r {
             Ok(()) => j.done += 1,
             // (a song left by a Cancel is not one that failed)
@@ -418,6 +470,7 @@ fn download_ext_from(
         Some("ogg" | "oga") => "audio/ogg",
         Some("m4a" | "mp4") => "audio/mp4",
         Some("aac") => "audio/aac",
+        Some("wav") => "audio/wav",
         _ => "audio/mpeg",
     };
     let safe = pm_sources::guarded::safe_audio_mime(raw_ct, fallback).map_err(|m| format!("{label}: {m}"))?;
@@ -427,8 +480,23 @@ fn download_ext_from(
         "audio/ogg" => "ogg",
         "audio/mp4" => "m4a",
         "audio/aac" | "audio/aacp" => "aac",
+        "audio/wav" => "wav",
         _ => "mp3",
     })
+}
+
+fn hint_ext_from_format(fmt: &str) -> Option<&'static str> {
+    let head = fmt.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    match head.as_str() {
+        "flac" => Some("flac"),
+        "opus" => Some("opus"),
+        "ogg" | "vorbis" => Some("ogg"),
+        "m4a" | "alac" | "mp4" => Some("m4a"),
+        "aac" => Some("aac"),
+        "wav" => Some("wav"),
+        "mp3" | "mpeg" => Some("mp3"),
+        _ => None,
+    }
 }
 
 fn tidal_client() -> &'static reqwest::blocking::Client {
@@ -444,6 +512,7 @@ async fn one(
     meta: &Meta,
     cover: Option<Cover>,
     job: &str,
+    expected_lineage: Option<&str>,
 ) -> Result<(), String> {
     let tid = t
         .url
@@ -453,6 +522,11 @@ async fn one(
     let p2 = p.clone();
     let meta = meta.clone();
     let job = job.to_string();
+    if let Some(lin) = expected_lineage {
+        if super::media_servers::account_lineage(p, source) != lin {
+            return Err("cancelled".into());
+        }
+    }
     // The service's answer for the person's own sign-in, read as a play reads it
     // (a Cancel ends the wait for the account's turn too)
     let (p4, this) = (p.clone(), job.clone());
@@ -575,8 +649,121 @@ async fn one(
             let ext = download_ext_from(ct, ext_hint.as_deref(), "Podcasts")?;
             Ok((Box::new(resp) as Box<dyn std::io::Read + Send>, ext))
         })
+    } else if source == "subsonic" {
+        let srv = super::media_servers::require_subsonic(p).map_err(|e| e.message)?;
+        pm_sources::opensubsonic::valid_id(&tid).map_err(|e| e.message)?;
+        let url = pm_sources::opensubsonic::signed_url(&srv, "stream", &[("id", &tid), ("format", "raw")])
+            .map_err(|e| e.to_string())?;
+        let signed_q = url.query().map(str::to_string).unwrap_or_default();
+        let hint = hint_ext_from_format(&t.format);
+        let p_dl = p.clone();
+        let lin_dl = expected_lineage.map(str::to_string);
+        Box::new(move || {
+            if stop() {
+                return Err("cancelled".into());
+            }
+            let client =
+                super::media_servers::blocking_http_client(&p_dl, "subsonic", &srv.url, lin_dl.as_deref())
+                    .map_err(|e| e.message)?;
+            let (resp, ext, _) = super::stream::open_http_blocking_with_client(
+                &client,
+                url.as_str(),
+                &[],
+                hint,
+                "your Subsonic server",
+                &[&signed_q, &srv.password],
+            )
+            .map_err(|f| match f {
+                super::stream::Fetch::Failed(_, m) => m,
+                _ => "your Subsonic server download failed".into(),
+            })?;
+            Ok((Box::new(resp) as Box<dyn std::io::Read + Send>, ext))
+        })
+    } else if source == "jellyfin" {
+        let srv = super::media_servers::require_jellyfin(p).map_err(|e| e.message)?;
+        pm_sources::jellyfin::valid_id(&tid).map_err(|e| e.message)?;
+        let url = pm_sources::jellyfin::stream_url(&srv, &tid);
+        let auth = pm_sources::jellyfin::auth_header(&srv.device_id, Some(&srv.token));
+        let hint = hint_ext_from_format(&t.format);
+        let p_dl = p.clone();
+        let lin_dl = expected_lineage.map(str::to_string);
+        Box::new(move || {
+            if stop() {
+                return Err("cancelled".into());
+            }
+            let client =
+                super::media_servers::blocking_http_client(&p_dl, "jellyfin", &srv.url, lin_dl.as_deref())
+                    .map_err(|e| e.message)?;
+            let (resp, ext, _) = super::stream::open_http_blocking_with_client(
+                &client,
+                &url,
+                &[("Authorization", auth.as_str())],
+                hint,
+                "Jellyfin",
+                &[&srv.token],
+            )
+            .map_err(|f| match f {
+                super::stream::Fetch::Failed(_, m) => m,
+                _ => "Jellyfin download failed".into(),
+            })?;
+            Ok((Box::new(resp) as Box<dyn std::io::Read + Send>, ext))
+        })
+    } else if source == "plex" {
+        let srv = super::media_servers::require_plex(p).map_err(|e| e.message)?;
+        let cid = super::media_servers::plex_client_id(p);
+        let plex_http = super::media_servers::plex_async_client(p, &srv).map_err(|e| e.message)?;
+        let url = pm_sources::plex::track_part_url(&plex_http, &cid, &srv, &tid)
+            .await
+            .map_err(|e| e.message)?;
+        let allow = p.test_origins.clone();
+        let hint = hint_ext_from_format(&t.format);
+        let p_dl = p.clone();
+        let lin_dl = expected_lineage.map(str::to_string);
+        Box::new(move || {
+            if stop() {
+                return Err("cancelled".into());
+            }
+            let plex_headers = [
+                ("X-Plex-Product", pm_sources::plex::PRODUCT),
+                ("X-Plex-Version", env!("CARGO_PKG_VERSION")),
+                ("X-Plex-Client-Identifier", cid.as_str()),
+                ("X-Plex-Token", srv.token.as_str()),
+            ];
+            let (resp, ext, _) = if !srv.owned {
+                pm_sources::guarded::parse_shared_https_url(&url, &allow).map_err(|e| e.message)?;
+                let shared_client = pm_sources::guarded::same_origin_blocking_client(
+                    std::time::Duration::from_secs(120),
+                    allow.clone(),
+                );
+                super::stream::open_http_blocking_with_client(
+                    &shared_client,
+                    &url,
+                    &plex_headers,
+                    hint,
+                    "Plex",
+                    &[&srv.token],
+                )
+            } else {
+                let client =
+                    super::media_servers::blocking_http_client(&p_dl, "plex", &srv.url, lin_dl.as_deref())
+                        .map_err(|e| e.message)?;
+                super::stream::open_http_blocking_with_client(
+                    &client,
+                    &url,
+                    &plex_headers,
+                    hint,
+                    "Plex",
+                    &[&srv.token],
+                )
+            }
+            .map_err(|f| match f {
+                super::stream::Fetch::Failed(_, m) => m,
+                _ => "Plex download failed".into(),
+            })?;
+            Ok((Box::new(resp) as Box<dyn std::io::Read + Send>, ext))
+        })
     } else {
-        return Err("downloads are from TIDAL, Qobuz, Internet Archive or Podcasts".into());
+        return Err("downloads are from TIDAL, Qobuz, Internet Archive, Podcasts or your own server".into());
     };
     let fallback_duration_ms = t.duration_ms.filter(|&d| d > 0);
     let p3 = p.clone();

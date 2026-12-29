@@ -88,10 +88,119 @@ async function collections(browser, width, k) {
   } finally { await context.close(); }
 }
 
+async function suggestions(browser, width, k, kind = 'playlist') {
+  const at = `android-${width} at ${pct(k)} ${kind === 'smart' ? 'Smart' : 'Collection'} suggestions`;
+  const colSummary = { ...fx.summary, id: 'c1', name: 'Evening Set', items: 1, covers: ['/v1/library/albums/7/cover'] };
+  const sugs = {
+    items: [{
+      uri: fx.SONG2,
+      title: 'A Very Long Suggested Song Title For Narrow Phone Screens',
+      artist: 'Sefa, Dr. Peacock',
+      duration_ms: 205000,
+      track_id: 2,
+      plays_from: { service: 'library', label: 'Your library' },
+      reason: 'Same artist and late-night ambient mood',
+    }],
+    total: 2,
+    offset: 0,
+    has_more: true,
+    next_offset: 1,
+  };
+  const { page, context, state } = await fx.create(browser, width, {
+    mobile: true,
+    tracks: [fx.track, fx.track2],
+    collections: [colSummary],
+    fixtures: {
+      '/playlists/c1': { body: { summary: colSummary, playlist: { ...colSummary, items: [{ uri: fx.SONG }] }, tracks: [fx.track], entries: [{ kind: 'track', uri: fx.SONG }], local_tracks: [] } },
+      '/playlists/c1/play-from': { body: fx.pf },
+      '/playlists/c1/suggestions': { body: sugs },
+      '/smart': { body: [{ id: 's1', name: 'Night Ambient Mix', reach: 'me', tags: ['ambient'], rules: [], matches: 'all', sort: 'random', limit: 50 }] },
+      '/smart/s1/tracks': { body: { playlist: { id: 's1', name: 'Night Ambient Mix' }, items: [{ uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', track_id: 1, duration_ms: 240000, plays_from: { service: 'library', label: 'Your library' } }] } },
+      '/smart/s1/suggestions': { body: sugs },
+    },
+  });
+  try {
+    await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+    const boxSel = kind === 'smart' ? '#smsuggest' : '#plsuggest';
+    await fx.go(page, kind === 'smart' ? '/smart/s1' : '/playlist/c1');
+    await page.waitForSelector(`${boxSel} .suggest-list .srow`, { timeout: 10000 });
+    await page.waitForSelector(`${boxSel} #sgsothers`, { timeout: 10000 });
+    if (k !== 1) await textZoom(page, k);
+    await page.waitForTimeout(300);
+    await page.evaluate((sel) => document.querySelector(`${sel} #sgsothers`).scrollIntoView({ block: 'center', behavior: 'instant' }), boxSel);
+    const f = await fit(page, [`${boxSel} #sgsothers`, `${boxSel} .suggest-list .srow`]);
+    check(f.ok, `${at}: Show others and row fit inside the screen (${f.why})`);
+    const m = await page.evaluate((sel) => {
+      const box = document.querySelector(sel);
+      const h = box.querySelector('.section-head h3');
+      const sgs = box.querySelector('#sgsothers');
+      const list = box.querySelector('.suggest-list');
+      const row = list.querySelector('.srow');
+      const grow = row.querySelector('.grow');
+      const acts = row.querySelector('.sg-actions');
+      const add = row.querySelector('.sg-add');
+      const no = row.querySelector('.sg-no');
+      const more = row.querySelector('[data-smore]');
+      const hr = h.getBoundingClientRect();
+      const sr = sgs.getBoundingClientRect();
+      const lr = list.getBoundingClientRect();
+      const gr = grow.getBoundingClientRect();
+      const ar = acts.getBoundingClientRect();
+      const addr = add.getBoundingClientRect();
+      const nr = no.getBoundingClientRect();
+      const mr = more.getBoundingClientRect();
+      const csNo = getComputedStyle(no, '::before');
+      const csAdd = getComputedStyle(add, '::before');
+      const csSgs = getComputedStyle(sgs, '::before');
+      const gapHit = document.elementFromPoint((addr.right + nr.left) / 2, (addr.top + addr.bottom) / 2);
+      return {
+        beside: sr.top < hr.bottom - 1,
+        sgsHeight: sr.height,
+        sgsClipped: sgs.scrollWidth > sgs.clientWidth + 4,
+        sgsSw: sgs.scrollWidth,
+        sgsCw: sgs.clientWidth,
+        listW: lr.width,
+        growW: gr.width,
+        wrapped: ar.top >= gr.bottom - 2,
+        gapAddNo: nr.left - addr.right,
+        gapNoMore: mr.left - nr.right,
+        rowOverlap: ar.right > mr.left + 0.5 || mr.top < gr.bottom - 2 && ar.top >= gr.bottom - 2,
+        noHasBefore: csNo.content !== 'none' && csNo.content !== '',
+        addHasBefore: csAdd.content !== 'none' && csAdd.content !== '',
+        sgsHasBefore: csSgs.content !== 'none' && csSgs.content !== '',
+        gapClear: !!gapHit && !add.contains(gapHit) && !no.contains(gapHit),
+        addH: addr.height,
+        noH: nr.height,
+        moreH: mr.height,
+      };
+    }, boxSel);
+    check(!m.sgsClipped, `${at}: Show others label fits inside its button (scroll=${m.sgsSw}, client=${m.sgsCw})`);
+    check(m.sgsHeight >= 44, `${at}: Show others is >= 44 px tall (${m.sgsHeight.toFixed(1)} px)`);
+    if (k === 1 && width >= 360) check(m.beside, `${at}: Show others stays beside Suggested songs`);
+    if (k >= 2 && width <= 360) check(!m.beside, `${at}: Show others wraps below Suggested songs at ${pct(k)}`);
+    const shouldWrap = width < 360 || k >= 1.3;
+    if (shouldWrap) {
+      check(m.wrapped && m.growW >= m.listW - 24, `${at}: actions wrap below song title so title gets full width (${m.growW.toFixed(0)}/${m.listW.toFixed(0)} px)`);
+    } else {
+      check(!m.wrapped, `${at}: row stays compact on one line at 100%`);
+    }
+    check(m.gapAddNo >= 3.5 && m.gapNoMore >= 5.5 && !m.rowOverlap && !m.noHasBefore && !m.addHasBefore && !m.sgsHasBefore && m.gapClear, `${at}: row buttons stay separated without ::before overlap (add-no=${m.gapAddNo.toFixed(1)}, no-more=${m.gapNoMore.toFixed(1)}, addBefore=${m.addHasBefore}, noBefore=${m.noHasBefore}, sgsBefore=${m.sgsHasBefore}, gapClear=${m.gapClear})`);
+    check(m.addH >= 44 && m.noH >= 44 && m.moreH >= 44, `${at}: row buttons >= 44 px (${m.addH.toFixed(0)}, ${m.noH.toFixed(0)}, ${m.moreH.toFixed(0)})`);
+    await page.screenshot({ path: path.join(SHOTS, `suggestions-${kind}-${width}-${Math.round(k * 100)}pct.png`) });
+    check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch({ args: ZOOM_ARGS });
   try {
-    for (const width of [360, 412]) for (const k of [1, 1.3, 1.5, 2]) { await songs(browser, width, k); await collections(browser, width, k); }
+    for (const width of [360, 412]) for (const k of [1, 1.3, 1.5, 2]) {
+      await songs(browser, width, k);
+      await collections(browser, width, k);
+      await suggestions(browser, width, k, 'playlist');
+    }
+    await suggestions(browser, 320, 2, 'playlist');
+    await suggestions(browser, 360, 2, 'smart');
 
     // Albums and Artists say "Filter" on a phone too, named for their list
     for (const [route, name, opts] of [['/albums', 'Filter albums', { fixtures: { '/library/albums': { body: albums } } }], ['/artists', 'Filter artists', { fixtures: { '/library/artists': { body: artists } } }]]) {

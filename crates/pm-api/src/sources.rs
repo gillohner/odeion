@@ -262,6 +262,30 @@ pub(crate) fn http_client() -> &'static reqwest::blocking::Client {
     CLIENT.get_or_init(|| stream_client_builder(stream_wait()).build().expect("http client"))
 }
 
+fn same_origin_http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        stream_client_builder(stream_wait())
+            .redirect(pm_sources::media_server::same_origin_redirect_policy())
+            .build()
+            .expect("media server http client")
+    })
+}
+
+fn local_same_origin_http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        stream_client_builder(stream_wait())
+            .no_proxy()
+            .dns_resolver(std::sync::Arc::new(
+                pm_sources::media_server::LocalOnlyResolver::default(),
+            ))
+            .redirect(pm_sources::media_server::same_origin_redirect_policy())
+            .build()
+            .expect("local media server http client")
+    })
+}
+
 /// How long a live stream may go silent before the track ends with an error
 /// instead of the zone waiting forever.
 const STREAM_STALL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -558,7 +582,37 @@ pub fn open_http_stream_with(
     headers: &[(String, String)],
     ext_hint: Option<&str>,
 ) -> Result<Box<dyn FrameSource>, SourceError> {
-    open_http_stream_via(http_client(), uri, headers, ext_hint, None)
+    open_http_stream_via(http_client(), uri, headers, ext_hint, None, headers.is_empty())
+}
+
+/// [`open_http_stream`] restricted to same-origin redirects (and never following M3U/PLS playlists)
+/// so personal-server credentials are never forwarded across origins or downgraded to plain HTTP.
+pub fn open_media_server_stream(uri: &str) -> Result<Box<dyn FrameSource>, SourceError> {
+    open_media_server_stream_for(uri, &[], false)
+}
+
+/// [`open_media_server_stream`] with request headers (`Authorization`, `X-Plex-Token`, …) and
+/// optional public-only DNS enforcement for shared third-party Plex servers.
+pub fn open_media_server_stream_for(
+    uri: &str,
+    headers: &[(String, String)],
+    shared_public_only: bool,
+) -> Result<Box<dyn FrameSource>, SourceError> {
+    if shared_public_only {
+        let allow = pm_sources::guarded::TestAllow::default();
+        pm_sources::guarded::parse_shared_https_url(uri, &allow).map_err(|e| SourceError::Open {
+            uri: uri.to_string(),
+            reason: e.message,
+        })?;
+        let client = pm_sources::guarded::same_origin_blocking_client(stream_wait(), allow);
+        return open_http_stream_via(&client, uri, headers, None, None, false);
+    }
+    let client = if uri.starts_with("http://") {
+        local_same_origin_http_client()
+    } else {
+        same_origin_http_client()
+    };
+    open_http_stream_via(client, uri, headers, None, None, false)
 }
 
 /// Whether a fetch for `limit` (an item someone other than the owner queued) may connect to `ip`.
@@ -630,7 +684,7 @@ pub fn open_http_stream_guarded(uri: &str, reach: FetchLimit) -> Result<Box<dyn 
         ));
     }
     let client = guarded_client(reach).map_err(err)?;
-    open_http_stream_via(&client, uri, &[], None, Some(reach))
+    open_http_stream_via(&client, uri, &[], None, Some(reach), true)
 }
 
 /// The most of an M3U or PLS read: a radio playlist is a few lines, and a listener may queue
@@ -705,6 +759,7 @@ fn open_http_stream_via(
     headers: &[(String, String)],
     ext_hint: Option<&str>,
     limit: Option<FetchLimit>,
+    follow_playlists: bool,
 ) -> Result<Box<dyn FrameSource>, SourceError> {
     {
         let err = |reason: String| SourceError::Open {
@@ -728,9 +783,8 @@ fn open_http_stream_via(
                 .unwrap_or("")
                 .to_string();
             if is_playlist(&url, &mime) && hop == 0 {
-                // A request with headers of its own (a drive's bearer token) is for one file,
-                // never a playlist: following one would send them to the host it names
-                if !headers.is_empty() {
+                // Requests with auth headers or personal media servers must never redirect via M3U/PLS.
+                if !follow_playlists || !headers.is_empty() {
                     return Err(err("the file is a playlist, not audio".into()));
                 }
                 let text = read_playlist(resp).map_err(err)?;
@@ -1304,7 +1358,7 @@ mod tests {
         let client = stream_client_builder(wait).build().unwrap();
         let t = std::time::Instant::now();
         let r = within(std::time::Duration::from_secs(10), move || {
-            open_http_stream_via(&client, &url, &[], None, None).map(|_| ())
+            open_http_stream_via(&client, &url, &[], None, None, true).map(|_| ())
         });
         assert!(r.is_err(), "no answer is an error");
         assert!(
@@ -1712,13 +1766,13 @@ mod tests {
         });
         let client = reqwest::blocking::Client::new();
         // Without a length: read to 64 KiB, its stream found (and then not reachable)
-        let e = open_http_stream_via(&client, &url, &[], None, None)
+        let e = open_http_stream_via(&client, &url, &[], None, None, true)
             .err()
             .unwrap()
             .to_string();
         assert!(!e.contains("too big") && !e.contains("no stream URL"), "{e}");
         // With one: refused before reading
-        let e = open_http_stream_via(&client, &url, &[], None, None)
+        let e = open_http_stream_via(&client, &url, &[], None, None, true)
             .err()
             .unwrap()
             .to_string();
@@ -1767,11 +1821,54 @@ mod tests {
         });
         let client = reqwest::blocking::Client::new();
         let headers = [("Authorization".to_string(), "Bearer drive-secret".to_string())];
-        let r = open_http_stream_via(&client, &drive_url, &headers, Some("mp3"), None);
+        let r = open_http_stream_via(&client, &drive_url, &headers, Some("mp3"), None, true);
         assert!(r.is_err(), "a drive file is never a playlist");
         // Not asked at all is fine too
         if let Ok(auth) = seen_rx.recv_timeout(std::time::Duration::from_millis(500)) {
             assert_eq!(auth, None, "the drive's token went to the playlist's server");
         }
+    }
+
+    #[test]
+    fn open_media_server_stream_refuses_playlists() {
+        use std::io::{Read, Write};
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let other_url = format!("http://{}/secret.flac", other.local_addr().unwrap());
+        let (hit_tx, hit_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut c in other.incoming().flatten() {
+                let mut req = [0u8; 256];
+                let _ = c.read(&mut req);
+                let _ = hit_tx.send(true);
+                let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let srv_url = format!("http://{}/stream", srv.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut c in srv.incoming().flatten() {
+                let mut req = [0u8; 1024];
+                let _ = c.read(&mut req);
+                let body = format!("#EXTM3U\n{other_url}\n");
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/x-mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = c.write_all(head.as_bytes());
+                let _ = c.write_all(body.as_bytes());
+            }
+        });
+        let r = open_media_server_stream(&srv_url);
+        let msg = r
+            .err()
+            .expect("media server stream must refuse playlists")
+            .to_string();
+        assert!(msg.contains("playlist"), "unexpected error: {msg}");
+        assert!(
+            hit_rx
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "playlist target URL must never be fetched"
+        );
     }
 }

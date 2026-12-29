@@ -315,6 +315,7 @@ pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, 
             url: format!("https://open.qobuz.com/artist/{artist}"),
             tracks: Vec::new(),
             library_album_id: None,
+            ..Default::default()
         })
     };
     let (what, wait, e) = match tokio::time::timeout(NAME_FOR, asked).await {
@@ -328,6 +329,30 @@ pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, 
         .expect("qobuz misses")
         .insert(key(what), std::time::Instant::now() + wait);
     Err(e)
+}
+
+/// A Qobuz track's ISRC (needs Qobuz on & signed in).
+pub(crate) async fn node_track_isrc(s: &NodeState, id: &str) -> Option<String> {
+    node_track_detail(s, id).await.and_then(|(_, isrc)| isrc)
+}
+
+/// Full detail + ISRC for a single Qobuz track (needs Qobuz on & signed in).
+pub(crate) async fn node_track_detail(s: &NodeState, id: &str) -> Option<(SourceItem, Option<String>)> {
+    numeric(id).ok()?;
+    let (app, sess) = ready(s, &crate::accounts::asking()).ok()?;
+    let res = tokio::time::timeout(
+        ISRC_FOR,
+        pm_sources::qobuz::track_detail(&s.http_client(), &app, &sess.token, id),
+    )
+    .await;
+    match res {
+        Ok(Ok(detail)) => Some(detail),
+        Ok(Err(CallError::Ended(e))) => {
+            update(s, &crate::accounts::asking(), |st| end(st, &e));
+            None
+        }
+        _ => None,
+    }
 }
 
 /// How long a song is looked for by its ISRC.

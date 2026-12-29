@@ -687,6 +687,7 @@ pub(crate) async fn tidal_playlist(s: &NodeState, id: &str) -> Result<SourceItem
                 url: format!("https://tidal.com/browse/playlist/{id}"),
                 tracks,
                 library_album_id: None,
+                ..Default::default()
             })
         })
         .await
