@@ -56,14 +56,15 @@ const dialogName = (page) => page.evaluate(() => { const d = document.querySelec
     // a ⋯ menu
     const more = page.locator('#main .track [data-act="more"]').first();
     check(await more.getAttribute('aria-haspopup') === 'menu' && await more.getAttribute('aria-expanded') === 'false', `${at}: a ⋯ says it has a menu before it was ever opened, closed`);
-    await more.focus(); await page.keyboard.press('Enter'); await sleep(250);
+    // (waits for the menu to show, with a limit: a fixed 250 ms was not enough on a busy CI runner)
+    await more.focus(); await page.keyboard.press('Enter'); await page.waitForSelector('.popover.menu:not([hidden]) .pop-item', { timeout: 5000 }).catch(() => {});
     const menu = await page.evaluate(() => { const m = document.querySelector('.popover.menu:not([hidden])'); if (!m) return null; const items = [...m.querySelectorAll('.pop-item')]; return { role: m.getAttribute('role'), name: m.getAttribute('aria-label'), roles: [...new Set(items.map((b) => b.getAttribute('role')))], n: items.length, titles: [...m.querySelectorAll('.pop-title')].map((t) => t.getAttribute('role')) }; });
     check(!!menu && menu.role === 'menu' && !!menu.name && menu.n > 3 && menu.roles.every((r) => r === 'menuitem' || r === 'menuitemradio'), `${at}: a ⋯ menu is a menu with a name, each item a menu item (${JSON.stringify(menu)})`);
     check(await more.getAttribute('aria-haspopup') === 'menu' && await more.getAttribute('aria-expanded') === 'true', `${at}: its ⋯ says it has a menu, open`);
     await page.keyboard.press('Escape'); await sleep(150);
     check(await more.getAttribute('aria-expanded') === 'false', `${at}: closed again once it is`);
     // (each titled part is a group named by its title; the title itself is not read a second time)
-    await page.focus('#me'); await page.keyboard.press('Enter'); await sleep(250);
+    await page.focus('#me'); await page.keyboard.press('Enter'); await page.waitForSelector('.popover.menu:not([hidden]) .pop-item', { timeout: 5000 }).catch(() => {});
     const parts = await page.evaluate(() => {
       const m = document.querySelector('.popover.menu:not([hidden])'); if (!m) return null;
       const titles = [...m.querySelectorAll('.pop-title')]; const bad = [];

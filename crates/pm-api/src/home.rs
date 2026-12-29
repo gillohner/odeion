@@ -810,6 +810,18 @@ async fn build_for(
         filter_owned_or_bookmarked_songs(s, caller, &mut items);
         items.truncate(limit);
     }
+    let author_lookup_failed = crate::discover::resolve_playlist_authors(
+        s,
+        items.iter_mut().map(|it| (None, it)).collect(),
+        Some(std::time::Duration::from_secs(4)),
+    )
+    .await;
+    let partial = author_lookup_failed
+        && items.iter().any(|it| {
+            it.artist.is_none()
+                && it.kind == "playlist"
+                && crate::discover::post_author_of(None, it).is_some()
+        });
     if name == "tag" && q.suggested != Some(false) {
         let labels: Vec<String> = q
             .labels
@@ -825,6 +837,7 @@ async fn build_for(
         note: items.is_empty().then(|| empty_line.to_string()),
         items,
         tags: if name == "tag" { tags } else { Vec::new() },
+        partial,
         ..Default::default()
     }
 }
@@ -5078,5 +5091,130 @@ mod my_network_tests {
             serde_json::from_slice(&sug_404_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(sug_404["following"][0]["label"], "dub", "{sug_404}");
         assert!(sug_404["network"].as_array().unwrap().is_empty(), "{sug_404}");
+    }
+
+    #[tokio::test]
+    async fn tag_page_resolves_shared_collection_creator_via_nexus() {
+        let _home_lock = crate::tests::HOME_TEST_LOCK.lock().await;
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const ANA: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+        const UNKNOWN: &str = "agjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        let known_id = pm_pubky::v1::id_of(1_700_000_000_000_123);
+        let unknown_id = pm_pubky::v1::id_of(1_700_000_000_000_456);
+        let known_uri = format!("pubky://{ANA}/pub/social/v1/posts/{known_id}");
+        let unknown_uri = format!("pubky://{UNKNOWN}/pub/social/v1/posts/{unknown_id}");
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let known_u = known_uri.clone();
+        let unknown_u = unknown_uri.clone();
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let fail_n = fail.clone();
+        let mock = Router::new()
+            .route(
+                "/v1/search",
+                get(move || {
+                    let known_u = known_u.clone();
+                    let unknown_u = unknown_u.clone();
+                    async move {
+                        Json(serde_json::json!({
+                            "items": [
+                                {
+                                    "id": "col-known",
+                                    "uri": known_u,
+                                    "status": "ok",
+                                    "type": "MusicPlaylist",
+                                    "type_path": ["Thing", "CreativeWork", "MusicPlaylist"],
+                                    "name": "Late Night Dub",
+                                    "artist": null,
+                                    "site": "Pubky",
+                                    "also_on": [],
+                                    "collections": 0
+                                },
+                                {
+                                    "id": "col-unknown",
+                                    "uri": unknown_u,
+                                    "status": "ok",
+                                    "type": "MusicPlaylist",
+                                    "type_path": ["Thing", "CreativeWork", "MusicPlaylist"],
+                                    "name": "Mystery Set",
+                                    "artist": null,
+                                    "site": "Pubky",
+                                    "also_on": [],
+                                    "collections": 0
+                                }
+                            ],
+                            "facets": {"tags": []}
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(move |Json(b): Json<serde_json::Value>| {
+                    let fail_now = fail_n.load(std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        if fail_now {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!([])));
+                        }
+                        let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap();
+                        let list: Vec<_> = ids
+                            .into_iter()
+                            .filter(|id| id == ANA)
+                            .map(|_| {
+                                serde_json::json!({
+                                    "details": {"id": ANA, "name": "Ana", "links": []},
+                                    "relationship": {"following": false, "followed_by": false}
+                                })
+                            })
+                            .collect();
+                        (StatusCode::OK, Json(serde_json::json!(list)))
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, cfg).await;
+        s.set_contact("test@example.org").unwrap();
+        s.set_test_owner(Some(ME));
+        let caller = crate::accounts::Caller {
+            role: crate::accounts::Role::Owner,
+            key: None,
+        };
+        let q = HomeQuery {
+            labels: Some("dub-creator".into()),
+            suggested: Some(false),
+            ..Default::default()
+        };
+
+        // Nexus failing marks the section partial without caching blank creators or showing short keys.
+        let sec_down = cached_section_for(&s, &caller, "tag", &q).await;
+        assert!(sec_down.partial, "{sec_down:?}");
+        assert_eq!(sec_down.items.len(), 2, "{sec_down:?}");
+        assert!(
+            sec_down.items.iter().all(|it| it.artist.is_none()),
+            "Nexus error must not fall back to short key: {sec_down:?}"
+        );
+
+        // Once Nexus answers, retry resolves known names and falls back to short key when unnamed.
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        let sec = cached_section_for(&s, &caller, "tag", &q).await;
+        assert!(!sec.partial, "{sec:?}");
+        assert_eq!(sec.items.len(), 2, "{sec:?}");
+        let known = sec.items.iter().find(|it| it.uri == known_uri).unwrap();
+        assert_eq!(known.artist.as_deref(), Some("Ana"), "{known:?}");
+        let unknown = sec.items.iter().find(|it| it.uri == unknown_uri).unwrap();
+        assert_eq!(
+            unknown.artist.as_deref(),
+            Some(crate::profiles::short(UNKNOWN).as_str()),
+            "{unknown:?}"
+        );
     }
 }

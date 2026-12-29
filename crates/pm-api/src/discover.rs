@@ -78,6 +78,55 @@ async fn name_from_service(s: &NodeState, it: &mut DiscoverItem) -> bool {
 
 /// A row for any card: music links through the library and the resolver,
 /// podcasts and concerts as they are (they open their own page).
+pub(crate) fn post_author_of(cache_uri: Option<&str>, it: &DiscoverItem) -> Option<String> {
+    crate::shared::parse_social_post(&it.uri)
+        .or_else(|| cache_uri.and_then(crate::shared::parse_social_post))
+        .map(|(author, _)| author)
+}
+
+/// Resolve Nexus creator names for shared `MusicPlaylist` cards missing `artist`.
+/// Returns `true` if Nexus failed or timed out so callers know results may be incomplete.
+pub(crate) async fn resolve_playlist_authors<'a>(
+    s: &NodeState,
+    mut items: Vec<(Option<&'a str>, &'a mut DiscoverItem)>,
+    budget: Option<std::time::Duration>,
+) -> bool {
+    let mut author_ids: Vec<String> = items
+        .iter()
+        .filter(|(_, it)| it.artist.is_none() && it.kind == "playlist")
+        .filter_map(|(u, it)| post_author_of(*u, it))
+        .collect();
+    author_ids.sort();
+    author_ids.dedup();
+    if author_ids.is_empty() {
+        return false;
+    }
+    // Only names are read, and listeners ask too: Nexus is not told who looks.
+    let fut = crate::profiles::cards_for_viewer_checked(s, &author_ids, None);
+    let lookup = match budget {
+        Some(b) if b.is_zero() => None,
+        Some(b) => tokio::time::timeout(b, fut).await.ok(),
+        None => Some(fut.await),
+    };
+    let Some(lookup) = lookup else {
+        return true;
+    };
+    let failed = lookup.error.is_some();
+    for (u, it) in &mut items {
+        if it.artist.is_some() || it.kind != "playlist" {
+            continue;
+        }
+        if let Some(author) = post_author_of(*u, it) {
+            if let Some(card) = lookup.cards.get(&author) {
+                if card.known || lookup.error.is_none() {
+                    it.artist = Some(card.name.clone());
+                }
+            }
+        }
+    }
+    failed
+}
+
 pub(crate) fn card_item(acc: &ServiceAccess, lib: &Library, c: &pm_pubky::pinakes::Card) -> DiscoverItem {
     if let Ok(uri) = MusicUri::parse(&c.uri) {
         let d = DiscoveredItem {
@@ -839,60 +888,20 @@ async fn pinakes_cached_lookup(
     if !fresh.is_empty() {
         // Pinakes MusicPlaylist cards may omit artist; resolve the Pubky post author via Nexus
         // (respecting any caller budget) so shared collections display their creator before caching.
-        let post_author = |u: &str, it: &DiscoverItem| {
-            crate::shared::parse_social_post(&it.uri)
-                .or_else(|| crate::shared::parse_social_post(u))
-                .map(|(author, _)| author)
-        };
-        let mut author_ids: Vec<String> = fresh
-            .iter()
-            .filter(|(_, it)| it.artist.is_none() && it.kind == "playlist")
-            .filter_map(|(u, it)| post_author(u, it))
-            .collect();
-        author_ids.sort();
-        author_ids.dedup();
-        let mut author_lookup_failed = false;
-        if !author_ids.is_empty() {
-            // Only names are read, and listeners ask too: Nexus is not told who looks.
-            let fut = crate::profiles::cards_for_viewer_checked(s, &author_ids, None);
-            let lookup = match budget {
-                Some(b) => {
-                    let rem = b.saturating_sub(lookup_started.elapsed());
-                    if rem.is_zero() {
-                        None
-                    } else {
-                        tokio::time::timeout(rem, fut).await.ok()
-                    }
-                }
-                None => Some(fut.await),
-            };
-            if let Some(lookup) = lookup {
-                if lookup.error.is_some() {
-                    author_lookup_failed = true;
-                }
-                for (u, it) in &mut fresh {
-                    if it.artist.is_some() || it.kind != "playlist" {
-                        continue;
-                    }
-                    if let Some(author) = post_author(u, it) {
-                        if let Some(card) = lookup.cards.get(&author) {
-                            if card.known || lookup.error.is_none() {
-                                it.artist = Some(card.name.clone());
-                            }
-                        }
-                    }
-                }
-            } else {
-                author_lookup_failed = true;
-            }
-        }
+        let rem_budget = budget.map(|b| b.saturating_sub(lookup_started.elapsed()));
+        let author_lookup_failed = resolve_playlist_authors(
+            s,
+            fresh.iter_mut().map(|(u, it)| (Some(u.as_str()), it)).collect(),
+            rem_budget,
+        )
+        .await;
         let lib = s.library.lock().expect("library poisoned");
         for (u, it) in &fresh {
             // Do not cache an incomplete shared-collection card for 24 h when Nexus failed or timed out.
             if author_lookup_failed
                 && it.artist.is_none()
                 && it.kind == "playlist"
-                && post_author(u, it).is_some()
+                && post_author_of(Some(u), it).is_some()
             {
                 continue;
             }

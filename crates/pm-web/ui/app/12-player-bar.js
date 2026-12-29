@@ -38,7 +38,8 @@
       : f.lossless && sf ? (long ? `${f.codec} ${kHz(sf.rate_hz)} kHz / ${sf.bits} bit` : `${f.codec} ${kHz(sf.rate_hz)}/${sf.bits}`)
       : `${f.codec}${f.bitrate_kbps ? ` ${f.bitrate_kbps} kbps` : ''}`;
     const tier = f.tier ? ` ${f.tier.charAt(0).toUpperCase()}${f.tier.slice(1)}` : '';
-    const from = f.preview ? 'preview' : svc === 'library' ? 'local file' : svc === 'stream' ? 'stream' : svc === 'download' ? 'downloaded' : `${SERVICE_NAMES[svc] || srcName(svc)}${tier}`;
+    // (in the app's own player, "stream", a library song comes from the node's or the phone's library, not a file here)
+    const from = f.preview ? 'preview' : svc === 'library' ? (f.service === 'stream' ? 'your library' : 'local file') : svc === 'stream' ? 'stream' : svc === 'download' ? 'downloaded' : `${SERVICE_NAMES[svc] || srcName(svc)}${tier}`;
     const conv = sf && of && sf.kind !== 'dsd' && of.kind !== 'dsd' ? (of.rate_hz !== sf.rate_hz ? ` → ${kHz(of.rate_hz)} kHz` : f.lossless && of.bits < sf.bits ? ` → ${of.bits} bit` : '') : '';
     return `${what}${conv} · ${from}`;
   };
@@ -239,7 +240,7 @@
   const svcOfItem = (it) => {
     const u = String((it && it.uri) || ''); const m = /^([a-z]+)(?::(?!\d+\/)|-[^./:]+$)/.exec(u); // 'tidal:…' or an id 'tidal-41', not a host 'spotify-1.com/x' or 'spotify:8080/x'
     if (m && SRC_ACCENT[m[1]]) return m[1];
-    if (/^https?:/.test(u)) { try { const k = srcSvc(new URL(u).host); return SRC_ACCENT[k] ? k : null; } catch { return null; } }
+    if (/^https?:/.test(u)) { const k = urlSvc(u); return k && SRC_ACCENT[k] ? k : null; }
     return null;
   };
   let lastSrc;

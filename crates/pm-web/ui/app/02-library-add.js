@@ -117,19 +117,37 @@
     return library;
   };
   const bindNodeLibrary = (idSt, acid = {}) => {
-      // Fix my files' tags: the list first, then the write
-      const loadFixes = async () => {
+      // Fix my files' tags: the list first, then the write (restore focus if lost when #fixout redraws)
+      const focusFixes = (out) => {
+        const b = $('#fixgo', out) || $('#fixcheck', main);
+        if (b) b.focus({ preventScroll: true });
+      };
+      const loadFixes = async (restore = false, hadFocus = false, act = null, gen = navGen) => {
         const out = $('#fixout'); if (!out) return;
+        const had = hadFocus || out.contains(document.activeElement);
+        const own = act || watchAct(had, out);
+        const place = () => { if ((restore || had) && !own.acted() && gen === navGen && lostFocus()) focusFixes(out); };
         out.innerHTML = '<div class="skeleton" style="height:60px;margin-top:10px"></div>';
-        let r; try { r = await api('GET', '/library/tag-fixes?limit=50'); } catch (e) { out.innerHTML = `<p class="small warn-text">${esc(e.message)}</p>`; return; }
+        let r; try { r = await api('GET', '/library/tag-fixes?limit=50'); } catch (e) { own.stop(); if (!out.isConnected || gen !== navGen) return; out.innerHTML = `<p class="small warn-text">${esc(e.message)}</p>`; place(); return; }
+        own.stop();
+        if (!out.isConnected || gen !== navGen) return;
         const label = (k) => ({ ARTISTS: 'Artists', 'MUSICBRAINZ_TRACKID': 'MusicBrainz song', 'MusicBrainz Track Id': 'MusicBrainz song', 'MUSICBRAINZ_ALBUMID': 'MusicBrainz album', 'MusicBrainz Album Id': 'MusicBrainz album', 'MUSICBRAINZ_ARTISTID': 'MusicBrainz artists', 'MusicBrainz Artist Id': 'MusicBrainz artists', 'ACOUSTID_ID': 'AcoustID', 'Acoustid Id': 'AcoustID' }[k] || k);
-        if (!r.total) { out.innerHTML = `<p class="small muted" style="margin-top:10px">Your files already say everything the node knows.${r.cannot ? ` (${countOf(r.cannot, 'files')} in a format the writer leaves alone.)` : ''}</p>`; return; }
+        if (!r.total) { out.innerHTML = `<p class="small muted" style="margin-top:10px">Your files already say everything the node knows.${r.cannot ? ` (${countOf(r.cannot, 'files')} in a format the writer leaves alone.)` : ''}</p>`; place(); return; }
         out.innerHTML = `<p class="small" style="margin-top:10px">${countOf(r.total, 'files')} would change${r.total > r.files.length ? ` (the first ${r.files.length} below)` : ''}${r.cannot ? `; ${countOf(r.cannot, 'files')} in a format the writer leaves alone` : ''}.</p>
           <div class="set-list fixlist">${r.files.map((f) => `<div class="set-item"><div class="grow"><div class="name">${esc(f.title)}</div><div class="sub">${f.changes.map((c) => `${esc(label(c.key))}: ${c.now.length ? `<s>${esc(c.now.join(' · '))}</s> → ` : ''}${esc(c.then.join(' · '))}`).join('<br>')}</div></div></div>`).join('')}</div>
           <div class="actions" style="margin-top:10px"><button class="btn primary" id="fixgo">Write into ${countOf(r.total, 'files')}</button></div>`;
-        $('#fixgo').onclick = async () => { try { const w = await api('POST', '/library/tag-fixes', {}); toast(`${countOf(w.written, 'files')} fixed${w.skipped.length ? `; ${fmtCount(w.skipped.length)} left as they were` : ''}. Backups: ${w.backup_dir}`); await loadFixes(); } catch (e) { toast(e.message, 'error'); } };
+        $('#fixgo', out).onclick = async () => {
+          const on = out.contains(document.activeElement);
+          const wa = watchAct(on, out);
+          try {
+            const w = await api('POST', '/library/tag-fixes', {});
+            toast(`${countOf(w.written, 'files')} fixed${w.skipped.length ? `; ${fmtCount(w.skipped.length)} left as they were` : ''}. Backups: ${w.backup_dir}`);
+            await loadFixes(true, on, wa, gen);
+          } catch (e) { wa.stop(); toast(e.message, 'error'); }
+        };
+        place();
       };
-      const fc = $('#fixcheck'); if (fc) fc.onclick = loadFixes;
+      const fc = $('#fixcheck'); if (fc) fc.onclick = () => loadFixes();
       $('#scan').onclick = async () => { try { await api('POST', '/library/scan', {}); toast('Scan started'); watchScan({ scanning: true }); } catch (e) { toast(e.message, 'error'); } };
       const addFolder = async () => { const p = $('#folderadd').value.trim(); if (!p) return; try { const r = await api('POST', '/library/folders', { path: p }); const cur = $('#folderadd', main); if (cur && cur.value.trim() === p) cur.value = ''; toast(r.scan_started ? 'Folder added; scanning' : 'Folder added; scanned after the current scan'); watchScan({ scanning: true }); render(); } catch (e) { toast(e.message, 'error'); } };
       $$('[data-dr-login]').forEach((b) => b.onclick = async () => { try { const r = await api('POST', `/library/drives/${b.dataset.drLogin}/login`); try { sessionStorage.setItem('pm.driveLogin', b.dataset.drLogin); } catch { /* storage off */ } location.href = r.url; } catch (e) { toast(e.message, 'error'); } });

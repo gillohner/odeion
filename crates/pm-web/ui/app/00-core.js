@@ -192,14 +192,15 @@
     } catch { /* fall back below on insecure HTTP origins or refused clipboard */ }
     return fallbackCopy(v);
   };
+  const copyWithToast = (v, okMsg = 'Link copied') => copyText(v).then((ok) => toast(ok ? okMsg : 'Couldn’t copy to clipboard', ok ? '' : 'error'));
   document.addEventListener('click', (e) => {
     const b = e.target.closest && e.target.closest('[data-copylink]');
     if (!b) return;
     e.preventDefault();
-    copyText(b.dataset.copylink).then((ok) => toast(ok ? 'Copied' : 'Couldn’t copy to clipboard', ok ? '' : 'error'));
+    copyWithToast(b.dataset.copylink, 'Copied');
   }, true);
   document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-addmusic]'); if (!b) return; e.preventDefault(); setView('add-music'); });
-  document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-copykey]'); if (!b) return; e.preventDefault(); e.stopPropagation(); copyText(b.dataset.copykey).then((ok) => toast(ok ? 'Key copied' : 'Couldn’t copy to clipboard', ok ? '' : 'error')); }, true);
+  document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-copykey]'); if (!b) return; e.preventDefault(); e.stopPropagation(); copyWithToast(b.dataset.copykey, 'Key copied'); }, true);
   const artists = (t) => (t.artists || []).map((a) => a.name).join(', ');
   const hue = (s) => { let h = 0; for (const c of String(s || '')) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
   // The credit Wikipedia's text (CC BY-SA) and a Commons picture need: source, licence and a link to each

@@ -747,6 +747,11 @@ html[data-shell="phone"] .btn.lineact,
 html[data-shell="phone"] .btn.sm.lineact { min-height: 44px; max-width: 100%; white-space: normal; text-align: center; }
 /* (in a source's note the words wrap, not its two-word button) */
 html[data-shell="phone"] .snote .btn.sm.lineact { flex: none; white-space: nowrap; }
+/* Phone: 44 px inline .lineact/.again or failed-notice .btn.sm inside wrapped prose stretch only the line they sit on; stack underneath instead */
+html[data-shell="phone"] :is(.card.small, .notice, p):not([hidden], .hfail, .srcmine-status, .copytotals):has(> .btn:is(.lineact, .again)):not(:has(> p)),
+html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hidden]):has(> .btn.sm):not(:has(> p)) { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2h); }
+html[data-shell="phone"] :is(.card.small, .notice, p):not([hidden], .hfail, .srcmine-status, .copytotals):has(> .btn:is(.lineact, .again)):not(:has(> p)) > .btn,
+html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hidden]):has(> .btn.sm):not(:has(> p)) > .btn { margin: 0; }
 /* The Android app on an old System WebView (index.html's script): only CSS such a WebView knows, so no
    gap, inset or :is() here */
 .webview-note { margin: var(--sp-3) var(--sp-4) 0; font-size: var(--fs-sm); }
@@ -2831,6 +2836,7 @@ html[data-shell="phone"] .listbar select.input { min-height: 44px; padding-top: 
 .art.pl-thumb { width: 44px; height: 44px; flex: none; border-radius: var(--r-sm); font-size: var(--fs-sm); }
 .homeedit .list-row label { display: flex; align-items: center; gap: var(--sp-2h); cursor: pointer; }
 .h-discover-foot { margin-top: var(--sp-5); display: flex; justify-content: flex-start; }
+html[data-shell="phone"] #h-discover-link { min-height: 44px; }
 html[data-shell="phone"] .homeedit .list-row label { min-height: 44px; padding-block: var(--sp-1); }
 /* Phone: Edit Home, Settings › Play from, and Queue row icon buttons keep a 44 px hit area even
    on Layout › Phone with a fine pointer, without moving rows or overlapping Play from's 10 px gap */
@@ -4335,6 +4341,10 @@ html[data-shell="phone"] body.kb-open .player { display: none; }
 #sexplore > * { min-width: 0; }
 #ex-lbwrap:empty { display: none; }
 :is(#tagbody, .hbody, #hsfull) > * + * { margin-top: var(--sp-4); }
+/* A whole page of several kinds names each (homeBody): a kind's rows a little further from the next kind's
+   heading than its own; two grids under one heading (collections) keep the rows' own gap */
+:is(#tagbody, #hsfull) > .hkind + .hkind { margin-top: var(--sp-5); }
+.hkind > :not(.section-head) + :not(.section-head) { margin-top: var(--sp-4); }
 .hcols { min-width: 0; }
 .hpeople { gap: var(--sp-2); }
 .list-row.hperson-row { padding-top: var(--sp-2h); padding-bottom: var(--sp-2h); align-items: flex-start; }

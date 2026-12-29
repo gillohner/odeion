@@ -413,7 +413,7 @@ const waitUntil = async (fn, ms = 15000, step = 25) => {
       {
         let infoReads = 0;
         let scanningNow = true;
-        let fixWrites = 0;
+        let fixWrites = 0; let fixPostCalls = 0; let fixDone = false; let fixGetCalls = 0;
         let fixFail = false; let fixHold = null; let fixPostSeen = null;
         let idPostCount = 0; let idPostHold = null; let idPostSeen = null; let idGetHold = null; let idGetSeen = null;
         let checkHold = null; let idRunning = false; let idFails = 0;
@@ -473,13 +473,18 @@ const waitUntil = async (fn, ms = 15000, step = 25) => {
         });
         let hidden = ['a', 'b', 'c'].map((n) => ({ path: `/mnt/nas/Music/${n}.flac`, hidden_at: 1700000000 }));
         await context.route('**/v1/library/hidden', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: hidden }) : r.fallback()));
-        await context.route('**/v1/library/tag-fixes', async (r) => {
+        await context.route(/\/v1\/library\/tag-fixes(\?.*)?$/, async (r) => {
           if (r.request().method() === 'POST') {
+            fixPostCalls++;
             if (fixPostSeen) fixPostSeen();
             if (fixHold) await fixHold;
             if (fixFail) { fixFail = false; return r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"write failed"}' }); }
             fixWrites++;
             return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ written: 1, skipped: [], backup_dir: '/tmp/bak' }) });
+          }
+          fixGetCalls++;
+          if (fixDone) {
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ total: 0, cannot: 0, files: [] }) });
           }
           return r.fallback();
         });
@@ -524,9 +529,49 @@ const waitUntil = async (fn, ms = 15000, step = 25) => {
             return { text: b?.textContent.trim(), dis: b?.disabled, on: document.activeElement?.id };
           });
           check(fixAfterFail.text === 'Write into 1 file' && !fixAfterFail.dis && fixAfterFail.on === 'fixgo', `${at} failed #fixgo restores original label and keeps focus (${JSON.stringify(fixAfterFail)})`);
-          await page.click('#fixgo');
-          await waitUntil(() => fixWrites > 0, 15000, 50);
-          check(fixWrites === 1, `${at} preserved #fixgo button still submits tag fixes`);
+          // (a) second Enter during fixHold sends nothing, (b) #fixgo survives scan redraw while writing,
+          // and (c) focus returns to #fixgo when fixes remain and #fixcheck once all fixes finish
+          let relOkFix; fixHold = new Promise((res) => { relOkFix = res; });
+          const okSeen = new Promise((res) => { fixPostSeen = res; });
+          const postsBeforeWrite = fixPostCalls;
+          const getsBeforeWrite = fixGetCalls;
+          await page.focus('#fixgo');
+          await page.keyboard.press('Enter');
+          await Promise.race([okSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('2nd POST /library/tag-fixes not seen')), 15000))]);
+          fixPostSeen = null;
+          await page.keyboard.press('Enter');
+          await page.waitForTimeout(150);
+          check(fixPostCalls === postsBeforeWrite + 1, `${at} second Enter on #fixgo during write sends nothing (${postsBeforeWrite} -> ${fixPostCalls})`);
+          await page.evaluate(() => { const se = document.querySelector('#scanerrs'); if (se) se.dataset.before = ''; });
+          await page.waitForSelector('#scanerrs:not([data-before])', { timeout: 15000 });
+          const duringScan = await page.evaluate(() => {
+            const b = document.querySelector('#fixgo');
+            return { exists: !!b, busy: b?.getAttribute('aria-busy'), on: document.activeElement?.id };
+          });
+          check(duringScan.exists && duringScan.busy === 'true' && duringScan.on === 'fixgo', `${at} #fixgo survives scan redraw while writing with busy + focus (${JSON.stringify(duringScan)})`);
+          await page.keyboard.press('Enter');
+          await page.waitForTimeout(150);
+          check(fixPostCalls === postsBeforeWrite + 1, `${at} Enter on #fixgo after scan redraw during write sends nothing (${fixPostCalls})`);
+          relOkFix(); fixHold = null;
+          await waitUntil(() => fixWrites === 1 && fixGetCalls > getsBeforeWrite, 15000, 50);
+          await page.waitForSelector('#fixgo:not([aria-busy])', { timeout: 15000 });
+          const afterWriteMore = await page.evaluate(() => {
+            const b = document.querySelector('#fixgo');
+            return { exists: !!b, busy: b?.getAttribute('aria-busy'), on: document.activeElement?.id };
+          });
+          check(fixWrites === 1 && afterWriteMore.exists && afterWriteMore.busy !== 'true' && afterWriteMore.on === 'fixgo', `${at} preserved #fixgo submits tag fixes and restores focus to #fixgo (${JSON.stringify(afterWriteMore)})`);
+          fixDone = true;
+          const getsBeforeLast = fixGetCalls;
+          if (afterWriteMore.on !== 'fixgo') await page.focus('#fixgo');
+          await page.keyboard.press('Enter');
+          await waitUntil(() => fixWrites === 2 && fixGetCalls > getsBeforeLast, 15000, 50);
+          await page.waitForFunction(() => /already say everything/i.test(document.querySelector('#fixout')?.textContent || ''), null, { timeout: 15000 });
+          const afterWriteDone = await page.evaluate(() => ({
+            fixGo: !!document.querySelector('#fixgo'),
+            on: document.activeElement?.id,
+            text: document.querySelector('#fixout')?.textContent || '',
+          }));
+          check(!afterWriteDone.fixGo && afterWriteDone.on === 'fixcheck' && /already say everything/i.test(afterWriteDone.text), `${at} completing #fixgo write restores focus to #fixcheck (${JSON.stringify(afterWriteDone)})`);
 
           // The song above goes from the taken-out list: the focus stays on the same song's Bring back
           const shownPaths = () => page.evaluate(() => [...document.querySelectorAll('[data-unhide]')].map((b) => b.closest('.set-row').querySelector('code').textContent).join(','));

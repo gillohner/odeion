@@ -126,9 +126,13 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
   // A tablet keeps the player beside the open sheet, and switching speakers resets Up next and Lyrics scroll
   {
     const longQueue = Array.from({ length: 24 }, (_, i) => ({ id: i + 1, uri: `track:${i + 1}`, title: `Song ${i + 1}`, artist: 'Dr. Peacock, Sefa', duration_ms: 210000 }));
-    const zLinn = { ...zone, queue: longQueue, now_playing: { ...np, item: longQueue[0] } };
+    // Both speakers play unsynced lyrics so the 500 ms followLyrics timer on position_ms 61 s cannot race the post-switch
+    // scroll=0 check, and switching back to Study hits cached lyrics synchronously without an intermediate Loading render
+    // dropping keep.lyric (would restore 200 without sameZone).
+    const unsyncedLyrics = { synced: false, source: 'file', lines: lyrics.lines.map(({ text }) => ({ text })) };
+    const zLinn = { ...zone, queue: longQueue, now_playing: { ...np, item: longQueue[2] } };
     const zStudy = { ...zone, id: 'study', name: 'Study', output: 'upnp:study', queue: longQueue, now_playing: { ...np, item: { ...longQueue[1], id: 2, uri: 'track:2' } } };
-    const tabFixtures = { ...fixtures, '/zones': { body: [zLinn, zStudy] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }, { id: 'upnp:study', name: 'Study', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/linn/queue': { body: longQueue }, '/zones/study/queue': { body: longQueue }, '/library/tracks/2/lyrics': { body: lyrics } };
+    const tabFixtures = { ...fixtures, '/zones': { body: [zLinn, zStudy] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }, { id: 'upnp:study', name: 'Study', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/linn/queue': { body: longQueue }, '/zones/study/queue': { body: longQueue }, '/library/tracks/2/lyrics': { body: unsyncedLyrics }, '/library/tracks/3/lyrics': { body: unsyncedLyrics } };
     const { page, context } = await fx.create(browser, 1024, { fixtures: tabFixtures });
     await page.setViewportSize({ width: 1024, height: 768 });
     await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zLinn, zStudy] })); });
@@ -147,13 +151,20 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     check(qScrolled > 0 && qAfterSwitch === 0, `1024: switching speakers with Up next open resets sheet scroll (${qScrolled} -> ${qAfterSwitch})`);
     await page.click('#nowplaying .np-sheet-tabs [data-npsheet="lyrics"]');
     await page.waitForSelector('#nowplaying .lyric-lines .lyric-line');
-    await page.$eval('#nowplaying .lyric-lines', (l) => { l.scrollTop = 200; });
-    const lyScrolled = await page.$eval('#nowplaying .lyric-lines', (l) => l.scrollTop);
     await page.click('#npzone');
     await page.waitForSelector('#zonepop:not([hidden]) [data-zone="linn"]');
     await page.click('#zonepop [data-zone="linn"]');
     await page.waitForFunction(() => document.querySelector('#nowplaying .np-zone-name')?.textContent?.trim() === 'Linn Klimax DS3:UPnP AV', null, { timeout: 5000 });
     await page.waitForSelector('#nowplaying .lyric-lines .lyric-line');
+    await page.$eval('#nowplaying .lyric-lines', (l) => { l.scrollTop = 200; });
+    const lyScrolled = await page.$eval('#nowplaying .lyric-lines', (l) => l.scrollTop);
+    await page.click('#npzone');
+    await page.waitForSelector('#zonepop:not([hidden]) [data-zone="study"]');
+    await page.click('#zonepop [data-zone="study"]');
+    await page.waitForFunction(() => document.querySelector('#nowplaying .np-zone-name')?.textContent?.trim() === 'Study', null, { timeout: 5000 });
+    await page.waitForSelector('#nowplaying .lyric-lines .lyric-line');
+    // Wait past renderLyrics()'s setTimeout(npRestore, 0) so a kept w.lyric (without sameZone) is applied before reading scrollTop.
+    await page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(r), 50)));
     const lyAfterSwitch = await page.$eval('#nowplaying .lyric-lines', (l) => l.scrollTop);
     check(lyScrolled > 0 && lyAfterSwitch === 0, `1024: switching speakers with Lyrics open resets lyrics scroll (${lyScrolled} -> ${lyAfterSwitch})`);
     await context.close();
@@ -220,6 +231,30 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     }, big);
     const drawnAfterOwnUp = await page.waitForFunction(() => /Illusions/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || ''), null, { timeout: 3000 }).then(() => true, () => false);
     check(drawnAfterOwnUp, '360x800 swipe pointerId: own pointerup releases the swipe hold');
+    // 3b. pointerdown before touchstart (Chromium/Android WebView): pointerup releases touch hold without waiting for touchend
+    await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying')?.dataset.swiped || 0) >= 420, null, { timeout: 2000 });
+    await page.evaluate(({ x, y }) => {
+      const t = document.querySelector('#nowplaying .np-big');
+      const p = typeof Touch === 'function' ? new Touch({ identifier: 13, target: t, clientX: x + 15, clientY: y }) : { identifier: 13, target: t, clientX: x + 15, clientY: y };
+      t.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 33, pointerType: 'touch', isPrimary: true, button: 0, clientX: x + 15, clientY: y }));
+      t.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [p], targetTouches: [p], changedTouches: [p] }));
+      for (let i = 1; i <= 3; i++) t.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerId: 33, pointerType: 'touch', isPrimary: true, clientX: x + 15 - i * 6, clientY: y }));
+    }, big);
+    sock.send(JSON.stringify({ type: 'zone', seq: 21, state: { ...zone, queue_index: 2, now_playing: { ...np, index: 2, item: { ...np.item, id: 30, uri: 'track:30', title: 'Midnight Echo' } } } }));
+    await page.waitForFunction(() => /Midnight Echo/.test(document.querySelector('#np .np-title')?.textContent || ''), null, { timeout: 5000 });
+    await sleep(100);
+    const heldBeforePtrUp = await page.$eval('#nowplaying .np-titles h1', (h) => h.textContent);
+    await page.evaluate(({ x, y }) => {
+      const t = document.querySelector('#nowplaying .np-big');
+      t.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 33, pointerType: 'touch', isPrimary: true, clientX: x - 3, clientY: y }));
+    }, big);
+    const drawnAtPtrUp = await page.waitForFunction(() => /Midnight Echo/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || ''), null, { timeout: 1200 }).then(() => true, () => false);
+    await page.evaluate(({ x, y }) => {
+      const t = document.querySelector('#nowplaying .np-big');
+      const p = typeof Touch === 'function' ? new Touch({ identifier: 13, target: t, clientX: x - 3, clientY: y }) : { identifier: 13, target: t, clientX: x - 3, clientY: y };
+      t.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [p] }));
+    }, big);
+    check(/Illusions/.test(heldBeforePtrUp) && drawnAtPtrUp, `360x800 pointerdown-before-touchstart: pointerup releases touch hold before touchend (held="${heldBeforePtrUp}", drawn=${drawnAtPtrUp})`);
     // 4. Real touch drag on #npvol far from thumb without a pending track redraw, then visibilitychange hidden:
     // clears both [data-dragging] and internal touchDrag so a later near-thumb touch does not snap back
     const volBox = await page.$eval('#nowplaying #npvol', (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; });
@@ -253,6 +288,24 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       return { prevented: down.defaultPrevented, val: Number(v.value) };
     }, { x: nearX, y: volY });
     check(volDraggingBeforeVis && !volDraggingAfterVis && !nearDragPrevented.prevented && nearDragPrevented.val === 60, `360x800 visibilitychange: real touch drag on #npvol clears touchDrag and data-dragging without track redraw (${JSON.stringify({ volDraggingBeforeVis, volDraggingAfterVis, nearDragPrevented })})`);
+    // 4b. Near-thumb drag on #npvol (touchDrag === null) interrupted by visibilitychange restores committed volume
+    await page.evaluate(({ x, y }) => {
+      const v = document.querySelector('#nowplaying #npvol');
+      v.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 43, pointerType: 'touch', isPrimary: true, button: 0, clientX: x, clientY: y }));
+      v.value = '85';
+      v.dispatchEvent(new Event('input', { bubbles: true }));
+    }, { x: nearX, y: volY });
+    const nearChangedDuring = await page.evaluate(() => ({ val: Number(document.querySelector('#nowplaying #npvol').value), drag: !!document.querySelector('#nowplaying #npvol').dataset.dragging, lbl: document.querySelector('#nowplaying [data-vollevel]')?.textContent }));
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete document.hidden;
+      delete document.visibilityState;
+    });
+    const nearAfterCancel = await page.evaluate(() => ({ val: Number(document.querySelector('#nowplaying #npvol').value), drag: !!document.querySelector('#nowplaying #npvol').dataset.dragging, lbl: document.querySelector('#nowplaying [data-vollevel]')?.textContent }));
+    check(nearChangedDuring.drag && nearChangedDuring.val === 85 && !nearAfterCancel.drag && nearAfterCancel.val === 60 && nearAfterCancel.lbl === '60 %',
+      `360x800 visibilitychange: near-thumb drag without change restores committed #npvol (${JSON.stringify({ nearChangedDuring, nearAfterCancel })})`);
     // 5. visibilitychange hidden also clears [data-dragging] on #npseek and #npvol and flushes held song redraw
     await page.evaluate(() => {
       document.querySelector('#nowplaying #npseek').dataset.dragging = '1';
@@ -550,7 +603,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       await fx.go(page, '/albums'); await page.waitForSelector('#main .grid .tile');
       await page.click('#np'); await page.waitForSelector('#nowplaying:not([hidden]) #npquality'); await sleep(500);
       const q = await page.$eval('#npquality', (e) => { const s = e.lastElementChild; const b = e.getBoundingClientRect(); const r = s.getBoundingClientRect(); const pad = parseFloat(getComputedStyle(e).paddingRight); return { text: s.textContent, inside: r.left >= b.left && r.right <= b.right - pad + 1, spill: Math.round(e.scrollWidth - e.clientWidth), cut: s.scrollWidth > s.clientWidth, right: Math.round(b.right), box: Math.round(b.width) }; });
-      check(q.inside && q.spill <= 0 && q.right <= w - 16 && q.cut === !whole && (!whole || q.text === 'FLAC 96/24 → 48 kHz · local file'), `${w}: the quality line's words stay inside its box, ${whole ? 'whole' : 'the end as "…"'} (${JSON.stringify(q)})`);
+      check(q.inside && q.spill <= 0 && q.right <= w - 16 && q.cut === !whole && (!whole || q.text === 'FLAC 96/24 → 48 kHz · your library'), `${w}: the quality line's words stay inside its box, ${whole ? 'whole' : 'the end as "…"'} (${JSON.stringify(q)})`);
       await page.screenshot({ path: path.join(SHOTS, `quality-${whole ? 'stream' : 'long'}-${w}.png`) });
       await context.close();
     }
