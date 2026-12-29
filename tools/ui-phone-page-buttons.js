@@ -117,7 +117,7 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         await page.screenshot({ path: path.join(SHOTS, `${at}-playlists-toolbar.png`) });
       } finally { await context.close(); }
     }
-    // Every control in New menu & Playlists works on phones for owner (with Import/tags/queue) and listener (without)
+    // Every control in New menu & Playlists works on phones for owner (with Import/tags/queue) and listener (tags/queue, no Import)
     for (const role of ['owner', 'listener']) for (const android of [false, true]) {
       const at = `${role}-${android ? 'android' : 'browser'}-360`;
       const { page, context, state } = await fx.create(browser, 360, { mobile: true, role });
@@ -133,7 +133,7 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         await page.locator('#plnew').tap();
         await page.locator('.popover.menu:not([hidden])').waitFor();
         const menuText = await page.locator('.popover.menu:not([hidden])').innerText();
-        check(role === 'owner' ? /Import/.test(menuText) : !/Import|From tags|queue/.test(menuText), `${at} /playlists: Import/From tags/queue ${role === 'owner' ? 'shown' : 'hidden'}`);
+        check(role === 'owner' ? /Import/.test(menuText) : (!/Import/.test(menuText) && /From tags/.test(menuText) && /From the queue/.test(menuText)), `${at} /playlists: Import ${role === 'owner' ? 'shown' : 'hidden'}, From tags/queue shown`);
         await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Open shared link' }).click();
         const KEY = 'pubky://8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo/pub/pubky.app/collections/c1';
         let was = sent('/shared/resolve', 'GET');

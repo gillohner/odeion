@@ -1,7 +1,7 @@
         case 'playlists': {
           // A listener's collections and smart collections live on their own homeserver (no library imports: those are the owner's)
           const mine = isListener();
-          const hasCollections = can('collections');
+          const hasCollections = can('collections') || can('owner_music');
           // (each draw numbered: one that answers after a newer one was drawn draws nothing, its error
           // neither, so the newer list stays; one that answers first is drawn meanwhile)
           const plNavGen = navGen;
