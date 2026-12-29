@@ -11,6 +11,8 @@ const fx = require('./ui-fixture');
 
 const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'ai-ask-shots'));
 fs.mkdirSync(SHOTS, { recursive: true });
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -328,7 +330,7 @@ const PICKS_CROSSOVER = [
 ];
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
   try {
     // 1. Off by default + Listener cannot see Settings > AI
     {
@@ -753,6 +755,242 @@ const PICKS_CROSSOVER = [
       await p.click('.ai-dialog [data-close]');
 
       check(errors.length === 0, `${tag} no uncaught page errors (${errors.join('; ')})`);
+      await run.context.close();
+    }
+
+    // 4. Narrow phone, 200% text zoom, landscape, Undo touch target, keyboard focus preservation,
+    //    and touch Stop focus (never popping the soft keyboard on finger tap).
+    const mountSimpleAsk = async (p, onAsk) => {
+      let releaseStop = null;
+      await p.route(/\/v1\/library\/tracks\/(\d+)\/file/, (route) => route.fulfill({ status: 200, contentType: 'audio/wav', body: WAV_198 }));
+      await p.route('**/v1/art/**', (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: COVERS['1'] }));
+      await p.route('**/v1/ai/**', async (route) => {
+        const req = route.request();
+        const url = new URL(req.url());
+        if (url.pathname === '/v1/ai/stop') {
+          if (releaseStop) releaseStop();
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ stopped: true }) });
+        }
+        if (url.pathname === '/v1/ai/ask') {
+          const body = JSON.parse(req.postData() || '{}');
+          if (onAsk) {
+            const held = await onAsk(body, (fn) => { releaseStop = fn; });
+            if (held) return route.fulfill(held);
+          }
+          const follow = /upbeat/i.test(body.prompt || '');
+          const picks = follow
+            ? PICKS_UPBEAT.map((it, i) => (i === 1 ? { ...it, reason: 'tagged #progressivedubtechno · in your library' } : it))
+            : PICKS_DUB;
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              reply: follow ? 'Shifted toward melodic electronics.' : 'Deep late-night dub from your library.',
+              title_suggestion: follow ? 'Midnight Electronic' : 'Midnight Dub',
+              picks,
+              dropped_count: 0,
+              suggested_rules: { tags: ['dub'], reach: body.reach || 'me', match: 'any', limit: 25 },
+            }),
+          });
+        }
+        return route.fallback();
+      });
+      await p.route('**/v1/playlists/from-queue', (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ playlist: { summary: { id: 'p-ai-4', name: 'Midnight Dub', visibility: 'private', count: 2 }, items: [] }, skipped: [] }),
+      }));
+      await p.route('**/v1/smart', (route) => route.request().method() === 'POST'
+        ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 's-ai-4', name: 'Midnight Dub' }) })
+        : route.fallback());
+    };
+
+    const AI_READY = {
+      available: true, enabled: true, configured: true, provider: 'openai_compatible', model: 'llama3.2', running: false,
+      disclosure: 'Local key on this phone only.',
+    };
+
+    for (const [vw, vh, zoom] of [[320, 568, 1], [320, 568, 2], [360, 740, 2], [568, 320, 1]]) {
+      const ztag = `[phone ${vw}x${vh} zoom=${zoom}]`;
+      const run = await fx.create(browser, vw, {
+        mobile: true,
+        realAudio: true,
+        tracks: [SEED_TRACK_A, SEED_TRACK_B, SEED_TRACK_C],
+        fixtures: { '/ai/status': { body: AI_READY } },
+      });
+      const { page: p } = run;
+      const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      await p.setViewportSize({ width: vw, height: vh });
+      await mountSimpleAsk(p);
+      await fx.go(p, '/home');
+      await p.waitForSelector('#h-ask:not([hidden])', { timeout: 5000 });
+      if (zoom !== 1) await textZoom(p, zoom);
+      await p.click('#h-ask');
+      await p.waitForSelector('#aiinput', { timeout: 4000 });
+      await p.fill('#aiinput', 'rainy midnight dub');
+      await p.click('#aisubmit');
+      await p.waitForSelector('.ai-pick-row', { timeout: 4000 });
+      // Second ask while queue is non-empty shows Play now / Add to end + Picks + Undo + Save row together
+      await p.fill('#aiinput', 'more upbeat melodic');
+      await p.click('#aisubmit');
+      await p.waitForSelector('#aiplaynow', { timeout: 4000 });
+
+      const metrics = await p.evaluate(() => {
+        const dlg = document.querySelector('dialog[open].ai-dialog');
+        if (!dlg) return { ok: false, why: 'dialog missing' };
+        const cs = getComputedStyle(dlg);
+        const ids = ['aiinput', 'aisubmit', 'aiplaynow', 'aiaddend', 'aiundo', 'aisavename', 'aisavecol', 'aisavesmart'];
+        const rects = {};
+        const hitErrors = [];
+        for (const id of ids) {
+          const el = document.getElementById(id);
+          if (!el) { hitErrors.push(`${id}:missing`); continue; }
+          el.scrollIntoView({ block: 'center', inline: 'center' });
+          const r = el.getBoundingClientRect();
+          rects[id] = { w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) };
+          if (r.top < 0 || r.bottom > window.innerHeight || r.left < 0 || r.right > window.innerWidth) {
+            hitErrors.push(`${id}:clipped(${Math.round(r.top)}..${Math.round(r.bottom)} in 0..${window.innerHeight}, ${Math.round(r.left)}..${Math.round(r.right)} in 0..${window.innerWidth})`);
+            continue;
+          }
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          if (!hit || (hit !== el && !el.contains(hit))) {
+            hitErrors.push(`${id}:covered-by(${hit ? hit.tagName + '#' + hit.id + '.' + hit.className : 'null'})`);
+          }
+        }
+        dlg.scrollTop = dlg.scrollHeight;
+        const pickRows = [...document.querySelectorAll('.ai-pick-row')];
+        const reasonClear = pickRows.length > 0 && pickRows.every((row) => {
+          const reasonEl = row.querySelector('.ai-pick-reason');
+          const durEl = row.querySelector(':scope > .muted.small');
+          return !reasonEl || (reasonEl.scrollWidth <= reasonEl.clientWidth + 0.5 && (!durEl || reasonEl.getBoundingClientRect().right <= durEl.getBoundingClientRect().left + 0.5));
+        });
+        const noReachOverlap = ['aiundo', 'aisavecol', 'aisavesmart'].every((id) => {
+          const el = document.getElementById(id);
+          return !el || getComputedStyle(el, '::before').content === 'none';
+        });
+        return {
+          ok: hitErrors.length === 0,
+          overflowY: cs.overflowY,
+          dlgScrollW: dlg.scrollWidth,
+          dlgClientW: dlg.clientWidth,
+          docScrollW: document.documentElement.scrollWidth,
+          innerW: window.innerWidth,
+          reasonClear,
+          noReachOverlap,
+          rects,
+          hitErrors,
+        };
+      });
+      check(metrics.overflowY === 'auto' || metrics.overflowY === 'scroll', `${ztag} Ask dialog scrolls vertically (${metrics.overflowY})`);
+      check(metrics.dlgScrollW <= metrics.dlgClientW && metrics.docScrollW <= metrics.innerW, `${ztag} Ask dialog fits width without horizontal overflow (${metrics.dlgScrollW}/${metrics.dlgClientW}, doc ${metrics.docScrollW}/${metrics.innerW})`);
+      check(metrics.reasonClear, `${ztag} all Ask pick reasons wrap clear of duration column`);
+      check(metrics.noReachOverlap, `${ztag} Ask action buttons drop overlapping ::before touch reach`);
+      check(metrics.ok, `${ztag} all Ask controls scroll cleanly into view (${metrics.hitErrors.join('; ')})`);
+      for (const id of ['aisubmit', 'aiplaynow', 'aiaddend', 'aiundo', 'aisavecol', 'aisavesmart']) {
+        const h = metrics.rects[id]?.h || 0;
+        check(h >= 44, `${ztag} #${id} touch height >= 44px (${h}px)`);
+      }
+      await p.screenshot({ path: path.join(SHOTS, `after-${vw}x${vh}-z${zoom}-ai-ask.png`) });
+      check(errors.length === 0, `${ztag} no page errors (${errors.join('; ')})`);
+      await run.context.close();
+    }
+
+    // 5. Keyboard focus preservation across Ask -> Stop -> Play now -> Save -> Undo, plus touch Stop
+    {
+      const ktag = '[focus 360x740]';
+      let askDelayMode = 'hold';
+      let releaseAsk = null;
+      const run = await fx.create(browser, 360, {
+        mobile: true,
+        realAudio: true,
+        tracks: [SEED_TRACK_A, SEED_TRACK_B, SEED_TRACK_C],
+        fixtures: { '/ai/status': { body: AI_READY } },
+      });
+      const { page: p } = run;
+      const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      await p.setViewportSize({ width: 360, height: 740 });
+      await mountSimpleAsk(p, async (_body, setStopRelease) => {
+        if (askDelayMode === 'hold') {
+          await new Promise((r) => { releaseAsk = r; setTimeout(r, 4000); });
+        } else if (askDelayMode === 'wait_stop') {
+          await new Promise((r) => { setStopRelease(r); setTimeout(r, 4000); });
+          return { status: 408, contentType: 'application/json', body: JSON.stringify({ error: 'Stopped.' }) };
+        }
+        return null;
+      });
+      await fx.go(p, '/home');
+      await p.waitForSelector('#h-ask:not([hidden])', { timeout: 5000 });
+      await p.click('#h-ask');
+      await p.waitForSelector('#aiinput', { timeout: 4000 });
+
+      // Keyboard submit on #aisubmit moves focus to #aistop while running, then back to #aisubmit
+      await p.fill('#aiinput', 'rainy midnight dub');
+      await p.focus('#aisubmit');
+      await p.keyboard.press('Enter');
+      await p.waitForSelector('#aistop:not([hidden])', { timeout: 3000 });
+      const activeWhileAsk = await p.evaluate(() => document.activeElement?.id || '');
+      check(activeWhileAsk === 'aistop', `${ktag} hiding Ask button moves keyboard focus to Stop (${activeWhileAsk})`);
+      if (releaseAsk) releaseAsk();
+      await p.waitForSelector('#aisubmit:not([hidden])', { timeout: 4000 });
+      const activeAfterAsk = await p.evaluate(() => document.activeElement?.id || '');
+      check(activeAfterAsk === 'aisubmit', `${ktag} finishing Ask moves focus back to Ask instead of body (${activeAfterAsk})`);
+
+      // Second ask when queue is filled -> #aiplaynow -> #aiundo -> #aisavecol -> #aisavesmart -> #aiundo
+      askDelayMode = 'instant';
+      await p.fill('#aiinput', 'more upbeat melodic');
+      await p.focus('#aisubmit');
+      await p.keyboard.press('Enter');
+      await p.waitForSelector('#aiplaynow', { timeout: 4000 });
+
+      await p.focus('#aiplaynow');
+      await p.keyboard.press('Enter');
+      await p.waitForFunction(() => /Queued 8 songs/.test(document.querySelector('.ai-queue-status')?.textContent || ''), null, { timeout: 3000 });
+      const activeAfterPlay = await p.evaluate(() => document.activeElement?.id || '');
+      check(activeAfterPlay === 'aiundo', `${ktag} Play now moves focus to Undo after redraw (${activeAfterPlay})`);
+
+      await p.focus('#aisavecol');
+      await p.keyboard.press('Enter');
+      await p.waitForFunction(() => /Saved private collection/.test(document.querySelector('.ai-queue-status')?.textContent || ''), null, { timeout: 3000 });
+      const activeAfterSaveCol = await p.evaluate(() => document.activeElement?.id || '');
+      check(activeAfterSaveCol === 'aisavecol', `${ktag} Save as collection keeps focus on button after redraw (${activeAfterSaveCol})`);
+
+      await p.focus('#aisavesmart');
+      await p.keyboard.press('Enter');
+      await p.waitForFunction(() => /It stays up to date/.test(document.querySelector('.ai-queue-status')?.textContent || ''), null, { timeout: 3000 });
+      const activeAfterSaveSmart = await p.evaluate(() => document.activeElement?.id || '');
+      check(activeAfterSaveSmart === 'aisavesmart', `${ktag} Keep it fresh keeps focus on button after redraw (${activeAfterSaveSmart})`);
+
+      await p.focus('#aiundo');
+      await p.keyboard.press('Enter');
+      await p.waitForFunction(() => /Restored/.test(document.querySelector('.ai-queue-status')?.textContent || ''), null, { timeout: 3000 });
+      const activeAfterUndo = await p.evaluate(() => {
+        const a = document.activeElement;
+        return a ? { id: a.id, inDlg: !!document.querySelector('dialog[open].ai-dialog')?.contains(a) } : { id: '', inDlg: false };
+      });
+      check(activeAfterUndo.inDlg && activeAfterUndo.id !== '', `${ktag} Undo keeps focus inside dialog (${activeAfterUndo.id})`);
+
+      // Phone touch tap on Stop must NOT focus #aiinput (would raise soft keyboard)
+      askDelayMode = 'wait_stop';
+      await p.fill('#aiinput', 'slow ask');
+      await p.click('#aisubmit');
+      await p.waitForSelector('#aistop:not([hidden])', { timeout: 3000 });
+      await p.click('#aistop');
+      await p.waitForFunction(() => /Stopped/.test(document.querySelector('#aierr')?.textContent || ''), null, { timeout: 3000 });
+      const activeAfterTouchStop = await p.evaluate(() => document.activeElement?.id || '');
+      check(activeAfterTouchStop === 'aisubmit', `${ktag} phone touch tap on Stop keeps focus off text input (${activeAfterTouchStop})`);
+
+      // Keyboard Stop (phone with hardware keyboard / desktop) DOES focus #aiinput to edit prompt
+      await p.fill('#aiinput', 'slow ask 2');
+      await p.focus('#aisubmit');
+      await p.keyboard.press('Enter');
+      await p.waitForSelector('#aistop:not([hidden])', { timeout: 3000 });
+      await p.focus('#aistop');
+      await p.keyboard.press('Enter');
+      await p.waitForFunction(() => /Stopped/.test(document.querySelector('#aierr')?.textContent || ''), null, { timeout: 3000 });
+      const activeAfterKeyStop = await p.evaluate(() => document.activeElement?.id || '');
+      check(activeAfterKeyStop === 'aiinput', `${ktag} keyboard press on Stop focuses prompt input (${activeAfterKeyStop})`);
+
+      check(errors.length === 0, `${ktag} no page errors (${errors.join('; ')})`);
       await run.context.close();
     }
   } finally {

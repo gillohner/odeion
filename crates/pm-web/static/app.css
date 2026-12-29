@@ -3618,9 +3618,9 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      touch reach so adjacent buttons and rows never overlap. */
   html[data-shell="phone"] .yourtag-acts .btn.sm::before { content: none; }
   html[data-shell="phone"] .qrbox .actions .btn.sm.lineact::before { content: none; }
-  /* Now playing Tags, Your tags notices, and already-44 px phone notice/retry/line-action buttons
-     need no -8px/-4px ::before expansion, so Connect / Add / Try again never overlap nearby chips. */
-  html[data-shell="phone"] :is(.np-pubky, #hsnote, .notice:is([data-failed], [data-gone], .retry)) .btn.sm::before,
+  /* Now playing Tags, Your tags notices, Ask dialog actions, and already-44 px phone retry buttons
+     need no -8px/-4px ::before expansion, so stacked buttons never overlap nearby rows or controls. */
+  html[data-shell="phone"] :is(.np-pubky, #hsnote, .notice:is([data-failed], [data-gone], .retry), .ai-actions, .ai-queue-status) .btn.sm::before,
   html[data-shell="phone"] .btn.sm:is(.again, .lineact)::before { content: none; }
   html[data-shell="phone"] :is(.ideas-chips .chip, .ideas-item-actions .btn.sm, .ideas-album-row .btn.sm, .ideas-missing-row .btn.sm, .ai-review-card .btn.sm)::before { content: none; }
   /* A zone card's Previous, Play and Next sit 6 px apart: 6 px round gave each gap to the later
@@ -4468,21 +4468,26 @@ dialog[open].ai-dialog { display: flex; flex-direction: column; max-height: calc
   .ai-picks { max-height: 26vh; }
 }
 .ai-pick-row { align-items: center; gap: var(--sp-2); }
+.ai-pick-row .sub { overflow-wrap: break-word; }
+.ai-pick-row > .muted.small { flex: none; }
 .ai-queue-status { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); flex-wrap: wrap; }
+.ai-queue-status > span { min-width: 0; overflow-wrap: anywhere; }
 .ai-pick-reason { color: var(--accent-strong); margin-top: var(--sp-0h); }
 .ai-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin-bottom: var(--sp-3); }
 .ai-save-row { margin-top: var(--sp-2); margin-bottom: 0; }
-.ai-save-row .input { flex: 1; min-width: 160px; }
+.ai-save-row .input { flex: 1 1 160px; min-width: 0; max-width: 100%; }
 .ok-text { color: var(--ok); }
 html[data-shell="phone"] .ai-form { flex-wrap: wrap; }
 html[data-shell="phone"] .ai-form .btn { min-height: 44px; min-width: 44px; }
 html[data-shell="phone"] .ai-reach .chip { min-height: 44px; }
-html[data-shell="phone"] .ai-actions .btn { min-height: 44px; min-width: 44px; }
+html[data-shell="phone"] :is(.ai-actions, .ai-queue-status) .btn { min-height: 44px; min-width: 44px; max-width: 100%; white-space: normal; }
 html[data-shell="phone"] .ai-head .icon-btn { min-width: 44px; min-height: 44px; }
 html[data-shell="phone"] .ai-loading .btn { min-height: 44px; min-width: 44px; }
-html[data-shell="phone"] dialog[open].aitag-dialog { overflow-y: auto; }
-html[data-shell="phone"] .aitag-dialog > :not(#aitagres) { flex: none; }
-html[data-shell="phone"] .aitag-dialog #aitagres { flex: 1 0 auto; }
+/* Phone zooms and short landscape sheets need the whole Ask dialog to scroll instead of clipping below the header. */
+html[data-shell="phone"] dialog[open].ai-dialog { overflow-y: auto; }
+html[data-shell="phone"] .ai-dialog > :not(#airesult, #aitagres) { flex: none; }
+html[data-shell="phone"] .ai-dialog :is(#airesult, #aitagres) { flex: 1 0 auto; }
+html[data-shell="phone"] .ai-dialog .ai-picks { flex: none; }
 html[data-shell="phone"] .aitag-dialog .ai-tag-groups { flex: none; max-height: none; min-height: 0; overflow-y: visible; }
 #aitagres { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1 1 auto; }
 .ai-tag-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); flex: none; }
