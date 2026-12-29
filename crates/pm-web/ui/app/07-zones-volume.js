@@ -208,6 +208,9 @@
   // What this backend offers (/v1/info capabilities: a node has none listed and offers all; the
   // phone's own backend lists what it does). Not `can`, which is what this person may do (state.me)
   const offers = (cap) => !state.info || !Array.isArray(state.info.capabilities) || state.info.capabilities.includes(cap);
+  // Phone-only local YouTube audio proxy: nodes list no capabilities (offers(x) is true on a node)
+  // and play YouTube in This browser via YouTube's own player, so require an explicit phone capability.
+  const ytStreamHere = () => phoneMode() && Array.isArray(state.info?.capabilities) && state.info.capabilities.includes('youtube-stream');
   const PHONE_CAPS = ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'listens', 'reviews', 'tags', 'add-songs', 'homeserver-files', 'service-library', 'service-downloads', 'home', 'lyrics', 'ai', 'podcasts', 'radio'];
   const PHONE_VIEWS = { search: ['search', 'person'], items: ['item', 'releases', 'source-item', 'source-artist'], sources: ['sources'], radio: ['radio'], library: ['albums', 'artists', 'tracks', 'genres', 'genre'], songs: ['downloads'], home: ['home', 'home-section', 'person'], bookmarks: ['favourites'], tags: ['tags', 'tag'], collections: ['playlists', 'playlist', 'smart', 'smart-edit', 'shared'] };
   const phoneView = (v) => v === 'queue' || v === 'settings' || Object.entries(PHONE_VIEWS).some(([c, vs]) => offers(c) && vs.includes(v));
@@ -1000,7 +1003,7 @@
     if (slot && vb && chip && window.MutationObserver) { let was = chip.hidden; new MutationObserver(() => { if (chip.hidden !== was) { was = chip.hidden; swap(); } }).observe(chip, { attributes: true, attributeFilter: ['hidden'] }); }
   }
   // A queue URI the browser can play directly: TIDAL tracks go through the node's proxy.
-  const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return offers('youtube-stream') ? `/v1/sources/youtube/stream/${ytOf(uri)}${tokenQ()}` : null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|audius|archive|subsonic|jellyfin|plex|podcasts|radio):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
+  const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return ytStreamHere() ? `/v1/sources/youtube/stream/${ytOf(uri)}${tokenQ()}` : null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|audius|archive|subsonic|jellyfin|plex|podcasts|radio):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
   // Source tracks (TIDAL, archive…) as queue items for the current zone.
   // `o.shuffle` (a page's Play or Shuffle): the queue is loaded with that mode (see playTracks)
   const needZone = (zid, { play = false, gen = navGen, ref = null, opener } = {}) => {

@@ -380,7 +380,7 @@
     const stInfo = cur.id === 'tidal' || cur.id === 'qobuz' ? null : srcState({ ...cur, enabled: true });
     const phoneYtWarn = phone && cur.id === 'youtube';
     const onHelp = phoneYtWarn
-      ? (cur.enabled ? 'Shown in scoped search and playable on this phone. Unofficial: against YouTube\u2019s terms, can stop working at any time, and uses no Google account or cookies.' : 'Hidden from search, Home and song pages. Switching on uses unofficial yt-dlp outside YouTube\u2019s player, against YouTube\u2019s terms, with no Google account or cookies.')
+      ? (cur.enabled ? 'Shown in scoped search and playable on this phone. Unofficial: against YouTube\u2019s terms, can stop working at any time, and uses no Google account or cookies.' : 'Hidden from search, Home and song pages. Switching on uses unofficial yt-dlp in place of YouTube\u2019s own player, against YouTube\u2019s terms, with no Google account or cookies.')
       : (cur.enabled ? 'Shown in search, on Home, on song and album pages and in the play order.' : 'Hidden from search, Home, song and album pages and the play order. Its sign-in and settings are kept.');
     const statusAndSwitch = group('',
       row(cur.enabled ? 'On' : 'Turned off', onHelp, srcSwitch(cur, ' on'))
@@ -397,7 +397,7 @@
       + (!phone && cur.id === 'youtube' ? '<div id="signin-youtube"></div>' : '')
       + (cur.enabled && !cur.network_untrusted && (!cur.features || cur.features.includes('search')) && cur.status !== 'needs_config' && cur.status !== 'network_untrusted' && cur.status !== 'browser' && !/^not configured/.test(cur.status) && (cur.id !== 'qobuz' || cur.status === 'signed in') && (cur.id !== 'soundcloud' || /^(ready|signed in)/.test(cur.status)) && (cur.id !== 'bandcamp' || /^(ready|signed in)/.test(cur.status)) ? group('Use', row(`Search ${esc(cur.name)}`, `Opens the one search, scoped to ${esc(cur.name)}.`, `<button class="btn" id="ssearchall">${icon('search')} Search ${esc(cur.name)}</button>`) + (cur.id === 'radio' ? row('Browse and saved stations', 'Featured channels and your saved radio stations.', `<button class="btn" id="sbroweradio">${icon('radio')} Open Radio</button>`) : '')) : '')
       + (cur.enabled && cur.id === 'podcasts' ? '<div id="srcpodcasts"></div>' : '')
-      + ((!phone || offers('youtube-stream')) && cur.id === 'youtube' ? '<div id="ytzones"></div>' : '')
+      + ((!phone || ytStreamHere()) && cur.id === 'youtube' ? '<div id="ytzones"></div>' : '')
       + (!phone && cur.id === 'bandcamp' ? '<div id="bcmode"></div>' : '')
       + (!phone && cur.id === 'spotify' ? '<div id="spotplay" hidden><h3 class="set-h sg-play-h">Other ways to play</h3><div id="splibrespot"></div><div id="spotsoloist"></div></div>' : '')
       + (!phone && cur.id === 'soundcloud' ? '<div id="scmode"></div>' : '')
@@ -566,7 +566,7 @@
       };
       drawPods();
     })();
-    if (phone && !offers('youtube-stream')) return;
+    if (phone && !ytStreamHere()) return;
     // YouTube speakers / Phone YouTube audio
     const yz = $('#ytzones', bodyEl);
     if (yz) (async () => {

@@ -27,7 +27,7 @@
     }
     podSeekPending = startAt > 0 && it && it.ep_id && !state.ytOn ? it : null;
     state.browserIndex = i;
-    const yid = offers('youtube-stream') ? null : ytOf(it.uri);
+    const yid = ytStreamHere() ? null : ytOf(it.uri);
     if (yid) {
       clearPreload();
       if (audioEl.getAttribute('src')) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); }
@@ -211,7 +211,7 @@
     return -1;
   };
   const preloadTargetUrl = (it) => {
-    if (!it || (!offers('youtube-stream') && ytOf(it.uri)) || isLiveRadio(it) || state.natOn) return null;
+    if (!it || (!ytStreamHere() && ytOf(it.uri)) || isLiveRadio(it) || state.natOn) return null;
     const u = itemUrl(it);
     if (!u || nativeFor(it, u) || it.duration_ms === 0) return null;
     try {

@@ -338,7 +338,7 @@
   const itemUrl = (it) => (it.stream ? it.stream : streamUrlFor(it.uri) || `/v1/library/tracks/${it.track_id}/file${tokenQ()}`);
   // Whether the app plays it itself: in the app, a stream of the node's (this page's origin), not
   // one it already couldn't play
-  const nativeFor = (it, url) => { if (!nativeOk() || !it || it.nativeNo || (!offers('youtube-stream') && ytOf(it.uri))) return false; try { return new URL(url, location.href).origin === location.origin; } catch { return false; } };
+  const nativeFor = (it, url) => { if (!nativeOk() || !it || it.nativeNo || (!ytStreamHere() && ytOf(it.uri))) return false; try { return new URL(url, location.href).origin === location.origin; } catch { return false; } };
   let activeBlobUrl = null;
   let activeBlobBytes = 0;
   const revokeBlobUrl = (u) => { if (u && u.startsWith('blob:')) try { URL.revokeObjectURL(u); } catch {} };
