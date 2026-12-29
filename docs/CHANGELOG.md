@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **A tag page names what it shows: Songs, Albums, Artists, Podcasts, Collections, People, Concerts and Links each have a heading,** and every collection someone shares sits under *Collections*, so an album and a shared collection no longer look alike. The same on a Home or Discover row's *See all*; a page of one kind, and the rows on Home and Discover themselves, stay as they were. Test: `tools/ui-tag-page.js`.
+
 ### 2026-12-28
 
 - **Homeserver listings and external service lookups cap each answer's size,** so an oversized answer stops cleanly instead of filling memory. Tests: `crates/pm-pubky/tests/list_bounds.rs`, `crates/pm-pubky/src/pinakes.rs`, `crates/pm-pubky/src/nexus.rs`, `crates/pm-sources/src/qobuz/mod.rs`, `crates/pm-sources/src/tidal/catalog.rs`, `crates/pm-sources/src/lrclib.rs`, `crates/pm-library/src/musicbrainz.rs`, `crates/pm-library/src/identify.rs`.

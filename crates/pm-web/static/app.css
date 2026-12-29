@@ -4333,6 +4333,10 @@ html[data-shell="phone"] body.kb-open .player { display: none; }
 #sexplore > * { min-width: 0; }
 #ex-lbwrap:empty { display: none; }
 :is(#tagbody, .hbody, #hsfull) > * + * { margin-top: var(--sp-4); }
+/* A whole page of several kinds names each (homeBody): a kind's rows a little further from the next kind's
+   heading than its own; two grids under one heading (collections) keep the rows' own gap */
+:is(#tagbody, #hsfull) > .hkind + .hkind { margin-top: var(--sp-5); }
+.hkind > :not(.section-head) + :not(.section-head) { margin-top: var(--sp-4); }
 .hcols { min-width: 0; }
 .hpeople { gap: var(--sp-2); }
 .list-row.hperson-row { padding-top: var(--sp-2h); padding-bottom: var(--sp-2h); align-items: flex-start; }

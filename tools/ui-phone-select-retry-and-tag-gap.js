@@ -118,13 +118,12 @@ const fixtures = {
 
         // 3. Tag page and Home Discover: mixed groups keep >= 14 px vertical gap
         await fx.go(page, '/tag/electronic');
-        await page.waitForSelector('#tagbody [data-hgrid] + .list');
+        await page.waitForSelector('#tagbody > .hkind:nth-child(3) .list');
         if (cfg.zoom !== 100) await textZoom(page, cfg.zoom);
         await page.waitForTimeout(150);
         const tagGap = await page.evaluate(() => {
-          const l1 = document.querySelector('#tagbody > .list');
-          const g = document.querySelector('#tagbody > [data-hgrid]');
-          const l2 = document.querySelector('#tagbody > [data-hgrid] + .list');
+          // (a whole page of several kinds names each: from one kind's rows to the next one's heading)
+          const [l1, g, l2] = [...document.querySelectorAll('#tagbody > .hkind')];
           return {
             g1: g.getBoundingClientRect().top - l1.getBoundingClientRect().bottom,
             g2: l2.getBoundingClientRect().top - g.getBoundingClientRect().bottom,
@@ -150,13 +149,12 @@ const fixtures = {
         check(homeGap.g1 >= 14 && homeGap.g2 >= 14, `${cfg.label} / Discover: mixed Discover groups keep vertical gap (${homeGap.g1.toFixed(0)} px, ${homeGap.g2.toFixed(0)} px)`);
 
         await fx.go(page, '/home/trending-songs');
-        await page.waitForSelector('#hsfull [data-hgrid] + .list');
+        await page.waitForSelector('#hsfull > .hkind:nth-child(3) .list');
         if (cfg.zoom !== 100) await textZoom(page, cfg.zoom);
         await page.waitForTimeout(100);
         const fullGap = await page.evaluate(() => {
-          const l1 = document.querySelector('#hsfull > .list');
-          const g = document.querySelector('#hsfull > [data-hgrid]');
-          const l2 = document.querySelector('#hsfull > [data-hgrid] + .list');
+          // (a whole page of several kinds names each: from one kind's rows to the next one's heading)
+          const [l1, g, l2] = [...document.querySelectorAll('#hsfull > .hkind')];
           return {
             g1: g.getBoundingClientRect().top - l1.getBoundingClientRect().bottom,
             g2: l2.getBoundingClientRect().top - g.getBoundingClientRect().bottom,

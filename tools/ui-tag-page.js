@@ -9,6 +9,7 @@
 //   * Pubky didn't answer: Try again asks again in place (placeholder, picked tags kept), fails again with a
 //     new Try again, or draws the answer and its Also tagged; a late answer for a page left draws nothing;
 //   * chips wrap: nothing is wider than the screen;
+//   * a page of several kinds (and a Home row's See all) names each kind above its rows; one kind, or a Home row, names none;
 //   * keyboard: after × (Enter) focus is on the next × (the one before for the last), on the heading
 //     once one tag is left; after Enter on a picked tag, on the heading; never back on the page.
 //   node tools/ui-tag-page.js [repo] [shots]
@@ -216,8 +217,12 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       const { page, context, state } = await open(browser, w, '/tag/electronic', () => ({
         body: {
+          // (a collection Pinakes knows comes as a playlist tile, one it doesn't as a post: both before the album, so a
+          // tile's number counts in its own group)
           items: [
             { kind: 'track', title: 'Song One', artist: 'Artist', uri: fx.SONG },
+            { kind: 'playlist', title: 'Night Mix', artist: 'Alice', uri: `pubky://${PK}/pub/social/v1/posts/0035WKVKQDHSQ` },
+            { kind: 'other', title: 'Morning Mix', site: 'Pubky', uri: `pubky://${PK}/pub/social/v1/posts/0035WKVKQDHSR` },
             { kind: 'album', title: 'Album One', artist: 'Artist', uri: 'https://musicbrainz.org/release-group/b1a9c0e9-d987-4042-ae91-78d6a3267d69' },
             { kind: 'concert', title: 'Live set', description: 'Sat 20:00', site: 'ra.co', uri: 'https://ra.co/events/1' },
           ],
@@ -245,6 +250,34 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       });
       check(g.gaps.length === 4 && g.gaps.every((px) => px >= 16), `${w}: tag page songs, tiles, collections, people and events keep vertical gaps (${JSON.stringify(g.gaps)})`);
       check(g.align === 'center' && g.lblH > 0 && g.lblH < g.chipH - 4 && g.midDiff <= 2, `${w}: Also tagged label centers beside tag chips (align ${g.align}, ${g.lblH} vs ${g.chipH} px, diff ${g.midDiff.toFixed(1)})`);
+      // Each kind is named above its own rows (an album's tile and a shared collection's look alike otherwise), every
+      // collection under one heading (Pinakes' tile, the shared one, the post), its heading nearer its rows than the kind before
+      const kinds = await page.evaluate(() => [...document.querySelectorAll('#tagbody > .hkind')].map((sec) => {
+        const h = sec.querySelector(':scope > .section-head > h3'); const parts = [...sec.children].filter((x) => !x.matches('.section-head'));
+        const what = (x) => (x.matches('[data-hgrid]') ? `tiles:${[...x.querySelectorAll('.tile')].map((t) => t.title).join('|')}` : x.matches('.hcols') ? 'collections' : x.matches('.hpeople') ? 'people' : x.querySelector('[data-hopen]') ? `rows:${[...x.querySelectorAll('[data-hopen] .name')].map((t) => t.textContent).join('|')}` : x.matches('.list') ? 'songs' : '?');
+        const prev = sec.previousElementSibling;
+        return { name: h ? h.textContent : '', has: parts.map(what).join(' + '),
+          below: parts[0] ? Math.round(parts[0].getBoundingClientRect().top - h.getBoundingClientRect().bottom) : 0,
+          inner: parts.slice(1).map((x, i) => Math.round(x.getBoundingClientRect().top - parts[i].getBoundingClientRect().bottom)),
+          above: prev ? Math.round(sec.getBoundingClientRect().top - prev.getBoundingClientRect().bottom) : null };
+      }));
+      const want = [['Songs', 'songs'], ['Albums', 'tiles:Album One'], ['Collections', 'tiles:Night Mix + collections + rows:Morning Mix'], ['People', 'people'], ['Concerts', 'rows:Live set']];
+      check(JSON.stringify(kinds.map((k) => [k.name, k.has])) === JSON.stringify(want), `${w}: mixed tag page names each kind over its own rows, every collection under one (${JSON.stringify(kinds.map((k) => [k.name, k.has]))})`);
+      check(kinds.length === want.length && kinds.every((k) => k.below > 0 && k.below <= 16 && (k.above == null || k.above >= 24) && k.inner.every((px) => px >= 16)), `${w}: a kind's heading sits nearer its own rows (<= 16 px) than the kind before (>= 24 px), parts under one heading 16 px apart (${JSON.stringify(kinds.map((k) => [k.above, k.below, k.inner]))})`);
+      // Each tile and row opens its own item: the album's tile is the first of its group, the collections' come before it
+      const opens = async (sel) => {
+        await page.click(sel, { timeout: 5000 });
+        const to = await until(page, () => (location.pathname !== '/tag/electronic' ? location.pathname : null), null, 4000);
+        await page.goBack();
+        await until(page, () => location.pathname === '/tag/electronic' && !!document.querySelector('#tagbody > .hkind'));
+        return to || '';
+      };
+      const album = await opens('#tagbody [data-hgrid] .tile[title="Album One"]');
+      check(album.startsWith('/album/'), `${w}: the album's tile opens the album (${album})`);
+      const mix = await opens('#tagbody [data-hgrid] .tile[title="Night Mix"]');
+      check(mix.startsWith('/shared/') && mix.endsWith('0035WKVKQDHSQ'), `${w}: the collection's tile opens that shared collection (${mix})`);
+      const post = await opens('#tagbody [data-hevents] [data-hopen]');
+      check(post.startsWith('/shared/') && post.endsWith('0035WKVKQDHSR'), `${w}: the shared post's row opens that collection, not the concert (${post})`);
       check(!state.errors.length, `${w}: no page errors on mixed tag page`);
       await page.screenshot({ path: path.join(SHOTS, `mixed-tags-${w}.png`) });
       await context.close();
@@ -262,6 +295,36 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       await until(page, () => !!document.querySelector('#tagbody .hcols'));
       const firstMt = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('#tagbody .hcols')).marginTop) || 0);
       check(firstMt === 0, `${w}: collections-first #tagbody has 0 px top margin on .hcols (${firstMt} px)`);
+      const lone = await page.evaluate(() => document.querySelectorAll('#tagbody h3, #tagbody .hkind').length);
+      check(lone === 0, `${w}: a tag page of one kind names no kind (${lone} headings)`);
+      await context.close();
+    }
+    // ---- one kind from several fields (collections as tiles, as shared ones, as posts) names none; a page of many
+    //      tiles of one kind: the 14th opens its own item ----
+    {
+      const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
+      const { page, context } = await open(browser, w, '/tag/mixes', () => ({
+        body: {
+          items: [
+            { kind: 'playlist', title: 'Night Mix', uri: `pubky://${PK}/pub/social/v1/posts/0035WKVKQDHSQ` },
+            { kind: 'other', title: 'Morning Mix', site: 'Pubky', uri: `pubky://${PK}/pub/social/v1/posts/0035WKVKQDHSR` },
+          ],
+          collections: [{ id: '0035WKVKQDHSP', user: PK, name: 'Dawn Drone', items: 2, covers: [] }],
+          tags: [],
+        },
+      }));
+      await until(page, () => !!document.querySelector('#tagbody .hcols') && !!document.querySelector('#tagbody [data-hopen]'));
+      const named = await page.evaluate(() => document.querySelectorAll('#tagbody h3, #tagbody .hkind').length);
+      check(named === 0, `${w}: collections only, from three fields, name no kind (${named} headings)`);
+      await context.close();
+    }
+    {
+      const albums = Array.from({ length: 15 }, (_, k) => ({ kind: 'album', title: `Album ${k + 1}`, artist: 'Artist', uri: `https://musicbrainz.org/release-group/b1a9c0e9-d987-4042-ae91-78d6a3267d${String(k + 1).padStart(2, '0')}` }));
+      const { page, context } = await open(browser, w, '/tag/albums', () => ({ body: { items: albums, tags: [] } }));
+      await until(page, () => document.querySelectorAll('#tagbody [data-hgrid] .tile').length === 15);
+      await page.click('#tagbody [data-hgrid] .tile[title="Album 14"]', { timeout: 5000 });
+      const to = await until(page, () => (location.pathname !== '/tag/albums' ? location.pathname : null), null, 4000);
+      check(to === '/album/mb-b1a9c0e9-d987-4042-ae91-78d6a3267d14', `${w}: on a page of 15 albums the 14th tile opens its album (${to})`);
       await context.close();
     }
     // ---- same spacing inside Home section card (.hbody) and full Home section page (#hsfull) ----
@@ -299,6 +362,8 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
         return kids.slice(1).map((el, i) => Math.round(el.getBoundingClientRect().top - kids[i].getBoundingClientRect().bottom));
       });
       check(hg.length === 4 && hg.every((px) => px >= 16), `${w}: full Home section keeps vertical gaps (${JSON.stringify(hg)})`);
+      const hk = await page.evaluate(() => [...document.querySelectorAll('#hsfull > .hkind > .section-head > h3')].map((h) => h.textContent));
+      check(JSON.stringify(hk) === JSON.stringify(['Songs', 'Albums', 'Collections', 'People', 'Concerts']), `${w}: full Home section names each kind (${JSON.stringify(hk)})`);
       await fx.go(page, '/search');
       await until(page, () => !!document.querySelector('#ex-following .hbody [data-hopen]') && !!document.querySelector('#ex-following .hbody .hpeople'));
       const cg = await page.evaluate(() => {
@@ -306,6 +371,8 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
         return kids.slice(1).map((el, i) => Math.round(el.getBoundingClientRect().top - kids[i].getBoundingClientRect().bottom));
       });
       check(cg.length === 4 && cg.every((px) => px >= 16), `${w}: Discover card (.hbody) keeps vertical gaps (${JSON.stringify(cg)})`);
+      const ck = await page.evaluate(() => document.querySelectorAll('#ex-following .hbody .hkind').length);
+      check(ck === 0, `${w}: a Discover row keeps its kinds unnamed under its own title (${ck} named)`);
       check(!state.errors.length, `${w}: no page errors on mixed Home pages`);
       await context.close();
     }

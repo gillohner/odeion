@@ -105,7 +105,7 @@ const where = (p) => p.evaluate(() => (window.__opened.length ? `web:${window.__
       const run = await fx.create(browser, w, { fixtures, touch: w < 600 });
       await run.page.addInitScript(() => { window.__opened = []; window.open = (u) => { window.__opened.push(String(u)); return null; }; });
       await fx.go(run.page, '/home/following'); await run.page.waitForSelector('[data-hgrid] [data-tile]', { timeout: 15000 }).catch(() => {});
-      await run.page.locator(`[data-hgrid] [data-tile="${k}"]`).click({ position: { x: 10, y: 10 } }); await sleep(500);
+      await run.page.locator(`[data-hgrid] .tile[title="${['Tagged Album', 'Tagged Collection'][k]}"]`).click({ position: { x: 10, y: 10 } }); await sleep(500);
       const got = await where(run.page);
       check(got === want[k], `Home section at ${w}: tile ${k} opens ${want[k]} (${got})`);
       check(!run.state.errors.length, `Home section at ${w}: no page errors${run.state.errors.length ? ': ' + run.state.errors.join(' | ') : ''}`);
