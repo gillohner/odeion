@@ -364,6 +364,46 @@ const track2 = { ...fx.track, id: 2, title: 'Road Home', track_no: 2, mbid: SONG
       await page.waitForSelector('#shlink');
       check((await page.locator('#shlink').count()) === 1, `${cfg.label}: shared collection with summary.link shows #shlink`);
 
+      // 8b. Shared link (#shlink) and song Copy link show error toast instead of leaking URLs when clipboard refuses
+      await page.evaluate(() => {
+        document.querySelector('#toast').textContent = '';
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => Promise.reject(new Error('denied')) }, configurable: true });
+        document.execCommand = () => false;
+      });
+      await page.click('#shlink');
+      const shCopyFail = await page.waitForFunction(() => {
+        const el = document.querySelector('#toast');
+        const t = (el?.textContent || '').trim();
+        return t ? { text: t, err: el.classList.contains('error') } : null;
+      }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
+      check(shCopyFail && shCopyFail.err && shCopyFail.text === 'Couldn’t copy to clipboard' && !/pubky:\/\//.test(shCopyFail.text), `${cfg.label}: #shlink refused clipboard shows error toast without leaking link (${JSON.stringify(shCopyFail)})`);
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.click('#shsongs [data-srow="0"] [data-smore]');
+      await page.waitForSelector('.menu:not([hidden]) .pop-item');
+      await page.locator('.menu:not([hidden]) .pop-item', { hasText: 'Copy link' }).click();
+      const rowCopyFail = await page.waitForFunction(() => {
+        const el = document.querySelector('#toast');
+        const t = (el?.textContent || '').trim();
+        return t ? { text: t, err: el.classList.contains('error') } : null;
+      }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
+      check(rowCopyFail && rowCopyFail.err && rowCopyFail.text === 'Couldn’t copy to clipboard' && !/http|\/song\//.test(rowCopyFail.text), `${cfg.label}: song Copy link refused clipboard shows error toast without leaking URL (${JSON.stringify(rowCopyFail)})`);
+      await fx.go(page, '/playlist/c_links');
+      await page.waitForSelector('#plsongs [data-cmore]');
+      await page.evaluate(() => {
+        document.querySelector('#toast').textContent = '';
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => Promise.reject(new Error('denied')) }, configurable: true });
+        document.execCommand = () => false;
+      });
+      await page.click('#plsongs [data-cmore]');
+      await page.waitForSelector('.menu:not([hidden]) .pop-item');
+      await page.locator('.menu:not([hidden]) .pop-item', { hasText: 'Copy link' }).click();
+      const cardCopyFail = await page.waitForFunction(() => {
+        const el = document.querySelector('#toast');
+        const t = (el?.textContent || '').trim();
+        return t ? { text: t, err: el.classList.contains('error') } : null;
+      }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
+      check(cardCopyFail && cardCopyFail.err && cardCopyFail.text === 'Couldn’t copy to clipboard' && !/example\.com/.test(cardCopyFail.text), `${cfg.label}: card Copy link refused clipboard shows error toast without leaking URL (${JSON.stringify(cardCopyFail)})`);
+
       // 9. liveMore keeps row identity when play-from on a phone without a node turns a kept song into an external link
       if (cfg.mobile) {
         phoneModeOn = true;

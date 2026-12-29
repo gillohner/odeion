@@ -160,15 +160,26 @@ const base = {
         const words = [...p.childNodes].filter((n) => n !== b && n.textContent.trim());
         const range = document.createRange(); if (words.length) { range.setStartBefore(words[0]); range.setEndAfter(words[words.length - 1]); }
         const rects = words.length ? [...range.getClientRects()].filter((x) => x.width && x.height) : [pr];
-        const last = rects.reduce((a, x) => (x.bottom > a.bottom ? x : a), rects[0]);
-        return { h: Math.round(r.height * 10) / 10, sameLine: last.top < r.bottom && last.bottom > r.top, gap: Math.round(r.top - last.bottom), shell: document.documentElement.dataset.shell || '' };
+        const lines = [];
+        for (const x of rects) {
+          const cur = lines.find((l) => Math.abs(l.top - x.top) < 6);
+          if (cur) { cur.top = Math.min(cur.top, x.top); cur.bottom = Math.max(cur.bottom, x.bottom); cur.left = Math.min(cur.left, x.left); }
+          else lines.push({ top: x.top, bottom: x.bottom, left: x.left });
+        }
+        lines.sort((a, b2) => a.top - b2.top);
+        const first = lines[0] || pr;
+        const last = lines[lines.length - 1] || pr;
+        let maxLineGap = 0;
+        for (let i = 1; i < lines.length; i++) maxLineGap = Math.max(maxLineGap, Math.round(lines[i].top - lines[i - 1].bottom));
+        return { h: Math.round(r.height * 10) / 10, sameLine: last.top < r.bottom && last.bottom > r.top, gap: Math.round(r.top - last.bottom), lines: lines.length, maxLineGap, leftSkew: Math.round(r.left - first.left), shell: document.documentElement.dataset.shell || '' };
       }, sel);
-      // (oneLine: its words and it on one line, as a Home row is; else it may go under them, not touching)
-      const look = (m, what, oneLine) => {
+      // (oneLine: its words and it on one line, as a Home row is; stacked: phone wrapped prose above a separated button; else beside or under, not touching)
+      const look = (m, what, oneLine, stacked = false) => {
         if (!m) { check(false, `${at}: ${what} is drawn`); return; }
         if (phone) check(m.h >= 44, `${at}: ${what} is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
         else check(m.h < 44, `${at}: ${what} keeps its desktop size (${m.h} px)`);
         if (oneLine) check(m.sameLine, `${at}: ${what} is on one line with its words`);
+        else if (phone && stacked) check(!m.sameLine && m.gap >= 8 && (m.lines < 2 || m.maxLineGap <= 6) && m.leftSkew <= 2, `${at}: ${what} stacks cleanly beneath evenly spaced text (sameLine=${m.sameLine}, gap=${m.gap}, lines=${m.lines}, maxLineGap=${m.maxLineGap}, leftSkew=${m.leftSkew})`);
         else check(m.sameLine || m.gap >= 2, `${at}: ${what} is beside its words or under them, not touching (${m.sameLine ? 'beside' : `${m.gap} px under`})`);
       };
       try {
@@ -204,13 +215,13 @@ const base = {
         await page.locator('#ialbums #irelretry').waitFor({ timeout: 8000 }).catch(() => {});
         await page.locator('#ialbums #irelretry').scrollIntoViewIfNeeded().catch(() => {});
         check(await label('#ialbums #irelretry') === 'Try again', `${at}: an artist's releases that didn't arrive say Try again (${JSON.stringify(await label('#ialbums #irelretry'))})`);
-        look(await measure('#ialbums #irelretry'), 'an artist\'s releases\' Try again ("TIDAL didn’t list the releases")');
+        look(await measure('#ialbums #irelretry'), 'an artist\'s releases\' Try again ("TIDAL didn’t list the releases")', false, true);
         await page.locator('#ialbums').screenshot({ path: path.join(SHOTS, `artist-releases-${width}.png`) }).catch(() => {});
         // A View all page whose artist can't be read: one box, its Try again
         await fx.go(page, '/artist/tidal-2/releases/albums');
         await page.locator('#main .notice #irelretry').waitFor({ timeout: 8000 }).catch(() => {});
         check(await label('#main .notice #irelretry') === 'Try again', `${at}: a View all page that couldn't be read says Try again (${JSON.stringify(await label('#main .notice #irelretry'))})`);
-        look(await measure('#main .notice #irelretry'), 'a View all page\'s Try again ("The service isn’t answering right now")');
+        look(await measure('#main .notice #irelretry'), 'a View all page\'s Try again ("The service isn’t answering right now")', false, true);
         await page.screenshot({ path: path.join(SHOTS, `releases-page-${width}.png`) }).catch(() => {});
         // Settings with three lists failing: each row's Try again (sign-ins live in Account, people & app passwords in This node)
         await fx.go(page, '/settings/people');

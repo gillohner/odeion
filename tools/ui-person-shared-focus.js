@@ -73,6 +73,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       let following = false;
       let followGate = null;
       let followRefetchGate = null;
+      let profileGate = null;
       let followStatus = 200;
       let profileStatus = 200;
       let followCalls = 0;
@@ -114,6 +115,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         profileCalls++;
         const id = new URL(r.request().url()).pathname.split('/').pop();
         if (id === PK1 && followRefetchGate) await followRefetchGate;
+        if (id === PK1 && profileGate) await profileGate;
         if (id === PK1 && profileStatus !== 200) return json(r, { error: 'profile server error' }, profileStatus);
         const name = id === PK1 ? 'Ada Lovelace' : id === PK3 ? 'Bad Links' : 'Grace Hopper';
         return json(r, makePerson(id, name, id === PK1 ? following : false));
@@ -315,6 +317,17 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
           await page.keyboard.press('Enter');
           await page.waitForSelector('[data-pshared]');
         }
+
+        // Parallel fetch: /person/<id> starts GET /shared/<id>/playlists without waiting for GET /profiles/<id>
+        await fx.go(page, `/person/${PK2}`);
+        await page.waitForSelector('.hero.person');
+        let relProf; profileGate = new Promise((res) => { relProf = res; });
+        const shBeforeProf = sharedCalls;
+        await page.evaluate((u) => { history.pushState({}, '', u); dispatchEvent(new PopStateEvent('popstate')); }, `/person/${PK1}`);
+        const parallelShared = await until(() => Promise.resolve(sharedCalls > shBeforeProf), 2000);
+        check(!!parallelShared, `${tag}: /person starts /shared/.../playlists in parallel with /profiles/... (${shBeforeProf} -> ${sharedCalls})`);
+        relProf(); profileGate = null;
+        await page.waitForSelector('[data-pshared]');
 
         // Enter on [data-pshared] opens /shared/<pk>/<id>
         await page.focus('#pshared [data-pshared]');

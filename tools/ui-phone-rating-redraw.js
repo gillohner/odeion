@@ -41,7 +41,7 @@ const LAG = 700; // Pubky's answer, late enough for a frame-by-frame look
 async function open(browser, width, { android = false } = {}) {
   const { page, context } = await fx.create(browser, width, { mobile: width < 600, fixtures });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
-  const s = { review: null, mine: [], pub: { 7: [['dreamy', 3], ['jazz', 2], ['live', 1], ['late night', 1]], 8: [['other page', 1]] }, asked: 0, delLag: 0, lags: [], fails: [], landed: [] };
+  const s = { review: null, mine: [], pub: { 7: [['dreamy', 3], ['jazz', 2], ['live', 1], ['late night', 1]], 8: [['other page', 1]] }, asked: 0, delLag: 0, lags: [], holds: [], fails: [], landed: [] };
   const album = (u) => Number(new URL(u).searchParams.get('album_id'));
   await page.route(/\/v1\/reviews(\?.*)?$/, async (r) => {
     const m = r.request().method(); await sleep(150);
@@ -56,7 +56,7 @@ async function open(browser, width, { android = false } = {}) {
     const id = album(u);
     return r.fulfill({ json: { tags: id === 7 ? s.mine.map((label) => ({ label, synced: true })) : [], uri: id === 7 ? RELEASE : OTHER } });
   });
-  await page.route(/\/v1\/discover\/uri(\?.*)?$/, async (r) => { const id = album(r.request().url()); s.asked++; const tags = s.pub[id] || []; await sleep(s.lags.length ? s.lags.shift() : LAG); const fail = s.fails.shift(); if (fail) { s.landed.push('failed'); return r.fulfill({ status: fail, json: { error: 'upstream' } }); } s.landed.push(tags.map(([l]) => l)); return r.fulfill({ json: { tags, faces: {} } }); });
+  await page.route(/\/v1\/discover\/uri(\?.*)?$/, async (r) => { const id = album(r.request().url()); s.asked++; const tags = s.pub[id] || []; const gate = s.holds.shift(); if (gate) await gate; else await sleep(s.lags.length ? s.lags.shift() : LAG); const fail = s.fails.shift(); if (fail) { s.landed.push('failed'); return r.fulfill({ status: fail, json: { error: 'upstream' } }); } s.landed.push(tags.map(([l]) => l)); return r.fulfill({ json: { tags, faces: {} } }); });
   return { page, context, s };
 }
 const settled = (page) => until(() => page.evaluate(() => !!document.querySelector('#htags .tagitem') && !document.querySelector('#htags .tag-skel') && !!document.querySelector('#stars')));
@@ -209,14 +209,21 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     // The same with the first's answer "no identity" (422): the failed one on screen draws that answer,
     // no Pubky tags, not the older tags it stood in. The second ask must go out before the 422 lands:
     // otherwise its redraw starts with nothing kept and draws "didn't load", which shows no tags either
+    // Hold the 422 explicitly until the second ask is out (instead of racing a fixed lag under CI load), then release 422 before 500.
     const a6 = s.asked; const l6 = s.landed.length;
-    s.lags = [1000, 1800]; s.fails = [422, 500];
+    let rel422; let rel500;
+    s.holds = [new Promise((res) => { rel422 = res; }), new Promise((res) => { rel500 = res; })];
+    s.fails = [422, 500];
     await press(page, 4);
     await until(() => s.asked > a6);
     await until(() => s.review && s.review.rating === 4);
     await press(page, 2);
     await until(() => s.asked > a6 + 1);
     const secondFirst = s.landed.length === l6;
+    rel422();
+    await until(() => s.landed.length > l6, 4000);
+    await sleep(50);
+    rel500();
     await until(() => s.landed.length > l6 + 1, 4000); await sleep(300);
     const shown422 = await tagsNow();
     const box422 = await page.evaluate(() => ({ err: /didn.t load/.test(document.querySelector('#htags')?.textContent || ''), skel: !!document.querySelector('#htags .tag-skel') }));

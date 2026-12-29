@@ -55,8 +55,7 @@
             if (copy) copy.onclick = (ev) => busy(copy, async () => {
               try {
                 const txt = await inv('playback_log');
-                if (await copyText(txt)) toast('Playback log copied');
-                else toast('Couldn’t copy to clipboard', 'error');
+                await copyWithToast(txt, 'Playback log copied');
               } catch (er) { toast(diagErr(er), 'error'); }
             }, ev);
             if (share) share.onclick = (ev) => busy(share, async () => {
@@ -1069,7 +1068,7 @@
               const r = await api('POST', path);
               $('#pkurl').innerHTML = `<div class="notice qrbox" style="margin-top:12px">${r.qr_svg ? `<div class="qr">${r.qr_svg}</div>` : ''}<div><p>Scan with Pubky Ring, or open the link on this device and approve${what}. This page updates by itself.</p><p class="muted small">Pubky Ring is the free app (iPhone and Android, from your app store) that holds your Pubky identity; this node never sees your keys.</p><div class="actions"><a class="btn sm lineact" href="${esc(ringOpenUrl(r.url))}">Open in Pubky Ring</a><button class="btn sm ghost lineact" id="pkcopy">Copy link</button></div></div></div>`;
               $('#pkurl').scrollIntoView({ behavior: glide(), block: 'center' }); // the QR, not below the fold
-              const pc = $('#pkcopy'); if (pc) pc.onclick = () => copyText(r.url).then((ok) => toast(ok ? 'Link copied' : 'Couldn’t copy to clipboard', ok ? '' : 'error'));
+              const pc = $('#pkcopy'); if (pc) pc.onclick = () => copyWithToast(r.url);
               const t = setInterval(async () => { try { const st = await api('GET', '/pubky/login'); if (st.status === 'signed_in') { clearInterval(t); forgetPubkyUser(); homeCache.clear(); toast('Signed in as ' + shortKey(st.user)); render(); } } catch (e) { clearInterval(t); toast(e.message, 'error'); } }, 2000);
             } catch (e) { toast(e.message, 'error'); }
           };

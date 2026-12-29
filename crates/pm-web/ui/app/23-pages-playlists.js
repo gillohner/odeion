@@ -329,16 +329,17 @@
           const [backView, backName] = homeFallback();
           const inPage = () => main.contains(document.activeElement) && document.activeElement !== main;
           const had = inPage(); const act = watchAct(had);
-          let pg; try { pg = await api('GET', `/profiles/${pid}`); } catch (e) { act.stop(); if (!live()) return; const still = inPage(); state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn(backView, backName) + failedHtml(e); if ((still || (had && !act.acted())) && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); } break; }
-          act.stop();
-          if (!live()) return;
           // Their homeserver may not answer: said as such, with Try again, not as "no shared collections"
           const readShared = async () => {
             let err = null; let partial = false;
             const list = await api('GET', `/shared/${pid}/playlists`, undefined, { onHeaders: (h) => { partial = h.get('x-partial') === '1'; } }).catch((e) => { err = e.message; return []; });
             return { list, err, partial };
           };
-          const sh = await readShared();
+          const shP = readShared();
+          let pg; try { pg = await api('GET', `/profiles/${pid}`); } catch (e) { act.stop(); if (!live()) return; const still = inPage(); state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn(backView, backName) + failedHtml(e); if ((still || (had && !act.acted())) && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); } break; }
+          act.stop();
+          if (!live()) return;
+          const sh = await shP;
           if (!live()) return;
           let curPg = pg;
           state.itemTitle = pg.name;
@@ -728,7 +729,7 @@
           }
           // (no list kept yet: read now, for Add to collection…)
           const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/collections/${a.id}/duplicate`); clearPlPf(); keepMade(d && d.summary); if (!state.playlists.length || state.playlistsFailed) readPlaylists(true); toast(`Duplicated “${(d && d.summary && d.summary.name) || 'collection'}” to your collections`); const v = state.viewArg || {}; if (d && d.summary && d.summary.id && state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
-          const shl = $('#shlink', main); if (shl) shl.onclick = async () => { toast(await copyText(sp.summary.link) ? 'Link copied' : sp.summary.link); };
+          const shl = $('#shlink', main); if (shl) shl.onclick = () => copyWithToast(sp.summary.link);
           const drawFollowSlot = (bm) => {
             if (!live()) return;
             const cur = $('#shfollow', main);
@@ -1237,11 +1238,11 @@
             closed = true; act = watchAct(); if (saved) await refresh();
           };
           const pd = $('#pldesc'); if (pd) pd.onclick = () => editField('description', 'Description', d.playlist.description);
-          const copyLink = async (whoKey = sharer) => {
+          const copyLink = (whoKey = sharer) => {
             const key = typeof whoKey === 'string' ? whoKey : (whoKey && (whoKey.pubky || whoKey.key)) || '';
             if (!key) return;
             const t = `pubky://${key.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
-            toast(await copyText(t) ? 'Link copied' : t);
+            return copyWithToast(t);
           };
           const finishDelete = () => { if (state.view === 'playlist' && state.viewArg === plId) setView('playlists'); else if (state.view === 'playlists') render(); };
           const deleteCollection = async (keepDlg = false) => {
@@ -1323,45 +1324,51 @@
               ...(t.id ? [{ label: 'Find another version', icon: 'disc', run: () => setView('item', { kind: 'song', id: t.id }) }] : [])]);
           });
           const visBusy = () => plBusy.has('vis:' + plId);
-          const applyVis = async (nextPub, r, was, act, gen) => {
+          const applyVis = async (nextPub, r, was, act, gen, { note = null, to = null } = {}) => {
             const rSum = (r && r.summary) || {};
             toast(
-              phoneMode()
-                ? (nextPub ? 'Sharing on Pubky' : 'Making private')
-                : nextPub
-                  ? 'Shared' + (rSum.synced ? '' : mine ? ' once your homeserver answers' : ' on the next sync')
-                  : rSum.synced
-                    ? 'Private again: the public copy is removed'
-                    : rSum.public_kept
-                      ? 'Private on this node; the public copy goes ' + (mine ? 'once your homeserver answers' : 'on the next sync')
-                      : 'Private again: the public copy is removed' + (mine ? ' once your homeserver answers' : ' on the next sync'),
+              note
+                || (phoneMode()
+                  ? (nextPub ? 'Sharing on Pubky' : 'Making private')
+                  : nextPub
+                    ? 'Shared' + (rSum.synced ? '' : mine ? ' once your homeserver answers' : ' on the next sync')
+                    : rSum.synced
+                      ? 'Private again: the public copy is removed'
+                      : rSum.public_kept
+                        ? 'Private on this node; the public copy goes ' + (mine ? 'once your homeserver answers' : 'on the next sync')
+                        : 'Private again: the public copy is removed' + (mine ? ' once your homeserver answers' : ' on the next sync')),
             );
             if (phoneMode()) {
               applyPlInfo(await readPlInfo());
             }
-            if (gen === navGen && state.view === 'playlist' && state.viewArg === plId) {
+            if (state.view === 'playlist' && state.viewArg === plId) {
               await render();
-              if (was && !act.acted() && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
-                const to = $('#plshare', main) || $('[data-failed] [data-retry]', main);
-                if (to) to.focus({ preventScroll: true });
+              if (was && !act.acted() && gen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
+                const target = (to && $(to, main)) || $('#plshare', main) || $('[data-failed] [data-retry]', main);
+                if (target) target.focus({ preventScroll: true });
               }
             }
           };
-          const saveVis = async (nextPub) => {
+          const saveVis = async (nextPub, keepOnOk = false) => {
             if (visBusy()) { toast('Still updating sharing…', 'wait'); return null; }
+            let ok = false;
             plBusy.add('vis:' + plId);
             try {
-              return await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: nextPub });
-            } finally { plBusy.delete('vis:' + plId); }
+              const res = await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: nextPub });
+              ok = true;
+              return res;
+            } finally {
+              if (!(ok && keepOnOk)) plBusy.delete('vis:' + plId);
+            }
           };
           const setVis = async (nextPub, had = false) => {
             const gen = navGen;
             const was = had || document.activeElement === $('#plshare', main);
             const act = watchAct(was, 'dialog');
             try {
-              const r = await saveVis(nextPub);
+              const r = await saveVis(nextPub, true);
               if (r) await applyVis(nextPub, r, was, act, gen);
-            } catch (e) { toast(e.message, 'error'); } finally { act.stop(); }
+            } catch (e) { toast(e.message, 'error'); } finally { plBusy.delete('vis:' + plId); act.stop(); }
           };
           const askPubkyAccount = async (forTag = false, needShare = false) => {
             const gen = navGen;
@@ -1398,6 +1405,30 @@
             if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return null;
             return go === 'share' ? (onConfirm ? { who, res: confirmed } : who) : null;
           };
+          // Keep activity watch and vis lock alive until PUT /visibility and its follow-up redraw settle when dismissed early.
+          const startAskShare = (forTag, was, act, gen, visOpts = {}) => {
+            let pending = null;
+            let settled = false;
+            const run = askShare(forTag, (isClosed) => {
+              pending = (async () => {
+                const res = await saveVis(true, true);
+                if (isClosed() && res) {
+                  const opts = forTag && !(res.summary && res.summary.synced)
+                    ? { note: phoneMode() ? 'Sharing on Pubky. You can tag it once synced.' : 'Shared. You can tag it once your homeserver has it.', ...visOpts }
+                    : visOpts;
+                  await applyVis(true, res, was, act, gen, opts);
+                }
+                return res;
+              })().finally(() => { settled = true; });
+              return pending;
+            });
+            const release = () => { plBusy.delete('vis:' + plId); };
+            const stop = () => {
+              if (pending && !settled) pending.catch(() => {}).finally(() => { release(); act.stop(); });
+              else { release(); act.stop(); }
+            };
+            return { run, release, stop };
+          };
           // One Share button with a plain Private / Public state
           let shBusy = false;
           const sh = $('#plshare'); if (sh) sh.onclick = async () => {
@@ -1409,14 +1440,11 @@
                 const gen = navGen;
                 const was = document.activeElement === sh;
                 const act = watchAct(was, 'dialog');
+                const turn = startAskShare(false, was, act, gen);
                 try {
-                  const got = await askShare(false, async (isClosed) => {
-                    const r = await saveVis(true);
-                    if (isClosed() && r) await applyVis(true, r, was, act, gen);
-                    return r;
-                  });
+                  const got = await turn.run;
                   if (got && got.res) await applyVis(true, got.res, was, act, gen);
-                } finally { act.stop(); }
+                } finally { turn.stop(); }
                 return;
               }
               showMenu(sh, [
@@ -1435,6 +1463,38 @@
               if (visBusy()) { toast('Still updating sharing…', 'wait'); return; }
               tagBusy = true;
               const gen = navGen;
+              const was = document.activeElement === tb;
+              const act = watchAct(was, 'dialog');
+              let stopAct = () => act.stop();
+              let focusDone = false;
+              const restoreTagFocus = () => {
+                if (!focusDone && was && !act.acted() && gen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus()) {
+                  const target = $('#pltag', main) || $('#plshare', main);
+                  if (target) target.focus({ preventScroll: true });
+                }
+              };
+              const finishTagRedraw = async (visChanged = false) => {
+                if (state.view !== 'playlist' || state.viewArg !== plId) return;
+                if (visChanged) plBusy.add('vis:' + plId);
+                try {
+                  await render();
+                  restoreTagFocus();
+                } finally {
+                  if (visChanged) plBusy.delete('vis:' + plId);
+                }
+              };
+              const runTagDialog = async (targetUri, alwaysRedraw) => {
+                let redraw = null;
+                try {
+                  await openTagDialog({ uri: targetUri }, d.summary.name, {
+                    onDone: (ch) => { if (ch || alwaysRedraw) redraw = finishTagRedraw(alwaysRedraw); },
+                  });
+                  if (redraw) await redraw;
+                  else restoreTagFocus();
+                } finally {
+                  focusDone = true;
+                }
+              };
               try {
                 if (pub) {
                   let targetUri = postUri;
@@ -1445,26 +1505,33 @@
                     if (who) targetUri = `pubky://${who.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
                   }
                   if (!targetUri) { await askPubkyAccount(true, false); return; }
-                  await openTagDialog({ uri: targetUri }, d.summary.name, { onDone: (ch) => { if (ch && gen === navGen && state.view === 'playlist' && state.viewArg === plId) render(); } });
+                  await runTagDialog(targetUri, false);
                   return;
                 }
-                const got = await askShare(true, async (isClosed) => {
-                  const res = await saveVis(true);
-                  if (isClosed() && res) await applyVis(true, res, false, watchAct(false), gen);
-                  return res;
-                });
+                const turn = startAskShare(true, was, act, gen, { to: '#pltag' });
+                stopAct = turn.stop;
+                const got = await turn.run;
                 const whoRaw = got && got.who;
                 const who = typeof whoRaw === 'string' ? whoRaw : (whoRaw && (whoRaw.pubky || whoRaw.key)) || '';
                 if (!who || gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
                 const res = got.res;
                 if (!(res && res.summary && res.summary.synced)) {
-                  toast('Shared. You can tag it once your homeserver has it.');
-                  await render();
+                  await applyVis(true, res, was, act, gen, {
+                    note: phoneMode()
+                      ? 'Sharing on Pubky. You can tag it once synced.'
+                      : 'Shared. You can tag it once your homeserver has it.',
+                    to: '#pltag',
+                  });
                   return;
                 }
+                if (phoneMode()) {
+                  applyPlInfo(await readPlInfo());
+                  if (gen !== navGen || state.view !== 'playlist' || state.viewArg !== plId) return;
+                }
+                turn.release();
                 const newUri = `pubky://${who.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
-                await openTagDialog({ uri: newUri }, d.summary.name, { onDone: () => { if (gen === navGen && state.view === 'playlist' && state.viewArg === plId) render(); } });
-              } catch (e) { toast(e.message, 'error'); } finally { tagBusy = false; }
+                await runTagDialog(newUri, true);
+              } catch (e) { toast(e.message, 'error'); } finally { stopAct(); tagBusy = false; }
             };
           };
           bindTagBtn();

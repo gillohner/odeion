@@ -67,6 +67,13 @@
     if (host === 'music.apple.com' || host.endsWith('.music.apple.com')) return 'applemusic';
     return Object.prototype.hasOwnProperty.call(SVC_DOMAINS, main) ? SVC_DOMAINS[main] : host;
   };
+  // The service of an http(s) address, from its host (srcSvc); a bare host name without a dot or a port
+  // (http://tidal/x, http://library/x) is a machine on the network, not the service or your library,
+  // unless it is a self-hosted server's name (http://jellyfin/x)
+  const urlSvc = (u) => {
+    let h; try { h = new URL(u).host; } catch { return null; }
+    return h.includes('.') || h.includes(':') || SELF_HOSTED.includes(h) || SUBSONIC_SERVERS.includes(h) ? srcSvc(h) : null;
+  };
   // Sort anything that names a service (`svc(x)` gives its id): healthy first, then by play order
   const rankSvc = (list, svc = (x) => x, r = state.svcRank) => {
     if (!r || r.failed) return list;
