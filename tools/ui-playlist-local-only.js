@@ -178,6 +178,8 @@ async function checkLocalMenuAndIdentify(browser) {
           check(!s.emptyAnywhere, `${tag}: no "This collection is empty" over the songs on this node`);
           check(!s.songsShown, `${tag}: no empty Songs card above "On this node only"`);
           check(s.localShown && s.localRows === 3, `${tag}: "On this node only" lists the 3 songs (${s.localRows})`);
+          const note = await page.locator('#pllocal > p').textContent();
+          check(note.includes('⋯ › Which song is this?…') && !note.includes('the ?'), `${tag}: "On this node only" points to ⋯ › Which song is this?… without stale (the ?) (${note})`);
           await page.screenshot({ path: path.join(SHOTS, `${width}-local-only.png`), fullPage: true });
         } else if (c.want === 'both') {
           check(s.songsShown && s.songRows === 1, `${tag}: the Songs card lists the identified song (${s.songRows})`);

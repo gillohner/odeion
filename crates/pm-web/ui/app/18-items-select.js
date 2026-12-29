@@ -348,7 +348,8 @@
     const gen = navGen;
     const npEl = $('#nowplaying');
     const npWasOpen = !!(npEl && !npEl.hidden);
-    const stale = () => gen !== navGen || signedOut() || accountForgotten || (npWasOpen && npEl.hidden);
+    const og = npOpenGen;
+    const stale = () => gen !== navGen || signedOut() || accountForgotten || (npWasOpen && (npEl.hidden || npOpenGen !== og));
     const playlistsP = skipRead ? Promise.resolve() : readPlaylists();
     const info = await trackCheck(tid);
     if (stale()) return;

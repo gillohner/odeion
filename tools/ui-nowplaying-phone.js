@@ -808,6 +808,43 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     await context.close();
   }
 
+  // Closing and immediately reopening Now playing while pickTrackCollection loads track details must not open the picker on the reopened Now playing
+  {
+    let holdTrack1 = fx.held();
+    let trAsked = null;
+    const trAskedP = new Promise((res) => { trAsked = res; });
+    const { page, context, state } = await fx.create(browser, 360, {
+      mobile: true,
+      fixtures,
+    });
+    await page.setViewportSize({ width: 360, height: 800 });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => {
+      ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+      ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] }));
+    });
+    await context.addInitScript(() => { localStorage.setItem('pm.zone', 'linn'); localStorage.setItem('pm.theme', 'dark'); window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+    await context.route('**/v1/library/tracks/1', async (r) => {
+      if (trAsked) { trAsked(); trAsked = null; }
+      if (holdTrack1) await holdTrack1.wait;
+      return r.fulfill({ json: fx.track });
+    });
+    await fx.go(page, '/albums');
+    await page.click('#np');
+    await page.waitForSelector('#nowplaying:not([hidden]) #npmore');
+    await page.click('#npmore');
+    await page.locator('.sheet .menu-item, .popover.menu .menu-item, button:has-text("Add to collection")', { hasText: 'Add to collection' }).first().click();
+    await Promise.race([trAskedP, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /library/tracks/1 did not start')), 10000))]);
+    await page.click('#npclose');
+    await page.waitForFunction(() => document.querySelector('#nowplaying')?.hidden === true, null, { timeout: 5000 });
+    await page.click('#np');
+    await page.waitForSelector('#nowplaying:not([hidden]) #npmore');
+    await fx.landed(page, /\/v1\/library\/tracks\/1$/, () => holdTrack1.go());
+    const leakedReopen = await page.locator('dialog.dialog[open] .picker').count();
+    check(leakedReopen === 0, `Closing and reopening Now playing while pickTrackCollection loads keeps collection picker closed (count=${leakedReopen})`);
+    check(!state.errors.length, `Now playing close-reopen during pickTrackCollection: no page errors (${state.errors.join(' | ')})`);
+    await context.close();
+  }
+
   await browser.close();
   console.log(failed ? `${failed} failed` : 'all passed'); console.log(`screenshots: ${SHOTS}`);
   process.exit(failed ? 1 : 0);

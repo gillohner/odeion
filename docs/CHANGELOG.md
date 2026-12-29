@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **Adding an unmatched song to a collection or bookmarks points to *⋯ › Which song is this?…* instead of the old *?* button,** matching how you identify songs today (`bookmarks`, collections, and the *On this node only* section). Closing and immediately reopening *Now playing* while *Add to collection…* is still checking your library also keeps the collection picker from opening over the reopened screen, and phone offline song lists match synced bookmarks saved with `http://`, `www.`, or hyphenated ISRC links. Tests: `tools/ui-nowplaying-phone.js`, `tools/ui-playlist-toast.js`, `tools/ui-playlist-local-only.js`, `tools/ui-song-heart.js`, `crates/pm-api/src/bookmarks.rs`, `crates/pm-offline/src/phone/songs.rs`.
+
 ### 2026-12-28
 
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.
