@@ -382,6 +382,14 @@
             const pUrl = webUrl(page.profile_url || curPg.profile_url);
             return `<div class="actions" style="margin-top:12px">${page.you || !can('owner_music') ? '' : `<button class="btn ${page.follow_known !== false && page.following ? '' : 'primary'}" id="pfollow" aria-pressed="${page.follow_known !== false && !!page.following}">${page.follow_known !== false && page.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`}${pUrl ? `<a class="btn ghost" href="${esc(pUrl)}" target="_blank" rel="noopener">${icon('external')} Profile on pubky.app</a>` : ''}</div>${!page.you && can('owner_music') && page.follow_known === false && !hideFollowNote ? '<p class="muted small" id="pfollowNote" role="status">Could not check whether you follow them. <button type="button" class="btn sm again" id="pfollowRetry">Try again</button></p>' : ''}`;
           };
+          // A section with nothing in it is left out, so a person who shares and tags nothing yet gets one
+          // line, not three headings each over its own "none" (one with an error or a Try again stays)
+          const NOTHING_HERE = 'Nothing shared or tagged on Pubky yet.';
+          const noShared = (s) => !s.list.length && !s.err && !s.partial;
+          const noTags = (page) => !(page.tags || []).length && !page.tagged_error;
+          const noTagged = (page) => !(page.tagged || []).length && !page.tagged_error;
+          // (a key with no profile already says so in the hero: no second line under it)
+          const nothingHere = (s, page) => page.known !== false && noShared(s) && noTags(page) && noTagged(page);
           let drawTagsSec = () => {};
           const applyPersonRetry = async (next) => {
             if (!next) return false;
@@ -448,9 +456,10 @@
             + `<div class="hero person"><div class="art ${pg.avatar ? 'round' : 'placeholder'} monogram" style="background:linear-gradient(135deg, hsl(${hue(pid)} 35% 34%), hsl(${hue(pid)} 35% 20%));border-radius:50%" aria-hidden="true"><span>${esc(initials(pg.name))}</span>${pg.avatar ? heroImg(pg.avatar, true) : ''}</div><div><div class="eyebrow">${['Person on Pubky', pg.you ? 'you' : '', pg.followed_by ? 'follows you' : ''].filter(Boolean).join(' · ')}</div><h1>${esc(pg.name)}</h1><p class="sub">${keyHtml(pid)}</p>${pg.status ? `<p class="muted">${esc(pg.status)}</p>` : ''}${pg.bio ? `<p class="blurb">${esc(pg.bio)}</p>` : ''}
               <div id="pfollowArea">${followAreaHtml(pg)}</div>
               ${links ? `<div class="chips" style="margin-top:10px">${links}</div>` : ''}${pg.known === false ? '<p class="muted small">No Pubky profile found.</p>' : `<p class="muted small">${countOf(pg.followers || 0, 'followers')} · ${pg.following_count || 0} following</p>`}</div></div>`
-            + `<section class="section" id="pshared">${sharedHtml(sh)}</section>`
-            + `<section class="section" id="ptags"><div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(pg.tags || []).length ? `<div class="chips">${pg.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-ptag="${esc(l)}"`, title: `#${l} · ${c}` })).join('')}</div>` : pg.tagged_error ? '<p class="muted small">Could not load their tags from Pubky.</p>' : '<p class="muted small">No music tags from them on Pubky yet.</p>'}</section>`
-            + (phoneMode() && !tagged.length && !pg.tagged_error ? '' : `<section class="section" id="ptaggedSec">${taggedHtml(pg)}</section>`);
+            + (nothingHere(sh, pg) ? `<p class="muted" id="pnothing">${esc(NOTHING_HERE)}</p>` : '')
+            + `<section class="section" id="pshared"${noShared(sh) ? ' hidden' : ''}>${sharedHtml(sh)}</section>`
+            + `<section class="section" id="ptags"${noTags(pg) ? ' hidden' : ''}><div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(pg.tags || []).length ? `<div class="chips">${pg.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-ptag="${esc(l)}"`, title: `#${l} · ${c}` })).join('')}</div>` : pg.tagged_error ? '<p class="muted small">Could not load their tags from Pubky.</p>' : '<p class="muted small">No music tags from them on Pubky yet.</p>'}</section>`
+            + `<section class="section" id="ptaggedSec"${noTagged(pg) ? ' hidden' : ''}>${taggedHtml(pg)}</section>`;
           $('[data-back]', main).onclick = () => goBack(backView);
           const bindTagsAndTagged = (page) => {
             const list = page.tagged || [];
@@ -492,6 +501,11 @@
           };
           drawTagsSec = (page) => {
             const tagsSec = $('#ptags', main);
+            // (drawn again with something in it, a section left out comes back and the one line goes;
+            // one on screen stays, so the keyboard on it isn't lost)
+            const showIf = (el, empty) => { if (el && el.hidden && !empty) el.hidden = false; };
+            showIf(tagsSec, noTags(page)); showIf($('#ptaggedSec', main), noTagged(page));
+            const none = $('#pnothing', main); if (none && !(noTags(page) && noTagged(page))) none.remove();
             if (tagsSec) tagsSec.innerHTML = `<div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(page.tags || []).length ? `<div class="chips">${page.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-ptag="${esc(l)}"`, title: `#${l} · ${c}` })).join('')}</div>` : page.tagged_error ? '<p class="muted small">Could not load their tags from Pubky.</p>' : '<p class="muted small">No music tags from them on Pubky yet.</p>'}`;
             const sec = $('#ptaggedSec', main);
             if (sec) {
