@@ -1921,6 +1921,11 @@ a.btn { text-decoration: none; }
 /* (the underline is the name's own: it is a box of its own, which takes none from the link around it) */
 #shauthor:hover > span { color: var(--fg); text-decoration: underline; }
 html[data-shell="phone"] #shauthor > span { min-width: 0; text-decoration: underline; }
+/* "Shared by <name>": the name opens their page; underlined, as a link in running text (.credit a) */
+#shlistauthor { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.15em; }
+/* (a box of its own: a short name is still 44 px wide, a long one that wraps takes a press on every line) */
+html[data-shell="phone"] #shlistauthor { position: relative; display: inline-block; max-width: 100%; min-width: 44px; }
+html[data-shell="phone"] #shlistauthor::before { content: ''; position: absolute; inset-inline: 0; top: min(0px, calc(50% - 22px)); bottom: min(0px, calc(50% - 22px)); }
 html[data-shell="phone"] .hero .eyebrow:has(#shauthor) { margin-bottom: var(--sp-4); }
 html[data-shell="phone"] #shauthor { position: relative; display: inline-flex; align-items: center; min-width: 36px; max-width: 100%; }
 html[data-shell="phone"] #shauthor::before { content: ''; position: absolute; left: -4px; right: -4px; top: calc(50% - 22px); height: 44px; }
