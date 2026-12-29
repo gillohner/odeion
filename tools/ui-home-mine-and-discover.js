@@ -784,11 +784,13 @@ function checkRowGaps(res, label) {
       const fixtures = buildNodeFixtures({ role: 'owner' });
       let failPut = false;
       let putCount = 0;
+      let holdPut = null;
       const { context, page, state } = await fx.create(browser, cfg.width, { mobile: cfg.mobile, tracks: [fx.track], fixtures });
       await stubArt(context);
-      await context.route('**/v1/me/prefs', (r) => {
+      await context.route('**/v1/me/prefs', async (r) => {
         if (r.request().method() !== 'PUT') return r.fallback();
         putCount++;
+        if (holdPut) await holdPut();
         if (failPut) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'prefs save failed' }) });
         const body = JSON.parse(r.request().postData() || '{}');
         return r.fulfill({
@@ -868,6 +870,33 @@ function checkRowGaps(res, label) {
       check(putCount === beforeFailPuts + 1 && a && a.ds.hup === String(homeLen - 1) && !a.disabled && (await rowShowKey('h', homeLen - 1)) === homePenultKey, `${cfg.label} Edit Home: failed PUT /me/prefs rollback reverts order and keeps focus on Move up at ${homeLen - 1} (${JSON.stringify(a)})`);
       failPut = false;
 
+      // Delayed PUT /me/prefs fails after leaving and returning to Home: visible order rolls back
+      const homeKey0 = await rowShowKey('h', 0);
+      const homeMoveKey = await rowShowKey('h', 1);
+      let relHomePut = null;
+      let homePutSent = false;
+      holdPut = () => new Promise((res) => { homePutSent = true; relHomePut = res; });
+      failPut = true;
+      await page.focus('#h-edit [data-hup="1"]');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => true);
+      while (!homePutSent) await sleep(20);
+      await page.locator(cfg.mobile ? '[data-bnav="playlists"]' : '.nav-item[data-view="playlists"]').click();
+      await page.waitForSelector('#pllist', { timeout: 6000 });
+      await page.locator(cfg.mobile ? '[data-bnav="home"]' : '.nav-item[data-view="home"]').click();
+      await page.waitForSelector('#h-edit', { timeout: 6000 });
+      check((await rowShowKey('h', 0)) === homeMoveKey, `${cfg.label} Edit Home: returning before delayed PUT settles shows pending order`);
+      const homeFailP = page.waitForResponse((res) => res.url().endsWith('/v1/me/prefs') && res.request().method() === 'PUT' && res.status() === 500, { timeout: 6000 });
+      relHomePut();
+      await homeFailP;
+      const homeRolledBack = await page.waitForFunction(({ want }) => {
+        const input = document.querySelector('#h-edit .list-row [data-hshow]');
+        return input && input.dataset.hshow === want;
+      }, { want: homeKey0 }, { timeout: 3000 }).then(() => true, () => false);
+      check(homeRolledBack, `${cfg.label} Edit Home: failed PUT /me/prefs after leaving and returning redraws rolled-back order (${await rowShowKey('h', 0)})`);
+      holdPut = null;
+      failPut = false;
+
       await page.focus('#hdone');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => !document.querySelector('#h-edit'), null, { timeout: 6000 });
@@ -894,6 +923,37 @@ function checkRowGaps(res, label) {
       await waitQuiet(() => page.keyboard.press('Enter'));
       a = await active();
       check(a && a.ds.ddown === '0' && !a.disabled && (await rowShowKey('d', 0)) === discKey1, `${cfg.label} Edit Discover: moving row 1 to top focuses enabled Move down at 0 (${JSON.stringify(a)})`);
+
+      // Delayed PUT /me/prefs fails after leaving and returning to Discover: visible order rolls back without stealing #city focus
+      const discKey0 = await rowShowKey('d', 0);
+      const discMoveKey = await rowShowKey('d', 1);
+      let relDiscPut = null;
+      let discPutSent = false;
+      holdPut = () => new Promise((res) => { discPutSent = true; relDiscPut = res; });
+      failPut = true;
+      await page.focus('#ex-edit [data-dup="1"]');
+      await page.keyboard.press('Enter');
+      while (!discPutSent) await sleep(20);
+      await page.locator(cfg.mobile ? '[data-bnav="playlists"]' : '.nav-item[data-view="playlists"]').click();
+      await page.waitForSelector('#pllist', { timeout: 6000 });
+      await page.locator(cfg.mobile ? '[data-bnav="search"]' : '.nav-item[data-view="search"]').click();
+      await page.waitForSelector('#ex-edit', { timeout: 6000 });
+      await page.waitForSelector('[data-city]', { timeout: 6000 });
+      const hasCity = (await page.locator('[data-city]').count()) > 0;
+      if (hasCity) await page.focus('[data-city]');
+      check((await rowShowKey('d', 0)) === discMoveKey, `${cfg.label} Edit Discover: returning before delayed PUT settles shows pending order`);
+      const discFailP = page.waitForResponse((res) => res.url().endsWith('/v1/me/prefs') && res.request().method() === 'PUT' && res.status() === 500, { timeout: 6000 });
+      relDiscPut();
+      await discFailP;
+      const discRolledBack = await page.waitForFunction(({ want }) => {
+        const input = document.querySelector('#ex-edit .list-row [data-dshow]');
+        return input && input.dataset.dshow === want;
+      }, { want: discKey0 }, { timeout: 3000 }).then(() => true, () => false);
+      if (hasCity) await page.waitForSelector('[data-city]', { timeout: 6000 });
+      const afterDiscRb = await active();
+      check(discRolledBack && (!hasCity || afterDiscRb?.ds?.city != null), `${cfg.label} Edit Discover: failed PUT /me/prefs after leaving and returning redraws rolled-back order without stealing focus (${await rowShowKey('d', 0)}, active=${JSON.stringify(afterDiscRb)})`);
+      holdPut = null;
+      failPut = false;
 
       await page.focus('#ddone');
       await page.keyboard.press('Enter');

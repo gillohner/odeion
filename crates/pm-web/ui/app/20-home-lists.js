@@ -413,20 +413,22 @@
             toast(e.message, 'error');
             if (!state[pendKey]) {
               state[stateKey] = state[savedKey];
-              if (state.view === view && gen === navGen) {
-                const curEdit = $(`#${id}`, main);
-                const ae = document.activeElement;
-                if (curEdit && curEdit.contains(ae)) {
-                  const row = ae.closest('.list-row');
-                  const showEl = row && $(`[data-${btnPrefix}show]`, row);
-                  const key = showEl ? showEl.dataset[`${btnPrefix}show`] : null;
-                  const kind = ae.id === `${btnPrefix}done` ? 'done'
-                    : ae.dataset[`${btnPrefix}show`] ? 'show'
-                      : ae.dataset[`${btnPrefix}up`] != null ? 'up'
-                        : ae.dataset[`${btnPrefix}down`] != null ? 'down' : null;
-                  if (kind) setLayoutFocus(view, kind, key, true);
-                } else if (ae && ae.id === editBtnId) {
-                  setLayoutFocus(view, 'editBtn', null, true);
+              if (state.view === view) {
+                if (gen === navGen) {
+                  const curEdit = $(`#${id}`, main);
+                  const ae = document.activeElement;
+                  if (curEdit && curEdit.contains(ae)) {
+                    const row = ae.closest('.list-row');
+                    const showEl = row && $(`[data-${btnPrefix}show]`, row);
+                    const key = showEl ? showEl.dataset[`${btnPrefix}show`] : null;
+                    const kind = ae.id === `${btnPrefix}done` ? 'done'
+                      : ae.dataset[`${btnPrefix}show`] ? 'show'
+                        : ae.dataset[`${btnPrefix}up`] != null ? 'up'
+                          : ae.dataset[`${btnPrefix}down`] != null ? 'down' : null;
+                    if (kind) setLayoutFocus(view, kind, key, true);
+                  } else if (ae && ae.id === editBtnId) {
+                    setLayoutFocus(view, 'editBtn', null, true);
+                  }
                 }
                 render();
               }
