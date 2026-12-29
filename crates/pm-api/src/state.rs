@@ -901,31 +901,28 @@ impl NodeState {
                         }
                         if let pm_zones::ZoneEvent::TrackStarted { item, .. } = &event {
                             last_started = Some(item.id);
-                            record_play(&library, &id, &item.uri);
                             if let Some(n) = node.upgrade() {
                                 on_zone_track_started(&n, &id.0, item);
-                            }
-                            // A listen only when the play is the owner's (listens.rs)
-                            if let Some(n) = node.upgrade() {
                                 if crate::listens::play_is_the_owners(&n, &id.0, item) {
+                                    record_play(&library, &id, &item.uri);
                                     crate::listens::record_zone_play(
                                         &library.lock().expect("library poisoned"),
                                         &item.uri,
                                         item.duration_ms,
                                     );
-                                }
-                            }
-                            // Scrobbles too: a listener's or a party's plays never go to the owner's
-                            // Last.fm or ListenBrainz
-                            if let Some(n) = node.upgrade() {
-                                if crate::listens::play_is_the_owners(&n, &id.0, item) {
                                     crate::listenbrainz::track_started(
                                         &n,
                                         zone_for_radio.clone(),
                                         item.clone(),
                                     );
                                     crate::lastfm::track_started(&n, zone_for_radio.clone(), item.clone());
+                                } else if let Some(listener) =
+                                    crate::personal_listens::zone_listener_of(&n, &id.0, item)
+                                {
+                                    crate::personal_listens::record_zone_play(&n, &listener, &id.0, item);
                                 }
+                            } else {
+                                record_play(&library, &id, &item.uri);
                             }
                         }
                         if let pm_zones::ZoneEvent::TrackEnded { item, .. } = &event {

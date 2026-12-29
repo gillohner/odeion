@@ -653,6 +653,14 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Put, "/playlists/{id}/visibility"),
             (Get, "/me/prefs"),
             (Put, "/me/prefs"),
+            (Get, "/library/history"),
+            (Post, "/library/history"),
+            (Get, "/me/listens"),
+            (Delete, "/me/listens"),
+            (Get, "/me/listens/stats"),
+            (Get, "/me/listens/settings"),
+            (Put, "/me/listens/settings"),
+            (Post, "/me/listens/visibility"),
             (Get, "/me/presence"),
             (Put, "/me/presence"),
             (Get, "/presence"),
@@ -741,8 +749,6 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/me/music"),
             (Get, "/library/new-releases"),
             (Post, "/library/new-releases/refresh"),
-            (Get, "/library/history"),
-            (Post, "/library/history"),
             (Get, "/library/home"),
             (Delete, "/collections/{id}/local/{index}"),
             (Get, "/collections/{id}/play-from"),
@@ -840,12 +846,6 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Put, "/podcasts/progress/{id}"),
             (Put, "/profiles/{id}/follow"),
             (Delete, "/profiles/{id}/follow"),
-            (Get, "/me/listens"),
-            (Delete, "/me/listens"),
-            (Get, "/me/listens/stats"),
-            (Get, "/me/listens/settings"),
-            (Put, "/me/listens/settings"),
-            (Post, "/me/listens/visibility"),
         ],
     ),
     (
@@ -1561,12 +1561,22 @@ mod tests {
                                         | "/smart/{id}/suggestions"
                                         | "/smart/{id}/suggestions/dismiss"
                                 );
+                                // Listen history & play counts belong to each listener individually
+                                // (`personal_listens.rs`).
+                                let opened_history = matches!(
+                                    *route,
+                                    "/library/history"
+                                        | "/me/listens"
+                                        | "/me/listens/stats"
+                                        | "/me/listens/settings"
+                                        | "/me/listens/visibility"
+                                );
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");
                                 } else if sign_out {
                                     assert_eq!(was, Some(crate::accounts::NODE_SOURCES_ONLY), "{ctx}");
                                     assert_eq!(now, None, "listener: {ctx}");
-                                } else if opened_tags || opened_ai || opened_smart {
+                                } else if opened_tags || opened_ai || opened_smart || opened_history {
                                     assert!(was.is_some() && now.is_none(), "listener opened: {ctx}");
                                 } else {
                                     assert_eq!(

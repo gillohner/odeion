@@ -84,6 +84,7 @@ pub mod people;
 pub(crate) mod person_store;
 pub mod personal;
 pub mod personal_collections;
+pub mod personal_listens;
 pub mod personal_smart;
 pub mod personal_tags;
 pub mod pinakes_reader;
@@ -2974,29 +2975,51 @@ async fn album_tracks(State(s): State<Arc<NodeState>>, Path(id): Path<i64>) -> A
     Ok(Json(Tracks::songs(songs)))
 }
 
-async fn history(State(s): State<Arc<NodeState>>, Query(p): Query<Limit>) -> ApiResult<History> {
+async fn history(
+    State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<accounts::Caller>,
+    Query(p): Query<Limit>,
+) -> ApiResult<History> {
     let limit = p.limit.unwrap_or(100).min(1000);
+    if let accounts::Who::Listener(key) = accounts::Who::of(&c) {
+        let plays = personal_listens::history_entries(&s, &key, limit as usize)?;
+        return Ok(Json(History { plays }));
+    }
     let plays = s.library.lock().expect("library poisoned").history(limit)?;
     Ok(Json(History { plays }))
 }
 
 /// Clients that play by themselves (the native app's local zone, a browser)
 /// report their plays here; node zones are recorded automatically.
-async fn record_play(State(s): State<Arc<NodeState>>, Json(req): Json<RecordPlay>) -> ApiResult<History> {
+async fn record_play(
+    State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<accounts::Caller>,
+    Json(req): Json<RecordPlay>,
+) -> ApiResult<History> {
+    if let accounts::Who::Listener(key) = accounts::Who::of(&c) {
+        return personal_listens::record_http_play(&s, &key, req).await;
+    }
     let lib = s.library.lock().expect("library poisoned");
-    if lib.get_track(TrackId(req.track_id))?.is_none() {
-        return Err(ApiError::not_found(format!("track {}", req.track_id)));
-    }
-    match req.played_at {
-        Some(at) => {
-            lib.record_play_at(TrackId(req.track_id), req.zone.as_deref(), at)?;
+    if let Some(track_id) = req.track_id {
+        if lib.get_track(TrackId(track_id))?.is_none() {
+            return Err(ApiError::not_found(format!("track {track_id}")));
         }
-        None => {
-            lib.record_play(TrackId(req.track_id), req.zone.as_deref())?;
+        match req.played_at {
+            Some(at) => {
+                lib.record_play_at(TrackId(track_id), req.zone.as_deref(), at)?;
+            }
+            None => {
+                lib.record_play(TrackId(track_id), req.zone.as_deref())?;
+            }
         }
+        let plays = lib.history(1)?;
+        return Ok(Json(History { plays }));
     }
-    let plays = lib.history(1)?;
-    Ok(Json(History { plays }))
+    let Some(uri) = req.uri.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
+        return Err(ApiError::bad_request("track_id or uri is required"));
+    };
+    listens::record_zone_play(&lib, uri, req.duration_ms);
+    Ok(Json(History { plays: Vec::new() }))
 }
 
 async fn home(State(s): State<Arc<NodeState>>, Query(p): Query<Limit>) -> ApiResult<HomePage> {

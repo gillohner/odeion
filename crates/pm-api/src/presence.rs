@@ -142,6 +142,16 @@ pub fn zone_written(method: &axum::http::Method, path: &str) -> Option<String> {
     matches!(what, "queue" | "transport" | "load" | "radio" | "shuffle").then(|| zone.to_string())
 }
 
+/// Who is currently playing on `zone`, if known (`OWNER` or a person's key).
+pub fn player_for(s: &NodeState, zone: &str) -> Option<String> {
+    s.presence
+        .players
+        .lock()
+        .expect("presence lock")
+        .get(zone)
+        .map(|p| p.key.clone())
+}
+
 /// `c` plays on `zone` now. A listen-along group stays its host's, whoever pauses it.
 pub fn played(s: &NodeState, zone: &str, c: &Caller) {
     let Some(key) = who(c) else { return };

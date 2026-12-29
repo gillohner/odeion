@@ -134,12 +134,8 @@ async fn a_listener_reads_the_library_but_not_the_owners_things() {
     }
     for owners in [
         "/v1/collections/0034A0Z1Y2X3W/play-from",
-        "/v1/me/listens",
-        "/v1/me/listens/stats",
-        "/v1/me/listens/settings",
         "/v1/activity",
         "/v1/reviews",
-        "/v1/library/history",
         "/v1/library/home",
         "/v1/sources",
         "/v1/sources/tidal/collection",

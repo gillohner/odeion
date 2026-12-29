@@ -254,10 +254,23 @@ pub struct Limit {
     pub limit: Option<u32>,
 }
 
-/// A play reported by a client that plays by itself (the native app's local zone).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A play reported by a client that plays by itself (a browser or the native app's local zone).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RecordPlay {
-    pub track_id: i64,
+    #[serde(default)]
+    pub track_id: Option<i64>,
+    #[serde(default)]
+    pub uri: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
     #[serde(default)]
     pub zone: Option<String>,
     /// When it was played (Unix seconds), for plays made offline and sent later; now when absent.

@@ -411,9 +411,9 @@ impl NodeClient {
     /// Report a play made by this client itself (a local zone).
     pub async fn record_play(&self, track_id: i64, zone: Option<&str>) -> Result<()> {
         let req = RecordPlay {
-            track_id,
+            track_id: Some(track_id),
             zone: zone.map(str::to_string),
-            played_at: None,
+            ..Default::default()
         };
         self.send::<History, _>(reqwest::Method::POST, "library/history", Some(&req))
             .await?;
