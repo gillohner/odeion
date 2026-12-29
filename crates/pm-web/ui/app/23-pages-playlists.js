@@ -115,7 +115,10 @@
                 target = await api('GET', `/shared/resolve?link=${encodeURIComponent(text)}`);
               },
             });
-            if (r && target && gen === navGen && state.view === 'playlists') setView('shared', target.id ? { user: target.user, id: target.id } : { user: target.user });
+            if (!r || !target || gen !== navGen || state.view !== 'playlists') return;
+            // A person's key or profile link opens their page, as in Search: it lists what they share, too
+            if (!target.id && (offers('pubky') || phoneMode())) setView('person', target.user);
+            else setView('shared', target.id ? { user: target.user, id: target.id } : { user: target.user });
           };
           const plNew = $('#plnew');
           if (plNew) plNew.onclick = (e) => showMenu(e.currentTarget, [
