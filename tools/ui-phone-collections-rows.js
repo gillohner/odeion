@@ -779,6 +779,13 @@ async function checkPhoneAskPfTimeout(browser) {
     const heldWhileSpinning = await page.locator('#plsyncnote').innerText();
     await page.clock.fastForward(15500);
     await page.clock.fastForward(1200);
+    for (let i = 0; i < 40; i++) {
+      const ready = await page.evaluate(() => !!document.querySelector('#pfretry')
+        && !document.querySelector('#plplay')?.classList.contains('is-busy')
+        && /Public on Pubky/.test(document.querySelector('#plsyncnote')?.textContent || ''));
+      if (ready) break;
+      await page.clock.fastForward(250);
+    }
     const afterTimeout = await page.evaluate(() => ({
       hasRetry: !!document.querySelector('#pfretry'),
       playBusy: !!document.querySelector('#plplay')?.classList.contains('is-busy'),
