@@ -76,9 +76,9 @@ async function checkLocalMenuAndIdentify(browser) {
       const labels = await menuLabels(page);
       if (role === 'owner') {
         const w = labels.indexOf('Which song is this?…');
-        const ed = labels.indexOf('Edit tags…');
+        const ed = labels.indexOf('Edit song info…');
         const cp = labels.indexOf('Copy link');
-        check(w > ed && w < cp, `${tag} (${role}): #pllocal offers Which song is this?… between Edit tags… and Copy link (${labels.join(' | ')})`);
+        check(w > ed && w < cp, `${tag} (${role}): #pllocal offers Which song is this?… between Edit song info… and Copy link (${labels.join(' | ')})`);
         check(!labels.includes('Wrong match?…'), `${tag} (${role}): #pllocal omits Wrong match?…`);
       } else {
         check(!labels.includes('Which song is this?…') && !labels.includes('Wrong match?…'), `${tag} (${role}): listener sees neither match item (${labels.join(' | ')})`);

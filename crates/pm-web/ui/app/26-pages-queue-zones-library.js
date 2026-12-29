@@ -703,7 +703,7 @@
             const acidSaid = again ? acidSays($('#acidout', main)) : null;
             const scanErrsOpen = again && !!$('#scanerrs', main)?.open;
             const oldFix = again ? $('#fixout', main) : null;
-            main.innerHTML = head + libPanel(tab, `<div class="libstatus lsline" role="status"><span class="lsrow">${scanLine.map((t) => lsPart(t)).join('')}${unsureSlot(idUnsure(idSt.st))}</span></div><p class="muted small">Edit a song’s tags or take it out of the library from its ⋯\u00a0menu, an album from the album’s ⋯\u00a0menu. Edits stay on this node; files are never changed.</p>`
+            main.innerHTML = head + libPanel(tab, `<div class="libstatus lsline" role="status"><span class="lsrow">${scanLine.map((t) => lsPart(t)).join('')}${unsureSlot(idUnsure(idSt.st))}</span></div><p class="muted small">Edit a song’s info or take it out of the library from its ⋯\u00a0menu, an album from the album’s ⋯\u00a0menu. Edits stay on this node; files are never changed.</p>`
               + nodeLibraryHtml({ info, folders, ns, shares, drv })
               // (a hidden list it couldn't read says so: the songs taken out are still there to bring back)
               + (hidden.unread ? sGroup('Taken out of the library', unreadRow('the songs taken out of the library', hidden)) : hidden.length ? sGroup('Taken out of the library', hidden.map((h) => sRow(`<code class="path">${esc(h.path.split('/').slice(-2).join('/'))}</code>`, `Taken out ${ago(h.hidden_at)}; the file is still there.`, `<button class="btn sm ghost" data-unhide="${esc(h.path)}">Bring back</button>`)).join('')) : ''));

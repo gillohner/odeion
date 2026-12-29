@@ -373,7 +373,7 @@
     if (!mark) {
       mark = { ev, n: 0, was: [el.getAttribute('aria-busy'), el.getAttribute('aria-disabled')] };
       el.setAttribute('aria-busy', 'true'); if (ev) el.setAttribute('aria-disabled', 'true'); el.classList.add('is-busy');
-      // (no spinner while a dialog the press opened waits for you, Add to collection… or Edit tags…
+      // (no spinner while a dialog the press opened waits for you, Add to collection… or Edit song info…
       // from a ⋯: it is waiting on your choice, not the node; it turns again if work goes on after the
       // dialog. A dialog it sits in, or one open before the press, doesn't count. Taken off the page,
       // it is no longer looked at.)

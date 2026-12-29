@@ -118,7 +118,7 @@ async function removed(browser, width, android) {
 }
 
 // An Everywhere search where Spotify has the same song: the Spotify copy stays listed, but no
-// longer as the library's song (its ⋯ has no Remove or Edit tags, its page isn't lib-1)
+// longer as the library's song (its ⋯ has no Remove or Edit song info, its page isn't lib-1)
 async function menuItems(page) {
   await until(page, () => document.querySelectorAll('.popover.menu:not([hidden]) .pop-item').length > 0, 'menu open');
   return page.$$eval('.popover.menu:not([hidden]) .pop-item', (els) => els.map((e) => e.innerText.trim()));
@@ -131,6 +131,7 @@ async function service(browser, width, noPage) {
     const row = () => page.locator('#sresults [data-skind="song"] .srow', { hasText: fx.track.title }).first();
     await row().locator('[data-smore]').click({ force: true });
     assert.ok((await menuItems(page)).includes('Remove from library'), `${width}: the library's song offers Remove (${(await menuItems(page)).join(' · ')} / ${(await titles(page)).join(' | ')})`);
+    { const libItems = await menuItems(page); assert.ok(libItems.includes('Edit song info…') && !libItems.includes('Edit tags…'), `${width}: the library's song offers Edit song info… (${libItems.join(' · ')})`); }
     await page.keyboard.press('Escape');
     await until(page, () => !document.querySelector('.popover.menu:not([hidden])'), 'menu closed');
     await remove(page, fx.track.title);
@@ -145,7 +146,7 @@ async function service(browser, width, noPage) {
     if (noPage) assert.ok(!hrefs.some((h) => /^\/song\//.test(h)), `${width}: a copy with no page has no song link (${hrefs.join(' ')})`);
     await row().locator('[data-smore]').click({ force: true });
     const items = await menuItems(page);
-    assert.ok(items.length && !items.includes('Remove from library') && !items.includes('Edit tags…'), `${width}: Spotify's copy no longer offers Remove or Edit tags (${items.join(' · ')})`);
+    assert.ok(items.length && !items.includes('Remove from library') && !items.includes('Edit song info…'), `${width}: Spotify's copy no longer offers Remove or Edit song info (${items.join(' · ')})`);
     // (nor what needs an address, when it has none: a tag, a bookmark, a place in a collection)
     if (noPage) assert.ok(items.includes('Play next') && !items.some((x) => /^(Tag…|Add to Bookmarks|Add to collection…)$/.test(x)), `${width}: a copy with no address offers no Tag, Bookmarks or collection (${items.join(' · ')})`);
     await page.keyboard.press('Escape');
@@ -213,7 +214,7 @@ async function serviceLate(browser, width) {
     assert.ok(!hrefs.some((h) => /lib-1\b/.test(h)), `${width}: Spotify's late copy doesn't link to the removed song (${hrefs.join(' ')})`);
     await row().locator('[data-smore]').click({ force: true });
     const items = await menuItems(page);
-    assert.ok(items.length && !items.includes('Remove from library') && !items.includes('Edit tags…'), `${width}: Spotify's late copy doesn't offer Remove or Edit tags (${items.join(' · ')})`);
+    assert.ok(items.length && !items.includes('Remove from library') && !items.includes('Edit song info…'), `${width}: Spotify's late copy doesn't offer Remove or Edit song info (${items.join(' · ')})`);
     await page.keyboard.press('Escape');
     await page.screenshot({ path: path.join(shots, `service-late-${width}-after.png`) });
     assert.equal(lib.asked.length, 1, `${width}: not asked again`);
