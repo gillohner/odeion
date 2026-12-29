@@ -9,6 +9,7 @@ Newest first. Dates are when the change landed on `main`.
 - **When you reopen a newly resolved link whose *Also on* list was empty, Odeion asks Pinakes again shortly instead of waiting an hour,** so delayed matches on other services appear soon while links that stay without matches settle without repeated requests. Test: `crates/pm-api/src/pinakes_reader.rs`.
 
 ### 2026-12-28
+
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.
 - **A song saved or tagged as a Qobuz link shows its name, artist and cover** when you are signed in to Qobuz, instead of *Open Qobuz*, the name Qobuz gives all its public pages.
 - **Bookmarks show a bookmark instead of a heart,** on songs, albums and artists, in *Now playing*, in menus and beside bookmarked songs, in the app's own colour. Nothing else changes: your bookmarks stay as they are. Test: `tools/ui-song-heart.js`.
