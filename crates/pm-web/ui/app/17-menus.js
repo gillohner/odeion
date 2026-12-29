@@ -63,9 +63,13 @@
       reset(s2.row);
       if (Math.abs(s2.dx) >= 80) {
         const more = moreOf(s2.row);
-        if (!more || more.disabled || more.getAttribute('aria-busy') === 'true' || more.getAttribute('aria-disabled') === 'true' || BUSY.has(more)) return;
+        // A swipe on a redrawn row supersedes the earlier swipe's in-flight menu read, while a
+        // tap-opened menu's busy button still ignores swipes.
+        const supersede = !!(more && menuPick && menuPick.anchor !== more && liveMenuAnchor(menuPick.anchor) === more && BUSY.get(more)?.ev?.type === 'redrawn');
+        if (!more || more.disabled || (!supersede && (more.getAttribute('aria-busy') === 'true' || more.getAttribute('aria-disabled') === 'true' || BUSY.has(more)))) return;
         menuPick = { id: ++menuPickSeq, label: s2.dx > 0 ? 'Play next' : 'Add to collection', at: Date.now(), anchor: more };
-        more.click();
+        if (supersede) { const ev = new MouseEvent('click', { bubbles: true }); ev._supersede = true; more.dispatchEvent(ev); }
+        else more.click();
       }
     };
     document.addEventListener('touchend', end, { passive: true });

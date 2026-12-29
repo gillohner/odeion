@@ -372,7 +372,7 @@
   const liveMore = (b) => {
     if (!b || b.isConnected) return b;
     if (b.id) return $(`#${CSS.escape(b.id)}`, main) || b;
-    const sec = b.closest('.section[id], [id][data-list], #plsongs, #pllocal, #shsongs, #isongs, #smsongs, #sresults, #favsongs, #favother, #mmlist, .list.queue, [data-skind]');
+    const sec = b.closest('.section[id], [id][data-list], #plsongs, #pllocal, #shsongs, #isongs, #smsongs, #sresults, #favsongs, #favother, #mmlist, #tagbody, #hsfull, .list.queue, [data-skind]');
     const scope = !sec ? main
       : sec.id ? $(`#${CSS.escape(sec.id)}`, main)
       : sec.dataset.skind ? $(`[data-skind="${CSS.escape(sec.dataset.skind)}"]`, main)
@@ -982,7 +982,7 @@
       const k = Number(b.dataset.smore); const t = all[k];
       return { title: t.title, songs: [t], identify: ctx.identify ? () => ctx.identify(k) : null, plays_from: ctx.plays_from, fallback: ctx.fallback, artistId: t.artist_id, artistName: t.artist, credits: artistCredits(t), albumId: t.album_id, openOn: t.page ? [{ source: serviceOfUrl(t.page) || (t.uri || '').split(':')[0], url: t.page, label: '' }] : [], path: t.id ? pathFor('item', { kind: 'song', id: t.id }) : null, extra: ctx.rowExtra ? ctx.rowExtra(k, b.closest('.srow')) : [], ...(ctx.playOne ? { playNone: (how, btn) => ctx.playOne(at(k), how, btn) } : {}) };
     };
-    $$('[data-smore]', box).forEach((b) => { b._itemMenuOpts = () => itemOpts(b); b.onclick = (e) => { e.stopPropagation(); itemMenu(b, itemOpts(b)); }; });
+    $$('[data-smore]', box).forEach((b) => { b._itemMenuOpts = () => itemOpts(b); b.onclick = (e) => { e.stopPropagation(); return trackPendingMenu(b, itemMenu(b, itemOpts(b))); }; });
   };
   // One tile for albums and artists: click opens the item page, the hover Play plays it.
   // Tiles while a grid loads: the same grid, square covers and the two text lines a tile has

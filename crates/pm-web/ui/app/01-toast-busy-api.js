@@ -408,7 +408,7 @@
     if (!t) return fn.call(self, e);
     if (t.closest('[data-repeat]')) return busy(t, () => fn.call(self, e)); // progress only: every press runs
     const was = BUSY.get(t);
-    if (was && was.ev && was.ev !== e && e.type !== 'change') { e.preventDefault(); return false; }
+    if (was && was.ev && was.ev !== e && e.type !== 'change' && !(e && e._supersede)) { e.preventDefault(); return false; }
     return busy(t, () => fn.call(self, e), e.type === 'change' ? null : e);
   };
   // For a container that handles its controls' events (addEventListener on the container)
