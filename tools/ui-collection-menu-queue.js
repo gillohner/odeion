@@ -6,7 +6,8 @@
 //   3. an add leaves the speaker's Shuffle as it is while it is sent (it asks for no shuffle mode).
 //   4. on desktop too (1280, 768), Play, row Play, row ⋯ Add to queue, and collection ⋯ Add to queue
 //      wait for slow /play-from (>1.2 s) so streaming songs aren't left out as "only elsewhere",
-//      cancel if navigated away, and time out cleanly after 15 s if /play-from stalls;
+//      keep playing on This browser after leaving (giving way to a newer press), release speaker
+//      zoneOp immediately on navigation without caching a false error, and time out cleanly after 15 s if /play-from stalls;
 //   5. an owner's collection with a library album shows it as a card and queues its library songs
 //      on Play, Shuffle, ⋯ Add to queue, and Collections tile Play (matching POST /playlists/:id/play).
 // At 1280, 768 and 360 (a phone's viewport).
@@ -324,7 +325,7 @@ const waitQueued = async (queued, n, what) => {
             { index: 1, uri: fx.SONG2, title: fx.track2.title, artist: 'Sefa, Dr. Peacock', track_id: 2, plays_from: { service: 'library', label: 'Your library' }, sources: [] },
           ],
         };
-        for (const action of ['play', 'add', 'row', 'row-add', 'leave', 'leave-zone', 'timeout']) {
+        for (const action of ['play', 'add', 'row', 'row-add', 'leave', 'leave-overtaken', 'leave-zone', 'timeout']) {
           let relPf; const heldPf = new Promise((r) => { relPf = r; });
           let pfGate = true;
           let failStalePf = false;
@@ -418,17 +419,38 @@ const waitQueued = async (queued, n, what) => {
               await fx.go(page, '/playlist/c1');
               await page.waitForFunction(() => document.querySelectorAll('#plsongs .srcchip').length === 2, null, { timeout: 6000 });
               check(await page.locator('#plsongs .pfnote').count() === 0, `${width}: leaving slow collection does not cache a failed /play-from`);
+            } else if (action === 'leave-overtaken') {
+              await page.click('#plplay');
+              await page.click('.sidebar .nav-item[data-view="library"]');
+              await page.locator('.libnav [data-libnav="tracks"]').waitFor({ timeout: 5000 });
+              await page.locator('.libnav [data-libnav="tracks"]').click();
+              await page.locator('[data-list="all"] [data-act="play"]').first().click();
+              await page.waitForFunction(() => {
+                const q = window.pmPlayer ? window.pmPlayer.queue() : [];
+                return q.length === 3 && q[0].uri === 'track:1';
+              }, null, { timeout: 6000 });
+              relPf();
+              await new Promise((r) => setTimeout(r, 250));
+              const keptNewer = await page.evaluate(() => {
+                const q = window.pmPlayer ? window.pmPlayer.queue() : [];
+                return { q: q.map((x) => x.uri), toast: document.querySelector('#toast')?.textContent || '' };
+              });
+              check(
+                JSON.stringify(keptNewer.q) === '["track:1","track:2","track:3"]' && !/only elsewhere|Nothing here/.test(keptNewer.toast),
+                `${width}: desktop pfPending Play after leaving gives way to a newer Play (${JSON.stringify(keptNewer)})`,
+              );
             } else {
               await page.click('#plplay');
               await page.click('.sidebar .nav-item[data-view="playlists"]');
               await page.waitForFunction(() => location.pathname === '/playlists', null, { timeout: 5000 });
+              await new Promise((r) => setTimeout(r, 100));
+              const noEarlyErr = !(await page.locator('#toast').textContent().catch(() => '')).match(/only elsewhere|Nothing here/);
               relPf();
-              await new Promise((r) => setTimeout(r, 250));
-              const stayedClean = await page.evaluate(() => ({
-                qLen: (window.pmPlayer ? window.pmPlayer.queue() : []).length,
-                toast: document.querySelector('#toast')?.textContent || '',
-              }));
-              check(stayedClean.qLen === 0 && !/Nothing here|elsewhere/.test(stayedClean.toast), `${width}: desktop pfPending Play stops cleanly on navigation (${JSON.stringify(stayedClean)})`);
+              const playedAfterLeave = await page.waitForFunction(() => {
+                const q = window.pmPlayer ? window.pmPlayer.queue() : [];
+                return q.length === 2 && q[0].uri === 'tidal:track:99999' && q[1].uri === 'track:2';
+              }, null, { timeout: 6000 }).then(() => true, () => false);
+              check(noEarlyErr && playedAfterLeave, `${width}: desktop pfPending Play plays after leaving the page without false error (${noEarlyErr}, ${playedAfterLeave})`);
             }
             check(!state.errors.length, `${width} (${action}): no page errors (${state.errors.join(' | ')})`);
           } catch (e) { check(false, `${width} desktop pfPending (${action}): ${e.message.split('\n')[0]}`); } finally { relPf(); await context.close(); }

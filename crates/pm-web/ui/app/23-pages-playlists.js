@@ -1114,8 +1114,8 @@
             }
             return p;
           };
-          const linkPageSignal = (sig) => {
-            if (!pageSig) return { signal: sig, stop: () => {} };
+          const linkPageSignal = (sig, cancelOnLeave = true) => {
+            if (!cancelOnLeave || !pageSig) return { signal: sig, stop: () => {} };
             const ac = new AbortController();
             const abortFrom = (why) => { if (!ac.signal.aborted) { ac.signal.why = why; ac.abort(why); } };
             const onTurn = () => abortFrom((sig && sig.why) || ac.signal.why);
@@ -1130,9 +1130,9 @@
               },
             };
           };
-          const waitPf = (sig) => {
+          const waitPf = (sig, cancelOnLeave = true) => {
             const racers = [pfP];
-            for (const s of [sig, pageSig]) {
+            for (const s of [sig, cancelOnLeave ? pageSig : null]) {
               if (!s) continue;
               racers.push(new Promise((_, rej) => {
                 const abortErr = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
@@ -1148,10 +1148,11 @@
             const add = how === 'next' || how === 'end';
             const gen = (opts && opts.gen) ?? navGen;
             return holdPlaySpin(spinEl, () => takeTurn({ ...(opts || {}), how, gen }, async (o) => {
+              const cancelOnLeave = !onBrowser(o);
               let resolved;
-              try { resolved = await waitPf(o.turn && o.turn.signal); }
+              try { resolved = await waitPf(o.turn && o.turn.signal, cancelOnLeave); }
               catch (e) { if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) toast(e.message, 'error'); return false; }
-              if (o.gen !== navGen || (!add && overtaken(o.ask))) return false;
+              if ((cancelOnLeave && o.gen !== navGen) || (!add && overtaken(o.ask))) return false;
               const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
               const nextSongs = songsOf(usePf, false).filter((t) => !t.card);
               const useList = opts && opts.one != null ? [nextSongs[opts.one]].filter(Boolean) : nextSongs;
@@ -1222,7 +1223,7 @@
               return takeTurn({ ...mode, gen, how }, async (o) => {
                 if (!onBrowser(o) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
                 // (an add only has the time limit: nothing says it is starting, readWait)
-                const ls = linkPageSignal(o.turn && o.turn.signal);
+                const ls = linkPageSignal(o.turn && o.turn.signal, !onBrowser(o));
                 const rw = readWait(zoneOf(o), o.shuffle ? '' : d.summary.name || '', ls.signal, 20, add);
                 try {
                   const { songs: list, out } = await listenerSongs(d, rw.signal, rw.read, dLibGen);
@@ -1243,12 +1244,13 @@
             const wait = pfPending;
             const needAlbums = (d.entries || []).some((e) => e && e.kind === 'album' && e.album && e.album.id != null);
             const runOwner = async (o) => {
+              const cancelOnLeave = !onBrowser(o);
               let useSongs = songs;
               if (wait) {
                 let resolved;
-                try { resolved = await waitPf(o.turn && o.turn.signal); }
+                try { resolved = await waitPf(o.turn && o.turn.signal, cancelOnLeave); }
                 catch (e) { if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) toast(e.message, 'error'); return false; }
-                if (o.gen !== navGen || (!add && overtaken(o.ask))) return false;
+                if ((cancelOnLeave && o.gen !== navGen) || (!add && overtaken(o.ask))) return false;
                 const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
                 useSongs = songsOf(usePf, false);
               }
@@ -1275,11 +1277,11 @@
               };
               if (!needAlbums) return finishOwner();
               if (!onBrowser(o) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
-              const ls = linkPageSignal(o.turn && o.turn.signal);
+              const ls = linkPageSignal(o.turn && o.turn.signal, cancelOnLeave);
               const rw = readWait(zoneOf(o), o.shuffle ? '' : d.summary.name || '', ls.signal, 20, add);
               try {
                 albums = await readCollectionAlbums(d, rw.signal, rw.read, dLibGen);
-                if (o.gen !== navGen || (!add && overtaken(o.ask))) return false;
+                if ((cancelOnLeave && o.gen !== navGen) || (!add && overtaken(o.ask))) return false;
                 rw.keep();
                 return await finishOwner();
               } catch (e) {
