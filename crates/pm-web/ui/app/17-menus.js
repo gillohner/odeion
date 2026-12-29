@@ -158,8 +158,12 @@
         return;
       }
     } else if (menuPick) {
-      if (opts.seqAtPress != null && menuPick.id > opts.seqAtPress && pickAnchor === anchor) return;
-      menuPick = null;
+      if (opts.seqAtPress != null) {
+        if (menuPick.id > opts.seqAtPress && pickAnchor === anchor) return;
+        menuPick = null;
+      } else if (pickAnchor !== anchor || Date.now() - menuPick.at > 4000) {
+        menuPick = null;
+      }
     }
     if (isListener() && !opts.all) { items = items.filter((it) => it.title || it.own || !OWNER_MENU.test(it.label || '')); if (!items.some((it) => !it.title)) { if (menuPick && pickAnchor === anchor) { toast(`${menuPick.label} isn't available here`); menuPick = null; } return; } }
     if (menuPick && (pickAnchor !== anchor || Date.now() - menuPick.at > 4000)) { menuPick = null; } // stale or another anchor: open as usual

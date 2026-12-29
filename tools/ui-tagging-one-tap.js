@@ -510,6 +510,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       let tags = [];
       let putCount = 0;
       let sugDelay = null;
+      let tagReadDelay = null;
       let sugList = {
         mine: [{ label: '#Ambient', origin: 'mine', count: 1, by: [] }, { label: 'İndie', origin: 'mine', count: 1, by: [] }],
         following: [],
@@ -529,7 +530,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
         if (sugDelay) await sugDelay;
         return route.fulfill({ json: sugList });
       });
-      await page.route('**/v1/tags**', (route) => {
+      await page.route('**/v1/tags**', async (route) => {
         const req = route.request();
         const u = new URL(req.url());
         if (u.pathname === '/v1/tags' && req.method() === 'PUT') {
@@ -538,6 +539,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
           tags.push({ id: `t-${putCount}`, uri: fx.SONG, label: body.label, created_at: 100 + putCount, synced_at: 100 + putCount });
           return route.fulfill({ json: { uri: fx.SONG, label: body.label, tagged: true } });
         }
+        if (tagReadDelay) await tagReadDelay;
         return route.fulfill({ json: { uri: fx.SONG, tags, homeserver: { connected: true, lost: false, pending: 0, stale: false } } });
       });
       await fx.go(page, '/tracks');
@@ -583,6 +585,50 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(redrawnI.busy === 'true' && redrawnI.dis === 'true' && redrawnI.focused, `${at} 3b: İndie keeps busy and focus across sugAsk redraw (${JSON.stringify(redrawnI)})`);
       await putI.release();
       await page.waitForFunction(() => document.querySelectorAll('[data-np-tag]').length === 2);
+
+      // openTagDialog: typing "ambient" marks #Ambient chip busy and clicking "İndie" keeps aria-busy & focus across loadDlg redraw
+      await page.evaluate(() => document.querySelector('#npclose').click());
+      await page.waitForFunction(() => document.querySelector('#nowplaying')?.hidden !== false);
+      tags = []; putCount = 0;
+      await page.locator('[data-act="more"]').first().click({ force: true });
+      await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+      await page.waitForSelector('.tagdialog [data-tsugg="#Ambient"]');
+      const putDlgA = await holdTagPut(page);
+      await page.fill('.tagdialog #tdinput', 'ambient');
+      await page.click('.tagdialog #tdadd');
+      await page.waitForFunction(() => document.querySelector('.tagdialog [data-tsugg="#Ambient"]')?.getAttribute('aria-busy') === 'true', null, { timeout: 1500 }).catch(() => {});
+      const dlgBusyHash = await page.$eval('.tagdialog [data-tsugg="#Ambient"]', (el) => ({ busy: el.getAttribute('aria-busy'), dis: el.getAttribute('aria-disabled') }));
+      check(dlgBusyHash.busy === 'true' && dlgBusyHash.dis === 'true', `${at} 3b: Tag dialog typing "ambient" marks #Ambient chip busy (${JSON.stringify(dlgBusyHash)})`);
+      await page.click('.tagdialog [data-tsugg="#Ambient"]', { force: true });
+      await putDlgA.release();
+      await page.waitForSelector('.tagdialog [data-tdopen="ambient"]');
+      check(putCount === 1, `${at} 3b: Tag dialog #Ambient cannot be double-submitted (${putCount})`);
+      await page.click('#tdclose');
+      await page.waitForFunction(() => !document.querySelector('.tagdialog'));
+
+      let relTagRead; tagReadDelay = new Promise((r) => { relTagRead = r; });
+      await page.locator('[data-act="more"]').first().click({ force: true });
+      await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+      await page.waitForSelector('.tagdialog [data-tsugg="İndie"]');
+      const putDlgI = await holdTagPut(page);
+      await page.focus('.tagdialog [data-tsugg="İndie"]');
+      await page.keyboard.press('Enter');
+      await page.evaluate(() => { const el = document.querySelector('.tagdialog [data-tsugg="İndie"]'); if (el) el.dataset.beforeRedraw = '1'; });
+      tagReadDelay = null; relTagRead();
+      await page.waitForFunction(() => {
+        const el = document.querySelector('.tagdialog [data-tsugg="İndie"]');
+        return !!el && !el.dataset.beforeRedraw;
+      }, null, { timeout: 4000 });
+      const dlgRedrawnI = await page.evaluate(() => {
+        const el = document.querySelector('.tagdialog [data-tsugg="İndie"]');
+        return { busy: el?.getAttribute('aria-busy'), dis: el?.getAttribute('aria-disabled'), focused: document.activeElement === el };
+      });
+      check(dlgRedrawnI.busy === 'true' && dlgRedrawnI.dis === 'true' && dlgRedrawnI.focused, `${at} 3b: Tag dialog İndie keeps busy and focus across loadDlg redraw (${JSON.stringify(dlgRedrawnI)})`);
+      await putDlgI.release();
+      await page.waitForSelector('.tagdialog [data-tdopen="i\u0307ndie"], .tagdialog [data-tdopen]');
+      await page.click('#tdclose');
+      await page.waitForFunction(() => !document.querySelector('.tagdialog'));
+
       check(!state.errors.length, `${at} 3b: no page errors`);
       await context.close();
     }

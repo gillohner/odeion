@@ -45,7 +45,11 @@
       done();
     });
   };
-  const tagSuggsOf = (root, clean) => $$('[data-tsugg]', root).filter((b) => cleanTag(b.dataset.tsugg) === clean);
+  const tagSuggsOf = (root, label) => {
+    if (!root || label == null || label === '') return [];
+    const want = cleanTag(label);
+    return $$('[data-tsugg]', root).filter((b) => (want ? cleanTag(b.dataset.tsugg) === want : b.dataset.tsugg === label));
+  };
   const reapplyBusyJobs = (root, jobs, match = null) => {
     if (!root) return;
     for (const job of jobs.values()) {
@@ -297,7 +301,7 @@
       reapplyBusyJobs(d, saving);
       const at = document.activeElement;
       if (had && (!at || at === document.body || !d.contains(at) || at === d)) {
-        const next = (refocus && ($(`[data-tdrm="${CSS.escape(refocus)}"]`, d) || $(`[data-tsugg="${CSS.escape(refocus)}"]`, d))) || (keepSel && $(keepSel, d));
+        const next = (refocus && ($(`[data-tdrm="${CSS.escape(refocus)}"]`, d) || tagSuggsOf(d, refocus)[0])) || (keepSel && $(keepSel, d));
         const to = next || $('[data-tsugg]', d) || (keyedLast && !blocked ? $('#tdinput', d) : null) || $('#tdclose', d);
         if (to) to.focus({ preventScroll: true });
       }
@@ -306,9 +310,7 @@
     const applyLabel = (raw, from, ev) => {
       const clean = cleanTag(raw);
       const key = clean ? `tsugg:${clean}` : (from ? `tsugg:${raw}` : null);
-      const sel = clean
-        ? (root) => tagSuggsOf(root, clean)
-        : (from ? `[data-tsugg="${CSS.escape(raw)}"]` : null);
+      const sel = clean || from ? (root) => tagSuggsOf(root, clean || raw) : null;
       if (key && saving.has(key)) {
         say(`#${clean || raw} is being saved`);
         return from ? saving.get(key).p : false;

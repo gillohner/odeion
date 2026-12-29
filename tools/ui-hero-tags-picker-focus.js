@@ -388,6 +388,53 @@ const tidalSong = () => ({
       check(puts === putsBeforeDup + 2, `${at}: both tags were sent, each once (${puts - putsBeforeDup})`);
       await page.unroute('**/v1/tags/suggestions*');
 
+      // 3d. Suggestions with leading `#` or non-ASCII uppercase (`#Ambient`, `Électro`, `#Deep-House`):
+      //     typing the cleaned tag marks the chip busy, and failed suggestion tap after disconnected
+      //     redraw restores focus to `#Deep-House` rather than falling back to the first chip.
+      await page.route('**/v1/tags/suggestions*', (r) => r.fulfill({
+        json: {
+          mine: [],
+          following: [{ label: 'Techno', by: ['pk1'] }, { label: '#Ambient', by: ['pk1'] }, { label: 'Électro', by: ['pk1'] }, { label: '#Deep-House', by: ['pk1'] }],
+          genres: [],
+        },
+      }));
+      own[SONG] = [];
+      own[LINK] = [{ label: 'cut1', synced: true }];
+      await fx.go(page, '/song/tidal-123');
+      await page.waitForSelector('#htags [data-htag-plus="song"]');
+      await page.click('#htags [data-htag-plus="song"]');
+      await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="#Ambient"]');
+      for (const [typed, suggAttr] of [['ambient', '#Ambient'], ['électro', 'Électro']]) {
+        putGate = gate();
+        await page.fill('input[data-htag-add="song"]', typed);
+        await page.keyboard.press('Enter');
+        const chipBusy = await page.waitForFunction((s) => {
+          const el = document.querySelector(`[data-htag-sugg="song"] [data-tsugg="${CSS.escape(s)}"]`);
+          return el && el.getAttribute('aria-busy') === 'true' && el.getAttribute('aria-disabled') === 'true';
+        }, suggAttr, { timeout: 1500 }).then(() => true, () => false);
+        check(chipBusy, `${at}: hero typing ${typed} marks suggestion ${suggAttr} busy`);
+        putGate.go(); putGate = null;
+        await page.waitForSelector(`#htags [data-htag-del="song"][data-label="${typed}"]`, { state: 'attached' });
+        await page.click('#htags [data-htag-plus="song"]');
+        await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="#Deep-House"]');
+      }
+      // Failed `#Deep-House` tap (with a draft in the input) across a disconnected redraw restores focus to `#Deep-House`
+      delGate = gate();
+      await page.click('#htags [data-htag-del="link"][data-label="cut1"]');
+      putGate = gate(); putStatus = 502;
+      await page.fill('input[data-htag-add="song"]', 'draft');
+      await page.focus('[data-htag-sugg="song"] [data-tsugg="#Deep-House"]');
+      await page.keyboard.press('Enter');
+      await page.evaluate(() => { window.__oldSuggBox = document.querySelector('[data-htag-sugg="song"]'); });
+      delGate.go(); delGate = null;
+      await page.waitForFunction(() => window.__oldSuggBox && !window.__oldSuggBox.isConnected, null, { timeout: 3000 });
+      putGate.go(); putGate = null;
+      const keptSugg = await page.waitForFunction(() => document.activeElement?.dataset?.tsugg === '#Deep-House', null, { timeout: 3000 }).then(() => true, () => false);
+      const gotSugg = await page.evaluate(() => document.activeElement?.dataset?.tsugg || null);
+      check(keptSugg, `${at}: failed #Deep-House hero suggestion after disconnected redraw restores focus to #Deep-House (got ${gotSugg})`);
+      putStatus = 200;
+      await page.unroute('**/v1/tags/suggestions*');
+
       // 4. Review notes: saving with keyboard returns focus to #notesbtn
       await page.focus('#notesbtn');
       await page.keyboard.press('Enter');

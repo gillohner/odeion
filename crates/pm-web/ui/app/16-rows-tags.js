@@ -732,7 +732,7 @@
       const at = document.activeElement;
       const tr = trackHeroFocus(from && suggEl.contains(from) ? from : (suggEl.contains(at) ? at : inp), ht.page);
       if (!fromSugg) { inp.readOnly = true; inp.setAttribute('aria-busy', 'true'); inp.classList.add('is-busy'); if (inp.value.trim()) heroDrafts.set(dk, label); heroSending.add(jobKey); }
-      const sel = `[data-tsugg="${CSS.escape(label)}" i]`;
+      const sel = (root) => tagSuggsOf(root, label);
       const tok = {};
       const out = trackBusyJob(heroTagJobs, jobKey, sel, ev, async () => {
         try {
@@ -802,7 +802,7 @@
           bindTagSuggestions(suggEl, (lbl, btn, ev) => submitLabel(lbl, true, btn, ev));
           reapplyBusyJobs(suggEl, heroTagJobs, (j) => j.dk === dk);
           if (suggFocus !== null && !acted && lostFocus()) {
-            const sf = (suggFocus && $(`[data-tsugg="${CSS.escape(suggFocus)}" i]`, suggEl)) || $('[data-tsugg]', suggEl);
+            const sf = (suggFocus && tagSuggsOf(suggEl, suggFocus)[0]) || $('[data-tsugg]', suggEl);
             if (sf) { sf.focus({ preventScroll: true }); focused = true; }
           }
         }
