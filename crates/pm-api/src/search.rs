@@ -1588,6 +1588,7 @@ mod ident_tests {
             covers: Vec::new(),
             layout: "list".into(),
             tracks_only,
+            already_has: false,
         };
         let sub = |items, tracks_only| own_playlist_hit(&pl(items, tracks_only)).subtitle;
         assert_eq!(sub(3, true).as_deref(), Some("3 songs · your playlist"));

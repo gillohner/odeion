@@ -19,8 +19,8 @@ Every social object (tag target, playlist item, review target, activity item) ca
 | recording | `https://musicbrainz.org/recording/<mbid>` | preferred |
 | release | `https://musicbrainz.org/release/<mbid>` | or `/release-group/<mbid>` for the album as a work |
 | artist | `https://musicbrainz.org/artist/<mbid>` | |
-| no MBID, ISRC known | `https://musicbrainz.org/isrc/<ISRC>` | agreed with the Pinakes owner 2026-10-19 (answers §1): read as the exact key `isrc:<ISRC>`; an ISRC naming several recordings joins none |
-| neither | the service's canonical track/album/artist URL | Pinakes links service URLs to the MBID |
+| no MBID, ISRC known | `https://musicbrainz.org/isrc/<ISRC>` | agreed with the Pinakes owner 2026-10-19 (answers §1): read as the exact key `isrc:<ISRC>`; an ISRC naming several MusicBrainz recordings joins none by recording (`is_multi_recording`), while entries with the same valid ISRC still join each other directly |
+| neither | the service's canonical track/album/artist URL | Pinakes links service URLs to the MBID; songs never join by title and artist, and identity groups never chain across entries that share no common recording or ISRC |
 
 `pm_model::MusicUri` is the only type that produces or parses these. It rejects `music:` with a
 dedicated error. Service URLs are normalized (tracking parameters dropped, locale prefixes removed)

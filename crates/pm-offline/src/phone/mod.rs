@@ -133,6 +133,8 @@ pub struct Phone {
     pub(crate) songs: songs::Songs,
     /// Cached names of bookmarked links (`bookmark-names.json`, separate from `data.json`).
     pub(crate) names: describe::NameCache,
+    /// Permanent per-link ISRC and recording cache (`isrc-cache.json`).
+    pub(crate) isrc_cache: song_ids::IsrcCache,
     /// Cached lyrics from LRCLIB.
     pub(crate) lyrics: lyrics::Cache,
     /// The TIDAL and Qobuz artists looked at lately, with their songs (in memory only).
@@ -301,6 +303,7 @@ impl Phone {
         let streams = stream::Streams::open(&c.cache)?;
         let songs = songs::Songs::open(&c.dir)?;
         let names = describe::NameCache::open(&c.dir);
+        let isrc_cache = song_ids::IsrcCache::open(&c.dir);
         let lyrics = lyrics::Cache::open(&c.dir);
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
@@ -322,6 +325,7 @@ impl Phone {
             downloads: Default::default(),
             songs,
             names,
+            isrc_cache,
             lyrics,
             artists: Default::default(),
             lrclib_base: std::sync::RwLock::new(pm_sources::lrclib::DEFAULT_BASE.into()),

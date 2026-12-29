@@ -144,6 +144,8 @@ pub(crate) struct MergedPhoneSong {
     pub bookmarked: bool,
     pub suggested_tags: Vec<String>,
     pub has_ok_suggested: bool,
+    pub entry_uris: Vec<String>,
+    pub recording: Option<String>,
 }
 
 impl MergedPhoneSong {
@@ -180,9 +182,16 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
 
     for s in p.songs.list() {
         let idx = out.len();
-        let (primary_uri, keys, is_external) = match s.canonical.as_deref().and_then(parse_pinakes_uri) {
+        let sk = super::song_ids::keys_for_song(p, &s);
+        let rec = sk.recording.clone();
+        let (primary_uri, mut keys, is_external) = match s.canonical.as_deref().and_then(parse_pinakes_uri) {
             Some(canon) if is_track_uri(&canon, Some("track")) => {
-                let k = song_keys(l, &canon);
+                let mut k = song_keys(l, &canon);
+                for x in sk.to_strings() {
+                    if !k.contains(&x) {
+                        k.push(x);
+                    }
+                }
                 let keys = if k.is_empty() {
                     vec![format!("uri:{canon}")]
                 } else {
@@ -192,10 +201,19 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
             }
             _ => {
                 let u = format!("track:{}", s.id);
-                let keys = vec![format!("uri:{u}")];
-                (u, keys, false)
+                let mut k = vec![format!("uri:{u}")];
+                for x in sk.to_strings() {
+                    if !k.contains(&x) {
+                        k.push(x);
+                    }
+                }
+                (u, k, false)
             }
         };
+        let mb_count = keys.iter().filter(|k| k.starts_with("mb:")).count();
+        if mb_count > 1 {
+            keys.retain(|k| !k.starts_with("mb:"));
+        }
         for k in &keys {
             local_by_key.entry(k.clone()).or_default().push(idx);
         }
@@ -203,7 +221,7 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
         if is_external {
             uris.push(primary_uri.clone());
         }
-        out_uris.push(uris);
+        out_uris.push(uris.clone());
         out.push(MergedPhoneSong {
             primary_uri,
             song: Some(s.clone()),
@@ -213,6 +231,8 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
             bookmarked: false,
             suggested_tags: Vec::new(),
             has_ok_suggested: false,
+            entry_uris: uris,
+            recording: rec,
         });
     }
 
@@ -283,13 +303,24 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
     sorted_uris.sort_by(|(ta, a, _), (tb, b, _)| ta.cmp(tb).then_with(|| a.cmp(b)));
 
     let mut link_by_key: HashMap<String, usize> = HashMap::new();
+    let rec_compat = |a: &Option<String>, b: &Option<String>| match (a, b) {
+        (Some(x), Some(y)) => x == y,
+        _ => true,
+    };
     let fold_into = |target: &mut MergedPhoneSong,
                      uris: &mut Vec<String>,
                      canon: &str,
                      keys: &[String],
+                     rec: &Option<String>,
                      info: &UriFacts| {
         if !uris.iter().any(|u| u == canon) {
             uris.push(canon.to_string());
+        }
+        if !target.entry_uris.iter().any(|u| u == canon) {
+            target.entry_uris.push(canon.to_string());
+        }
+        if target.recording.is_none() {
+            target.recording = rec.clone();
         }
         for k in keys {
             if !target.keys.contains(k) {
@@ -307,7 +338,20 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
     };
 
     for (_, canon, info) in sorted_uris {
-        let keys = song_keys(l, &canon);
+        let sk = super::song_ids::keys_for_uri(p, Some(l), &canon, None);
+        let rec = sk.recording.clone();
+        let mut keys = song_keys(l, &canon);
+        for x in sk.to_strings() {
+            if !keys.contains(&x) {
+                keys.push(x);
+            }
+        }
+        if sk.recording.is_none() {
+            let mbs: Vec<&str> = keys.iter().filter_map(|k| k.strip_prefix("mb:")).collect();
+            if mbs.len() > 1 {
+                keys.retain(|k| !k.starts_with("mb:"));
+            }
+        }
         if keys.is_empty() {
             continue;
         }
@@ -315,7 +359,7 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
         for k in &keys {
             if let Some(idxs) = local_by_key.get(k) {
                 for &idx in idxs {
-                    if !local_hits.contains(&idx) {
+                    if !local_hits.contains(&idx) && rec_compat(&out[idx].recording, &rec) {
                         local_hits.push(idx);
                     }
                 }
@@ -323,12 +367,17 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
         }
         if !local_hits.is_empty() {
             for idx in local_hits {
-                fold_into(&mut out[idx], &mut out_uris[idx], &canon, &keys, &info);
+                fold_into(&mut out[idx], &mut out_uris[idx], &canon, &keys, &rec, &info);
             }
             continue;
         }
-        if let Some(idx) = keys.iter().find_map(|k| link_by_key.get(k).copied()) {
-            fold_into(&mut out[idx], &mut out_uris[idx], &canon, &keys, &info);
+        if let Some(idx) = keys.iter().find_map(|k| {
+            link_by_key
+                .get(k)
+                .copied()
+                .filter(|&i| rec_compat(&out[i].recording, &rec))
+        }) {
+            fold_into(&mut out[idx], &mut out_uris[idx], &canon, &keys, &rec, &info);
             for k in out[idx].keys.clone() {
                 link_by_key.entry(k).or_insert(idx);
             }
@@ -339,7 +388,7 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
             }
             out_uris.push(vec![canon.clone()]);
             out.push(MergedPhoneSong {
-                primary_uri: canon,
+                primary_uri: canon.clone(),
                 song: None,
                 keys,
                 artist_names: info.artist_names,
@@ -347,6 +396,8 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
                 bookmarked: info.bookmarked,
                 suggested_tags: Vec::new(),
                 has_ok_suggested: info.has_ok,
+                entry_uris: vec![canon],
+                recording: rec,
             });
         }
     }

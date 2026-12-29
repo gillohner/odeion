@@ -27,3 +27,44 @@ pub use block::{AudioBlock, Samples};
 pub use ids::{Isrc, Mbid, MusicEntity, MusicUri, Service, ServiceLink, ServiceLinkKind, Upc};
 pub use library::{Album, Artist, AudioFile, Confidence, Track, TrackId};
 pub use path::{PathStage, Quality, SignalPath};
+
+/// Per-source playback & presentation metadata used to pick the winning cover, album, badge, and
+/// `Sources` list in the person's play order (`ADR 0015`).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct SourceMeta {
+    pub service: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub label: String,
+    pub mode: String,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<i32>,
+}
+
+/// Pick the first available source according to `order`, falling back to the first available source.
+pub fn pick_winner(sources: &[SourceMeta], order: &[String]) -> Option<usize> {
+    for svc in order {
+        if let Some(idx) = sources.iter().position(|s| s.available && &s.service == svc) {
+            return Some(idx);
+        }
+    }
+    sources.iter().position(|s| s.available)
+}

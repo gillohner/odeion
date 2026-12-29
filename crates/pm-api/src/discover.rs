@@ -79,19 +79,30 @@ async fn name_from_service(s: &NodeState, it: &mut DiscoverItem) -> bool {
 /// A row for any card: music links through the library and the resolver,
 /// podcasts and concerts as they are (they open their own page).
 pub(crate) fn card_item(acc: &ServiceAccess, lib: &Library, c: &pm_pubky::pinakes::Card) -> DiscoverItem {
+    let order = crate::play_from::global_order(lib);
+    card_item_with_order(acc, &order, lib, c)
+}
+
+pub(crate) fn card_item_with_order(
+    acc: &ServiceAccess,
+    order: &[String],
+    lib: &Library,
+    c: &pm_pubky::pinakes::Card,
+) -> DiscoverItem {
     if let Ok(uri) = MusicUri::parse(&c.uri) {
         let d = DiscoveredItem {
             uri,
             card: c.clone(),
             taggers: None,
         };
-        return item(acc, lib, &d);
+        return item_with_order(acc, order, lib, &d);
     }
     DiscoverItem {
         versions: 0,
         uri: c.uri.clone(),
         title: card_title(c),
         artist: c.artist_hint(),
+        album: c.album.clone(),
         description: c.description.clone().or_else(|| c.start.clone()),
         image: c.image.clone(),
         taggers: None,
@@ -183,12 +194,22 @@ fn find_track_in_library(lib: &Library, d: &DiscoveredItem) -> Option<pm_model::
 }
 
 fn item(acc: &ServiceAccess, lib: &Library, d: &DiscoveredItem) -> DiscoverItem {
-    let in_library = find_track_in_library(lib, d);
+    let order = crate::play_from::global_order(lib);
+    item_with_order(acc, &order, lib, d)
+}
+
+fn item_with_order(acc: &ServiceAccess, order: &[String], lib: &Library, d: &DiscoveredItem) -> DiscoverItem {
+    let in_library = find_track_in_library(lib, d).or_else(|| {
+        crate::song_identity::matching_library_tracks(lib, &d.card.uri, Some(&d.card))
+            .into_iter()
+            .next()
+    });
     let mut it = DiscoverItem {
         versions: 0,
         uri: d.uri.to_url(),
         title: card_title(&d.card),
         artist: d.card.artist_hint(),
+        album: d.card.album.clone(),
         description: d.card.description.clone(),
         image: d.card.image.clone(),
         taggers: d.taggers,
@@ -203,12 +224,114 @@ fn item(acc: &ServiceAccess, lib: &Library, d: &DiscoveredItem) -> DiscoverItem 
         page: Some(d.card.uri.clone()),
         plays_from: None,
         connect: Vec::new(),
+        entry_uris: vec![d.card.uri.clone()],
         ..Default::default()
     };
-    let r = resolve(acc, &it, None);
+    let r = resolve_with_order(acc, order, &it, None);
     it.plays_from = r.plays_from;
     it.connect = r.connect;
+    it.sources = build_sources_from_item(acc, order, &it);
     it
+}
+
+pub(crate) fn build_sources_from_item(
+    acc: &ServiceAccess,
+    order: &[String],
+    it: &DiscoverItem,
+) -> Vec<pm_model::SourceMeta> {
+    let mut out: Vec<pm_model::SourceMeta> = Vec::new();
+    if let Some(t) = &it.in_library {
+        out.push(pm_model::SourceMeta {
+            service: "library".into(),
+            name: "Your library".into(),
+            url: None,
+            label: format!("Your library · {}", t.file.format),
+            mode: "full".into(),
+            available: true,
+            stream_uri: t.id.map(|i| format!("track:{}", i.0)),
+            track_id: t.id.map(|i| i.0),
+            title: Some(t.title.clone()),
+            artist: (!t.artists.is_empty()).then(|| {
+                t.artists
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }),
+            album: t.album.as_ref().map(|a| a.title.clone()),
+            album_id: t.album.as_ref().and_then(|a| a.id).map(|id| id.to_string()),
+            image: t
+                .album
+                .as_ref()
+                .and_then(|a| a.id)
+                .map(|id| format!("/v1/art/album/{id}")),
+            duration_ms: t.duration_ms,
+            year: t.album.as_ref().and_then(|a| a.year),
+        });
+    }
+    for s in &it.sources {
+        if !out.iter().any(|x| x.service == s.service && x.url == s.url) {
+            out.push(s.clone());
+        }
+    }
+    let mut push_svc = |svc: &str, url: Option<String>, tagged: bool| {
+        let access_mode = access(acc, svc);
+        let available = matches!(access_mode, Access::Full | Access::External);
+        let mode = match access_mode {
+            Access::Full => "full",
+            Access::External => "connect",
+            Access::Preview => "preview",
+            Access::No => "none",
+        }
+        .to_string();
+        let meta = pm_model::SourceMeta {
+            service: svc.to_string(),
+            name: service_title(svc).to_string(),
+            url,
+            label: if access_mode == Access::No {
+                format!("{} · not connected", service_title(svc))
+            } else {
+                service_title(svc).to_string()
+            },
+            mode,
+            available,
+            stream_uri: if tagged { it.playable.clone() } else { None },
+            track_id: None,
+            title: it.title.clone(),
+            artist: it.artist.clone(),
+            album: it.album.clone(),
+            album_id: it.album_id.clone(),
+            image: it.image.clone(),
+            duration_ms: None,
+            year: None,
+        };
+        if !out.iter().any(|x| x.service == meta.service && x.url == meta.url) {
+            out.push(meta);
+        }
+    };
+    if let Some(l) = it
+        .page
+        .as_deref()
+        .and_then(|p| service_link(p, it.taggers.unwrap_or(0) > 0))
+    {
+        push_svc(l.service, Some(l.url), true);
+    }
+    for u in &it.entry_uris {
+        if let Some(l) = service_link(u, it.taggers.unwrap_or(0) > 0) {
+            push_svc(l.service, Some(l.url), false);
+        }
+    }
+    for v in &it.also_on {
+        if let Some(l) = service_link(&v.url, v.label.contains("tagged")) {
+            if matches!(l.service, "archive" | "audius") && l.kind != it.kind {
+                continue;
+            }
+            push_svc(l.service, Some(l.url), false);
+        }
+    }
+    let pos = |svc: &str| order.iter().position(|o| o == svc).unwrap_or(usize::MAX);
+    out.sort_by_key(|s| (!s.available, pos(&s.service)));
+    out
 }
 
 // ---- playback resolution (steward UX brief §3) ----
@@ -428,76 +551,123 @@ pub(crate) struct Resolution {
 /// that have it. Previews are offered separately, never as the answer.
 /// No network: the links come with the card.
 pub(crate) fn resolve(acc: &ServiceAccess, it: &DiscoverItem, album_id: Option<i64>) -> Resolution {
-    if let Some(t) = &it.in_library {
+    let default_order: Vec<String> = [
+        "library",
+        "tidal",
+        "qobuz",
+        "deezer",
+        "spotify",
+        "bandcamp",
+        "soundcloud",
+        "audius",
+        "archive",
+        "jamendo",
+        "youtube",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    resolve_with_order(acc, &default_order, it, album_id)
+}
+
+pub(crate) fn resolve_with_order(
+    acc: &ServiceAccess,
+    order: &[String],
+    it: &DiscoverItem,
+    album_id: Option<i64>,
+) -> Resolution {
+    let pos = |svc: &str| order.iter().position(|o| o == svc).unwrap_or(usize::MAX);
+    let lib_pf = if let Some(t) = &it.in_library {
         let fmt = t.file.format.to_string();
-        return Resolution {
-            plays_from: Some(PlaysFrom {
-                service: "library".into(),
-                kind: "track".into(),
-                id: t.id.map(|i| i.0.to_string()).unwrap_or_default(),
-                label: format!("Your library · {fmt}"),
-                url: None,
-                mode: "full".into(),
-            }),
-            link: None,
-            connect: Vec::new(),
-            preview: None,
-        };
-    }
-    if let Some(a) = album_id {
-        return Resolution {
-            plays_from: Some(PlaysFrom {
-                service: "library".into(),
-                kind: "album".into(),
-                id: a.to_string(),
-                label: "Your library".into(),
-                url: None,
-                mode: "full".into(),
-            }),
-            link: None,
-            connect: Vec::new(),
-            preview: None,
-        };
-    }
+        Some(PlaysFrom {
+            service: "library".into(),
+            kind: "track".into(),
+            id: t.id.map(|i| i.0.to_string()).unwrap_or_default(),
+            label: format!("Your library · {fmt}"),
+            url: None,
+            mode: "full".into(),
+        })
+    } else {
+        album_id.map(|a| PlaysFrom {
+            service: "library".into(),
+            kind: "album".into(),
+            id: a.to_string(),
+            label: "Your library".into(),
+            url: None,
+            mode: "full".into(),
+        })
+    };
+
     let mut links: Vec<ServiceLink> = Vec::new();
-    // The card's own page comes first; it counts as tagged only when its row says so
-    // (Pinakes now reads links nobody tagged).
-    if let Some(mut l) = it
+    let mut push = |mut l: ServiceLink, own: bool| {
+        if own {
+            l.own = true;
+        }
+        if matches!(l.service, "archive" | "audius") && !it.kind.is_empty() && l.kind != it.kind {
+            return;
+        }
+        if !links
+            .iter()
+            .any(|x| x.service == l.service && x.kind == l.kind && x.id == l.id)
+        {
+            links.push(l);
+        }
+    };
+    if let Some(l) = it
         .page
         .as_deref()
         .and_then(|p| service_link(p, it.taggers.unwrap_or(0) > 0))
     {
-        l.own = true;
-        links.push(l);
+        push(l, true);
     }
-    // `also_on` rows are tagged-first already; a row's url is the service page.
-    for v in &it.also_on {
-        if let Some(l) = service_link(&v.url, v.label.contains("tagged")) {
-            // Another card's archive set or Audius song (its "also on" rows) is not this item:
-            // only one of the card's own kind may play it
-            if matches!(l.service, "archive" | "audius") && l.kind != it.kind {
-                continue;
-            }
-            if !links
-                .iter()
-                .any(|x| x.service == l.service && x.kind == l.kind && x.id == l.id)
-            {
-                links.push(l);
+    for u in &it.entry_uris {
+        if let Some(l) = service_link(u, it.taggers.unwrap_or(0) > 0) {
+            push(l, false);
+        }
+    }
+    for s in &it.sources {
+        if let Some(u) = s.url.as_deref() {
+            if let Some(l) = service_link(u, it.taggers.unwrap_or(0) > 0) {
+                push(l, false);
             }
         }
     }
-    let rank = |l: &ServiceLink| match (access(acc, l.service), l.service) {
-        (Access::Full, _) => 0,
-        (Access::External, _) => 2,
-        _ => 9,
-    } * 4
-        + if l.own { 0 } else { 1 + usize::from(!l.tagged) };
+    for v in &it.also_on {
+        if let Some(l) = service_link(&v.url, v.label.contains("tagged")) {
+            push(l, false);
+        }
+    }
+    let rank = |l: &ServiceLink| {
+        let tier = match access(acc, l.service) {
+            Access::Full => 0usize,
+            Access::External => 1usize,
+            _ => 9usize,
+        };
+        (tier, pos(l.service), !l.own, !l.tagged)
+    };
     let mut sorted = links.clone();
     sorted.sort_by_key(rank);
-    let best = sorted
+    let best_link = sorted
         .iter()
         .find(|l| matches!(access(acc, l.service), Access::Full | Access::External))
         .cloned();
+    let link_wins_lib = match (&lib_pf, &best_link) {
+        (Some(_), Some(l)) => {
+            matches!(access(acc, l.service), Access::Full) && pos(l.service) < pos("library")
+        }
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    if !link_wins_lib {
+        if let Some(pf) = lib_pf {
+            return Resolution {
+                plays_from: Some(pf),
+                link: None,
+                connect: Vec::new(),
+                preview: None,
+            };
+        }
+    }
     let preview = links
         .iter()
         .find(|l| access(acc, l.service) == Access::Preview && l.kind == "track")
@@ -510,8 +680,10 @@ pub(crate) fn resolve(acc: &ServiceAccess, it: &DiscoverItem, album_id: Option<i
     let mut seen = std::collections::HashSet::new();
     connect.retain(|x| seen.insert(x.clone()));
     Resolution {
-        plays_from: best.as_ref().map(|l| plays_from_link(l, access(acc, l.service))),
-        link: best,
+        plays_from: best_link
+            .as_ref()
+            .map(|l| plays_from_link(l, access(acc, l.service))),
+        link: best_link,
         connect,
         preview,
     }
@@ -822,6 +994,34 @@ async fn pinakes_cached_lookup(
                         }
                         Err(_) => card_item(&acc, &lib, card),
                     };
+                    let raw_isrc = card
+                        .isrc
+                        .as_deref()
+                        .and_then(|s| pm_pubky::song_identity::isrcs_from_raw(s).into_iter().next());
+                    let meta = crate::song_identity::CachedLinkMeta {
+                        title: card_title(card),
+                        artist: card.artist_hint(),
+                        album: card.album.clone(),
+                        album_id: None,
+                        image: card.image.clone(),
+                        duration_ms: pm_pubky::song_identity::card_duration_ms(card),
+                    };
+                    crate::song_identity::save_link_identity(
+                        &lib,
+                        u,
+                        raw_isrc.as_deref(),
+                        card.mbid.as_deref(),
+                        Some(&meta),
+                    );
+                    if !card.uri.is_empty() && card.uri != *u {
+                        crate::song_identity::save_link_identity(
+                            &lib,
+                            &card.uri,
+                            raw_isrc.as_deref(),
+                            card.mbid.as_deref(),
+                            Some(&meta),
+                        );
+                    }
                     fresh.push((u.clone(), it));
                 }
             }
@@ -1054,6 +1254,46 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], cached_only: bo
         }
     }
     found.extend(fresh);
+    let acc = service_access(s);
+    {
+        let lib = s.library.lock().expect("library poisoned");
+        let order = crate::play_from::global_order(&lib);
+        for (u, it) in &mut found {
+            let ident = crate::song_identity::cached_link_identity(&lib, u);
+            if let Some(m) = &ident.meta {
+                if it.title.is_none() {
+                    it.title = m.title.clone();
+                }
+                if it.artist.is_none() {
+                    it.artist = m.artist.clone();
+                }
+                if it.album.is_none() {
+                    it.album = m.album.clone();
+                }
+                if it.album_id.is_none() {
+                    it.album_id = m.album_id.clone();
+                }
+                if it.image.is_none() {
+                    it.image = m.image.clone();
+                }
+            }
+            if it.in_library.is_none() && it.kind == "track" {
+                if let Some(t) = crate::song_identity::matching_library_tracks(&lib, u, None)
+                    .into_iter()
+                    .next()
+                {
+                    it.in_library = Some(t);
+                }
+            }
+            if !it.entry_uris.contains(u) {
+                it.entry_uris.push(u.clone());
+            }
+            let r = resolve_with_order(&acc, &order, it, None);
+            it.plays_from = r.plays_from;
+            it.connect = r.connect;
+            it.sources = build_sources_from_item(&acc, &order, it);
+        }
+    }
     // MusicBrainz recordings nobody described: MusicBrainz names them (paced, so a few per call)
     let mut named = 0;
     for u in &uris {
@@ -1175,6 +1415,23 @@ pub(crate) async fn describe_from_provider(s: &NodeState, u: &str) -> Option<Dis
     let r = resolve(&acc, &it, None);
     it.plays_from = r.plays_from;
     it.connect = r.connect;
+    if l.kind == "track" {
+        let lib = s.library.lock().expect("library poisoned");
+        crate::song_identity::save_link_identity(
+            &lib,
+            u,
+            None,
+            None,
+            Some(&crate::song_identity::CachedLinkMeta {
+                title: it.title.clone(),
+                artist: it.artist.clone(),
+                album: it.album.clone(),
+                album_id: it.album_id.clone(),
+                image: it.image.clone(),
+                duration_ms: song.and_then(|t| t.duration_ms),
+            }),
+        );
+    }
     Some(it)
 }
 
@@ -1263,15 +1520,13 @@ pub(crate) async fn mb_recording_for_isrc(s: &NodeState, isrc: &str) -> Option<M
             let mut cfg = pm_library::musicbrainz::MusicBrainzConfig::new(contact);
             cfg.base_url = s.mb_base.read().expect("mb lock").clone();
             let mb = pm_library::musicbrainz::MusicBrainzClient::new(cfg).ok()?;
-            let m = mb
-                .recordings_by_isrc(&isrc)
-                .await
-                .ok()?
-                .into_iter()
-                .next()
-                .map(|m| m.to_string());
+            let recs = mb.recordings_by_isrc(&isrc).await.ok()?;
+            let strs: Vec<String> = recs.iter().map(|m| m.to_string().to_lowercase()).collect();
+            let m = pm_pubky::song_identity::unambiguous_recording(&strs);
+            let lib = s.library.lock().expect("library poisoned");
+            crate::song_identity::save_isrc_recordings(&lib, &isrc.to_string(), &strs);
             if let Ok(j) = serde_json::to_string(&(now, &m)) {
-                let _ = s.library.lock().expect("library poisoned").set_setting(&key, &j);
+                let _ = lib.set_setting(&key, &j);
             }
             m
         }

@@ -265,9 +265,8 @@
           // A read that didn't answer has Try again, as Home's rows: it asks again in place (the
           // picked tags stay; an answer for a page since left or drawn again draws nothing)
           const el = $('#tagbody'); const cot = $('#tagcotags');
-          const fill = async (place) => {
-            const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch((e) => ({ items: [], tags: [], error: e.message }));
-            if (state.view !== 'tag' || !el.isConnected) return;
+          const tagNav = navGen;
+          const paintTag = (sc) => {
             sc.items = sc.items || []; sc.tags = sc.tags || [];
             // Narrowing further only while another label fits
             const co = labels.length < MATCH_ALL_MAX ? sc.tags.filter(([l]) => !labels.includes(l)).slice(0, 24) : [];
@@ -275,7 +274,35 @@
             $$('[data-tag-add]', cot).forEach((b) => b.onclick = () => setView('tag', [...labels, b.dataset.tagAdd].join(',')));
             el.innerHTML = homeBody(sc, 'tag', true); el.classList.add('fadein'); bindHome(el, sc);
             retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); }, false);
+          };
+          const pollTagPending = (attempt = 0) => {
+            if (attempt >= 8 || state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+            const timer = setTimeout(async () => {
+              await waitListFree(() => state.view === 'tag' && navGen === tagNav && el.isConnected);
+              if (state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+              const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch(() => null);
+              if (!sc || state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+              await waitListFree(() => state.view === 'tag' && navGen === tagNav && el.isConnected);
+              if (state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+              const mr = main.getBoundingClientRect();
+              const anchor = main.scrollTop > 0 ? $$('.srow', el).find((r) => r.getBoundingClientRect().bottom >= mr.top) : null;
+              const anchorUri = anchor ? (anchor.dataset.suri || anchor.dataset.tid) : null;
+              const beforeTop = anchor ? anchor.getBoundingClientRect().top : 0;
+              paintTag(sc);
+              if (anchorUri) {
+                const matched = $$('.srow', el).find((r) => (r.dataset.suri || r.dataset.tid) === anchorUri);
+                if (matched) { const delta = matched.getBoundingClientRect().top - beforeTop; if (delta) main.scrollTop += delta; }
+              }
+              if (sc.identity_pending) pollTagPending(attempt + 1);
+            }, attempt === 0 ? 150 : Math.min(800, 200 * attempt));
+            if (navCtl) navCtl.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+          };
+          const fill = async (place) => {
+            const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch((e) => ({ items: [], tags: [], error: e.message }));
+            if (state.view !== 'tag' || !el.isConnected) return;
+            paintTag(sc);
             if (place) place('[data-hretry]');
+            if (sc.identity_pending) pollTagPending(0);
           };
           await fill(null);
           break;
@@ -416,6 +443,59 @@
             let items = [];
             let runGen = 0;
             const pausedSvc = new Set();
+            const syncFavCount = () => {
+              const c = $('.page-head .count', main);
+              if (!c) return;
+              const txt = [[f.albums, 'albums'], [f.artists, 'artists'], [f.tracks, 'songs']].filter(([l]) => l.length).map(([l, w]) => countOf(l.length, w))
+                .concat(items.length ? [`${fmtCount(items.length)} from other services`] : []).join(' · ') || '';
+              if (txt) c.textContent = txt;
+            };
+            const attachGroups = (it) => {
+              if (!it) return it;
+              const grp = f.groups && it.uri && Array.isArray(f.groups[it.uri]) ? f.groups[it.uri] : null;
+              if (!grp || !grp.length) return it;
+              const merged = [...new Set([...(Array.isArray(it.entry_uris) ? it.entry_uris : []), ...grp])];
+              return { ...it, entry_uris: merged };
+            };
+            // Coalesce rows that share exact identity entry_uris (non-chaining; winner source leads).
+            const coalesceFavItems = (list) => {
+              const out = [];
+              const mergedIdx = new Set();
+              const keyOf = (it) => (it && (it.uri || it.page)) || '';
+              const sameExactGroup = (a, b) => {
+                const ea = Array.isArray(a && a.entry_uris) && a.entry_uris.length > 1 ? a.entry_uris : null;
+                if (!ea) return false;
+                const ka = keyOf(a); const kb = keyOf(b);
+                if (!kb || !ea.includes(kb)) return false;
+                const eb = Array.isArray(b && b.entry_uris) && b.entry_uris.length > 1 ? b.entry_uris : null;
+                return !eb || (ka && eb.includes(ka));
+              };
+              const winScore = (it) => {
+                const wUrl = it && Array.isArray(it.sources) && it.sources.length ? ((it.sources.find((s) => s && s.chosen) || it.sources[0]) || {}).url : null;
+                return (wUrl && keyOf(it) === wUrl ? 2 : 0) + (it && it.title ? 1 : 0);
+              };
+              for (let i = 0; i < list.length; i++) {
+                if (mergedIdx.has(i)) continue;
+                const grp = [list[i]];
+                mergedIdx.add(i);
+                for (let j = i + 1; j < list.length; j++) {
+                  if (mergedIdx.has(j)) continue;
+                  if (sameExactGroup(list[i], list[j]) || sameExactGroup(list[j], list[i])) {
+                    grp.push(list[j]);
+                    mergedIdx.add(j);
+                  }
+                }
+                if (grp.length === 1) { out.push(attachGroups(grp[0])); continue; }
+                let winner = grp[0];
+                for (let g = 1; g < grp.length; g++) {
+                  if (winScore(grp[g]) > winScore(winner)) winner = grp[g];
+                }
+                const allUris = [...new Set(grp.flatMap((x) => [keyOf(x), ...(Array.isArray(x.entry_uris) ? x.entry_uris : [])]).filter(Boolean))];
+                const sources = winner.sources && winner.sources.length ? winner.sources : (grp.find((x) => Array.isArray(x.sources) && x.sources.length)?.sources || []);
+                out.push(attachGroups({ ...winner, entry_uris: allUris, sources }));
+              }
+              return out;
+            };
 
             const syncBannerAndOnline = (box) => {
               const fb = $('#favfailbox', box);
@@ -520,6 +600,51 @@
               return vis;
             };
 
+            const redrawCoalesced = (box, nextItems) => {
+              const mr = main.getBoundingClientRect();
+              const anchor = main.scrollTop > 0 ? otherEls.find(([el]) => el && !el.hidden && el.getBoundingClientRect().bottom >= mr.top) : null;
+              const anchorKey = anchor && anchor[0] ? anchor[0].dataset.uri : null;
+              const anchorBefore = anchor && anchor[0] ? anchor[0].getBoundingClientRect().top : 0;
+              const act = document.activeElement;
+              const fRow = act && box.contains(act) ? act.closest('[data-ditem]') : null;
+              const fUri = fRow ? fRow.dataset.uri : null;
+              const fSel = act && fRow ? (act.hasAttribute('data-dplay') ? '[data-dplay]' : act.hasAttribute('data-dmore') ? '[data-dmore]' : null) : null;
+              items = nextItems;
+              box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
+              bindDiscoverRows(items, box);
+              otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), favFilterText(it)]);
+              otherRead = true;
+              syncFavCount();
+              applyFilter();
+              syncBannerAndOnline(box);
+              if (fUri) {
+                const match = items.findIndex((it) => it && (it.uri === fUri || (Array.isArray(it.entry_uris) && it.entry_uris.includes(fUri))));
+                const r = match >= 0 ? $(`[data-ditem="${match}"]`, box) : null;
+                const to = r && fSel ? $(fSel, r) : r;
+                if (to) to.focus({ preventScroll: true });
+              }
+              if (anchorKey) {
+                const aIdx = items.findIndex((it) => it && (it.uri === anchorKey || (Array.isArray(it.entry_uris) && it.entry_uris.includes(anchorKey))));
+                const aEl = aIdx >= 0 ? otherEls[aIdx]?.[0] : null;
+                if (aEl && aEl.isConnected) {
+                  const delta = aEl.getBoundingClientRect().top - anchorBefore;
+                  if (delta) main.scrollTop += delta;
+                }
+              }
+            };
+            const applyBatchUpdates = async (touchedIndices) => {
+              await waitListFree(() => !!aliveFav());
+              const box = aliveFav();
+              if (!box) return false;
+              const nextItems = coalesceFavItems(items);
+              if (nextItems.length < items.length) {
+                redrawCoalesced(box, nextItems);
+              } else {
+                patchRows(box, touchedIndices);
+                syncBannerAndOnline(box);
+              }
+              return true;
+            };
             const runBatchLoop = async () => {
               const myRun = ++runGen;
               const svcStreak = new Map(); // service -> consecutive error count + first reason across batches
@@ -541,7 +666,7 @@
                 let hardStop = null;
                 for (let k = 0; k < batchIdx.length; k++) {
                   const idx = batchIdx[k];
-                  const res = fresh[k] || { ...items[idx], error: 'Name couldn\u2019t be loaded' };
+                  const res = attachGroups(fresh[k] || { ...items[idx], error: 'Name couldn\u2019t be loaded' });
                   items[idx] = { ...res, loading: false };
                   if (res.stop) hardStop = res.error || 'Name couldn\u2019t be loaded';
                   const svc = favSvcKey(res);
@@ -567,8 +692,7 @@
                       touched.push(j);
                     }
                   }
-                  patchRows(bx2, touched);
-                  syncBannerAndOnline(bx2);
+                  await applyBatchUpdates(touched);
                   return;
                 }
                 if (newPaused.size) {
@@ -580,7 +704,7 @@
                     }
                   }
                 }
-                patchRows(bx2, touched);
+                if (!(await applyBatchUpdates(touched)) || runGen !== myRun) return;
               }
             };
 
@@ -626,13 +750,14 @@
             if (offers('discover') && f.other.length <= 50) {
               state.favOther = describe(f.other).then((got) => {
                 const box = aliveFav(); if (!box) return;
-                items = got;
+                items = coalesceFavItems(got.map(attachGroups));
                 const hadBox = box.contains(document.activeElement);
                 const back = hadBox ? keepPlace() : null;
                 box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
                 bindDiscoverRows(items, box);
                 otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), favFilterText(it)]);
                 otherRead = true;
+                syncFavCount();
                 applyFilter();
                 syncBannerAndOnline(box);
                 if (back) back();
@@ -645,13 +770,14 @@
               }
               state.favOther = Promise.all(cachedChunks).then((parts) => {
                 const box = aliveFav(); if (!box) return;
-                items = parts.flat().map((it) => (it && !it.title && !it.gone && !it.error ? { ...it, loading: true } : it));
+                items = coalesceFavItems(parts.flat().map((it) => attachGroups(it && !it.title && !it.gone && !it.error ? { ...it, loading: true } : it)));
                 const hadBox = box.contains(document.activeElement);
                 const back = hadBox ? keepPlace() : null;
                 box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
                 bindDiscoverRows(items, box);
                 otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), favFilterText(it)]);
                 otherRead = true;
+                syncFavCount();
                 applyFilter();
                 syncBannerAndOnline(box);
                 if (back) back();
@@ -659,6 +785,16 @@
                 runBatchLoop();
               });
             }
+          }
+          if (f.identity_pending) {
+            const favNav = navGen;
+            const timer = setTimeout(async () => {
+              await waitListFree(() => state.view === 'favourites' && navGen === favNav && state.favDraw === favMine);
+              if (state.view !== 'favourites' || navGen !== favNav || state.favDraw !== favMine) return;
+              await loadFavourites().catch(() => {});
+              if (state.view === 'favourites' && navGen === favNav && state.favDraw === favMine) render();
+            }, 350);
+            if (navCtl) navCtl.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
           }
           break;
         }

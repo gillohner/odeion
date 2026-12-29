@@ -98,6 +98,7 @@ ui-library-sort.js library-sort-shots
 ui-artist-row-chevron.js artist-row-chevron-shots
 ui-list-redraw.js list-redraw-shots
 ui-song-links.js song-links-shots
+ui-song-identity-merge.js song-identity-merge-shots
 ui-phone-song-rows.js phone-song-rows-shots
 ui-playlist-remove-window.js playlist-remove-window-shots
 ui-playlist-menu-remove-focus.js playlist-menu-remove-focus-shots

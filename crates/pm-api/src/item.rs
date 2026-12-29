@@ -243,6 +243,7 @@ pub(crate) async fn service_isrc(s: &NodeState, svc: &str, id: &str) -> Option<S
             Some(i) => Some(i),
             None => crate::tidal_unofficial::track_isrc(s, id).await,
         },
+        "qobuz" => crate::qobuz::node_track_isrc(s, id).await,
         "spotify" => crate::spotify::track_isrc(s, id).await,
         _ => None,
     }
@@ -252,6 +253,32 @@ pub(crate) async fn service_isrc(s: &NodeState, svc: &str, id: &str) -> Option<S
         let _ = s.library.lock().expect("library poisoned").set_setting(&key, i);
     }
     found
+}
+
+/// Detail + validated ISRC for a service track, caching any discovered ISRC for good.
+pub(crate) async fn service_track_detail(
+    s: &NodeState,
+    svc: &str,
+    id: &str,
+) -> Option<(pm_sources::types::SourceItem, Option<String>)> {
+    let found = match svc {
+        "tidal" => match crate::tidal::track_detail(s, id).await {
+            Some(d) => Some(d),
+            None => crate::tidal_unofficial::track_detail(s, id).await,
+        },
+        "qobuz" => crate::qobuz::node_track_detail(s, id).await,
+        _ => None,
+    }?;
+    let isrc = found
+        .1
+        .as_deref()
+        .and_then(|i| pm_model::Isrc::parse(i).ok())
+        .map(|i| i.to_string());
+    if let Some(i) = &isrc {
+        let key = format!("isrc.of.{svc}.{id}");
+        let _ = s.library.lock().expect("library poisoned").set_setting(&key, i);
+    }
+    Some((found.0, isrc))
 }
 
 /// "Prefer full tracks from another source": a page whose own source only has a preview plays

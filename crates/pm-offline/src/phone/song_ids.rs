@@ -1003,3 +1003,614 @@ mod tests {
         assert!(matches!(ask_service(&p, "jamendo", "1369762").await, Ok(None)));
     }
 }
+
+// ---- Persistent per-link ISRC & unambiguous recording cache (phone/<pubky>/isrc-cache.json) ----
+
+const ISRC_CACHE_FILE: &str = "isrc-cache.json";
+const LINK_RETRY_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+const LINK_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+const LINK_WAVE_LIMIT: usize = 12;
+const LINK_CONCURRENCY: usize = 4;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct CachedLinkMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct CachedLinkEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isrc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mbid: Option<String>,
+    #[serde(flatten, default)]
+    pub meta: CachedLinkMeta,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredIsrcCache {
+    #[serde(default)]
+    links: std::collections::BTreeMap<String, CachedLinkEntry>,
+    #[serde(default)]
+    song_isrcs: std::collections::BTreeMap<i64, String>,
+    #[serde(default)]
+    isrc_recs: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// Unbounded per-account cache of discovered link ISRCs, album metadata, local-song ISRCs, and
+/// MusicBrainz ISRC -> recording lists (`phone/<pubky>/isrc-cache.json`). Works regardless of
+/// whether catalogued label suggestions are switched on.
+#[derive(Clone)]
+pub(crate) struct IsrcCache {
+    inner: Arc<IsrcCacheInner>,
+}
+
+struct IsrcCacheInner {
+    path: std::path::PathBuf,
+    unreadable: bool,
+    state: std::sync::Mutex<StoredIsrcCache>,
+}
+
+impl IsrcCache {
+    pub(crate) fn open(dir: &std::path::Path) -> Self {
+        let path = dir.join(ISRC_CACHE_FILE);
+        let (state, unreadable) = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<StoredIsrcCache>(&bytes) {
+                Ok(v) => (v, false),
+                Err(e) => {
+                    tracing::error!(
+                        path = %path.display(),
+                        "phone mode: isrc cache can't be read ({e}); left untouched"
+                    );
+                    (StoredIsrcCache::default(), true)
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (StoredIsrcCache::default(), false),
+            Err(e) => {
+                tracing::error!(
+                    path = %path.display(),
+                    "phone mode: isrc cache can't be read ({e}); left untouched"
+                );
+                (StoredIsrcCache::default(), true)
+            }
+        };
+        Self {
+            inner: Arc::new(IsrcCacheInner {
+                path,
+                unreadable,
+                state: std::sync::Mutex::new(state),
+            }),
+        }
+    }
+
+    fn save_locked(&self, st: &StoredIsrcCache) {
+        if self.inner.unreadable {
+            return;
+        }
+        let Ok(body) = serde_json::to_vec(st) else {
+            return;
+        };
+        if let Some(parent) = self.inner.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = self.inner.path.with_extension("json.tmp");
+        let write = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&body)?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, &self.inner.path)
+        })();
+        if let Err(e) = write {
+            let _ = std::fs::remove_file(&tmp);
+            tracing::warn!(path = %self.inner.path.display(), "phone mode: couldn't save isrc cache ({e})");
+        }
+    }
+
+    pub(crate) fn norm_key(uri: &str) -> String {
+        let t = uri.trim();
+        if let Ok(mu) = MusicUri::parse(t) {
+            return mu.to_url();
+        }
+        pm_pubky::smart_rules::norm_url(t)
+    }
+
+    pub(crate) fn entry(&self, uri: &str) -> Option<CachedLinkEntry> {
+        let k = Self::norm_key(uri);
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .links
+            .get(&k)
+            .cloned()
+    }
+
+    pub(crate) fn isrc_of(&self, uri: &str) -> Option<String> {
+        if let Ok(MusicUri::Isrc { isrc }) = MusicUri::parse(uri.trim()) {
+            return Some(isrc.to_string());
+        }
+        self.entry(uri).and_then(|e| e.isrc)
+    }
+
+    pub(crate) fn recs_of(&self, isrc: &str) -> Vec<String> {
+        let Some(norm_i) = pm_pubky::song_identity::validated_isrc(isrc) else {
+            return Vec::new();
+        };
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .isrc_recs
+            .get(&norm_i)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn has_recs(&self, isrc: &str) -> bool {
+        let Some(norm_i) = pm_pubky::song_identity::validated_isrc(isrc) else {
+            return false;
+        };
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .isrc_recs
+            .contains_key(&norm_i)
+    }
+
+    pub(crate) fn is_multi_recording(&self, isrc: &str) -> bool {
+        pm_pubky::song_identity::is_multi_recording(&self.recs_of(isrc))
+    }
+
+    pub(crate) fn song_isrc(&self, p: &Phone, song: &super::songs::Song) -> Option<String> {
+        if let Some(cached) = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .song_isrcs
+            .get(&song.id)
+            .cloned()
+        {
+            return (!cached.is_empty()).then_some(cached);
+        }
+        if let Some(MusicUri::Isrc { isrc }) = song.canonical.as_deref().and_then(|u| MusicUri::parse(u).ok())
+        {
+            let s = isrc.to_string();
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.song_isrcs.insert(song.id, s.clone());
+            self.save_locked(&st);
+            return Some(s);
+        }
+        let path = p.songs.path_of(song);
+        let found = pm_library::tags::probe_and_read(&path)
+            .ok()
+            .and_then(|(_, tags)| tags.isrc.map(|i| i.to_string()))
+            .and_then(|raw| pm_pubky::song_identity::validated_isrc(&raw));
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.song_isrcs.insert(song.id, found.clone().unwrap_or_default());
+        self.save_locked(&st);
+        found
+    }
+
+    pub(crate) fn save_link(
+        &self,
+        uri: &str,
+        isrc: Option<&str>,
+        mbid: Option<&str>,
+        meta: Option<&CachedLinkMeta>,
+    ) {
+        let key = Self::norm_key(uri);
+        if key.is_empty() {
+            return;
+        }
+        let norm_i = isrc.and_then(pm_pubky::song_identity::validated_isrc);
+        let norm_m = mbid.and_then(pm_pubky::song_identity::norm_mbid);
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let multi = norm_i
+            .as_deref()
+            .and_then(|i| st.isrc_recs.get(i))
+            .is_some_and(|recs| pm_pubky::song_identity::is_multi_recording(recs));
+        let cur = st.links.entry(key).or_default();
+        if let Some(i) = norm_i {
+            cur.isrc = Some(i);
+        }
+        if !multi {
+            if let Some(m) = norm_m {
+                cur.mbid = Some(m);
+            }
+        } else {
+            cur.mbid = None;
+        }
+        if let Some(m) = meta {
+            if cur.meta.title.is_none() {
+                cur.meta.title = m.title.clone();
+            }
+            if cur.meta.artist.is_none() {
+                cur.meta.artist = m.artist.clone();
+            }
+            if cur.meta.album.is_none() {
+                cur.meta.album = m.album.clone();
+            }
+            if cur.meta.album_id.is_none() {
+                cur.meta.album_id = m.album_id.clone();
+            }
+            if cur.meta.image.is_none() {
+                cur.meta.image = m.image.clone();
+            }
+            if cur.meta.duration_ms.is_none() {
+                cur.meta.duration_ms = m.duration_ms;
+            }
+        }
+        let snap = st.clone();
+        self.save_locked(&snap);
+    }
+
+    pub(crate) fn save_isrc_recs(&self, isrc: &str, recs: &[String]) {
+        let Some(norm_i) = pm_pubky::song_identity::validated_isrc(isrc) else {
+            return;
+        };
+        let clean: Vec<String> = recs
+            .iter()
+            .filter_map(|r| pm_pubky::song_identity::norm_mbid(r))
+            .collect();
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let multi = pm_pubky::song_identity::is_multi_recording(&clean);
+        st.isrc_recs.insert(norm_i.clone(), clean);
+        if multi {
+            for e in st.links.values_mut() {
+                if e.isrc.as_deref() == Some(norm_i.as_str()) {
+                    e.mbid = None;
+                }
+            }
+        }
+        let snap = st.clone();
+        self.save_locked(&snap);
+    }
+}
+
+/// Build exact non-chaining [`SongKeys`] for any link on phone using persisted `isrc-cache.json`,
+/// optional Pinakes card, and local suggested-tags caches (respecting multi-recording ISRCs).
+pub(crate) fn keys_for_uri(
+    p: &Phone,
+    l: Option<&data::Local>,
+    uri: &str,
+    card: Option<&pm_pubky::pinakes::Card>,
+) -> pm_pubky::song_identity::SongKeys {
+    let cached = p.isrc_cache.entry(uri);
+    let mut extra_isrcs: Vec<String> = Vec::new();
+    if let Some(i) = cached.as_ref().and_then(|e| e.isrc.as_deref()) {
+        if let Some(v) = pm_pubky::song_identity::validated_isrc(i) {
+            extra_isrcs.push(v);
+        }
+    }
+    if let Some(loc) = l {
+        if let Some(i) = isrc_of(loc, uri).or_else(|| {
+            loc.suggested_song_isrc
+                .get(&IsrcCache::norm_key(uri))
+                .and_then(|s| s.isrc.clone())
+        }) {
+            if let Some(v) = pm_pubky::song_identity::validated_isrc(&i) {
+                if !extra_isrcs.contains(&v) {
+                    extra_isrcs.push(v);
+                }
+            }
+        }
+    }
+    let recs_of = |i: &str| -> Vec<String> {
+        let mut r = p.isrc_cache.recs_of(i);
+        if r.is_empty() {
+            if let Some(loc) = l {
+                if let Some(ids) = loc.suggested_isrc_ids.get(i) {
+                    r = ids.recordings.clone();
+                }
+            }
+        }
+        r
+    };
+    let (mut keys, multi) = pm_pubky::song_identity::card_keys(uri, card, &extra_isrcs, recs_of);
+    if !multi && keys.recording.is_none() {
+        if let Some(m) = cached
+            .and_then(|e| e.mbid)
+            .and_then(|s| pm_pubky::song_identity::norm_mbid(&s))
+        {
+            keys.recording = Some(m);
+        } else if let Some(loc) = l {
+            let norm_u = IsrcCache::norm_key(uri);
+            if let Some(ids) = ids_of(loc, uri).or_else(|| ids_of(loc, &norm_u)) {
+                keys.set_unambiguous_recordings(&ids.recordings);
+            }
+        }
+    }
+    keys
+}
+
+/// Build exact non-chaining [`SongKeys`] for a local phone [`super::songs::Song`].
+pub(crate) fn keys_for_song(p: &Phone, s: &super::songs::Song) -> pm_pubky::song_identity::SongKeys {
+    let mut keys = pm_pubky::song_identity::SongKeys::default();
+    if let Some(can) = s.canonical.as_deref() {
+        keys.add_url(can);
+    }
+    if let Some(isrc) = p.isrc_cache.song_isrc(p, s) {
+        keys.add_isrc(&isrc);
+        if p.isrc_cache.is_multi_recording(&isrc) {
+            // Note: local file retains its explicit `canonical` recording URL, or ISRC key.
+        }
+    }
+    keys
+}
+
+fn link_inflight() -> &'static std::sync::Mutex<HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+fn link_cooldown() -> &'static std::sync::Mutex<HashMap<String, std::time::Instant>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+fn can_try_link(k: &str) -> bool {
+    let mut cd = link_cooldown().lock().unwrap_or_else(|e| e.into_inner());
+    cd.retain(|_, until| *until > std::time::Instant::now());
+    if cd.contains_key(k) {
+        return false;
+    }
+    link_inflight()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(k.to_string())
+}
+
+fn finish_link(k: &str, ok: bool) {
+    link_inflight()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(k);
+    if !ok {
+        link_cooldown()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(k.to_string(), std::time::Instant::now() + LINK_RETRY_COOLDOWN);
+    }
+}
+
+/// Queue a non-blocking background wave to learn missing ISRCs (from signed-in TIDAL/Qobuz or
+/// Pinakes) and MusicBrainz ISRC recording lists for phone `uris`.
+pub(crate) fn schedule_links(p: &Arc<Phone>, uris: Vec<String>) -> bool {
+    let mut need_link: Vec<String> = Vec::new();
+    let mut need_mb_isrc: Vec<String> = Vec::new();
+    let mut seen_link: HashSet<String> = HashSet::new();
+    let mut seen_isrc: HashSet<String> = HashSet::new();
+    let mut any_inflight = false;
+    let mb_active = musicbrainz(p, Duration::from_millis(0)).is_some();
+    #[cfg(any(test, feature = "test-hooks"))]
+    let allow_pinakes = {
+        let (_, mem_base) = p.pinakes_snapshot();
+        mem_base != pm_pubky::config::DEFAULT_PINAKES_BASE || data::has_discovery_override()
+    };
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let allow_pinakes = true;
+    let disc = data::discovery().or_else(|| {
+        if !allow_pinakes {
+            return None;
+        }
+        let (_, mem_base) = p.pinakes_snapshot();
+        let mut cfg = data::pubky_config();
+        cfg.pinakes_base = mem_base;
+        let pin = pm_pubky::PinakesClient::with_user_agent(
+            &cfg.pinakes_base,
+            &pm_sources::lyrics::phone_user_agent(),
+        )
+        .ok()?;
+        let nex = pm_pubky::NexusClient::new(&cfg).ok()?;
+        Some(Arc::new(pm_pubky::Discovery::new(pin, nex)))
+    });
+
+    let tidal_on = tidal::streams(p);
+    let qobuz_on = qobuz::streams(p);
+
+    {
+        let inf = link_inflight().lock().unwrap_or_else(|e| e.into_inner());
+        let cd = link_cooldown().lock().unwrap_or_else(|e| e.into_inner());
+        for raw in uris {
+            let norm = IsrcCache::norm_key(&raw);
+            if norm.is_empty() || !seen_link.insert(norm.clone()) {
+                continue;
+            }
+            if inf.contains(&norm) {
+                any_inflight = true;
+                continue;
+            }
+            if let Some(isrc) = p.isrc_cache.isrc_of(&raw) {
+                if mb_active && !p.isrc_cache.has_recs(&isrc) {
+                    let mk = format!("mb:{isrc}");
+                    if inf.contains(&mk) {
+                        any_inflight = true;
+                    } else if seen_isrc.insert(isrc.clone())
+                        && !cd.get(&mk).is_some_and(|t| *t > std::time::Instant::now())
+                    {
+                        need_mb_isrc.push(isrc);
+                    }
+                }
+                continue;
+            }
+            let svc_ready = item::service_item_of_url(&raw).is_some_and(|(svc, kind, _)| {
+                kind == "track" && ((svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on))
+            });
+            let pinakes_ready = allow_pinakes && disc.is_some();
+            if (svc_ready || pinakes_ready) && !cd.get(&norm).is_some_and(|t| *t > std::time::Instant::now())
+            {
+                need_link.push(raw);
+            }
+        }
+    }
+
+    if need_link.is_empty() && need_mb_isrc.is_empty() {
+        return any_inflight;
+    }
+
+    let wave_links: Vec<String> = need_link.into_iter().take(LINK_WAVE_LIMIT).collect();
+    let wave_isrcs: Vec<String> = need_mb_isrc.into_iter().take(LINK_WAVE_LIMIT).collect();
+    let mut work_links = Vec::new();
+    for raw in &wave_links {
+        let k = IsrcCache::norm_key(raw);
+        if can_try_link(&k) {
+            work_links.push((raw.clone(), k));
+        }
+    }
+    let mut mb_work = Vec::new();
+    for i in &wave_isrcs {
+        let mk = format!("mb:{i}");
+        if can_try_link(&mk) {
+            mb_work.push(i.clone());
+        }
+    }
+    if work_links.is_empty() && mb_work.is_empty() {
+        return any_inflight
+            || !link_inflight()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty();
+    }
+
+    let p = p.clone();
+    tokio::spawn(async move {
+        use futures_util::stream::{self, StreamExt};
+
+        let learned_isrcs: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let p_ref = &p;
+        let disc_ref = &disc;
+        let isrcs_ref = &learned_isrcs;
+
+        stream::iter(work_links)
+            .for_each_concurrent(LINK_CONCURRENCY, |(raw, k)| async move {
+                let mut ok = false;
+                let mut found_isrc: Option<String> = None;
+                let mut found_mbid: Option<String> = None;
+                let mut found_meta: Option<CachedLinkMeta> = None;
+
+                if let Some((svc, kind, sid)) = item::service_item_of_url(&raw) {
+                    if kind == "track" {
+                        if let Ok(Ok((detail, isrc))) = tokio::time::timeout(
+                            LINK_FETCH_TIMEOUT,
+                            item::read_track_detail(p_ref, svc, &sid),
+                        )
+                        .await
+                        {
+                            ok = true;
+                            found_isrc = isrc.as_deref().and_then(pm_pubky::song_identity::validated_isrc);
+                            let first = detail.tracks.first();
+                            let album = first.and_then(|t| t.album.clone());
+                            let album_id = first
+                                .and_then(|t| t.album_url.as_deref())
+                                .map(super::item::page_id_of_url);
+                            found_meta = Some(CachedLinkMeta {
+                                title: Some(detail.title),
+                                artist: first.and_then(|t| t.artist.clone()).or(detail.creator),
+                                album,
+                                album_id,
+                                image: first.and_then(|t| t.image.clone()).or(detail.image),
+                                duration_ms: first.and_then(|t| t.duration_ms),
+                            });
+                        }
+                    }
+                }
+
+                if found_isrc.is_none() && allow_pinakes {
+                    if let Some(d) = disc_ref {
+                        if let Ok(Ok(Some(card))) =
+                            tokio::time::timeout(LINK_FETCH_TIMEOUT, d.pinakes().card_for_uri(&raw)).await
+                        {
+                            ok = true;
+                            if let Some(raw_i) = card.isrc.as_deref() {
+                                found_isrc =
+                                    pm_pubky::song_identity::isrcs_from_raw(raw_i).into_iter().next();
+                            }
+                            if found_mbid.is_none() {
+                                found_mbid =
+                                    card.mbid.as_deref().and_then(pm_pubky::song_identity::norm_mbid);
+                            }
+                            found_meta.get_or_insert_with(|| CachedLinkMeta {
+                                title: card.name.clone(),
+                                artist: card.artist.clone(),
+                                album: card.album.clone(),
+                                album_id: None,
+                                image: card.image.clone(),
+                                duration_ms: pm_pubky::song_identity::card_duration_ms(&card),
+                            });
+                        }
+                    }
+                }
+
+                if let Some(i) = &found_isrc {
+                    isrcs_ref
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(i.clone());
+                }
+                if ok {
+                    p_ref.isrc_cache.save_link(
+                        &raw,
+                        found_isrc.as_deref(),
+                        found_mbid.as_deref(),
+                        found_meta.as_ref(),
+                    );
+                }
+                finish_link(&k, ok);
+            })
+            .await;
+
+        let mut all_isrcs = mb_work;
+        for i in learned_isrcs.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            let mk = format!("mb:{i}");
+            if !p.isrc_cache.has_recs(&i) && !all_isrcs.contains(&i) && can_try_link(&mk) {
+                all_isrcs.push(i);
+            }
+        }
+
+        if let Some(mb) = musicbrainz(&p, Duration::from_millis(0)) {
+            let mb_ref = &mb;
+            let p_ref = &p;
+            stream::iter(all_isrcs)
+                .for_each_concurrent(LINK_CONCURRENCY, |isrc| async move {
+                    let mk = format!("mb:{isrc}");
+                    let ok = if let Ok(code) = Isrc::parse(&isrc) {
+                        match tokio::time::timeout(LINK_FETCH_TIMEOUT, mb_ref.recordings_by_isrc(&code)).await
+                        {
+                            Ok(Ok(recs)) => {
+                                let strs: Vec<String> =
+                                    recs.into_iter().map(|m| m.to_string().to_lowercase()).collect();
+                                p_ref.isrc_cache.save_isrc_recs(&isrc, &strs);
+                                true
+                            }
+                            _ => false,
+                        }
+                    } else {
+                        true
+                    };
+                    finish_link(&mk, ok);
+                })
+                .await;
+        } else {
+            for i in all_isrcs {
+                finish_link(&format!("mb:{i}"), true);
+            }
+        }
+    });
+
+    true
+}

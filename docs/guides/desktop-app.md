@@ -74,8 +74,10 @@ homeserver, so a node you add later has it too.
   Archive items (and songs from TIDAL and Qobuz) to keep on this phone.
 - **Bookmarks** and **listens** are written to your homeserver as your node writes them, and so is the
   streaming quality you choose. Listens follow the listen history setting you chose on your node (off,
-  private or public). What you change while offline goes up at the next sync once the phone is online again: within
-  15 minutes, or at once with your next change.
+  private or public). Songs with the same MusicBrainz recording or ISRC appear once across Search, tag
+  pages, smart collections, and Bookmarks (showing the winning source in your play order), with
+  per-link ISRCs kept in a permanent cache (`isrc-cache.json`). What you change while offline goes up at
+  the next sync once the phone is online again: within 15 minutes, or at once with your next change.
 - **My songs** (the Library tab on a phone, Library or My songs in the sidebar) lists the songs on the phone.
   **Add songs** opens the phone's file picker. The files are copied into the app's own storage, and
   nothing else on the phone sees them. A song you added can be bookmarked, and its plays kept as listens,

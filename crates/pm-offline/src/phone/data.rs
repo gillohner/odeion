@@ -545,6 +545,15 @@ pub(crate) fn pubky_config() -> pm_pubky::PmPubkyConfig {
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn has_discovery_override() -> bool {
+    #[cfg(test)]
+    if TEST_DISCOVERY.try_with(|_| ()).is_ok() {
+        return true;
+    }
+    DISCOVERY_OVERRIDE.get().is_some()
+}
+
 pub(crate) fn discovery() -> Option<Arc<pm_pubky::Discovery>> {
     #[cfg(test)]
     if let Ok(d) = TEST_DISCOVERY.try_with(|d| d.clone()) {
@@ -802,7 +811,8 @@ fn fold_bookmarks(entries: impl IntoIterator<Item = (String, i64)>) -> BTreeMap<
 }
 
 /// `GET /v1/favourites`: the Bookmarks (the node's shape; on a phone they are links, no library,
-/// plus `track:<id>` aliases in `uris` for local songs matching any normalized bookmark).
+/// plus `track:<id>` aliases in `uris` for local songs matching any normalized bookmark). Merged by
+/// exact identity and play order in `other` while returning every bookmarked URI in `uris`.
 pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>) -> Response {
     let l = match load(&p) {
         Ok(l) => l,
@@ -812,21 +822,81 @@ pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>) -> Response {
     let mut urls: Vec<(String, i64)> = normalized.into_iter().collect();
     urls.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let mut posts: Vec<String> = Vec::new();
-    let mut other: Vec<String> = Vec::new();
+    let mut raw_other: Vec<String> = Vec::new();
     let mut all: Vec<String> = Vec::with_capacity(urls.len());
     for (u, _) in urls {
+        all.push(u.clone());
         if pm_pubky::schemas::post_uri(&u).is_some() {
-            posts.push(u.clone());
+            posts.push(u);
         } else {
-            other.push(u.clone());
+            raw_other.push(u);
         }
-        all.push(u);
     }
     for id in super::songs::favourite_ids(&p.songs.list(), &l.bookmarks) {
         all.push(format!("track:{id}"));
     }
-    Json(json!({ "tracks": [], "albums": [], "artists": [], "posts": posts, "other": other, "uris": all }))
-        .into_response()
+    let sched_uris: Vec<String> = raw_other
+        .iter()
+        .filter(|u| u.starts_with("http"))
+        .cloned()
+        .collect();
+    let identity_pending = super::song_ids::schedule_links(&p, sched_uris);
+
+    let active = p.active_sources();
+    let order = super::stored_play_order(p.store.as_ref());
+    let mut grouper: pm_pubky::song_identity::IdentityGrouper<Vec<String>> =
+        pm_pubky::song_identity::IdentityGrouper::new();
+    for u in raw_other {
+        let keys = super::song_ids::keys_for_uri(&p, Some(&l), &u, None);
+        grouper.insert_with(&keys, vec![u], |kept, inc| {
+            for x in inc {
+                if !kept.contains(&x) {
+                    kept.push(x);
+                }
+            }
+        });
+    }
+
+    let rank_url = |u: &str| -> (usize, usize) {
+        if let Some((svc, _, _)) = super::item::service_item_of_url(u) {
+            let tier = if active.has(svc) { 0usize } else { 1usize };
+            let pos = order.iter().position(|o| o == svc).unwrap_or(usize::MAX);
+            return (tier, pos);
+        }
+        (2, usize::MAX)
+    };
+    let mut other: Vec<String> = Vec::new();
+    let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for mut g in grouper.finish() {
+        let mut ranked = g.clone();
+        ranked.sort_by_key(|u| rank_url(u));
+        let winner = ranked.into_iter().next().unwrap_or_default();
+        if winner.is_empty() {
+            continue;
+        }
+        if g.len() > 1 {
+            g.sort();
+            g.dedup();
+            groups.insert(winner.clone(), g);
+        }
+        other.push(winner);
+    }
+
+    let mut body = json!({
+        "tracks": [],
+        "albums": [],
+        "artists": [],
+        "posts": posts,
+        "other": other,
+        "uris": all,
+    });
+    if !groups.is_empty() {
+        body["groups"] = json!(groups);
+    }
+    if identity_pending {
+        body["identity_pending"] = json!(true);
+    }
+    Json(body).into_response()
 }
 
 async fn bookmark(p: &Arc<Phone>, it: &Item, on: bool) -> Response {

@@ -12,7 +12,7 @@
 use crate::state::NodeState;
 use crate::types::*;
 use crate::{ApiError, ApiResult};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use pm_library::{Library, MusicPostRow};
@@ -120,6 +120,7 @@ pub(crate) fn summary_of(id: &str, p: &Playlist, visibility: &str, synced: bool)
         covers: Vec::new(),
         layout: p.layout.clone().unwrap_or_else(|| "list".into()),
         tracks_only: p.is_tracks_only(),
+        already_has: false,
     }
 }
 
@@ -397,6 +398,7 @@ pub(crate) fn detail_of(lib: &Library, id: &str, p: &Playlist, public: bool, syn
         tracks: p.items.iter().map(|it| resolve(lib, it)).collect(),
         entries: entries(lib, p),
         local_tracks: Vec::new(),
+        already_in: 0,
     }
 }
 
@@ -413,6 +415,7 @@ fn detail(lib: &Library, row: &MusicPostRow, p: &Playlist) -> PlaylistDetail {
         tracks,
         entries: entries(lib, p),
         local_tracks,
+        already_in: 0,
     }
 }
 
@@ -438,14 +441,115 @@ fn save_edit(
 
 // ---- handlers ----
 
-pub(crate) async fn list(State(s): State<Arc<NodeState>>) -> ApiResult<Vec<PlaylistSummary>> {
-    let lib = s.library.lock().expect("library poisoned");
-    Ok(Json(summaries(&lib)?))
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub(crate) struct ListQuery {
+    #[serde(default)]
+    pub has_track_id: Option<i64>,
+    #[serde(default)]
+    pub has_uri: Option<String>,
 }
 
-/// Every playlist of the node's, as the list shows them (search lists them too).
-pub(crate) fn summaries(lib: &Library) -> Result<Vec<PlaylistSummary>, ApiError> {
-    summaries_where(lib, |_| true, usize::MAX)
+fn keys_for_song_ref(
+    lib: &Library,
+    track_id: Option<i64>,
+    uri: Option<&str>,
+) -> pm_pubky::song_identity::SongKeys {
+    if let Some(tid) = track_id {
+        if let Ok(Some(t)) = lib.get_track(TrackId(tid)) {
+            let mut k = crate::song_identity::keys_for_entry(
+                lib,
+                &t.publishable_uri()
+                    .map(|u| u.to_url())
+                    .unwrap_or_else(|| format!("library:track:{tid}")),
+                t.isrc.as_ref().map(|i| i.to_string()).as_deref(),
+                t.recording_mbid.as_ref().map(|m| m.to_string()).as_deref(),
+                None,
+            );
+            k.urls.push(format!("lib:{tid}"));
+            return k;
+        }
+    }
+    if let Some(u) = uri.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(tid) = u
+            .strip_prefix("track:")
+            .or_else(|| u.strip_prefix("library:track:"))
+            .and_then(|s| s.parse::<i64>().ok())
+        {
+            return keys_for_song_ref(lib, Some(tid), None);
+        }
+        return crate::song_identity::keys_for_entry(lib, u, None, None, None);
+    }
+    Default::default()
+}
+
+fn song_keys_match(a: &pm_pubky::song_identity::SongKeys, b: &pm_pubky::song_identity::SongKeys) -> bool {
+    if let (Some(ra), Some(rb)) = (&a.recording, &b.recording) {
+        if ra != rb {
+            return false;
+        }
+    }
+    let sa = a.to_strings();
+    let sb = b.to_strings();
+    sa.iter().any(|k| sb.contains(k))
+}
+
+pub(crate) fn collection_item_keys(
+    lib: &Library,
+    p: &Playlist,
+    local: &[i64],
+) -> Vec<pm_pubky::song_identity::SongKeys> {
+    let mut out = Vec::with_capacity(p.items.len() + local.len());
+    for it in &p.items {
+        out.push(keys_for_song_ref(lib, None, Some(&it.uri)));
+    }
+    for &tid in local {
+        out.push(keys_for_song_ref(lib, Some(tid), None));
+    }
+    out
+}
+
+pub(crate) fn collection_has_song(lib: &Library, p: &Playlist, local: &[i64], q: &ListQuery) -> bool {
+    if q.has_track_id.is_none() && q.has_uri.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        return false;
+    }
+    let target = keys_for_song_ref(lib, q.has_track_id, q.has_uri.as_deref());
+    collection_item_keys(lib, p, local)
+        .iter()
+        .any(|k| song_keys_match(&target, k))
+}
+
+pub(crate) fn count_already_in(
+    lib: &Library,
+    existing_playlist: &Playlist,
+    existing_local: &[i64],
+    added_items: &[PlaylistItem],
+    added_local: &[i64],
+) -> usize {
+    let mut pool = collection_item_keys(lib, existing_playlist, existing_local);
+    let mut dupes = 0usize;
+    for it in added_items {
+        let k = keys_for_song_ref(lib, None, Some(&it.uri));
+        if pool.iter().any(|existing| song_keys_match(&k, existing)) {
+            dupes += 1;
+        }
+        pool.push(k);
+    }
+    for &tid in added_local {
+        let k = keys_for_song_ref(lib, Some(tid), None);
+        if pool.iter().any(|existing| song_keys_match(&k, existing)) {
+            dupes += 1;
+        }
+        pool.push(k);
+    }
+    dupes
+}
+
+pub(crate) async fn list(
+    State(s): State<Arc<NodeState>>,
+    Query(q): Query<ListQuery>,
+) -> ApiResult<Vec<PlaylistSummary>> {
+    let lib = s.library.lock().expect("library poisoned");
+    Ok(Json(summaries_where(&lib, |_| true, usize::MAX, Some(&q))?))
 }
 
 /// The playlists whose name contains `needle` (lowercase), at most `max`: the name is checked
@@ -455,13 +559,14 @@ pub(crate) fn summaries_named(
     needle: &str,
     max: usize,
 ) -> Result<Vec<PlaylistSummary>, ApiError> {
-    summaries_where(lib, |name| name.to_lowercase().contains(needle), max)
+    summaries_where(lib, |name| name.to_lowercase().contains(needle), max, None)
 }
 
 fn summaries_where(
     lib: &Library,
     keep: impl Fn(&str) -> bool,
     max: usize,
+    query: Option<&ListQuery>,
 ) -> Result<Vec<PlaylistSummary>, ApiError> {
     let mut out = Vec::new();
     for row in lib.list_music_posts(Some(TYPE_PLAYLIST))? {
@@ -473,8 +578,12 @@ fn summaries_where(
             if !keep(&sm.name) {
                 continue;
             }
-            sm.items += local_ids(lib, &row.id).len();
+            let local = local_ids(lib, &row.id);
+            sm.items += local.len();
             sm.covers = covers(lib, &row.id, &p);
+            if let Some(q) = query {
+                sm.already_has = collection_has_song(lib, &p, &local, q);
+            }
             out.push(sm);
         }
     }
@@ -675,18 +784,20 @@ pub(crate) async fn add_items(
     if items.is_empty() && local.is_empty() {
         return Err(ApiError::bad_request("nothing to add"));
     }
+    let mut existing_local = local_ids(&lib, &id);
+    let already_in = count_already_in(&lib, &p, &existing_local, &items, &local);
     if !local.is_empty() {
-        let mut ids = local_ids(&lib, &id);
-        ids.extend(local);
-        set_local_ids(&lib, &id, &ids)?;
+        existing_local.extend(local);
+        set_local_ids(&lib, &id, &existing_local)?;
     }
-    let d = if items.is_empty() {
+    let mut d = if items.is_empty() {
         detail(&lib, &row, &p)
     } else {
         let at = body.at.unwrap_or(p.items.len()).min(p.items.len());
         p.items.splice(at..at, items);
         save_edit(&lib, &id, p, &row)?
     };
+    d.already_in = already_in;
     drop(lib);
     s.notify_library();
     Ok(Json(d))

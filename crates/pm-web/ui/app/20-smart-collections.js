@@ -22,6 +22,7 @@
           plays: r.plays_from || null,
           unavailable: r.plays_from ? null : (r.reason || (t ? null : 'Not on your connected services')),
           sources: r.sources || [],
+          entry_uris: Array.isArray(r.entry_uris) ? r.entry_uris : [],
           connect: r.connect || [],
           sites: r.sites || [],
           tags: r.tags || [],
@@ -39,6 +40,7 @@
             artist_id: t.artists && t.artists[0] && t.artists[0].id != null ? 'lib-' + t.artists[0].id : null,
             album: t.album && t.album.title,
             album_id: t.album && t.album.id != null ? 'lib-' + t.album.id : null,
+            image: safeImg(r.image) || (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null),
             duration_ms: t.duration_ms,
             track_id: t.id,
             id: trackPageId(t),
@@ -297,14 +299,19 @@
     if (state.view !== 'smart' || state.viewArg !== sid) return;
     state.itemTitle = d.playlist.name;
     // (already here in full: Play must not read them one by one again)
-    rememberTracks(d.tracks, libGen); rememberTracks((d.items || []).map((r) => r.track), libGen);
-    const songs = smartSongsOf(d, libGen);
-    const playable = songs.filter((t) => !t.unavailable && (t.track_id != null || t.uri));
-    const covers = (Array.isArray(d.items) && d.items.length
-      ? d.items.map((it) => (it.track && it.track.album && it.track.album.id != null ? `/v1/library/albums/${it.track.album.id}/cover` : safeImg(it.image)))
-      : (d.tracks || []).map((t) => (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null)));
+    const isAlive = () => state.view === 'smart' && state.viewArg === sid && navGen === navAt;
+    const drawSmart = (res) => {
+      rememberTracks(res.tracks, libGen); rememberTracks((res.items || []).map((r) => r.track), libGen);
+      const songs = smartSongsOf(res, libGen);
+      const playable = songs.filter((t) => !t.unavailable && (t.track_id != null || t.uri));
+      const covers = (Array.isArray(res.items) && res.items.length
+        ? res.items.map((it) => (it.track && it.track.album && it.track.album.id != null ? `/v1/library/albums/${it.track.album.id}/cover` : safeImg(it.image)))
+        : (res.tracks || []).map((t) => (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null)));
+      return { songs, playable, covers };
+    };
+    let { songs, playable, covers } = drawSmart(d);
     const smartWhat = smartSummary(d.playlist);
-    main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}
+    main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub" id="smcounts">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}
         <div class="actions" style="margin-top:12px"><button class="btn primary" id="smplay" ${playable.length ? '' : `disabled title="${esc(songs.length ? 'None of these songs is on your services' : 'Nothing to play yet')}"`}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="smshuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn sm" id="smtagai" data-empty="${songs.length ? '0' : '1'}"${aiReady() && songs.length && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button><button class="btn ghost" id="smedit">${icon('settings')} Edit</button></div></div></div>`
       + `<section class="section" id="smsongs"><div class="section-head"><h3>Songs</h3></div>${songs.length ? songRows(songs, { numbers: 'index', badge: true, under: smartRowUnder(songs) }) : '<p class="muted small">No song matches these rules right now.</p>'}</section>`
       + '<section class="section" id="smsuggest"></section>';
@@ -323,6 +330,44 @@
       onUndo: () => { if (state.view === 'smart' && state.viewArg === sid) render(); },
     });
     $('#smedit').onclick = () => setView('smart-edit', sid);
+    const sig = navCtl ? navCtl.signal : null;
+    const pollSmartPending = (attempt = 0) => {
+      if (attempt >= 8 || !isAlive()) return;
+      const delayMs = attempt === 0 ? 120 : Math.min(800, 200 * attempt);
+      const timer = setTimeout(async () => {
+        if (!isAlive()) return;
+        await waitListFree(() => isAlive() && !selOn());
+        if (!isAlive() || selOn()) return;
+        const fresh = await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`).catch(() => null);
+        if (!isAlive() || !fresh) return;
+        await waitListFree(() => isAlive() && !selOn());
+        if (!isAlive() || selOn()) return;
+        const next = drawSmart(fresh);
+        const box = $('#smsongs', main);
+        if (box) {
+          const rows = $$('.srow', box);
+          const mr = main.getBoundingClientRect();
+          const anchor = main.scrollTop > 0 ? rows.find((r) => r.getBoundingClientRect().bottom >= mr.top) : null;
+          const anchorUri = anchor ? anchor.dataset.suri || anchor.dataset.tid : null;
+          const beforeTop = anchor ? anchor.getBoundingClientRect().top : 0;
+          box.innerHTML = `<div class="section-head"><h3>Songs</h3></div>${next.songs.length ? songRows(next.songs, { numbers: 'index', badge: true, under: smartRowUnder(next.songs) }) : '<p class="muted small">No song matches these rules right now.</p>'}`;
+          if (next.songs.length) { bindSongRows(box, next.songs, {}); enableSelect(box, next.songs); }
+          playable = next.playable; songs = next.songs;
+          const cnt = $('#smcounts', main);
+          if (cnt) cnt.textContent = `${countOf(songs.length, 'songs')}${fresh.matched > songs.length ? ` of ${fresh.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${smartWhat}` : ''}`;
+          if (anchorUri) {
+            const matchedRow = $$('.srow', box).find((r) => (r.dataset.suri || r.dataset.tid) === anchorUri);
+            if (matchedRow) {
+              const delta = matchedRow.getBoundingClientRect().top - beforeTop;
+              if (delta) main.scrollTop += delta;
+            }
+          }
+        }
+        if (fresh.identity_pending) pollSmartPending(attempt + 1);
+      }, delayMs);
+      if (sig) sig.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    };
+    if (d.identity_pending) pollSmartPending(0);
     renderSuggestedSongs({
       box: $('#smsuggest', main),
       kind: 'smart',

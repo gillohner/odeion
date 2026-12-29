@@ -159,6 +159,33 @@ pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<Sou
     }
 }
 
+/// Read full metadata and ISRC for a single service track (`id` is numeric/raw track id).
+pub(crate) async fn read_track_detail(
+    p: &Arc<Phone>,
+    svc: &str,
+    id: &str,
+) -> Result<(SourceItem, Option<String>), SourceError> {
+    match svc {
+        "tidal" => {
+            let sess = tidal::session(p).await?;
+            pm_sources::tidal::catalog::track_detail(&p.http, &p.tidal.v1_base, &sess, id).await
+        }
+        "qobuz" => {
+            let (app, sess) = qobuz::ready(p)?;
+            pm_sources::qobuz::track_detail(&p.http, &app, &sess.token, id)
+                .await
+                .map_err(|e| qobuz::failed(p, e))
+        }
+        _ => read_item(p, svc, &format!("track:{id}"))
+            .await
+            .map(|it| (it, None)),
+    }
+}
+
+pub(crate) fn page_id_of_url(raw: &str) -> String {
+    page_id(raw)
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct SvcTrackMeta {
     pub title: String,
@@ -290,11 +317,12 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
         result: None,
     };
 
-    let fetched = tokio::time::timeout(Duration::from_secs(3), read_item(p, svc, &format!("track:{sid}")))
+    let fetched = tokio::time::timeout(Duration::from_secs(3), read_track_detail(p, svc, sid))
         .await
         .ok()
         .and_then(Result::ok)
-        .map(|it| {
+        .map(|(it, isrc)| {
+            let raw_title = (!it.title.is_empty()).then(|| it.title.clone());
             let first = it.tracks.first();
             let title = if it.tracks.len() == 1 {
                 first.map(|t| t.title.clone()).unwrap_or(it.title)
@@ -306,6 +334,19 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
             let image = first.and_then(|t| t.image.clone()).or(it.image);
             let album = first.and_then(|t| t.album.clone());
             let album_id = first.and_then(|t| t.album_url.as_deref()).map(page_id);
+            p.isrc_cache.save_link(
+                &it.url,
+                isrc.as_deref(),
+                None,
+                Some(&super::song_ids::CachedLinkMeta {
+                    title: raw_title,
+                    artist: artist.clone(),
+                    album: album.clone(),
+                    album_id: album_id.clone(),
+                    image: image.clone(),
+                    duration_ms,
+                }),
+            );
             SvcTrackMeta {
                 title,
                 artist,

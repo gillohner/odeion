@@ -1,0 +1,262 @@
+// Song identity PR 1 UI verification:
+// - Smart collection / Tag page / Bookmarks: one merged row per song, winner in play order
+//   (badge, cover, album), others listed in menu › Sources…, joined tags/bookmarks, multi-entry
+//   tag & bookmark removal (reporting when one fails), progressive merge without jumping under
+//   a held finger/scroll, and hand-made collection Add warning ("already in it") keeping duplicates.
+// Real candidate assets, isolated API fixtures; no node or external network required.
+//   node tools/ui-song-identity-merge.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+const shots = path.resolve(process.argv[3] || '/tmp/song-identity-merge-shots');
+fs.mkdirSync(shots, { recursive: true });
+
+const U_TIDAL = 'https://tidal.com/track/101';
+const U_QOBUZ = 'https://open.qobuz.com/track/201';
+const U_REMIX = 'https://tidal.com/track/102';
+
+async function runAt(browser, width, opts = {}) {
+  const tagDeleted = [];
+  const favDeleted = [];
+  const favAdded = [];
+  const playlistsPosted = [];
+  let smartFetch = 0;
+
+  const mergedRow = {
+    uri: U_QOBUZ,
+    page: U_QOBUZ,
+    title: 'Dawn Song',
+    artist: 'Same Artist',
+    album: 'Complete Album',
+    image: '/v1/library/albums/7/cover',
+    duration_ms: 200000,
+    stream_uri: 'qobuz:track:201',
+    plays_from: { service: 'qobuz', kind: 'track', id: '201', label: 'Qobuz', url: U_QOBUZ, mode: 'full' },
+    sources: [
+      { service: 'qobuz', name: 'Qobuz', url: U_QOBUZ, label: 'Qobuz', mode: 'full', available: true, chosen: true },
+      { service: 'tidal', name: 'TIDAL', url: U_TIDAL, label: 'TIDAL', mode: 'full', available: true, chosen: false },
+    ],
+    tags: ['night', 'chill'],
+    entry_uris: [U_QOBUZ, U_TIDAL],
+    tagged_by: [{ key: 'a', name: 'Ann', labels: ['night'] }],
+  };
+  const remixRow = {
+    uri: U_REMIX,
+    page: U_REMIX,
+    title: 'Dawn Song',
+    artist: 'Same Artist',
+    album: 'Club Mixes',
+    duration_ms: 210000,
+    stream_uri: 'tidal:track:102',
+    plays_from: { service: 'tidal', kind: 'track', id: '102', label: 'TIDAL', url: U_REMIX, mode: 'full' },
+    sources: [
+      { service: 'tidal', name: 'TIDAL', url: U_REMIX, label: 'TIDAL', mode: 'full', available: true, chosen: true },
+    ],
+    tags: ['night'],
+    entry_uris: [U_REMIX],
+  };
+
+  let ownedTags = {
+    [U_QOBUZ]: [{ uri: U_QOBUZ, label: 'night', created_at: 1, synced: true }],
+    [U_TIDAL]: [{ uri: U_TIDAL, label: 'chill', created_at: 2, synced: true }, { uri: U_TIDAL, label: 'night', created_at: 3, synced: true }],
+  };
+  let favSet = [U_QOBUZ, U_TIDAL];
+  let releaseSmart2 = null;
+  const smart2Gate = new Promise((r) => { releaseSmart2 = r; });
+
+  const fixtures = {
+    '/play-order': { body: { order: ['qobuz', 'tidal', 'library'], services: [{ id: 'qobuz', name: 'Qobuz' }, { id: 'tidal', name: 'TIDAL' }] } },
+    '/smart': { body: [{ id: 'sm1', name: 'Night Mix', reach: 'me', tags: ['night'], match: 'any', items: 2 }] },
+    '/playlists': { body: [{ id: 'p1', name: 'Hand Mix', items: 1, updated_at: 100, visibility: 'private', synced: true, already_has: true }] },
+    '/home/tag': { body: { section: 'tag', items: [
+      { ...mergedRow, kind: 'track', site: 'Qobuz', also_on: [{ source: 'tidal', id: '101', label: 'TIDAL', url: U_TIDAL }] },
+      { ...remixRow, kind: 'track', site: 'TIDAL', also_on: [] },
+    ], tags: [] } },
+  };
+
+  const { page, context } = await fx.create(browser, width, { ...opts, favs: favSet, fixtures });
+  await page.route('**/*', async (route, req) => {
+    const u = new URL(req.url());
+    if (u.origin !== 'http://odeion-fixture.test' || !u.pathname.startsWith('/v1/')) return route.fallback();
+    const p = u.pathname.slice(3);
+    if (p === '/smart/sm1/tracks') {
+      smartFetch += 1;
+      if (smartFetch === 1) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+          playlist: { id: 'sm1', name: 'Night Mix', reach: 'me', tags: ['night'], match: 'any' },
+          matched: 3,
+          identity_pending: true,
+          tracks: [],
+          items: [
+            { ...mergedRow, uri: U_TIDAL, page: U_TIDAL, plays_from: mergedRow.sources[1], sources: [mergedRow.sources[1]], entry_uris: [U_TIDAL] },
+            { ...mergedRow, entry_uris: [U_QOBUZ], sources: [mergedRow.sources[0]] },
+            remixRow,
+          ],
+        }) });
+      }
+      await smart2Gate;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        playlist: { id: 'sm1', name: 'Night Mix', reach: 'me', tags: ['night'], match: 'any' },
+        matched: 2,
+        identity_pending: false,
+        tracks: [],
+        items: [mergedRow, remixRow],
+      }) });
+    }
+    if (p === '/favourites' && req.method() === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        tracks: [], albums: [], artists: [], posts: [], other: favSet.slice(), uris: favSet.slice(),
+      }) });
+    }
+    if (p === '/favourites' && req.method() === 'DELETE') {
+      const target = u.searchParams.get('uri');
+      favDeleted.push(target);
+      if (target === U_TIDAL) {
+        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver busy' }) });
+      }
+      favSet = favSet.filter((x) => x !== target);
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: target, favourite: false }) });
+    }
+    if (p === '/discover/describe' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() || '{}');
+      const uris = body.uris || [];
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(uris.map((u0) => ({
+        uri: u0, page: u0, kind: 'track',
+        title: 'Dawn Song', artist: 'Same Artist',
+        album: u0 === U_QOBUZ ? 'Complete Album' : 'Dawn Single',
+        site: u0 === U_QOBUZ ? 'Qobuz' : 'TIDAL',
+        isrc: 'GBSIN0000001',
+        plays_from: u0 === U_QOBUZ ? mergedRow.plays_from : mergedRow.sources[1],
+        sources: mergedRow.sources,
+        entry_uris: [U_QOBUZ, U_TIDAL],
+        also_on: [{ source: 'tidal', id: '101', label: 'TIDAL', url: U_TIDAL }],
+      }))) });
+    }
+    if (p === '/tags' && req.method() === 'GET') {
+      const target = u.searchParams.get('uri');
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: target, tags: ownedTags[target] || [] }) });
+    }
+    if (p === '/tags' && req.method() === 'DELETE') {
+      const target = u.searchParams.get('uri');
+      const lbl = u.searchParams.get('label');
+      tagDeleted.push({ target, lbl });
+      ownedTags[target] = (ownedTags[target] || []).filter((t) => t.label !== lbl);
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: target, label: lbl, tagged: false }) });
+    }
+    if (p === '/tags/suggestions') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [] }) });
+    }
+    if (p === '/playlists' && req.method() === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fixtures['/playlists'].body) });
+    }
+    if (p === '/playlists/p1/items' && req.method() === 'POST') {
+      playlistsPosted.push(JSON.parse(req.postData() || '{}'));
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        summary: { id: 'p1', name: 'Hand Mix', items: 2, updated_at: 101, visibility: 'private', synced: true },
+        playlist: { id: 'p1', name: 'Hand Mix', items: [{ uri: U_TIDAL }, { uri: U_QOBUZ }] },
+        already_in: 1,
+      }) });
+    }
+    return route.fallback();
+  });
+
+  try {
+    // 1. Smart collection: while a pointer is held down, identity_pending follow-up waits and does not jump rows under a finger!
+    await fx.go(page, '/smart/sm1');
+    await page.waitForSelector('#smsongs .srow');
+    assert.equal(await page.locator('#smsongs .srow').count(), 3, 'initial smart draw shows 3 unmerged rows before background lookup completes');
+    await page.evaluate(() => {
+      const r = document.querySelector('#smsongs .srow');
+      if (r) r.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    });
+    releaseSmart2();
+    await page.waitForTimeout(350);
+    assert.equal(await page.locator('#smsongs .srow').count(), 3, 'rows do not collapse under a held pointer/finger');
+    await page.evaluate(() => {
+      const r = document.querySelector('#smsongs .srow');
+      if (r) r.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#smsongs .srow').length === 2, null, { timeout: 6000 });
+    const firstText = await page.locator('#smsongs .srow').first().innerText();
+    assert.ok(/Complete Album/.test(firstText), `merged row shows winning Qobuz album (${firstText})`);
+    const badgeLabel = await page.locator('#smsongs .srow').first().locator('.src-badge.cover').getAttribute('title');
+    assert.ok(/Qobuz/i.test(badgeLabel || ''), `winning cover badge says Qobuz (${badgeLabel})`);
+    await page.screenshot({ path: path.join(shots, `smart-${width}.png`) });
+
+    // Open ⋯ -> Sources… lists Qobuz and TIDAL
+    await page.locator('#smsongs .srow').first().locator('[data-smore]').click();
+    await page.locator('.popover.menu:not([hidden]) .pop-item').filter({ hasText: 'Sources' }).click();
+    await page.waitForFunction(() => document.querySelector('.popover.menu:not([hidden]) .pop-title')?.textContent === 'Sources', null, { timeout: 4000 });
+    const sourcesItems = await page.locator('.popover.menu:not([hidden]) .pop-item').allInnerTexts();
+    assert.ok(sourcesItems.some((s) => /Qobuz/i.test(s)) && sourcesItems.some((s) => /TIDAL/i.test(s)), `Sources submenu lists both (${JSON.stringify(sourcesItems)})`);
+    await page.keyboard.press('Escape');
+
+    // Open ⋯ -> Tag… shows joined #night and #chill; removing #night deletes from BOTH entries!
+    await page.locator('#smsongs .srow').first().locator('[data-smore]').click();
+    await page.locator('.popover.menu:not([hidden]) .pop-item').filter({ hasText: 'Tag' }).click();
+    await page.waitForSelector('[data-tdrm="chill"]');
+    await page.locator('[data-tdrm="night"]').click();
+    await page.locator('[data-tdrm="night"]').waitFor({ state: 'detached', timeout: 4000 });
+    assert.ok(tagDeleted.some((x) => x.target === U_QOBUZ && x.lbl === 'night') && tagDeleted.some((x) => x.target === U_TIDAL && x.lbl === 'night'),
+      `removing joined tag deletes from every own entry (${JSON.stringify(tagDeleted)})`);
+    await page.click('#tdclose');
+
+    // Add to collection… warns already in it while still adding duplicate copy!
+    await page.locator('#smsongs .srow').first().locator('[data-smore]').click();
+    await page.locator('.popover.menu:not([hidden]) .pop-item').filter({ hasText: 'Add to collection' }).click();
+    await page.waitForSelector('#pplist [data-ppi]');
+    await page.waitForFunction(() => /already in/i.test((document.querySelector('#pplist [data-ppi="0"]') || {}).innerText || ''), null, { timeout: 3000 });
+    const pickerRowText = await page.locator('#pplist [data-ppi="0"]').innerText();
+    assert.ok(/already in/i.test(pickerRowText), `picker says song already in collection (${pickerRowText})`);
+    await page.locator('#pplist [data-ppi="0"]').click();
+    await page.waitForFunction(() => /already in/i.test((document.querySelector('#toast') || {}).textContent || ''), null, { timeout: 4000 });
+    assert.equal(playlistsPosted.length, 1, 'duplicate still added to hand-made collection');
+
+    // 2. Tag page keeps different recordings apart and shows winning badge/album + Sources…
+    await fx.go(page, '/tag/night');
+    await page.waitForSelector('#tagbody .srow');
+    assert.equal(await page.locator('#tagbody .srow').count(), 2, 'tag page keeps merged song separate from remix with same title+artist');
+    const tagFirstText = await page.locator('#tagbody .srow').first().innerText();
+    assert.ok(/Complete Album/.test(tagFirstText), `tag page row shows winning Qobuz album (${tagFirstText})`);
+    const tagBadge = await page.locator('#tagbody .srow').first().locator('.src-badge.cover').getAttribute('title');
+    assert.ok(/Qobuz/i.test(tagBadge || ''), `tag page winning badge says Qobuz (${tagBadge})`);
+    await page.screenshot({ path: path.join(shots, `tag-${width}.png`) });
+
+    // 3. Bookmarks merges BOTH shared-ISRC service rows cleanly to winning Qobuz row
+    await fx.go(page, '/favourites');
+    await page.waitForSelector('#favother .list-row');
+    assert.equal(await page.locator('#favother .list-row').count(), 1, 'Bookmarks merged shared-ISRC entries to 1 row');
+    const favCountText = await page.locator('.page-head .count').innerText();
+    assert.ok(/1 from other services/i.test(favCountText), `Bookmarks count updates to merged count (${favCountText})`);
+    const favRowText = await page.locator('#favother .list-row').first().innerText();
+    assert.ok(/Complete Album/.test(favRowText) && /QOBUZ/i.test(favRowText), `Bookmarks row shows winning album and Qobuz badge (${favRowText})`);
+    await page.screenshot({ path: path.join(shots, `bookmarks-${width}.png`) });
+
+    // 4. Un-bookmark merged row tries both entries & reports partial failure clearly when one fails!
+    await fx.go(page, '/smart/sm1');
+    await page.waitForSelector('#smsongs .srow');
+    if (width <= 600) {
+      await page.locator('#smsongs .srow').first().locator('[data-smore]').click();
+      await page.locator('.popover.menu:not([hidden]) .pop-item').filter({ hasText: 'Remove from Bookmarks' }).click();
+    } else {
+      await page.locator('#smsongs .srow').first().locator('[data-sfav]').click();
+    }
+    await page.waitForFunction(() => /couldn’t|failed|partially|of/i.test((document.querySelector('#toast') || {}).textContent || ''), null, { timeout: 4000 });
+    assert.ok(favDeleted.includes(U_QOBUZ) && favDeleted.includes(U_TIDAL), `un-bookmark attempted every entry (${JSON.stringify(favDeleted)})`);
+  } finally {
+    await context.close();
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    await runAt(browser, 412, { mobile: true, touch: true });
+    await runAt(browser, 1280, {});
+    console.log('PASS ui-song-identity-merge');
+  } finally {
+    await browser.close();
+  }
+})();

@@ -113,6 +113,7 @@ pub mod signin;
 pub mod smart;
 pub mod smart_network;
 pub mod soloist;
+pub mod song_identity;
 pub mod soundcloud;
 pub mod sources;
 pub mod spotify;

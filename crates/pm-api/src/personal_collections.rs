@@ -25,7 +25,7 @@ use crate::playlists;
 use crate::state::NodeState;
 use crate::types::*;
 use crate::{ApiError, ApiResult};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
@@ -1434,6 +1434,16 @@ async fn change(
     id: Option<&str>,
     edit: impl FnOnce(&Library, Option<Kept>) -> Result<Kept, ApiError>,
 ) -> Result<Response, ApiError> {
+    change_with_dupes(s, key, id, None, edit).await
+}
+
+async fn change_with_dupes(
+    s: &Arc<NodeState>,
+    key: &str,
+    id: Option<&str>,
+    already_in: Option<&std::sync::atomic::AtomicUsize>,
+    edit: impl FnOnce(&Library, Option<Kept>) -> Result<Kept, ApiError>,
+) -> Result<Response, ApiError> {
     let started = personal::request_started(s);
     let b = personal::backend(s);
     let lock = personal::person_lock(s, key);
@@ -1624,7 +1634,11 @@ async fn change(
         .find(|x| x.id == k.id)
         .expect("the edited collection is kept");
     let lib = s.library.lock().expect("library poisoned");
-    Ok(Json(listener_detail(&lib, k)).into_response())
+    let mut detail = listener_detail(&lib, k);
+    if let Some(cnt) = already_in {
+        detail.already_in = cnt.load(std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(Json(detail).into_response())
 }
 
 fn listener_detail(lib: &Library, k: &Kept) -> crate::PlaylistDetail {
@@ -1652,9 +1666,10 @@ fn edited<'a>(
 pub(crate) async fn list(
     State(s): State<Arc<NodeState>>,
     Extension(c): Extension<Caller>,
+    Query(q): Query<playlists::ListQuery>,
 ) -> ApiResult<Vec<PlaylistSummary>> {
     let Some(key) = listener(&c) else {
-        return playlists::list(State(s)).await;
+        return playlists::list(State(s), Query(q)).await;
     };
     let started = personal::request_started(&s);
     let lock = personal::person_lock(&s, &key);
@@ -1667,7 +1682,11 @@ pub(crate) async fn list(
         .items
         .iter()
         .filter(|k| !k.deleted)
-        .map(|k| playlists::own_summary(&lib, &k.id, &k.playlist, k.public, !k.pending))
+        .map(|k| {
+            let mut sm = playlists::own_summary(&lib, &k.id, &k.playlist, k.public, !k.pending);
+            sm.already_has = playlists::collection_has_song(&lib, &k.playlist, &[], &q);
+            sm
+        })
         .collect();
     out.sort_by_key(|p| std::cmp::Reverse(p.updated_at));
     Ok(Json(out))
@@ -1801,17 +1820,22 @@ pub(crate) async fn add_items(
             .await?
             .into_response());
     };
+    let dupes = std::sync::atomic::AtomicUsize::new(0);
     let edit = edited(&id, |lib, p| {
         let mut items = playlists::parse_uris(&body.uris)?;
         items.extend(identified_tracks(lib, &body.track_ids)?);
         if items.is_empty() {
             return Err(ApiError::bad_request("nothing to add"));
         }
+        dupes.store(
+            playlists::count_already_in(lib, p, &[], &items, &[]),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let at = body.at.unwrap_or(p.items.len()).min(p.items.len());
         p.items.splice(at..at, items);
         Ok(())
     });
-    change(&s, &key, Some(&id), edit).await
+    change_with_dupes(&s, &key, Some(&id), Some(&dupes), edit).await
 }
 
 /// `DELETE /v1/collections/{id}/items/{index}`.
@@ -2211,7 +2235,7 @@ mod tests {
                     key: Some(key.clone()),
                 };
                 match operation {
-                    "list" => list(State(s.clone()), Extension(caller))
+                    "list" => list(State(s.clone()), Extension(caller), Query(Default::default()))
                         .await
                         .map(|v| v.into_response()),
                     "get" => get(State(s.clone()), Extension(caller), Path("one".into()))

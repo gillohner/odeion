@@ -1,0 +1,754 @@
+//! PR 1 red tests for song identity merging, play-order metadata, multi-recording ISRC / non-chaining,
+//! permanent per-link ISRC caching, hand-made collection duplicate checks, and phone search/shared collections.
+//! Uses stand-in TIDAL/Qobuz/Pinakes/MusicBrainz servers only.
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use pm_offline::phone::{self, Config, Phone, TidalConf};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const SECRET: &str = "phone-test-token";
+const OWNER: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+
+const ISRC_SHARED: &str = "GBSIN0000001";
+const ISRC_REMIX: &str = "GBREM0000002";
+const ISRC_AMB_A: &str = "GBA000000001";
+const ISRC_AMB_B: &str = "GBA000000002";
+const ISRC_AMB_C: &str = "GBA000000003";
+
+const REC_1: &str = "11111111-1111-4111-8111-111111111101";
+const REC_2: &str = "11111111-1111-4111-8111-111111111102";
+const REC_3: &str = "11111111-1111-4111-8111-111111111103";
+const REC_4: &str = "11111111-1111-4111-8111-111111111104";
+
+#[derive(Default)]
+struct StandIn {
+    down: AtomicBool,
+    stall_isrc: AtomicBool,
+    tidal_isrc_calls: AtomicUsize,
+    qobuz_isrc_calls: AtomicUsize,
+    tag_cards: Mutex<Vec<Value>>,
+}
+
+async fn tidal(
+    State(s): State<Arc<StandIn>>,
+    Path(rest): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if s.down.load(Ordering::SeqCst) {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "down"}))).into_response();
+    }
+    if let Some(id) = rest.strip_prefix("tracks/") {
+        if s.stall_isrc.load(Ordering::SeqCst) && id == "101" {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+        s.tidal_isrc_calls.fetch_add(1, Ordering::SeqCst);
+        let (title, album, cover, isrc) = match id {
+            "101" => ("Dawn Song", "Dawn Single", "1111-1111", Some(ISRC_SHARED)),
+            "102" => ("Dawn Song", "Club Remixes", "1111-2222", Some(ISRC_REMIX)),
+            "103" => ("Dawn Song", "No ISRC Release", "1111-3333", None),
+            "301" => ("Chain A", "Album A", "3333-1111", Some(ISRC_AMB_A)),
+            "302" => ("Chain B", "Album B", "3333-2222", Some(ISRC_AMB_B)),
+            "303" => ("Chain C", "Album C", "3333-3333", Some(ISRC_AMB_C)),
+            "11" => (
+                "Shared Song",
+                "TIDAL Shared Album",
+                "1111-0011",
+                Some(ISRC_SHARED),
+            ),
+            _ => ("Other", "Other Album", "9999-9999", None),
+        };
+        return Json(json!({
+            "id": id.parse::<u64>().unwrap_or(1),
+            "title": title,
+            "duration": 200,
+            "isrc": isrc,
+            "streamReady": true,
+            "audioQuality": "LOSSLESS",
+            "album": { "id": 5000 + id.parse::<u64>().unwrap_or(1), "title": album, "cover": cover },
+            "artists": [{ "id": 9, "name": "Same Artist" }]
+        }))
+        .into_response();
+    }
+    if rest == "search" {
+        let term = q.get("query").map(String::as_str).unwrap_or("");
+        let items = if term.contains("Dawn") {
+            vec![json!({
+                "id": 101,
+                "title": "Dawn Song",
+                "duration": 200,
+                "isrc": ISRC_SHARED,
+                "streamReady": true,
+                "audioQuality": "LOSSLESS",
+                "album": { "id": 5101, "title": "Dawn Single", "cover": "1111-1111" },
+                "artists": [{ "id": 9, "name": "Same Artist" }]
+            })]
+        } else {
+            Vec::new()
+        };
+        return Json(json!({
+            "artists": { "items": [] },
+            "albums": { "items": [] },
+            "tracks": { "items": items }
+        }))
+        .into_response();
+    }
+    (StatusCode::NOT_FOUND, Json(json!({}))).into_response()
+}
+
+async fn qobuz(
+    State(s): State<Arc<StandIn>>,
+    Path(rest): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if s.down.load(Ordering::SeqCst) {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "down"}))).into_response();
+    }
+    if rest == "track/get" {
+        s.qobuz_isrc_calls.fetch_add(1, Ordering::SeqCst);
+        let id = q.get("track_id").map(String::as_str).unwrap_or("");
+        let (title, album, img, isrc) = match id {
+            "201" => (
+                "Dawn Song",
+                "Complete Album",
+                "https://static.qobuz.com/images/covers/20/20/2020_600.jpg",
+                Some(ISRC_SHARED),
+            ),
+            "203" => (
+                "Dawn Song",
+                "Another Unmatched Album",
+                "https://static.qobuz.com/images/covers/20/23/2023_600.jpg",
+                None,
+            ),
+            "401" => (
+                "Chain A Qobuz",
+                "Album A Qobuz",
+                "https://static.qobuz.com/images/covers/40/01/4001_600.jpg",
+                Some(ISRC_AMB_A),
+            ),
+            "551" => (
+                "Shared Song",
+                "Qobuz Shared Album",
+                "https://static.qobuz.com/images/covers/55/51/5551_600.jpg",
+                Some(ISRC_SHARED),
+            ),
+            _ => (
+                "Other Q",
+                "Other Q Album",
+                "https://static.qobuz.com/images/covers/00/00/0000_600.jpg",
+                None,
+            ),
+        };
+        return Json(json!({
+            "id": id.parse::<u64>().unwrap_or(1),
+            "title": title,
+            "duration": 200,
+            "isrc": isrc,
+            "streamable": true,
+            "performer": { "id": 7, "name": "Same Artist" },
+            "album": {
+                "id": format!("qa-{id}"),
+                "title": album,
+                "image": { "large": img }
+            }
+        }))
+        .into_response();
+    }
+    if rest == "track/search" {
+        let query = q.get("query").map(String::as_str).unwrap_or("");
+        let items = if query == ISRC_SHARED || query.contains("Dawn") {
+            vec![json!({
+                "id": 551,
+                "title": if query == ISRC_SHARED { "Shared Song" } else { "Dawn Song" },
+                "duration": 200,
+                "isrc": ISRC_SHARED,
+                "streamable": true,
+                "performer": { "id": 7, "name": "Same Artist" },
+                "album": {
+                    "id": "qa-551",
+                    "title": "Qobuz Shared Album",
+                    "image": { "large": "https://static.qobuz.com/images/covers/55/51/5551_600.jpg" }
+                }
+            })]
+        } else {
+            Vec::new()
+        };
+        return Json(json!({ "tracks": { "items": items } })).into_response();
+    }
+    (StatusCode::NOT_FOUND, Json(json!({}))).into_response()
+}
+
+async fn mb(Path(rest): Path<String>) -> Response {
+    let recs: Vec<&str> = match rest.as_str() {
+        "isrc/GBSIN0000001" => vec![REC_1],
+        "isrc/GBREM0000002" => vec![REC_2],
+        "isrc/GBA000000001" => vec![REC_1, REC_2],
+        "isrc/GBA000000002" => vec![REC_2, REC_3],
+        "isrc/GBA000000003" => vec![REC_3, REC_4],
+        _ => vec![],
+    };
+    let body: Vec<Value> = recs
+        .into_iter()
+        .map(|id| {
+            json!({
+                "id": id,
+                "title": "MB Title",
+                "artist-credit": [{ "artist": { "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Same Artist" } }]
+            })
+        })
+        .collect();
+    Json(json!({ "recordings": body })).into_response()
+}
+
+async fn pinakes_search(State(s): State<Arc<StandIn>>) -> Response {
+    let items = s.tag_cards.lock().unwrap().clone();
+    Json(json!({
+        "items": items,
+        "facets": { "tags": [] }
+    }))
+    .into_response()
+}
+
+struct Fx {
+    _dir: tempfile::TempDir,
+    _qobuz: tokio::sync::MutexGuard<'static, ()>,
+    phone: Arc<Phone>,
+    base: String,
+    stand: Arc<StandIn>,
+}
+
+impl Fx {
+    async fn new(dir: tempfile::TempDir) -> Self {
+        let lock = pm_sources::qobuz::API_TEST_LOCK.lock().await;
+        let stand = Arc::new(StandIn::default());
+        let app = Router::new()
+            .route("/tidal/{*path}", get(tidal))
+            .route("/qobuz/{*path}", get(qobuz))
+            .route("/ws/2/{*path}", get(mb))
+            .route("/v1/search", get(pinakes_search))
+            .route(
+                "/v1/info",
+                get(|| async { Json(json!({"version": "0.2.0", "catalogue": false})) }),
+            )
+            .with_state(stand.clone());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let there = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        pm_sources::qobuz::set_api_base(&format!("{there}/qobuz"));
+
+        let phone = Phone::open(Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "0.0.0-test".into(),
+            pubky: Some(OWNER.into()),
+            tidal: TidalConf {
+                auth_base: there.clone(),
+                login_base: there.clone(),
+                v1_base: format!("{there}/tidal"),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        phone.set_pinakes_base(&there);
+        phone.set_musicbrainz_base(&there);
+
+        let keep = |key: &str, v: Value| phone.store().put(key, Some(&v.to_string())).unwrap();
+        keep(
+            pm_sources::tidal::full::STATE_KEY,
+            serde_json::to_value(pm_sources::tidal::full::ModeState {
+                enabled: true,
+                session: Some(pm_sources::tidal::full::Session {
+                    access_token: SECRET.into(),
+                    expires_at: pm_sources::now_unix() + 3600,
+                    country: "CH".into(),
+                    user_id: Some("42".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        keep(
+            pm_sources::qobuz::APP_KEY,
+            json!({"id": "app1", "secret": "sec1", "from": "test"}),
+        );
+        keep(
+            pm_sources::qobuz::STATE_KEY,
+            json!({"enabled": true, "quality": "cd", "session": {"token": SECRET, "user_id": "99"}}),
+        );
+        let (addr, _task) = phone::serve(phone.clone()).await.unwrap();
+        Self {
+            _dir: dir,
+            _qobuz: lock,
+            phone,
+            base: format!("http://127.0.0.1:{}", addr.port()),
+            stand,
+        }
+    }
+
+    async fn req(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let client = reqwest::Client::new();
+        let url = format!("{}{path}", self.base);
+        let mut rb = match method {
+            "GET" => client.get(&url),
+            "POST" => client.post(&url),
+            "PUT" => client.put(&url),
+            "DELETE" => client.delete(&url),
+            _ => panic!("method {method}"),
+        }
+        .bearer_auth(self.phone.key())
+        .timeout(Duration::from_secs(10));
+        if let Some(b) = body {
+            rb = rb.json(&b);
+        }
+        let r = rb.send().await.unwrap();
+        let st = r.status().as_u16();
+        let text = r.text().await.unwrap();
+        (st, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test]
+async fn phone_smart_tag_page_bookmarks_search_and_collections_follow_song_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = Fx::new(dir).await;
+
+    // Seed Bookmarks & Tags directly (suggested tags OFF on catalogue — ISRC resolution must still work!).
+    let tidal_single = "https://tidal.com/track/101";
+    let qobuz_album = "https://open.qobuz.com/track/201";
+    let tidal_remix = "https://tidal.com/track/102";
+    let tidal_no_isrc = "https://tidal.com/track/103";
+    let qobuz_no_isrc = "https://open.qobuz.com/track/203";
+
+    for (uri, label) in [
+        (tidal_single, "night"),
+        (qobuz_album, "night"),
+        (qobuz_album, "qobuzonly"),
+        (tidal_remix, "night"),
+        (tidal_no_isrc, "night"),
+        (qobuz_no_isrc, "night"),
+    ] {
+        let (st, b) = fx
+            .req("PUT", "/v1/tags", Some(json!({ "uri": uri, "label": label })))
+            .await;
+        assert_eq!(st, 200, "put tag: {b}");
+    }
+    for uri in [tidal_single, qobuz_album] {
+        let (st, b) = fx.req("PUT", "/v1/favourites", Some(json!({ "uri": uri }))).await;
+        assert_eq!(st, 200, "put fav: {b}");
+    }
+
+    // Qobuz first in play order.
+    let (st, po) = fx
+        .req(
+            "PUT",
+            "/v1/play-order",
+            Some(json!({ "order": ["qobuz", "tidal"] })),
+        )
+        .await;
+    assert_eq!(st, 200, "{po}");
+
+    // Warm link ISRCs via Bookmarks /describe (also must persist for good even with suggested disabled!).
+    let (st, desc) = fx
+        .req(
+            "POST",
+            "/v1/discover/describe",
+            Some(json!({ "uris": [tidal_single, qobuz_album, tidal_remix, tidal_no_isrc, qobuz_no_isrc] })),
+        )
+        .await;
+    assert_eq!(st, 200, "{desc}");
+
+    // Create smart collection on "me" reach for tag "night".
+    let (st, created) = fx
+        .req(
+            "POST",
+            "/v1/smart",
+            Some(json!({ "name": "Night", "reach": "me", "tags": ["night"] })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{created}");
+    let sid = created["id"].as_str().unwrap().to_string();
+
+    // Wait briefly if background ISRC resolve is still running.
+    let mut tracks_resp = Value::Null;
+    for _ in 0..20 {
+        let (st, v) = fx.req("GET", &format!("/v1/smart/{sid}/tracks"), None).await;
+        assert_eq!(st, 200, "{v}");
+        tracks_resp = v;
+        if tracks_resp["items"].as_array().is_some_and(|a| a.len() == 4) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let items = tracks_resp["items"].as_array().unwrap();
+    // Expect 4 rows: (101 + 201 joined!), (102 remix separate!), (103 no-ISRC separate!), (203 no-ISRC separate!).
+    // Title+artist ("Dawn Song" by "Same Artist") must NEVER join 102/103/203!
+    assert_eq!(
+        items.len(),
+        4,
+        "single+album join; remix & no-ISRC stay separate: {tracks_resp}"
+    );
+    let merged = items
+        .iter()
+        .find(|it| {
+            it["tags"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|x| x == "qobuzonly"))
+        })
+        .expect("merged item carries joined tag #qobuzonly");
+    assert_eq!(merged["plays_from"]["service"], "qobuz", "{merged}");
+    assert_eq!(merged["album"], "Complete Album", "{merged}");
+    assert_eq!(
+        merged["image"], "https://static.qobuz.com/images/covers/20/20/2020_600.jpg",
+        "{merged}"
+    );
+    let src_names: Vec<&str> = merged["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["service"].as_str())
+        .collect();
+    assert!(
+        src_names.contains(&"qobuz") && src_names.contains(&"tidal"),
+        "{merged}"
+    );
+    let mut tag_list: Vec<String> = merged["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x.as_str().map(str::to_string))
+        .collect();
+    tag_list.sort();
+    assert_eq!(tag_list, vec!["night", "qobuzonly"]);
+
+    // Flip play order to TIDAL first -> cover and album must flip to TIDAL's ("Dawn Single", TIDAL image).
+    let (st, _) = fx
+        .req(
+            "PUT",
+            "/v1/play-order",
+            Some(json!({ "order": ["tidal", "qobuz"] })),
+        )
+        .await;
+    assert_eq!(st, 200);
+    // Shut down TIDAL/Qobuz mock servers: cached ISRCs must keep merging offline!
+    fx.stand.down.store(true, Ordering::SeqCst);
+    let (st, tracks_after) = fx.req("GET", &format!("/v1/smart/{sid}/tracks"), None).await;
+    assert_eq!(st, 200, "{tracks_after}");
+    let merged2 = tracks_after["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| {
+            it["tags"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|x| x == "qobuzonly"))
+        })
+        .unwrap();
+    assert_eq!(merged2["plays_from"]["service"], "tidal", "{merged2}");
+    assert_eq!(merged2["album"], "Dawn Single", "{merged2}");
+    assert!(
+        merged2["image"].as_str().is_some_and(|u| u.contains("1111/1111")),
+        "cover follows winner TIDAL: {merged2}"
+    );
+    fx.stand.down.store(false, Ordering::SeqCst);
+
+    // Bookmarks (/v1/favourites): two entries with same ISRC merge into 1 row in `other` (preserving both in `uris`).
+    let (st, favs) = fx.req("GET", "/v1/favourites", None).await;
+    assert_eq!(st, 200, "{favs}");
+    assert_eq!(
+        favs["other"].as_array().unwrap().len(),
+        1,
+        "merged in other: {favs}"
+    );
+    assert_eq!(
+        favs["uris"].as_array().unwrap().len(),
+        2,
+        "both URIs kept for heart check: {favs}"
+    );
+
+    // Tag page (/v1/home/tag?labels=dub): two Pinakes cards sharing ISRC merge & follow play order (Qobuz first).
+    let (st, _) = fx
+        .req(
+            "PUT",
+            "/v1/play-order",
+            Some(json!({ "order": ["qobuz", "tidal"] })),
+        )
+        .await;
+    assert_eq!(st, 200);
+    *fx.stand.tag_cards.lock().unwrap() = vec![
+        json!({
+            "id": "pk-1",
+            "uri": tidal_single,
+            "status": "ok",
+            "type": "MusicRecording",
+            "name": "Dawn Song",
+            "artist": "Same Artist",
+            "album": "Dawn Single",
+            "image": "https://resources.tidal.com/images/1111/1111/640x640.jpg",
+            "isrc": ISRC_SHARED,
+            "site": "TIDAL",
+            "also_on": []
+        }),
+        json!({
+            "id": "pk-2",
+            "uri": qobuz_album,
+            "status": "ok",
+            "type": "MusicRecording",
+            "name": "Dawn Song",
+            "artist": "Same Artist",
+            "album": "Complete Album",
+            "image": "https://static.qobuz.com/images/covers/20/20/2020_600.jpg",
+            "isrc": ISRC_SHARED,
+            "site": "Qobuz",
+            "also_on": []
+        }),
+        json!({
+            "id": "pk-3",
+            "uri": tidal_remix,
+            "status": "ok",
+            "type": "MusicRecording",
+            "name": "Dawn Song",
+            "artist": "Same Artist",
+            "isrc": ISRC_REMIX,
+            "site": "TIDAL",
+            "also_on": []
+        }),
+    ];
+    let (st, tag_pg) = fx.req("GET", "/v1/home/tag?labels=dub", None).await;
+    assert_eq!(st, 200, "{tag_pg}");
+    let tag_items = tag_pg["items"].as_array().unwrap();
+    assert_eq!(
+        tag_items.len(),
+        2,
+        "ISRC cards merge, remix stays separate: {tag_pg}"
+    );
+    assert_eq!(tag_items[0]["plays_from"]["service"], "qobuz", "{tag_pg}");
+    assert_eq!(tag_items[0]["album"], "Complete Album", "{tag_pg}");
+
+    // Hand-made collection (on `fx`, no local phone file overriding streaming services):
+    // two entries stay two; Add reports already_in and GET ?has_ reports already_has,
+    // and play-from resolves TIDAL link -> Qobuz when Qobuz is first in order!
+    let (st, pl) = fx
+        .req(
+            "POST",
+            "/v1/playlists",
+            Some(json!({ "name": "Hand", "uris": [tidal_single] })),
+        )
+        .await;
+    assert_eq!(st, 200, "{pl}");
+    let pid = pl["summary"]["id"].as_str().unwrap().to_string();
+    fx.req(
+        "POST",
+        "/v1/discover/describe",
+        Some(json!({ "uris": [tidal_single, qobuz_album] })),
+    )
+    .await;
+    let (st, plist) = fx
+        .req(
+            "GET",
+            "/v1/playlists?has_uri=https%3A%2F%2Fopen.qobuz.com%2Ftrack%2F201",
+            None,
+        )
+        .await;
+    assert_eq!(st, 200, "{plist}");
+    assert_eq!(plist[0]["already_has"], true, "{plist}");
+    let (st, added) = fx
+        .req(
+            "POST",
+            &format!("/v1/playlists/{pid}/items"),
+            Some(json!({ "uris": [qobuz_album] })),
+        )
+        .await;
+    assert_eq!(st, 200, "{added}");
+    assert_eq!(
+        added["playlist"]["items"].as_array().unwrap().len(),
+        2,
+        "two entries stay two: {added}"
+    );
+    assert_eq!(
+        added["already_in"], 1,
+        "Add says it was already in the collection: {added}"
+    );
+
+    // Play-from on a collection saved with TIDAL link plays from Qobuz when Qobuz is first in order!
+    let (st, pf) = fx
+        .req("GET", &format!("/v1/playlists/{pid}/play-from"), None)
+        .await;
+    assert_eq!(st, 200, "{pf}");
+    assert_eq!(pf["items"][0]["plays_from"]["service"], "qobuz", "{pf}");
+    assert_eq!(pf["items"][0]["stream_uri"], "qobuz:track:551", "{pf}");
+
+    // Release API_TEST_LOCK held by `fx` before opening a second test instance.
+    fx.phone.close();
+    drop(fx);
+
+    // Seed a local phone song (`music/songs.json`) with recording MBID REC_1; phone search must emit keys!
+    let song_dir = tempfile::tempdir().unwrap();
+    let p_dir = song_dir.path().to_path_buf();
+    std::fs::create_dir_all(p_dir.join("music")).unwrap();
+    std::fs::write(
+        p_dir.join("music/songs.json"),
+        serde_json::to_vec(&vec![pm_offline::phone::songs::Song {
+            id: 1,
+            file: "1-dawn.flac".into(),
+            title: "Dawn Song".into(),
+            artists: vec!["Same Artist".into()],
+            album: Some("Phone Album".into()),
+            album_artist: Some("Same Artist".into()),
+            year: Some(2025),
+            track_no: Some(1),
+            disc_no: None,
+            duration_ms: Some(200_000),
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            bytes: 100,
+            cover: None,
+            canonical: Some(format!("https://musicbrainz.org/recording/{REC_1}")),
+        }])
+        .unwrap(),
+    )
+    .unwrap();
+    let fx_search = Fx::new(song_dir).await;
+    fx_search
+        .req(
+            "PUT",
+            "/v1/play-order",
+            Some(json!({ "order": ["qobuz", "tidal"] })),
+        )
+        .await;
+
+    let mut lib_keys: Vec<String> = Vec::new();
+    let client = reqwest::Client::new();
+    let body = client
+        .get(format!("{}/v1/search?q=Dawn", fx_search.base))
+        .bearer_auth(fx_search.phone.key())
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for line in body.lines().filter(|l| !l.trim().is_empty()) {
+        let v: Value = serde_json::from_str(line).unwrap();
+        if v["source"] == "library" {
+            if let Some(hit) = v["hits"].as_array().and_then(|h| h.first()) {
+                lib_keys = hit["keys"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect();
+            }
+        }
+    }
+    assert!(
+        lib_keys.iter().any(|k| k == &format!("mb:{REC_1}")),
+        "phone search library hit must emit exact mb key: {lib_keys:?}"
+    );
+    fx_search.phone.close();
+}
+
+#[tokio::test]
+async fn phone_multi_recording_isrc_and_chaining_stay_separate_and_slow_isrc_does_not_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = Fx::new(dir).await;
+
+    // Stall TIDAL 101 to verify opening smart collection never holds up the page!
+    fx.stand.stall_isrc.store(true, Ordering::SeqCst);
+    fx.req(
+        "PUT",
+        "/v1/tags",
+        Some(json!({ "uri": "https://tidal.com/track/101", "label": "slow" })),
+    )
+    .await;
+    let (st, sc) = fx
+        .req(
+            "POST",
+            "/v1/smart",
+            Some(json!({ "name": "Slow", "reach": "me", "tags": ["slow"] })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{sc}");
+    let t0 = Instant::now();
+    let (st, body) = fx
+        .req(
+            "GET",
+            &format!("/v1/smart/{}/tracks", sc["id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(
+        t0.elapsed() < Duration::from_secs(2),
+        "page must return immediately without waiting for slow ISRC: {:?}",
+        t0.elapsed()
+    );
+    fx.stand.stall_isrc.store(false, Ordering::SeqCst);
+
+    // Chaining test: A -> [R1, R2], B -> [R2, R3], C -> [R3, R4] plus Qobuz 401 -> A (same ambiguous ISRC!).
+    let u_a = "https://tidal.com/track/301";
+    let u_b = "https://tidal.com/track/302";
+    let u_c = "https://tidal.com/track/303";
+    let u_a2 = "https://open.qobuz.com/track/401";
+    let u_r1 = format!("https://musicbrainz.org/recording/{REC_1}");
+    for (u, l) in [
+        (u_a, "chain"),
+        (u_a, "onlya"),
+        (u_a2, "chain"),
+        (u_b, "chain"),
+        (u_c, "chain"),
+        (&u_r1, "chain"),
+    ] {
+        fx.req("PUT", "/v1/tags", Some(json!({ "uri": u, "label": l })))
+            .await;
+    }
+    fx.req(
+        "POST",
+        "/v1/discover/describe",
+        Some(json!({ "uris": [u_a, u_b, u_c, u_a2] })),
+    )
+    .await;
+    let (st, sc2) = fx
+        .req(
+            "POST",
+            "/v1/smart",
+            Some(json!({ "name": "Chain", "reach": "me", "tags": ["chain"] })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{sc2}");
+    let sid2 = sc2["id"].as_str().unwrap().to_string();
+    let mut res = Value::Null;
+    for _ in 0..25 {
+        let (_, v) = fx.req("GET", &format!("/v1/smart/{sid2}/tracks"), None).await;
+        res = v;
+        if res["items"].as_array().is_some_and(|a| a.len() == 4) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    let items = res["items"].as_array().unwrap();
+    // u_a + u_a2 join via shared ISRC_AMB_A (=1); u_b (=1); u_c (=1); u_r1 (=1) => 4 songs total!
+    // Tag "onlya" appears ONLY on the A row, NEVER on B, C, or R1!
+    assert_eq!(
+        items.len(),
+        4,
+        "chaining / multi-recording ISRC must not merge B, C, or R1: {res}"
+    );
+    let with_onlya: Vec<_> = items
+        .iter()
+        .filter(|it| {
+            it["tags"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|x| x == "onlya"))
+        })
+        .collect();
+    assert_eq!(with_onlya.len(), 1, "only A carries #onlya: {res}");
+}
