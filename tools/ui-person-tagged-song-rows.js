@@ -96,10 +96,16 @@ const rows = (page) => page.evaluate(() => {
         // ▶ on the song known only by its MusicBrainz address: the node is asked where it plays
         if (!mobile) {
           const n0 = state.hits.length;
+          const dpResp = page.waitForResponse((r) => new URL(r.url()).pathname === '/v1/discover/play', { timeout: 15000 });
           await page.locator('#ptaggedSec [data-srow="1"] [data-splay]').click();
           const asked = await until(async () => state.hits.slice(n0).find((h) => h.v === '/discover/play'), 15000);
           check(!!asked && decodeURIComponent(asked.q).includes(MB), `${at}: ▶ on a MusicBrainz-only song asks /discover/play (${asked ? asked.q : 'not asked'})`);
           check(!state.hits.slice(n0).some((h) => (h.body || '').includes(MB) && h.v !== '/discover/play'), `${at}: the MusicBrainz address is never queued as a stream`);
+          await dpResp;
+          await until(() => page.evaluate(() => {
+            const b = document.querySelector('#ptaggedSec [data-srow="1"] [data-splay]');
+            return !!b && !b.classList.contains('is-busy') && !b.classList.contains('is-spinning') && b.getAttribute('aria-busy') !== 'true';
+          }), 15000);
           await page.keyboard.press('Escape');
           await sleep(300);
         }
