@@ -717,7 +717,7 @@
         .map((g) => `<datalist id="tsheetsugg-${esc(g.scope)}">${tagDatalistHtml(hereLabels, (g.own || []).map((t) => t.label))}</datalist>`)
         .join('');
       const suggSec = extraSugg.length
-        ? `<section class="tsheet-sec"><h3 class="tsheet-head">Genres & styles</h3><div class="chips">${extraSugg.map((l) => tagChip(l, { suggested: true, attrs: `data-tsheet-sugg="${esc(l)}"`, title: primary ? `Add #${l}` : `Open #${l}` })).join('')}</div></section>`
+        ? `<section class="tsheet-sec"><h3 class="tsheet-head">Genres & styles</h3><div class="chips">${extraSugg.map((l) => tagChip(l, { suggested: true, ariaLabel: tagCountAria(l, { suggested: true }), attrs: `data-tsheet-sugg="${esc(l)}"`, title: primary ? `Add #${l}` : `Open #${l}` })).join('')}</div></section>`
         : '';
       body.innerHTML = `${secs}${suggSec}${listsHtml}`;
       if (canEdit && !tagLabels.mine) {
@@ -789,7 +789,22 @@
             await api('PUT', '/tags', { ...primary.ref, label: lbl });
             markTagNoticeSeen(); invalidateTagCaches(); forgetHeroPub();
             mutateLocal(primary, lbl, true);
-            toast(`Tagged #${lbl}`);
+            toast(`Tagged #${lbl}`, '', {
+              label: 'Undo',
+              run: async (had) => {
+                await api('DELETE', `/tags?${qsOf({ ...primary.ref, label: lbl })}`);
+                invalidateTagCaches(); forgetHeroPub();
+                if (!closed && d.open) {
+                  mutateLocal(primary, lbl, false);
+                  drawSheet(had && lostFocus() ? () => $(`[data-tsheet-sugg="${CSS.escape(lbl)}"]`, body) || $('#tsheetclose', d) : null);
+                }
+                if (onMutate) await onMutate();
+                if (had && (closed || !d.open) && lostFocus() && !document.querySelector('dialog[open]')) {
+                  const backEl = typeof fallbackFocus === 'function' ? fallbackFocus() : null;
+                  if (backEl) backEl.focus({ preventScroll: true });
+                }
+              },
+            });
             if (onMutate) await onMutate();
           }, `[data-tsheet-del="${CSS.escape(primary.scope)}"][data-label="${CSS.escape(lbl)}"]`);
         };
@@ -1228,23 +1243,26 @@
     const retry = [`[data-htag-retry="${scope}"]`, `[data-htag-pubretry="${scope}"]`]; const rest = [`input[data-htag-add="${scope}"]`, `.tgroup [data-htag-chip]`, `.tgroup .ptag[data-htag-sugg]`];
     return first([...(pub ? retry.reverse() : retry), `[data-htag-plus="${scope}"]`, '[data-htag-plus]', ...(pub ? rest.reverse() : rest)]);
   };
-  const openHeroTagSheet = (ht, focusLabel = null, returnFocus = null) => openTagSheet({
-    title: ht.title || state.itemTitle || '',
-    kind: ht.kind,
-    linkName: ht.linkName,
-    groups: ht.groups,
-    suggested: ht.suggested,
-    canEdit: ht.canEdit,
-    focusLabel,
-    returnFocus,
-    fallbackFocus: () => {
-      const nb = $('#htags'); if (!nb) return heroFallbackFocus();
-      return (focusLabel && firstShown(`[data-htag-chip="${CSS.escape(focusLabel)}"], .ptag[data-htag-sugg="${CSS.escape(focusLabel)}"]`, nb))
-        || firstShown('[data-htag-more], [data-htag-plus], .tgroup [data-htag-chip]', nb)
-        || heroFallbackFocus();
-    },
-    onMutate: () => render().catch(() => {}),
-  });
+  const openHeroTagSheet = (ht, focusLabel = null, returnFocus = null) => {
+    const gen = navGen;
+    return openTagSheet({
+      title: ht.title || state.itemTitle || '',
+      kind: ht.kind,
+      linkName: ht.linkName,
+      groups: ht.groups,
+      suggested: ht.suggested,
+      canEdit: ht.canEdit,
+      focusLabel,
+      returnFocus,
+      fallbackFocus: () => {
+        const nb = $('#htags'); if (!nb) return heroFallbackFocus();
+        return (focusLabel && firstShown(`[data-htag-chip="${CSS.escape(focusLabel)}"], .ptag[data-htag-sugg="${CSS.escape(focusLabel)}"]`, nb))
+          || firstShown('[data-htag-more], [data-htag-plus], .tgroup [data-htag-chip]', nb)
+          || heroFallbackFocus();
+      },
+      onMutate: () => { render().catch(() => {}); return latestDraw(gen); },
+    });
+  };
   const bindHeroTags = (box, ht) => {
     const del = (ref, label) => api('DELETE', `/tags?${qsOf({ ...ref, label })}`);
     const toggleHeroChip = async (label, isSugg, b, ev) => {
@@ -1297,13 +1315,26 @@
           const msg = adding
             ? `Tagged #${exactLabel}`
             : (writeGroup.scope === 'link' ? `Removed #${exactLabel} from ${ht.linkName} link` : `Removed #${exactLabel}`);
+          const pageKey = ht.page;
+          const undoGen = navGen;
           const undoBtn = toast(msg, '', {
             label: 'Undo',
-            run: async () => {
+            run: async (had) => {
               if (adding) await del(writeGroup.ref, exactLabel);
               else await api('PUT', '/tags', { ...writeGroup.ref, label: exactLabel });
               invalidateTagCaches(); forgetHeroPub();
-              await render();
+              if (undoGen !== navGen) return;
+              render().catch(() => {});
+              await latestDraw(undoGen);
+              if (had && undoGen === navGen && lostFocus() && !document.querySelector('dialog[open]') && heroNow && heroNow.page === pageKey) {
+                const nb = $('#htags');
+                if (nb) {
+                  const to = firstShown(`[data-htag-chip="${CSS.escape(exactLabel)}"]`, nb)
+                    || firstShown(`.ptag[data-htag-sugg="${CSS.escape(exactLabel)}"]`, nb)
+                    || heroAddFocus(nb, writeGroup.scope);
+                  if (to) to.focus({ preventScroll: true });
+                }
+              }
             },
           });
           render().catch(() => {});

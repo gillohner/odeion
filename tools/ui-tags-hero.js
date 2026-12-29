@@ -300,7 +300,7 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       own = { 'track:1': [{ label: 'hardcore', synced: true }], 'artist:2': [] }; uris = { 'track:1': SONG, 'artist:2': ARTIST };
       pub = { 'track:1': { tags: [['hardcore', 2]], taggers: 2, faces: { hardcore: [P[0], P[2]] } }, 'artist:2': { tags: [['dutch', 4]], taggers: 4, faces: { dutch: P.slice(2, 6) } } };
       asked.length = 0;
-      await go('/song/lib-1'); await chip('song', 'hardcore').waitFor();
+      await go('/song/lib-1'); await chip('hardcore').waitFor();
       assert.equal(await group('link').count(), 0);
       assert.equal(await group('song').locator('.tag-skel').count(), 0, 'the item\'s own on_pubky, about exactly this URI: no waiting');
       assert.deepEqual(asked, [], 'and no second lookup');
@@ -310,7 +310,7 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       await page.locator('#htags [data-htag-plus]').click(); await page.locator('#htags input[data-htag-add]').fill('euphoric'); await page.keyboard.press('Enter'); await sleep(500);
       assert.deepEqual(writes.at(-1), { m: 'PUT', k: 'track:1', label: 'euphoric' });
       await shot('song');
-      await go('/artist/lib-2'); await chip('song', 'dutch').waitFor();
+      await go('/artist/lib-2'); await chip('dutch').waitFor();
       await openSheet();
       assert.match(await sheetSec('song').locator('.tsheet-head').textContent(), /artist/i);
       assert.equal(await sheetRow('song', 'dutch').locator('.tagfaces .face').count(), 4);
@@ -350,12 +350,12 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       pages['album/lib-7'] = item('album', 'lib-7', { target: { album_id: 7 }, on_pubky: { uri: RELEASE, indexed: true, tags: [['gabber', 5]], taggers: 5, faces: { gabber: [P[2]] } } });
       own = { 'album:7': [] }; uris = { 'album:7': RELEASE }; pub = { 'album:7': { tags: [['gabber', 5]], taggers: 5, faces: { gabber: [P[2]] } }, 'album:137': 422 };
       asked.length = 0;
-      await go('/album/lib-7'); await chip('song', 'gabber').waitFor();
+      await go('/album/lib-7'); await chip('gabber').waitFor();
       assert.deepEqual(asked, []); assert.doesNotMatch(await page.locator('#htags').innerText(), /Not matched/);
       // Not matched but on TIDAL: the link's tags (others' too) and a note, no album group
       pages['album/tidal-u'] = item('album', 'tidal-u', { source: 'TIDAL', source_id: 'tidal', target: { uri: ALINK }, uri: ALINK, link: ALINK });
       own = { [ALINK]: [] }; pub = { [ALINK]: { tags: [['raw', 3]], taggers: 3, faces: { raw: [P[3]] } } };
-      await go('/album/tidal-u'); await chip('link', 'raw').waitFor();
+      await go('/album/tidal-u'); await chip('raw').waitFor();
       await openSheet();
       assert.equal(await sheetSec('song').count(), 0);
       assert.match(await sheetSec('link').locator('.tsheet-head').textContent(), /on the TIDAL link/i);

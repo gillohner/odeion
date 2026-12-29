@@ -546,6 +546,14 @@ const setupScenario = async (browser, width, opts = {}) => {
           check(state.writes.slice(ws0).some((w) => w.m === 'PUT' && w.k === fx.SONG && w.label === 'euphoric')
             && await page.locator('#toast .toast-act').isVisible(),
             `${at}: tap on suggested euphoric adds public tag with Undo toast`);
+          await page.focus('#toast .toast-act');
+          await page.keyboard.press('Enter');
+          await until(() => page.evaluate(() => !!document.querySelector('#htags .ptag[data-htag-sugg="euphoric"]')
+            && document.activeElement?.dataset?.htagSugg === 'euphoric'));
+          check(await page.evaluate(() => document.activeElement?.dataset?.htagSugg === 'euphoric'),
+            `${at}: keyboard Undo in #htags restores focus onto restored chip/suggestion`);
+          await page.click('#htags [data-htag-sugg="euphoric"]');
+          await until(() => page.evaluate(() => !!document.querySelector('#htags [data-htag-chip="euphoric"]')?.classList.contains('own')));
           state.sugg[fx.SONG] = [];
 
           // Long label + both-identity removal rule ("shared" owned on BOTH song and link, plus 20-char label)
@@ -665,6 +673,13 @@ const setupScenario = async (browser, width, opts = {}) => {
           });
           check(npState.delCount === 0 && Math.abs(npState.colGap - 6) < 0.6 && npState.suggBorder === 'dashed',
             `${at}: Now playing uses small view (no ×, 6 px gap, dashed suggested: ${JSON.stringify(npState)})`);
+          await page.click('#nppubky [data-np-tag="gabber"]');
+          await until(() => page.locator('#toast .toast-act').isVisible());
+          await page.focus('#toast .toast-act');
+          await page.keyboard.press('Enter');
+          await until(() => page.evaluate(() => document.activeElement?.dataset?.npTag === 'gabber'));
+          check(await page.evaluate(() => document.activeElement?.dataset?.npTag === 'gabber'),
+            `${at}: keyboard Undo in Now playing restores focus onto chip`);
           await page.keyboard.press('Escape');
 
           // Collection pages (#pltags and #shtags): converted from old .chip to .ptag + .ptag-add
@@ -682,6 +697,12 @@ const setupScenario = async (browser, width, opts = {}) => {
           await until(() => page.evaluate(() => document.querySelector('#pltags [data-pltag-open="dub"]')?.classList.contains('own')));
           check(await page.evaluate(() => document.activeElement?.dataset?.pltagOpen === 'dub'),
             `${at}: #pltags keyboard toggle keeps focus on toggled chip`);
+          await page.focus('#toast .toast-act');
+          await page.keyboard.press('Enter');
+          await until(() => page.evaluate(() => !document.querySelector('#pltags [data-pltag-open="dub"]')?.classList.contains('own')
+            && document.activeElement?.dataset?.pltagOpen === 'dub'));
+          check(await page.evaluate(() => document.activeElement?.dataset?.pltagOpen === 'dub'),
+            `${at}: #pltags keyboard Undo restores focus onto toggled chip`);
 
           await fx.go(page, `/shared/${P[0]}/0035WKVKQDHSM`);
           await page.waitForSelector('#shtags [data-shtag-open="rave"]', { timeout: 6000 });
@@ -706,6 +727,26 @@ const setupScenario = async (browser, width, opts = {}) => {
           state.own[fx.SONG] = [{ label: 'frenchcore', synced: true }];
           state.pub[fx.SONG].tags = [['frenchcore', 1], ['peacock', 2]];
           state.pub[fx.SONG].faces = { frenchcore: [ME], peacock: [P[0], P[1]] };
+          state.sugg[fx.SONG] = [{ label: 'euphoric' }];
+          await fx.go(page, '/song/tidal-224104660');
+          await page.waitForSelector('#htags [data-htag-chip="frenchcore"]');
+          await page.locator('#htags .tgroup').first().dispatchEvent('contextmenu');
+          await page.waitForSelector('dialog.tagsheet[open] [data-tsheet-sugg="euphoric"]');
+          const sheetSuggAria = await page.locator('dialog.tagsheet [data-tsheet-sugg="euphoric"]').getAttribute('aria-label');
+          check(sheetSuggAria === 'euphoric, genre or style',
+            `${at}: Tag sheet Genres & styles chip has aria-label "euphoric, genre or style" (${sheetSuggAria})`);
+          await page.click('dialog.tagsheet [data-tsheet-sugg="euphoric"]');
+          await page.waitForSelector('dialog.tagsheet [data-tsheet-del="song"][data-label="euphoric"]');
+          await page.focus('dialog.tagsheet #toast .toast-act');
+          await page.keyboard.press('Enter');
+          await until(() => page.evaluate(() => !!document.querySelector('dialog.tagsheet [data-tsheet-sugg="euphoric"]')
+            && document.activeElement?.dataset?.tsheetSugg === 'euphoric'));
+          check(await page.evaluate(() => document.activeElement?.dataset?.tsheetSugg === 'euphoric'),
+            `${at}: Tag sheet Genres & styles add provides Undo and restores focus on sheet chip`);
+          await page.keyboard.press('Escape');
+          await until(() => page.evaluate(() => !document.querySelector('dialog.tagsheet[open]')));
+          state.sugg[fx.SONG] = [];
+
           let relWrite; state.holdWrite = new Promise((res) => { relWrite = res; });
           await fx.go(page, '/song/tidal-224104660');
           await page.waitForSelector('#htags [data-htag-chip="frenchcore"]');

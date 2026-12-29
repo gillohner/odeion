@@ -820,11 +820,16 @@
     }
     const pb = $('#nppage', box); if (pb) pb.onclick = () => setView('item', { kind: 'song', id: songPage });
     const undoNpTag = (adding, lbl) => {
-      const undoRun = async () => {
+      const undoGen = npGen;
+      const undoRun = async (had) => {
         if (adding) await api('DELETE', `/tags?${tagTargetQs({ ...target, label: lbl })}`);
         else await api('PUT', '/tags', { ...target, label: lbl });
         invalidateTagCaches();
-        if (npTagSong === song) await fillNpPubky(it, npGen);
+        if (npTagSong === song && undoGen === npGen) {
+          await fillNpPubky(it, npGen, had && lostFocus() && !document.querySelector('dialog[open]')
+            ? { focus: { kind: 'open', label: lbl, rawLabel: lbl } }
+            : {});
+        }
       };
       toast(adding ? `Tagged #${lbl}` : `Removed #${lbl}`, '', { label: 'Undo', run: undoRun });
     };

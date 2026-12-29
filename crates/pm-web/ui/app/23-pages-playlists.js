@@ -844,12 +844,17 @@
                 invalidateTagCaches();
                 toast(hasOwn ? `Removed #${lbl}` : `Tagged #${lbl}`, '', {
                   label: 'Undo',
-                  run: async () => {
+                  run: async (had) => {
                     if (hasOwn) await api('PUT', '/tags', { uri: sp.summary.link, label: lbl });
                     else await api('DELETE', `/tags?uri=${encodeURIComponent(sp.summary.link)}&label=${encodeURIComponent(lbl)}`);
                     shTagsSeq++;
                     invalidateTagCaches();
                     await refreshSh();
+                    if (had && live() && lostFocus() && !document.querySelector('dialog[open]')) {
+                      const cur = $('#shtags', main);
+                      const nt = cur && ($(`[data-shtag-open="${CSS.escape(lbl)}"]`, cur) || $('[data-shtag-open], #shtag', cur));
+                      if (nt) nt.focus({ preventScroll: true });
+                    }
                   },
                 });
                 await refreshSh();
@@ -1654,7 +1659,7 @@
                 attrs: `data-pltag-open="${esc(t.label)}"${edit ? ` aria-pressed="${!!t.own}"` : ''}`,
                 title: t.own ? `Your tag · tap to remove` : `${t.count} ${t.count === 1 ? 'person' : 'people'}`,
               })).join('')}${plUnread ? '<span class="muted small">Your tags didn’t load.</span>' : ''}${edit ? `<button type="button" class="ptag ptag-add" id="pltag" aria-label="Add a tag" title="Add a tag: public on your homeserver">${icon('plus')}</button>` : ''}`;
-              const refreshPl = async () => {
+              const refreshPl = async (focusLbl = null) => {
                 const seq = ++plTagsSeq;
                 let unread = false;
                 const [tr2, dr2] = await Promise.all([
@@ -1665,7 +1670,7 @@
                 if (tr2) { plTags = tr2.tags || []; plUnread = false; }
                 else if (unread) { plTags = []; plUnread = true; }
                 if (dr2) plPub = { state: 'ok', tags: dr2.tags || [], faces: dr2.faces || {} };
-                drawPlTags(wantFocusLabel, !wantFocusLabel && hadFocus);
+                drawPlTags(focusLbl, !focusLbl && hadFocus);
               };
               const openPlSheet = (lbl = null, anchor = null) => openTagSheet({
                 title: d.summary.name,
@@ -1696,12 +1701,17 @@
                   invalidateTagCaches();
                   toast(hasOwn ? `Removed #${lbl}` : `Tagged #${lbl}`, '', {
                     label: 'Undo',
-                    run: async () => {
+                    run: async (had) => {
                       if (hasOwn) await api('PUT', '/tags', { uri: postUri, label: lbl });
                       else await api('DELETE', `/tags?uri=${encodeURIComponent(postUri)}&label=${encodeURIComponent(lbl)}`);
                       plTagsSeq++;
                       invalidateTagCaches();
                       await refreshPl();
+                      if (had && tagsGen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus() && !document.querySelector('dialog[open]')) {
+                        const cur = $('#pltags', main);
+                        const nt = cur && ($(`[data-pltag-open="${CSS.escape(lbl)}"]`, cur) || $('[data-pltag-open], #pltag', cur));
+                        if (nt) nt.focus({ preventScroll: true });
+                      }
                     },
                   });
                   await refreshPl();
