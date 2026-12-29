@@ -164,13 +164,16 @@ const measureBtn = (page, sel) => page.evaluate((q) => {
   const last = lines[lines.length - 1] || pr;
   let maxLineGap = 0;
   for (let i = 1; i < lines.length; i++) maxLineGap = Math.max(maxLineGap, Math.round(lines[i].top - lines[i - 1].bottom));
-  return { h: Math.round(r.height * 10) / 10, sameLine: last.top < r.bottom && last.bottom > r.top, gap: Math.round(r.top - last.bottom), lines: lines.length, maxLineGap, leftSkew: Math.round(r.left - first.left), shell: document.documentElement.dataset.shell || '' };
+  return { h: Math.round(r.height * 10) / 10, sameLine: last.top < r.bottom && last.bottom > r.top, gap: Math.round(r.top - last.bottom), lines: lines.length, maxLineGap, leftSkew: Math.round(r.left - first.left), shell: document.documentElement.dataset.shell || '', before: getComputedStyle(b, '::before').content };
 }, sel);
 
 const checkBtnLayout = (page, width, sel, what, oneLine, stacked = false) => measureBtn(page, sel).then((m) => {
   const at = `${width}px`; const phone = width < 600;
   if (!m) { check(false, `${at}: ${what} is drawn`); return; }
-  if (phone) check(m.h >= 44, `${at}: ${what} is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+  if (phone) {
+    check(m.h >= 44, `${at}: ${what} is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+    if (!oneLine) check(m.before === 'none', `${at}: ${what} drops extra ::before touch reach on a phone (${m.before})`);
+  }
   else check(m.h < 44, `${at}: ${what} keeps its desktop size (${m.h} px)`);
   if (oneLine) check(m.sameLine, `${at}: ${what} is on one line with its words`);
   else if (phone && stacked) check(!m.sameLine && m.gap >= 8 && (m.lines < 2 || m.maxLineGap <= 6) && m.leftSkew <= 2, `${at}: ${what} stacks cleanly beneath evenly spaced text (sameLine=${m.sameLine}, gap=${m.gap}, lines=${m.lines}, maxLineGap=${m.maxLineGap}, leftSkew=${m.leftSkew})`);
@@ -187,7 +190,10 @@ const checkBtnLayout = (page, width, sel, what, oneLine, stacked = false) => mea
       const measure = (sel) => measureBtn(page, sel);
       const look = (m, what, oneLine, stacked = false) => {
         if (!m) { check(false, `${at}: ${what} is drawn`); return; }
-        if (phone) check(m.h >= 44, `${at}: ${what} is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+        if (phone) {
+          check(m.h >= 44, `${at}: ${what} is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+          if (!oneLine) check(m.before === 'none', `${at}: ${what} drops extra ::before touch reach on a phone (${m.before})`);
+        }
         else check(m.h < 44, `${at}: ${what} keeps its desktop size (${m.h} px)`);
         if (oneLine) check(m.sameLine, `${at}: ${what} is on one line with its words`);
         else if (phone && stacked) check(!m.sameLine && m.gap >= 8 && (m.lines < 2 || m.maxLineGap <= 6) && m.leftSkew <= 2, `${at}: ${what} stacks cleanly beneath evenly spaced text (sameLine=${m.sameLine}, gap=${m.gap}, lines=${m.lines}, maxLineGap=${m.maxLineGap}, leftSkew=${m.leftSkew})`);
