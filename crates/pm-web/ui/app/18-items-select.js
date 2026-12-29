@@ -107,7 +107,9 @@
       }
       return ok;
     }
+    // (o.leftOut: what the caller left out before, said in the same toast as what was added)
     const leftParts = [
+      ...(o.leftOut ? [o.leftOut] : []),
       ...(spOnly ? [`${countOf(spOnly, 'songs')} only on Spotify`] : []),
       ...(skipped ? [`${countOf(skipped, 'songs')} that can’t join this queue`] : []),
     ];

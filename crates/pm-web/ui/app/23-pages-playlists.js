@@ -1151,24 +1151,33 @@
           const playable = (list) => list.filter((t) => !t.unavailable && !t.card);
           // In this browser only a library song or a stream plays: a row with neither (a Spotify
           // Connect pick, a song still being found) is left out and said, as the list's Play does,
-          // never played alone in place of the rest (review of #258); a zone (Shuffle on a speaker) keeps them, as before
-          const playAll = async (shuffle, anchorEl) => {
+          // never played alone in place of the rest (review of #258); a zone (Shuffle on a speaker) keeps them, as before.
+          // `how` 'next' or 'end': the ⋯ menu's Play next / Add to queue, the same songs into the queue
+          // (before, they queued only the synced songs: none On this node only, and no listener's album)
+          const playAll = async (shuffle, anchorEl, how = 'replace') => {
             const gen = navGen;
+            const add = how === 'next' || how === 'end';
+            // (an add asks for no shuffle mode: the speaker's Shuffle stays as it is meanwhile, withTurn)
+            const mode = add ? {} : { shuffle };
             // A listener's: what the library has of each item, albums as their songs, on any zone
             // (its turn taken first, so switching zones or starting a newer Play meanwhile behaves as on shared collections)
             if (mine) {
-              return takeTurn({ shuffle, gen }, async (o) => {
+              return takeTurn({ ...mode, gen, how }, async (o) => {
                 if (!onBrowser(o) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
-                const rw = readWait(zoneOf(o), o.shuffle ? '' : d.summary.name || '', o.turn && o.turn.signal);
+                // (an add only has the time limit: nothing says it is starting, readWait)
+                const rw = readWait(zoneOf(o), o.shuffle ? '' : d.summary.name || '', o.turn && o.turn.signal, 20, add);
                 try {
                   const { songs: list, out } = await listenerSongs(d, rw.signal, rw.read, dLibGen);
-                  if (overtaken(o.ask)) return false;
+                  // (a Play pressed meanwhile calls off an older Play, not an add: as a row's, playPlRow)
+                  if (!add && overtaken(o.ask)) return false;
                   if (!list.length) { toast('None of its songs is in this library', 'error'); return false; }
-                  if (out) toast(`${countOf(out, 'items')} not in this library; left out of the queue`);
+                  // (an add says it in its own toast: "2 songs added (1 item not in this library left out)")
+                  const left = out ? `${countOf(out, 'items')} not in this library` : '';
+                  if (left && !add) toast(`${left}; left out of the queue`);
                   rw.keep();
-                  return await playSongs(list, 0, 'replace', null, anchorEl, undefined, o);
+                  return await playSongs(list, 0, how, null, anchorEl, undefined, add && left ? { ...o, leftOut: left } : o);
                 } catch (e) {
-                  if (e && e.name !== 'AbortError' && !overtaken(o.ask)) toast(e.message, 'error');
+                  if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) toast(e.message, 'error');
                   return false;
                 } finally { rw.drop(); }
               });
@@ -1181,18 +1190,18 @@
                 const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
                 useSongs = songsOf(usePf, false);
               }
-              if (overtaken(o.ask)) return false;
+              if (!add && overtaken(o.ask)) return false;
               const all = [...playable(useSongs), ...localSongs];
               const list = onBrowser(o) ? all.filter((t) => t.track_id != null || t.uri) : all;
               const out = all.length - list.length;
               if (!list.length) {
                 return toast(out ? `${countOf(out, 'songs')} ${out === 1 ? 'plays' : 'play'} only elsewhere; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
               }
-              if (out) toast(`${countOf(out, 'songs')} left out of ${hereName().toLowerCase()}'s queue: ${out === 1 ? 'it plays' : 'they play'} only elsewhere`);
-              return playSongs(list, 0, 'replace', null, anchorEl, undefined, o);
+              if (out && !add) toast(`${countOf(out, 'songs')} left out of ${hereName().toLowerCase()}'s queue: ${out === 1 ? 'it plays' : 'they play'} only elsewhere`);
+              return playSongs(list, 0, how, null, anchorEl, undefined, add && out ? { ...o, leftOut: `${countOf(out, 'songs')} that ${out === 1 ? 'plays' : 'play'} only elsewhere` } : o);
             };
-            if (!wait) return runOwner({ shuffle, gen });
-            return holdPlaySpin(anchorEl, () => takeTurn({ shuffle, gen }, runOwner));
+            if (!wait) return runOwner({ ...mode, gen });
+            return holdPlaySpin(anchorEl, () => takeTurn({ ...mode, gen, how }, runOwner));
           };
           $('#plplay').onclick = (e) => (isBrowser() ? playAll(false, e.currentTarget) : playPlaylist(d.summary.id));
           if (songsHere) stickyHead(d.summary.name, (el) => (isBrowser() ? playAll(false, el) : playPlaylist(d.summary.id)));
@@ -1280,7 +1289,9 @@
               });
               closed = true;
               if (ok && deleted) finishDelete();
-            } }])] });
+            } }])],
+            // (Play next / Add to queue: what Play plays, playAll)
+            playNone: (how, b) => playAll(false, b, how) });
           pm._itemMenuOpts = pmOpts;
           pm.onclick = (e) => itemMenu(e.currentTarget, pmOpts());
           // (a held Enter arms it once: its repeats don't say Really delete? yes)
