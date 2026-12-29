@@ -79,7 +79,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
   let mineGate = null; let listWaits = 0; let mineWaits = 0; let gone1 = 0; // (reads held back, deletes answered)
   let sock = null; let sockGen = 0;
   let plGate = null; let plAsked = 0;
-  let itemGate = null; let smartTracks = [fx.track, { ...fx.track2, id: 5, title: 'Journey Finale' }];
+  let itemGate = null; let itemGateHits = 0; let smartTracks = [fx.track, { ...fx.track2, id: 5, title: 'Journey Finale' }];
 
   const { context, page, state } = await fx.create(browser, width, {
     mobile,
@@ -164,7 +164,7 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
       return json(r, { uris: favUris, tracks: favTracks, albums: favAlbums, artists: favArtists, other: favOther });
     });
 
-    await page.route('**/v1/item/song/lib-1', async (r) => { if (itemGate) await itemGate; return r.fallback(); });
+    await page.route('**/v1/item/album/lib-7', async (r) => { if (itemGate) { itemGateHits++; await itemGate; } return r.fallback(); });
     await page.route('**/v1/smart/loved/tracks', (r) => json(r, { playlist: { id: 'loved', name: 'Loved', rules: [{ field: 'bookmark', op: 'is', value: 'yes' }], matches: 'all' }, tracks: smartTracks, matched: smartTracks.length }));
 
     await page.route('**/v1/discover/describe', (r) => json(r, favOther.map((u, i) => ({
@@ -1016,23 +1016,28 @@ async function runWidth(browser, { width, mobile = false, android = false }) {
     const movedMineEmpty = await until(() => page.evaluate(() => document.activeElement?.hasAttribute('data-libup') || false));
     check(!!movedMineEmpty, `${at}: My music Delete last song moves focus to [data-libup]`);
 
-    // 6b. Song item page (/song/lib-1): #imore Add to Bookmarks updates #ifav and restores focus to #imore
+    // 6b. A song row's ⋯ on an item page (/album/lib-7; a song page's own ⋯ leaves Bookmarks to its heart):
+    // Add to Bookmarks marks the row's heart and keeps focus on that row's ⋯ once the page is drawn again
+    const albumRowMore = '#isongs [data-srow="0"] [data-smore]';
+    const onAlbumRowMore = () => page.evaluate(() => document.activeElement?.closest('[data-srow]')?.dataset.np === 'track:1' && document.activeElement?.hasAttribute('data-smore') && document.querySelector('#isongs [data-srow="0"] [data-sfav]')?.getAttribute('aria-pressed') === 'true');
     favUris = [];
-    await go(page, '/song/lib-1');
-    await openMenuByKey(page, '#imore');
+    await go(page, '/album/lib-7');
+    await openMenuByKey(page, albumRowMore);
     await pickMenuItemByKey(page, 'Add to Bookmarks'); await said(page, 'Added to Bookmarks');
-    const keptSongItemHeart = await until(() => page.evaluate(() => document.activeElement?.id === 'imore' && document.querySelector('#ifav')?.getAttribute('aria-pressed') === 'true'));
-    check(!!keptSongItemHeart, `${at}: Song item #imore Add to Bookmarks updates #ifav and keeps focus on #imore`);
+    const keptSongItemHeart = await until(onAlbumRowMore);
+    check(!!keptSongItemHeart, `${at}: Album song row ⋯ Add to Bookmarks marks the row's heart and keeps focus on that row's ⋯`);
 
     // 6c. The ⋯ is done, and its menu out of the history, once the bookmark is saved, not only when a slow page is drawn again
     // (a Back press meanwhile would only take the menu's entry and stay on the page)
-    favUris = []; await go(page, '/song/lib-1'); await openMenuByKey(page, '#imore');
-    let relItem; itemGate = new Promise((res) => { relItem = res; });
+    favUris = []; await go(page, '/album/lib-7'); await openMenuByKey(page, albumRowMore);
+    let relItem; itemGate = new Promise((res) => { relItem = res; }); const gateBefore = itemGateHits;
     await pickMenuItemByKey(page, 'Add to Bookmarks'); await page.locator('.toast', { hasText: 'Added to Bookmarks' }).waitFor();
-    const freed = await until(() => page.evaluate(() => !(history.state && history.state.transient) && document.querySelector('#imore')?.getAttribute('aria-busy') !== 'true'), 3000);
+    const freed = await until(() => page.evaluate(() => !(history.state && history.state.transient) && document.querySelector('#isongs [data-srow="0"] [data-smore]')?.getAttribute('aria-busy') !== 'true'), 3000);
     check(!!freed, `${at}: the menu's history entry goes while the page is still being drawn again`);
+    const gateHit = itemGateHits - gateBefore;
     itemGate = null; relItem();
-    check(!!(await until(() => page.evaluate(() => document.activeElement?.id === 'imore' && document.querySelector('#ifav')?.getAttribute('aria-pressed') === 'true'))), `${at}: and the focus is on ⋯ once it is drawn`);
+    check(gateHit > 0, `${at}: (the page was being drawn again while the menu was freed: ${gateHit} held read)`);
+    check(!!(await until(onAlbumRowMore)), `${at}: and the focus is on the row's ⋯ once it is drawn`);
 
     // 6d. A smart collection may ask for bookmarks: its songs are listed anew
     favUris = ['track:1', 'track:5']; await go(page, '/smart/loved');
