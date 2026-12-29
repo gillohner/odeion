@@ -31,7 +31,9 @@ const makeTracks = () => [
 ];
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({
+    args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'],
+  });
   try {
     for (const cfg of [
       { tag: '360-phone', width: 360, height: 640, mobile: true, android: false },
@@ -139,7 +141,7 @@ const makeTracks = () => [
         const u = new URL(r.request().url());
         if (u.pathname !== '/v1/tags') return r.fallback();
         const m = r.request().method();
-        if (m === 'GET' && u.searchParams.get('include_pending') === '1') {
+        if (m === 'GET' && (u.searchParams.get('include_pending') === '1' || !u.search)) {
           tagsAsked++;
           if (tagsGate) await tagsGate;
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeserver: { connected: true, lost: false, stale: tagsStale, pending: 0 }, tags: userTags }) });
@@ -539,12 +541,67 @@ const makeTracks = () => [
       check(smTitle.dis && /Not|Nothing|services/i.test(smTitle.title), `${cfg.tag}: disabled #smplay explains why (${JSON.stringify(smTitle)})`);
 
       // smart-edit: enterkeyhint="done", scroll kept on reach/tag edits, #smsave focuses #smtagq on over-limit
+      userTags = [
+        { id: 'q1', uri: fx.SONG, label: 'dub', created_at: 1, synced_at: 1 },
+        { id: 'q2', uri: fx.SONG2, label: 'dub', created_at: 2, synced_at: 2 },
+        { id: 'q3', uri: fx.SONG, label: 'chill', created_at: 3, synced_at: 3 },
+        { id: 'q4', uri: fx.SONG, label: 'ambient', created_at: 4, synced_at: 4 },
+        { id: 'q5', uri: fx.SONG, label: 'progressiveelectroni', created_at: 5, synced_at: 5 },
+      ];
       await fx.go(page, '/smart/s2');
       await page.waitForSelector('#smedit');
       await page.click('#smedit');
       await page.waitForSelector('#smtagq');
       const smHint = await page.evaluate(() => document.querySelector('#smtagq')?.getAttribute('enterkeyhint'));
       check(smHint === 'done', `${cfg.tag}: #smtagq has enterkeyhint="done" (${smHint})`);
+
+      // One-tap quick-pick tags from GET /tags in #smtagmine (no typing needed)
+      await page.waitForSelector('#smtagmine [data-smtagquick]', { timeout: 5000 });
+      const quickInit = await page.evaluate(() => {
+        const btns = [...document.querySelectorAll('#smtagmine [data-smtagquick]')];
+        return {
+          labels: btns.map((b) => b.dataset.smtagquick),
+          heights: btns.map((b) => Math.round(b.getBoundingClientRect().height)),
+          hitCount: document.querySelectorAll('#smtaghits [data-smtagpick]').length,
+        };
+      });
+      check(
+        quickInit.labels.join(',') === 'dub,chill,progressiveelectroni'
+        && quickInit.hitCount === 0
+        && (!cfg.mobile || quickInit.heights.every((h) => h >= 44)),
+        `${cfg.tag}: #smtagmine shows unused own tags sorted by frequency with >= 44px phone targets (${JSON.stringify(quickInit)})`,
+      );
+
+      // Typing hides #smtagmine; clearing restores it
+      await page.fill('#smtagq', 'ch');
+      const hiddenWhileTyping = await page.evaluate(() => document.querySelectorAll('#smtagmine [data-smtagquick]').length);
+      await page.fill('#smtagq', '');
+      await page.waitForSelector('#smtagmine [data-smtagquick]', { timeout: 5000 });
+      const restoredOnClear = await page.evaluate(() => document.querySelectorAll('#smtagmine [data-smtagquick]').length);
+      check(hiddenWhileTyping === 0 && restoredOnClear === 3, `${cfg.tag}: #smtagmine hides while typing and reappears when cleared (${hiddenWhileTyping} -> ${restoredOnClear})`);
+
+      // Tapping/activating #smtagmine chip adds tag in 1 tap, keeps remaining chips, and preserves phone touch vs keyboard focus
+      if (cfg.mobile) {
+        await page.locator('#smtagmine [data-smtagquick="dub"]').tap();
+      } else {
+        await page.focus('#smtagmine [data-smtagquick="dub"]');
+        await page.keyboard.press('Enter');
+      }
+      await page.waitForSelector('[data-smtagrm="1"]', { timeout: 5000 });
+      const afterQuickPick = await page.evaluate(() => ({
+        tags: [...document.querySelectorAll('#smtags .ptag-l')].map((el) => el.textContent.trim()),
+        remaining: [...document.querySelectorAll('#smtagmine [data-smtagquick]')].map((b) => b.dataset.smtagquick),
+        activeAttr: document.activeElement?.getAttribute('data-smtagquick') || document.activeElement?.getAttribute('aria-label') || '',
+      }));
+      check(
+        afterQuickPick.tags.includes('dub')
+        && afterQuickPick.remaining.join(',') === 'chill,progressiveelectroni'
+        && (cfg.mobile ? afterQuickPick.activeAttr === 'Remove dub' : afterQuickPick.activeAttr === 'chill'),
+        `${cfg.tag}: one-tap quick tag adds tag, updates remaining chips, and focuses ${cfg.mobile ? 'Remove chip (no keyboard popup)' : 'next quick chip'} (${JSON.stringify(afterQuickPick)})`,
+      );
+      // Remove 'dub' back before the existing scroll/limit checks
+      await page.click('[data-smtagrm="1"]');
+      await page.waitForSelector('#smtagmine [data-smtagquick="dub"]', { timeout: 5000 });
 
       // Scroll down in smart-edit and toggle Tagged by -> scrollTop stays > 0
       await page.evaluate(() => {
@@ -580,6 +637,18 @@ const makeTracks = () => [
       const keptDraft = await page.evaluate(() => ({ val: document.querySelector('#smtagq')?.value, on: document.activeElement?.id }));
       check(keptDraft.val === 'draft-tag' && keptDraft.on === 'smtagq', `${cfg.tag}: removing last tag keeps unrelated #smtagq draft (${JSON.stringify(keptDraft)})`);
 
+      // Over-limit quick pick (reach=following + match=all => max 3): clicking #smtagmine chip shows toast and keeps focus on chip
+      await page.fill('#smtagq', '');
+      await page.fill('#smtagq', 'one,two,three');
+      await page.press('#smtagq', 'Enter');
+      await page.waitForSelector('#smtagmine [data-smtagquick="dub"]', { timeout: 5000 });
+      await noToast();
+      if (cfg.mobile) await page.locator('#smtagmine [data-smtagquick="dub"]').tap();
+      else { await page.focus('#smtagmine [data-smtagquick="dub"]'); await page.keyboard.press('Enter'); }
+      const quickOver = await over();
+      const quickOverAt = await page.evaluate(() => document.activeElement?.dataset?.smtagquick || '');
+      check(quickOver && quickOverAt === 'dub', `${cfg.tag}: over-limit quick tag stays unadded and keeps focus on chip (${quickOver}, ${quickOverAt})`);
+
       // 4. Select return focus, on a genre's songs
       await context.route('**/v1/library/genres/1', (r) => r.fulfill({ json: { genre: { id: 1, name: 'Trance', albums: 0, tracks: 2 }, albums: [], tracks: [tracks[0], tracks[1]] } }));
       await fx.go(page, '/genre/1');
@@ -599,6 +668,46 @@ const makeTracks = () => [
       check(selRet.act === 'more', `${cfg.tag}: focusSelReturn focuses [data-act="more"] instead of hidden .rowplay (${JSON.stringify(selRet)})`);
 
       check(state.errors.length === 0, `${cfg.tag}: no page errors (${state.errors.join(' | ')})`);
+      await context.close();
+    }
+
+    // 5. 320px + 200% text zoom: #smtagmine wraps long tags cleanly inside #main without horizontal overflow
+    {
+      const zoomTags = [
+        { id: 'z1', uri: fx.SONG, label: 'progressiveelectroni', created_at: 1, synced_at: 1 },
+        { id: 'z2', uri: fx.SONG2, label: 'dub', created_at: 2, synced_at: 2 },
+      ];
+      const { context, page, state } = await fx.create(browser, 320, {
+        mobile: true,
+        fixtures: {
+          '/pubky': { body: { user: PK2, sync: { running: false } } },
+          '/tags': { body: { homeserver: { connected: true, lost: false, stale: false, pending: 0 }, tags: zoomTags } },
+        },
+      });
+      await page.setViewportSize({ width: 320, height: 568 });
+      await fx.go(page, '/playlists');
+      await page.waitForSelector('#smartnew');
+      await page.click('#smartnew');
+      await page.waitForSelector('#smtagmine [data-smtagquick="progressiveelectroni"]', { timeout: 5000 });
+      await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }' });
+      await page.waitForTimeout(200);
+      const zFit = await page.evaluate(() => {
+        const m = document.querySelector('#main');
+        const chips = [...document.querySelectorAll('#smtagmine [data-smtagquick]')];
+        return {
+          docSw: document.documentElement.scrollWidth,
+          iw: innerWidth,
+          msw: m.scrollWidth,
+          mcw: m.clientWidth,
+          minH: Math.min(...chips.map((c) => Math.round(c.getBoundingClientRect().height))),
+          maxRight: Math.max(...chips.map((c) => Math.round(c.getBoundingClientRect().right))),
+        };
+      });
+      check(
+        zFit.docSw <= zFit.iw && zFit.msw <= zFit.mcw && zFit.minH >= 44 && zFit.maxRight <= zFit.iw && state.errors.length === 0,
+        `320-zoom200: #smtagmine wraps long tag cleanly without horizontal overflow (${JSON.stringify(zFit)})`,
+      );
+      await page.screenshot({ path: path.join(SHOTS, 'smart-quick-tags-320-zoom200.png') });
       await context.close();
     }
   } finally {

@@ -360,6 +360,22 @@
     cur.tag_albums = !!cur.tag_albums;
     cur.tag_artists = !!cur.tag_artists;
     let prevGen = 0; let t = null; let prevAbort = null; let busyEdit = null; let delTimer = null; let moreOpen = null; let drawn = false; const nav = navGen;
+    let myTags = [];
+    let paintQuickTags = () => {};
+    if (canTag()) {
+      api('GET', '/tags').then((res) => {
+        if (nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+        const counts = new Map();
+        for (const item of (res && res.tags) || []) {
+          const l = cleanTag(item && item.label);
+          if (l) counts.set(l, (counts.get(l) || 0) + 1);
+        }
+        myTags = [...counts.entries()]
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+          .map(([label, count]) => ({ label, count }));
+        paintQuickTags();
+      }).catch(() => {});
+    }
 
     const usesDetailedRules = () => {
       const ex = cur.exclude || {};
@@ -396,6 +412,7 @@
           <div class="field"><span>Songs tagged</span>
             <div class="chips" id="smtags">${tags.map((tg, i) => { const c = tagColour(tg); const st = `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`; return `<span class="ptag own" style="${st}"><span class="ptag-l">${esc(tg)}</span><button type="button" class="chipx" data-smtagrm="${i}" aria-label="Remove ${esc(tg)}" title="Remove">×</button></span>`; }).join('')}<input class="input sm" id="smtagq" value="${esc(tagDraft)}" placeholder="add a tag…" maxlength="20" autocomplete="off" aria-label="Add a tag"><select class="input sm" id="smtagmatch" aria-label="Tag match"><option value="any" ${cur.match !== 'all' ? 'selected' : ''}>any of these tags</option><option value="all" ${cur.match === 'all' ? 'selected' : ''}>all of these tags</option></select></div>
             <div id="smtaghits" class="smtaghits"></div>
+            <div id="smtagmine" class="smtaghits"></div>
           </div>
           <div class="field"${reach === 'suggested' ? ' hidden' : ''}><span>Also use tags on</span>
             <div class="smscopes" role="group" aria-label="Also use tags on">
@@ -506,6 +523,7 @@
         if (!fresh.length) {
           const tb = $('#smtagq', main); if (tb) tb.value = '';
           const hits = $('#smtaghits', main); if (hits) hits.innerHTML = '';
+          paintQuickTags();
           return undefined;
         }
         if (overTags(cur.tags.length + fresh.length)) return false;
@@ -514,6 +532,26 @@
         draw(focus || `[data-smtagrm="${cur.tags.length - 1}"]`);
         preview();
         return true;
+      };
+      paintQuickTags = () => {
+        const box = $('#smtagmine', main);
+        const tb = $('#smtagq', main);
+        if (!box) return;
+        const has = new Set((cur.tags || []).map(cleanTag));
+        const avail = myTags.filter((x) => !has.has(x.label)).slice(0, 8);
+        if (!avail.length || (tb && cleanTag(tb.value))) {
+          box.innerHTML = '';
+          return;
+        }
+        box.innerHTML = `<div class="chips" style="margin-top:6px;margin-bottom:0"><span class="muted small">Your tags:</span>${avail.map((x) => `<button type="button" class="chip" data-smtagquick="${esc(x.label)}" title="Add #${esc(x.label)} · ${countOf(x.count, 'items')}"><span><span class="tag-plus" aria-hidden="true">+</span>#${esc(x.label)}</span> <span class="count">${esc(x.count)}</span></button>`).join('')}</div>`;
+        $$('[data-smtagquick]', box).forEach((b, idx, all) => b.onclick = () => {
+          const next = all[idx + 1]?.dataset.smtagquick || all[idx - 1]?.dataset.smtagquick || null;
+          const focus = shellMode() === 'phone' && !keyedLast
+            ? null
+            : next ? `[data-smtagquick="${CSS.escape(next)}"]` : '#smtagq';
+          const res = addTag(b.dataset.smtagquick, focus);
+          if (res === false && lostFocus()) b.focus({ preventScroll: true });
+        });
       };
       $$('[data-smtagrm]', main).forEach((b) => b.onclick = () => {
         const i = Number(b.dataset.smtagrm);
@@ -538,9 +576,10 @@
         tagBox.oninput = () => {
           clearTimeout(tagTimer);
           if (tagBox.value.includes(',')) {
-            if (addTag(tagBox.value) === 'empty') { tagBox.value = ''; if (tagHits) tagHits.innerHTML = ''; }
+            if (addTag(tagBox.value) === 'empty') { tagBox.value = ''; if (tagHits) tagHits.innerHTML = ''; paintQuickTags(); }
             return;
           }
+          paintQuickTags();
           const q = cleanTag(tagBox.value);
           if (!q) { tagHits.innerHTML = ''; return; }
           tagTimer = setTimeout(async () => {
@@ -767,6 +806,7 @@
           return p;
         };
       }
+      paintQuickTags();
       preview();
       if (keep) keep();
       if (focusSel) { const to = $(focusSel, main); if (to) to.focus({ preventScroll: true }); }
