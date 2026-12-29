@@ -2143,7 +2143,7 @@ html[data-shell="phone"] .set-row:has(#densepick) { display: none; }
 .set-panel > .src-failed { margin: 0 0 var(--sp-3h); overflow-wrap: anywhere; }
 .set-rows #pkfiles .list { margin-top: var(--sp-1h); }
 .nowrap { white-space: nowrap; }
-.page-head h2 { min-width: 0; max-width: 100%; }
+.page-head h2 { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .page-head h2 .nowrap { display: inline-block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; vertical-align: bottom; }
 code.path { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .pkey { display: inline-flex; align-items: center; gap: var(--sp-1); max-width: 100%; vertical-align: middle; }
@@ -2851,7 +2851,7 @@ html[data-shell="phone"] .list.queue :is([data-qi], .qmore) { position: relative
   html[data-shell="phone"] .list.queue :is([data-qi], .qmore)::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
 }
 /* Smart playlist editor */
-.smartedit { max-width: 760px; }
+.smartedit { max-width: 760px; container: smartedit / inline-size; }
 .smartedit .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); margin-bottom: var(--sp-3); }
 .smartedit :is(.smmore-body, .toolbar > label) { min-width: 0; max-width: 100%; }
 .smartedit .toolbar > label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h); }
@@ -2871,6 +2871,7 @@ html[data-shell="phone"] #smadd { margin-top: var(--sp-2); }
   html[data-shell="phone"] .smartedit :is(.smrule .icon-btn, #smseeds .icon-btn, #smadd)::before { content: ''; position: absolute; inset: -4px; z-index: var(--z-below); }
 }
 .reachopts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--sp-2); }
+@container smartedit (width < 39ch) { .reachopts { grid-template-columns: minmax(0, 1fr); } }
 .reachopt { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-0h); padding: var(--sp-2) var(--sp-2h); text-align: left; font: inherit; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-md); cursor: pointer; }
 html[data-shell="phone"] .reachopt { min-height: 44px; justify-content: center; }
 @media (max-width: 720px) { .reachopt { min-height: 44px; justify-content: center; } }
