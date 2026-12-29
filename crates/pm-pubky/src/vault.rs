@@ -45,7 +45,7 @@ pub enum VaultStoreError {
     Refresh(String),
     #[error("this node's Pubky sign-in doesn't include your streaming sign-ins yet; sign it in again with Pubky Ring")]
     NeedsVaultGrant,
-    #[error("the node's record of signed-out devices: {0}")]
+    #[error("the node's local vault state: {0}")]
     Local(#[from] std::io::Error),
     /// The blob carries a signature, but not one of a device trusted today (an entry that
     /// verifies, with its signer proof, and isn't signed out).
@@ -506,8 +506,34 @@ fn check_blob_in(m: &OwnerMarks, service: &str, epoch: u64, revision: u64, signe
 
 fn read_marks(path: &Path) -> std::io::Result<Marks> {
     match std::fs::read(path) {
-        Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_default()),
+        Ok(b) => {
+            serde_json::from_slice(&b).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Marks::default()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Move a damaged `marks.json` aside (`marks.json.damaged-<unix s>`) so a node rotating its
+/// vault key can start reading the vault again without losing evidence or clearing a healthy
+/// record. Returns `Ok(None)` when the file is missing or valid JSON.
+pub fn reset_damaged_marks(path: &Path) -> std::io::Result<Option<std::path::PathBuf>> {
+    let _g = marks_file_lock();
+    match read_marks(path) {
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("marks.json");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            let mut aside = path.with_file_name(format!("{name}.damaged-{}", now.as_secs()));
+            if aside.exists() {
+                aside =
+                    path.with_file_name(format!("{name}.damaged-{}-{}", now.as_secs(), now.subsec_nanos()));
+            }
+            std::fs::rename(path, &aside)?;
+            Ok(Some(aside))
+        }
         Err(e) => Err(e),
     }
 }
@@ -645,7 +671,7 @@ impl<'a> Vault<'a> {
     /// updated, whose marks they were (not whichever identity happens to write one first).
     pub fn keep_marks(mut self, path: &'a Path) -> Self {
         if let Err(e) = update_marks(path, |m| m.adopt_legacy(&self.owner)) {
-            tracing::debug!("vault: older marks not moved to their owner yet: {e}");
+            tracing::warn!("vault: local mark record could not be read: {e}");
         }
         self.marks = Some(path);
         self
@@ -1633,7 +1659,8 @@ impl Vault<'_> {
             // A sign-out everywhere marks the list before it takes any blob's lock, so for a
             // blob that exists the list read under this lock shows it
             let ix = self.index().await?;
-            if marker.is_some_and(|m| self.marker(&ix).ok() != Some(m)) {
+            let now_marker = self.marker(&ix)?;
+            if marker.is_some_and(|m| now_marker != m) {
                 return Ok(None);
             }
             if !ok(current.as_ref().map(|o| &o.sign_in)) {
@@ -3015,9 +3042,31 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        // Junk in the file reads as nothing remembered (never a node that can't start)
+        // Damaged JSON fails closed without touching the file; only an explicit recovery reset
+        // after rotating the device key moves it aside. Healthy files are left untouched.
+        assert_eq!(reset_damaged_marks(&path).unwrap(), None);
+        let healthy = std::fs::read(&path).unwrap();
         std::fs::write(&path, b"{not json").unwrap();
+        let err = read_marks(&path).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        let err = update_marks(&path, |_| unreachable!("must not mutate damaged marks")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{not json");
+        let aside = reset_damaged_marks(&path)
+            .unwrap()
+            .expect("damaged file moved aside");
+        assert!(aside
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("marks.json.damaged-"));
+        assert_eq!(std::fs::read(&aside).unwrap(), b"{not json");
+        assert!(!path.exists());
         assert_eq!(read_marks(&path).unwrap(), Marks::default());
+        assert_eq!(reset_damaged_marks(&path).unwrap(), None);
+        std::fs::write(&path, &healthy).unwrap();
+        assert_eq!(reset_damaged_marks(&path).unwrap(), None);
+        assert_eq!(std::fs::read(&path).unwrap(), healthy);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

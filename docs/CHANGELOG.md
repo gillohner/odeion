@@ -6,6 +6,9 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-28
 
+- **Homeserver listings and external service lookups cap each answer's size,** so an oversized answer stops cleanly instead of filling memory. Tests: `crates/pm-pubky/tests/list_bounds.rs`, `crates/pm-pubky/src/pinakes.rs`, `crates/pm-pubky/src/nexus.rs`, `crates/pm-sources/src/qobuz/mod.rs`, `crates/pm-sources/src/tidal/catalog.rs`, `crates/pm-sources/src/lrclib.rs`, `crates/pm-library/src/musicbrainz.rs`, `crates/pm-library/src/identify.rs`.
+- **Remote tunnel connections limit concurrent sessions, streams, and idle or silent sockets,** while keeping active music streams and live event connections open cleanly. Test: `crates/pm-remote/src/lib.rs`.
+- **A damaged vault mark record stops vault sign-in sync instead of accepting older copies,** and rotating the vault key moves the damaged file aside so syncing can resume. Tests: `crates/pm-pubky/src/vault.rs`, `crates/pm-api/tests/vault_marks.rs`.
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.
 - **A song saved or tagged as a Qobuz link shows its name, artist and cover** when you are signed in to Qobuz, instead of *Open Qobuz*, the name Qobuz gives all its public pages.
 - **Bookmarks show a bookmark instead of a heart,** on songs, albums and artists, in *Now playing*, in menus and beside bookmarked songs, in the app's own colour. Nothing else changes: your bookmarks stay as they are. Test: `tools/ui-song-heart.js`.

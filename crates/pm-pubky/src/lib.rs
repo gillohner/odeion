@@ -24,6 +24,7 @@
 //! the two).
 
 pub mod ai;
+pub(crate) mod capped;
 pub mod collections_util;
 pub mod config;
 pub mod discovery;

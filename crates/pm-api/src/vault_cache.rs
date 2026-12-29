@@ -921,8 +921,15 @@ pub(crate) async fn sync_held(
             m
         }
         Err(e) => {
-            tracing::warn!("vault: the device list can't be read, not synced this time: {e}");
+            tracing::warn!("vault: the local vault record can't be read, not synced this time: {e}");
             report.failed = BRIDGES.iter().map(|b| b.service.to_string()).collect();
+            if let Some((service, _)) = take {
+                report.settled = Some(Settled {
+                    service: service.to_string(),
+                    did: "not_applied",
+                    why: Some(e.to_string()),
+                });
+            }
             return Ok(report);
         }
     };

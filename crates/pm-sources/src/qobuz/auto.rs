@@ -271,18 +271,11 @@ fn parse_bundle(bundle: &str, bundle_url: &str) -> Result<Vec<App>, Fail> {
 }
 
 /// A body up to `limit` bytes, also when it comes without a length.
-pub async fn bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, Fail> {
-    if response.content_length().is_some_and(|n| n > limit as u64) {
-        return Err(Fail::Changed);
-    }
-    let mut out = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| Fail::Unreachable)? {
-        if out.len().saturating_add(chunk.len()) > limit {
-            return Err(Fail::Changed);
-        }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
+pub async fn bounded(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, Fail> {
+    crate::capped::bytes(response, limit).await.map_err(|e| match e {
+        crate::capped::ReadError::TooLarge(_) => Fail::Changed,
+        crate::capped::ReadError::Transport(_) => Fail::Unreachable,
+    })
 }
 
 /// A web-player answer that is not 2xx: busy or timed out is [`Fail::Unreachable`]; anything else
