@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **Smart collections keep refreshed library song info, skip extra preview loads when leaving text fields, and keep focus in the hero tag box while saving.** A library change arriving while a smart collection or editor preview loads now marks its tracks to be re-read on Play, leaving the seed, tag, or name fields without changing rules or tags no longer reloads the live preview, and saving a tag in an item's top card keeps the field read-only with keyboard focus instead of disabling it mid-request. Tests: `tools/ui-smart-summary.js`, `tools/ui-library-changed.js`, `tools/ui-tags-hero.js`, `tools/ui-hero-pubtags-retry.js`, `tools/ui-hero-tags-picker-focus.js`.
+
 ### 2026-12-28
 
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.
